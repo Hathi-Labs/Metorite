@@ -4,7 +4,7 @@
 # comment line, puts the body in one function, and turns the trace off before the call. This file does not
 # run by itself. It must run on bash 3.2, which macOS has.
 #
-# No token comes here: `foreman connect` asks for each one at its own hidden prompt.
+# No token comes here: `foreman connect --code` asks for the setup code at its own hidden prompt.
 set -eu
 umask 077
 stop() { printf '%s\n' "$1" >&2; exit 1; }
@@ -15,6 +15,19 @@ case "$(uname -s)" in
   *) stop 'This command is for Linux and macOS. On Windows, use the PowerShell command.' ;;
 esac
 # An empty answer stops too: the check then did not run.
+# Many servers start with root only, so a root with no other user gets the steps (FORGE-8f).
+# The steps need the tools of a Linux with systemd, and so does the service. Alpine has neither.
+case "$(uname -s) $(id -u) ${SUDO_USER:-}" in
+  'Linux 0 ' | 'Linux 0 root')
+    command -v useradd >/dev/null 2>&1 && command -v loginctl >/dev/null 2>&1 && stop 'Do not run this command as root or with sudo. Nothing was installed. Agents need an ordinary user. As root, run these 3 commands to make one with the name "agents":
+  useradd --create-home --shell /bin/bash agents
+  loginctl enable-linger agents
+  su - agents
+You are then the user "agents". Run these 2 commands. Run the first one again each time that you use "su - agents":
+  export XDG_RUNTIME_DIR=/run/user/$(id -u)
+  claude
+This user needs Claude Code, Node @@NODE@@ or newer, and git. Install the ones that are not found. Sign in to Claude Code, close it, and run the install command again.' ;;
+esac
 case "$(id -u)" in
   '' | 0) stop 'Do not run this command as root or with sudo. Nothing was installed. Run it as an ordinary user.' ;;
 esac

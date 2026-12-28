@@ -4,10 +4,12 @@
 // division. Every "cannot say" case must answer null, never zero and never a
 // guess.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import { entry } from "./nav";
 
 import {
   type Assumptions,
@@ -185,14 +187,13 @@ describe("rendering", () => {
 });
 
 describe("assumptions are the SAVED frame, stored by no surface", () => {
-  it("🔴 neither this module nor the hand form persists or retypes them", () => {
-    // The consolidation (owner read, 2026-08-30): the hand form lost its
-    // what-if boxes, so the saved credit price is the ONE frame — no
+  it("🔴 neither this module nor the drawer persists or retypes them", () => {
+    // The owner read (2026-08-30): the form lost its what-if boxes, so the saved credit price is the ONE frame — no
     // local copy to disagree with it, nothing persisted from a page.
     const HERE = join(__dirname);
     const pricing = readFileSync(join(HERE, "pricing.ts"), "utf8");
     const panel = readFileSync(
-      join(HERE, "..", "app", "pricing", "PriceBoard.tsx"), "utf8");
+      join(HERE, "..", "app", "ai", "TierDrawer.tsx"), "utf8");
     for (const src of [pricing, panel]) {
       expect(src).not.toContain("localStorage");
       expect(src).not.toContain("sessionStorage");
@@ -204,64 +205,43 @@ describe("assumptions are the SAVED frame, stored by no surface", () => {
   });
 });
 
-describe("the /pricing page wiring", () => {
+describe("the pricing wiring", () => {
   const HERE = join(__dirname);
   const read = (p: string) => readFileSync(join(HERE, p), "utf8");
 
-  it("🔴 /pricing mounts the board, and /tiers no longer does", () => {
-    // The move is only real if the old page LOST the panel. Two mounts
-    // would be two places to set a price, and they would drift.
-    expect(read("../app/pricing/page.tsx")).toContain("<PriceBoard");
-    const tiersPage = read("../app/tiers/page.tsx");
-    expect(tiersPage).not.toContain("PriceBoard");
-    // The board still tells the operator where prices went.
-    expect(tiersPage).toContain("/pricing");
+  it("🔴 ONE page mounts the tier table", () => {
+    // Two mounts would be two places to set a price, and they would drift.
+    const mounts = (readdirSync(join(HERE, "..", "app"), { recursive: true }) as string[])
+      .filter((f) => f.endsWith("page.tsx"))
+      .filter((f) => read(`../app/${f}`).includes("<TierTable"));
+    expect(mounts).toEqual([join("ai", "page.tsx")]);
   });
 
   it("the sidebar reaches it", () => {
-    const header = read("../app/Header.tsx");
-    expect(header).toContain('href: "/pricing"');
-    expect(header).toContain('label: "Pricing"');
+    // A price belongs to a tier, so it is on the Tiers tab. The old name finds it.
+    const tiers = entry("ai").tabs.find((t) => t.href === "/ai");
+    expect(tiers?.keywords).toContain("pricing");
   });
 
-  it("the board carries no what-if boxes for the credit price", () => {
-    // One saved frame, read everywhere. A second pair of ₹ boxes is the
-    // echo the owner flagged ("is this section repeated?") -- and a local
-    // frame that disagrees with the saved one prices against nothing.
-    const panel = read("../app/pricing/PriceBoard.tsx");
-    expect(panel).not.toContain("Show the prices");
-    expect(panel).not.toContain("ONE CREDIT IS");
-    expect(panel).not.toContain("inrPerCredit:");
+  it("🔴 the drawer closes only when each part is saved", () => {
+    // It once said that a price took effect while the card still showed the
+    // old one. So the page refreshes for what landed, and a half save keeps
+    // the drawer open with the words of the refusal.
+    const src = read("../app/ai/TierDrawer.tsx");
+    expect(src).toMatch(/if \(out\.saved\.length > 0\) \{[\s\S]{0,120}router\.refresh\(\)/);
+    expect(src).toContain("if (out.error === null) onClose();");
+    // 🔴 A blank box is refused before the first write.
+    expect(src.indexOf("draftErrors(d, was, price)")).toBeGreaterThan(-1);
+    expect(src.indexOf("draftErrors(d, was, price)")).toBeLessThan(src.indexOf("await runPlan("));
   });
 
-  it("🔴 a priced card refuses BLANK boxes — 0 is typed, never assumed", () => {
-    // The form once coerced every blank to "0", so a skipped cached box
-    // billed cache hits FREE. Unknown never bills as free; free is typed.
-    const panel = read("../app/pricing/PriceBoard.tsx");
-    expect(panel).toContain("a blank box is not a decision");
-    expect(panel.indexOf("a blank box is not a decision"))
-      .toBeLessThan(panel.indexOf("await fetch("));
-  });
-
-  it("the board refreshes the page it claims to change", () => {
-    // "It takes effect now" while the card above still showed the old
-    // price was a lie of staleness. The board refreshes on success only:
-    // a refresh after a refusal would redraw the same stale card and
-    // look like the save worked.
-    const panel = read("../app/pricing/PriceBoard.tsx");
-    expect(panel).toContain("router.refresh()");
-    expect(panel).toMatch(/if \(ok\) \{[\s\S]{0,120}router\.refresh\(\)/);
-  });
-
-  it("🔴 the credit price panel sits ABOVE the board it seeds (017)", () => {
-    const page = read("../app/pricing/page.tsx");
-    expect(page).toContain("<CreditPrice");
-    expect(page.indexOf("<CreditPrice")).toBeLessThan(
-      page.indexOf("<PriceBoard"));
-  });
-
-  it("the board's hints read the SAVED price, nothing local", () => {
-    const panel = read("../app/pricing/PriceBoard.tsx");
-    expect(panel).toContain("savedAssumptions(catalog.creditPrice)");
+  it("the drawer says what a price does and does not change", () => {
+    const src = read("../app/ai/TierDrawer.tsx");
+    // The goal changes no bill. A person once took it for the price.
+    expect(src).toContain("It changes no bill");
+    // Free is a choice of its own, and not a blank box.
+    expect(src).toContain("Free on purpose");
+    // Two numbers on two sides. To read one as the other inverts a margin.
+    expect(src).toContain("We pay");
   });
 });

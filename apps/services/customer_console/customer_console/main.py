@@ -62,12 +62,13 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
 import acb_schema_budget as schema_budget
 import anyio
+from acb_common.url_mask import mask_server_url
 from fastapi import (
     FastAPI,
     File,
@@ -93,6 +94,7 @@ from customer_console import (
     feed,
     key_check,
     operator_activity,
+    operator_breakglass,
     operator_elevation,
     operator_roles,
     operator_sessions,
@@ -108,6 +110,8 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
+from customer_console.audit import Actor, changes, without_addresses
+from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     BillingPurchaseCaller,
     BillingReadCaller,
@@ -185,9 +189,11 @@ from customer_console.keys import (
     ENV_DISCOUNT,
     MintedKey,
     is_discount_code,
+    is_org_key_prefix,
     mint_key,
     split_key,
     verify_secret,
+    without_keys,
 )
 from customer_console.lifecycle import (
     TransitionRefused,
@@ -254,6 +260,8 @@ def _feed_sync_once() -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        # The lock of the button, so its record cannot miss a price of this sync.
+        _lock_target(conn, "vendor_price_feed")
         counts = feed.sync(conn, rows, source, started)
     return {"source": source, **counts}
 
@@ -547,10 +555,30 @@ class ProvisionRequest(BaseModel):
         return slug
 
 
+#: The words of a person on why, for the record. Optional in the MODEL. A route
+#: that needs them answers 400 itself, through :func:`_typed_reason`.
+Reason = Annotated[str | None, Field(max_length=500)]
+
+
+def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
+    """The reason as a record keeps it, or None for a blank one.
+
+    A key of ours that a person pasted never gets into the record.
+
+    ``/orgs/purge`` takes each address out of a reason, but only on the rows of
+    that organization, and only on the rows that are there. A row with no
+    organization, and the row of the purge itself, lose the address here.
+    """
+    words = without_keys((raw or "").strip())
+    return (words if purge_reaches_it else without_addresses(words)) or None
+
+
 class LifecycleRequest(BaseModel):
     org_slug: str
     target: str
-    reason: str | None = None
+    #: Each move needs one. The door answers 400 to a blank one, after the
+    #: transition check, so a caller of the old shape reads why (not a 422).
+    reason: Reason = None
     #: Days of export window when moving to `cancelled`. Named here so the
     #: window is an explicit act rather than an implicit default nobody chose.
     #: le: ten years. Uncapped, a huge value passed pydantic and 500ed
@@ -569,6 +597,7 @@ class OrgPurgeRequest(BaseModel):
 
     org_slug: str
     confirm: str
+    reason: Reason = None
 
 
 class ResolveRequest(BaseModel):
@@ -744,6 +773,10 @@ class MemberRemoveRequest(AdminSchemeRequest):
     #: inherits by default. Required for that case on the operator arm.
     #: Ignored when the target is not the last active owner.
     new_owner_email: str | None = None
+    #: For the record only: this door does the same for both. ``purge`` means
+    #: that the caller also deleted the data of the person in the tenant plane.
+    #: It is the word of the gateway door. The box sends none for either act.
+    mode: Literal["remove", "purge"] | None = None
 
 
 class MakeOwnerRequest(BaseModel):
@@ -885,6 +918,9 @@ class ManualActivationRequest(BaseModel):
     #: The operator's free-text note — e.g. the bank-transfer reference. Recorded
     #: in the audit detail and, when credits are added, as the ledger ``ref``.
     reference: str | None = None
+    #: The operator's words on why, for the record only. The ``reason`` of the
+    #: record is a code (``manual``), so typed words never go there.
+    note: str | None = Field(default=None, max_length=2000)
 
     #: A value-moving write: an unknown field is a caller mistake, refused rather
     #: than silently ignored (as ``CreateOrderRequest``/``IssueDiscountRequest``).
@@ -899,6 +935,7 @@ class IssueKeyRequest(BaseModel):
 class RevokeKeyRequest(BaseModel):
     org_slug: str
     prefix: str
+    reason: Reason = None
 
 
 class OrderLineRequest(BaseModel):
@@ -1515,6 +1552,10 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     our own `detail` string are enough to name the cause, and none of them is
     a secret.
 
+    ⚠️ **But our `detail` string can quote the caller**, for example the member
+    address at `make-owner`. This row names no organization, so no purge
+    reaches it. So `without_addresses` takes each address out before the write.
+
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
     back — that is what a raised `HTTPException` does — so a row written on it
     would roll back with it and this whole function would be a no-op that
@@ -1536,12 +1577,16 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": request.url.path,
+                            "path": without_addresses(request.url.path),
                             "status": exc.status_code,
-                            # Our own message, never the caller's input.
-                            "why": str(exc.detail)[:500],
+                            # Our sentence, which can QUOTE the caller's input.
+                            # ⚠️ Clean it first and cut it second: half an
+                            # address has no address shape.
+                            "why": without_addresses(str(exc.detail))[:500],
                         },
-                        actor=getattr(staff, "actor", "operator"),
+                        actor=staff.audit_actor,
+                        target_kind="route",
+                        target_id=f"{request.method} {operator_breakglass.route_template(request)}",
                     )
             except Exception:  # see the docstring — this may never raise
                 _log.warning("console.refusal_audit_failed", exc_info=True)
@@ -1593,7 +1638,7 @@ def _starter_daily_cap() -> int:
 
 
 def _grant_starter_credits(
-    conn, *, org_id: str, actor: str = "operator", owner_email: str | None = None
+    conn, *, org_id: str, actor: Actor, owner_email: str | None = None
 ) -> None:
     """Grant a new organization its starter credits, once, as a free lot.
 
@@ -1649,14 +1694,23 @@ def _grant_starter_credits(
             "  OR s.organization_id IN ("
             "    SELECT p.organization_id FROM control_audit p "
             "    WHERE p.action = 'org.provision' "
+            # A repeat gave nobody a grant, and it can name a second owner.
+            "      AND p.detail->>'changed' IS DISTINCT FROM 'false' "
             "      AND lower(trim(p.detail->>'owner_email')) = :owner)"
             ") LIMIT 1"
         ),
         {"digest": owner_digest, "owner": owner},
     ).first():
         _log.warning("console.starter_credits_skipped reason=owner_already_granted")
-        _audit(conn, org_id, "credits.starter_skipped",
-               {"reason": "owner_already_granted"}, actor=actor)
+        _audit(
+            conn,
+            org_id,
+            "credits.starter_skipped",
+            {"reason": "owner_already_granted"},
+            actor=actor,
+            target_kind="org",
+            target_id=org_id,
+        )
         return
 
     cap = _starter_daily_cap()
@@ -1671,8 +1725,15 @@ def _grant_starter_credits(
             _log.warning(
                 "console.starter_credits_skipped reason=daily_cap cap=%s", cap
             )
-            _audit(conn, org_id, "credits.starter_skipped",
-                   {"reason": "daily_cap", "cap": cap}, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "credits.starter_skipped",
+                {"reason": "daily_cap", "cap": cap},
+                actor=actor,
+                target_kind="org",
+                target_id=org_id,
+            )
             return
     store.add_credit(
         conn,
@@ -1690,25 +1751,8 @@ def _grant_starter_credits(
         "credits.starter",
         {"credits": str(credits), "owner_sha256": owner_digest},
         actor=actor,
-    )
-
-
-def _audit(
-    conn, org_id: str | None, action: str, detail: dict[str, Any], *, actor: str = "operator"
-) -> None:
-    """Write one audit row.
-
-    ``actor`` defaults to ``operator`` because that was every writer until CP-9;
-    the checkout is the first surface a CUSTOMER's own credential writes
-    through, and an audit trail that called those acts "operator" would
-    misattribute the one class of write we most need to tell apart later.
-    """
-    conn.execute(
-        text(
-            "INSERT INTO control_audit (organization_id, actor, action, detail) "
-            "VALUES (:org, :actor, :action, CAST(:detail AS jsonb))"
-        ),
-        {"org": org_id, "actor": actor, "action": action, "detail": json.dumps(detail)},
+        target_kind="org",
+        target_id=org_id,
     )
 
 
@@ -2019,7 +2063,21 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # normal path applies and `admit` below refuses on the
                 # registry check.
                 with suppress(operators.BootstrapRefused):
-                    operators.bootstrap(conn)
+                    if operators.bootstrap(conn) is not None:
+                        # Who came in, and which address got the row. The same
+                        # transaction: a refusal below takes both back.
+                        _audit(
+                            conn,
+                            None,
+                            "operator.bootstrap",
+                            {
+                                "email": operators.bootstrap_email(),
+                                "role": operators.bootstrap_role(),
+                            },
+                            actor=Actor(identity.email, "staff"),
+                            target_kind="operator",
+                            target_id=operators.bootstrap_email(),
+                        )
                 row = store.operator_by_email(conn, identity.email)
 
             operator = operators.admit(
@@ -2044,7 +2102,15 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             store.operator_set_directory_subject(
                 conn, operator_id=operator.id, subject=identity.subject
             )
-            _audit(conn, None, "operator.signin", {"role": operator.role}, actor=operator.email)
+            _audit(
+                conn,
+                None,
+                "operator.signin",
+                {"role": operator.role},
+                actor=Actor(operator.email, "staff"),
+                target_kind="operator",
+                target_id=operator.email,
+            )
     except operators.OperatorUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorForbidden as exc:
@@ -2081,7 +2147,15 @@ def operator_sign_out(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         store.operator_session_revoke(conn, staff.session_id)
         # Sign-IN is audited; the revocation that ends the session was not.
-        _audit(conn, None, "operator.signout", {}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.signout",
+            {},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
+        )
     return {"revoked": True}
 
 
@@ -2141,7 +2215,9 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
             None,
             "operator.elevate",
             {"reason": reason, "reference": req.reference, "expires_at": expires_at.isoformat()},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
         )
     return {"id": window_id, "expires_at": expires_at.isoformat()}
 
@@ -2193,7 +2269,15 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         closed = store.operator_elevation_close(conn, staff.operator_id)
         if closed:
-            _audit(conn, None, "operator.elevate_close", {"closed": closed}, actor=staff.actor)
+            _audit(
+                conn,
+                None,
+                "operator.elevate_close",
+                {"closed": closed},
+                actor=staff.audit_actor,
+                target_kind="operator",
+                target_id=staff.actor,
+            )
     return {"closed": closed}
 
 
@@ -2215,6 +2299,7 @@ class OperatorAddRequest(BaseModel):
 class OperatorPatchRequest(BaseModel):
     role: str | None = None
     status: str | None = None
+    reason: Reason = None
 
 
 def _admin_refusal(exc: Exception) -> HTTPException:
@@ -2282,7 +2367,15 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
                     "second add"
                 ),
             )
-        _audit(conn, None, "operator.add", {"email": email, "role": row["role"]}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.add",
+            {"email": email, "role": row["role"]},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=email,
+        )
     return {"id": operator_id, "email": email, "role": row["role"]}
 
 
@@ -2304,7 +2397,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         raise HTTPException(status_code=400, detail="nothing to change")
 
     with get_engine().begin() as conn:
-        target = store.operator_by_id(conn, operator_id)
+        target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
 
@@ -2334,17 +2427,26 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
                 # The same transaction. This is the fix for spec §2's F5.
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
 
+        now = store.operator_by_id(conn, operator_id)
+        assert now is not None  # the lock above holds the row
         _audit(
             conn,
             None,
             "operator.update",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "email": target["email"],
                 "role": req.role,
                 "status": req.status,
                 "sessions_revoked": revoked,
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
+                **changes(
+                    {f: target[f] for f in ("role", "status")},
+                    {f: now[f] for f in ("role", "status")},
+                ),
             },
-            actor=staff.actor,
+            target_kind="operator",
+            target_id=str(target["email"]),
         )
 
     return {"id": operator_id, "sessions_revoked": revoked}
@@ -2416,6 +2518,14 @@ def read_activity(
             action=action,
             org_slug=org_slug,
         )
+        # The red line of Team, Activity. It answers for the box, and only the
+        # first page draws it. The page of one customer does not, and the count
+        # scans the table, so that read skips it.
+        uses = (
+            store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
+            if mark is None and org_slug is None
+            else None
+        )
 
     # A cursor is offered only on a FULL page. A short page is the end of the
     # trail, and handing back a cursor there sends every client one more
@@ -2439,6 +2549,7 @@ def read_activity(
             for r in rows
         ],
         "next_cursor": next_cursor,
+        "breakglass_uses_7d": uses,
     }
 
 
@@ -2472,6 +2583,7 @@ class ProviderCredentialRequest(BaseModel):
 class ProviderCredentialRevokeRequest(BaseModel):
     provider: str = Field(min_length=1)
     org_slug: str | None = None
+    reason: Reason = None
 
 
 def _credential_refusal(exc: Exception) -> HTTPException:
@@ -3148,8 +3260,18 @@ def sync_vendor_feed(staff: Operator) -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        _lock_target(conn, "vendor_price_feed")
+        before = feed.prices(conn)
         counts = feed.sync(conn, rows, source, started)
-        _audit(conn, None, "catalog.feed_sync", {"source": source, **counts}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.feed_sync",
+            {"source": source, **counts, **feed.price_changes(before, feed.prices(conn))},
+            actor=staff.audit_actor,
+            target_kind="feed",
+            target_id=source,
+        )
     return {"source": source, **counts}
 
 
@@ -3196,22 +3318,35 @@ def _write_capability(
     refusal = catalog_health.pair_refusal(model, task, verb)
     if refusal is not None:
         raise catalog.CatalogRefused(refusal.sentence(model))
-    conn.execute(
+    # The lock covers a FIRST declare, where `FOR UPDATE` finds no row to lock.
+    # `FOR UPDATE` stays for `remove_capability`, which locks the row only.
+    _lock_target(conn, "model_capability", model, task)
+    old = conn.execute(
+        text(
+            "SELECT invocation, streams FROM model_capability "
+            "WHERE model = :m AND task = :t FOR UPDATE"
+        ),
+        {"m": model, "t": task},
+    ).mappings().first()
+    new = conn.execute(
         text(
             "INSERT INTO model_capability (model, task, invocation, streams) "
             "VALUES (:m, :t, :i, :s) "
             "ON CONFLICT (model, task) DO UPDATE "
             "SET invocation = EXCLUDED.invocation, "
-            "    streams = EXCLUDED.streams"
+            "    streams = EXCLUDED.streams "
+            "RETURNING invocation, streams"
         ),
         {"m": model, "t": task, "i": verb, "s": streams},
-    )
+    ).mappings().one()
     _audit(
         conn,
         None,
         "catalog.capability",
-        {"model": model, "task": task, "invocation": verb},
-        actor=staff.actor,
+        {"model": model, "task": task, "invocation": verb, **changes(old, new)},
+        actor=staff.audit_actor,
+        target_kind="model",
+        target_id=model,
     )
     return {"model": model, "task": task, "invocation": verb, "streams": streams}
 
@@ -3362,7 +3497,9 @@ def unbind_tier(req: UnbindRequest, staff: Operator) -> dict[str, Any]:
             "catalog.unbind",
             {"tier": req.tier, "task": req.task,
              "was": [r[0] for r in rows if r[0] is not None]},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {"tier": req.tier, "task": req.task, "already": False}
 
@@ -3459,7 +3596,9 @@ def remove_capability(req: CapabilityRemoveRequest, staff: Operator) -> dict[str
                 None,
                 "catalog.capability_removed",
                 {"model": req.model, "task": req.task, "removed": removed},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="model",
+                target_id=req.model,
             )
     return {"model": req.model, "task": req.task, "removed": removed}
 
@@ -3611,6 +3750,8 @@ def _write_chain(
         text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
         {"eff": effective_from},
     ).scalar_one()
+    # The chain that this one replaces from `eff`. The caller holds the lock.
+    old_chain = store.chain_before(conn, tier=tier, task=task, before=eff)
 
     try:
         for position, model in enumerate(chain, start=1):
@@ -3641,10 +3782,24 @@ def _write_chain(
             ),
         ) from None
 
-    detail: dict[str, Any] = {"tier": tier, "task": task, "chain": chain, **(audit_extra or {})}
+    detail: dict[str, Any] = {
+        "tier": tier,
+        "task": task,
+        "chain": chain,
+        **changes({"chain": old_chain}, {"chain": chain}),
+        **(audit_extra or {}),
+    }
     if audit_date:
         detail["effective_from"] = _iso(eff)
-    _audit(conn, None, "catalog.binding", detail, actor=staff.actor)
+    _audit(
+        conn,
+        None,
+        "catalog.binding",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="tier",
+        target_id=tier,
+    )
     return eff
 
 
@@ -4270,14 +4425,14 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
-        _audit_try(action, staff.actor, {
+        _audit_try(action, staff.audit_actor, {
             "tier": None,
             "model": model,
             "via": "adopt",
             "outcome": "unreadable" if terminal else "upstream_failed",
             "upstream_status": failed.status,
             "latency_ms": round((time.perf_counter() - clock) * 1000),
-        })
+        }, target_kind="model", target_id=model)
         words = _try_provider_text(failed, credentials)
         status = "no answer" if failed.status is None else f"the answer was {failed.status}"
         result["error"] = words or status
@@ -4289,7 +4444,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
     # 🔴 The served row goes in whatever the usage read does: the measure
     # never raises, and a field it cannot read is null.
     usage, cost = _try_one_usage(model, job, response, started_at)
-    _audit_try(action, staff.actor, {
+    _audit_try(action, staff.audit_actor, {
         "tier": None,
         "model": model,
         "via": "adopt",
@@ -4298,7 +4453,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in usage.items()},
         "vendor_cost_usd": None if cost is None else str(cost),
         "latency_ms": latency_ms,
-    })
+    }, target_kind="model", target_id=model)
     result["ok"] = True
     result["said"] = " ".join(said.split())[:_TRY_SAID_MAX]
     result["usage"] = {k: (float(v) if isinstance(v, Decimal) else v) for k, v in usage.items()}
@@ -4676,8 +4831,16 @@ def undo_adopt(req: UndoRequest, staff: Operator) -> dict[str, Any]:
                         conn,
                         None,
                         "catalog.binding",
-                        {"tier": tier, "task": task, "chain": [], **audit},
-                        actor=staff.actor,
+                        actor=staff.audit_actor,
+                        detail={
+                            "tier": tier,
+                            "task": task,
+                            "chain": [],
+                            **changes({"chain": was}, {"chain": []}),
+                            **audit,
+                        },
+                        target_kind="tier",
+                        target_id=tier,
                     )
                 undone.append({
                     "tier": tier, "task": task, "chain": before, "effective_from": _iso(eff),
@@ -4790,14 +4953,16 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                 conn,
                 None,
                 "provider.credential.move",
-                {
+                actor=staff.audit_actor,
+                detail={
                     "from": alias,
                     "to": target,
                     "action": action,
                     "label": label,
-                    "api_base": old.api_base if action == "copied" else None,
+                    "api_base": _recorded_base(old.api_base) if action == "copied" else None,
                 },
-                actor=staff.actor,
+                target_kind="provider_key",
+                target_id=target,
             )
     except IntegrityError:
         raise HTTPException(
@@ -4829,6 +4994,50 @@ def set_rate(staff: Operator) -> dict[str, Any]:
             "is read-only history."
         ),
     )
+
+
+def _lock_target(conn, *target: str) -> None:
+    """One writer at a time on one target, until the commit: a price, a model
+    profile, a capability, or the vendor feed. Take it before the first read.
+
+    The idiom of :func:`_lock_chain`. Without it, two writers read the same old
+    value, and the record of the second one is wrong.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": json.dumps(target)},
+    )
+
+
+def _price_date(conn, effective_from: datetime | None) -> datetime:
+    """The ``effective_from`` of a new price. Call it AFTER :func:`_lock_target`.
+
+    ⚠️ ``clock_timestamp()``, not ``now()``, for the reason in
+    :func:`_write_chain`: a writer that waited on the lock would date its price
+    before the price it waited for, and the older price would stay in force.
+    """
+    return conn.execute(
+        text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
+        {"eff": effective_from},
+    ).scalar_one()
+
+
+#: The price in force at ``:at``, for each price table. The route reads it
+#: before and after its INSERT, so both sides of the record come from a column.
+_TIER_RATE_AT = text(
+    "SELECT unit, pricing_mode, credits_per_unit, input_credits_per_1m, "
+    "output_credits_per_1m, cached_input_credits_per_1m, effective_from "
+    "FROM tier_rate_card WHERE tier = :tier AND task = :task "
+    "AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_TIER_MARGIN_AT = text(
+    "SELECT margin_multiplier, margin_floor, effective_from FROM tier_margin "
+    "WHERE tier = :tier AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_CREDIT_PRICE_AT = text(
+    "SELECT inr_per_credit, usd_to_inr, effective_from FROM credit_price "
+    "WHERE effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
 
 
 class TierRateRequest(BaseModel):
@@ -4953,6 +5162,10 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
         # field is converted by `_tier_rate_scales` and its price lands
         # correctly — the wire contracts on its own schedule, and a script
         # somebody wrote last month should not start pricing at zero.
+        _lock_target(conn, "tier_rate_card", req.tier, req.task)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "task": req.task, "at": eff}
+        old = conn.execute(_TIER_RATE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
@@ -4961,7 +5174,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "    input_credits_per_1m, output_credits_per_1m, "
                     "    cached_input_credits_per_1m) "
                     "VALUES (:tr, :t, :u, :cpu, :pm, "
-                    "        COALESCE(:eff, now()), :i1m, :o1m, :c1m)"
+                    "        :eff, :i1m, :o1m, :c1m)"
                 ),
                 {
                     "tr": req.tier,
@@ -4969,7 +5182,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "u": req.unit,
                     "cpu": req.credits_per_unit,
                     "pm": req.pricing_mode,
-                    "eff": req.effective_from,
+                    "eff": eff,
                     "i1m": per_1m["input"],
                     "o1m": per_1m["output"],
                     "c1m": per_1m["cached"],
@@ -4990,13 +5203,20 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_rate",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "task": req.task,
                 "pricing_mode": req.pricing_mode,
                 "unit": req.unit,
+                **changes(
+                    old,
+                    conn.execute(_TIER_RATE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
-            actor=staff.actor,
+            target_kind="tier_rate",
+            target_id=f"{req.tier}/{req.task}",
         )
     return {"tier": req.tier, "task": req.task, "pricing_mode": req.pricing_mode}
 
@@ -5082,18 +5302,22 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                 ),
             )
 
+        _lock_target(conn, "tier_margin", req.tier)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "at": eff}
+        old = conn.execute(_TIER_MARGIN_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO tier_margin (tier, margin_multiplier, "
                     "    margin_floor, effective_from) "
-                    "VALUES (:t, :m, :f, COALESCE(:eff, now()))"
+                    "VALUES (:t, :m, :f, :eff)"
                 ),
                 {
                     "t": req.tier,
                     "m": req.margin_multiplier,
                     "f": req.margin_floor,
-                    "eff": req.effective_from,
+                    "eff": eff,
                 },
             )
         except IntegrityError:
@@ -5110,12 +5334,19 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_margin",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "margin_multiplier": _fixed(req.margin_multiplier),
                 "margin_floor": _fixed(req.margin_floor),
+                **changes(
+                    old,
+                    conn.execute(_TIER_MARGIN_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
-            actor=staff.actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {
         "tier": req.tier,
@@ -5158,14 +5389,17 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
                 status_code=400, detail=f"{name} must be a positive number up to 100000, got {v}"
             )
     with get_engine().begin() as conn:
+        _lock_target(conn, "credit_price", "global")
+        at = {"at": _price_date(conn, req.effective_from)}
+        old = conn.execute(_CREDIT_PRICE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO credit_price (inr_per_credit, usd_to_inr, "
                     "effective_from) "
-                    "VALUES (:p, :fx, COALESCE(:eff, now()))"
+                    "VALUES (:p, :fx, :eff)"
                 ),
-                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": req.effective_from},
+                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": at["at"]},
             )
         except IntegrityError:
             raise HTTPException(
@@ -5180,8 +5414,18 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
             conn,
             None,
             "catalog.credit_price",
-            {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "inr_per_credit": str(req.inr_per_credit),
+                "usd_to_inr": str(req.usd_to_inr),
+                **changes(
+                    old,
+                    conn.execute(_CREDIT_PRICE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
+            },
+            target_kind="credit_price",
+            target_id="global",
         )
     return {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)}
 
@@ -5375,6 +5619,19 @@ class ProfileRequest(BaseModel):
         return v
 
 
+#: Each column of ``model_profile`` that a save writes, for its record.
+_PROFILE_ROW = text(
+    "SELECT label, context_window, max_output, vendor_input_per_1m_usd, "
+    "vendor_output_per_1m_usd, vendor_cached_input_per_1m_usd, "
+    "vendor_per_minute_usd, vendor_per_character_usd, vendor_per_image_usd, "
+    "vendor_input_offpeak_per_1m_usd, vendor_output_offpeak_per_1m_usd, "
+    "vendor_cached_input_offpeak_per_1m_usd, offpeak_start_utc, offpeak_end_utc, "
+    "context_tier_threshold, vendor_input_long_per_1m_usd, "
+    "vendor_output_long_per_1m_usd, vendor_cached_input_long_per_1m_usd, "
+    "description, reads_images, thinks_first FROM model_profile WHERE model = :model"
+)
+
+
 @app.post("/catalog/profiles")
 def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
     """Record what a model IS. **UPSERT, and that is deliberate.**
@@ -5418,6 +5675,8 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="model is required")
 
     with get_engine().begin() as conn:
+        _lock_target(conn, "model_profile", model)
+        old = conn.execute(_PROFILE_ROW, {"model": model}).mappings().first()
         conn.execute(
             text(
                 """
@@ -5505,7 +5764,18 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
                 "think": req.thinks_first,
             },
         )
-        _audit(conn, None, "catalog.profile", {"model": model}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.profile",
+            {
+                "model": model,
+                **changes(old, conn.execute(_PROFILE_ROW, {"model": model}).mappings().one()),
+            },
+            actor=staff.audit_actor,
+            target_kind="model",
+            target_id=model,
+        )
     return {"model": model}
 
 
@@ -5660,8 +5930,21 @@ def provider_health_check(staff: Operator) -> dict[str, Any]:
     """
     probed = provider_balance.probe_all(get_engine())
     with get_engine().begin() as conn:
-        _audit(conn, None, "provider.health.check", {"probed": probed}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "provider.health.check",
+            {"probed": probed},
+            actor=staff.audit_actor,
+            target_kind="provider_key",
+            target_id="all",
+        )
     return _provider_health_body()
+
+
+def _recorded_base(api_base: str | None) -> str | None:
+    """An ``api_base`` as a record keeps it: a token can sit in its query."""
+    return None if api_base is None else mask_server_url(api_base)
 
 
 def _store_credential(
@@ -5686,7 +5969,8 @@ def _store_credential(
     The H6 fix does not call it, because the fix must never revoke a fresh
     key under the canonical id.
     """
-    rotated = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    replaced = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    rotated = len(replaced)
     credential_id = store.provider_credential_insert(
         conn,
         provider=provider,
@@ -5698,12 +5982,29 @@ def _store_credential(
     # ⚠️ The audit row records the PROVIDER and the LABEL, never the key
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
+    #
+    # The id of the row is on both sides, because a new key under the same label
+    # is a change. Without it, that record would say that nothing changed.
     detail: dict[str, Any] = {
-        "provider": provider, "label": label, "rotated": rotated, "api_base": api_base,
+        "provider": provider, "label": label, "rotated": rotated,
+        "api_base": _recorded_base(api_base),
+        **changes(
+            {"credential_id": replaced[0]["id"], "label": replaced[0]["label"]}
+            if replaced else None,
+            {"credential_id": credential_id, "label": label},
+        ),
     }
     if via is not None:
         detail["via"] = via
-    _audit(conn, org_id, "provider.credential.install", detail, actor=staff.actor)
+    _audit(
+        conn,
+        org_id,
+        "provider.credential.install",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="provider_key",
+        target_id=provider,
+    )
     return credential_id, rotated
 
 
@@ -5776,13 +6077,21 @@ def revoke_provider_credential(
 
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug) if req.org_slug else None
-        revoked = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        gone = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        revoked = len(gone)
         _audit(
             conn,
             org_id,
             "provider.credential.revoke",
-            {"provider": provider, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "provider": provider,
+                "revoked": revoked,
+                "label": gone[0]["label"] if gone else None,
+                "reason": _typed_reason(req.reason, purge_reaches_it=org_id is not None),
+            },
+            target_kind="provider_key",
+            target_id=provider,
         )
     return {"provider": provider, "revoked": revoked}
 
@@ -5991,7 +6300,7 @@ def _seat_the_owner(
         raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE) from None
 
 
-def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
+def _mint_missing_key(conn, *, org_id: str, actor: Actor) -> MintedKey | None:
     """Mint the organization key when the org holds no LIVE one, else None.
 
     ⚠️ The secret exists once, in the answer of the caller. The audit row
@@ -6006,16 +6315,81 @@ def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
         prefix=minted.prefix,
         key_hash=minted.key_hash,
         label="provisioned",
-        created_by="operator",
+        created_by=actor.name,
     )
     _audit(
         conn,
         org_id,
         "key.issue",
-        {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
         actor=actor,
+        detail={
+            "prefix": minted.prefix,
+            "label": "provisioned",
+            "source": "provision",
+            "created_by": actor.name,
+        },
+        target_kind="org_key",
+        target_id=minted.prefix,
     )
     return minted
+
+
+def _audit_provision(
+    conn, req: ProvisionRequest, caller: DeploymentCaller | None, *,
+    org_id: str, deployment_id: str, actor: Actor, changed: bool,
+) -> None:
+    """The ``org.provision`` record. A repeat holds ``changed: false``, and a
+    create holds no such field, as :func:`audit.changes` does it.
+
+    ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
+    `_audit`'s own contract is that a trail calling every act "operator"
+    *"would misattribute the one class of write we most need to tell
+    apart later"*. A box provisioning a self-serve customer is exactly
+    that class — the one provisioning act with no human in it — and
+    recording it as staff would make the self-serve flow indistinguishable
+    from an operator's console session forever after.
+
+    The deployment is recorded by ID in both arms — the operator's label
+    is a name for it, and a name can be re-pointed at a different row —
+    with the operator's own word kept beside it, and the key's PREFIX
+    (never its secret) so the trail names WHICH credential acted.
+    `owner_email` is recorded so the trail names WHO was made owner: a
+    deployment-key create and a hijack attempt are the same act shape
+    (`org.provision` under `actor="deployment"`), and only the owner
+    written tells a real self-serve create from an attempt to co-own a
+    stranger's org (the ownership guard above refuses the latter before it
+    can be audited, but the field is what makes the legitimate writes
+    legible — who owns what, by which credential).
+
+    The name and the seats are the ones that the DATABASE holds. A repeat can
+    send another name and another count, and it changes neither.
+    """
+    seats = {plan: int(n) for plan, n in conn.execute(_GRANTED_SEATS, {"i": org_id})}
+    detail: dict[str, Any] = {
+        "slug": req.slug,
+        "name": conn.execute(
+            text("SELECT name FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one(),
+        "seats": seats.get(CORE_PLAN_SLUG, 0),
+        "owner_email": req.owner_email,
+        "deployment": req.deployment_label,
+        "deployment_id": deployment_id,
+        **({} if changed else {"changed": False}),
+    }
+    if caller is not None:
+        detail["key_prefix"] = caller.key_prefix
+    _audit(
+        conn,
+        org_id,
+        "org.provision",
+        detail,
+        # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
+        # door, so `caller is None` means the operator arm ran —
+        # and `auth._stash` put that arm's identity on the request.
+        actor=actor,
+        target_kind="org",
+        target_id=org_id,
+    )
 
 
 def _provision_answer(
@@ -6082,9 +6456,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
       **Both arms**, and it matters more under the key: the caller there is a
       box rather than a human who might notice a 200 that changed nothing.
 
-    Re-running against the SAME deployment writes NOTHING when the organization
-    is complete and holds a live key (SGN-8): no audit row, no ``updated_at``
-    and no ``moved_at``. The body then says ``created: false``. An organization
+    Re-running against the SAME deployment changes NOTHING when the organization
+    is complete and holds a live key (SGN-8): no ``updated_at`` and no
+    ``moved_at``. The body then says ``created: false``. A repeat by an operator
+    writes one ``org.provision`` record with ``changed: false``, and a repeat by
+    a box writes no record (task 7024). An organization
     that an earlier run left half made is completed.
 
     **The deployment-key arm CREATES an org, it never JOINS one** (WS-31 CP-2c
@@ -6156,7 +6532,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # The staff member on the operator arm, "deployment" on self-serve.
         # CP-12e: `auth._stash` put the operator identity on the request, and
         # the deployment arm never sets one.
-        actor = "deployment" if caller is not None else request.state.staff.actor
+        actor = (
+            Actor("deployment", "deployment")
+            if caller is not None
+            else request.state.staff.audit_actor
+        )
 
         # SGN-8 (task 6621): one create of a slug at a time. The second one
         # reads what the first one committed, so it finds a complete org.
@@ -6172,13 +6552,20 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 conn, org_id=existing[0], slug=req.slug, deployment_id=deployment_id,
                 owner_email=req.owner_email, plan_slug=CORE_PLAN_SLUG,
             ):
-                # A repeat writes nothing: no audit row, no `updated_at`. The
-                # one thing it may still owe is a live key (operator arm).
-                return _provision_answer(
-                    existing[0], req.slug, created=False,
-                    minted=None if caller is not None
-                    else _mint_missing_key(conn, org_id=existing[0], actor=actor),
-                )
+                # A repeat changes nothing, not even `updated_at`. The one thing
+                # it may still owe is a live key (operator arm), and that writes
+                # its own record. With no key owed, the act of a staff person
+                # leaves a record with `changed: false` (task 7024). The box
+                # leaves none: anybody can send its signup form again and again.
+                minted = None
+                if caller is None:
+                    minted = _mint_missing_key(conn, org_id=existing[0], actor=actor)
+                    if minted is None:
+                        _audit_provision(
+                            conn, req, caller, org_id=existing[0],
+                            deployment_id=deployment_id, actor=actor, changed=False,
+                        )
+                return _provision_answer(existing[0], req.slug, created=False, minted=minted)
 
         org_id = store.ensure_organization(
             conn,
@@ -6283,42 +6670,9 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             ),
             {"key": f"provision:{req.slug}", "org": org_id},
         )
-        # ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
-        # `_audit`'s own contract is that a trail calling every act "operator"
-        # *"would misattribute the one class of write we most need to tell
-        # apart later"*. A box provisioning a self-serve customer is exactly
-        # that class — the one provisioning act with no human in it — and
-        # recording it as staff would make the self-serve flow indistinguishable
-        # from an operator's console session forever after.
-        #
-        # The deployment is recorded by ID in both arms — the operator's label
-        # is a name for it, and a name can be re-pointed at a different row —
-        # with the operator's own word kept beside it, and the key's PREFIX
-        # (never its secret) so the trail names WHICH credential acted.
-        # `owner_email` is recorded so the trail names WHO was made owner: a
-        # deployment-key create and a hijack attempt are the same act shape
-        # (`org.provision` under `actor="deployment"`), and only the owner
-        # written tells a real self-serve create from an attempt to co-own a
-        # stranger's org (the ownership guard above refuses the latter before it
-        # can be audited, but the field is what makes the legitimate writes
-        # legible — who owns what, by which credential).
-        detail: dict[str, Any] = {
-            "slug": req.slug,
-            "owner_email": req.owner_email,
-            "deployment": req.deployment_label,
-            "deployment_id": deployment_id,
-        }
-        if caller is not None:
-            detail["key_prefix"] = caller.key_prefix
-        _audit(
-            conn,
-            org_id,
-            "org.provision",
-            detail,
-            # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
-            # door, so `caller is None` means the operator arm ran —
-            # and `auth._stash` put that arm's identity on the request.
-            actor=actor,
+        _audit_provision(
+            conn, req, caller, org_id=org_id, deployment_id=deployment_id,
+            actor=actor, changed=True,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6398,7 +6752,9 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
             _org_id(conn, req.org_slug),
             _FORM_TAKEDOWN_ACTIONS[req.step],
             {"form_id": req.form_id, "form": req.form, "reason": req.reason},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="form",
+            target_id=req.form_id,
         )
     return {"slug": req.org_slug, "recorded": True}
 
@@ -6414,14 +6770,26 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     """
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
-        current = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
-        ).scalar_one()
+        # Held until the commit, so two moves at once each record the true state
+        # that they left. NO KEY, because a write that names this org by a
+        # foreign key must not wait on it.
+        old = conn.execute(
+            text(
+                "SELECT status, export_until FROM organization WHERE id = :i FOR NO KEY UPDATE"
+            ),
+            {"i": org_id},
+        ).mappings().one()
+        current = old["status"]
 
         try:
             assert_transition(current, req.target)
         except TransitionRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        reason = _typed_reason(req.reason)
+        if reason is None:
+            raise HTTPException(
+                status_code=400, detail="give a reason, for the record. Nothing was changed"
+            )
 
         # Entering `cancelled` opens the export window. Recorded as a date on
         # the row, so "how long do they have" is answerable by anyone rather
@@ -6431,14 +6799,14 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             if req.target == "cancelled"
             else "NULL"
         )
-        conn.execute(
+        new = conn.execute(
             text(
                 f"UPDATE organization SET status = :s, updated_at = now(), "
                 f"       export_until = {export_until} "
-                f"WHERE id = :i"
+                f"WHERE id = :i RETURNING status, export_until"
             ),
             {"s": req.target, "i": org_id},
-        )
+        ).mappings().one()
         conn.execute(
             text(
                 "UPDATE org_subscription SET status = :s, updated_at = now() "
@@ -6450,8 +6818,10 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "org.lifecycle",
-            {"from": current, "to": req.target, "reason": req.reason},
-            actor=staff.actor,
+            {"from": current, "to": req.target, "reason": reason, **changes(old, new)},
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
         caps = capabilities_of(req.target)
@@ -6544,7 +6914,7 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
-    "control_audit (email keys scrubbed from detail)",
+    "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
     "user_identity (global, cross-org — emails remain here)",
@@ -6558,6 +6928,10 @@ _AUDIT_EMAIL_KEYS: tuple[str, ...] = (
     "member_email",
     "actor_email",
     "user_email",
+    "owner_transferred_to",
+    # Task 7024. Who asked for a tier change, and who made a key.
+    "asked_by",
+    "created_by",
 )
 
 #: The detail-strip expression, built ONCE from the module constant above —
@@ -6576,7 +6950,76 @@ _AUDIT_DETAIL_STRIP_SQL = (
 #: and left the address sitting one column over. The column is NOT NULL, so
 #: email-shaped actors are OVERWRITTEN with this placeholder; `'operator'`
 #: and other role-words carry no address and stay.
+#:
+#: ⚠️ OPC-ID-3 — a row of the kind `staff` KEEPS its actor: our own people must
+#: stay responsible for what they did. The rule reads the kind, never the
+#: address, because a member can use the address of a staff person.
 _ACTOR_PURGED = "[purged]"
+
+#: ⚠️ `IS DISTINCT FROM`, never `<>`. An old row has no kind, and `<>` skips a
+#: NULL, so the address of each old member would survive the purge.
+_AUDIT_ACTOR_PURGE_SQL = (
+    "UPDATE control_audit SET actor = :p "
+    "WHERE organization_id = :i AND actor_kind IS DISTINCT FROM 'staff' "
+    "AND (actor_kind = 'member' OR actor LIKE '%@%')"
+)
+
+#: Each member target goes, also one that `audit.write_audit` cut before its
+#: `@`. The row of a staff act loses it too.
+_AUDIT_TARGET_PURGE_SQL = (
+    "UPDATE control_audit SET target_id = NULL "
+    "WHERE organization_id = :i AND target_id IS NOT NULL "
+    "AND (target_kind = 'member' OR target_id LIKE '%@%')"
+)
+
+#: The top-level keys of ``detail`` whose value is free: the value before and
+#: after a change, and the words that a person typed.
+_AUDIT_FREE_KEYS: tuple[str, ...] = (
+    "old", "new", "reason", "note", "why", "label", "reference",
+)
+
+
+def _scrubbed(value: Any) -> Any:
+    """*value* with no member address at any depth.
+
+    A string keeps its other words, by :func:`audit.without_addresses`. An
+    object entry goes when its key is an address key, or holds an address: two
+    members under one replaced key would become one entry.
+    """
+    if isinstance(value, str):
+        return without_addresses(value)
+    if isinstance(value, list):
+        return [_scrubbed(v) for v in value]
+    if isinstance(value, dict):
+        return {
+            k: _scrubbed(v)
+            for k, v in value.items()
+            if k not in _AUDIT_EMAIL_KEYS and without_addresses(k) == k
+        }
+    return value
+
+
+def _scrub_free_detail(conn, *, org_id: str) -> int:
+    """Take each address out of :data:`_AUDIT_FREE_KEYS`. Rows changed."""
+    changed = 0
+    for row in conn.execute(
+        text(
+            "SELECT id, detail FROM control_audit "
+            "WHERE organization_id = :i AND detail ?| :keys"
+        ),
+        {"i": org_id, "keys": list(_AUDIT_FREE_KEYS)},
+    ).all():
+        clean = {
+            k: _scrubbed(v) if k in _AUDIT_FREE_KEYS else v for k, v in row.detail.items()
+        }
+        if clean == row.detail:
+            continue
+        conn.execute(
+            text("UPDATE control_audit SET detail = CAST(:d AS jsonb) WHERE id = :id"),
+            {"d": json.dumps(clean), "id": row.id},
+        )
+        changed += 1
+    return changed
 
 _TOMBSTONE_RE = r"-purged-[0-9a-f]{6}$"
 
@@ -6647,12 +7090,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             text(_AUDIT_DETAIL_STRIP_SQL),
             {"i": org_id, "keys": list(_AUDIT_EMAIL_KEYS)},
         ).rowcount
+        scrubbed["control_audit.detail"] += _scrub_free_detail(conn, org_id=org_id)
         scrubbed["control_audit.actor"] = conn.execute(
-            text(
-                "UPDATE control_audit SET actor = :p "
-                "WHERE organization_id = :i AND actor LIKE '%@%'"
-            ),
-            {"i": org_id, "p": _ACTOR_PURGED},
+            text(_AUDIT_ACTOR_PURGE_SQL), {"i": org_id, "p": _ACTOR_PURGED}
+        ).rowcount
+        scrubbed["control_audit.target_id"] = conn.execute(
+            text(_AUDIT_TARGET_PURGE_SQL), {"i": org_id}
         ).rowcount
         tombstone = f"{req.org_slug}-purged-{uuid.uuid4().hex[:6]}"
         conn.execute(
@@ -6668,8 +7111,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 "tombstone": tombstone,
                 "deleted": deleted,
                 "scrubbed": scrubbed,
+                # This row lands after the scrub, and nobody purges twice.
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     # ⚠️ THE AUDIT ROW IS A RECORD, NOT A NOTIFICATION. `_audit` writes to
     # `control_audit` and nothing else, so a purge reaches the other admins
@@ -6794,13 +7241,14 @@ def _resolve_for_operator(
         # seat — audited like its /billing/seats twin (it never was). The
         # deployment arm stays unaudited on purpose: it runs on every
         # product sign-in and belongs to the meter, not the audit trail.
-        staff = getattr(getattr(request, "state", None), "staff", None)
         _audit(
             conn,
             org_id,
             "registry.resolve",
             {"email": req.email},
-            actor=getattr(staff, "actor", None) or "operator",
+            actor=request.state.staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
         role = conn.execute(
@@ -7419,6 +7867,20 @@ def list_organizations(_: Operator) -> OrgListView:
     return OrgListView(organizations=organizations)
 
 
+_TERM_ROW = text(
+    "SELECT status, provider, current_period_start, current_period_end "
+    "FROM org_subscription WHERE organization_id = :i"
+)
+
+#: The granted seats of each plan. An activation adds a plan and removes none,
+#: so the record needs each plan here to name the OLD plan of the organization.
+_GRANTED_SEATS = text(
+    "SELECT plan_slug, sum(quantity_purchased) FROM seat_grant "
+    "WHERE organization_id = :i GROUP BY plan_slug "
+    "HAVING sum(quantity_purchased) <> 0 ORDER BY plan_slug"
+)
+
+
 @app.post("/billing/subscriptions/activate")
 def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) -> dict[str, Any]:
     """MANUAL / bank-transfer activation — the offline twin of ``payments.fulfil``
@@ -7487,11 +7949,8 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
 
         # The double-grant guard (see the docstring). Read BEFORE any write, so
         # the refusal rolls nothing back.
-        current = conn.execute(
-            text("SELECT status FROM org_subscription WHERE organization_id = :i"),
-            {"i": org_id},
-        ).scalar_one_or_none()
-        if current == "active":
+        old_term = conn.execute(_TERM_ROW, {"i": org_id}).mappings().first()
+        if old_term is not None and old_term["status"] == "active":
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -7549,19 +8008,41 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         }
         if req.credits is not None:
             detail["credits"] = str(req.credits)
-        _audit(conn, org_id, "subscription.activate_manual", detail, actor=staff.actor)
+        if note := (req.note or "").strip():
+            detail["note"] = note
+        granted = {
+            plan_slug: int(seats)
+            for plan_slug, seats in conn.execute(_GRANTED_SEATS, {"i": org_id})
+        }
+        # The seats of before are the sum now, less our own grant. A seat write
+        # of another person in between is then not in this record.
+        held = granted | {req.plan_slug: granted.get(req.plan_slug, 0) - req.seats}
+        detail |= changes(
+            {
+                **(old_term or {}),
+                "quantity_purchased": held[req.plan_slug],
+                "seats_by_plan": {p: n for p, n in held.items() if n},
+            },
+            {
+                **conn.execute(_TERM_ROW, {"i": org_id}).mappings().one(),
+                "quantity_purchased": granted.get(req.plan_slug, 0),
+                "seats_by_plan": granted,
+            },
+        )
+        _audit(
+            conn,
+            org_id,
+            "subscription.activate_manual",
+            detail,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
+        )
 
         # Surface the result from the same view models the reads use — never a
         # recompute: the seat grid is `_seat_grid` (as `billing_summary`), the
         # balance is `balance_of(credit_deltas)`.
-        sub = conn.execute(
-            text(
-                "SELECT status, provider, current_period_start, "
-                "current_period_end FROM org_subscription "
-                "WHERE organization_id = :i"
-            ),
-            {"i": org_id},
-        ).one()
+        sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
 
@@ -7653,7 +8134,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 org_id,
                 "seat.assign",
                 {"email": req.email, "plan": req.plan_slug},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.email,
             )
 
     # ⚠️ This writes a SEAT, never a membership. The operator console adds the
@@ -7707,7 +8190,9 @@ def _write_seat_count(
                 "to": seats,
                 "reason": reason.strip(),
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return previous, assigned, delta
 
@@ -7779,8 +8264,15 @@ def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "seat.release",
-            {"email": req.email, "plan": req.plan_slug, "released": released},
-            actor=staff.actor,
+            {
+                "email": req.email,
+                "plan": req.plan_slug,
+                "released": released,
+                **({} if released else {"changed": False}),
+            },
+            actor=staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
     return {"released": released}
@@ -7964,7 +8456,9 @@ def set_org_app(req: OrgAppRequest, staff: Operator) -> dict[str, Any]:
                     "seats": req.seats,
                     "reason": req.reason.strip(),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
 
     return {
@@ -8131,7 +8625,9 @@ def save_app_connection(req: AppConnectionSettingsRequest, staff: Operator) -> d
             None,
             "app.connection.settings",
             {"app": app_name, "base_url": base_url, "token_changed": enc is not None},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
         return _connection_view(conn, app_name)
 
@@ -8207,7 +8703,9 @@ def connect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
                     "revoked_prefix": old_prefix if rotated else None,
                     "hub_status": result.get("hub_status"),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
     if not accepted:
         raise HTTPException(
@@ -8245,7 +8743,9 @@ def disconnect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
             None,
             "app.disconnect",
             {"app": app_name, "revoked_prefix": prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
 
     hub: dict[str, Any]
@@ -8324,7 +8824,7 @@ def _admin_scheme_context(
     *,
     roles: frozenset[str],
     request: Request,
-) -> tuple[str, str]:
+) -> tuple[str, Actor]:
     """Resolve ``(org_id, actor)`` for a customer-admin write — clauses 2-3.
 
     One door, two schemes, and the CREDENTIAL — never the body — chooses which,
@@ -8347,8 +8847,12 @@ def _admin_scheme_context(
     new door whichever policy happened to be written first.
     """
     if caller is not None:
-        return _admin_scheme_for_deployment(conn, req, caller, roles=roles)
-    return _admin_scheme_for_operator(conn, req, request)
+        org_id, email = _admin_scheme_for_deployment(conn, req, caller, roles=roles)
+        # ⚠️ ``member`` also for an address that a staff person uses. The kind
+        # says which credential proved the act, and this one is a box's.
+        return org_id, Actor(email, "member")
+    org_id, name = _admin_scheme_for_operator(conn, req, request)
+    return org_id, Actor(name, request.state.staff.actor_kind)
 
 
 def _admin_scheme_for_deployment(
@@ -8594,6 +9098,8 @@ def assign_seat_admin(
             "seat.assign",
             {"email": req.member_email, "plan": req.plan_slug},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
@@ -8608,7 +9114,7 @@ def _tier_refusal(reason: str, message: str) -> HTTPException:
 
 def _tier_door_target(
     conn, req: SeatTierCancelRequest, caller: DeploymentCaller | None, request: Request
-) -> tuple[str, str, str]:
+) -> tuple[str, Actor, str]:
     """``(org_id, actor, identity_id)`` for the two tier doors, or a refusal."""
     if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
         raise HTTPException(status_code=400, detail="this box has no seat tiers")
@@ -8689,7 +9195,15 @@ def change_seat_tier_admin(
             _swap_seat(
                 conn, org_id=org_id, identity_id=target_id, present=before, to_tier=req.seat_tier
             )
-            _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_change",
+                detail,
+                actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
+            )
             return {**said, "changed": True}
 
         # A change that outlived an older seat must not answer for this one.
@@ -8710,6 +9224,8 @@ def change_seat_tier_admin(
                 "seat.tier_schedule",
                 {**detail, "effective_at": new.isoformat()},
                 actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
         waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
         assert waits is not None  # written above, and this transaction locks the row
@@ -8743,11 +9259,27 @@ def cancel_seat_tier_change_admin(
 
 
 def _cancel_waiting_change(
-    conn, *, org_id: str, identity_id: str, email: str, actor: str
+    conn, *, org_id: str, identity_id: str, email: str, actor: Actor
 ) -> bool:
     dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
     if dropped is not None:
-        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+        # Read AFTER the delete. A release takes the waiting row before the seat
+        # row, so none can end the present seat between here and the commit.
+        present = store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_cancel",
+            {
+                "email": email,
+                "to": dropped,
+                "present": present,
+                **changes({"waiting_tier": dropped}, {"waiting_tier": None}),
+            },
+            actor=actor,
+            target_kind="member",
+            target_id=email,
+        )
     return dropped is not None
 
 
@@ -8836,12 +9368,28 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
     ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
         dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
-        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_dropped",
+            dropped,
+            actor=Actor("system", "system"),
+            target_kind="member",
+            target_id=email,
+        )
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}
     if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
         if store.block_tier_change(conn, org_id=org_id, identity_id=identity_id):
-            _audit(conn, org_id, "seat.tier_blocked", detail, actor="system")
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_blocked",
+                detail,
+                actor=Actor("system", "system"),
+                target_kind="member",
+                target_id=email,
+            )
         return "waits"
     _swap_seat(
         conn,
@@ -8850,7 +9398,20 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         present=present,
         to_tier=change["to_tier"],
     )
-    _audit(conn, org_id, "seat.tier_change", detail, actor="system")
+    # The sweep is the actor, and a person asked for it. Null when no record
+    # names one.
+    asked_by = store.tier_change_asker(
+        conn, org_id=org_id, email=email, from_tier=present, to_tier=change["to_tier"]
+    )
+    _audit(
+        conn,
+        org_id,
+        "seat.tier_change",
+        {**detail, "asked_by": asked_by},
+        actor=Actor("system", "system"),
+        target_kind="member",
+        target_id=email,
+    )
     return "applied"
 
 
@@ -8927,8 +9488,15 @@ def release_seat_admin(
             conn,
             org_id,
             "seat.release",
-            {"email": req.member_email, "plan": req.plan_slug, "released": released},
+            {
+                "email": req.member_email,
+                "plan": req.plan_slug,
+                "released": released,
+                **({} if released else {"changed": False}),
+            },
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"released": released}
@@ -9085,7 +9653,9 @@ def _assign_app_seat(
             org_id,
             "seat.assign",
             {"email": req.member_email, "plan": app},
-            actor=actor,
+            actor=Actor(actor, "member"),
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9110,8 +9680,15 @@ def _release_app_seat(
         conn,
         org_id,
         "seat.release",
-        {"email": req.member_email, "plan": app, "released": released},
-        actor=actor,
+        {
+            "email": req.member_email,
+            "plan": app,
+            "released": released,
+            **({} if released else {"changed": False}),
+        },
+        actor=Actor(actor, "member"),
+        target_kind="member",
+        target_id=req.member_email,
     )
     return {"released": released, "app_seats": _app_seat_counts(conn, org_id=org_id, app=app)}
 
@@ -9272,6 +9849,8 @@ def add_member_admin(
             "member.add",
             {"email": req.member_email, "created": created, "status": status_now},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"created": created, "status": status_now}
@@ -9377,7 +9956,7 @@ def remove_member_admin(
         if identity_id is None or previous is None:
             return {"found": False, "owner_transferred_to": None}
 
-        if caller is not None and _same_address(actor, req.member_email):
+        if caller is not None and _same_address(actor.name, req.member_email):
             raise HTTPException(
                 status_code=409,
                 detail="you cannot remove yourself; ask another admin to do it",
@@ -9396,7 +9975,7 @@ def remove_member_admin(
                 org_id=org_id,
                 target_identity_id=identity_id,
                 named=req.new_owner_email,
-                actor=actor if caller is not None else None,
+                actor=actor.name if caller is not None else None,
             )
 
         previous_status, released = store.remove_member(
@@ -9408,11 +9987,17 @@ def remove_member_admin(
             "member.remove",
             {
                 "email": req.member_email,
+                # The Operator Console names `purge` only, so none means
+                # `remove` there. The box sends none for BOTH acts, so there
+                # none stays "not stated": a guess could name the wrong act.
+                "mode": req.mode or ("remove" if caller is None else None),
                 "previous_status": previous_status,
                 "released": released,
                 "owner_transferred_to": transferred_to,
             },
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9491,14 +10076,21 @@ def make_owner_operator(
                 ),
             )
 
-        changed = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        old_role = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        changed = old_role is not None
         if changed:
             _audit(
                 conn,
                 org_id,
                 "member.make_owner",
-                {"email": req.member_email, "status": status},
-                actor=staff.actor,
+                {
+                    "email": req.member_email,
+                    "status": status,
+                    **changes({"role": old_role}, {"role": "owner"}),
+                },
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
 
     return {
@@ -9577,6 +10169,8 @@ def rename_org_admin(
             "org.rename",
             {"name": renamed["name"], "previous_name": renamed["previous_name"]},
             actor=actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return {
         "slug": renamed["slug"],
@@ -9875,6 +10469,10 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
     _require_credit_privilege(staff, req.credits)
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
+        # Two grants at once would each miss the credits of the other in its old
+        # and new balance. The manual activation writes credits too, so both take
+        # ONE lock, first. No customer request takes it.
+        store.lock_org_activation(conn, org_id=org_id)
         # 🔴 The manual-payment fence (owner ask, 2026-08-30): the same
         # (reason, ref) is refused with the FIRST row as evidence. A bank
         # transfer's reference typed twice is the same money credited twice,
@@ -9906,12 +10504,9 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                 price_paid_inr=req.price_paid_inr,
             )
         except IntegrityError:
-            # The SELECT above cannot hold under concurrency: two grants
-            # both read "no prior row" and both insert (the exact race
-            # `store.lock_org_activation` documents one plane over). The
-            # 018 partial unique index makes the second INSERT fail
-            # instead of crediting one transfer twice — answer it like
-            # the sequential repeat.
+            # The lock above orders two grants, but a payment does not take
+            # it. The 018 partial unique index still stops one transfer
+            # credited twice, and this answers it like the sequential repeat.
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -9930,12 +10525,23 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "credits.grant",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "delta": str(req.credits),
                 "reason": req.reason,
                 "price_paid_inr": paid_inr,
+                "reference": ref,
+                # The delta as the ledger column holds it, so old + delta = new.
+                **changes(
+                    {
+                        "balance": balance
+                        - req.credits.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    },
+                    {"balance": balance},
+                ),
             },
-            actor=staff.actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
     return {"balance": str(balance)}
@@ -10008,15 +10614,21 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
             prefix=minted.prefix,
             key_hash=minted.key_hash,
             label=req.label,
-            created_by="operator",
+            created_by=staff.audit_actor.name,
         )
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,
             org_id,
             "key.issue",
-            {"prefix": minted.prefix, "label": req.label},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "prefix": minted.prefix,
+                "label": req.label,
+                "created_by": staff.audit_actor.name,
+            },
+            target_kind="org_key",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "token": minted.token}
@@ -10024,15 +10636,31 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
 
 @app.post("/keys/revoke")
 def revoke_key(req: RevokeKeyRequest, staff: Operator) -> dict[str, Any]:
+    # ⚠️ Before any write. The record keeps this text, and a person can paste the
+    # whole key. The answer repeats no part of it.
+    if not is_org_key_prefix(req.prefix):
+        raise HTTPException(
+            status_code=400,
+            detail="that is not a key prefix. Give `cc_live_` and its 12 characters, "
+            "and no more. If you typed a whole key, treat it as leaked",
+        )
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
-        revoked = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        gone = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        revoked = gone is not None
         _audit(
             conn,
             org_id,
             "key.revoke",
-            {"prefix": req.prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "prefix": req.prefix,
+                "revoked": revoked,
+                "label": gone["label"] if gone else None,
+                "reason": _typed_reason(req.reason),
+            },
+            target_kind="org_key",
+            target_id=req.prefix,
         )
     return {"revoked": revoked}
 
@@ -13305,7 +13933,14 @@ class TryDecisionRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
+def _audit_try(
+    action: str,
+    actor: Actor,
+    detail: dict[str, Any],
+    *,
+    target_kind: str,
+    target_id: str,
+) -> None:
     """Write the ONE audit row for a try that reached the vendor.
 
     ``action`` is ``catalog.decide_try``, ``catalog.transcribe_try`` or
@@ -13321,7 +13956,15 @@ def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
     """
     try:
         with get_engine().begin() as conn:
-            _audit(conn, None, action, detail, actor=actor)
+            _audit(
+                conn,
+                None,
+                action,
+                detail,
+                actor=actor,
+                target_kind=target_kind,
+                target_id=target_id,
+            )
     except Exception:
         _log.exception("catalog.try_audit_failed", extra={"try_action": action, "try_detail": detail})
 
@@ -13433,7 +14076,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         terminal = getattr(failed.__cause__, "terminal", False) is True
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": DECIDE_TIER,
                 "model": None,
@@ -13441,6 +14084,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": failed.status,
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
             },
+            target_kind="tier",
+            target_id=DECIDE_TIER,
         )
         raise _upstream_refusal(failed) from failed
     latency_ms = round((time.perf_counter() - clock) * 1000)
@@ -13450,7 +14095,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         _log.error("router.decide_unreadable", extra={"router_model": resolved.model})
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": resolved.tier,
                 "model": resolved.model,
@@ -13458,6 +14103,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": None,
                 "latency_ms": latency_ms,
             },
+            target_kind="tier",
+            target_id=resolved.tier,
         )
         raise HTTPException(status_code=502, detail="upstream provider error")
 
@@ -13474,7 +14121,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         cost_source = None if cost is None else "computed"
     _audit_try(
         "catalog.decide_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13486,6 +14133,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
             "cost_source": cost_source,
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
 
     return {
@@ -13741,7 +14390,7 @@ def _walk_try_chain(
     action: str,
     tier: str,
     task: str,
-    actor: str,
+    actor: Actor,
     credentials: dict[str, router_mod.Credential | None],
     detail: dict[str, Any],
 ) -> tuple[Any, ResolvedTier, int]:
@@ -13769,6 +14418,8 @@ def _walk_try_chain(
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
                 **detail,
             },
+            target_kind="tier",
+            target_id=tier,
         )
         refusal = _upstream_refusal(failed)
         said = _try_provider_text(failed, credentials)
@@ -13840,7 +14491,7 @@ def try_transcription(
         action="catalog.transcribe_try",
         tier=TRY_STT_TIER,
         task=TRANSCRIBE_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"audio_bytes": len(audio)},
     )
@@ -13849,7 +14500,7 @@ def try_transcription(
     # was paid for this call.
     _audit_try(
         "catalog.transcribe_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13859,6 +14510,8 @@ def try_transcription(
             "seconds": None if seconds is None else str(seconds),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -13960,7 +14613,7 @@ def try_vision(
         action="catalog.vision_try",
         tier=TRY_VISION_TIER,
         task=router_mod.VISION_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"image_bytes": len(data), "image_type": mime},
     )
@@ -13985,7 +14638,7 @@ def try_vision(
     output_tokens = None if usage is None else usage.completion_tokens
     _audit_try(
         "catalog.vision_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13998,6 +14651,8 @@ def try_vision(
             "vendor_cost_usd": None if cost is None else str(cost),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -15641,12 +16296,12 @@ def create_order(req: CreateOrderRequest, caller: PayingCaller) -> OrderView:
     overcharged and the capture would fail our own amount check.
     """
     return _create_order_for(
-        caller.organization_id, req.lines, actor="organization"
+        caller.organization_id, req.lines, actor=Actor("organization", "deployment")
     )
 
 
 def _create_order_for(
-    org_id: str, lines: list[OrderLineRequest], *, actor: str
+    org_id: str, lines: list[OrderLineRequest], *, actor: Actor
 ) -> OrderView:
     """Create one pending order — the ONE body both checkout doors serve.
 
@@ -15718,6 +16373,8 @@ def _create_order_for(
                 "lines": [line["plan_slug"] for line in priced],
             },
             actor=actor,
+            target_kind="order",
+            target_id=order_id,
         )
         order = store.order_for_update(conn, order_id=order_id, org_id=org_id)
         assert order is not None
@@ -15828,11 +16485,11 @@ def redeem_discount_code(
     ``store.lock_discount_capacity``.
     """
     return _redeem_for(
-        caller.organization_id, order_id, req.code, actor="organization"
+        caller.organization_id, order_id, req.code, actor=Actor("organization", "deployment")
     )
 
 
-def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: str) -> OrderView:
+def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: Actor) -> OrderView:
     """Present a code against one order of ``org_id`` — both doors' ONE body.
 
     The org-key door and the deployment-key door (H-152) share every line of
@@ -15952,7 +16609,7 @@ def _apply_redemption(
     order: dict[str, Any],
     code: dict[str, Any],
     org_id: str,
-    actor: str = "organization",
+    actor: Actor,
 ) -> OrderView:
     """Recompute the order's money, record the redemption, and — at zero — grant.
 
@@ -16004,6 +16661,8 @@ def _apply_redemption(
             "net_paise": total,
         },
         actor=actor,
+        target_kind="order",
+        target_id=str(order["id"]),
     )
 
     if total == 0:
@@ -16090,7 +16749,7 @@ def create_order_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _create_order_for(org_id, req.lines, actor=actor)
+    return _create_order_for(org_id, req.lines, actor=Actor(actor, "member"))
 
 
 @app.post("/registry/billing/orders/{order_id}")
@@ -16118,7 +16777,7 @@ def redeem_code_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _redeem_for(org_id, order_id, req.code, actor=actor)
+    return _redeem_for(org_id, order_id, req.code, actor=Actor(actor, "member"))
 
 
 @app.post("/billing/webhooks/razorpay")
@@ -16273,7 +16932,9 @@ def _handle_webhook_event(
             order["organization_id"],
             "payment.captured",
             {"order_id": order["id"], "event": event.event_id, "amount_paise": event.amount_paise},
-            actor="razorpay",
+            actor=Actor("razorpay", "system"),
+            target_kind="order",
+            target_id=str(order["id"]),
         )
     except TransitionRefused:
         # ⚠️ **TWO situations reach this arm and only ONE of them is benign**
@@ -16373,7 +17034,9 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
                 "kind": req.kind,
                 "max_redemptions": req.max_redemptions,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="discount",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "code": minted.token}

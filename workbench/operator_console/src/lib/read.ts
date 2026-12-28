@@ -30,6 +30,7 @@ import type {
   VendorFeed,
 } from "./contract";
 import { EMPTY_CATALOG, EMPTY_FEED } from "./contract";
+import { refusalText } from "./send";
 import {
   ConsoleUnconfigured,
   listProviderCreds,
@@ -466,7 +467,9 @@ async function attempt<T>(
   try {
     const res = await call();
     if (res.status === 200) return { ok: true, data: map(JSON.parse(res.body)) };
-    return { ok: false, note: `The Console answered ${res.status}. ${res.body}` };
+    const said = refusalText(res.status, res.body);
+    const head = `The Console answered ${res.status}.`;
+    return { ok: false, note: said === head ? head : `${head} ${said}` };
   } catch (e) {
     if (e instanceof ConsoleUnconfigured) return { ok: false };
     throw e;
@@ -499,10 +502,7 @@ export async function readAiCatalog(deps: Deps): Promise<Sourced<AiCatalog>> {
           accountsKnown: creds.ok,
         },
         note: credsFailed
-          ? "The vendor credential list did not load — " +
-            (creds.note ?? "the Console is not configured for it") +
-            " Every armed / needs-key / no-key mark below is UNVERIFIED; " +
-            "open Providers to see the refusal itself."
+          ? `The vendor keys did not load. ${creds.note ?? "The Console is not configured for it."} "No key" below is not proven.`
           : undefined,
       }
     : cat;

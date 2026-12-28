@@ -16,7 +16,7 @@
 
 import { chatReads, connector, connectorRows, type Connector } from "@/lib/connectors";
 
-import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, parseAttention, plainLabel, type AttentionKeys } from "./connectionActs";
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, hasConsent, parseAttention, plainLabel, type AttentionKeys } from "./connectionActs";
 import type { Connection } from "./connections";
 import { productName } from "@/lib/brand";
 
@@ -540,3 +540,41 @@ export function salesforceErrorText(code: string | null | undefined): string {
 
 /** Where the dialog sends the admin after a connect: the result card. */
 export const SALESFORCE_CONNECTED_HREF = "/integrations?api_connected=salesforce";
+
+// ── The deep link (FLOW-5, integrations_console.md §3.11.4) ───────────────
+
+/** `/integrations?view=apis&connect=zoho_books` opens the dialog on that API. */
+export const CONNECT_PARAM = "connect";
+
+/** The provider that the address asks to connect, or null. A value with no sign-in here does nothing. */
+export function connectAsk(search: { get(name: string): string | null }): string | null {
+  const provider = `api:${search.get(CONNECT_PARAM) ?? ""}`;
+  return hasConsent(provider) ? provider : null;
+}
+
+/** The address with no ask, so a reload opens nothing. Each other key stays. */
+export function withoutConnect(pathname: string, search: { toString(): string }): string {
+  const rest = new URLSearchParams(search.toString());
+  rest.delete(CONNECT_PARAM);
+  const q = rest.toString();
+  return q ? `${pathname}?${q}` : pathname;
+}
+
+export type ConnectStep = "wait" | "ask_admin" | "open" | "failed" | "nothing";
+
+/**
+ * What the link does for this member. It never starts a sign-in. A member who
+ * cannot manage gets the words. `status` is null for a company that has no API
+ * connections, and then nothing opens.
+ */
+export function connectStep(o: {
+  accessLoading: boolean;
+  canManage: boolean;
+  status: object | null | undefined;
+  failed: boolean;
+}): ConnectStep {
+  if (o.accessLoading) return "wait";
+  if (!o.canManage) return "ask_admin";
+  if (o.status === undefined) return o.failed ? "failed" : "wait";
+  return o.status === null ? "nothing" : "open";
+}

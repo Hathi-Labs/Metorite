@@ -283,7 +283,7 @@ class TestTheOrgIsDerived:
         dead = _new_org(client)
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": dead["slug"], "target": target,
+                "org_slug": dead["slug"], "target": target, "reason": "test",
             }).status_code == 200
         deleted = _add(client, member_key, member_email="x@y.example",
                        actor_email=dead["owner"])
@@ -601,7 +601,7 @@ class TestTheActorMustBeAnActiveMember:
     def test_a_suspended_organization_cannot_grow(self, client, member_key):
         org = _new_org(client)
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "suspended",
+            "org_slug": org["slug"], "target": "suspended", "reason": "test",
         }).status_code == 200
         r = _add(client, member_key, member_email="new@x.example",
                  actor_email=org["owner"])
@@ -674,10 +674,10 @@ class TestThePromotionIsGuardedToInvited:
         assert _add(client, member_key, member_email=who,
                     actor_email=org["owner"]).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "cancelled",
+            "org_slug": org["slug"], "target": "cancelled", "reason": "test",
         }).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "deleted",
+            "org_slug": org["slug"], "target": "deleted", "reason": "test",
         }).status_code == 200
 
         r = _resolve(client, resolve_key, email=who)
@@ -984,7 +984,7 @@ class TestTheRemoveDoorWrites:
         # The staff identity, never a member address. This suite signs in
         # with the break-glass token, which `auth._stash` names so.
         assert row[0] == "breakglass"
-        assert row[1] == {"email": who, "previous_status": "invited",
+        assert row[1] == {"email": who, "mode": "remove", "previous_status": "invited",
                           "released": [],
                           "owner_transferred_to": None}
 
@@ -997,7 +997,7 @@ class TestTheRemoveDoorWrites:
         assert _add(client, member_key, member_email=who,
                     actor_email=org["owner"]).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "suspended",
+            "org_slug": org["slug"], "target": "suspended", "reason": "test",
         }).status_code == 200
 
         r = _remove(client, member_key, member_email=who,
@@ -1011,7 +1011,7 @@ class TestTheRemoveDoorWrites:
         org = _new_org(client)
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             }).status_code == 200
         r = _remove(client, None, member_email=org["owner"],
                     org_slug=org["slug"])
