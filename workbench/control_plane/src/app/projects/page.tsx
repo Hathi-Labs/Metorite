@@ -4751,7 +4751,8 @@ function ProjectsWorkspace() {
           if (useTaskStore.getState().selectedView === "done") void store.loadDone();
         });
       }
-      if (follow.reopenTaskId) void openTaskById(follow.reopenTaskId, isMyWorkId(app));
+      // The same task again, so the panel keeps its Back trail (task 7022).
+      if (follow.reopenTaskId) void openTaskById(follow.reopenTaskId, isMyWorkId(app), trail);
       // "Moved 4 tasks to Website relaunch" — the subtasks the move took
       // along are counted, from the server's answer.
       const moved = moveReceipt(

@@ -126,6 +126,7 @@ export function TaskHeaderRow({
             variant="ghost"
             size="icon-xs"
             icon="ArrowLeft"
+            className="shrink-0"
             aria-label={back.label}
             title={back.label}
             onClick={back.onBack}
