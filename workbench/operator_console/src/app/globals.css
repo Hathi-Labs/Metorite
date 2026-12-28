@@ -111,13 +111,13 @@
   --border: #dde1e8;
   --border-strong: #bcc3ce;
   --text: #161a21;
-  --muted: #4f5865;
+  --muted: #474f5c;
   --faint: #626b78;
 
   --accent: #2158d0;
   --accent-soft: rgba(33, 88, 208, 0.09);
   --accent-line: rgba(33, 88, 208, 0.3);
-  --danger: #b42a26;
+  --danger: #a82420;
   --danger-soft: rgba(180, 42, 38, 0.09);
   --danger-line: rgba(180, 42, 38, 0.32);
   --ok: #157f3a;

@@ -119,7 +119,10 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   Console's status + body verbatim (a refusal stays a refusal).
 - `src/app/page.tsx` — the customers list. `src/app/customers/[slug]/` — one customer.
   `load.ts` holds its reads. `HeadActs.tsx`, `SeatCount.tsx`, `Keys.tsx` and
-  `People.tsx` hold its acts. `src/app/forms/` takes a public form down.
+  `People.tsx` hold its acts. An act that takes something away goes in
+  `src/app/ui/Danger.tsx`, never in a row of people or in the head (task 7049).
+  `src/lib/dangerActs.ts` says which role sees it. Fences: `acts.test.ts` and
+  `dangerActs.test.ts`. `src/app/forms/` takes a public form down.
   `src/app/login/` — interim sign-in.
 - `src/app/login/page.tsx` — **ONE door at a time.** `usesSessions()` picks the
   path, and the gate refuses the interim cookie while `OPERATOR_IDENTITY_ENABLED`

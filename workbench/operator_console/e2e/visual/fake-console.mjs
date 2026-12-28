@@ -82,6 +82,7 @@ const byPath = new Map([
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
   ["/activity", { activity: [], next_cursor: null }],
   ["/operators", { operators: [] }],
+  ["/operators/session", { method: "session", actor: "demo.staff@example.com", role: "admin" }],
   ["/operators/elevate", { elevated: false, can_elevate: false, required: false }],
   ["/providers/spend", { rows: [] }],
   // Provider balance & health (2026-09-28). Shaped on the production outage:

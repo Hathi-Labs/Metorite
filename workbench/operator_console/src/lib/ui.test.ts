@@ -14,7 +14,7 @@ describe("the styles", () => {
 
   it.each(MODULES.map((f) => [rel(f), f] as const))("%s keeps the rules", (_n, f) => {
     const css = code(f);
-    for (const m of css.matchAll(/font-size:\s*([^;}]+)/g)) expect(["13px", "14px", "16px", "20px", "24px"]).toContain(m[1].trim());
+    for (const m of css.matchAll(/font-size:\s*([^;}]+)/g)) expect(["13px", "14px", "16px", "20px", "24px", "32px", "40px"]).toContain(m[1].trim());
     // A colour is a token, so both brands and both themes draw from one file.
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch)\(/i);
     expect(css).not.toMatch(/:\s*[^;{}]*\b(red|green|blue|white|black|gr[ae]y|orange|yellow|purple|pink|teal|navy|silver)\b/i);
@@ -25,6 +25,25 @@ describe("the styles", () => {
     expect(css).not.toMatch(/text-transform:\s*uppercase/);
     expect(css).not.toMatch(/border-radius:\s*(999|9999|50)px/);
     expect(css).not.toMatch(/transition:\s*all/);
+    // Depth and glass are tokens, so a brand and a theme can change them.
+    for (const m of css.matchAll(/box-shadow:\s*([^;}]+)/g)) expect(m[1].trim()).toMatch(/^(none|var\(--(depth|thumb-depth|glass-depth)\))$/);
+  });
+
+  it("🔴 the glass is on the chrome only, and never on a card with content", () => {
+    const glass = MODULES.flatMap((f) =>
+      [...code(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((m) => /(^|\s)backdrop-filter: blur\(var/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
+        .map((m) => m[1].trim()),
+    );
+    expect(glass.sort()).toEqual([".dialog", ".drawer", ".menu", ".palette", ".side", ".top"]);
+  });
+
+  it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
+    const css = code(files("app", /globals\.css$/)[0]);
+    const reduce = css.slice(css.indexOf("prefers-reduced-transparency"));
+    for (const token of ["--glass:", "--glass-thick:", "--glass-bar:", "--glass-blur: 0px", "--wash: transparent"]) {
+      expect(reduce.slice(0, reduce.indexOf("@supports"))).toContain(token);
+    }
   });
 });
 

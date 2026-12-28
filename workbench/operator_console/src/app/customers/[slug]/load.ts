@@ -15,6 +15,7 @@ import {
   listOrganizations,
   orgUsage,
   readActivity,
+  readOperatorSession,
   usageBreakdown,
   usageDaily,
   usagePeople,
@@ -39,6 +40,7 @@ import {
 import { priceFrom, type Price } from "@/lib/money";
 import { notServed, readPeopleUse, totalsBefore, type PeopleUse } from "@/lib/peopleUse";
 import { consoleQuery, rangeBefore, type UsageRange } from "@/lib/range";
+import { readWhoami, type Whoami } from "@/lib/whoami";
 import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { readBreakdown, type OrgUsageRow, type OrgUsageView, type UsageBreakdown, type UsageDay } from "@/lib/usage";
 
@@ -69,6 +71,8 @@ export type Customer = {
   days: Got<UsageDay[]>;
   breakdown: Got<UsageBreakdown>;
   acts: Got<StaffAct[]>;
+  /** Who reads the page, or null. It decides which acts show, and no more. */
+  who: Whoami | null;
   /** False: this Console does not serve the use, so there is no Usage tab. */
   hasUsage: boolean;
   /** Null: the Usage tab is not open, or there is none. */
@@ -113,6 +117,7 @@ export async function loadCustomer(
         () => null,
       )
     : Promise.resolve(null);
+  const me = readOperatorSession(d).catch(() => null);
   let res: Res[];
   try {
     res = await Promise.all([
@@ -153,6 +158,7 @@ export async function loadCustomer(
   });
   const staff = got(staffRes, staffEmails);
   const [peopleRes, earlier] = await Promise.all([people, before]);
+  const meRes = await me;
   // A read that failed is not "off": the tab stays, and it says so.
   const hasUsage = peopleRes === null || !notServed(peopleRes);
   const usage = got(usageRes, (b) => {
@@ -186,6 +192,7 @@ export async function loadCustomer(
           : staff.value === null
             ? { value: null, error: staff.error }
             : got(actRes, (b) => staffActs(b, staff.value, members.value.map((m) => m.email), now)),
+      who: meRes === null ? null : got(meRes, readWhoami).value,
       hasUsage,
       peopleUse:
         !onUsage || !hasUsage

@@ -117,7 +117,11 @@ describe("the Usage tab", () => {
     const els = await page("usage");
     expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
     expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage"]);
-    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({
+      value: { ...USE, before: { people: 2, perDay: 2, calls: 9 } }, error: null,
+    });
+    // The same read for the window before, of the same length.
+    expect(asked.filter((a) => a.startsWith("/admin/usage/people?from="))).toHaveLength(1);
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
     for (const tab of ["overview", "billing", "people"]) {

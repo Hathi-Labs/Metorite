@@ -73,6 +73,7 @@ export function Button({
   href,
   disabled,
   title,
+  name,
   end,
 }: {
   children: ReactNode;
@@ -84,6 +85,8 @@ export function Button({
   disabled?: boolean;
   /** Why it is off. `actionrow.test.ts` asks for it. */
   title?: string;
+  /** The accessible name, when the word alone does not name the target. */
+  name?: string;
   /** Push it to the end of its row. */
   end?: boolean;
 }) {
@@ -104,7 +107,7 @@ export function Button({
     );
   }
   return (
-    <button type={type} className={cls} onClick={onClick} disabled={disabled} title={title}>
+    <button type={type} className={cls} onClick={onClick} disabled={disabled} title={title} aria-label={name}>
       {inner}
     </button>
   );

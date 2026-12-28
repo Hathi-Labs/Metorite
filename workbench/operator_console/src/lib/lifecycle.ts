@@ -57,24 +57,27 @@ export type HeadAct = {
   icon: IconName;
   /** What happens, in at most ten words. */
   line: string;
+  /** It takes something away, so it lives in the Danger zone. */
   danger: boolean;
+  /** How to go back, for an act of the Danger zone. */
+  undo?: string;
   /** The person types the short ID first. */
   typed: boolean;
 };
 
 /** The words and the icon of one move, by its target and the state it leaves. */
-function detail(from: string, target: string): Pick<HeadAct, "icon" | "line" | "danger" | "typed"> {
+function detail(from: string, target: string): Pick<HeadAct, "icon" | "line" | "danger" | "typed" | "undo"> {
   if (target === "suspended") {
     // 🔴 Sign-in stays, so they can pay. "Blocks sign-in" was the misread that
     // three surfaces once had. `lifecycle.py` holds the truth.
-    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", danger: true, typed: false };
+    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", undo: "Resume makes the account active.", danger: true, typed: false };
   }
   if (target === "cancelled") {
     // A cancel opens the export window. It deletes nothing.
-    return { icon: "cancel", line: "They can still export. No data is deleted.", danger: true, typed: false };
+    return { icon: "cancel", line: "They can still export. No data is deleted.", undo: "Reinstate makes the account active.", danger: true, typed: false };
   }
   if (target === "deleted") {
-    return { icon: "delete", line: "Sign-in stops. Data stays until the purge.", danger: true, typed: true };
+    return { icon: "delete", line: "Sign-in stops. Data stays until the purge.", undo: "You cannot undo it.", danger: true, typed: true };
   }
   if (from === "trial" || from === "past_due") {
     return { icon: "confirm", line: "The account is active. It records no payment.", danger: false, typed: false };
