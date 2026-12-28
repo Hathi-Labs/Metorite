@@ -25,6 +25,7 @@ const READS_BRAND: Record<string, string> = {
   "app/ProductMark.tsx": "the logo",
   "app/ui/Sidebar.tsx": "the product name beside the logo",
   "app/NewCustomer.tsx": "the sign-in address of a new customer",
+  "app/customers/[slug]/HeadActs.tsx": "the product name, for the Core plan",
   "app/customers/[slug]/People.tsx": "make-owner and a seat for a new address are acts of the Aroh sign-in",
   "app/forms/CloseForm.tsx": "the address of a public form, as an example",
   "app/login/page.tsx": "the sign-in address of the customers",

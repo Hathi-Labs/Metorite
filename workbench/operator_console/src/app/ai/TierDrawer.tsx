@@ -120,7 +120,7 @@ export default function TierDrawer({
                 </Button>
               </span>
             )}
-            <Button kind="main" icon="confirm" disabled={busy || !dirty} onClick={save}>
+            <Button kind="main" icon="confirm" disabled={busy || !dirty} title={dirty ? undefined : "Nothing changed"} onClick={save}>
               Save
             </Button>
           </>
