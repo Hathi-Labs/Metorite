@@ -3,7 +3,9 @@
 <!-- ste-tier: strict -->
 
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
-`32b2d9c487`.** Task **7027** (OPC-PK-0), epic 2253. No slice is built.
+`32b2d9c487`.** Task **7027** (OPC-PK-0), epic 2253. No slice is on `main`.
+
+**OPC-PK-1a is in build on branch `opc-pk-1a-7028`.** This spec merges before it.
 The board holds the state of each slice, so read the task and not this line.
 
 **Decided by Ishaan for Aroh on 2026-12-28 (D278).** The amendment of D70 and
@@ -712,13 +714,36 @@ mail to one address.
 | The config | The function takes a config object. It reads no env. `CC/operator_passkey_config.py` builds the object in OPC-PK-1b |
 | The database | The task holds no database connection while it sends (S1 of the second audit) |
 | The recipient | One address. No list, no display name, no line break |
-| Time limits | 10 seconds to connect, 30 seconds for the send |
+| Time limits | 10 seconds to connect. 30 seconds for the whole send, for both transports. A server that sends one byte at a time does not extend it |
 | When it runs | After the HTTP answer, in a background task (§10) |
 | A failed send | One log line and one record, `operator.code_send_failed`, with no code in them. The person asks for a new code |
+| The failure log line | Its message text holds the transport and a safe reason. It holds no key, no address and no text of the mail |
+| The errors | `send_text_mail` raises only `MailRefused`, `MailSendFailed` or `MailNotConfigured` |
 | New packages | None. `httpx` is in the Console's `pyproject.toml` |
 
 **This is the first mail seam of the Console plane, and the only one.** A
-later mail of the Console uses this module.
+later mail of the Console uses this module. Today it sends the sign-in code
+only. The alert of DEF-7 stays a log line (§17).
+
+**The limit of 30 seconds has 2 tests.** MAIL
+`test_a_slow_relay_does_not_hold_the_send_past_the_limit` covers `smtp`. MAIL
+`test_a_slow_resend_answer_does_not_hold_the_send_past_the_limit` covers
+`resend`. Each one uses a server that sends one byte at a time.
+
+**What `MailConfig` refuses.**
+
+- A key, a user or a password with white space at an end.
+- An encoded word (`=?`) in an address, in the subject or in the brand name.
+- A field of a wrong type. The port is a number, and not text.
+
+**OPC-PK-1b converts each env value before it builds the config.** The port
+becomes a number there. So `MailConfig` gets typed values, and it converts
+nothing.
+
+**Two notes for OPC-PK-1b.**
+
+1. The first test send must prove that Resend accepts a quoted display name in `from`.
+2. OPC-PK-1b adds its file to the permitted importers of `operator_mail`. The fence is MAIL `test_only_permitted_files_import_the_sender`.
 
 **The background task and the pool.** The task first sends the mail, with no
 connection. Then it takes a connection, writes the record, and gives the
@@ -1255,7 +1280,14 @@ More, from the second audit:
 73. The mail function takes a config object, and reads no env.
 74. `packages/AGENTS.md` names the seam where lines 202 and 203 name the store and the limits.
 75. The 3 fences of the slice row pass: the engine seam, the dependency boundary, the record source.
-76. `uv run ruff check` and `uv run mypy` pass on each changed Python file.
+76. `uv run ruff check` passes on each changed Python file.
+98. `uv run mypy` gives 0 errors on the 2 new modules.
+99. The mypy error count does not rise over `main` for these files: `email_otp.py`, `gateway/routes/email_otp.py`, and the 3 live test files.
+100. Each name that moved to the seam has an explicit re-export in `email_otp.py`.
+101. `MailConfig` refuses white space at an end of a key, a user or a password. It refuses an encoded word, and a field of a wrong type.
+102. `send_text_mail` raises only `MailRefused`, `MailSendFailed` or `MailNotConfigured`.
+103. The failure log line holds the transport and a safe reason in its message text.
+104. The 2 cases of the 30 seconds pass: a slow relay, and a slow Resend answer.
 77. A new static fence has its line in `tests/fences.json`, and `scripts/sort_fence_lists.py` sorted the file.
 
 **OPC-PK-1b**
@@ -1291,6 +1323,9 @@ More, from the second audit:
 84. The Console reads `X-Operator-Client-IP` only from a loopback peer, and counts an IPv6 address by its /64.
 85. The unit file and the release script start the Console with `--host 127.0.0.1`.
 86. A `try` row does not count as a send.
+105. The config builder converts each env value. The port is a number before `MailConfig` gets it.
+106. The first test send proves that Resend accepts a quoted display name in `from`.
+107. The file of OPC-PK-1b is in the permitted importers of `operator_mail`, and the fence passes.
 
 **OPC-PK-2a-i**
 
@@ -1494,6 +1529,11 @@ task. `work_plan.md` §6, entry "WS-31 / CP-12", holds the same list.
 | 7018 | OPC-ID-9b, the scope | Unchanged. Route 9 gets the scope class `global` in the matrix test |
 | 7019 | OPC-ID-9c, the screens | **Changed, small.** Team, Staff also shows the passkey state and Reset. Build it after OPC-PK-2b, in the same files |
 | 7020 | Demo D | **Changed, small.** The staff of the walk sign in with a passkey |
+
+**DEF-7 of `operator_identity_and_access.md` stays.** It says that the
+Console logs the break-glass alert and sends no mail. OPC-PK-1a adds the
+mail seam of the Console plane, for the sign-in code only. The alert still
+stays in the log.
 
 Demo A (task 6970) also changes: Ishaan signs in with a passkey, and not with
 Google. Tasks 708, 709 and 712, of the Metorite console, stay with Vijay.

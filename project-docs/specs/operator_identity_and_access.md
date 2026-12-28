@@ -1327,6 +1327,10 @@ Any one of these, and the recommendation above is no longer enough:
 | **DEF-6** | **Tamper-evident audit storage**, off-box and append-only | The first external audit. Today `control_audit` sits in the same database an admin can reach |
 | **DEF-7** | **Mailing the break-glass alert to `OPERATOR_ALERT_EMAIL`** | ⚠️ **CP-12e logs a WARNING instead, deliberately.** The Resend seam lives in the GATEWAY (`routes/email_otp.py`), and reaching across a service boundary for one message would put a second email seam inside the Console. The log line is the durable record and the thing an alert rule fires on. The trigger is **log alerting existing at all** — until something watches the Console's logs, mail from the Console would be the only alerting we have, which is worse than one place to look |
 
+**DEF-7 after D278 (2026-12-28).** OPC-PK-1a of `operator_passkey_signin.md` adds
+the mail seam of the Console plane, `operator_mail.py`. It sends the sign-in
+code only. The alert of DEF-7 still stays in the log.
+
 ---
 
 ## 10. Owner-gate register
