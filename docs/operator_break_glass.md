@@ -59,6 +59,8 @@ with 2 when it is not.
 
 One case is between the two. "The write was accepted, and the read-back failed"
 means that the change is probably there, and the script exits with 3.
+An answer that is not from the Console, for example a page of a proxy, does the
+same.
 
 1. Copy the line for the task. The script prints it in this case too.
 2. Read the state in **Team**, **Staff**, or run the command again.
@@ -185,7 +187,7 @@ who gave the role the first time. If you did not expect that line, do this case.
    | It names a setting that starts with `OPERATOR_` | The Console answered 503. A setting is empty, unknown or against another one | The setting in the text |
    | "The customer console is not configured" | The console app has no address of the Console | `CUSTOMER_CONSOLE_URL` of the console app |
    | "You are not on the operator registry" | The Console answered 403 | The next paragraph |
-   | "not a platform operator" | The Console answered 401. It did not trust the sign-in token | `OPERATOR_GOOGLE_CLIENT_ID`: the Console and the console app must hold the same value |
+   | "not a platform operator" | The Console answered 401. It did not trust the sign-in token | The table after the next paragraph |
 
    A 403 names no setting, and the text is the same for each cause. If a person
    who is active in **Team**, **Staff** gets it, check these settings of the Console:
@@ -195,6 +197,18 @@ who gave the role the first time. If you did not expect that line, do this case.
      Microsoft directory, check `OPERATOR_ENTRA_TENANT_ID`.
    - `OPERATOR_ADMISSION_MODE`: only the mode `directory`, the default, reads
      the settings above.
+
+   A 401 names no setting too. The Console and the console app each hold a copy
+   of these settings, and the two copies must be equal:
+
+   | `OPERATOR_TOKEN_SOURCE` | Compare |
+   |---|---|
+   | `google` | `OPERATOR_TOKEN_SOURCE` and `OPERATOR_GOOGLE_CLIENT_ID` |
+   | `supabase`, or no value | `OPERATOR_TOKEN_SOURCE`, `OPERATOR_SIGNIN_PROVIDER` and `OPERATOR_SUPABASE_URL` |
+
+   If they are equal, the Console possibly cannot reach Google or Supabase. Check
+   the network of the box. The log line `operator.signin_refused` does not name
+   the cause.
 
 2. Unset `OPERATOR_IDENTITY_ENABLED` where §3 step 1 says. Then release, or
    restart `acb-operator-console`.
@@ -278,8 +292,9 @@ the log of `acb-operator-console`:
 
 - `operator.staff_secret_refused`: one for each wrong secret.
 - `operator.staff_secret_limited`: one for each wrong secret over the limit.
-- `operator.staff_cookie_refused`: a wrong secret in the cookie, at most one in
-  a minute. An old cookie after a change of the secret does this too.
+- `operator.staff_cookie_refused count=<n>`: wrong secrets in the cookie. It
+  comes for the 1st, the 10th, the 100th and so on in a minute. A small number is
+  an old cookie after a change of the secret. A large number is a guess.
 
 A correct staff secret always passes. So the limit is an alarm and not a wall,
 and the secret must be long and random.

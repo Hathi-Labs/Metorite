@@ -11,11 +11,11 @@ import s from "./login.module.css";
 // validates it and sets an httpOnly cookie.
 //
 // ⚠️ **This is F1, F2, F5 and F6 all at once, and it is still what runs.** One
-// passphrase admits everybody, the cookie holds the passphrase itself, removing
-// one person means changing the secret for the whole team, and the limit on a
-// guess (`lib/staffLimit.ts`) raises an alarm and stops nobody. It stays only until the owner finishes H-54 and flips
-// `OPERATOR_IDENTITY_ENABLED`. Deleting it before that would lock the team out
-// of a live console — the order is in H-56.
+// passphrase admits everybody, and the cookie holds the passphrase itself. To
+// remove one person, the whole team changes the secret. The limit on a guess
+// (`lib/staffLimit.ts`) raises an alarm and stops nobody. It stays only until
+// the owner finishes H-54 and flips `OPERATOR_IDENTITY_ENABLED`. Deleting it
+// before that would lock the team out of a live console: the order is in H-56.
 
 /** `main`: this is the strongest door that is on, so it holds the one main
  *  button of the page (D71.4). */

@@ -37,6 +37,14 @@ export const dynamic = "force-dynamic";
 
 type Body = { secret?: string; access_token?: string };
 
+// Anybody can post here, so a value that is not a string is no value. A number
+// in `secret` was a 500 (task 7021).
+async function readBody(request: Request): Promise<Body> {
+  const raw = ((await readJsonBody(request)) ?? {}) as Record<string, unknown>;
+  const words = (v: unknown) => (typeof v === "string" ? v : undefined);
+  return { secret: words(raw.secret), access_token: words(raw.access_token) };
+}
+
 // GET → who am I, per the Console (method, actor, role). Always for the
 // CALLER: the Console reads the operator from the session it was handed.
 export async function GET(): Promise<Response> {
@@ -44,7 +52,7 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const body = (await readJsonBody(request)) as Body;
+  const body = await readBody(request);
   const jar = await cookies();
 
   if (usesSessions()) {

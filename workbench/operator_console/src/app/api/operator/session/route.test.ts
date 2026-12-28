@@ -231,6 +231,13 @@ describe("POST on the interim path", () => {
       expect(await guess("nope")).toBe(401);
     });
 
+    it("a value that is not a string is a 401, and not a 500", async () => {
+      for (const body of [null, 5, [], { secret: 5 }, { secret: [SECRET] }, { secret: {} }]) {
+        expect((await post(body)).status).toBe(401);
+      }
+      expect(lines).toEqual([]);
+    });
+
     it("an empty secret is not a guess", async () => {
       for (const body of [{}, { secret: "" }, { secret: "  " }]) {
         for (let i = 0; i < 6; i++) expect((await post(body)).status).toBe(401);
@@ -247,16 +254,22 @@ describe("POST on the interim path", () => {
       expect(await guess(SECRET)).toBe(200);
     });
 
-    it("a guess in the staff cookie leaves a line, once a minute, and does not count", async () => {
+    it("a guess in the staff cookie leaves few lines with the number, and takes no place", async () => {
       jar.set(STAFF_COOKIE, "nope");
       for (let i = 0; i < 9; i++) {
         expect(await gate()).toMatchObject({ ok: false });
         expect((await staffSession()).ok).toBe(false);
       }
-      expect(lines).toEqual(["operator.staff_cookie_refused"]);
+      expect(lines).toEqual([
+        "operator.staff_cookie_refused count=1",
+        "operator.staff_cookie_refused count=10",
+      ]);
+      for (let i = 0; i < 82; i++) await gate();
+      expect(lines.at(-1)).toBe("operator.staff_cookie_refused count=100");
       now += 60_000;
       await gate();
-      expect(lines).toHaveLength(2);
+      expect(lines).toHaveLength(4);
+      expect(lines.at(-1)).toBe("operator.staff_cookie_refused count=1");
       expect(await guess("nope")).toBe(401);
 
       // No cookie and the correct cookie leave nothing.
@@ -265,7 +278,8 @@ describe("POST on the interim path", () => {
       await gate();
       jar.set(STAFF_COOKIE, SECRET);
       expect(await gate()).toEqual({ ok: true });
-      expect(lines).toHaveLength(3);
+      // The fourth came from the wrong secret at the door.
+      expect(lines).toHaveLength(5);
     });
   });
 

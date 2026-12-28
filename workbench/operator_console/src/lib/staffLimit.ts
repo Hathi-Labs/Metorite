@@ -19,13 +19,13 @@
 export const WINDOW_MS = 60_000;
 export const WRONG_SECRETS_ALLOWED = 5;
 
-type Marks = { wrong: number[]; cookieLoggedAt: number | null };
+type Marks = { wrong: number[]; cookie: { since: number; count: number } | null };
 
 const KEY = Symbol.for("metorite.operator.staffLimit");
 const store = globalThis as unknown as { [KEY]?: Marks };
 
 function marks(): Marks {
-  return (store[KEY] ??= { wrong: [], cookieLoggedAt: null });
+  return (store[KEY] ??= { wrong: [], cookie: null });
 }
 
 /** Forget each mark. For tests. */
@@ -37,8 +37,8 @@ export function resetStaffLimit(): void {
  * Count one wrong secret at the sign-in door, and write its log line.
  * True means: over the limit, so answer 429.
  *
- * A call over the limit does not count again. So the bucket opens one minute
- * after the last counted secret, and a loop cannot hold it shut.
+ * A call over the limit does not count again. So each place opens one minute
+ * after the secret that took it, and a loop cannot hold the bucket shut.
  */
 export function wrongStaffSecret(now: number = performance.now()): boolean {
   const m = marks();
@@ -53,15 +53,21 @@ export function wrongStaffSecret(now: number = performance.now()): boolean {
 }
 
 /**
- * Log a wrong secret in the staff COOKIE, at most once a minute.
+ * Log wrong secrets in the staff COOKIE: the 1st, the 10th, the 100th and so on
+ * in a minute, with the number in the line.
  *
  * Each gated route and page compares that cookie, so it is a door for a guess
- * too. It does not count: an old cookie after a change of the secret is no
- * guess, and a page that polls would send it many times.
+ * too. It takes no place in the bucket: an old cookie after a change of the
+ * secret is no guess, and a page that polls sends it many times. The number
+ * tells the two apart, and the steps keep the log small.
  */
 export function wrongStaffCookie(now: number = performance.now()): void {
   const m = marks();
-  if (m.cookieLoggedAt !== null && now - m.cookieLoggedAt < WINDOW_MS) return;
-  m.cookieLoggedAt = now;
-  console.warn("operator.staff_cookie_refused");
+  if (!m.cookie || now - m.cookie.since >= WINDOW_MS) {
+    m.cookie = { since: now, count: 0 };
+  }
+  const count = ++m.cookie.count;
+  if (/^10*$/.test(String(count))) {
+    console.warn(`operator.staff_cookie_refused count=${count}`);
+  }
 }

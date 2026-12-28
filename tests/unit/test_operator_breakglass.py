@@ -646,7 +646,7 @@ def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
     assert code == 2 and "no live key" in err
 
 
-@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list"])
+@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list", "a bad row"])
 @pytest.mark.parametrize("command", ["add", "promote", "reactivate"])
 def test_an_accepted_write_with_no_read_back_is_not_refused(
     rescue, client, eng, monkeypatch, command, fault
@@ -666,7 +666,8 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
                 raise httpx.ReadTimeout("slow")
             if fault != "500":  # a 200 that the Console did not write (task 7021)
                 return httpx.Response(200, text={
-                    "a page": "<html>wait</html>", "a list": "[]", "no list": "{}"}[fault])
+                    "a page": "<html>wait</html>", "a list": "[]", "no list": "{}",
+                    "a bad row": '{"operators": [{}]}'}[fault])
             return httpx.Response(500, text="boom")
         answer = real(method, path, **kw)
         if method != "GET":
@@ -681,6 +682,37 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
     # The line for the task is there, with the address and the reason.
     assert f"{command}: {email}" in out and "Google is down" in out
     assert _state(eng, email) == ("admin", "active")
+
+
+@pytest.mark.parametrize("command", ["add", "promote", "reactivate", "suspend", "revoke-key"])
+def test_a_write_with_an_answer_that_nobody_can_read_is_not_refused(
+    rescue, client, eng, monkeypatch, command
+):
+    """Task 7021. A proxy can answer 200 with a page after the write landed."""
+    slug = _org(eng)
+    if command == "add":
+        argv, typed = ("--email", "new@fracktal.in", "--role", "admin"), "new@fracktal.in"
+    elif command in ("promote", "reactivate"):
+        status = "active" if command == "promote" else "deactivated"
+        typed = _person(eng, "viewer", status=status)[0]
+        argv = ("--email", typed, *(("--role", "admin") if command == "promote" else ()))
+    elif command == "suspend":
+        argv, typed = ("--org", slug), slug
+    else:
+        made = client.post("/keys", headers=KEY, json={"org_slug": slug, "label": "t"}).json()
+        typed = made["prefix"]
+        argv = ("--org", slug, "--prefix", typed)
+    real = client.request
+
+    def request(method, path, **kw):
+        answer = real(method, path, **kw)
+        return answer if method == "GET" else httpx.Response(200, text="<html>wait</html>")
+
+    monkeypatch.setattr(client, "request", request)
+    code, out, err = rescue(command, *argv, typed=typed)
+    assert code == 3 and "refused:" not in err and "done:" not in out
+    target = f"the customer {slug}" if "--org" in argv else typed
+    assert f"{command}: {target}, accepted and not read back. Reason: Google is down" in out
 
 
 def test_the_script_refuses_before_any_write(rescue, eng):

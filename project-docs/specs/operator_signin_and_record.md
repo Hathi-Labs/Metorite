@@ -488,7 +488,8 @@ path. This plan makes it loud, and then takes it out of daily use.
 7. The console app limits a wrong staff secret in the same way, and writes a
    log line. It has no database, and OPC-ID-8 removes the staff secret.
    OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not. A wrong
-   secret in the staff cookie writes a line too, at most one in a minute.
+   secret in the staff cookie writes a line too: the 1st, the 10th, the 100th
+   and so on in a minute, with the number.
 
 ### 5.3 The gate before step 3 and step 4
 
