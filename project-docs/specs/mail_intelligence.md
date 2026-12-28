@@ -496,14 +496,24 @@ The limits of a slow file:
 4. A place that no such mail uses goes back to new mail. New mail always has 1 place, so a batch of 1 place reads new mail first. The late mail (MIQ-9i) keeps its 2 places.
 5. The order in the batch is new mail, then the mail whose clock is over, then the late mail. When the member turns Insights off during the batch, the job stops before the next mail. That mail keeps its clock and its tries.
 
-One read ends most of these waits. A slow file closes the mail (MIQ-9r). Each other counted fault adds a try and clears the clock. The slice makes no new model call, because each mail only gets its read earlier.
+6. **A mail whose turn ended in a fault that adds no try leaves its place for 1 hour.** Such a fault is a 401, 403 or 429 of a file, or a 402, 403 or 429 of the extraction. The mail keeps its clock and its tries, and it stays out of the third read only. The order of new mail and of late mail does not change.
+7. **The memory of point 6** is a small dict of the process, with the mailbox and the id of the mail, for at most 1,000 mails. When a read of the mail ends well, its entry goes. A refusal of the screen, a cool-down and a reader with no free slot make no entry. Such a fault comes before the work of the mail, and it can hit each mail of the organization.
+
+One read ends most of these waits. A slow file closes the mail (MIQ-9r). Each other counted fault adds a try and clears the clock.
+
+**The cost.** For most mails the slice makes no new model call, because the mail only gets its read earlier. A mail whose extraction is refused is the exception. Each round then pays for a screen, and for the extractions before the refusal. The bound is 24 rounds a day for each such mail and each process. The gateway runs as one process, and the backfill script is a second one. A restart costs one more round.
 
 The limits of MIQ-9t:
 
 - A late file whose clock is over still waits in the queue of the late files. The stored facts stay, so the harm is smaller.
 - After a try, the clock is empty. The mail then goes back to its place by date, and the second try can come weeks later.
 - ⚠️ A mail of yesterday that no batch reached is last too, because the backlog goes oldest first. This happens when the calls of a day were not enough. MIQ-9t does not change it.
-- A slow file that is in its pause can hold a place for 1 hour at a time. A fault that does not run the clock, such as the status 403 for one file, adds no try. Such a mail holds its place until the fault ends, and 2 such mails hold both places.
+- A slow file that is in its pause can hold a place for 1 hour at a time.
+- A fault that does not run the clock, such as the status 403 for one file, adds no try. So the mail never leaves the queue by itself. It takes a place 1 time in each hour, and not in each cycle.
+- ⚠️ The bound is for one mail. The next mail takes the free place. When a refusal of the extraction hits more than 24 such mails of a mailbox, each cycle can pay for 2 screens, or 576 a day. The daily calls stay the limit.
+- ⚠️ A provider can refuse each file of a mailbox, such as after a lost sign-in. Each mail that had its turn then waits up to 1 hour more after the repair. That is at most 24 mails of a mailbox, because each cycle takes 2.
+- When each pending mail fits in one batch, the job reads such a mail in each cycle, as before this slice.
+- ⚠️ The mail that the job reads first gives the date of an order. A waited mail can repeat an order of an older mail that is not read yet. The order then counts in the month of the waited mail. It still counts once.
 - A batch that stops early, at the daily cap or at `max_calls`, can stop before these mails.
 - 10 mails of today that wait still hold the backlog back, for at most 24 hours.
 
@@ -518,7 +528,7 @@ The limits of MIQ-9t:
 7. A batch of 1 place reads new mail first.
 8. Above 50 % of the daily calls, a mail that waits and is older than 24 hours is not read.
 9. A mail that waits in Junk, a mail of another mailbox and a mail in `skip_ids` get no place.
-10. The third read takes less than 100 ms on 56,000 mails, with and without statistics. **Advisory: measured on 2026-12-28, with no fence.** One mailbox of 56,000 unread mails with short texts, on the scratch database, with JIT off. A filter skips 60 % of the mails. The first time is the first read after a change of the data, and the range is the next 4 reads. The last column is `EXPLAIN ANALYZE`.
+10. The third read takes less than 100 ms on 56,000 mails, with and without statistics. **Advisory: measured on 2026-12-28, with no fence.** One mailbox of 56,000 unread mails with short texts, on the scratch database, with JIT off. The reads ran as the app role of the tests, which is no owner and cannot bypass row level security. FORCE ROW LEVEL SECURITY was on for each table of the read. A filter skips 60 % of the mails. The first time is the first read after a change of the data, and the range is the next 4 reads. The last column is `EXPLAIN ANALYZE`.
 
     | Mails with a clock that is over | Statistics | The third read | Execution time |
     |---|---|---|---|
@@ -534,6 +544,10 @@ The limits of MIQ-9t:
     The 747 ms is the first read of the whole test, right after the import of the rows. The read of new mail took 64 to 136 ms on the same data. So the third read adds about 10 to 25 ms to a batch. When a batch holds each pending mail, the job does not send it.
 11. The log line `email.insights.batch` gives `waited`, the number of the read mails whose clock is over. It is a count only.
 12. The choice "off" stops a mail that waits, before the batch and during it (task 6933). The mail keeps its clock and its tries, and a later "on" reads it.
+13. 3 mails wait, and the provider refuses a file of 2 of them with 401, 403 or 429. The next batch reads the third. After 1 hour the 2 come back, with their clocks and with no try. After a good read their entries are gone.
+14. The same for a 402, 403 or 429 of the extraction. Each such mail costs 1 screen and 1 refused call in the hour, and not in each cycle.
+15. A refusal of the screen, a cool-down and a busy reader make no entry. The next batch reads the same mails.
+16. The normal read keeps such a mail. A mail whose clock still runs makes no entry. The memory holds at most 1,000 mails, and one mailbox does not see the entries of another.
 
 **The form of the late query.** Each of its two lists of mails is a hash, so no plan compares each file with each mail. These other forms were slow in one case each:
 
@@ -1446,7 +1460,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9q | 2 | The answer names the mails that have more files than the job reads at one time (§6.2). The read of every file is not in this slice | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5179).** AGENT-SAFE, with no migration. No flip of its own. The read of more files waits for the owner (task 6899) | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_insights_job.py` | A mail with 5 orders in 5 PDFs gives a total of 3 orders, and the answer names the mail with 5 files. No row and no sum changes. The names follow the owner scope and each filter. No subject, sender or file name is in the answer. A fault gives an error, never "no such mail" | MIQ-9i, MIQ-9p | 6740 |
 | MIQ-9r | 2 | A file that the reader could not finish makes the mail wait, and after 24 hours it costs only its own facts (§5.1a, D-EM-81) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-27 (PR 5188).** AGENT-SAFE, with no migration. No flip of its own. A second read of the old mails is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_attachment_child.py` | An order in a PDF that is too slow on a busy server is in the total after the server has time. A PDF that is always too slow costs its own order only. The answer names the mail while it waits and after the job gave up. The words of the chat and the viewer do not change | MIQ-9i, MIQ-9l, MIQ-9q | 6910 |
 | MIQ-9s | 2 | The answer of a period names each mailbox whose imported mail starts later (§6.2, D-EM-82) | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5208).** AGENT-SAFE, with no migration. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_import_floor.py` | A period before the start gives one line with the day, and a period inside gives none. All inboxes names each mailbox that starts later. An open import never counts as complete. The names follow the owner scope. With no dates the answer is the one of before | MIQ-9c, MIQ-9d | 6572 |
-| MIQ-9t | 2 | A new mail whose wait of 24 hours is over gets 2 of the 10 places of a batch, so a large backlog does not hold it back for weeks (§5.1a) | HIGH (the order decides which mail makes a fact first, so it can change a total of money) | **Built 2026-12-27, in review.** AGENT-SAFE, with no migration. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | The 12 points of MIQ-9t in §5.1a. A mail with a slow file and a backlog in front of it is closed by the next batch after its 24 hours. New mail, late mail and the mail that waits each get a part of a batch | MIQ-9i, MIQ-9r | 6916 |
+| MIQ-9t | 2 | A new mail whose wait of 24 hours is over gets 2 of the 10 places of a batch, so a large backlog does not hold it back for weeks (§5.1a) | HIGH (the order decides which mail makes a fact first, so it can change a total of money) | **Built 2026-12-27, in review.** AGENT-SAFE, with no migration. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | The 16 points of MIQ-9t in §5.1a. A mail with a slow file and a backlog in front of it is closed by the next batch after its 24 hours. New mail, late mail and the mail that waits each get a part of a batch | MIQ-9i, MIQ-9r | 6916 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 

@@ -4568,8 +4568,21 @@ class TestAMailThatWaitedBehindABacklog:
         """*w* with a screen that finds no finance. So each mail costs one screen,
         and ``w.model.screens`` is the order of the batch."""
         self._flag(monkeypatch, "")
+        monkeypatch.setattr(job, "_waited_faults", {}, raising=False)
         w.model = Model(monkeypatch, screen=frozenset())
         return w
+
+    @staticmethod
+    def _hour() -> None:
+        """One hour goes by for each mail that left its place."""
+        for key in getattr(job, "_waited_faults", {}):
+            job._waited_faults[key] -= job.FAULT_PAUSE_SECONDS + 1
+
+    @staticmethod
+    def _http(status: int) -> Exception:
+        exc = Exception("http")
+        exc.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        return exc
 
     @staticmethod
     def _read(w) -> list[str]:
@@ -4637,7 +4650,7 @@ class TestAMailThatWaitedBehindABacklog:
     @pytest.mark.parametrize(("new", "waited", "late", "read"), [
         (12, 2, 2, (6, 2, 2)), (12, 4, 0, (8, 2, 0)), (12, 0, 4, (8, 0, 2)),
         (5, 6, 2, (5, 3, 2)), (3, 2, 1, (3, 2, 1)), (0, 12, 2, (0, 8, 2)),
-        (7, 1, 3, (7, 1, 2))])
+        (7, 1, 3, (7, 1, 2)), (8, 1, 2, (7, 1, 2))])
     async def test_three_kinds_share_one_batch(self, m, new, waited, late, read):
         """5 and 6: an unused place goes to another kind, and no mail comes twice."""
         news = self._many(m, new, late=False)
@@ -4746,3 +4759,125 @@ class TestAMailThatWaitedBehindABacklog:
                      "WHERE account_id = CAST(:a AS uuid)", a=m.box.aid)
         await self._run(m)
         assert mid in self._read(m)
+
+    @pytest.mark.parametrize("status", [401, 403, 429])
+    async def test_a_file_fault_with_no_clock_leaves_its_place(self, m, monkeypatch, status):
+        """13: such a fault adds no try and keeps the clock. The mail leaves its place
+        for one hour, so the third mail is read."""
+        old, waited = self._many(m, 46, late=False), self._waited(m, 3)
+        bad = [self._add_file(m, mid) for mid in waited[:2]]
+        answers, broken = att_mod._bytes_of_row, [True]
+
+        async def _refuses(db, row, **kw):
+            got = await answers(db, row, **kw)
+            if broken[0]:
+                raise self._http(status)
+            return got
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _refuses)
+        clocks = [_busy_since(m.p.admin_engine, mid) for mid in waited[:2]]
+        stats = await self._run(m)
+        assert (stats.busy, stats.stopped, m.fetched) == (2, None, bad)
+        assert self._read(m) == old[:8]
+        await self._run(m)
+        assert self._read(m) == [*old[8:17], waited[2]] and m.fetched == bad
+        await self._run(m)
+        assert self._read(m) == old[17:27] and m.fetched == bad
+        self._hour()  # The two come back, and the provider still refuses.
+        assert (await self._run(m)).busy == 2 and m.fetched == bad * 2
+        for mid, clock in zip(waited[:2], clocks, strict=True):
+            assert _row(m.p.admin_engine, mid).insights_tries == 0
+            assert _busy_since(m.p.admin_engine, mid) == clock
+        self._read(m)
+        self._hour()
+        broken[0] = False
+        await self._run(m)
+        assert self._read(m)[-2:] == waited[:2] and job._waited_faults == {}
+
+    @pytest.mark.parametrize("status", [402, 403, 429])
+    async def test_a_refusal_of_stage_2_pays_one_screen_each_hour(self, m, monkeypatch, status):
+        """14: the screen is paid before the refusal. So the same mail must not come
+        back in each cycle."""
+        from acb_llm.routed import RoutedRefusal
+
+        self._many(m, 60, late=False, body="Hello.")
+        waited = self._waited(m, 3, body="Refused.")
+        m.model.screen_answer = frozenset({"finance"})
+        real, refused = email_core._llm_json, []
+
+        async def _llm(name, messages, **kw):
+            if "Refused." in messages[-1]["content"]:
+                refused.append(1)
+                raise RoutedRefusal(status, "x")
+            return await real(name, messages, **kw)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+
+        def _rounds() -> list[int]:
+            got = [s["message_id"] for s in m.model.screens]
+            return [got.count(mid) for mid in waited]
+        for want in ([1, 1, 0], [1, 1, 1], [1, 1, 1], [1, 1, 1]):
+            await self._run(m)
+            assert _rounds() == want and len(refused) == sum(want)
+        self._hour()
+        await self._run(m)
+        assert _rounds() == [2, 2, 1] and len(refused) == 5
+        assert all(_row(m.p.admin_engine, mid).insights_tries == 0 for mid in waited)
+
+    @pytest.mark.parametrize("why", ["screen", "no-call", "reader"])
+    async def test_a_fault_of_the_organization_keeps_the_places(self, m, monkeypatch, why):
+        """15: with no credits, a cool-down or no free reader, the mail had no turn. So
+        nobody leaves a place, and the next batch reads the same mails."""
+        self._many(m, 24, late=False)
+        waited = self._waited(m, 3)
+        with monkeypatch.context() as patch:
+            if why == "reader":
+                for mid in waited:
+                    self._add_file(m, mid)
+
+                async def _busy(*_a, **_k):
+                    return attachment_tools._BUSY
+                patch.setattr(attachment_tools, "parse_bounded", _busy)
+            else:
+                m.model.screen_answer = None
+                patch.setattr(decide_features, "last_no_answer",
+                              lambda: "HTTP 402" if why == "screen" else "cooldown")
+            assert (await self._run(m)).busy == (2 if why == "reader" else 10)
+            assert job._waited_faults == {}
+        m.model.screen_answer = frozenset()
+        self._read(m)
+        await self._run(m)
+        assert self._read(m)[-2:] == waited[:2]
+
+    @pytest.mark.parametrize("hours", [25, 23])
+    async def test_the_order_of_new_mail_does_not_change(self, m, monkeypatch, hours):
+        """16: when each pending mail fits in the batch, the job reads it in each cycle,
+        as before. A mail whose clock still runs has no place to leave."""
+        old = self._many(m, 2, late=False)
+        [mid] = self._waited(m, 1, hours=hours)
+        fid = self._add_file(m, mid)
+
+        async def _refuses(_db, row, **_kw):
+            m.fetched.append(str(row.id))
+            raise self._http(403)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _refuses)
+        for n in (1, 2, 3):
+            await self._run(m)
+            assert m.fetched == [fid] * n
+        assert self._read(m) == old
+        assert list(job._waited_faults) == ([(m.box.aid, mid)] if hours == 25 else [])
+
+
+def test_the_waited_faults_of_the_process(monkeypatch):
+    """``email-insights-job-waited``, with no database: the key, the hour, the bound."""
+    monkeypatch.setattr(job, "_waited_faults", {})
+    for n in range(999):
+        job._leave_place("a", str(n))
+    job._leave_place("a", "0")  # A new fault of an old mail.
+    job._leave_place("b", "b1")
+    job._leave_place("b", "b2")
+    assert len(job._waited_faults) == 1_000
+    assert ("a", "1") not in job._waited_faults and ("a", "0") in job._waited_faults
+    assert job._left_places("b") == {"b1", "b2"} and "b1" not in job._left_places("a")
+    job._waited_faults["b", "b1"] -= job.FAULT_PAUSE_SECONDS - 60
+    assert job._left_places("b") == {"b1", "b2"}
+    job._waited_faults["b", "b1"] -= 61
+    assert job._left_places("b") == {"b2"}
