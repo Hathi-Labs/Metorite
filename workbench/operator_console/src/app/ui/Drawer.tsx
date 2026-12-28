@@ -3,7 +3,7 @@
 // A panel over the end of the page, to read or edit one row while the list
 // stays in place. Mount it to open it, the same as `Dialog`.
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Button, IconButton } from "./Button";
 import { useModal } from "./modal";
@@ -38,6 +38,11 @@ export function Drawer({
     else onClose();
   };
   const ref = useModal(shut, "panel");
+  // The fields were off during the save, so the focus fell out of the panel.
+  // Without it, Escape goes past our own question.
+  useEffect(() => {
+    if (!busy && ref.current && document.activeElement === document.body) ref.current.focus();
+  }, [busy, ref]);
   return (
     <dialog
       ref={ref}
@@ -47,6 +52,13 @@ export function Drawer({
       // ends there closes the panel. A drag out of a field does not.
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) shut();
+      }}
+      // 🔴 A link leaves the page. During a save the later writes would never
+      // go out, and with changes on screen nobody would be asked.
+      onClickCapture={(e) => {
+        if (!(busy || dirty) || !(e.target as Element).closest("a")) return;
+        e.preventDefault();
+        if (!busy) setAsking(true);
       }}
     >
       <div className={s.drawerIn}>

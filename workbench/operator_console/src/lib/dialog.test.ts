@@ -125,6 +125,18 @@ describe("the drawer", () => {
     expect(shut).not.toHaveBeenCalled();
     expect(d.text()).not.toContain("Discard");
   });
+  it("🔴 a link inside does not leave the page during a save, or with changes", () => {
+    const go = (p: object) => {
+      const d = drawer(p);
+      const stop = vi.fn();
+      const root = d.all().find((k) => k.type === "dialog");
+      (root?.props.onClickCapture as (e: unknown) => void)({ target: { closest: () => ({}) }, preventDefault: stop });
+      return { stopped: stop.mock.calls.length === 1, asks: d.text().includes("Discard changes?") };
+    };
+    expect(go({ busy: true, dirty: true })).toEqual({ stopped: true, asks: false });
+    expect(go({ dirty: true })).toEqual({ stopped: true, asks: true });
+    expect(go({})).toEqual({ stopped: false, asks: false });
+  });
   it("🔴 asks before it drops changes, and closes at once with none", async () => {
     const d = drawer({ dirty: true });
     await d.press("Close");
