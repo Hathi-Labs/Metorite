@@ -15,6 +15,7 @@ import {
   listOrganizations,
   orgUsage,
   readActivity,
+  readOperatorSession,
   usageBreakdown,
   usageDaily,
   usagePeople,
@@ -39,6 +40,7 @@ import {
 import { priceFrom, type Price } from "@/lib/money";
 import { notServed, readPeopleUse, type PeopleUse } from "@/lib/peopleUse";
 import { consoleQuery, type UsageRange } from "@/lib/range";
+import { readWhoami, type Whoami } from "@/lib/whoami";
 import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { readBreakdown, type OrgUsageRow, type OrgUsageView, type UsageBreakdown, type UsageDay } from "@/lib/usage";
 
@@ -69,6 +71,8 @@ export type Customer = {
   days: Got<UsageDay[]>;
   breakdown: Got<UsageBreakdown>;
   acts: Got<StaffAct[]>;
+  /** Who reads the page, or null. It decides which acts show, and no more. */
+  who: Whoami | null;
   /** False: this Console does not serve the use, so there is no Usage tab. */
   hasUsage: boolean;
   /** Null: the Usage tab is not open, or there is none. */
@@ -105,6 +109,7 @@ export async function loadCustomer(
   const q = consoleQuery(range);
   // Its own catch: a new read that breaks must not take the page down.
   const people = (onUsage ? usagePeople(slug, d, q) : usageStatus(d)).catch(() => null);
+  const me = readOperatorSession(d).catch(() => null);
   let res: Res[];
   try {
     res = await Promise.all([
@@ -144,6 +149,7 @@ export async function loadCustomer(
     return raw && (raw.length === 0 || rows.length > 0) ? rows : null;
   });
   const staff = got(staffRes, staffEmails);
+  const meRes = await me;
   const peopleRes = await people;
   // A read that failed is not "off": the tab stays, and it says so.
   const hasUsage = peopleRes === null || !notServed(peopleRes);
@@ -178,6 +184,7 @@ export async function loadCustomer(
           : staff.value === null
             ? { value: null, error: staff.error }
             : got(actRes, (b) => staffActs(b, staff.value, members.value.map((m) => m.email), now)),
+      who: meRes === null ? null : got(meRes, readWhoami).value,
       hasUsage,
       peopleUse:
         !onUsage || !hasUsage

@@ -46,9 +46,8 @@ describe("rowActions", () => {
   });
 
   it("never offers the hard delete on your own row, whatever your status", () => {
-    // The one status that made `canRemove` false for everybody is `removed`,
-    // and `canPurge` deliberately stays true there — so "self" has to be
-    // carrying the refusal on its own, in every state.
+    // `canPurge` is true for a removed person, so "self" has to carry the
+    // refusal on its own there.
     for (const status of ["active", "invited", "suspended", "removed"] as const) {
       const a = rowActions(
         "owner@fracktal.in",
@@ -58,12 +57,18 @@ describe("rowActions", () => {
     }
   });
 
+  it("offers the hard delete only after a removal (task 7049)", () => {
+    for (const status of ["active", "invited", "suspended"] as const) {
+      expect(rowActions("owner@fracktal.in", member({ status })).canPurge).toBe(false);
+    }
+    expect(rowActions("owner@fracktal.in", member({ status: "removed" })).canPurge).toBe(true);
+  });
+
   it("offers both on somebody else's active row", () => {
     const a = rowActions("owner@fracktal.in", member());
     expect(a.isSelf).toBe(false);
     expect(a.canSuspend).toBe(true);
     expect(a.canRemove).toBe(true);
-    expect(a.canPurge).toBe(true);
     expect(a.canActivate).toBe(false);
   });
 

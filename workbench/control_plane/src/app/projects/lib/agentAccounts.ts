@@ -13,7 +13,7 @@
  * account ("Account v…@…, 47% of the week, resets 18 Dec") from its one-letter
  * `initial`. The server gives the accounts only to the person of the machine
  * while `AGENT_ACCOUNT_PRIVACY_ORGS` holds the org. Another reader gets `null`,
- * and the panel then draws what it drew before.
+ * and the panel then says "Private" (FORGE-W10c, task 7011).
  */
 import {
   type AgentMachine,
@@ -27,6 +27,8 @@ import {
 export const ACCOUNT_DOUBLE_USE_TEXT =
   "This account is live on two or more machines. They draw on one limit. Switch one machine to another account.";
 export const ACCOUNT_NONE_TEXT = "No account on this machine";
+/** FORGE-W10c. The person of the machine sees the accounts. This reader does not, on purpose. */
+export const ACCOUNT_PRIVATE_TEXT = "Private";
 export const ACCOUNT_NO_LIVE_TEXT = "No live account";
 
 const PROVIDER_WORDS: Record<MachineAccount["provider"], string> = {
@@ -74,7 +76,7 @@ export interface AccountFigure {
 }
 
 export interface AccountRowView {
-  state: "live" | "no_live" | "none" | "not_reported";
+  state: "live" | "no_live" | "none" | "private" | "not_reported";
   /** "Claude, Max 5x, 0123456789ab", or a state word. */
   title: string;
   /** FORGE-W10b: "Account v…@…, 47% of the week, resets 18 Dec", or `null` with no initial. */
@@ -121,7 +123,9 @@ export function accountRowView(
 ): AccountRowView {
   const base = { summary: null, session: null, weekly: null, error: null, doubleUse: false };
   if (m.accounts === null || m.accounts === undefined) {
-    return { ...base, state: "not_reported", title: MACHINE_NOT_REPORTED };
+    return m.accounts_hidden
+      ? { ...base, state: "private", title: ACCOUNT_PRIVATE_TEXT }
+      : { ...base, state: "not_reported", title: MACHINE_NOT_REPORTED };
   }
   if (m.accounts.length === 0) return { ...base, state: "none", title: ACCOUNT_NONE_TEXT };
   const live = liveAccount(m);
