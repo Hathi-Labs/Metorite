@@ -6,7 +6,7 @@ export type Bar = {
   /** Under the bar: "28 Dec". */
   label: string;
   value: number;
-  /** On hover: "28 Dec: 412 credits". */
+  /** On hover: "28 Dec: 412 credits". The tooltip draws the value first. */
   tip: string;
   /** A day that a person must look at. */
   odd?: boolean;
@@ -28,7 +28,7 @@ export function BarChart({ name, bars, format }: { name: string; bars: Bar[]; fo
       </div>
       <div className={s.bars} aria-hidden="true">
         {bars.map((b, i) => (
-          <div key={b.key} className={s.slot} data-tip={b.tip}>
+          <div key={b.key} className={s.slot} data-tip={b.tip} data-tip-of={b.label}>
             <i className={b.odd ? s.odd : undefined} style={{ height: `${barHeight(b.value, top)}%` }} />
             {i % step === 0 && <span>{b.label}</span>}
           </div>

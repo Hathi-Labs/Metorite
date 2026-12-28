@@ -79,6 +79,8 @@ export const ACTION_WORDS: Record<string, string> = {
   "operator.update": "Changed an operator",
   "operator.bootstrap": "Added the first admin",
   "operator.first_super_admin": "Made the first super admin",
+  "operator.scope": "Changed the customers of an operator",
+  "operator.named_usage": "Changed who may see named use",
   "operator.breakglass": "Used the emergency key",
   "operator.key_limited": "Refused many wrong emergency keys",
   "registry.resolve": "Looked up a customer's box",

@@ -23,7 +23,7 @@ const rows = (html: string) => html.match(/<tr[\s\S]*?<\/tr>/g)!.slice(1).map((r
 
 describe("the Usage tab", () => {
   it("🔴 says used AI and never active, and says that the number is an estimate", () => {
-    expect(words(ok())).toContain("People who used AI Estimate");
+    expect(words(ok())).toMatch(/Estimate People who used AI 4 /);
     expect(ok()).toContain('data-tip="Some automatic work and some AI buttons can count wrongly"');
     expect(ok()).not.toMatch(/\bactive\b/i);
   });
@@ -34,14 +34,17 @@ describe("the Usage tab", () => {
     expect(ok()).toContain('data-tip="By people and automatic"');
     expect(ok()).toContain("Of 4 people.");
   });
-  it("shows the figure of a period that is not 7 or 30 days", () => {
-    expect(words(ok())).not.toContain("Last 90 days");
-    expect(words(ok({}, { range: "90d" }))).toContain("Last 90 days 4");
+  it("shows the count of the period before, and nothing when it is not known", () => {
+    expect(words(ok())).not.toMatch(/\bwas\b|Same as before/);
+    const html = ok({ before: { people: 3, perDay: 2.5, calls: 1000 } });
+    expect(words(html)).toContain("People who used AI 4 was 3 People per day 2.5 Same as before AI calls 942 was 1,000");
+    expect(html).toContain('data-way="up" data-tip="The 30 days before: 3. Today is not over"');
+    expect(html).toContain('data-way="down"');
   });
   it("🔴 each figure and each title says since when, and no bar is from before", () => {
     const html = ok({ knownFrom: "2026-12-27" }, { range: "90d" });
     const text = words(html);
-    expect(text).toContain("Last 7 days, since 27 Dec 3 Last 30 days, since 27 Dec 5 Last 90 days, since 27 Dec 4");
+    expect(text).toContain("People who used AI, since 27 Dec 4 People per day, since 27 Dec 2.5 AI calls, since 27 Dec 942");
     expect(text).toContain("Used AI per day, since 27 Dec");
     expect(text).toContain("AI use by module, since 27 Dec");
     expect(html.match(/data-tip="\d+ Dec: /g)).toHaveLength(2);
@@ -52,7 +55,7 @@ describe("the Usage tab", () => {
     const text = words(ok({
       people: null, people7: null, people30: null, knownFrom: "2026-12-29", days: [], modules: [],
     }, { range: key }));
-    expect(text).toContain("Last 7 days Not known Last 30 days Not known");
+    expect(text).toContain("People who used AI Not known People per day Not known AI calls Not known");
     expect(text).toContain("Used AI per day Not known AI use by module");
     expect(text.trim()).toMatch(/AI calls Not known$/);
     expect(text).not.toMatch(/None|since|%|29 Dec/);
