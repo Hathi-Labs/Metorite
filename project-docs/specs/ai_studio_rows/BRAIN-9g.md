@@ -26,7 +26,7 @@ Task: 6942
 ## Done when
 
 1. The box of a prepared version names the field in this case. With the same `access`, it names nothing.
-2. A test compares the answer with the helpers of the door, for a changed table, a roll-up, a dropped rule and a level of the store. It goes red without each step.
+2. A test compares the answer with the helpers of the door. It covers a changed table, a roll-up, a dropped rule and a level of the store. It goes red without each step.
 3. A restore gives the same answer as before.
 4. The answer of a publish in the chat says why a copy mark gives no copy.
 
