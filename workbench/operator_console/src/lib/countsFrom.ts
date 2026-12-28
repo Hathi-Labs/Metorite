@@ -17,6 +17,8 @@ export function countsFromLine(
   path: string,
   range: UsageRange,
   now: Date,
+  /** Other parameters of the address to keep, such as the tab. */
+  keep: Record<string, string> = {},
 ): CountsFromLine | null {
   const first =
     range.from ?? todayIst(new Date(now.getTime() - (range.days - 1) * 86_400_000));
@@ -25,7 +27,8 @@ export function countsFromLine(
     .filter((c): c is string => Boolean(c) && !Number.isNaN(Date.parse(c as string)))
     .filter((c) => todayIst(new Date(c)) > first);
   if (cut.length === 0) return null;
-  const { older: _older, ...rest } = rangeKeep(range);
+  const { older: _older, ...period } = rangeKeep(range);
+  const rest = { ...keep, ...period };
   if (range.older) {
     return { text: "Older records counted", link: "Hide older", href: presetHref(path, range.key, rest) };
   }

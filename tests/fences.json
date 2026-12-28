@@ -530,6 +530,7 @@
       "tests/unit/test_customer_console_billing_checkout.py",
       "tests/unit/test_customer_console_billing_reads.py",
       "tests/unit/test_customer_console_catalog.py",
+      "tests/unit/test_customer_console_clean_start.py",
       "tests/unit/test_customer_console_decide.py",
       "tests/unit/test_customer_console_embed.py",
       "tests/unit/test_customer_console_key_auth.py",

@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { post, refusalOf, succeeded } from "@/lib/answer";
 import {
+  finishedWords,
   resultWords,
   startBlocked,
   startBody,
@@ -103,7 +104,7 @@ export default function CleanStart({ orgs }: { orgs: Org[] }) {
       </Card>
       {error && <Notice tone="danger">{error}</Notice>}
       {answer && !answer.dry_run && (
-        <Notice tone="ok">Finished. Each row shows its result.</Notice>
+        <Notice tone={finishedWords(answer.rows).tone}>{finishedWords(answer.rows).text}</Notice>
       )}
       <Bar>
         <Button onClick={() => void preview()} disabled={busy || Boolean(blocked)}>

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { resultWords, runName, startBlocked, startBody, startCells, willChange, type Side, type StartForm, type StartRow } from "./cleanStart";
+import { finishedWords, resultWords, runName, startBlocked, startBody, startCells, willChange, type Side, type StartForm, type StartRow } from "./cleanStart";
 
 const NOW = new Date("2026-12-29T06:00:00Z");
 const TODAY = "2026-12-29";
@@ -23,6 +23,7 @@ describe("the form", () => {
   it("waits for a customer, a later day, whole credits and a reason", () => {
     expect(startBlocked(FORM, TODAY)).toBeNull();
     expect(startBlocked({ ...FORM, slugs: [] }, TODAY)).toBe("Pick a customer");
+    expect(startBlocked({ ...FORM, slugs: Array(201).fill("x") }, TODAY)).toBe("At most 200 customers");
     expect(startBlocked({ ...FORM, ends: TODAY }, TODAY)).toBe("Pick a later end date");
     for (const credits of ["", "-1", "1.5", "100001"]) {
       expect(startBlocked({ ...FORM, credits }, TODAY)).toBe("Check the credits");
@@ -60,6 +61,13 @@ describe("a row", () => {
     expect(resultWords(ROW({ outcome: "failed", why: "error" }))).toEqual({ text: "Failed. Nothing changed", tone: "danger" });
     expect(resultWords(ROW({ outcome: "skipped", why: "paid_online" })).text).toBe("Paid online. Needs its tick");
     expect(resultWords(ROW({ outcome: "skipped", why: "new" })).text).toBe("Left alone");
+  });
+
+  it("🔴 never puts a failure under a green line", () => {
+    expect(finishedWords([ROW({ outcome: "changed" })]).tone).toBe("ok");
+    expect(finishedWords([ROW({ outcome: "changed" }), ROW({ outcome: "failed" })])).toEqual({
+      text: "1 changed, 1 failed. Preview again for the rest.", tone: "danger",
+    });
   });
 
   it("counts only the customers that change", () => {

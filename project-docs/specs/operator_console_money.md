@@ -136,11 +136,16 @@ tick. A customer with a captured online payment needs its own tick too.
 
 **The run.** `dry_run` is true by default and writes nothing. A run has a name, and
 one name changes no customer twice. The page makes the name from the two dates and
-the credits, so a second click or a reload gives nothing again. Each customer is its
-own transaction, so one failure stops that customer only.
+the credits, so a second click or a reload on the same day gives nothing again. On a
+later day the start day changes, so it is a new run. The preview shows it. Each
+customer is its own transaction, so one failure stops that customer only.
 
-**Two facts to know.** A trial has no credits below zero, and an active customer has
-100. The end date of a trial only shows. Nothing stops a customer on that day.
+**Facts to know.**
+
+- A trial has no credits below zero, and an active customer has 100.
+- The end date of a trial only shows. Nothing stops a customer on that day.
+- The old seats stay. A paid plan that starts later adds its seats to them.
+- A seat change that waits for the end of the old period keeps its date.
 
 Fences: `tests/unit/test_customer_console_clean_start.py` (R8),
 `tests/unit/test_aroh_operator_clean_start_setting.py`, `cleanStart.test.ts` and

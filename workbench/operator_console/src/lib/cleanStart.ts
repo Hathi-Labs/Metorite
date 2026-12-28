@@ -40,10 +40,13 @@ export type StartForm = {
 };
 
 export const CREDITS_MAX = 100_000;
+/** The Console takes at most this many customers in one run. */
+export const LIST_MAX = 200;
 
 /** Why the form cannot go yet, or null. */
 export function startBlocked(f: StartForm, today: string): string | null {
   if (f.slugs.length === 0) return "Pick a customer";
+  if (f.slugs.length > LIST_MAX) return `At most ${LIST_MAX} customers`;
   if (!f.ends || f.ends <= today) return "Pick a later end date";
   if (!/^\d+$/.test(f.credits.trim()) || Number(f.credits) > CREDITS_MAX) return "Check the credits";
   if (!f.reason.trim()) return "Give a reason";
@@ -53,7 +56,8 @@ export function startBlocked(f: StartForm, today: string): string | null {
 /** The name of the run, from its own values.
  *
  * 🔴 The Console changes no customer twice for one name. So a second click, a
- * reload or a retry after a lost answer gives no credits again. */
+ * reload or a retry on the same day gives no credits again. ⚠️ On a later day the
+ * start day changes, so it is a new run, and the preview says "Will change". */
 export function runName(f: Pick<StartForm, "ends" | "from" | "credits">): string {
   return `${f.from}-to-${f.ends}-${Number(f.credits)}`;
 }
@@ -114,6 +118,15 @@ export function startCells(r: StartRow, now: Date): { status: string; credits: s
         ? (PAYER[r.before.provider] ?? r.before.provider)
         : "None",
   };
+}
+
+/** The line after the real run. A failure is never under a green line. */
+export function finishedWords(rows: StartRow[]): { text: string; tone: "ok" | "danger" } {
+  const n = (o: StartRow["outcome"]) => rows.filter((r) => r.outcome === o).length;
+  const failed = n("failed");
+  return failed
+    ? { text: `${n("changed")} changed, ${failed} failed. Preview again for the rest.`, tone: "danger" }
+    : { text: `${n("changed")} changed. Each row shows its result.`, tone: "ok" };
 }
 
 /** How many customers the real run changes. */

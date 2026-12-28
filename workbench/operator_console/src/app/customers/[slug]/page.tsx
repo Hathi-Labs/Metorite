@@ -178,7 +178,7 @@ export default async function CustomerPage({
           picture={picture}
         />
       )}
-      {tab === "usage" && peopleUse && <Usage slug={org.slug} use={peopleUse} range={range} now={now} />}
+      {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} range={range} now={now} />}
     </Page>
   );
 }

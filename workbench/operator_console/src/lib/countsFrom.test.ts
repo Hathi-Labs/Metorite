@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { countsFromLine } from "./countsFrom";
 import { consoleQuery, rangeFrom } from "./range";
 import { moneyHref } from "./fleet";
+import { tabHref } from "./lifecycle";
 
 const NOW = new Date("2026-12-30T06:00:00Z");
 const START = { counts_from: "2026-12-29T00:00:00+05:30" };
@@ -36,6 +37,14 @@ describe("countsFromLine", () => {
     expect(line([START], { ...p, older: "1" })).toEqual({
       text: "Older records counted", link: "Hide older", href: "/money?from=2026-12-01&to=2026-12-30&range=custom",
     });
+  });
+});
+
+describe("the tabs", () => {
+  it("🔴 keeps the tab in the link, and keeps older on a click to another tab", () => {
+    const at = countsFromLine([START], "/customers/kite", rangeFrom({}, NOW), NOW, { tab: "usage" });
+    expect(at?.href).toBe("/customers/kite?tab=usage&older=1");
+    expect(tabHref("kite", "usage", { older: "1" })).toBe("/customers/kite?tab=usage&older=1");
   });
 });
 

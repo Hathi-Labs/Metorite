@@ -116,7 +116,7 @@ export default async function MoneyPage({
     <Page title="Money" origin={spend?.origin ?? "live"} note={spend?.origin === "error" ? spend.note : undefined}>
       <Bar>
         <Period path="/money" range={range} keep={byVendor ? { by: "vendor" } : {}} />
-        {!byVendor && <CountsFrom orgs={roster} path="/money" range={range} now={now} />}
+        <CountsFrom orgs={roster} path="/money" range={range} now={now} keep={byVendor ? { by: "vendor" } : {}} />
       </Bar>
       {rangeIgnored && <Notice>This Console ignored the period. These are the last 30 days.</Notice>}
       {errors.map((e) => (

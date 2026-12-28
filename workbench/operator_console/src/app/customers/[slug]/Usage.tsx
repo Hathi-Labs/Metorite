@@ -5,6 +5,7 @@
 
 import { BarChart } from "../../ui/BarChart";
 import { Bar, Card, Figures, Notice, Stack } from "../../ui/Layout";
+import { CountsFrom } from "../../ui/CountsFrom";
 import { Period } from "../../ui/Period";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
@@ -21,16 +22,22 @@ export default function Usage({
   use,
   range,
   now,
+  countsFrom = null,
 }: {
   slug: string;
   use: Got<PeopleUse>;
   range: UsageRange;
   now: Date;
+  /** The start date of this customer (OPC-8), so a cut count says so. */
+  countsFrom?: string | null;
 }) {
+  const path = `/customers/${encodeURIComponent(slug)}`;
+  const keep = { tab: "usage" };
   return (
     <>
       <Bar>
-        <Period path={`/customers/${encodeURIComponent(slug)}`} range={range} keep={{ tab: "usage" }} />
+        <Period path={path} range={range} keep={keep} />
+        <CountsFrom orgs={[{ counts_from: countsFrom }]} path={path} range={range} now={now} keep={keep} />
       </Bar>
       {use.value === null ? (
         <Notice tone="warn">The use did not load. {use.error}</Notice>

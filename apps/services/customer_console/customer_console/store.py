@@ -1351,6 +1351,9 @@ def open_lots(conn: Connection, *, org_id: str) -> list[Any]:
                 WHERE organization_id = CAST(:org AS uuid)
                   -- A clean start takes credits out of a lot (migration 052).
                   AND credits_used + credits_retired < credits
+                  -- Redundant for the result. The partial index of migration
+                  -- 028 needs these exact words, and each charge runs this.
+                  AND credits_used < credits
                 ORDER BY expires_at ASC NULLS LAST,
                          (source = ANY(:free)) DESC,
                          id ASC
@@ -1629,7 +1632,7 @@ def restart_credits(
         text(
             "UPDATE credit_lot SET credits_retired = credits - credits_used "
             "WHERE organization_id = CAST(:org AS uuid) "
-            "AND credits_used + credits_retired < credits"
+            "AND credits_used + credits_retired < credits AND credits_used < credits"
         ),
         {"org": org_id},
     )
@@ -1662,11 +1665,13 @@ def _since_start(alias: str) -> str:
 
     ``:older`` true keeps every row. Each read defaults to true, so a customer's
     own page never changes. The operator routes send false.
+
+    ⚠️ The query joins ``organization o``. A subquery here ran once for each usage
+    row, and it made the fleet reads ten times slower (400,000 rows, 2026-12-29).
     """
     return (
-        f"(CAST(:older AS boolean) OR {alias}.created_at >= COALESCE("
-        f"(SELECT st.counts_from FROM organization st WHERE st.id = {alias}.organization_id), "
-        "'-infinity'::timestamptz))"
+        f"(CAST(:older AS boolean) OR {alias}.created_at "
+        ">= COALESCE(o.counts_from, '-infinity'::timestamptz))"
     )
 
 
@@ -2551,9 +2556,10 @@ def unbilled_fleet_total(
                    COUNT(*) FILTER
                        (WHERE metering_fault = :client_left) AS client_left_calls
             FROM usage_event u
+            JOIN organization o ON o.id = u.organization_id
             WHERE metering_fault IS NOT NULL
-              AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
-              AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND u.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
+              AND u.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
               AND {_since_start("u")}
             """
         ),
@@ -2839,7 +2845,8 @@ def usage_daily(
                        (WHERE u.refusal_reason IS NULL) AS calls,
                    COALESCE(SUM(u.billed_credits), 0) AS credits
             FROM span s
-            LEFT JOIN usage_event u
+            -- The inner pair keeps the empty days: the join to `span` is still LEFT.
+            LEFT JOIN (usage_event u JOIN organization o ON o.id = u.organization_id)
                    ON date_trunc('day', u.created_at AT TIME ZONE :tz) = s.day
                   AND (CAST(:org AS UUID) IS NULL
                        OR u.organization_id = CAST(:org AS UUID))
@@ -4671,9 +4678,9 @@ def lock_org_activation(conn: Connection, *, org_id: str) -> None:
     ``org_subscription`` row to lock — which is why this is an advisory lock.
 
     ``POST /credits/grant`` takes it too (task 6972), so the old and the new
-    balance in its record hold each grant before it. Only these two operator
-    routes take it, and both take it before any other lock. No customer request
-    waits on it.
+    balance in its record hold each grant before it. So does ``POST
+    /orgs/clean-start`` (task 7048). Only these three operator routes take it, and
+    each one takes it before any other lock. No customer request waits on it.
 
     Taken as the FIRST statement of the route's transaction, **before** the
     status read: a lock acquired after the read protects nothing, because the

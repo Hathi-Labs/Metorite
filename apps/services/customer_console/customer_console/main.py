@@ -6868,6 +6868,8 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
 #: Opens the clean start. Default OFF. Each Console that sells to paying
 #: customers keeps it off.
 _CLEAN_START_ENV = "OPERATOR_CLEAN_START"
+#: A year with a wrong digit is a slip, so the act refuses it.
+_CLEAN_START_MAX_DAYS = 730
 
 
 def _clean_start_on() -> bool:
@@ -6932,8 +6934,10 @@ def clean_start_orgs(req: CleanStartRequest, staff: Operator) -> CleanStartView:
     today = datetime.now(ZoneInfo(store.RANGE_TZ)).date()
     if req.counts_from not in (today, today + timedelta(days=1)):
         raise HTTPException(status_code=400, detail="the start date is today or tomorrow")
-    if req.trial_ends_on <= today:
-        raise HTTPException(status_code=400, detail="the trial must end after today")
+    if not today < req.trial_ends_on <= today + timedelta(days=_CLEAN_START_MAX_DAYS):
+        raise HTTPException(
+            status_code=400, detail="the trial must end after today, and within two years"
+        )
 
     rows: list[CleanStartRow] = []
     # Once each, in the order of the list.

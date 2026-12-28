@@ -155,13 +155,23 @@ def clean_start(
     ``changed``, ``already_done`` or ``skipped``.
 
     🔴 **The locks come first, in the order that the other writers use.** The
-    activation lock orders this act with a grant and a manual payment. The row
+    activation lock orders this act with a grant and a manual payment. The orders
+    come next, because ``payments.fulfil`` locks its order first. Without them a
+    capture and this act wait for each other. A capture that is open now ends
+    first, and then this act sees the payment. The row
     lock on the organization then waits for each open charge, because a usage
     row names its organization by a foreign key. So the balance, the lots and
     the draws are of one moment. A dry run takes no lock and writes nothing.
     """
     if not dry_run:
         store.lock_org_activation(conn, org_id=org_id)
+        conn.execute(
+            text(
+                "SELECT id FROM payment_order WHERE organization_id = CAST(:org AS uuid) "
+                "ORDER BY id FOR UPDATE"
+            ),
+            {"org": org_id},
+        ).all()
         store.locked_balance(conn, org_id=org_id)
 
     state = _state(conn, org_id)

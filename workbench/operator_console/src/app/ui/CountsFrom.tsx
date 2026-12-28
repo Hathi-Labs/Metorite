@@ -9,13 +9,15 @@ export function CountsFrom({
   path,
   range,
   now,
+  keep,
 }: {
   orgs: { counts_from?: string | null }[];
   path: string;
   range: UsageRange;
   now: Date;
+  keep?: Record<string, string>;
 }) {
-  const line = countsFromLine(orgs, path, range, now);
+  const line = countsFromLine(orgs, path, range, now, keep);
   if (!line) return null;
   return (
     <span className={s["text-muted"]}>

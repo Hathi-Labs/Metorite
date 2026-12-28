@@ -31,6 +31,13 @@ IST = ZoneInfo("Asia/Kolkata")
 D = Decimal
 
 
+ORDER = (
+    "INSERT INTO payment_order (organization_id, status, provider, gross_paise, "
+    "taxable_paise, gst_paise, total_paise, expires_at) "
+    "VALUES (CAST(:o AS uuid), :st, 'razorpay', 100, 100, 18, 118, now()) RETURNING id"
+)
+
+
 def today() -> date:
     return datetime.now(IST).date()
 
@@ -290,6 +297,47 @@ class TestTheAct:
         assert books(db, org)["balance"] == D(5000)
         agree(books(db, org))
 
+    def test_a_capture_that_is_open_ends_first_and_keeps_its_plan(self, db, client, make):
+        """Without the order lock, this is a deadlock: each side holds what the
+        other one needs. With it, the act waits, and then it sees the payment."""
+        from customer_console import store
+        from sqlalchemy import text
+
+        org = make("trial", lots=[("grant", "500")])
+        with db.begin() as c:
+            order = c.execute(text(ORDER), {"o": org["id"], "st": "created"}).scalar_one()
+        out: list = []
+        conn = db.connect()
+        tx = conn.begin()
+        # The steps of `payments.fulfil`, in its order.
+        store.order_for_update(conn, order_id=str(order))
+        conn.execute(
+            text(
+                "UPDATE org_subscription SET status = 'active', provider = 'razorpay' "
+                "WHERE organization_id = CAST(:o AS uuid)"
+            ),
+            {"o": org["id"]},
+        )
+        t = threading.Thread(target=lambda: out.extend(run(client, org)))
+        t.start()
+        t.join(1.5)
+        assert t.is_alive(), "the act did not wait for the open capture"
+        plan = conn.execute(text("SELECT slug FROM plan_catalog ORDER BY sort_order LIMIT 1"))
+        conn.execute(
+            text(
+                "INSERT INTO seat_grant (organization_id, plan_slug, quantity_purchased, reason) "
+                "VALUES (CAST(:o AS uuid), :p, 1, 'manual')"
+            ),
+            {"o": org["id"], "p": plan.scalar_one()},
+        )
+        conn.execute(
+            text("UPDATE payment_order SET status = 'captured' WHERE id = :i"), {"i": order}
+        )
+        tx.commit()
+        conn.close()
+        t.join(20)
+        assert (out[0]["outcome"], out[0]["why"]) == ("skipped", "paid_online")
+
     def test_a_chosen_balance_of_zero_opens_no_lot(self, db, client, make):
         org = make("trial", lots=[("grant", "500")])
         run(client, org, credits="0")
@@ -340,14 +388,7 @@ class TestWhoIsLeftAlone:
         by_sub = make("active", provider="razorpay", period=True)
         by_order = make("active")
         with db.begin() as c:
-            c.execute(
-                text(
-                    "INSERT INTO payment_order (organization_id, status, provider, gross_paise, "
-                    "taxable_paise, gst_paise, total_paise, expires_at) "
-                    "VALUES (CAST(:o AS uuid), 'captured', 'razorpay', 100, 100, 18, 118, now())"
-                ),
-                {"o": by_order["id"]},
-            )
+            c.execute(text(ORDER), {"o": by_order["id"], "st": "captured"})
         for row in run(client, by_sub, by_order):
             assert (row["outcome"], row["why"]) == ("skipped", "paid_online")
         assert org_row(client, by_sub)["status"] == "active"
@@ -442,6 +483,7 @@ class TestTheRun:
             ({"reason": "  "}, 400),
             ({"counts_from": "2020-01-01"}, 400),
             ({"trial_ends_on": "2020-01-01"}, 400),
+            ({"trial_ends_on": "9999-12-31"}, 400),
             ({"credits": "-1"}, 422),
             ({"org_slugs": []}, 422),
             ({"run": ""}, 422),
@@ -467,6 +509,31 @@ class TestTheRun:
             json={"org_slug": org["slug"], "target": "trial", "reason": "no"},
         )
         assert r.status_code == 409
+
+
+class TestTheCost:
+    """The reads run on each Console, also with the switch off."""
+
+    def test_the_start_date_is_a_join_and_never_a_query_for_each_row(self):
+        from customer_console import store
+
+        assert "SELECT" not in store._since_start("u").upper()
+
+    def test_a_charge_still_finds_its_lots_by_the_partial_index(self, db, make):
+        from customer_console import store
+        from sqlalchemy import event, text
+
+        org = make("trial", lots=[("grant", "5")])
+        seen: list = []
+        with db.begin() as c:
+            keep = lambda conn, cur, sql, params, ctx, many: seen.append((sql, params))  # noqa: E731
+            event.listen(c, "before_cursor_execute", keep)
+            store.open_lots(c, org_id=org["id"])
+            event.remove(c, "before_cursor_execute", keep)
+            c.execute(text("SET LOCAL enable_seqscan = off"))
+            sql, params = next(x for x in seen if "credit_lot" in x[0])
+            plan = "\n".join(r[0] for r in c.exec_driver_sql("EXPLAIN " + sql, params))
+        assert "credit_lot_draw_idx" in plan, plan
 
 
 class TestTheStartDate:
