@@ -39,6 +39,7 @@ import ast
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -46,7 +47,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import re
 import structlog
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
