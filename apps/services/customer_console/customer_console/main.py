@@ -15817,29 +15817,54 @@ def admin_usage_breakdown(
 _OPERATOR_USAGE_ENV = "OPERATOR_USAGE"
 
 
+def _usage_served() -> None:
+    """404 with the closed word ``usage_off``, unless the switch is on.
+
+    The page tells that word apart from a customer that is not there, and from
+    a Console with no such route. Read on each call.
+    """
+    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
+        raise HTTPException(status_code=404, detail="usage_off")
+
+
 class AiPeopleDay(BaseModel):
     day: str
-    people: int
-    unprovedCalls: int
+    people: int | None
 
 
 class AiPeopleModule(BaseModel):
     #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
     module: str | None
-    people: int
+    people: int | None
+    #: Each served call of the module, by a person or automatic.
     calls: int
 
 
 class AiPeopleView(BaseModel):
-    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+    """⚠️ Counts only. Never add an address, a name or an id to this answer.
+
+    ⚠️ ``people`` is None when nobody recorded it, and never 0.
+    """
 
     windowDays: int
-    people: int
-    people7: int
-    people30: int
-    unprovedCalls: int
+    people: int | None
+    people7: int | None
+    people30: int | None
+    #: The first India day after the last unknown day of the last 30 days.
+    knownFrom: str | None
     days: list[AiPeopleDay]
     modules: list[AiPeopleModule]
+
+
+class UsageStatusView(BaseModel):
+    on: bool
+
+
+@app.get("/admin/usage/status")
+def admin_usage_status(_: Operator) -> UsageStatusView:
+    """Is the Usage tab served? No SQL, because each tab of a customer asks."""
+    _usage_served()
+    return UsageStatusView(on=True)
 
 
 @app.get("/admin/usage/people")
@@ -15850,14 +15875,8 @@ def admin_usage_people(
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
 ) -> AiPeopleView:
-    """How many people of one customer used AI, for each day and module.
-
-    ⚠️ Off, it answers 404 with the word ``usage_off``, before it looks at the
-    customer. The page tells that word apart from a customer that is not there
-    and from a Console with no such route.
-    """
-    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
-        raise HTTPException(status_code=404, detail="usage_off")
+    """How many people of one customer started AI, for each day and module."""
+    _usage_served()
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
         use = store.ai_people(conn, org_id=_org_id(conn, org_slug), days=days, start=lo, end=hi)
@@ -15866,11 +15885,8 @@ def admin_usage_people(
         people=use["people"],
         people7=use["people7"],
         people30=use["people30"],
-        unprovedCalls=use["unproved"],
-        days=[
-            AiPeopleDay(day=d["day"], people=d["people"], unprovedCalls=d["unproved"])
-            for d in use["days"]
-        ],
+        knownFrom=use["known_from"],
+        days=[AiPeopleDay(**d) for d in use["days"]],
         modules=[AiPeopleModule(**m) for m in use["modules"]],
     )
 

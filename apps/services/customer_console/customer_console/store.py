@@ -2179,12 +2179,17 @@ def usage_cost_by(
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: The served AI rows of one customer, with no address of our own staff.
-#: ``person`` is set only when the caller proved the member (045). ``module``
-#: is a key of ``usage_keys``, so the free text of ``module_slug`` ends here.
-_PROVED_AI_ROWS = """
-    SELECT u.created_at,
+#: ``person`` is set only when that person started the AI. The rule is at
+#: ``usage_keys.AUTOMATIC_AGENT``. ``module`` is a key of ``usage_keys``, so the
+#: free text of ``module_slug`` ends here.
+_AI_ROWS = """
+    SELECT u.created_at, u.member_proven,
            (u.created_at AT TIME ZONE :tz)::date AS day,
-           CASE WHEN u.member_proven THEN u.user_email END AS person,
+           CASE WHEN u.member_proven
+                 AND (starts_with(u.module_slug, CAST(:app_prefix AS text))
+                      OR u.agent !~ CAST(:automatic AS text))
+                THEN u.user_email
+           END AS person,
            CASE WHEN starts_with(u.module_slug, CAST(:app_prefix AS text))
                      THEN CAST(:custom_app AS text)
                 WHEN u.module_slug = ANY(CAST(:modules AS text[]))
@@ -2199,6 +2204,12 @@ _PROVED_AI_ROWS = """
                       WHERE CAST(o.email AS citext) = u.user_email)
 """
 
+#: NULL, never 0, when there are calls and not one says if its member was
+#: proved. Each row from before migration 045 is such a row.
+_PEOPLE = (
+    "CASE WHEN COUNT(*) = 0 OR COUNT(member_proven) > 0 THEN COUNT(DISTINCT person) END"
+)
+
 
 def ai_people(
     conn: Connection,
@@ -2208,13 +2219,16 @@ def ai_people(
     start: datetime | None = None,
     end: datetime | None = None,
 ) -> dict[str, Any]:
-    """How many people of one customer used AI. **Counts only, operator-only.**
+    """How many people of one customer started AI. **Counts only, operator-only.**
 
     ⚠️ **It returns no address.** A person is counted in SQL, by the CITEXT
     column, so two spellings of one address are one person.
 
-    ⚠️ **A call with no proved member is not a person.** A job makes such calls,
-    so they are a number of their own and are in no module row.
+    ⚠️ **Automatic work is not a person.** It counts in ``calls`` only, so a
+    module can have calls and 0 people.
+
+    ⚠️ **None is "not known", and it is never 0.** ``known_from`` is the India day
+    after the last such day of the last 30, or None when each day is known.
 
     With no ``start``, the window is the last ``days`` days in India, today
     included. ``people7`` and ``people30`` always end today.
@@ -2227,54 +2241,59 @@ def ai_people(
     hi = end or tomorrow
     fixed = {
         "org": org_id, "tz": RANGE_TZ, "app_prefix": usage_keys.APP_SLUG_PREFIX,
+        "automatic": usage_keys.AUTOMATIC_AGENT,
         "custom_app": usage_keys.CUSTOM_APP, "modules": sorted(usage_keys.MODULE_KEYS),
     }
-    total = {"people": 0, "unproved": 0}
-    by_day: dict[Any, dict[str, int]] = {}
+    total: int | None = 0
+    by_day: dict[Any, int | None] = {}
     modules: list[dict[str, Any]] = []
     for r in conn.execute(
         text(
             f"""
             SELECT GROUPING(day) AS no_day, GROUPING(module) AS no_module, day, module,
-                   COUNT(DISTINCT person) AS people,
-                   COUNT(person) AS proved,
-                   COUNT(*) - COUNT(person) AS unproved
-            FROM ({_PROVED_AI_ROWS}) ai
+                   {_PEOPLE} AS people, COUNT(*) AS calls
+            FROM ({_AI_ROWS}) ai
             GROUP BY GROUPING SETS ((), (day), (module))
-            """  # the fragment is a literal, and each value is a parameter
+            """  # the fragments are literals, and each value is a parameter
         ),
         {**fixed, "start": lo, "end": hi},
     ):
-        counts = {"people": int(r.people), "unproved": int(r.unproved)}
         if not r.no_day:
-            by_day[r.day] = counts
+            by_day[r.day] = r.people
         elif r.no_module:
-            total = counts
-        elif r.proved:
-            modules.append({"module": r.module, "people": counts["people"], "calls": int(r.proved)})
+            total = r.people
+        else:
+            modules.append({"module": r.module, "people": r.people, "calls": int(r.calls)})
     # The largest first, and Unknown last, because it is a gap and not a module.
-    modules.sort(key=lambda m: (m["module"] is None, -m["people"], -m["calls"], m["module"]))
+    modules.sort(key=lambda m: (
+        m["module"] is None, -(m["people"] or 0), -m["calls"], m["module"]))
     recent = conn.execute(
         text(
             f"""
-            SELECT COUNT(DISTINCT person) FILTER (WHERE created_at >= :week) AS people7,
-                   COUNT(DISTINCT person) AS people30
-            FROM ({_PROVED_AI_ROWS}) ai
+            WITH ai AS MATERIALIZED ({_AI_ROWS})
+            SELECT (SELECT {_PEOPLE} FROM ai) AS people30,
+                   (SELECT {_PEOPLE} FROM ai WHERE created_at >= :week) AS people7,
+                   (SELECT MAX(day) FROM (
+                        SELECT day FROM ai GROUP BY day HAVING COUNT(member_proven) = 0
+                    ) silent) AS last_silent
             """
         ),
         {**fixed, "start": tomorrow - timedelta(days=30), "end": tomorrow,
          "week": tomorrow - timedelta(days=7)},
     ).one()
-    none = {"people": 0, "unproved": 0}
     first = lo.astimezone(tz).date()
     span = (hi.astimezone(tz).date() - first).days
     return {
-        **total,
-        "people7": int(recent.people7),
-        "people30": int(recent.people30),
+        "people": total,
+        "people7": recent.people7,
+        "people30": recent.people30,
+        "known_from": (
+            None if recent.last_silent is None
+            else (recent.last_silent + timedelta(days=1)).isoformat()
+        ),
         # Each day has a row, so a chart never draws a line over a gap.
         "days": [
-            {"day": d.isoformat(), **by_day.get(d, none)}
+            {"day": d.isoformat(), "people": by_day.get(d, 0)}
             for d in (first + timedelta(days=i) for i in range(span))
         ],
         "modules": modules,

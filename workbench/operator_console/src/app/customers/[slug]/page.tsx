@@ -50,9 +50,10 @@ export default async function CustomerPage({
 
   const { slug } = await params;
   const sp = await searchParams;
+  const asked = tabFrom(sp.tab);
   const now = new Date();
   const range = rangeFrom(sp, now);
-  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now);
+  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage");
   if (!customer) {
     return (
       <Page back={BACK} origin="live">
@@ -63,8 +64,7 @@ export default async function CustomerPage({
 
   const { org, usage, plans, plansError, picture, members, peopleUse } = customer;
   // Off, or a Console from before it: no Usage tab, and its address opens the overview.
-  const tabs = TABS.filter((t) => t.key !== "usage" || peopleUse !== null);
-  const asked = tabFrom(sp.tab);
+  const tabs = TABS.filter((t) => t.key !== "usage" || customer.hasUsage);
   const tab = tabs.some((t) => t.key === asked) ? asked : "overview";
   // Every money figure of this customer, computed once.
   const money = usage.value?.row

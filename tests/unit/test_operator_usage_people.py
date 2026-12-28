@@ -6,10 +6,12 @@ The failure modes:
 
   1. **The answer holds a person or the text of a customer.** An address, a
      name, an id, or the name of an app in ``module_slug``.
-  2. **A job counts as a person.** ``member_proven`` is not TRUE on its row.
+  2. **Automatic work counts as a person.** ``job_member_scope`` proves the
+     member of a mail rule and of a brief too, so the proof is not enough.
   3. **Our own staff count as use of the customer.**
   4. **One person counts twice**, by two spellings or in two of their own apps.
-  5. **Off and "no such customer" look alike**, so the page guesses.
+  5. **A day from before migration 045 reads as 0.** Nobody recorded the proof.
+  6. **Off and "no such customer" look alike**, so the page guesses.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ TOKEN = "test-operator-token"
 OP = {"Authorization": f"Bearer {TOKEN}"}
 IST = ZoneInfo("Asia/Kolkata")
 PATH = "/admin/usage/people"
+STATUS = "/admin/usage/status"
 
 
 def test_the_module_keys_are_the_shell_manifests():
@@ -50,6 +53,45 @@ def test_the_module_keys_are_the_shell_manifests():
     ids = {json.loads(f.read_text(encoding="utf-8"))["id"] for f in folder.glob("*.json")}
     assert len(ids) > 20
     assert ids | {CUSTOM_APP} == MODULE_KEYS
+
+
+#: The agent, the module, and how many people the row counts.
+AGENTS = [
+    # A chat turn reports the name of its agent.
+    ("orchestrator", "chat", 1),
+    ("email-assistant", "email", 1),
+    ("CRM Assistant", "crm", 1),
+    # A member may name an agent like ours, and it reports `agent:<name>`.
+    ("agent:email.rule_match", "email", 1),
+    ("agent:email.automation", "email", 1),
+    # A dot is no proof: this is not the shape of our own names.
+    ("sales-bot.v2", "crm", 1),
+    # A person in an app that a customer made, with the backstop name.
+    ("app:acme-payroll.automation", "app:acme-payroll", 1),
+    ("email.automation", "email", 0),
+    ("email.rule_match", "email", 0),
+    ("auto.headless", "auto", 0),
+    ("workflows.automation", "workflows", 0),
+    ("brief.automation", "brief", 0),
+    ("team-chats.automation", "team-chats", 0),
+    (None, "chat", 0),
+]
+
+
+@pytest.mark.parametrize(("agent", "module", "counts"), AGENTS)
+def test_the_agent_table_holds_names_that_the_gateway_reports(agent, module, counts):
+    """The pattern is a copy of the rule of ``acb_common``. Hold the two together."""
+    import re
+
+    from acb_common._log import AUTOMATION_AGENT_RE, attributed_agent, chat_agent_label
+    from customer_console.usage_keys import AUTOMATIC_AGENT
+
+    if agent is None:
+        return
+    ours = bool(AUTOMATION_AGENT_RE.fullmatch(agent)) or agent == attributed_agent({}, module)
+    if not ours:
+        assert chat_agent_label(agent) == agent
+    assert bool(re.search(AUTOMATIC_AGENT, agent)) == ours
 
 
 @pytest.fixture(scope="module")
@@ -86,16 +128,16 @@ def org(db) -> str:
 
 
 def _call(db, slug: str, email: str | None, *, module: str | None = "chat",
-          proven: bool | None = True, at: datetime | None = None,
+          agent: str | None = "orchestrator", proven: bool | None = True, at: datetime | None = None,
           refused: str | None = None) -> None:
     with db.begin() as c:
         c.execute(
             text(
                 "INSERT INTO usage_event (organization_id, request_id, user_email, "
-                "module_slug, member_proven, refusal_reason, created_at) "
-                "SELECT id, :r, :e, :m, :p, :f, :at FROM organization WHERE slug = :s"
+                "module_slug, agent, member_proven, refusal_reason, created_at) "
+                "SELECT id, :r, :e, :m, :g, :p, :f, :at FROM organization WHERE slug = :s"
             ),
-            {"r": f"up-{uuid.uuid4().hex}", "e": email, "m": module, "p": proven,
+            {"r": f"up-{uuid.uuid4().hex}", "e": email, "m": module, "g": agent, "p": proven,
              "f": refused, "at": at or datetime.now(IST), "s": slug},
         )
 
@@ -123,27 +165,29 @@ class TestWhoCounts:
         _call(db, org, f"ben@{org}.example")
         body = _read(client, org)
         assert body["days"][-1] == {
-            "day": datetime.now(IST).date().isoformat(), "people": 2, "unprovedCalls": 0}
+            "day": datetime.now(IST).date().isoformat(), "people": 2}
         assert (body["people"], body["people7"], body["people30"]) == (2, 2, 2)
 
-    @pytest.mark.parametrize("proven", [False, None])
-    def test_a_call_with_no_proof_is_its_own_number(self, client, db, org, proven):
-        _call(db, org, f"asha@{org}.example", proven=proven)
-        _call(db, org, None, proven=proven)
+    @pytest.mark.parametrize(("agent", "module", "counts"), AGENTS)
+    def test_only_a_person_who_started_the_ai_counts(self, client, db, org, agent, module, counts):
+        _call(db, org, f"asha@{org}.example", agent=agent, module=module)
         body = _read(client, org)
-        assert (body["people"], body["people7"], body["unprovedCalls"]) == (0, 0, 2)
-        assert body["days"][-1]["unprovedCalls"] == 2
-        assert body["modules"] == []
+        assert body["people"] == body["people30"] == body["days"][-1]["people"] == counts
+        # Automatic work is still a call of its module.
+        assert [(m["people"], m["calls"]) for m in body["modules"]] == [(counts, 1)]
 
-    def test_a_proof_with_no_address_is_not_a_person(self, client, db, org):
+    def test_a_call_with_no_proof_or_no_address_is_no_person(self, client, db, org):
+        _call(db, org, f"asha@{org}.example", proven=False)
+        _call(db, org, None, proven=False)
         _call(db, org, None, proven=True)
         body = _read(client, org)
-        assert (body["people"], body["unprovedCalls"]) == (0, 1)
+        assert (body["people"], body["people7"]) == (0, 0)
+        assert _modules(body) == {"chat": (0, 3)}
 
     def test_a_refused_call_is_not_a_use(self, client, db, org):
         _call(db, org, f"asha@{org}.example", refused="insufficient_credits")
         body = _read(client, org)
-        assert (body["people"], body["unprovedCalls"]) == (0, 0)
+        assert (body["people"], body["modules"]) == (0, [])
 
     @pytest.mark.parametrize("status", ["active", "suspended", "deactivated"])
     def test_our_staff_do_not_count_in_any_state(self, client, db, org, status):
@@ -154,7 +198,7 @@ class TestWhoCounts:
         _call(db, org, staff.upper())
         _call(db, org, staff, proven=False)
         body = _read(client, org)
-        assert (body["people"], body["people30"], body["unprovedCalls"]) == (0, 0, 0)
+        assert (body["people"], body["people30"]) == (0, 0)
         assert body["modules"] == []
 
     def test_another_customer_is_not_in_the_answer(self, client, db, org):
@@ -187,6 +231,30 @@ class TestTheDays:
             ("2026-08-01", 1), ("2026-08-02", 1)]
         # The week and the month end today, whatever period the page shows.
         assert (body["people"], body["people7"]) == (2, 0)
+
+    def test_a_day_with_no_recorded_proof_is_not_known(self, client, db, org):
+        asha = f"asha@{org}.example"
+        _call(db, org, asha, proven=None, at=_ago(5))
+        _call(db, org, asha, proven=None, at=_ago(3), module="crm")
+        _call(db, org, asha, proven=None, at=_ago(2, 1))  # the day of the release
+        _call(db, org, asha, at=_ago(2))
+        body = _read(client, org, days=7)
+        # A day with no row at all is a true 0.
+        assert [d["people"] for d in body["days"]] == [0, None, 0, None, 1, 0, 0]
+        assert body["knownFrom"] == _ago(2).date().isoformat()
+        assert (body["people"], body["people7"], body["people30"]) == (1, 1, 1)
+        assert _modules(body) == {"chat": (1, 3), "crm": (None, 1)}
+
+    def test_a_period_with_no_recorded_proof_has_no_count(self, client, db, org):
+        _call(db, org, f"asha@{org}.example", proven=None, at=_ago(20))
+        body = _read(client, org)
+        assert (body["people"], body["people7"], body["people30"]) == (None, 0, None)
+        assert body["knownFrom"] == _ago(19).date().isoformat()
+
+    def test_all_known_has_no_known_from(self, client, db, org):
+        assert _read(client, org)["knownFrom"] is None
+        _call(db, org, None, proven=False)
+        assert _read(client, org)["knownFrom"] is None
 
     def test_an_unanswerable_range_is_a_422(self, client, org):
         r = client.get(PATH, headers=OP, params={"org_slug": org, "to": "2026-08-02"})
@@ -233,6 +301,17 @@ class TestTheSwitch:
         for slug in (org, "no-such-customer"):
             r = client.get(PATH, headers=OP, params={"org_slug": slug})
             assert (r.status_code, r.json()) == (404, {"detail": "usage_off"})
+
+    def test_the_status_is_the_switch_and_reads_no_customer(self, client, monkeypatch):
+        import customer_console.main as main
+
+        monkeypatch.setattr(main, "get_engine", lambda: pytest.fail("the status ran SQL"))
+        r = client.get(STATUS, headers=OP)
+        assert (r.status_code, r.json()) == (200, {"on": True})
+        assert client.get(STATUS).status_code == 401
+        monkeypatch.delenv("OPERATOR_USAGE")
+        r = client.get(STATUS, headers=OP)
+        assert (r.status_code, r.json()) == (404, {"detail": "usage_off"})
 
     def test_an_absent_customer_is_another_404(self, client, _schema):
         r = client.get(PATH, headers=OP, params={"org_slug": "no-such-customer"})

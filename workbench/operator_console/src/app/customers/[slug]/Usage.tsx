@@ -10,8 +10,8 @@ import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay } from "@/lib/format";
 import { formatPct } from "@/lib/money";
-import { moduleWords, peopleWords, type PeopleUse } from "@/lib/peopleUse";
-import type { UsageRange } from "@/lib/range";
+import { moduleWords, peopleFigures, peopleWords, type PeopleUse } from "@/lib/peopleUse";
+import { todayIst, type UsageRange } from "@/lib/range";
 import type { Got } from "./load";
 
 const count = (n: number): string => n.toLocaleString("en-IN");
@@ -35,34 +35,40 @@ export default function Usage({
       {use.value === null ? (
         <Notice tone="warn">The use did not load. {use.error}</Notice>
       ) : (
-        <Counts use={use.value} now={now} />
+        <Counts use={use.value} range={range} now={now} />
       )}
     </>
   );
 }
 
-function Counts({ use, now }: { use: PeopleUse; now: Date }) {
-  const none = use.modules.length === 0 && use.unprovedCalls === 0;
+function Counts({ use, range, now }: { use: PeopleUse; range: UsageRange; now: Date }) {
+  // 🔴 An empty chart says "None", and that is false when a day is not known.
+  const noBar = use.days.every((d) => !d.people) && use.days.some((d) => d.people === null);
   return (
     <Stack>
       <Card title="People who used AI" end={<Toned tone="muted">AI is only a part of the use</Toned>}>
         <Figures
-          items={[
-            { label: "Last 7 days", value: count(use.people7), tip: "Different people, today included" },
-            { label: "Last 30 days", value: count(use.people30), tip: "Different people, today included" },
-          ]}
+          items={peopleFigures(use, range, todayIst(now)).map((f) => ({
+            label: f.people !== null && f.since ? `${f.label}, since ${formatDay(f.since, now)}` : f.label,
+            value: f.people === null ? "Not known" : count(f.people),
+            tip: "Different people who started AI",
+          }))}
         />
       </Card>
       <Card title="Used AI per day">
-        <BarChart
-          name="People who used AI per day"
-          bars={use.days.map((d) => {
-            const label = formatDay(d.day, now);
-            return { key: d.day, label, value: d.people, tip: `${label}: ${peopleWords(d.people)}` };
-          })}
-          // Half a person is no mark of an axis.
-          format={(n) => (Number.isInteger(n) ? count(n) : "")}
-        />
+        {noBar ? (
+          <Toned tone="muted">Not known</Toned>
+        ) : (
+          <BarChart
+            name="People who used AI per day"
+            bars={use.days.map((d) => {
+              const label = formatDay(d.day, now);
+              return { key: d.day, label, value: d.people ?? 0, tip: `${label}: ${peopleWords(d.people)}` };
+            })}
+            // Half a person is no mark of an axis.
+            format={(n) => (Number.isInteger(n) ? count(n) : "")}
+          />
+        )}
       </Card>
       <Card title="AI use by module" flush>
         <Table
@@ -70,28 +76,24 @@ function Counts({ use, now }: { use: PeopleUse; now: Date }) {
           label="AI use by module"
           cols={[
             { label: "Module" },
-            { label: "Used AI", num: true, tip: "Different people in this period" },
-            { label: "Share", num: true, tip: `Of ${peopleWords(use.people)}. One person can use many modules` },
+            { label: "Used AI", num: true, tip: "People who started AI. Automatic work counts in calls only" },
+            {
+              label: "Share",
+              num: true,
+              tip: use.people === null ? "Not known" : `Of ${peopleWords(use.people)}. One person can use many modules`,
+            },
             { label: "AI calls", num: true },
           ]}
-          empty={none ? "None" : null}
+          empty={use.modules.length === 0 ? "None" : null}
         >
           {use.modules.map((m) => (
             <Row key={m.module ?? "unknown"}>
               <Cell>{m.module === null ? <Toned tone="muted">{moduleWords(null)}</Toned> : <Name>{moduleWords(m.module)}</Name>}</Cell>
-              <Cell num>{count(m.people)}</Cell>
-              <Cell num>{formatPct(use.people > 0 ? m.people / use.people : null)}</Cell>
+              <Cell num muted={m.people === null}>{m.people === null ? "Not known" : count(m.people)}</Cell>
+              <Cell num>{formatPct(m.people === null || use.people === null ? null : use.people > 0 ? m.people / use.people : 0)}</Cell>
               <Cell num>{count(m.calls)}</Cell>
             </Row>
           ))}
-          <Row>
-            <Cell tip="No proved person, such as a job">
-              <Toned tone="muted">Not proved</Toned>
-            </Cell>
-            <Cell num muted>—</Cell>
-            <Cell num muted>—</Cell>
-            <Cell num>{count(use.unprovedCalls)}</Cell>
-          </Row>
         </Table>
       </Card>
     </Stack>

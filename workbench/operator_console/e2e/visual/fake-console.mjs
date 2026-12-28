@@ -19,11 +19,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(here, "fixtures.json"), "utf8"));
 
 // The Usage tab (USG-1). One made-up customer for each state of its read, so one
-// run draws them all: /customers/<slug>?tab=usage.
+// run draws them all: /customers/<slug>?tab=usage. USAGE=off is a Console with
+// the switch off, which has no customer in it.
+const USAGE_OFF = [404, { detail: "usage_off" }];
 const USAGE_ORGS = [
   ["kite-works", "Kite Works"],
   ["lark-empty", "Lark Foods"],
-  ["wren-off", "Wren Studio"],
+  ["wren-unknown", "Wren Studio"],
   ["finch-failed", "Finch Motors"],
 ].map(([slug, name]) => ({
   slug, name, status: "active", subscription_status: "active", provider: "manual",
@@ -34,27 +36,32 @@ const USAGE_ORGS = [
 
 /** 200 with the counts, or the failure of this customer. */
 function usageOf(query) {
+  if (process.env.USAGE === "off") return USAGE_OFF;
   const slug = query.get("org_slug");
-  if (slug === "wren-off") return [404, { detail: "usage_off" }];
   if (slug === "finch-failed") return [500, { detail: "Internal Server Error" }];
   const span = query.get("from")
     ? (Date.parse(query.get("to")) - Date.parse(query.get("from"))) / 86_400_000 + 1
     : Number(query.get("days") ?? 30);
   const last = query.get("to") ? Date.parse(query.get("to")) : Date.now();
-  const empty = slug !== "kite-works";
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const empty = slug === "lark-empty";
+  // The proof is recorded for the last 3 days only, as after migration 045.
+  const knownFrom = slug === "wren-unknown" ? iso(Date.now() - 2 * 86_400_000) : null;
   const days = Array.from({ length: span }, (_, i) => {
-    const at = new Date(last - (span - 1 - i) * 86_400_000);
-    const weekend = [0, 6].includes(at.getUTCDay());
-    return { day: at.toISOString().slice(0, 10), people: empty ? 0 : weekend ? 1 : 5 + ((i * 7) % 6),
-      unprovedCalls: empty ? 0 : 20 };
+    const at = last - (span - 1 - i) * 86_400_000;
+    const weekend = [0, 6].includes(new Date(at).getUTCDay());
+    const day = iso(at);
+    return { day, people: knownFrom && day < knownFrom ? null : empty ? 0 : weekend ? 1 : 5 + ((i * 7) % 6) };
   });
-  if (empty) return [200, { windowDays: span, people: 0, people7: 0, people30: 0, unprovedCalls: 0, days, modules: [] }];
+  const counts = empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
   return [200, {
-    windowDays: span, people: 14, people7: 11, people30: 14, unprovedCalls: span * 20, days,
-    modules: [
-      { module: "chat", people: 12, calls: 1840 }, { module: "projects", people: 9, calls: 611 },
-      { module: "custom-app", people: 6, calls: 204 }, { module: "crm", people: 4, calls: 96 },
-      { module: "email", people: 1, calls: 7 }, { module: null, people: 3, calls: 41 },
+    windowDays: span, people: counts[0], people7: counts[1], people30: counts[2], knownFrom, days,
+    modules: empty ? [] : [
+      { module: "chat", people: 8, calls: 1840 }, { module: "projects", people: 6, calls: 611 },
+      { module: "custom-app", people: 4, calls: 204 }, { module: "crm", people: 1, calls: 96 },
+      { module: "email", people: 0, calls: 2310 },
+      { module: "workflows", people: knownFrom ? null : 0, calls: 58 },
+      { module: null, people: 2, calls: 41 },
     ],
   }];
 }
@@ -174,6 +181,9 @@ createServer((req, res) => {
   const path = req.url.split("?")[0];
   let body = byPath.get(path);
   res.setHeader("content-type", "application/json");
+  if (path === "/admin/usage/status") {
+    [res.statusCode, body] = process.env.USAGE === "off" ? USAGE_OFF : [200, { on: true }];
+  }
   if (path === "/admin/usage/people") {
     [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
   }

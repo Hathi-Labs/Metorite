@@ -36,8 +36,8 @@ const SUMMARY = {
 let orgSeats: object[];
 let asked: string[];
 const USE = {
-  windowDays: 30, people: 2, people7: 1, people30: 2, unprovedCalls: 3,
-  days: [{ day: "2026-12-28", people: 2, unprovedCalls: 3 }], modules: [{ module: "crm", people: 2, calls: 9 }],
+  windowDays: 30, people: 2, people7: 1, people30: 2, knownFrom: null,
+  days: [{ day: "2026-12-28", people: 2 }], modules: [{ module: "crm", people: 2, calls: 9 }],
 };
 /** What the Console says to the Usage read. A throw is a lost answer. */
 let usePeople: () => Response;
@@ -61,7 +61,7 @@ beforeEach(() => {
         paidCredits: "0", paidValueInr: "0", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
         costedShare: "1", lastSeen: null }] });
     }
-    if (path === "/admin/usage/people") return usePeople();
+    if (path === "/admin/usage/people" || path === "/admin/usage/status") return usePeople();
     return say({}, 404);
   });
 });
@@ -109,6 +109,18 @@ describe("the Usage tab", () => {
     expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
     expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage"]);
     expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
+  });
+  it("🔴 another tab asks for the status only, and never for the counts", async () => {
+    for (const tab of ["overview", "billing", "people"]) {
+      asked = [];
+      expect(links(await page(tab))).toContain("Usage");
+      expect(asked.filter((a) => /usage\/(people|status)/.test(a))).toEqual(["/admin/usage/status"]);
+      usePeople = saying(404, '{"detail":"usage_off"}');
+      expect(links(await page(tab))).not.toContain("Usage");
+      usePeople = saying(500, "{}");
+      expect(links(await page(tab))).toContain("Usage");
+      usePeople = saying(200, '{"on":true}');
+    }
   });
   it.each([
     ["off", saying(404, '{"detail":"usage_off"}')],
