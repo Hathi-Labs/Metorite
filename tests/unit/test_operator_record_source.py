@@ -77,6 +77,16 @@ class _Module:
             return func.attr
         return self.alias.get(func.id, func.id) if isinstance(func, ast.Name) else None
 
+    def constants(self) -> dict[str, str]:
+        """Each string that the file gives to a name one time, at its top level. A
+        name that a function also binds is not here, because it can say more."""
+        bound = [n.id for n in ast.walk(self.tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        bound += [n.arg for n in ast.walk(self.tree) if isinstance(n, ast.arg)]
+        return {n.targets[0].id: n.value.value for n in self.tree.body
+                if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+                and bound.count(n.targets[0].id) == 1}
+
     def calls(self, names) -> list[ast.Call]:
         return [n for n in ast.walk(self.tree)
                 if isinstance(n, ast.Call) and self.said(n.func) in names]
@@ -312,6 +322,7 @@ def _unsorted_acts(modules: list[_Module]) -> list[str]:
     """The acts on a stamped kind that neither list of the stamp holds."""
     bad = []
     for m in modules:
+        names = m.constants()
         for call in m.calls(_WRITERS):
             kind = next((k.value for k in call.keywords if k.arg == "target_kind"), None)
             if not isinstance(kind, ast.Constant) or kind.value not in STAMP_ACTIONS:
@@ -319,12 +330,13 @@ def _unsorted_acts(modules: list[_Module]) -> list[str]:
             # `"a" if x else "b"` spells two acts. A try call that
             # passes its act to `_audit_try` spells none here.
             said = [*call.args, *(k.value for k in call.keywords if k.arg == "action")]
-            acts = {n.value for arg in said for n in ast.walk(arg)
-                    if not isinstance(arg, ast.Dict | ast.Call) and isinstance(n, ast.Constant)
-                    and isinstance(n.value, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", n.value)}
+            words = {n.value if isinstance(n, ast.Constant) else names.get(n.id)
+                     for arg in said if not isinstance(arg, ast.Dict | ast.Call)
+                     for n in ast.walk(arg) if isinstance(n, ast.Constant | ast.Name)}
+            acts = {w for w in words if isinstance(w, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", w)}
             if not acts and m.said(call.func) != "_audit_try":
                 bad.append(f"{m.name}:{call.lineno} writes an act on {kind.value!r} that this fence "
-                           "cannot read. Spell the act as a string in the call.")
+                           "cannot read. Spell the act as a string, in the call or in a constant.")
             for act in sorted(acts - STAMP_ACTIONS[kind.value] - UNSTAMPED_ACTIONS):
                 bad.append(f"{m.name}:{call.lineno} writes {act!r} on {kind.value!r}. Put it in "
                            "STAMP_ACTIONS if it changes the thing, or in UNSTAMPED_ACTIONS.")
@@ -339,6 +351,10 @@ def test_each_act_on_a_stamped_kind_is_sorted():
     for act in ("'org.probe', {}", "ACT, {}", "action='org.probe', detail={}", "action=ACT, detail={}"):
         probe = _Module("main.py", f"_audit(c, o, {act}, actor=a, target_kind='org', target_id=o)")
         assert len(_unsorted_acts([probe])) == 1, act
+    write = "_audit(c, o, ACT, {}, actor=a, target_kind='org', target_id=o)"
+    for top, bad in (("ACT = 'org.probe'\n", 1), ("ACT = 'org.rename'\n", 0),
+                     ("ACT = 'org.rename'\ndef f(ACT): pass\n", 1), ("ACT = 'org.rename'\nACT = x\n", 1)):
+        assert len(_unsorted_acts([_Module("main.py", top + write)])) == bad, top
 
 
 def test_each_call_passes_an_actor_that_a_credential_made():
