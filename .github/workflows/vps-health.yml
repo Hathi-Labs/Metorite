@@ -262,6 +262,7 @@ jobs:
           now="$(date +%s)"
           rc=0
           # One line for each fault: <key> TAB <text>. The next step sends it.
+          # A third field `past` marks a lost slot of before (part 2b).
           # A key that the issue already holds sends no second message.
           tell() { printf '%s\t%s\n' "$1" "$2" >> "${ALARM_FILE:-/dev/null}"; }
 
@@ -274,9 +275,8 @@ jobs:
           # slot can still ship then: the 21:30 slot of 12-24 shipped after
           # 4 h 36 min. A publish that waits longer for a machine can still
           # get a message too early. The fence reads the hours of the windows.
-          # ⚠️ The later close has a cost: when the next slot ships before this
-          # job runs again, no old commit waits, and the lost slot sends no
-          # message. The later the close, the more often that happens.
+          # When the next slot ships before this job runs again, no old commit
+          # waits, and this rule is silent. Part 2b names that slot.
           # A commit that was 6 h old at the slot, and still waits after the
           # slot closed, means that the slot did not ship it: the slot shipped
           # nothing, or a green/main that was hours old. A healthy slot can
@@ -293,10 +293,11 @@ jobs:
           # 8 runs in 10 at 40 commits ahead. `tail` reads the whole stream.
           # git log lists newest first, so the LAST line is the oldest.
           oldest="$(git log --format=%ct origin/release..origin/main | tail -n 1)"
+          closed=$(( now - 25200 ))
+          day=$(( closed - closed % 86400 ))
+          named=""
           if [ -n "$oldest" ]; then
             lag=$(( (now - oldest) / 3600 ))
-            closed=$(( now - 25200 ))
-            day=$(( closed - closed % 86400 ))
             slot=$(( day - 86400 + 77400 ))
             # 05:30, 13:30 and 21:30 UTC, as seconds of the day.
             for s in 19800 48600 77400; do
@@ -319,11 +320,63 @@ jobs:
                 tell "slot ${slot_at}" "The ${slot_at} UTC release slot did not ship. ${pending} commit(s) wait, the oldest for ${lag} h."
               fi
               rc=1
+              named="$slot"
             else
               why="Normal: the ${slot_at} UTC slot left nothing old behind."
               if [ "$RELEASE_HOLD" = "1" ]; then why="RELEASE_HOLD=1, so no slot ships and no alarm is raised."; fi
               echo "release is ${pending} commit(s) behind main, oldest ${lag}h. ${why}"
             fi
+          fi
+
+          # ── 2b. An earlier slot was lost too (task 6943) ──────────────
+          # Part 2 reads what waits NOW. After the next slot ships, nothing
+          # waits, and the lost slot is silent. So this part asks the same
+          # question for each slot that closed in the last 48 h: when the slot
+          # closed, did a commit wait that was 6 h old at the slot? The activity
+          # log says what `release` held then. 48 h, because GitHub once left
+          # 26 h between two runs of this job (November and December 2026).
+          # Measured on the 90 slots from 2026-11-27 to 12-27: 16 lost, and 4
+          # of them were silent under part 2 alone.
+          # Such a slot is no fault of now, so it does not turn the run red.
+          # Its line ends with TAB `past`, and scripts/release_alarm.sh sends
+          # it once. ⚠️ The log does not say when RELEASE_HOLD was on, so after
+          # a hold ends, the slots of the hold can get one message.
+          moves="$(gh api "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/release&per_page=30" 2>/dev/null)" || moves=""
+          if [ -z "$moves" ]; then
+            echo "::warning::GitHub did not give the log of release, so the earlier slots are not checked."
+          elif [ "$RELEASE_HOLD" != "1" ]; then
+            for past in "$(( day - 172800 ))" "$(( day - 86400 ))" "$day"; do
+              for s in 19800 48600 77400; do
+                slot=$(( past + s ))
+                shut=$(( slot + 25200 ))
+                if [ "$shut" -gt "$now" ] || [ "$shut" -lt $(( now - 172800 )) ] || [ "$slot" = "$named" ]; then continue; fi
+                # Two words: the commit of `release` at the close, and the time
+                # of its next move (0 for none).
+                read -r held next <<< "$(python3 -c '
+          import datetime, json, sys
+          shut = int(sys.argv[1])
+          at = lambda r: int(datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp())
+          rows = sorted(json.load(sys.stdin), key=at)
+          old = [r for r in rows if at(r) <= shut]
+          new = [r for r in rows if at(r) > shut]
+          print(old[-1]["after"] if old else "none", at(new[0]) if new else 0)
+          ' "$shut" <<< "$moves" 2>/dev/null || echo unread 0)"
+                slot_at="$(date -u -d "@$slot" '+%Y-%m-%d %H:%M')"
+                if ! git merge-base --is-ancestor "$held" origin/main 2>/dev/null; then
+                  echo "::warning::The log of release does not say what it held when the ${slot_at} UTC slot closed (${held:0:8}). That slot is not checked."
+                  continue
+                fi
+                ready="$(git log --format=%ct "${held}..origin/main" | awk -v t=$(( slot - 21600 )) '$1 <= t { n++ } END { print n + 0 }')"
+                if [ "$ready" = 0 ]; then continue; fi
+                # Say only what this part measured. A slot can ship and still
+                # leave them, because a red main holds green/main back.
+                after="They still wait."
+                if [ "$next" != 0 ]; then after="\`release\` moved next at $(date -u -d "@$next" '+%Y-%m-%d %H:%M') UTC."; fi
+                text="The ${slot_at} UTC release slot left ${ready} commit(s) behind that merged 6 h or more before it. ${after}"
+                echo "::warning::${text}"
+                tell "slot ${slot_at}" "${text}"$'\t'past
+              done
+            done
           fi
 
           # ── 1. The box serves release ─────────────────────────────────
@@ -351,13 +404,12 @@ jobs:
           # hours too early, so it turns this run red and it sends no message.
           if git merge-base --is-ancestor "$got" "$want" 2>/dev/null; then
             behind="$(git rev-list --count "$got..$want")"
-            moved="$(gh api "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/release&per_page=30" 2>/dev/null \
-                     | python3 -c '
+            moved="$(python3 -c '
           import datetime, json, sys
           at = [r["timestamp"] for r in json.load(sys.stdin) if r["after"] == sys.argv[1]]
           if at:
               print(int(datetime.datetime.fromisoformat(max(at).replace("Z", "+00:00")).timestamp()))
-          ' "$want" 2>/dev/null || true)"
+          ' "$want" <<< "$moves" 2>/dev/null || true)"
             sure=1
             if [ -z "$moved" ]; then sure=0; moved="$(git log -1 --format=%ct "$want")"; fi
             hours=$(( (now - moved) / 3600 ))
