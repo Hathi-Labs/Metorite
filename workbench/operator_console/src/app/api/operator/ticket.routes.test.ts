@@ -287,6 +287,8 @@ describe("a lost answer of the gateway", () => {
     const res = await run("member_add");
     expect(res.status).toBe(502);
     expect(await res.text()).toContain("The seat was given back");
+    // Not "unconfirmed": the gateway said that it did nothing.
+    expect(closes().map((c) => c?.result)).toEqual(["failed", "failed"]);
   });
 
   it("a seat stays when the second try is lost after a refused ticket", async () => {

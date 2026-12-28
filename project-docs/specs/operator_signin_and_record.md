@@ -12,6 +12,8 @@ only. No setting has a value yet, and no flag moved. OPC-ID-2 (task 6969),
 OPC-ID-3 (task 6971) and OPC-ID-4a (task 6972) had open pull requests on that
 day. OPC-ID-4b (task 7024) merged. OPC-ID-9a (task 7017), the role `super_admin`,
 is built on its branch and ships dark behind `OPERATOR_SUPER_ADMIN` (§11.3).
+OPC-ID-6 (task 6975) is built in three parts, and it ships dark behind
+`GATEWAY_OPERATOR_TICKET` (§4.3).
 The board holds the state of each slice, so read the task and not this line.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first

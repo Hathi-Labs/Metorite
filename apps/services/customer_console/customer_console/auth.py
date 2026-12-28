@@ -303,8 +303,9 @@ SANDBOX_METER_CAPABILITY = "sandbox_meter"
 #: (OPC-ID-6, ``operator_signin_and_record.md`` §4.3). It opens
 #: ``POST /registry/tickets/redeem`` and no door that makes a ticket.
 #:
-#: ⚠️ The same three rules as the capabilities above. No live key holds it, so
-#: the door is dark until the owner widens a key by hand (§8 gate 7).
+#: ⚠️ The same three rules as the capabilities above. The door is dark until a
+#: key holds it. On Aroh, ``deploy/gcp/cc_key.sh`` gives it to the box key only
+#: while the owner has ``AROH_OPERATOR_TICKET`` on (task 6976).
 DOOR_REDEEM_CAPABILITY = "door_redeem"
 
 

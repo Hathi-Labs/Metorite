@@ -107,7 +107,7 @@ export async function withTicket(
     await ticket.close("unconfirmed");
     throw e;
   }
-  await ticket.close(resultOf(answer.status));
+  await ticket.close(resultOf(answer));
   return answer;
 }
 
@@ -117,21 +117,27 @@ export function refusedTicket(body: unknown): boolean {
   return typeof reason === "string" && reason.startsWith("ticket_");
 }
 
-function resultOf(status: number): TicketResult {
+function resultOf({ status, body }: ConsoleResult): TicketResult {
   if (status === 200) return "done";
+  // The gateway refuses a ticket before the act, also with a 503.
+  if (refusedTicket(parse(body))) return "failed";
   // A 5xx or a timeout can come from a proxy, after the gateway did the act.
   return status >= 400 && status < 500 && status !== 408 ? "failed" : "unconfirmed";
 }
 
-function read(answer: ConsoleResult): { record: string; token: string } | null {
+function parse(body: string): unknown {
   try {
-    const { record, ticket } = JSON.parse(answer.body) as Record<string, unknown>;
-    return typeof record === "string" && typeof ticket === "string" && record && ticket
-      ? { record, token: ticket }
-      : null;
+    return JSON.parse(body);
   } catch {
     return null;
   }
+}
+
+function read(answer: ConsoleResult): { record: string; token: string } | null {
+  const { record, ticket } = (parse(answer.body) ?? {}) as Record<string, unknown>;
+  return typeof record === "string" && typeof ticket === "string" && record && ticket
+    ? { record, token: ticket }
+    : null;
 }
 
 /** The answer, or null when it does not come in time. */
