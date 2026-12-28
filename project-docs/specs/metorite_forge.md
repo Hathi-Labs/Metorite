@@ -1347,7 +1347,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-4c-2, the interaction.** A member opens a task whose agent is on a silent machine. The member keeps the machine that shows, or picks another one, and presses "Start again". The same block then shows the new agent, which starts on that machine.
 - **FORGE-4c-2, the card.** `SilentAgent.tsx` draws it in the agent block of the task, with the rules and the words of `lib/stoppedAgents.ts`. The read and the press are the ones of FORGE-10b (`useAgentNotice`).
   - The head reads "VJ PC is silent since 14:05. Your answer is saved, but no agent read it." The name comes from the place whose id is `seat_connection_id`. A revoked machine has no place, so it reads "The machine".
-  - One press, with the machine beside it, and no second dialog. The first choice is a machine that starts now. The list also holds the silent machine, where the new agent waits. It holds no editor and no other machine that is off.
+  - One press, with the machine above it, and no second dialog. The first choice is a machine that starts now. The list also holds the silent machine, where the new agent waits. It holds no editor and no other machine that is off.
   - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
   - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
   - The block reads the list for an own run at work, when the member has a machine. It reads again each minute, and after a press.

@@ -6,7 +6,7 @@
  * `metorite_forge.md` §14.2, K12). The rules and the words are in
  * `lib/stoppedAgents.ts`, and the read is the one of `StoppedAgents.tsx`.
  *
- * ⚠️ One press, with the machine beside it, and no second dialog. So the text
+ * ⚠️ One press, with the machine above it, and no second dialog. So the text
  * above the button says what the press gives up. Silence proves nothing: the
  * old agent can still work, and the text says so.
  */
@@ -51,15 +51,6 @@ export function SilentAgentView({
       {target ? (
         <>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              icon="RotateCw"
-              loading={busy}
-              data-silent-start={target.id}
-              onClick={() => onStart(target.id)}
-            >
-              {SILENT_COPY.again}
-            </Button>
             <PlaceLine
               place={target}
               places={targets}
@@ -72,6 +63,16 @@ export function SilentAgentView({
           {picking && targets.length > 1 ? (
             <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
           ) : null}
+          <Button
+            size="sm"
+            icon="RotateCw"
+            className="self-start"
+            loading={busy}
+            data-silent-start={target.id}
+            onClick={() => onStart(target.id)}
+          >
+            {SILENT_COPY.again}
+          </Button>
           <p className="break-words">{SILENT_COPY.once}</p>
         </>
       ) : (
