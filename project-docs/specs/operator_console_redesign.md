@@ -240,6 +240,13 @@ The same test compares the menu of both brands. OPC-1 adds it.
 
 ## 5. Each write act and its new place
 
+**The Danger zone (Ishaan, 2026-12-29, task 7049).** An act that takes something
+away has no place in a row of people or in the head of a customer. It is at the
+bottom of what it acts on, in a closed section.
+
+A staff role that may not do such an act does not see it. The server check stays the lock. `src/lib/dangerActs.ts`
+holds the rule. Fences: `acts.test.ts` and `dangerActs.test.ts`.
+
 Roles come from `operator_roles.py` and do not change. Each confirm step uses
 one shared dialog. "Typed" means that the person types the name.
 
@@ -253,13 +260,14 @@ one shared dialog. "Typed" means that the person types the name.
 | Release a seat | editor | People, icon in the Seat cell | Dialog (none today) |
 | Change a seat tier, cancel the change | editor | People, pencil in the Seat cell | Dialog with the date |
 | Make owner (Aroh) | editor | People, icon in the Role cell, until SGN-9 | Dialog |
-| Remove a person, revoke an invite | editor | People, row icon | Dialog |
-| Delete a person | admin | People, row icon, last | Typed |
+| Remove a person, revoke an invite | editor | People, the person, Danger zone | Dialog |
+| Delete a person | admin | People, the person, Danger zone, last | Typed |
 | Rename the organization | editor | Customer, pencil on the name | Form |
-| Suspend, resume, end the trial, reinstate | admin | Customer, header icon | Dialog with a reason |
-| Cancel the account | admin | Customer, header icon | Dialog with a reason |
-| Mark the account deleted | admin | Customer, header icon, when cancelled | Typed |
-| Purge the data | admin | Customer, header icon, when deleted | Typed, as today |
+| Resume, end the trial, reinstate | admin | Customer, header icon | Dialog with a reason |
+| Suspend | admin | Customer, Overview, Danger zone | Dialog with a reason |
+| Cancel the account | admin | Customer, Overview, Danger zone | Dialog with a reason |
+| Mark the account deleted | admin | Customer, Overview, Danger zone, when cancelled | Typed |
+| Purge the data | admin | Customer, Overview, Danger zone, when deleted | Typed, as today |
 | Issue an API key | admin | Customer, Overview | Form, key shown once |
 | Revoke an API key | admin | Customer, Overview | Dialog |
 | Bind, order or remove a tier's models | admin | AI, tier drawer | Save |
