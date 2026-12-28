@@ -12,6 +12,9 @@ only. No setting has a value yet, and no flag moved. OPC-ID-2 (task 6969),
 OPC-ID-3 (task 6971) and OPC-ID-4a (task 6972) had open pull requests on that
 day. OPC-ID-4b (task 7024) merged. OPC-ID-9a (task 7017), the role `super_admin`,
 is built on its branch and ships dark behind `OPERATOR_SUPER_ADMIN` (§11.3).
+
+OPC-ID-9b part A (task 7018), the customers of a staff person, is built on its
+branch and ships dark behind `OPERATOR_CUSTOMER_SCOPE` (§11.4).
 The board holds the state of each slice, so read the task and not this line.
 
 ⛔ **Do not build the Google flip. D278, 2026-12-28 (task 7027).** The mail of
@@ -410,6 +413,23 @@ The deployment-key tool wrote nothing (M13). OPC-ID-4b adds the record.
 prefix and the label. The fence of OPC-ID-4a fails on a record that holds a
 field named `key`, `secret` or `token`.
 
+**A person can also paste a key into a free field.** Task 7040 closed these
+paths with two masks:
+
+- `write_audit` removes a whole key from each field of each record. A field with
+  typed words loses the secret half alone too: a reason, a label, a note, a
+  reference, a name, a description and the sentence of a refusal. Any other
+  field keeps text of that shape, because a long model name looks the same. An
+  address field is one of them.
+- A door masks the words itself when another table keeps them, or when it cuts
+  them. Elevation and the seat count do it.
+- In a typed field, each run of 43 characters or more with small and capital
+  letters becomes `[key]`. So a link to a Google document loses its id, and a
+  long model name in the sentence of a refusal goes too.
+- The answer to the caller keeps the typed text, and a 422 does too. Only the
+  person who typed the text reads it. One exception: a refusal that cuts the
+  typed text masks it before the cut, so its answer shows `[key]`.
+
 ### 4.3 The door of the gateway
 
 The door has 9 acts (`gw/routes/operator.py:219-222`). Seven change the
@@ -507,7 +527,9 @@ path. This plan makes it loud, and then takes it out of daily use.
    not count, because a wrong setting is not a guess.
 7. The console app limits a wrong staff secret in the same way, and writes a
    log line. It has no database, and OPC-ID-8 removes the staff secret.
-   OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not.
+   OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not. A wrong
+   secret in the staff cookie writes a line too: the 1st, the 10th, the 100th
+   and so on in a minute, with the number.
 
 ### 5.3 The gate before step 3 and step 4
 
@@ -681,7 +703,8 @@ own rows (§4.2).
     a real database. A row with no old value records its named field, and its
     case reads that field. §4.2 lists the eight rows.
 23. A price record holds the old price and the new price as numbers.
-24. No record holds a field named `key`, `secret` or `token`.
+24. No record holds a field named `key`, `secret` or `token`. No record holds a
+    whole key that a person typed in another field (task 7040).
 25. A suspend, a resume, a cancel and a mark-deleted with a blank reason or no
     reason answer 400. The request field stays optional, so the answer is not 422.
 26. The apply of a seat tier change holds `detail.asked_by`.
@@ -867,8 +890,11 @@ console, Microsoft Entra and OWASP. That file lists them in its last section.
 ## 11. Staff roles: the super admin, and staff assigned to customers (OPC-ID-9)
 
 **Status: OPC-ID-9a (task 7017) is BUILT, 2026-12-28, dark behind
-`OPERATOR_SUPER_ADMIN`, default off. The other slices are a plan.** Plan task
-**7016**. Ishaan answered §11.9 on 2026-12-28, and D277 holds the answer of
+`OPERATOR_SUPER_ADMIN`, default off. OPC-ID-9b part A (task 7018) is BUILT,
+2026-12-28, dark behind `OPERATOR_CUSTOMER_SCOPE`, default off. Part B of 9b,
+OPC-ID-9c and Demo D are a plan.**
+
+Plan task **7016**. Ishaan answered §11.9 on 2026-12-28, and D277 holds the answer of
 Vijay. §11.2 is the state before OPC-ID-9a.
 
 **Reviewed.** An Opus review of 2026-12-28 found 8 blockers in the first
@@ -1067,12 +1093,56 @@ the lock of the list only for the first row of an empty list.
 Each staff row gets a scope: `all` or `assigned`. The default is `all`, so no
 person of today loses a customer.
 
+**OPC-ID-9b is two pull requests.** Part A is built: the columns, the table, the
+flag, the classes, `_org_id`, the two writes and `GET /orgs/scope`. Part B opens
+the lists and the totals with filtered rows, and it sets the customer of a
+refused row. Until part B, a person with `assigned` gets 403 on each list and on
+each total, while the flag is `enforce`.
+
 | Thing | Shape |
 |---|---|
-| The scope | A new column `operator.customer_scope`, text, default `all` |
-| The assigned customers | A new table `operator_customer (operator_id, organization_id, added_by, created_at)` |
-| Who writes them | A super admin, in Team, Staff. The route is a row of `MATRIX` |
-| The record | `operator.scope`, with the old list and the new list |
+| The scope | The column `operator.customer_scope`, text, default `all` (migration `*_operator_customer_scope.sql`) |
+| The assigned customers | The table `operator_customer (operator_id, organization_id, added_by, created_at)` |
+| Who writes them | Only an active super admin, with `OPERATOR_SUPER_ADMIN` on: `PATCH /operators/{operator_id}/scope`. Else 403. Never the own row (409) |
+| A super admin | Holds all customers. `assigned` for a super admin is 409. A person with `assigned` who gets the role `super_admin` is 409 too |
+| The record | `operator.scope`, with the old scope and the new scope, and the old list and the new list. The lists hold ids and no names, because no purge reaches a row with no customer |
+| The right to read named use | The column `operator.named_usage`, boolean, default false. `PATCH /operators/{operator_id}/named-usage` writes it, with the record `operator.named_usage`. Who may write a staff row may write it, but never the shared key and never the own row |
+
+**The flag `OPERATOR_CUSTOMER_SCOPE`** is `off` (default), `report` or `enforce`.
+
+- `off` changes no answer, and the server reads no scope.
+- `report` changes no answer. The server logs `operator.scope_would_refuse` with
+  the id of the person, and the id of the customer or the route.
+- `enforce` gives the answers of the next table.
+- A word that nobody knows means `enforce`. It binds only a person with
+  `assigned`, so a typo closes a customer and opens none.
+
+🔴 **No `enforce` before OPC-ID-9c is live.** Six routes of the console app reach
+the tenant before the Console checks the customer (see below). Until then the
+scope is not a full control. Part B comes before `enforce` too, or a person with
+`assigned` has no list of customers.
+
+**The order of the locks.** Each writer takes them in this order:
+
+1. The staff list (`store.lock_staff_list`).
+2. The row of the person, `FOR NO KEY UPDATE`.
+3. The customers, `FOR SHARE`, by id (`store.lock_customers`).
+4. The links, then the record.
+
+`POST /orgs/purge` takes the customer `FOR NO KEY UPDATE` before its first delete, and
+`operator_customer` is in `_ORG_PURGE_DELETES`. Without that lock the purge
+deletes a link, the write of a scope waits for the link, and the purge then waits
+for the customer. That is a deadlock.
+
+🔴 **Never `FOR UPDATE` there.** Many doors hold a row that the purge deletes, such
+as a key, a vendor key or a seat. Then they write their record, and its foreign key
+takes the customer `FOR KEY SHARE`. `FOR UPDATE` refuses that lock, so the door and
+the purge wait for each other. `FOR NO KEY UPDATE` lets the record pass.
+
+**The guard of named use** is `main._require_named_usage`. It answers 403 unless
+the person is an admin or has the right, and also holds the customer. It answers
+403 to the shared key each time. It reads the scope with the flag off too. No
+page uses it before USG-4 (`operator_usage_analytics.md` §6).
 
 The note in `009_operator_identity.sql:20-26` says that a staff table holds no
 `organization_id`. The link table is the one exception, and the migration
@@ -1085,26 +1155,39 @@ A screen that hides a customer is not a control. The server does each check.
 
 | Where | The rule for a person with the scope `assigned` |
 |---|---|
-| A route that names a customer (32 routes) | `_org_id` takes the staff identity. It answers the same 404 as for an unknown customer |
-| `POST /orgs/provision` | Refused with 403. Only a person with the scope `all` makes a customer |
+| A route that names a customer (33 routes: 25 call `_org_id`, and 8 go through `_admin_scheme_for_operator`) | `_org_id` takes the staff identity, and one statement reads the customer and the scope. It answers the same 404 as for an unknown customer. With no staff identity it raises |
+| `POST /orgs/provision` | Refused with 403, before any read. Only a person with the scope `all` makes a customer |
+| `POST /registry/orgs` and `POST /registry/providers/health` | Only a box may ask. Each staff person gets 400, as today |
+| `GET /orgs/scope` | The own scope and the own customers. With a customer: 200, or the same 404 |
+| `POST /orgs/clean-start` (task 7048, not built) | It takes a list of customers. It finds each one through `_org_id` first. One customer outside gives 404, and the route writes nothing |
 | A route with an optional customer, and no customer sent | Refused with 403. The act is for all customers |
 | `GET /orgs`, search, the list of own-key credentials | The SQL joins the link table. The list holds only the assigned customers |
-| `GET /activity` | Only rows of an assigned customer, and the person's own acts. A refused act on another customer shows no customer name |
+| `GET /activity` | Only rows of an assigned customer, and the own acts that name no customer. **An act on a customer outside the scope is hidden, also when it is an own act.** With a customer outside: the blank page of an unknown customer. In part A, with no customer: 403 |
 | `GET /activity/actions` | Only the actions of the rows that the person reads |
 | `/admin/usage/orgs`, and `/admin/usage/daily` with or without a customer | The rows, `total`, `silentSlugs` and the `unbilled` totals are over the assigned customers only (`CC/main.py:14456-14506`) |
 | Totals over all customers: `/providers/spend`, `/providers/health`, `POST /providers/health/check`, `/catalog/health` | Refused with 403 |
 | `GET /catalog/models` | The list of models, without the credits, the cost and the margin of all customers (`CC/main.py:3028-3044`) |
 | The 3 `/catalog/*/try` routes, and `GET /apps/connection` | Refused with 403. They use the accounts of the product |
-| `GET /operators` | The staff list, without the customers of another person |
-| A write to the catalog, the rates or an app hub | Refused with 403. The change touches each customer |
+| `GET /operators` | The staff list, without the customers of another person. Part A: 403 |
+| A write to the catalog, the rates, an app hub or the staff list | Refused with 403. The change touches each customer |
+| `GET /admin/usage/status`, `GET /billing/catalog`, `GET /catalog/providers` | Allowed. They hold no word and no number of a customer |
+| The own session and the own elevation window | Allowed |
 | A typed address of a customer page | The page shows "not found", the same as for no such customer |
-| The gateway door | The scope check below, and the ticket of §4.3. The Console makes a ticket only after `_org_id` passes, and it checks the scope again when the ticket is used |
+| The gateway door | The scope check below. The ticket of §4.3 is not in this slice, because no ticket exists yet. OPC-ID-6 makes a ticket only after `_org_id` passes, and it checks the scope again when the ticket is used |
 
-**A refused row gets its customer, and a prober does not read it.** Today
-each `refused` row has no customer (`CC/main.py:1533-1544`). The writer sets
+**A refused row gets its customer, and a prober does not read it (part B).** Today
+each `refused` row has no customer (`main._audit_refusals`). The writer sets
 the customer when the act named one. Activity shows that customer only to a
 person whose scope holds it. So a person cannot try a name, get 404, and then
 read the name of the customer in the own row.
+
+**`GET /orgs` is filtered in part B, and never only opened.** The `purge` route of
+the console app reads that list to find the customer. Then it deletes the data of
+the tenant, before `POST /orgs/purge` checks the scope. So a list with each
+customer lets a person delete a customer outside the scope.
+
+**A `refused` row with a typed slug and no customer stays hidden** from a person
+with `assigned`. The slug is the name that the prober typed.
 
 **Six console routes reach the tenant before the Console checks the
 customer** (`OC/app/api/operator/`):
@@ -1117,7 +1200,7 @@ customer** (`OC/app/api/operator/`):
 | `provision` | A check that says if a customer or an owner exists |
 
 `POST /registry/resolve` is not the repair: it makes an identity and takes a
-seat (`CC/main.py:6771-6804`). OPC-ID-9b adds one read-only route,
+seat (`main._resolve_for_operator`). OPC-ID-9b adds one read-only route,
 `GET /orgs/scope`, that takes a customer and answers 200 or 404. Each of the
 6 routes calls it first. `forms/find` gets only a link, so it checks the
 customer that the tenant returns, before it answers, and it gives the same
@@ -1137,7 +1220,7 @@ sign-in is on (Demo A).
 | Customers | Only the assigned customers. No "New customer" button |
 | Money | Totals and rows of the assigned customers. No totals of the vendors |
 | AI | The list of models, to read. No write, no test call, no health totals and no totals of all customers |
-| Team, Activity | The rows of the assigned customers, and the person's own acts |
+| Team, Activity | The rows of the assigned customers, and the own acts that name no customer |
 | Team, Staff | The staff list, to read, without the customers of other people |
 
 ### 11.5 The screens
@@ -1188,7 +1271,7 @@ with one code path for both brands. A migration number is taken at build time
 | Slice | Task | What it does | Flag | Done when |
 |---|---|---|---|---|
 | OPC-ID-9a | 7017 | The role `super_admin`: the migration of the CHECK, each exact test of `admin` of §11.3, the `MATRIX` rows, the two guards with the lock, the 3 cases of the first super admin, the rule for the shared key, `detail.old` and `detail.new` | `OPERATOR_SUPER_ADMIN`, default off | With the flag on, an admin gets 403 on each staff write. The last super admin gets 409. The shared key gets 403 on a staff write. A role change records the old and the new role. With the flag off, the value `super_admin` gets 400 |
-| OPC-ID-9b | 7018 | The scope: the column, the link table, `_org_id` with the staff identity, `GET /orgs/scope`, each row of §11.4, the ticket check, the refused row | `OPERATOR_CUSTOMER_SCOPE`: `off`, `report`, `enforce` | On a real database, a person with 1 customer gets 404 for each other customer on all 32 routes. No list, total or record holds a word of the other customer |
+| OPC-ID-9b | 7018 | The scope: the column, the link table, `_org_id` with the staff identity, `GET /orgs/scope`, each row of §11.4, the right `named_usage`. **Part A is built.** Part B: the filtered lists and totals, and the refused row. The ticket check moved to OPC-ID-6 | `OPERATOR_CUSTOMER_SCOPE`: `off`, `report`, `enforce` | On a real database, a person with 1 customer gets 404 for each other customer on all 33 routes. No list, total or record holds a word of the other customer |
 | OPC-ID-9c | 7019 | The screens of §11.5, the new shared parts, the "not found" page, the 6 console routes that call `GET /orgs/scope` first | The same 2 flags | A walk on the local stack in both brands, with captures. A person with `assigned` types the address of another customer and sees "not found" |
 | Demo D | 7020 | The walk on Aroh production with real staff rows | Both flags on, after Ishaan's yes | Ishaan gives a role and 1 customer to a person, and that person sees only that customer |
 
@@ -1199,9 +1282,11 @@ slice merges with no change for a person.
 
 | Rule | The test |
 |---|---|
-| Each `MATRIX` row names its scope class: `customer`, `list`, `total` or `global` | `tests/unit/test_operator_scope_matrix.py`. A row with no class fails |
+| Each `MATRIX` row names its scope class: `customer`, `list`, `total`, `global`, `self` or `open` | `tests/unit/test_operator_scope_matrix.py`. A row with no class does not build. A route that takes the slug of a customer, or a list of slugs, and is not `customer`, fails |
 | No call of `_org_id` is without the staff identity | The same file, by a read of the syntax tree |
-| A person with `assigned` gets 404 on each `customer` row | `tests/unit/test_operator_scope_r8.py`, on a real database (R8). It sends a valid body, so that a 400 or a 422 does not hide the 404 |
+| A person with `assigned` gets 404 on each `customer` row | `tests/unit/test_operator_scope_r8.py`, on a real database (R8). Each row has a probe there, or the test fails. It sends a valid body, so that a 400 or a 422 does not hide the 404 |
+| A purge and the write of a scope do not lock each other for ever | The same R8 file, with two real connections |
+| The deploy settings refuse `enforce` beside the staff secret | `tests/unit/test_aroh_operator_customer_scope_setting.py` |
 | No `list`, `total` or `global` row returns a word of another customer | The same R8 file. It makes 2 customers and reads each body for a name of the second one |
 | Nobody raises the own role, and the last super admin stays | `tests/unit/test_operator_super_admin.py`. It tests the last-admin guard through 2 connections, so that `guard_not_self` does not answer first |
 | The shared key writes no staff row while the flag is on | The same file |

@@ -1631,6 +1631,188 @@ def test_no_route_records_a_key_that_a_reason_holds(client, eng):
     assert kept == ["Found [key] and [key]"] * 6
 
 
+#: A staff write of each kind that names a customer. The customer comes in here
+#: as a whole key, so each one answers 404 with the typed text in the sentence.
+WRITES_WITH_A_SLUG: dict[str, dict] = {
+    "/keys/revoke": {"prefix": "cc_live_0a1b2c3d4e5f"},
+    "/keys": {"label": "Laptop"},
+    "/orgs/lifecycle": {"target": "suspended", "reason": "They asked"},
+    "/billing/seats/count": {"plan_slug": "core", "seats": 1, "reason": "They asked"},
+    "/orgs/forms/takedown": {"form_id": "f1", "reason": "They asked", "step": "asked"},
+}
+
+
+@needs_db
+@pytest.mark.parametrize("path", WRITES_WITH_A_SLUG)
+@pytest.mark.parametrize("pad", [0, 430])
+def test_a_key_typed_as_the_customer_reaches_no_record(client, eng, path, pad):
+    """Task 7040. The pad puts the key across the cut at 500 characters."""
+    slug, _ = _org(eng)
+    token = _post(client, "/keys", {"org_slug": slug, "label": "Laptop"})["token"]
+    secret = split_key(token)[1]
+    for typed, kept in {token: "[key]", f"Bearer {token}": "Bearer [key]",
+                        secret: "[key]"}.items():
+        typed, kept = f"{'x ' * (pad // 2)}{typed}", f"{'x ' * (pad // 2)}{kept}"
+        r = client.post(path, headers=KEY, json={**WRITES_WITH_A_SLUG[path], "org_slug": typed})
+        assert r.status_code == 404, r.text
+        assert typed in r.json()["detail"], "the answer to the caller must not change"
+        assert _rows(eng, "action = 'refused'")[-1]["detail"]["why"] == (
+            f"no organization {kept!r}")
+    _no_part_of(token, eng)
+
+
+@needs_db
+def test_a_key_in_the_url_of_a_refused_write_reaches_no_record(client, eng):
+    _, session = _person(eng, "editor")
+    token = mint_key().token
+    r = client.patch(f"/operators/{token}", headers=session, json={"role": "admin"})
+    assert r.status_code == 403, r.text
+    [row] = _rows(eng, "action = 'refused'")
+    assert row["detail"]["path"] == "/operators/[key]"
+    _no_part_of(token, eng)
+
+
+@needs_db
+def test_no_older_door_keeps_a_key_that_a_reason_holds(client, eng):
+    """Elevate, form takedown, seat count and the app door: the record, and the
+    table beside it that keeps the same words."""
+    slug, org_id = _org(eng)
+    token = mint_key().token
+    secret = split_key(token)[1]
+    reason = f"Found {token} and {secret}"
+    _, session = _person(eng, "admin")
+    r = client.post("/operators/elevate", headers=session,
+                    json={"reason": f"{reason} of priya@example.com", "reference": f"ref:{token}"})
+    assert r.status_code == 200, r.text
+    _post(client, "/orgs/forms/takedown", {
+        "org_slug": slug, "form_id": token, "form": f"Form {secret}", "reason": reason,
+        "step": "asked"})
+    _post(client, "/billing/seats/count", {
+        "org_slug": slug, "plan_slug": "core", "seats": 2, "reason": reason})
+    _no_part_of(token, eng)
+    [window] = _details(eng, "operator.elevate")
+    # No purge reaches a row with no organization, so the address goes too.
+    assert (window["reason"], window["reference"]) == (
+        "Found [key] and [key] of [address]", "ref:[key]")
+    [form] = _rows(eng, "action = 'org.form_close_asked'")
+    assert form["target_id"] == "[key]"
+    assert form["detail"] == {
+        "form_id": "[key]", "form": "Form [key]", "reason": "Found [key] and [key]"}
+    assert [d["reason"] for d in _details(eng, "seat.count")] == ["Found [key] and [key]"]
+    with eng.begin() as conn:
+        beside = [
+            *conn.execute(text("SELECT reason FROM operator_elevation")).scalars(),
+            *conn.execute(text("SELECT reference FROM operator_elevation")).scalars(),
+            *conn.execute(text("SELECT reason FROM seat_grant WHERE organization_id = :o"),
+                          {"o": org_id}).scalars()]
+    assert "[key]" in json.dumps(beside)
+    assert secret not in json.dumps(beside)
+
+
+# A character whose escape in JSON ends in ``cc``, the start of a key.
+@needs_db
+@pytest.mark.parametrize("sign", ["\u00cc", "\u4ecc", "\U0001f4cc"])
+def test_a_sign_before_the_shape_of_a_key_does_not_lose_the_record(client, eng, sign):
+    slug, _ = _org(eng)
+    typed = f"{sign}_live_0a1b2c3d4e5f_x"
+    r = client.post("/orgs/lifecycle", headers=KEY,
+                    json={"org_slug": typed, "target": "suspended", "reason": "x"})
+    assert r.status_code == 404, r.text
+    [row] = _rows(eng, "action = 'refused'")
+    assert row["detail"]["why"] == f"no organization {typed!r}"
+    _post(client, "/billing/seats/count", {
+        "org_slug": slug, "plan_slug": "core", "seats": 2, "reason": typed})
+    assert [d["reason"] for d in _details(eng, "seat.count")] == [typed]
+
+
+@needs_db
+@pytest.mark.parametrize(("path", "body"), [
+    ("connect", {"secret": "x" * 30}), ("adopt", {"models": [{"id": "m"}]})])
+def test_a_refusal_that_cuts_the_typed_text_keeps_no_part_of_a_secret(client, eng, path, body):
+    secret = split_key(mint_key().token)[1]
+    r = client.post(f"/catalog/providers/{secret}/{path}", headers=KEY, json=body)
+    assert r.status_code == 400, r.text
+    said = json.dumps([r["detail"] for r in _rows(eng)])
+    assert secret[:20] not in said and "Metorite has no provider '[key]'" in said
+
+
+@needs_db
+def test_a_refusal_of_a_model_or_a_criterion_keeps_no_part_of_a_secret(client, eng):
+    """Two more doors that cut the typed text."""
+    secret = split_key(mint_key().token)[1]
+    for path, body, want in (
+        ("/catalog/providers/deepseek/adopt", {"models": [{"id": secret}]}, "'[key]' is not in"),
+        ("/catalog/decide/try", {"state": "s", "questions": {"q": {
+            "type": "choice", "instructions": "i", "criteria": {secret: "x" * 4001}}}},
+         "criterion '[key]' takes at most"),
+    ):
+        r = client.post(path, headers=KEY, json=body)
+        assert r.status_code == 400, r.text
+        assert want in _rows(eng, "action = 'refused'")[-1]["detail"]["why"]
+    assert secret[:20] not in json.dumps([r["detail"] for r in _rows(eng)])
+
+
+@needs_db
+def test_the_secret_half_in_a_label_a_note_or_a_reference_reaches_no_record(client, eng):
+    slug, _ = _org(eng)
+    token = mint_key().token
+    secret = split_key(token)[1]
+    said = f"was {secret} once"
+    with eng.begin() as conn:
+        plan = conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active ORDER BY slug LIMIT 1")).scalar_one()
+    _post(client, "/orgs/forms/takedown", {
+        "org_slug": slug, "form_id": secret, "reason": "They asked", "step": "asked"})
+    made = _post(client, "/keys", {"org_slug": slug, "label": said})
+    # The key row keeps the label as typed, and the revoke reads it back.
+    _post(client, "/keys/revoke", {"org_slug": slug, "prefix": made["prefix"]})
+    _post(client, "/credits/grant", {
+        "org_slug": slug, "credits": "1", "reason": "adjustment", "ref": said})
+    _post(client, "/billing/subscriptions/activate", {
+        "org_slug": slug, "plan_slug": plan, "seats": 1, "reference": said, "note": said})
+    _no_part_of(token, eng)
+    kept = "was [key] once"
+    assert [d["label"] for a in ("key.issue", "key.revoke") for d in _details(eng, a)] == [
+        kept, kept]
+    assert [d["reference"] for d in _details(eng, "credits.grant")] == [kept]
+    [paid] = _details(eng, "subscription.activate_manual")
+    assert (paid["reference"], paid["note"]) == (kept, kept)
+
+
+@needs_db
+def test_the_writer_removes_a_whole_key_from_each_field(eng):
+    """A field that no person types loses a whole key only, because a long model
+    name can look like the secret half alone."""
+    token = mint_key().token
+    model = "Meta-Llama-4-Maverick-17B-128E-Instruct-FP8-Turbo"
+    prefix, secret = split_key(token)
+    with eng.begin() as conn:
+        write_audit(
+            conn, None, "seed",
+            {"label": f"a\n{token}\n\"b\"", "deep": [{"x": token}], "model": model,
+             "prefix": prefix},
+            actor=Actor("system", "system"), target_id=f"{'x' * 480}{token}")
+        write_audit(conn, None, "seed2", {}, actor=Actor("system", "system"), target_id=model)
+        write_audit(
+            conn, None, "seed3",
+            {"name": secret, "previous_name": secret, "description": secret,
+             "reason": {"code": [secret]}, token: 1},
+            # The cut at 512 leaves 22 characters of the key.
+            actor=Actor("system", "system"), target_id=f"{'x' * 490}{token}")
+    # One transaction gives both rows one time, so read each by its name.
+    [first], [second] = _rows(eng, "action = 'seed'"), _rows(eng, "action = 'seed2'")
+    assert first["detail"] == {
+        "label": 'a\n[key]\n"b"', "deep": [{"x": "[key]"}], "model": model, "prefix": prefix}
+    assert first["target_id"] == f"{'x' * 480}[key]"
+    assert second["target_id"] == model
+    [third] = _rows(eng, "action = 'seed3'")
+    assert third["detail"] == {
+        "name": "[key]", "previous_name": "[key]", "description": "[key]",
+        "reason": {"code": ["[key]"]}, "[key]": 1}
+    assert third["target_id"] == f"{'x' * 490}[key]"
+    _no_part_of(token, eng)
+
+
 @needs_db
 def test_a_vendor_key_records_the_old_label_and_never_the_key(client, eng, monkeypatch):
     monkeypatch.setenv("CUSTOMER_CONSOLE_ENCRYPTION_KEY", "example-" * 5)

@@ -246,8 +246,8 @@ def test_the_door(client, op):
     operator_roles.check_route("viewer", "GET", URL)
     # Our cost shows to the roles that see it on Money, and to no other one.
     rules = operator_roles.MATRIX
-    assert rules[("GET", URL)] == rules[("GET", "/admin/usage/orgs")] == rules[
-        ("GET", "/admin/usage/breakdown")]
+    assert rules[("GET", URL)] == rules[("GET", "/admin/usage/breakdown")]
+    assert rules[("GET", URL)].min_role == rules[("GET", "/admin/usage/orgs")].min_role
     key = client.post("/keys", headers=op, json={"org_slug": slug}).json()["token"]
     r = client.get(URL, headers={"Authorization": f"Bearer {key}"}, params={"org_slug": slug})
     assert r.status_code in (401, 403)
