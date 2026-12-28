@@ -646,7 +646,7 @@ def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
     assert code == 2 and "no live key" in err
 
 
-@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list", "a bad row"])
+@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list", "a bad row", "a bad type"])
 @pytest.mark.parametrize("command", ["add", "promote", "reactivate"])
 def test_an_accepted_write_with_no_read_back_is_not_refused(
     rescue, client, eng, monkeypatch, command, fault
@@ -667,7 +667,9 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
             if fault != "500":  # a 200 that the Console did not write (task 7021)
                 return httpx.Response(200, text={
                     "a page": "<html>wait</html>", "a list": "[]", "no list": "{}",
-                    "a bad row": '{"operators": [{}]}'}[fault])
+                    "a bad row": '{"operators": [{}]}',
+                    "a bad type": '{"operators": [{"id": "1", "email": 5, "role": "admin",'
+                                  ' "status": "active"}]}'}[fault])
             return httpx.Response(500, text="boom")
         answer = real(method, path, **kw)
         if method != "GET":
@@ -682,6 +684,23 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
     # The line for the task is there, with the address and the reason.
     assert f"{command}: {email}" in out and "Google is down" in out
     assert _state(eng, email) == ("admin", "active")
+
+
+def test_a_read_that_nobody_can_read_before_the_write_is_refused(rescue, client, eng, monkeypatch):
+    """Task 7021. No write was sent, so the script says "refused" and exits 2."""
+    email, _ = _person(eng, "viewer")
+    real, sent = client.request, []
+
+    def request(method, path, **kw):
+        sent.append(method)
+        if method == "GET":
+            return httpx.Response(200, text="<html>wait</html>")
+        return real(method, path, **kw)
+
+    monkeypatch.setattr(client, "request", request)
+    code, out, err = rescue("promote", "--email", email, "--role", "admin", typed=email)
+    assert code == 2 and err.startswith("refused:") and "accepted" not in out
+    assert "PATCH" not in sent and _state(eng, email) == ("viewer", "active")
 
 
 @pytest.mark.parametrize("command", ["add", "promote", "reactivate", "suspend", "revoke-key"])

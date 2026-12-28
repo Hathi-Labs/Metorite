@@ -220,15 +220,31 @@ describe("POST on the interim path", () => {
       ]);
     });
 
-    it("opens again one minute after the last counted secret", async () => {
+    it("opens a place one minute after the secret that took it", async () => {
       for (let i = 0; i < 5; i++) await guess("nope");
       now += 30_000;
       // Over the limit does not count, so a loop cannot hold it shut.
-      expect(await guess("nope")).toBe(429);
+      for (let i = 0; i < 6; i++) expect(await guess("nope")).toBe(429);
       now += 29_999;
       expect(await guess("nope")).toBe(429);
       now += 1;
       expect(await guess("nope")).toBe(401);
+    });
+
+    it("a wrong cookie leaves its line on the back door too", async () => {
+      vi.stubEnv(IDENTITY_FLAG, "1");
+      vi.stubEnv(PASSPHRASE_FALLBACK_FLAG, "1");
+      jar.set(STAFF_COOKIE, "nope");
+      expect((await staffSession()).ok).toBe(false);
+      expect(lines).toEqual(["operator.staff_cookie_refused count=1"]);
+    });
+
+    it("a sign-in token that is not a string is a 400, and reaches nobody", async () => {
+      vi.stubEnv(IDENTITY_FLAG, "1");
+      for (const access_token of [5, ["t"], {}, null]) {
+        expect((await post({ access_token })).status).toBe(400);
+      }
+      expect(exchangeSession).not.toHaveBeenCalled();
     });
 
     it("a value that is not a string is a 401, and not a 500", async () => {
@@ -256,6 +272,11 @@ describe("POST on the interim path", () => {
 
     it("a guess in the staff cookie leaves few lines with the number, and takes no place", async () => {
       jar.set(STAFF_COOKIE, "nope");
+      for (let i = 0; i < 6; i++) await gate();
+      for (let i = 0; i < 5; i++) expect(await guess("nope")).toBe(401);
+      expect(await guess("nope")).toBe(429);
+      resetStaffLimit();
+      lines = [];
       for (let i = 0; i < 9; i++) {
         expect(await gate()).toMatchObject({ ok: false });
         expect((await staffSession()).ok).toBe(false);

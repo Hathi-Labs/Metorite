@@ -206,9 +206,15 @@ who gave the role the first time. If you did not expect that line, do this case.
    | `google` | `OPERATOR_TOKEN_SOURCE` and `OPERATOR_GOOGLE_CLIENT_ID` |
    | `supabase`, or no value | `OPERATOR_TOKEN_SOURCE`, `OPERATOR_SIGNIN_PROVIDER` and `OPERATOR_SUPABASE_URL` |
 
-   If they are equal, the Console possibly cannot reach Google or Supabase. Check
-   the network of the box. The log line `operator.signin_refused` does not name
-   the cause.
+   If they are equal, check these in this order:
+
+   - With `supabase`: `OPERATOR_SUPABASE_ANON_KEY` of the Console. It must be the
+     key of the project in `OPERATOR_SUPABASE_URL`.
+   - With `google`: the clock of the box. A clock that is some minutes off
+     refuses each token.
+   - The network of the box to Google or Supabase. With `supabase`, the Console
+     writes the log line `operator.signin_unreachable`. With `google`, it writes
+     only `operator.signin_refused`, and that line does not name the cause.
 
 2. Unset `OPERATOR_IDENTITY_ENABLED` where §3 step 1 says. Then release, or
    restart `acb-operator-console`.

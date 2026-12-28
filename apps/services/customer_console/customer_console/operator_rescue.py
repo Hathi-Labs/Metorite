@@ -104,7 +104,9 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
 def _staff(client: httpx.Client) -> list[dict[str, Any]]:
     rows = _call(client, "GET", "/operators").get("operators")
     if not isinstance(rows, list) or not all(
-        isinstance(o, dict) and {"id", "email", "role", "status"} <= o.keys() for o in rows
+        isinstance(o, dict)
+        and all(isinstance(o.get(k), str) for k in ("id", "email", "role", "status"))
+        for o in rows
     ):
         raise RescueRefused("GET /operators: 200, and the body holds no staff list")
     return rows
