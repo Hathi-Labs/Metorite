@@ -515,7 +515,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
-    "--aroh-border-strong", "--aroh-control-edge", "--aroh-tile", "--aroh-tile-ink", "--aroh-active-ink", "--aroh-active-weight",
+    "--aroh-border-strong", "--aroh-control-edge", "--aroh-active-ink", "--aroh-active-weight",
     "--aroh-banner-ground", "--aroh-banner-waves", "--aroh-card-glow", "--aroh-hill",
     "--aroh-mask-waves", "--aroh-mask-hill", "--aroh-wave-duration", "--aroh-lift", "--aroh-fade-duration",
   ];
@@ -556,8 +556,6 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     };
     const cp = (t: Record<string, string>) => ({
       controlEdge: resolve(t, "--input"),
-      tile: resolve(t, "--aroh-tile"),
-      tileInk: ink(t, "--aroh-tile-ink"),
       activeInk: ink(t, "--aroh-active-ink"),
       background: resolve(t, "--background"),
       sidebar: resolve(t, "--sidebar-background"),
@@ -584,10 +582,10 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       fresh: resolve(t, "--aroh-fresh"),
       controlEdge: resolve(t, "--aroh-control-edge"),
     });
-    // The console has no icon tile and no active row. It has fields, so it
+    // The console has no active row. It has fields, so it
     // has the control edge.
-    const { elevated: _d, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
-    const { elevated: _l, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
+    const { elevated: _d, activeInk: _d2, ...ocWantDark } = AROH_LOOK.dark;
+    const { elevated: _l, activeInk: _l2, ...ocWantLight } = AROH_LOOK.light;
     expect(oc(ocDark)).toEqual(ocWantDark);
     expect(oc(ocLight)).toEqual(ocWantLight);
     // The raised step of the console is the elevated role in dark mode.
@@ -595,9 +593,9 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 
   it("holds the values of the spec table (§3.1), so a wrong value in both copies still fails", () => {
-    // The digest of the twenty-eight values, in the order of the table. It is not
+    // The digest of the twenty-four values, in the order of the table. It is not
     // a colour, so this file holds no brand colour beside the stops of MARK.
-    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "tile", "tileInk", "activeInk", "primary", "onPrimary", "fresh"] as const;
+    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "activeInk", "primary", "onPrimary", "fresh"] as const;
     const row = (m: "dark" | "light") => order.map((k) => AROH_LOOK[m][k].slice(1)).join("");
     let sum = 0;
     for (const ch of row("dark") + row("light")) sum = (sum * 31 + ch.charCodeAt(0)) % 1_000_000_007;
@@ -716,8 +714,8 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 });
 
-/** The digest of the twenty-eight values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
-const LOOK_DIGEST = 580_978_042;
+/** The digest of the twenty-four values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
+const LOOK_DIGEST = 599_363_410;
 
 describe("6b. the contrast of aroh_look.md §3.2", () => {
   const D = AROH_LOOK.dark;
@@ -735,7 +733,6 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     ["light second text on a card", L.textSecondary, L.surface, 7.9],
     ["light second text on the page", L.textSecondary, L.background, 7.5],
     ["light second text on the sidebar", L.textSecondary, L.sidebar, 7.2],
-    ["light glyph on the icon tile", L.tileInk, L.tile, 4.8],
     ["light active row on a card", L.activeInk, L.surface, 8.1],
     ["light accent on a card", L.primary, L.surface, 5.4],
     ["light accent on the page", L.primary, L.background, 5.1],
@@ -779,19 +776,10 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     expect(OC.layer.match(/--aroh-control-edge/g)?.length).toBe(3);
   });
 
-  it("keeps the icon tile neutral in light mode, never a tint of the accent (decision 20)", () => {
-    const tile = parseColor(L.tile)!;
-    const channels = [tile.r, tile.g, tile.b].map((c) => Math.round(c * 255));
-    expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(8);
-    for (const t of [block(CP.layer, LOOK.dark), block(CP.layer, LOOK.light)]) {
-      expect(t["--aroh-tile"]).not.toMatch(/--primary|color-mix/);
-    }
+  it("holds no icon tile, and the open row is heavier (decision 21, task 7015)", () => {
+    // The emerald glyph on a tile left with decision 10. `lib/iconPack.test.ts` holds the icon colours.
+    expect(CP.layer).not.toMatch(/--aroh-tile|\.aroh-icon-tile/);
     expect(block(CP.layer, LOOK.dark)["--aroh-active-weight"]).toBe("600");
-    // The class reads the tile tokens, so the glyph cannot take another colour.
-    const tileRule = CP.layer.match(/html\[data-brand="aroh"\] \.aroh-icon-tile \{([^}]*)\}/)?.[1] ?? "";
-    expect(tileRule).toMatch(/background-color:\s*var\(--aroh-tile\);/);
-    expect(tileRule).toMatch(/(^|[;\s])color:\s*var\(--aroh-tile-ink\);/);
-    expect(tileRule).toMatch(/box-shadow:\s*inset 0 0 0 1px var\(--border\);/);
   });
 
   it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
@@ -1029,7 +1017,7 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
 
   it("gives the other slices one class for each gradient", () => {
     const heads = layerRules.flatMap((r) => selectors(r.head));
-    for (const c of [".aroh-banner", ".aroh-banner::before", ".aroh-card-glow", ".aroh-card-wave::before", ".aroh-sidebar-hill::after", ".aroh-icon-tile", ".aroh-card"]) {
+    for (const c of [".aroh-banner", ".aroh-banner::before", ".aroh-card-glow", ".aroh-card-wave::before", ".aroh-sidebar-hill::after", ".aroh-card"]) {
       expect(heads, c).toContain(`html[data-brand="aroh"] ${c}`);
     }
   });
