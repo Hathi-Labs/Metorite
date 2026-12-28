@@ -4337,7 +4337,7 @@ A second test fails on "Switched to" for an org on the flag. The eval check `no_
 1. **A held tool.** The model calls it.
 2. **A pack in the index.** The server loads it, by one of three paths:
    - layer (a) at the start of the turn, under the budget
-   - **the unknown-name path (STL-6, BUILT)**: the model calls a name of an offered pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). `UnknownToolAnswer` in `packages/acb_skills/acb_skills/unknown_tool.py`, the `ChatMiddleware` of HRD-1, finds the pack and loads it through `LoadSkillTools.process`. It answers "Not run" with the pack loaded. The model then calls the tool again, and that call runs. The load runs when `CHAT_TOOL_AUTOLOAD` is on or `tool_packs.seamless_on` is true for the org of the bound `PackRun`
+   - **the unknown-name path (STL-6, BUILT)**: the model calls a name of an offered pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). So `PackAutoload` in `packages/acb_skills/acb_skills/unknown_tool.py` reads the answer of the model before MAF builds its tool map (task 6983, below). It loads the pack through `LoadSkillTools.process`, and the first call runs. `UnknownToolAnswer`, the `ChatMiddleware` of HRD-1, answers each call that this load does not serve: a close name, a refused load or a fault. The load runs when `CHAT_TOOL_AUTOLOAD` is on or `tool_packs.seamless_on` is true for the org of the bound `PackRun`
    - `load_skill_tools`, with a swap when the budget is full (§11.5.4)
 3. **Tool search over every tool.** `find_tools` (TS-2a BUILT for Studio, TS-6 for each pack). A found tool counts in the same budget.
 4. **A tool built on the fly.** The no-match of `find_tools` calls `on_gap` (SBX-1a). It checks saved skills and catalog actions first (D224, D225), then `build_tool` behind its four switches (D187).
@@ -4475,7 +4475,15 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 - **The rule.** The load runs when `autoload_enabled()` or `tool_packs.seamless_on(run.org)` is true. The org comes from the bound `PackRun`, never from request input (R5). All rules of HRD-1 stay. Only a call of this run loads, and only into the live list. Each name gets one try, and no text orders a retry.
 - **Done when.** A call to the name of an offered pack loads its pack, and the next call runs. A pack that left at the start of the turn loads the same way.
 - **Fences.** `tests/unit/test_unknown_name_load.py`. `test_one_assistant_measure_stl.py::test_sticky_gone_loads_by_the_unknown_name_path` and `::test_pending_list`.
-- **Not in STL-6.** No change to `PACKS_LEFT` (STL-7) or to the `NEEDS_PACK` text. A held chat sends a copy of the tool list, so it gets no load, as in HRD-1.
+- **Not in STL-6.** No change to `PACKS_LEFT` (STL-7) or to the `NEEDS_PACK` text. A held chat sends a copy of the tool list, so it got no load, as in HRD-1. Task 6983 changed that.
+
+**Task 6983: the first call runs. BUILT 2026-12-28, live where STL-6 is live.**
+- **The cause.** MAF builds its tool map when it takes the calls of a model answer. A tool that joins later does not count for these calls. HRD-1 and STL-6 loaded the pack at the next request, which is one step too late. So each first call failed, and the chat showed a failed step.
+- **The rule.** `PackAutoload` is the first chat middleware of the run. It reads the model answer, and it loads the pack of each called name before MAF builds the map. Only the exact name of a pack in the offer loads, because the call then runs. Each guard of the pack acts on the call: the hold, the card, the hand-off rule and the mark.
+- **A pack that left to make room.** The offer now holds each pack of `PackRun.left`. Before, a pack that the run held at its start was in no offer after it left.
+- **The room.** A pack with a call in the same answer never leaves for such a load (`PackRun.expects`). When there is no room for that reason, the next request tries again.
+- **The rules of the pack.** They follow the result of the call, for the model only. The step of the member holds the result alone (`unknown_tool.result_without_note`).
+- **Fence.** `tests/unit/test_unknown_name_first_call.py`.
 - **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_load.py tests/unit/test_unknown_tool_answer.py tests/unit/test_seamless_tools.py tests/unit/test_one_assistant_measure_stl.py tests/unit/test_load_skill_tools.py tests/unit/test_one_assistant_measure.py`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-7 (task 4687).** LOW. It stacks on STL-2 (PR 3306), the top of the code stack, because its texts stand on STL-1 to STL-5. It merges after STL-8 (PR 3299).

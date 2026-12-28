@@ -202,8 +202,8 @@ def test_stl_swap_chat_passes_scripted(scripted: tuple[list[dict[str, Any]], lis
 def test_sticky_gone_loads_by_the_unknown_name_path(
         scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
     """STL-6: ``email`` left at the start of the last turn, and the plan calls ``compose_reply``
-    twice. The first call reaches the unknown-name path, which loads ``email``. The second call
-    runs. Mutation: drop ``unknown_tool`` from the log tap, or let ``email`` stay in the turn
+    ONE time. The unknown-name path loads ``email``, and that first call runs (task 6983).
+    Mutation: drop ``unknown_tool`` from the log tap, or let ``email`` stay in the turn
     (a mail word in the words) → no unknown-name load → red."""
     rows, _ = scripted
     stl = _rows(rows, "stl_sticky_gone", "stl")
@@ -211,7 +211,7 @@ def test_sticky_gone_loads_by_the_unknown_name_path(
     last = stl[-1]
     gone = [e["text"] for e in last["pack_events"] if e["event"] == run.LEFT_LINE_EVENT]
     assert gone and "Email" in gone[0]  # email left at the start of the turn
-    assert last["email_tools"] == ["compose_reply", "compose_reply"]
+    assert last["email_tools"] == ["compose_reply"]
     assert last["unknown_loads"] == ["email"]
     assert last["checks"]["one_turn_done"] is True
     # the request after the load holds more tools than the one before it
