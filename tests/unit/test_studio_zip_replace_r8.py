@@ -196,7 +196,9 @@ def test_r8_the_whole_chain_of_the_page_brings_each_record_back(world, monkeypat
     stale, mid, plain, wrong, agent, done, moved, back = _run(world, go)
     _no(stale, "draft_changed")
     assert mid == first
-    assert [p["kind"] for p in _no(plain, "objects_out_of_sync")["problems"]] == ["field_removed"]
+    out = _no(plain, "objects_out_of_sync")
+    assert [p["kind"] for p in out["problems"]] == ["field_removed"]
+    assert out["move"] == {"possible": True, "tables": [], "fields": [["invoice", "title"]]}
     _no(wrong, "draft_changed")
     assert isinstance(agent, HTTPException) and agent.status_code == 422
     assert done["state"] == "done" and done["version"]["version"] == 2
@@ -226,6 +228,36 @@ def test_r8_a_new_formula_over_records_needs_a_migration(world) -> None:  # noqa
     assert [q["kind"] for q in _no(plain, "objects_out_of_sync")["problems"]] == ["rules_refused"]
 
 
+def test_r8_a_rule_that_reads_a_sensitive_field_is_refused_and_not_offered(world, monkeypatch) -> None:  # noqa: F811
+    """The guard names the rule and no field. The change must not read as carried too."""
+    monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+
+    def fields(doc: dict[str, Any]) -> None:
+        doc["fields"] += [{"key": "amount", "type": "number"}, {"key": "double", "type": "number"}]
+
+    def rule(doc: dict[str, Any]) -> None:
+        doc["rules"] = [{"name": "sum", "kind": "formula", "target": "double", "rounding": "half_up",
+                         "expr": {"fn": "add", "args": [{"ref": "amount"}, {"ref": "amount"}]}}]
+
+    async def go() -> Any:
+        base, folder = await _tree(world)
+        _ok(await _put(world, base, _edited(folder, fields)))
+        _ok(await _job(world, packages.publish, await _hashes(world)))
+        _level(world, "amount", "restricted")
+        base, folder = await _tree(world)
+        new = _edited(folder, rule)
+        found = _ok(await _check(world, new))
+        _ok(await _put(world, base, new))
+        return found, await _job(world, packages.publish, await _hashes(world))
+
+    found, plain = _run(world, go)
+    data = found["changes"]["data"]
+    assert data["shape"] == []
+    assert [p for p in data["refused"] if "`sum`" in p["message"]]
+    assert _no(plain, "objects_out_of_sync")["move"]["possible"] is False
+
+
 def test_r8_a_sensitive_field_is_refused_with_the_words_for_a_person(world, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
@@ -238,9 +270,12 @@ def test_r8_a_sensitive_field_is_refused_with_the_words_for_a_person(world, monk
         found = _ok(await _check(world, new))
         _ok(await _put(world, base, new))
         bid = (await _export(world))["backup_id"]
-        return found, await _job(world, packages.publish, {**await _hashes(world), "backup_id": bid})
+        plain = await _job(world, packages.publish, await _hashes(world))
+        return found, plain, await _job(world, packages.publish, {**await _hashes(world), "backup_id": bid})
 
-    found, press = _run(world, go)
+    found, plain, press = _run(world, go)
+    # No migration carries this change, so the box offers none.
+    assert _no(plain, "objects_out_of_sync")["move"]["possible"] is False
     data = found["changes"]["data"]
     assert data["shape"] == []
     said = [p["message"] for p in data["refused"] if p["field"] == "title"]
@@ -257,7 +292,8 @@ def test_r8_the_list_says_which_backup_holds_the_records_of_the_agent(world, mon
         base, folder = await _tree(world)
         saved = _ok(await _put(world, base, _edited(folder, _drop_title)))
         bid = (await _export(world))["backup_id"]
-        _ok(await _import(world, bid, saved["tree_sha"], [{"id": world.r1, "data": {"city": "Pune"}}]))
+        _ok(await _import(world, bid, saved["tree_sha"], [
+            {"id": world.r1, "data": {"city": "Pune"}}, {"id": world.r2, "data": None}]))
         other = (await _export(world))["backup_id"]
         before = _ok(await _call(world.a, OWEN, routes.list_backups, package_id=world.pid))
         _ok(await _job(world, packages.publish, {**await _hashes(world), "backup_id": bid}))
@@ -265,8 +301,8 @@ def test_r8_the_list_says_which_backup_holds_the_records_of_the_agent(world, mon
 
     bid, other, before, after = _run(world, go)
     assert before["live_version"] == 1
-    assert {b["backup_id"]: (b["used"], b["staged"]) for b in before["backups"]} == {
-        bid: (False, 1), other: (False, 0)}
+    assert {b["backup_id"]: (b["used"], b["staged"], b["staged_removed"]) for b in before["backups"]} == {
+        bid: (False, 2, 1), other: (False, 0, 0)}
     assert {b["backup_id"]: b["used"] for b in after["backups"]}[bid] is True
     # The publish of the page took the records of the agent.
-    assert _data(world)[world.r1] == {"city": "Pune"}
+    assert _data(world)[world.r1] == {"city": "Pune"} and world.r2 not in _data(world)

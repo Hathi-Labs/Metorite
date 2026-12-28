@@ -805,7 +805,8 @@ async def list_backups(package_id: str,
         live = await store.live_version(db, pid) or 0
         staged = await data_migrate.staged_counts(db, [b.id for b in rows if b.used_at is None])
     return {"live_version": live, "backups": [
-                {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, 0)}
+                {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, (0, 0))[0],
+                 "staged_removed": staged.get(b.id, (0, 0))[1]}
                 for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 

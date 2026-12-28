@@ -34,7 +34,7 @@ const CHANGES = {
   files: { added: ["screens/map/index.tsx"], changed: ["app.json", "data/visit.json"], removed: ["screens/old/index.tsx"], kept: ["functions/price.py"] },
   data: {
     added: [{ object: "visit", field: "region" }], refused: [], labels: { visit: "Visits" },
-    shape: [{ kind: "field_removed", object: "visit", field: "city", message: "`visit` loses the field `city`." }],
+    shape: [{ kind: "field_removed", object: "visit", field: "city", message: "Field `city` of `visit` is not in the manifest. A published field cannot go yet." }],
   },
 };
 const ZIP = () => Buffer.from(zipSync({ "app.json": strToU8(JSON.stringify(NEW)), "data/visit.json": strToU8("{}") }));
@@ -78,7 +78,8 @@ async function install(page: Page, w: World = {}) {
     if (path === `${at}/versions` && method === "POST") {
       const body = JSON.parse(req.postData() ?? "{}");
       if (!body.backup_id) {
-        return send({ detail: { code: "objects_out_of_sync", message: "The data does not fit.", problems: CHANGES.data.shape } }, 409);
+        return send({ detail: { code: "objects_out_of_sync", message: "The data does not fit.", problems: CHANGES.data.shape,
+          move: { possible: true, tables: [], fields: [["visit", "city"]] } } }, 409);
       }
       app.live += 1;
       backups.forEach((b) => { if (b.backup_id === body.backup_id) b.used = true; });
@@ -138,7 +139,7 @@ test.describe("a zip replaces an app", () => {
     await expect(list.locator('[data-replace-files="added"]')).toContainText("screens/map/index.tsx");
     await expect(list.locator('[data-replace-files="changed"]')).toContainText("data/visit.json");
     await expect(list.locator('[data-replace-files="removed"]')).toContainText("screens/old/index.tsx");
-    await expect(list.locator("[data-replace-data]")).toContainText("Visits loses the field city.");
+    await expect(list.locator("[data-replace-data]")).toContainText("Visits loses the field city, with its values.");
     await expect(list.locator("[data-replace-backup]")).toContainText("keeps the backup for 30 days");
     // The check wrote nothing.
     expect(w.names()).toEqual(["POST /api/studio/folder/check", "POST /tree/check"]);

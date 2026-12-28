@@ -35,6 +35,8 @@ export interface PublishDialogProps {
   onClose: () => void;
   /** A publish landed: the page reads the draft again, so the badge follows. */
   onPublished: () => void;
+  /** The press made a version that waits for the owner, so the list of the backups changed. */
+  onPrepared?: () => void;
   /** The server refused: the Problems panel shows each error at its path. */
   onProblems: (problems: Problem[]) => void;
   onReload: () => void;
@@ -64,10 +66,10 @@ export default function PublishDialog(p: PublishDialogProps) {
         onPublished={() => { setHeld(id); p.onPublished(); }} />
     );
   }
-  return <DraftDialog {...p} onClose={close} onPrepared={(made) => { setAside(null); setHeld(made); }} />;
+  return <DraftDialog {...p} onClose={close} onPrepared={(made) => { setAside(null); setHeld(made); p.onPrepared?.(); }} />;
 }
 
-function DraftDialog(p: PublishDialogProps & { onPrepared: (backupId: string) => void }) {
+function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (backupId: string) => void }) {
   const [live, setLive] = useState<Live>({ state: "loading" });
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -124,11 +126,16 @@ function DraftDialog(p: PublishDialogProps & { onPrepared: (backupId: string) =>
     if (r.kind === "prepared") { p.onPrepared(r.backupId); return; }
     setResult(r);
     // The offer stays set after a publish, so the box never says again that no field can go.
-    if (r.kind === "published") p.onPublished();
-    if (r.kind !== "problems") return;
-    p.onProblems(r.problems);
+    if (r.kind === "published") { p.onPublished(); return; }
+    if (r.kind === "problems") p.onProblems(r.problems);
+    // An agent can send records at any time, and a press can leave a backup. So each refusal reads the offer again.
+    const next = (r.kind === "problems" ? r.move : undefined) ?? move;
+    if (!next || r.kind === "stale") return;
+    const resume = r.kind === "unknown" ? r.backupId : undefined;
     const mine = turn.current;
-    if (r.move) void offerMove(pkg, r.move).then((offer) => { if (mine === turn.current) setMove(offer); });
+    void offerMove(pkg, next).then((offer) => {
+      if (mine === turn.current) setMove((was) => (offer ? { ...offer, ...(resume ? { resume } : {}) } : was));
+    });
   };
   const sendWithData = () => {
     if (!seen.hash || !seen.files.known || busy || !move) return;

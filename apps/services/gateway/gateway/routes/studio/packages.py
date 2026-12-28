@@ -2782,6 +2782,29 @@ def _migration_sent(user: UserContext, body: Mapping[str, Any]
     return backup, tuple(names)
 
 
+async def _with_move(user: UserContext, pid: str, refused: HTTPException) -> HTTPException:
+    """The refusal of a plain publish of a person, with ``move`` when the live data refused it and
+    the org can migrate (STU-MCP S2b). ``move`` names EACH table and field that goes, because the
+    member consents to that list, and ``problems`` is cut. ``possible`` is False when a problem is
+    of a kind that no migration carries. The press names the draft, so a newer draft is 409."""
+    if (not isinstance(refused.detail, dict) or refused.detail.get("code") != OBJECTS_OUT_OF_SYNC
+            or not flags.data_migrate_allowed(user.organization_id)):
+        return refused
+    async with _tenant_session() as db:
+        package = await store.get_package(db, user.email, pid)
+        if package is None:
+            return refused
+        manifest = package.manifest
+        found = await objects_store.data_changes(
+            db, pid, manifest.get("objects") or [], exports=manifest.get("exports"),
+            reads=field_reads(manifest.get("views"), manifest.get("actions")))
+    move = {"possible": bool(found.shape) and not found.refused,
+            "tables": [p.object for p in found.shape if p.kind == objects_store.OBJECT_REMOVED],
+            "fields": [[p.object, p.field] for p in found.shape
+                       if p.kind == objects_store.FIELD_REMOVED]}
+    return HTTPException(status_code=refused.status_code, detail={**refused.detail, "move": move})
+
+
 async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: str,
                    backup_id: str, remove: tuple[str, ...],
                    press: Press | None = None) -> dict[str, Any]:
@@ -3039,8 +3062,11 @@ async def publish(
         if user.agent is not None:
             raise _unprocessable(AGENT_NAMES_TREE, [
                 {"path": "$.tree_sha", "message": AGENT_NAMES_TREE}])
-        return await _publish_draft(user, pid, notes, expected, origin,
-                                    files_expected=files_expected)
+        try:
+            return await _publish_draft(user, pid, notes, expected, origin,
+                                        files_expected=files_expected)
+        except HTTPException as exc:
+            raise await _with_move(user, pid, exc) from None
     if expected is not None or files_expected is not None:
         raise _unprocessable(TREE_AND_HASHES, [
             {"path": "$.tree_sha", "message": TREE_AND_HASHES}])

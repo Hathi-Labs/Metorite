@@ -67,12 +67,12 @@ export default function ReplaceAppPart({ apps, files, first, onOpen, onBusy }: {
     setState({ at: "ready", base, changes, check: found, right });
   }
 
-  const opened = useRef(false);
   useEffect(() => {
     const start = apps.find((a) => a.id === first);
-    if (opened.current || !start) return;
-    opened.current = true;
-    void check(start);
+    // After the effect and one time: a strict mount runs the effect twice, and the first one ends here.
+    let on = true;
+    void Promise.resolve().then(() => { if (on && start) void check(start); });
+    return () => { on = false; };
     // Only the app that the panel opens with is checked here. Each later one is a choice.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

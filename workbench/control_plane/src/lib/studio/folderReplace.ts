@@ -82,6 +82,19 @@ export async function readReplaceApps(fetchImpl: Fetch = fetch): Promise<Replace
   }
 }
 
+/** The words of the panel for a change that a migration carries. The words of the server say "cannot go yet". */
+const SHAPE_WORDS: Partial<Record<string, (table: string, field: string) => string>> = {
+  object_removed: (t) => `The table ${t} goes, with its records.`,
+  field_removed: (t, f) => `${t} loses the field ${f}, with its values.`,
+  field_changed: (t, f) => `The field ${f} of ${t} changes.`,
+  required_over_records: (t, f) => `Each record of ${t} must have a value in the field ${f}.`,
+  rules_refused: (t, f) => `Studio computes the field ${f} of ${t} again for each record.`,
+};
+const carried = (v: unknown, label: (name: string) => string): ShapeChange[] => shapes(v, label).map((p, i) => {
+  const words = SHAPE_WORDS[String(rows(v)[i].kind)];
+  return words && (p.field !== null || rows(v)[i].kind === "object_removed") ? { ...p, message: words(p.object, p.field ?? "") } : p;
+});
+
 /** The problems, with the label of the table in place of its name. A field with that name too keeps the text as it is. */
 const shapes = (v: unknown, label: (name: string) => string): ShapeChange[] => rows(v).map((p) => {
   const object = text(p.object) ?? "";
@@ -99,7 +112,7 @@ function changesOf(raw: unknown): ReplaceChanges | null {
   return {
     added: strings(files.added), changed: strings(files.changed), removed: strings(files.removed), kept: strings(files.kept),
     newParts: rows(data.added).map((p) => ({ object: label(text(p.object) ?? ""), field: text(p.field) })),
-    shape: shapes(data.shape, label), refused: shapes(data.refused, label),
+    shape: carried(data.shape, label), refused: shapes(data.refused, label),
   };
 }
 

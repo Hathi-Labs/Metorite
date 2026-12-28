@@ -3069,7 +3069,9 @@ async def data_changes(db: Any, package_id: str, objects: Any, *,
     if carried and len(items) == len(objects):
         for table, key, said in move_guard(rows, objects, {}).problems:
             refused.append(SyncProblem(SENSITIVITY_REFUSED, table, field=key, message=for_person(said)))
-            carried = [p for p in carried if (p.object, p.field) != (table, key)]
+            # A rule that the guard refuses has no field in its key, so its words name it.
+            carried = [p for p in carried if p.object != table or not (
+                p.field == key or (p.rule and said.startswith(f"Rule `{p.rule}` of ")))]
     # The label of the live table wins, because the member knows it.
     labels = {**{i.name: i.label or i.name for i in items}, **{r.name: r.label or r.name for r in rows}}
     return DataChanges(tuple(added), tuple(carried), tuple(refused), labels)

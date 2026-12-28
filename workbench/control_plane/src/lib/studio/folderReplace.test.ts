@@ -39,14 +39,14 @@ describe("the apps to replace", () => {
 describe("the check and the overwrite", () => {
   const ok = { ok: true, problems: [], other_paths: [], record_actions: { added: [], skipped: [] }, base: "sha",
     changes: { files: { added: ["x"], changed: [], removed: ["y"], kept: ["functions/f.py"] },
-      data: { added: [{ object: "t", field: null }], shape: [{ kind: "field_removed", object: "t", field: "c", message: "`t` loses `c`." }], refused: [], labels: { t: "Tickets" } } } };
+      data: { added: [{ object: "t", field: null }], shape: [{ kind: "field_removed", object: "t", field: "c", message: "Field `c` of `t` is not in the manifest. A published field cannot go yet." }], refused: [], labels: { t: "Tickets" } } } };
 
   it("reads the changes and the base", async () => {
     const s = server(() => ({ body: ok }));
     const answer = await checkReplace("p1", { "app.json": "{}" }, s.impl);
     expect(s.calls[0]).toEqual({ url: "/api/studio/packages/p1/tree/check", method: "POST", body: { files: { "app.json": "{}" }, replace: true } });
     expect(answer).toMatchObject({ ok: true, found: { base: "sha", changes: { added: ["x"], removed: ["y"], kept: ["functions/f.py"],
-      shape: [{ object: "Tickets", field: "c", message: "Tickets loses c." }], newParts: [{ object: "Tickets", field: null }] } } });
+      shape: [{ object: "Tickets", field: "c", message: "Tickets loses the field c, with its values." }], newParts: [{ object: "Tickets", field: null }] } } });
   });
   it("gives the problems of a folder with no changes, and refuses an ok answer that names none", async () => {
     const bad = await checkReplace("p1", {}, server(() => ({ body: { ...ok, ok: false, changes: null } })).impl);

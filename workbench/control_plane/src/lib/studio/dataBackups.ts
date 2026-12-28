@@ -28,6 +28,8 @@ export interface DataBackup {
   used: boolean;
   /** The records that a coding agent sent for it. A publish with this backup takes them. */
   staged: number;
+  /** The part of `staged` that removes a record. */
+  stagedRemoved: number;
 }
 
 export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean; liveVersion: number | null } | { kind: "off" } | { kind: "failed" };
@@ -82,7 +84,7 @@ export function parseBackup(raw: unknown): DataBackup | null {
     records: whole(counts.record), files: whole(counts.file),
     tables: Array.isArray(raw.objects) ? raw.objects.length : 0,
     preparedVersion: typeof raw.prepared_version === "number" ? raw.prepared_version : null,
-    used: raw.used === true, staged: whole(raw.staged),
+    used: raw.used === true, staged: whole(raw.staged), stagedRemoved: whole(raw.staged_removed),
   };
 }
 
