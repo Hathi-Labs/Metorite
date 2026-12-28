@@ -17,7 +17,7 @@
 --
 -- ⚠️ The foreign keys have no ON DELETE. The purge of a customer keeps the row of
 -- `organization`, so it deletes the links by name (`main._ORG_PURGE_DELETES`). It
--- locks that row FOR UPDATE first. `store.lock_customers` holds the other half.
+-- locks that row FOR NO KEY UPDATE first. `store.lock_customers` holds the other half.
 --
 -- R6: expand only. Two columns with a constant default, which rewrites no row,
 -- and one new table. The old code reads none of them.

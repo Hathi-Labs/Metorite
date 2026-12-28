@@ -159,6 +159,55 @@ def test_each_customer_row_takes_a_name_and_reaches_the_scope():
         assert _reaches(route.endpoint.__name__, {"_org_id", "_find_org"}), f"{key} never reads the scope"
 
 
+#: A second handle: it can name a row of ANOTHER customer beside the own slug.
+_HANDLE = re.compile(r"(^|_)(id|ids|prefix|ref|refs|reference|token)$", re.I)
+
+#: Each second handle of a ``customer`` row, and why it opens no other customer.
+#: ⚠️ Add one only after you read the statement that uses it.
+SECOND_HANDLES = {
+    ("POST", "/keys/revoke", "prefix"): "store.revoke_org_key matches the customer and the prefix",
+    ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
+    ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
+    ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
+    ("POST", "/catalog/providers/{provider_id}/connect", "provider_id"): "a vendor, the same for each customer",
+}
+
+
+def _second_handles(route) -> set[str]:
+    named = _names_a_customer(route)
+    return {n for n in _inputs(route) if _HANDLE.search(n) and n not in named}
+
+
+def test_each_second_handle_of_a_customer_route_has_a_reason():
+    """The own slug with the lot of another customer passes ``_org_id``. So a person
+    reads the statement behind each handle, and says why it is safe."""
+    found = {(*key, n) for key, rule in MATRIX.items() if rule.scope == "customer"
+             for n in _second_handles(_ROUTES[key])}
+    assert found == set(SECOND_HANDLES), (
+        "bind the statement to the customer, then name it here: "
+        f"{sorted(found ^ set(SECOND_HANDLES))}")
+
+
+def test_the_scan_sees_the_lot_of_another_customer():
+    """A made-up route: the own slug, and the id of a lot that can be of anybody."""
+    from fastapi import FastAPI
+
+    class Refund(BaseModel):
+        org_slug: str
+        lot_id: str
+        reason: str
+
+    app = FastAPI()
+
+    def refund(req: Refund, batch_ref: str | None = None) -> None: ...
+
+    refund.__annotations__ = {"req": Refund, "batch_ref": str | None, "return": None}
+    app.post("/credits/refund")(refund)
+    [route] = [r for r in app.routes if r.path == "/credits/refund"]
+    assert _second_handles(route) == {"lot_id", "batch_ref"}
+    assert _names_a_customer(route) == {"org_slug"}
+
+
 def test_an_optional_customer_never_skips_the_check_when_it_is_missing():
     """``_org_id(...) if slug else None`` gives the act for ALL customers."""
     lookups = {"_org_id", "_find_org", "_optional_org_id"}

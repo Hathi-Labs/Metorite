@@ -2631,7 +2631,7 @@ def _staff_target(conn: Any, staff: StaffIdentity, operator_id: str) -> dict[str
 
 @app.patch("/operators/{operator_id}/scope")
 def patch_operator_scope(
-    operator_id: str, req: OperatorScopeRequest, staff: Operator
+    operator_id: uuid.UUID, req: OperatorScopeRequest, staff: Operator
 ) -> dict[str, Any]:
     """Give a person all customers, or only these (OPC-ID-9b).
 
@@ -2647,7 +2647,7 @@ def patch_operator_scope(
         writer = _staff_writer(conn, staff)
         try:
             operators.guard_scope_writer(writer)
-            target = _staff_target(conn, staff, operator_id)
+            target = _staff_target(conn, staff, str(operator_id))
             operators.guard_scope_of_super_admin(str(target["role"]), req.customer_scope)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
@@ -2656,11 +2656,11 @@ def patch_operator_scope(
         customers = store.lock_customers(conn, wanted)
         if missing := sorted(wanted - {str(c["slug"]) for c in customers}):
             raise _no_such_org(missing[0])
-        old = [str(c["id"]) for c in store.operator_customers(conn, operator_id)]
+        old = [str(c["id"]) for c in store.operator_customers(conn, str(operator_id))]
         new = [str(c["id"]) for c in customers]
         store.operator_set_scope(
             conn,
-            operator_id=operator_id,
+            operator_id=str(operator_id),
             scope=req.customer_scope,
             organization_ids=new,
             added_by=staff.operator_id,
@@ -2684,7 +2684,7 @@ def patch_operator_scope(
             target_id=str(target["email"]),
         )
     return {
-        "id": operator_id,
+        "id": str(operator_id),
         "customer_scope": req.customer_scope,
         "customers": sorted(str(c["slug"]) for c in customers),
     }
@@ -2692,7 +2692,7 @@ def patch_operator_scope(
 
 @app.patch("/operators/{operator_id}/named-usage")
 def patch_operator_named_usage(
-    operator_id: str, req: OperatorNamedUsageRequest, staff: Operator
+    operator_id: uuid.UUID, req: OperatorNamedUsageRequest, staff: Operator
 ) -> dict[str, Any]:
     """Let a person read the named use of a customer, or stop it (OPC-ID-9b).
 
@@ -2703,11 +2703,11 @@ def patch_operator_named_usage(
         writer = _staff_writer(conn, staff)
         try:
             operators.guard_named_usage_writer(writer)
-            target = _staff_target(conn, staff, operator_id)
+            target = _staff_target(conn, staff, str(operator_id))
             operators.guard_super_admin_row(writer, str(target["role"]))
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
-        store.operator_set_named_usage(conn, operator_id=operator_id, allowed=req.named_usage)
+        store.operator_set_named_usage(conn, operator_id=str(operator_id), allowed=req.named_usage)
         _audit(
             conn,
             None,
@@ -2723,7 +2723,7 @@ def patch_operator_named_usage(
             target_kind="operator",
             target_id=str(target["email"]),
         )
-    return {"id": operator_id, "named_usage": req.named_usage}
+    return {"id": str(operator_id), "named_usage": req.named_usage}
 
 
 def _require_named_usage(conn: Any, staff: StaffIdentity, org_id: str) -> None:
@@ -4568,13 +4568,11 @@ def connect_provider(provider_id: str, req: ConnectRequest, staff: Operator) -> 
         raise _credential_refusal(exc) from exc
     label = (req.label or "").strip() or None
 
-    org_id: str | None = None
-    if req.org_slug:
-        with get_engine().begin() as conn:
-            org_id = _org_id(conn, req.org_slug.strip(), staff)
-    else:
-        with get_engine().begin() as conn:
-            _require_all_customers(conn, staff, "POST /catalog/providers/{provider_id}/connect")
+    act = "POST /catalog/providers/{provider_id}/connect"
+    # ⚠️ Only spaces is a customer that nobody has, and never the platform.
+    slug = req.org_slug and (req.org_slug.strip() or req.org_slug)
+    with get_engine().begin() as conn:
+        _optional_org_id(conn, slug, staff, act)
     # Encrypted BEFORE the vendor call: an unset encryption key fails first,
     # with no vendor request spent.
     try:
@@ -4597,6 +4595,9 @@ def connect_provider(provider_id: str, req: ConnectRequest, staff: Operator) -> 
         )
 
     with get_engine().begin() as conn:
+        # ⚠️ Read again. The check took up to 10 seconds with no transaction open, so
+        # a purge or a new scope can have ended the right of the first read.
+        org_id = _optional_org_id(conn, slug, staff, act)
         _, rotated = _store_credential(
             conn,
             provider=entry.id,
@@ -7358,12 +7359,14 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
         )
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug, staff)
-        # ⚠️ FOR UPDATE, before the deletes (OPC-ID-9b). The write of a scope holds
-        # this row FOR KEY SHARE and then writes its link. If this purge deleted
-        # the link first, each would wait for the other at the new slug below.
+        # ⚠️ Before the deletes (OPC-ID-9b). The write of a scope holds this row FOR
+        # SHARE and then writes its link, so one of the two waits here.
+        # ⚠️ NO KEY. Many doors hold a row that this purge deletes, a key or a seat,
+        # and then write a record. Its foreign key takes this row FOR KEY SHARE.
+        # FOR UPDATE refuses that, and the two then wait for each other.
         # The slug again, because another purge can end during the wait.
         status = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i AND slug = :s FOR UPDATE"),
+            text("SELECT status FROM organization WHERE id = :i AND slug = :s FOR NO KEY UPDATE"),
             {"i": org_id, "s": req.org_slug},
         ).scalar_one_or_none()
         if status is None:

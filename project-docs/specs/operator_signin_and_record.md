@@ -1072,13 +1072,18 @@ scope is not a full control. Part B comes before `enforce` too, or a person with
 
 1. The staff list (`store.lock_staff_list`).
 2. The row of the person, `FOR NO KEY UPDATE`.
-3. The customers, `FOR KEY SHARE`, by id (`store.lock_customers`).
+3. The customers, `FOR SHARE`, by id (`store.lock_customers`).
 4. The links, then the record.
 
-`POST /orgs/purge` takes the customer `FOR UPDATE` before its first delete, and
+`POST /orgs/purge` takes the customer `FOR NO KEY UPDATE` before its first delete, and
 `operator_customer` is in `_ORG_PURGE_DELETES`. Without that lock the purge
 deletes a link, the write of a scope waits for the link, and the purge then waits
 for the customer. That is a deadlock.
+
+🔴 **Never `FOR UPDATE` there.** Many doors hold a row that the purge deletes, such
+as a key, a vendor key or a seat. Then they write their record, and its foreign key
+takes the customer `FOR KEY SHARE`. `FOR UPDATE` refuses that lock, so the door and
+the purge wait for each other. `FOR NO KEY UPDATE` lets the record pass.
 
 **The guard of named use** is `main._require_named_usage`. It answers 403 unless
 the person is an admin or has the right, and also holds the customer. It answers
@@ -1121,6 +1126,14 @@ each `refused` row has no customer (`main._audit_refusals`). The writer sets
 the customer when the act named one. Activity shows that customer only to a
 person whose scope holds it. So a person cannot try a name, get 404, and then
 read the name of the customer in the own row.
+
+**`GET /orgs` is filtered in part B, and never only opened.** The `purge` route of
+the console app reads that list to find the customer. Then it deletes the data of
+the tenant, before `POST /orgs/purge` checks the scope. So a list with each
+customer lets a person delete a customer outside the scope.
+
+**A `refused` row with a typed slug and no customer stays hidden** from a person
+with `assigned`. The slug is the name that the prober typed.
 
 **Six console routes reach the tenant before the Console checks the
 customer** (`OC/app/api/operator/`):

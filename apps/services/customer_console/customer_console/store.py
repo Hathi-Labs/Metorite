@@ -5373,17 +5373,17 @@ def operator_customers(conn: Connection, operator_id: str) -> list[dict[str, Any
 
 
 def lock_customers(conn: Connection, slugs: Collection[str]) -> list[dict[str, Any]]:
-    """The customers of *slugs*, held ``FOR KEY SHARE`` until the commit.
+    """The customers of *slugs*, held ``FOR SHARE`` until the commit.
 
     Two holders pass each other. The purge of a customer does not: it takes the
-    same row ``FOR UPDATE`` before its deletes. ⚠️ The order of the id is the
+    same row ``FOR NO KEY UPDATE`` before its deletes. ``FOR KEY SHARE`` lets it pass. ⚠️ The order of the id is the
     order of the locks. A slug that a purge took away during the wait is no longer
     in the answer, because Postgres reads the row again after the lock.
     """
     rows = conn.execute(
         text(
             "SELECT id, slug FROM organization WHERE slug = ANY(CAST(:slugs AS text[])) "
-            "ORDER BY id FOR KEY SHARE"
+            "ORDER BY id FOR SHARE"
         ),
         {"slugs": sorted(slugs)},
     ).mappings()
