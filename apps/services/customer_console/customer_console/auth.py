@@ -90,6 +90,7 @@ from fastapi import Depends, Header, HTTPException, Request
 
 from customer_console import operator_breakglass, payments, store
 from customer_console.apps import app_attribution
+from customer_console.audit import Actor, ActorKind
 from customer_console.credits import (
     BUILD_ID_INVALID,
     RUN_CEILING_INVALID,
@@ -374,6 +375,16 @@ class StaffIdentity:
         """True when a PERSON proved this, not a shared secret."""
         return self.session_id is not None
 
+    @property
+    def actor_kind(self) -> ActorKind:
+        """The kind for ``control_audit.actor_kind``. Only a session is staff."""
+        return "staff" if self.is_session else "breakglass"
+
+    @property
+    def audit_actor(self) -> Actor:
+        """The name and the kind of each record that this credential writes."""
+        return Actor(self.actor, self.actor_kind)
+
 
 def _staff_session(token: str) -> StaffIdentity:
     """Resolve a ``cc_sess_`` token to the person behind it, or refuse **401**.
@@ -484,7 +495,7 @@ def require_operator(
     ⚠️ The return value changed in CP-12b from ``None`` to a
     :class:`StaffIdentity`. Routes that only need the gate keep writing
     ``_: Operator`` and are unaffected. Routes that AUDIT must pass
-    ``actor=staff.actor`` rather than the literal string, and
+    ``actor=staff.audit_actor`` rather than a literal actor, and
     ``test_operator_session.py`` fails on any that do not.
     """
     presented = ""
@@ -492,9 +503,11 @@ def require_operator(
         presented = authorization.removeprefix("Bearer ").strip()
 
     if presented and is_operator_session(presented):
-        identity = _staff_session(presented)
+        # Stash BEFORE the role check. A refusal of the check then has a name,
+        # and `main._audit_refusals` records who tried a write.
+        identity = _stash(request, _staff_session(presented))
         _enforce_role(request, identity)
-        return _stash(request, identity)
+        return identity
 
     expected = os.environ.get("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "").strip()
     if not expected:

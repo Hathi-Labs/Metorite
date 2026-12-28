@@ -28,6 +28,9 @@ to `directory`, and a box nobody changes keeps all three checks.
 **◐ OPC-ID-2 BUILT 2026-12-28 (task 6969).** The shared key writes a record of
 each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
 
+**◐ OPC-ID-3 BUILT 2026-12-28 (task 6971).** Each record holds the kind of the
+actor and the target. A purge keeps the names of our staff.
+
 **◐ CP-12a BUILT 2026-08-26** (`ws31-cp12a-staff-identity`) — the substrate
 half. Migration 009, `customer_console/operators.py`, five `store.py` reads and
 writes, and **28 tests against a real Postgres 16, 0 skipped**.
@@ -898,8 +901,10 @@ Console's ladder is not the tenant ladder, so `gen_tenant_migration.py` does not
 scan it. Say this in the pull request body. A reviewer who does not know it will
 correctly challenge it.
 
-**`control_audit` gains no column.** The `actor` column becomes the operator's
-email instead of the literal `operator`. That shape is already in use: `main.py`
+**`control_audit` gains no second actor column.** OPC-ID-3 (task 6971) adds
+`actor_kind`, `target_kind` and `target_id`: `operator_signin_and_record.md` §4.1.
+
+The `actor` column becomes the operator's email instead of the literal `operator`. That shape is already in use: `main.py`
 records an email in `actor` under the deployment-key scheme, and CP-2g's purge
 scrubber already rewrites email-shaped actors. **Reuse both. Do not add a
 second actor column.**

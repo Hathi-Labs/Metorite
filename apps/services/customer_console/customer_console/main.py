@@ -93,6 +93,7 @@ from customer_console import (
     feed,
     key_check,
     operator_activity,
+    operator_breakglass,
     operator_elevation,
     operator_roles,
     operator_sessions,
@@ -108,6 +109,8 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
+from customer_console.audit import Actor, without_addresses
+from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     BillingPurchaseCaller,
     BillingReadCaller,
@@ -1515,6 +1518,10 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     our own `detail` string are enough to name the cause, and none of them is
     a secret.
 
+    ⚠️ **But our `detail` string can quote the caller**, for example the member
+    address at `make-owner`. This row names no organization, so no purge
+    reaches it. So `without_addresses` takes each address out before the write.
+
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
     back — that is what a raised `HTTPException` does — so a row written on it
     would roll back with it and this whole function would be a no-op that
@@ -1536,12 +1543,16 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": request.url.path,
+                            "path": without_addresses(request.url.path),
                             "status": exc.status_code,
-                            # Our own message, never the caller's input.
-                            "why": str(exc.detail)[:500],
+                            # Our sentence, which can QUOTE the caller's input.
+                            # ⚠️ Clean it first and cut it second: half an
+                            # address has no address shape.
+                            "why": without_addresses(str(exc.detail))[:500],
                         },
-                        actor=getattr(staff, "actor", "operator"),
+                        actor=staff.audit_actor,
+                        target_kind="route",
+                        target_id=f"{request.method} {operator_breakglass.route_template(request)}",
                     )
             except Exception:  # see the docstring — this may never raise
                 _log.warning("console.refusal_audit_failed", exc_info=True)
@@ -1593,7 +1604,7 @@ def _starter_daily_cap() -> int:
 
 
 def _grant_starter_credits(
-    conn, *, org_id: str, actor: str = "operator", owner_email: str | None = None
+    conn, *, org_id: str, actor: Actor, owner_email: str | None = None
 ) -> None:
     """Grant a new organization its starter credits, once, as a free lot.
 
@@ -1655,8 +1666,15 @@ def _grant_starter_credits(
         {"digest": owner_digest, "owner": owner},
     ).first():
         _log.warning("console.starter_credits_skipped reason=owner_already_granted")
-        _audit(conn, org_id, "credits.starter_skipped",
-               {"reason": "owner_already_granted"}, actor=actor)
+        _audit(
+            conn,
+            org_id,
+            "credits.starter_skipped",
+            {"reason": "owner_already_granted"},
+            actor=actor,
+            target_kind="org",
+            target_id=org_id,
+        )
         return
 
     cap = _starter_daily_cap()
@@ -1671,8 +1689,15 @@ def _grant_starter_credits(
             _log.warning(
                 "console.starter_credits_skipped reason=daily_cap cap=%s", cap
             )
-            _audit(conn, org_id, "credits.starter_skipped",
-                   {"reason": "daily_cap", "cap": cap}, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "credits.starter_skipped",
+                {"reason": "daily_cap", "cap": cap},
+                actor=actor,
+                target_kind="org",
+                target_id=org_id,
+            )
             return
     store.add_credit(
         conn,
@@ -1690,25 +1715,8 @@ def _grant_starter_credits(
         "credits.starter",
         {"credits": str(credits), "owner_sha256": owner_digest},
         actor=actor,
-    )
-
-
-def _audit(
-    conn, org_id: str | None, action: str, detail: dict[str, Any], *, actor: str = "operator"
-) -> None:
-    """Write one audit row.
-
-    ``actor`` defaults to ``operator`` because that was every writer until CP-9;
-    the checkout is the first surface a CUSTOMER's own credential writes
-    through, and an audit trail that called those acts "operator" would
-    misattribute the one class of write we most need to tell apart later.
-    """
-    conn.execute(
-        text(
-            "INSERT INTO control_audit (organization_id, actor, action, detail) "
-            "VALUES (:org, :actor, :action, CAST(:detail AS jsonb))"
-        ),
-        {"org": org_id, "actor": actor, "action": action, "detail": json.dumps(detail)},
+        target_kind="org",
+        target_id=org_id,
     )
 
 
@@ -2030,7 +2038,9 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                                 "email": operators.bootstrap_email(),
                                 "role": operators.bootstrap_role(),
                             },
-                            actor=identity.email,
+                            actor=Actor(identity.email, "staff"),
+                            target_kind="operator",
+                            target_id=operators.bootstrap_email(),
                         )
                 row = store.operator_by_email(conn, identity.email)
 
@@ -2056,7 +2066,15 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             store.operator_set_directory_subject(
                 conn, operator_id=operator.id, subject=identity.subject
             )
-            _audit(conn, None, "operator.signin", {"role": operator.role}, actor=operator.email)
+            _audit(
+                conn,
+                None,
+                "operator.signin",
+                {"role": operator.role},
+                actor=Actor(operator.email, "staff"),
+                target_kind="operator",
+                target_id=operator.email,
+            )
     except operators.OperatorUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorForbidden as exc:
@@ -2093,7 +2111,15 @@ def operator_sign_out(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         store.operator_session_revoke(conn, staff.session_id)
         # Sign-IN is audited; the revocation that ends the session was not.
-        _audit(conn, None, "operator.signout", {}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.signout",
+            {},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
+        )
     return {"revoked": True}
 
 
@@ -2153,7 +2179,9 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
             None,
             "operator.elevate",
             {"reason": reason, "reference": req.reference, "expires_at": expires_at.isoformat()},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
         )
     return {"id": window_id, "expires_at": expires_at.isoformat()}
 
@@ -2205,7 +2233,15 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         closed = store.operator_elevation_close(conn, staff.operator_id)
         if closed:
-            _audit(conn, None, "operator.elevate_close", {"closed": closed}, actor=staff.actor)
+            _audit(
+                conn,
+                None,
+                "operator.elevate_close",
+                {"closed": closed},
+                actor=staff.audit_actor,
+                target_kind="operator",
+                target_id=staff.actor,
+            )
     return {"closed": closed}
 
 
@@ -2294,7 +2330,15 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
                     "second add"
                 ),
             )
-        _audit(conn, None, "operator.add", {"email": email, "role": row["role"]}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.add",
+            {"email": email, "role": row["role"]},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=email,
+        )
     return {"id": operator_id, "email": email, "role": row["role"]}
 
 
@@ -2356,7 +2400,9 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
                 "status": req.status,
                 "sessions_revoked": revoked,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=str(target["email"]),
         )
 
     return {"id": operator_id, "sessions_revoked": revoked}
@@ -3170,7 +3216,15 @@ def sync_vendor_feed(staff: Operator) -> dict[str, Any]:
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
         counts = feed.sync(conn, rows, source, started)
-        _audit(conn, None, "catalog.feed_sync", {"source": source, **counts}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.feed_sync",
+            {"source": source, **counts},
+            actor=staff.audit_actor,
+            target_kind="feed",
+            target_id=source,
+        )
     return {"source": source, **counts}
 
 
@@ -3232,7 +3286,9 @@ def _write_capability(
         None,
         "catalog.capability",
         {"model": model, "task": task, "invocation": verb},
-        actor=staff.actor,
+        actor=staff.audit_actor,
+        target_kind="model",
+        target_id=model,
     )
     return {"model": model, "task": task, "invocation": verb, "streams": streams}
 
@@ -3383,7 +3439,9 @@ def unbind_tier(req: UnbindRequest, staff: Operator) -> dict[str, Any]:
             "catalog.unbind",
             {"tier": req.tier, "task": req.task,
              "was": [r[0] for r in rows if r[0] is not None]},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {"tier": req.tier, "task": req.task, "already": False}
 
@@ -3480,7 +3538,9 @@ def remove_capability(req: CapabilityRemoveRequest, staff: Operator) -> dict[str
                 None,
                 "catalog.capability_removed",
                 {"model": req.model, "task": req.task, "removed": removed},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="model",
+                target_id=req.model,
             )
     return {"model": req.model, "task": req.task, "removed": removed}
 
@@ -3665,7 +3725,15 @@ def _write_chain(
     detail: dict[str, Any] = {"tier": tier, "task": task, "chain": chain, **(audit_extra or {})}
     if audit_date:
         detail["effective_from"] = _iso(eff)
-    _audit(conn, None, "catalog.binding", detail, actor=staff.actor)
+    _audit(
+        conn,
+        None,
+        "catalog.binding",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="tier",
+        target_id=tier,
+    )
     return eff
 
 
@@ -4291,14 +4359,14 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
-        _audit_try(action, staff.actor, {
+        _audit_try(action, staff.audit_actor, {
             "tier": None,
             "model": model,
             "via": "adopt",
             "outcome": "unreadable" if terminal else "upstream_failed",
             "upstream_status": failed.status,
             "latency_ms": round((time.perf_counter() - clock) * 1000),
-        })
+        }, target_kind="model", target_id=model)
         words = _try_provider_text(failed, credentials)
         status = "no answer" if failed.status is None else f"the answer was {failed.status}"
         result["error"] = words or status
@@ -4310,7 +4378,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
     # 🔴 The served row goes in whatever the usage read does: the measure
     # never raises, and a field it cannot read is null.
     usage, cost = _try_one_usage(model, job, response, started_at)
-    _audit_try(action, staff.actor, {
+    _audit_try(action, staff.audit_actor, {
         "tier": None,
         "model": model,
         "via": "adopt",
@@ -4319,7 +4387,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in usage.items()},
         "vendor_cost_usd": None if cost is None else str(cost),
         "latency_ms": latency_ms,
-    })
+    }, target_kind="model", target_id=model)
     result["ok"] = True
     result["said"] = " ".join(said.split())[:_TRY_SAID_MAX]
     result["usage"] = {k: (float(v) if isinstance(v, Decimal) else v) for k, v in usage.items()}
@@ -4698,7 +4766,9 @@ def undo_adopt(req: UndoRequest, staff: Operator) -> dict[str, Any]:
                         None,
                         "catalog.binding",
                         {"tier": tier, "task": task, "chain": [], **audit},
-                        actor=staff.actor,
+                        actor=staff.audit_actor,
+                        target_kind="tier",
+                        target_id=tier,
                     )
                 undone.append({
                     "tier": tier, "task": task, "chain": before, "effective_from": _iso(eff),
@@ -4818,7 +4888,9 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                     "label": label,
                     "api_base": old.api_base if action == "copied" else None,
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="provider_key",
+                target_id=target,
             )
     except IntegrityError:
         raise HTTPException(
@@ -5017,7 +5089,9 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                 "pricing_mode": req.pricing_mode,
                 "unit": req.unit,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="tier_rate",
+            target_id=f"{req.tier}/{req.task}",
         )
     return {"tier": req.tier, "task": req.task, "pricing_mode": req.pricing_mode}
 
@@ -5136,7 +5210,9 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                 "margin_multiplier": _fixed(req.margin_multiplier),
                 "margin_floor": _fixed(req.margin_floor),
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {
         "tier": req.tier,
@@ -5202,7 +5278,9 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
             None,
             "catalog.credit_price",
             {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="credit_price",
+            target_id="global",
         )
     return {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)}
 
@@ -5526,7 +5604,15 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
                 "think": req.thinks_first,
             },
         )
-        _audit(conn, None, "catalog.profile", {"model": model}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.profile",
+            {"model": model},
+            actor=staff.audit_actor,
+            target_kind="model",
+            target_id=model,
+        )
     return {"model": model}
 
 
@@ -5681,7 +5767,15 @@ def provider_health_check(staff: Operator) -> dict[str, Any]:
     """
     probed = provider_balance.probe_all(get_engine())
     with get_engine().begin() as conn:
-        _audit(conn, None, "provider.health.check", {"probed": probed}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "provider.health.check",
+            {"probed": probed},
+            actor=staff.audit_actor,
+            target_kind="provider_key",
+            target_id="all",
+        )
     return _provider_health_body()
 
 
@@ -5724,7 +5818,15 @@ def _store_credential(
     }
     if via is not None:
         detail["via"] = via
-    _audit(conn, org_id, "provider.credential.install", detail, actor=staff.actor)
+    _audit(
+        conn,
+        org_id,
+        "provider.credential.install",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="provider_key",
+        target_id=provider,
+    )
     return credential_id, rotated
 
 
@@ -5803,7 +5905,9 @@ def revoke_provider_credential(
             org_id,
             "provider.credential.revoke",
             {"provider": provider, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="provider_key",
+            target_id=provider,
         )
     return {"provider": provider, "revoked": revoked}
 
@@ -6012,7 +6116,7 @@ def _seat_the_owner(
         raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE) from None
 
 
-def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
+def _mint_missing_key(conn, *, org_id: str, actor: Actor) -> MintedKey | None:
     """Mint the organization key when the org holds no LIVE one, else None.
 
     ⚠️ The secret exists once, in the answer of the caller. The audit row
@@ -6035,6 +6139,8 @@ def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
         "key.issue",
         {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
         actor=actor,
+        target_kind="org_key",
+        target_id=minted.prefix,
     )
     return minted
 
@@ -6177,7 +6283,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # The staff member on the operator arm, "deployment" on self-serve.
         # CP-12e: `auth._stash` put the operator identity on the request, and
         # the deployment arm never sets one.
-        actor = "deployment" if caller is not None else request.state.staff.actor
+        actor = (
+            Actor("deployment", "deployment")
+            if caller is not None
+            else request.state.staff.audit_actor
+        )
 
         # SGN-8 (task 6621): one create of a slug at a time. The second one
         # reads what the first one committed, so it finds a complete org.
@@ -6340,6 +6450,8 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             # door, so `caller is None` means the operator arm ran —
             # and `auth._stash` put that arm's identity on the request.
             actor=actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6419,7 +6531,9 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
             _org_id(conn, req.org_slug),
             _FORM_TAKEDOWN_ACTIONS[req.step],
             {"form_id": req.form_id, "form": req.form, "reason": req.reason},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="form",
+            target_id=req.form_id,
         )
     return {"slug": req.org_slug, "recorded": True}
 
@@ -6472,7 +6586,9 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             org_id,
             "org.lifecycle",
             {"from": current, "to": req.target, "reason": req.reason},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
         caps = capabilities_of(req.target)
@@ -6565,7 +6681,7 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
-    "control_audit (email keys scrubbed from detail)",
+    "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
     "user_identity (global, cross-org — emails remain here)",
@@ -6579,6 +6695,7 @@ _AUDIT_EMAIL_KEYS: tuple[str, ...] = (
     "member_email",
     "actor_email",
     "user_email",
+    "owner_transferred_to",
 )
 
 #: The detail-strip expression, built ONCE from the module constant above —
@@ -6597,7 +6714,74 @@ _AUDIT_DETAIL_STRIP_SQL = (
 #: and left the address sitting one column over. The column is NOT NULL, so
 #: email-shaped actors are OVERWRITTEN with this placeholder; `'operator'`
 #: and other role-words carry no address and stay.
+#:
+#: ⚠️ OPC-ID-3 — a row of the kind `staff` KEEPS its actor: our own people must
+#: stay responsible for what they did. The rule reads the kind, never the
+#: address, because a member can use the address of a staff person.
 _ACTOR_PURGED = "[purged]"
+
+#: ⚠️ `IS DISTINCT FROM`, never `<>`. An old row has no kind, and `<>` skips a
+#: NULL, so the address of each old member would survive the purge.
+_AUDIT_ACTOR_PURGE_SQL = (
+    "UPDATE control_audit SET actor = :p "
+    "WHERE organization_id = :i AND actor_kind IS DISTINCT FROM 'staff' "
+    "AND (actor_kind = 'member' OR actor LIKE '%@%')"
+)
+
+#: Each member target goes, also one that `audit.write_audit` cut before its
+#: `@`. The row of a staff act loses it too.
+_AUDIT_TARGET_PURGE_SQL = (
+    "UPDATE control_audit SET target_id = NULL "
+    "WHERE organization_id = :i AND target_id IS NOT NULL "
+    "AND (target_kind = 'member' OR target_id LIKE '%@%')"
+)
+
+#: The top-level keys of ``detail`` whose value is free: the value before and
+#: after a change, and the words that a person typed.
+_AUDIT_FREE_KEYS: tuple[str, ...] = ("old", "new", "reason", "note", "why", "label")
+
+
+def _scrubbed(value: Any) -> Any:
+    """*value* with no member address at any depth.
+
+    A string keeps its other words, by :func:`audit.without_addresses`. An
+    object entry goes when its key is an address key, or holds an address: two
+    members under one replaced key would become one entry.
+    """
+    if isinstance(value, str):
+        return without_addresses(value)
+    if isinstance(value, list):
+        return [_scrubbed(v) for v in value]
+    if isinstance(value, dict):
+        return {
+            k: _scrubbed(v)
+            for k, v in value.items()
+            if k not in _AUDIT_EMAIL_KEYS and without_addresses(k) == k
+        }
+    return value
+
+
+def _scrub_free_detail(conn, *, org_id: str) -> int:
+    """Take each address out of :data:`_AUDIT_FREE_KEYS`. Rows changed."""
+    changed = 0
+    for row in conn.execute(
+        text(
+            "SELECT id, detail FROM control_audit "
+            "WHERE organization_id = :i AND detail ?| :keys"
+        ),
+        {"i": org_id, "keys": list(_AUDIT_FREE_KEYS)},
+    ).all():
+        clean = {
+            k: _scrubbed(v) if k in _AUDIT_FREE_KEYS else v for k, v in row.detail.items()
+        }
+        if clean == row.detail:
+            continue
+        conn.execute(
+            text("UPDATE control_audit SET detail = CAST(:d AS jsonb) WHERE id = :id"),
+            {"d": json.dumps(clean), "id": row.id},
+        )
+        changed += 1
+    return changed
 
 _TOMBSTONE_RE = r"-purged-[0-9a-f]{6}$"
 
@@ -6668,12 +6852,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             text(_AUDIT_DETAIL_STRIP_SQL),
             {"i": org_id, "keys": list(_AUDIT_EMAIL_KEYS)},
         ).rowcount
+        scrubbed["control_audit.detail"] += _scrub_free_detail(conn, org_id=org_id)
         scrubbed["control_audit.actor"] = conn.execute(
-            text(
-                "UPDATE control_audit SET actor = :p "
-                "WHERE organization_id = :i AND actor LIKE '%@%'"
-            ),
-            {"i": org_id, "p": _ACTOR_PURGED},
+            text(_AUDIT_ACTOR_PURGE_SQL), {"i": org_id, "p": _ACTOR_PURGED}
+        ).rowcount
+        scrubbed["control_audit.target_id"] = conn.execute(
+            text(_AUDIT_TARGET_PURGE_SQL), {"i": org_id}
         ).rowcount
         tombstone = f"{req.org_slug}-purged-{uuid.uuid4().hex[:6]}"
         conn.execute(
@@ -6690,7 +6874,9 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 "deleted": deleted,
                 "scrubbed": scrubbed,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     # ⚠️ THE AUDIT ROW IS A RECORD, NOT A NOTIFICATION. `_audit` writes to
     # `control_audit` and nothing else, so a purge reaches the other admins
@@ -6815,13 +7001,14 @@ def _resolve_for_operator(
         # seat — audited like its /billing/seats twin (it never was). The
         # deployment arm stays unaudited on purpose: it runs on every
         # product sign-in and belongs to the meter, not the audit trail.
-        staff = getattr(getattr(request, "state", None), "staff", None)
         _audit(
             conn,
             org_id,
             "registry.resolve",
             {"email": req.email},
-            actor=getattr(staff, "actor", None) or "operator",
+            actor=request.state.staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
         role = conn.execute(
@@ -7570,7 +7757,15 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         }
         if req.credits is not None:
             detail["credits"] = str(req.credits)
-        _audit(conn, org_id, "subscription.activate_manual", detail, actor=staff.actor)
+        _audit(
+            conn,
+            org_id,
+            "subscription.activate_manual",
+            detail,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
+        )
 
         # Surface the result from the same view models the reads use — never a
         # recompute: the seat grid is `_seat_grid` (as `billing_summary`), the
@@ -7674,7 +7869,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 org_id,
                 "seat.assign",
                 {"email": req.email, "plan": req.plan_slug},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.email,
             )
 
     # ⚠️ This writes a SEAT, never a membership. The operator console adds the
@@ -7728,7 +7925,9 @@ def _write_seat_count(
                 "to": seats,
                 "reason": reason.strip(),
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return previous, assigned, delta
 
@@ -7801,7 +8000,9 @@ def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             org_id,
             "seat.release",
             {"email": req.email, "plan": req.plan_slug, "released": released},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
     return {"released": released}
@@ -7985,7 +8186,9 @@ def set_org_app(req: OrgAppRequest, staff: Operator) -> dict[str, Any]:
                     "seats": req.seats,
                     "reason": req.reason.strip(),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
 
     return {
@@ -8152,7 +8355,9 @@ def save_app_connection(req: AppConnectionSettingsRequest, staff: Operator) -> d
             None,
             "app.connection.settings",
             {"app": app_name, "base_url": base_url, "token_changed": enc is not None},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
         return _connection_view(conn, app_name)
 
@@ -8228,7 +8433,9 @@ def connect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
                     "revoked_prefix": old_prefix if rotated else None,
                     "hub_status": result.get("hub_status"),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
     if not accepted:
         raise HTTPException(
@@ -8266,7 +8473,9 @@ def disconnect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
             None,
             "app.disconnect",
             {"app": app_name, "revoked_prefix": prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
 
     hub: dict[str, Any]
@@ -8345,7 +8554,7 @@ def _admin_scheme_context(
     *,
     roles: frozenset[str],
     request: Request,
-) -> tuple[str, str]:
+) -> tuple[str, Actor]:
     """Resolve ``(org_id, actor)`` for a customer-admin write — clauses 2-3.
 
     One door, two schemes, and the CREDENTIAL — never the body — chooses which,
@@ -8368,8 +8577,12 @@ def _admin_scheme_context(
     new door whichever policy happened to be written first.
     """
     if caller is not None:
-        return _admin_scheme_for_deployment(conn, req, caller, roles=roles)
-    return _admin_scheme_for_operator(conn, req, request)
+        org_id, email = _admin_scheme_for_deployment(conn, req, caller, roles=roles)
+        # ⚠️ ``member`` also for an address that a staff person uses. The kind
+        # says which credential proved the act, and this one is a box's.
+        return org_id, Actor(email, "member")
+    org_id, name = _admin_scheme_for_operator(conn, req, request)
+    return org_id, Actor(name, request.state.staff.actor_kind)
 
 
 def _admin_scheme_for_deployment(
@@ -8615,6 +8828,8 @@ def assign_seat_admin(
             "seat.assign",
             {"email": req.member_email, "plan": req.plan_slug},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
@@ -8629,7 +8844,7 @@ def _tier_refusal(reason: str, message: str) -> HTTPException:
 
 def _tier_door_target(
     conn, req: SeatTierCancelRequest, caller: DeploymentCaller | None, request: Request
-) -> tuple[str, str, str]:
+) -> tuple[str, Actor, str]:
     """``(org_id, actor, identity_id)`` for the two tier doors, or a refusal."""
     if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
         raise HTTPException(status_code=400, detail="this box has no seat tiers")
@@ -8710,7 +8925,15 @@ def change_seat_tier_admin(
             _swap_seat(
                 conn, org_id=org_id, identity_id=target_id, present=before, to_tier=req.seat_tier
             )
-            _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_change",
+                detail,
+                actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
+            )
             return {**said, "changed": True}
 
         # A change that outlived an older seat must not answer for this one.
@@ -8731,6 +8954,8 @@ def change_seat_tier_admin(
                 "seat.tier_schedule",
                 {**detail, "effective_at": new.isoformat()},
                 actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
         waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
         assert waits is not None  # written above, and this transaction locks the row
@@ -8764,11 +8989,19 @@ def cancel_seat_tier_change_admin(
 
 
 def _cancel_waiting_change(
-    conn, *, org_id: str, identity_id: str, email: str, actor: str
+    conn, *, org_id: str, identity_id: str, email: str, actor: Actor
 ) -> bool:
     dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
     if dropped is not None:
-        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_cancel",
+            {"email": email, "to": dropped},
+            actor=actor,
+            target_kind="member",
+            target_id=email,
+        )
     return dropped is not None
 
 
@@ -8857,12 +9090,28 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
     ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
         dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
-        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_dropped",
+            dropped,
+            actor=Actor("system", "system"),
+            target_kind="member",
+            target_id=email,
+        )
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}
     if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
         if store.block_tier_change(conn, org_id=org_id, identity_id=identity_id):
-            _audit(conn, org_id, "seat.tier_blocked", detail, actor="system")
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_blocked",
+                detail,
+                actor=Actor("system", "system"),
+                target_kind="member",
+                target_id=email,
+            )
         return "waits"
     _swap_seat(
         conn,
@@ -8871,7 +9120,15 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         present=present,
         to_tier=change["to_tier"],
     )
-    _audit(conn, org_id, "seat.tier_change", detail, actor="system")
+    _audit(
+        conn,
+        org_id,
+        "seat.tier_change",
+        detail,
+        actor=Actor("system", "system"),
+        target_kind="member",
+        target_id=email,
+    )
     return "applied"
 
 
@@ -8950,6 +9207,8 @@ def release_seat_admin(
             "seat.release",
             {"email": req.member_email, "plan": req.plan_slug, "released": released},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"released": released}
@@ -9106,7 +9365,9 @@ def _assign_app_seat(
             org_id,
             "seat.assign",
             {"email": req.member_email, "plan": app},
-            actor=actor,
+            actor=Actor(actor, "member"),
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9132,7 +9393,9 @@ def _release_app_seat(
         org_id,
         "seat.release",
         {"email": req.member_email, "plan": app, "released": released},
-        actor=actor,
+        actor=Actor(actor, "member"),
+        target_kind="member",
+        target_id=req.member_email,
     )
     return {"released": released, "app_seats": _app_seat_counts(conn, org_id=org_id, app=app)}
 
@@ -9293,6 +9556,8 @@ def add_member_admin(
             "member.add",
             {"email": req.member_email, "created": created, "status": status_now},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"created": created, "status": status_now}
@@ -9398,7 +9663,7 @@ def remove_member_admin(
         if identity_id is None or previous is None:
             return {"found": False, "owner_transferred_to": None}
 
-        if caller is not None and _same_address(actor, req.member_email):
+        if caller is not None and _same_address(actor.name, req.member_email):
             raise HTTPException(
                 status_code=409,
                 detail="you cannot remove yourself; ask another admin to do it",
@@ -9417,7 +9682,7 @@ def remove_member_admin(
                 org_id=org_id,
                 target_identity_id=identity_id,
                 named=req.new_owner_email,
-                actor=actor if caller is not None else None,
+                actor=actor.name if caller is not None else None,
             )
 
         previous_status, released = store.remove_member(
@@ -9434,6 +9699,8 @@ def remove_member_admin(
                 "owner_transferred_to": transferred_to,
             },
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9519,7 +9786,9 @@ def make_owner_operator(
                 org_id,
                 "member.make_owner",
                 {"email": req.member_email, "status": status},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
 
     return {
@@ -9598,6 +9867,8 @@ def rename_org_admin(
             "org.rename",
             {"name": renamed["name"], "previous_name": renamed["previous_name"]},
             actor=actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return {
         "slug": renamed["slug"],
@@ -9956,7 +10227,9 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                 "reason": req.reason,
                 "price_paid_inr": paid_inr,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
     return {"balance": str(balance)}
@@ -10037,7 +10310,9 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
             org_id,
             "key.issue",
             {"prefix": minted.prefix, "label": req.label},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org_key",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "token": minted.token}
@@ -10053,7 +10328,9 @@ def revoke_key(req: RevokeKeyRequest, staff: Operator) -> dict[str, Any]:
             org_id,
             "key.revoke",
             {"prefix": req.prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org_key",
+            target_id=req.prefix,
         )
     return {"revoked": revoked}
 
@@ -13326,7 +13603,14 @@ class TryDecisionRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
+def _audit_try(
+    action: str,
+    actor: Actor,
+    detail: dict[str, Any],
+    *,
+    target_kind: str,
+    target_id: str,
+) -> None:
     """Write the ONE audit row for a try that reached the vendor.
 
     ``action`` is ``catalog.decide_try``, ``catalog.transcribe_try`` or
@@ -13342,7 +13626,15 @@ def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
     """
     try:
         with get_engine().begin() as conn:
-            _audit(conn, None, action, detail, actor=actor)
+            _audit(
+                conn,
+                None,
+                action,
+                detail,
+                actor=actor,
+                target_kind=target_kind,
+                target_id=target_id,
+            )
     except Exception:
         _log.exception("catalog.try_audit_failed", extra={"try_action": action, "try_detail": detail})
 
@@ -13454,7 +13746,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         terminal = getattr(failed.__cause__, "terminal", False) is True
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": DECIDE_TIER,
                 "model": None,
@@ -13462,6 +13754,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": failed.status,
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
             },
+            target_kind="tier",
+            target_id=DECIDE_TIER,
         )
         raise _upstream_refusal(failed) from failed
     latency_ms = round((time.perf_counter() - clock) * 1000)
@@ -13471,7 +13765,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         _log.error("router.decide_unreadable", extra={"router_model": resolved.model})
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": resolved.tier,
                 "model": resolved.model,
@@ -13479,6 +13773,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": None,
                 "latency_ms": latency_ms,
             },
+            target_kind="tier",
+            target_id=resolved.tier,
         )
         raise HTTPException(status_code=502, detail="upstream provider error")
 
@@ -13495,7 +13791,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         cost_source = None if cost is None else "computed"
     _audit_try(
         "catalog.decide_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13507,6 +13803,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
             "cost_source": cost_source,
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
 
     return {
@@ -13762,7 +14060,7 @@ def _walk_try_chain(
     action: str,
     tier: str,
     task: str,
-    actor: str,
+    actor: Actor,
     credentials: dict[str, router_mod.Credential | None],
     detail: dict[str, Any],
 ) -> tuple[Any, ResolvedTier, int]:
@@ -13790,6 +14088,8 @@ def _walk_try_chain(
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
                 **detail,
             },
+            target_kind="tier",
+            target_id=tier,
         )
         refusal = _upstream_refusal(failed)
         said = _try_provider_text(failed, credentials)
@@ -13861,7 +14161,7 @@ def try_transcription(
         action="catalog.transcribe_try",
         tier=TRY_STT_TIER,
         task=TRANSCRIBE_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"audio_bytes": len(audio)},
     )
@@ -13870,7 +14170,7 @@ def try_transcription(
     # was paid for this call.
     _audit_try(
         "catalog.transcribe_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13880,6 +14180,8 @@ def try_transcription(
             "seconds": None if seconds is None else str(seconds),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -13981,7 +14283,7 @@ def try_vision(
         action="catalog.vision_try",
         tier=TRY_VISION_TIER,
         task=router_mod.VISION_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"image_bytes": len(data), "image_type": mime},
     )
@@ -14006,7 +14308,7 @@ def try_vision(
     output_tokens = None if usage is None else usage.completion_tokens
     _audit_try(
         "catalog.vision_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -14019,6 +14321,8 @@ def try_vision(
             "vendor_cost_usd": None if cost is None else str(cost),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -15662,12 +15966,12 @@ def create_order(req: CreateOrderRequest, caller: PayingCaller) -> OrderView:
     overcharged and the capture would fail our own amount check.
     """
     return _create_order_for(
-        caller.organization_id, req.lines, actor="organization"
+        caller.organization_id, req.lines, actor=Actor("organization", "deployment")
     )
 
 
 def _create_order_for(
-    org_id: str, lines: list[OrderLineRequest], *, actor: str
+    org_id: str, lines: list[OrderLineRequest], *, actor: Actor
 ) -> OrderView:
     """Create one pending order — the ONE body both checkout doors serve.
 
@@ -15739,6 +16043,8 @@ def _create_order_for(
                 "lines": [line["plan_slug"] for line in priced],
             },
             actor=actor,
+            target_kind="order",
+            target_id=order_id,
         )
         order = store.order_for_update(conn, order_id=order_id, org_id=org_id)
         assert order is not None
@@ -15849,11 +16155,11 @@ def redeem_discount_code(
     ``store.lock_discount_capacity``.
     """
     return _redeem_for(
-        caller.organization_id, order_id, req.code, actor="organization"
+        caller.organization_id, order_id, req.code, actor=Actor("organization", "deployment")
     )
 
 
-def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: str) -> OrderView:
+def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: Actor) -> OrderView:
     """Present a code against one order of ``org_id`` — both doors' ONE body.
 
     The org-key door and the deployment-key door (H-152) share every line of
@@ -15973,7 +16279,7 @@ def _apply_redemption(
     order: dict[str, Any],
     code: dict[str, Any],
     org_id: str,
-    actor: str = "organization",
+    actor: Actor,
 ) -> OrderView:
     """Recompute the order's money, record the redemption, and — at zero — grant.
 
@@ -16025,6 +16331,8 @@ def _apply_redemption(
             "net_paise": total,
         },
         actor=actor,
+        target_kind="order",
+        target_id=str(order["id"]),
     )
 
     if total == 0:
@@ -16111,7 +16419,7 @@ def create_order_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _create_order_for(org_id, req.lines, actor=actor)
+    return _create_order_for(org_id, req.lines, actor=Actor(actor, "member"))
 
 
 @app.post("/registry/billing/orders/{order_id}")
@@ -16139,7 +16447,7 @@ def redeem_code_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _redeem_for(org_id, order_id, req.code, actor=actor)
+    return _redeem_for(org_id, order_id, req.code, actor=Actor(actor, "member"))
 
 
 @app.post("/billing/webhooks/razorpay")
@@ -16294,7 +16602,9 @@ def _handle_webhook_event(
             order["organization_id"],
             "payment.captured",
             {"order_id": order["id"], "event": event.event_id, "amount_paise": event.amount_paise},
-            actor="razorpay",
+            actor=Actor("razorpay", "system"),
+            target_kind="order",
+            target_id=str(order["id"]),
         )
     except TransitionRefused:
         # ⚠️ **TWO situations reach this arm and only ONE of them is benign**
@@ -16394,7 +16704,9 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
                 "kind": req.kind,
                 "max_redemptions": req.max_redemptions,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="discount",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "code": minted.token}
