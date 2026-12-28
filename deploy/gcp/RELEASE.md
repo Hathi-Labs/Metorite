@@ -353,8 +353,8 @@ whole conf file and `startup.sh`, not one key.
 **On:**
 
 1. Set `AROH_SEAT_WAITING=on` and `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`,
-   with a pull request. It changes two tests too: `test_no_box_has_it_on_yet` and
-   `test_infra_always_writes_the_key_and_no_box_has_it_on_yet`.
+   with a pull request. `test_aroh_signin_landing_flag.py` and
+   `test_aroh_seat_waiting_setting.py` name the boxes that have them on.
 2. Write the metadata: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
 3. Release a NEW commit at once, with no restart of the VM before it. If the
    release is refused, do steps 3 and 4 of "Off" with the sha that serves. A release of the live sha stops with
@@ -378,7 +378,7 @@ whole conf file and `startup.sh`, not one key.
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <sha of step 2>`.
    With the sha of the flip release, the next boot deploys that release again.
    Do this at once: until then, a boot can turn the landing on again. The card
-   goes off too, because only the landing clears its list of waiting people.
+   goes off too, because no sign-in clears its list with the landing off.
 4. Merge the `off` edit. Without it, the next `configure` writes `on` again.
 
 When a rollback does not fit, do step 3 with the live sha, merge the edit, and
