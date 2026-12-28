@@ -7471,6 +7471,7 @@ Owner, 2026-12-28, in chat: "go ahead with your recommendations." The question a
 **Why.** The assistant starts a new chat after 2 hours, so an open question in the old chat went out of sight. One chat for all nudges mixes subjects, and it gives the model mixed context.
 
 **Fence.** Advisory until each slice builds its test (`specs/proactive_reach.md` §19.6). `tests/unit/test_decision_ids.py` fails when two D276 entries merge. **Re-check this number at merge.**
+
 ### D277 — The operator console gets a fourth role, `super_admin`, and staff assigned to customers. It amends D64.3, D70.2 and D71.6 (DECIDED, owner, 2026-12-28)
 
 D277 (2026-12-28, owner, on the task board, task 7016, answer `0f1ddde0`). Owning spec: **`specs/operator_signin_and_record.md`** §11. Board: **WS-31**, epic 2253. Ishaan asked for the roles, and he said yes to the plan on the same day. Vijay chose this option:
