@@ -510,7 +510,7 @@ def smoke_on(app: Path) -> bool:
 
 #: The exit code of smoke_chat.sh when a deploy holds the lock.
 SMOKE_BUSY = 75
-#: Its exit code when a spend guard skipped the turn (smoke_chat_turn.SKIPPED).
+#: Its exit code when no turn ran: a spend guard skipped it, or the switch is off (smoke_chat_turn.SKIPPED).
 SMOKE_SKIPPED = 3
 
 
@@ -789,7 +789,7 @@ def _smoke_after(a: argparse.Namespace, app: Path) -> int:
             return 4
         if rc == SMOKE_SKIPPED:
             print("flag_flip: SMOKE SKIPPED: no model turn ran, so chat answers are NOT checked after this flip. "
-                  "The WARNING T1 line above gives the reason. Send one chat message by hand.",
+                  "The T0 or T1 line above gives the reason. Send one chat message by hand.",
                   file=sys.stderr)
             return 4
         if rc != 0:

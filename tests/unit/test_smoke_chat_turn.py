@@ -178,7 +178,7 @@ def test_a_spend_at_or_over_the_cap_skips_the_turn(turn, capsys, spent, cap) -> 
 @pytest.mark.parametrize(("spend", "why"), [
     ((200, {"days": [], "totals": {}}), "gave no days"),
     ((403, {"detail": "no"}), "gave HTTP 403"),
-    ((0, "the box did not answer"), "gave HTTP 0"),
+    ((0, None), "gave no answer"),
     ((200, None), "gave no list of days"),
     ((200, {"days": [{"date": "2026-11-27", "cost": "x"}]}), "does not parse"),
     ((200, {"days": ["x"]}), "does not parse"),
@@ -192,6 +192,31 @@ def test_an_unknown_spend_runs_the_turn_and_names_the_case(turn, capsys, spend, 
     assert "note T1 the metered spend is not known" in out and why in out, out
     assert "metered unknown of $5.00" in out
     assert "WARNING T1" not in out, "deploy.yml reads a WARNING T1 as a skipped turn"
+
+
+def test_a_cost_read_that_ends_the_process_is_an_unknown_spend(turn, capsys) -> None:
+    """The real ``_call`` prints FAIL and exits when the box does not answer."""
+    fake = Fake()
+    real = fake.call
+
+    def call(base, cookie, method, path, body=None):
+        if path.startswith("/api/observability/cost"):
+            print("FAIL GET /api/observability/cost: the box did not answer")
+            raise SystemExit(1)
+        return real(base, cookie, method, path, body)
+
+    fake.call = call
+    assert _run(turn, fake, _on(turn)) == 0
+    out = capsys.readouterr().out
+    assert fake.posted is not None and "gave no answer" in out
+    assert "FAIL" not in out, "deploy.yml reads a FAIL line as red"
+
+
+def test_a_lost_count_file_is_named(turn, capsys) -> None:
+    assert _run(turn, Fake(), _on(turn)) == 0
+    assert "note T1 there is no count file" in capsys.readouterr().out
+    assert _run(turn, Fake(), _on(turn)) == 0
+    assert "no count file" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("spend", [(200, {"days": [], "totals": {}}), (403, None)])
@@ -338,6 +363,10 @@ def test_a_missing_file_is_zero_turns(turn) -> None:
     (20, None, False),   # 20 x 0.25 = 5.00, at the cap
     (25, None, False),
     (4, "1.25", False),  # 4 x 1.25 = 5.00
+    (0, "3", True),      # 1 x 3 = 3.00
+    (1, "3", False),     # 2 x 3 = 6.00, and the first turn alone is under 5
+    (49, "0.1", True),   # 50 x 0.1 = 5.00, whatever the float says
+    (50, "0.1", False),
 ])
 def test_counted_turns_at_the_cap_skip_with_no_spend_read(turn, capsys, turns, est,
                                                          runs) -> None:
@@ -350,7 +379,7 @@ def test_counted_turns_at_the_cap_skip_with_no_spend_read(turn, capsys, turns, e
     if runs:
         assert fake.posted is not None and _state(turn)["turns"] == turns + 1
     else:
-        assert "WARNING T1 turn skipped" in out and "at or over the cap" in out
+        assert "WARNING T1 turn skipped" in out and "one more turn is over the cap" in out
         assert fake.posted is None and fake.calls == [], "the count guard needs no Redis"
         assert _state(turn)["turns"] == turns, "a skip does not count"
 
@@ -593,8 +622,9 @@ def test_a_skipped_turn_keeps_the_save_pass_and_says_so(persist, monkeypatch, ca
 
 def test_turn_only_with_the_switch_off_writes_nothing(persist, monkeypatch, capsys) -> None:
     monkeypatch.setenv("SMOKE_TURN_ONLY", "1")
-    assert persist.main() == 0
-    assert "skip T0 turn" in capsys.readouterr().out
+    assert persist.main() == 3, "nothing was checked, so it is no pass"
+    out = capsys.readouterr().out
+    assert "skip T0 turn" in out and "SKIP chat turn on" in out and "PASS" not in out
     assert persist.calls == [("GET", "/api/auth/me")]
 
 

@@ -17,7 +17,7 @@
 #      smoke org. A restart gives a short 502 window (H-60), so it retries.
 #   3. It runs scripts/smoke_chat_persist.py, and exits with its code.
 #
-# 🤖 THE MODEL TURN (CIV-SMOKE-TURN, task 4061). It is DARK. When the switch
+# 🤖 THE MODEL TURN (CIV-SMOKE-TURN, task 4061). When the switch
 # is on, step 3 also runs ONE short real model turn, with tools on, in the
 # smoke org (scripts/smoke_chat_turn.py). The turn must stream to its `done`
 # event and save an answer with text. A failure of either is red. In the
@@ -40,7 +40,7 @@
 # Two guards come before the turn, and either one skips it. The smoke keeps
 # its own count of this month's turns in /var/lib/acb/smoke-chat-turn.json
 # (SMOKE_TURN_STATE), and it writes count + 1 BEFORE the turn. It skips when
-# count x SMOKE_CHAT_TURN_EST_USD reaches the cap. It also reads the smoke
+# (count + 1) x SMOKE_CHAT_TURN_EST_USD is over the cap. It also reads the smoke
 # org's metered spend of this UTC month, and skips when that reaches the cap.
 # A spend that is not known does not skip, because the count holds the cap
 # (task 6936). A skip prints a WARNING line and a NOTE line, and the smoke
@@ -61,7 +61,7 @@
 #
 # `--turn-only` runs the turn alone: no sweep, no save check. A later
 # flag_flip.sh calls it after a flag flip. With the switch off, it checks
-# the identity, prints one `skip T0` line and exits 0.
+# the identity, prints one `skip T0` line and exits 3.
 #
 # Steps 2 and 3 hold a SHARED lock on the deploy lock. `vps_apply.sh` takes
 # that same file EXCLUSIVE for the whole apply (`deploy_lock_acquire`), on the
@@ -90,8 +90,8 @@
 #   2  the environment is wrong: no AUTH_SECRET, no node, no smoke org, a
 #      session that the workbench does not accept, an unknown argument, or
 #      SMOKE_CHAT_TURN on with no SMOKE_CHAT_TURN_CAP_USD.
-#   3  only with --turn-only: a guard skipped the turn, so NOTHING was
-#      checked. Not a pass and not a red.
+#   3  only with --turn-only: the switch is off, or a guard skipped the turn.
+#      NOTHING was checked. Not a pass and not a red.
 #   75 BUSY. Another deploy held the lock for SMOKE_LOCK_WAIT seconds, so
 #      nothing was checked. That deploy runs its own smoke. Not a red.
 #

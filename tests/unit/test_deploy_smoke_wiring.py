@@ -933,7 +933,7 @@ exit "${STATE_RC:-0}"
 @needs_shell
 @pytest.mark.parametrize(("state_rc", "probe", "step_rc", "marker"), [
     ("0", "ok", 0, "OK      acb-smoke-chat.service is not failed"),
-    ("10", "ok", 1, "::error title=Chat does not save::"),
+    ("10", "ok", 1, "::error title=Chat does not save or does not answer::"),
     ("11", "ok", 1, "::error title=Chat smoke timer is off::"),
     ("255", "ok", 0, "::warning title=Chat smoke timer not read::"),
     ("0", "down", 0, "::warning title=Chat smoke timer not read::"),

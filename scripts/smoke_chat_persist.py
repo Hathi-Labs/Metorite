@@ -53,7 +53,8 @@ the cap, it prints a ``WARNING T1`` line and runs no turn.
 
 ``SMOKE_TURN_ONLY=1`` (``deploy/smoke_chat.sh --turn-only``) runs the turn
 alone: step 1, the turn, step 4, and ``PASS chat turn on``. It skips the
-sweep and steps 2 and 3. With the switch off, it writes nothing.
+sweep and steps 2 and 3. With the switch off, it writes nothing, prints
+``SKIP chat turn on`` and exits 3, because it checked nothing.
 
 Exit 0 when all four steps pass, 1 when a step fails, 2 when the environment
 is wrong. A turn failure is exit 1. A switch that is off does not change the
@@ -187,7 +188,8 @@ def main() -> int:
 
     if turn_only and not cfg.on:
         print("skip T0 turn: SMOKE_CHAT_TURN is off. No model turn ran.")
-        return 0
+        print(f"SKIP chat turn on {base} as {email}")
+        return turn.SKIPPED
     if not turn_only:
         _sweep(base, cookie)
 

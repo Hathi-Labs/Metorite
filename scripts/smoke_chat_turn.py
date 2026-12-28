@@ -8,8 +8,8 @@ its own. The persist smoke proves that a chat SAVES. This step proves that a
 chat ANSWERS: one short turn of the orchestrator, with its tools on, in the
 smoke org. On 2026-11-26, 25 flags went on and no real turn ran for hours.
 
-It is DARK. ``SMOKE_CHAT_TURN`` is off by default, and the owner has not set
-a budget. ``deploy/smoke_chat.sh`` reads both settings from the box ``.env``
+``SMOKE_CHAT_TURN`` is off by default. It is on in production since
+2026-11-29, with the owner's cap of 55 USD a month (task 4061). ``deploy/smoke_chat.sh`` reads both settings from the box ``.env``
 and gives them to the persist run in its environment:
 
     SMOKE_CHAT_TURN          on when ``1``, ``true``, ``on`` or ``yes``.
@@ -26,11 +26,12 @@ cap. The metering guard can only stop a turn earlier:
 
   * The count guard does not need Redis. The smoke keeps its own count of
     the turns of this UTC month in ``SMOKE_TURN_STATE``. It skips when
-    count x SMOKE_CHAT_TURN_EST_USD is at or over the cap. It writes the
+    (count + 1) x SMOKE_CHAT_TURN_EST_USD is over the cap. It writes the
     count + 1 BEFORE the turn, so a crash still counts the turn. A file that
     does not parse, a directory it cannot write, or a lock that another
     smoke holds skips the turn (fail closed). A missing file, or a file of
-    an earlier month, is a count of 0.
+    an earlier month, is a count of 0. A missing file prints a ``note``
+    line, because a file that got lost in mid-month opens the cap again.
   * The metering guard. ``GET /api/observability/cost?days=31`` gives the
     smoke org's daily cost rollup (``acb_common.activity.cost_summary``).
     The sum of this UTC month is the spend. A known spend at or over the cap
@@ -86,6 +87,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import io
 import json
 import math
 import os
@@ -290,6 +292,8 @@ def month_spend(status: int, body: object, now: datetime,
 
 def why_unknown(status: int, body: object, now: datetime) -> str:
     """The case of a spend that ``month_spend`` cannot tell. No tenant data."""
+    if status == 0:
+        return "the cost read gave no answer"
     if status != 200:
         return f"the cost read gave HTTP {status}"
     days = body.get("days") if isinstance(body, dict) else None
@@ -483,6 +487,16 @@ def _saved_answer(base: str, cookie: str, sid: str, aid: str, call: Call,
     return f"no assistant row {aid} with text (HTTP {status})"
 
 
+def _read_cost(base: str, cookie: str, call: Call) -> tuple[int, object]:
+    """The cost rollup. The ``call`` of the persist smoke ends the process when
+    the box does not answer. Here that is an unknown spend, status 0."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):  # its FAIL line is no red here
+            return call(base, cookie, "GET", "/api/observability/cost?days=31")
+    except SystemExit:
+        return 0, None
+
+
 def _claim_turn(base: str, cookie: str, cfg: Config, call: Call,
                 at: datetime) -> str | None:
     """T1. Both guards, then the count + 1 is written. None means "run the
@@ -495,10 +509,14 @@ def _claim_turn(base: str, cookie: str, cfg: Config, call: Call,
         turns = read_count(cfg.state_path, month)
         if turns is None:
             return f"the count file {cfg.state_path} does not parse"
-        if turns * cfg.est_usd >= cap:
+        # The cost of the NEXT turn counts too. 1e-9 absorbs a float error.
+        if (turns + 1) * cfg.est_usd > cap + 1e-9:
             return (f"{turns} turns ran this month, at ${cfg.est_usd:.2f} each, "
-                    f"at or over the cap of ${cap:.2f}")
-        status, body = call(base, cookie, "GET", "/api/observability/cost?days=31")
+                    f"so one more turn is over the cap of ${cap:.2f}")
+        if not os.path.exists(cfg.state_path):
+            print(f"note T1 there is no count file {cfg.state_path}, so the count starts at 0. "
+                  "That is right on a new box only.")
+        status, body = _read_cost(base, cookie, call)
         spend = month_spend(status, body, at, turns)
         # An unknown spend does not skip (task 6936). The count guard above
         # already holds the cap, and it needs no metering.

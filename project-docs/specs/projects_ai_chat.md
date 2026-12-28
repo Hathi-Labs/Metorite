@@ -815,7 +815,7 @@ Each slice is one pull request. Each one is useful alone.
 | **S14 · No forged agent rows** — ✅ **BUILT 2026-09-28** | The server mints the agent row of a run when the run starts · no client inserts an agent row or a system row · an empty minted row stays hidden · a creator owns only a room with no rows, and migration 221 backfills every creator's owner row (§20) | AGENT-SAFE. D-PM-39 decided by the owner 2026-09-28 |
 | **S15 · Chat is saved on production** — ✅ **BUILT 2026-09-29** | A JSON body to the gateway names its content type, so a save gets no 422 · each chat, room, fold, mint, run-trace and blob write binds the tenant · `_load_room` binds it too, so no member owns a room that they cannot see · an empty server answer keeps the browser cache · an R8 suite, a smoke check and an alarm (§21) | AGENT-SAFE. A live defect, audited by the diagnosis of 2026-09-29 |
 | **H-229 · Chat attachments** — ✅ **BUILT 2026-10-04** | `read_attachment` reads the text of a `.docx`, PDF, `.txt`, `.md` or `.csv` file attached in this chat, by pure parsing · an upload to a shared agent lands in its thread's own folder · an older flat upload reads only in the thread that the blob history names (§22) | AGENT-SAFE. Restores the flow that D85 stopped |
-| **CIV-SMOKE-TURN · The smoke runs a real turn** — ✅ **BUILT 2026-11-27, dark** (task 4061) | The release smoke runs one short model turn with tools on, in the smoke org. The stream ends with `done`, the saved answer has text, and no gateway line of the turn holds a Traceback (red with `LOG_FORMAT=json` only, and a warning today). `SMOKE_CHAT_TURN` and `SMOKE_CHAT_TURN_CAP_USD` in the box `.env`, both unset. Two cap guards: the smoke's own count of turns, and the metered spend. `deploy/smoke_chat.sh --turn-only` (§21.10) | HIGH: the deploy path. The owner sets the cap before the switch goes on |
+| **CIV-SMOKE-TURN · The smoke runs a real turn** — ✅ **BUILT 2026-11-27, on since 2026-11-29** (tasks 4061, 6936) | The release smoke runs one short model turn with tools on, in the smoke org. The stream ends with `done`, the saved answer has text, and no gateway line of the turn holds a Traceback (red with `LOG_FORMAT=json` only, and a warning today). `SMOKE_CHAT_TURN` and `SMOKE_CHAT_TURN_CAP_USD` in the box `.env`. Two cap guards: the smoke's own count of turns, and the metered spend. `deploy/smoke_chat.sh --turn-only` (§21.10) | HIGH: the deploy path. The owner sets the cap before the switch goes on |
 | **Flip** | `NEXT_PUBLIC_PROJECTS_CHAT` on the box | `enforcement-flip`, granted until 2026-11-30 (`.claude/OWNER_GRANTS.md`, PR #487) |
 | **Delete** | `delete_project`, `delete_task` from class X to C | Blocked on WS-40 |
 
@@ -4095,20 +4095,22 @@ Then it runs `scripts/smoke_chat_persist.py`.
 - The fence is `tests/unit/test_deploy_smoke_wiring.py`.
 
 **The smoke can run one real model turn (CIV-SMOKE-TURN, task 4061, built
-2026-11-27, dark).** On 2026-11-26, 25 flags went on, and no real turn tested
+2026-11-27, on since 2026-11-29).** On 2026-11-26, 25 flags went on, and no real turn tested
 them for hours. So the persist run can also run one short turn of the
 orchestrator, with its tools on, in the smoke session. The module is
 `scripts/smoke_chat_turn.py`, and its lines start with `T`.
 
 - The operator sets `SMOKE_CHAT_TURN=1` and `SMOKE_CHAT_TURN_CAP_USD` in
   `/opt/acb/app/.env`. The script reads both on each run, so a change needs no
-  restart. Both are unset, so the turn is off. The owner has not set the cap.
+  restart. The switch is on since 2026-11-29. The owner set the cap to 55 USD
+  a month on 2026-11-27 (task 4061).
 - On with no cap is `REFUSED`, exit 2, and the smoke writes nothing.
 - T1 has two guards, and either one skips the turn. A skip prints a
   `WARNING T1` line, the smoke stays green, and `deploy.yml` shows a
   `Model turn skipped` warning.
 - **A skip is never a pass (task 6936, 2026-12-28).** `--turn-only` prints
-  `SKIP chat turn on`, no PASS line, and exits 3. `flag_flip.sh` then says
+  `SKIP chat turn on`, no PASS line, and exits 3. It does the same when the
+  switch is off. `flag_flip.sh` then says
   `SMOKE SKIPPED` and exits 4. The full run keeps exit 0, because the save
   steps passed, and it prints `NOTE chat ANSWERS were not checked`. The
   release job says "one real model turn answered" only after an `ok   T3`
@@ -4116,8 +4118,8 @@ orchestrator, with its tools on, in the smoke session. The module is
 - The count guard does not need Redis. The smoke keeps its own count of this
   UTC month's turns in `/var/lib/acb/smoke-chat-turn.json`. It writes the
   count + 1 before the turn, so a crash still counts the turn. It skips when
-  the count times `SMOKE_CHAT_TURN_EST_USD` (default 0.25) is at or over the
-  cap. A corrupt file, a file it cannot write, or a lock that another smoke
+  the count + 1, times `SMOKE_CHAT_TURN_EST_USD` (default 0.25), is over the
+  cap. A missing file is a count of 0, with a `note T1` line. A corrupt file, a file it cannot write, or a lock that another smoke
   holds skips the turn.
 - The metering guard reads the smoke org's cost rollup of this UTC month
   through `GET /api/observability/cost`. A known spend at the cap skips the
@@ -4127,7 +4129,7 @@ orchestrator, with its tools on, in the smoke session. The module is
   cap alone. T1 prints a `note T1` line that names the case. An unknown spend
   is normal after the first turn of a month. The Customer Console meters a
   routed turn, and the gateway then writes no cost to the rollup
-  (`acb_llm/routed.py`). Until task 6936, one good turn stopped each later
+  (`gateway/routes/v1_compat.py`). Until task 6936, one good turn stopped each later
   turn of its month, and each release and flip still read as passed.
 - T2 needs the `done` event, and T3 needs an assistant row with text. Each
   failure is exit 1, with no PASS line.
