@@ -6675,7 +6675,7 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
-    "control_audit (email keys scrubbed from detail)",
+    "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
     "user_identity (global, cross-org — emails remain here)",
@@ -6689,6 +6689,7 @@ _AUDIT_EMAIL_KEYS: tuple[str, ...] = (
     "member_email",
     "actor_email",
     "user_email",
+    "owner_transferred_to",
 )
 
 #: The detail-strip expression, built ONCE from the module constant above —
@@ -6707,7 +6708,73 @@ _AUDIT_DETAIL_STRIP_SQL = (
 #: and left the address sitting one column over. The column is NOT NULL, so
 #: email-shaped actors are OVERWRITTEN with this placeholder; `'operator'`
 #: and other role-words carry no address and stay.
+#:
+#: ⚠️ OPC-ID-3 — a row of the kind `staff` KEEPS its actor: our own people must
+#: stay responsible for what they did. The rule reads the kind, never the
+#: address, because a member can use the address of a staff person.
 _ACTOR_PURGED = "[purged]"
+
+#: ⚠️ `IS DISTINCT FROM`, never `<>`. An old row has no kind, and `<>` skips a
+#: NULL, so the address of each old member would survive the purge.
+_AUDIT_ACTOR_PURGE_SQL = (
+    "UPDATE control_audit SET actor = :p "
+    "WHERE organization_id = :i AND actor_kind IS DISTINCT FROM 'staff' "
+    "AND (actor_kind = 'member' OR actor LIKE '%@%')"
+)
+
+#: Each member target goes, also one that `audit.write_audit` cut before its
+#: `@`. The row of a staff act loses it too.
+_AUDIT_TARGET_PURGE_SQL = (
+    "UPDATE control_audit SET target_id = NULL "
+    "WHERE organization_id = :i AND target_id IS NOT NULL "
+    "AND (target_kind = 'member' OR target_id LIKE '%@%')"
+)
+
+_GONE = object()
+
+
+def _without_addresses(value: Any) -> Any:
+    """*value* with no member address at any depth, or ``_GONE``.
+
+    It drops the whole string that holds an address, and an object key that
+    holds one. An absent value reads as scrubbed, a fake one reads as data.
+    """
+    if isinstance(value, str):
+        return _GONE if "@" in value else value
+    if isinstance(value, list):
+        return [kept for v in value if (kept := _without_addresses(v)) is not _GONE]
+    if isinstance(value, dict):
+        return {
+            k: kept
+            for k, v in value.items()
+            if k not in _AUDIT_EMAIL_KEYS
+            and "@" not in k
+            and (kept := _without_addresses(v)) is not _GONE
+        }
+    return value
+
+
+def _scrub_old_and_new(conn, *, org_id: str) -> int:
+    """Take each address out of ``detail.old`` and ``detail.new``. Rows changed."""
+    changed = 0
+    for row in conn.execute(
+        text(
+            "SELECT id, detail FROM control_audit "
+            "WHERE organization_id = :i AND detail ?| ARRAY['old', 'new']"
+        ),
+        {"i": org_id},
+    ).all():
+        both = {k: v for k, v in row.detail.items() if k in ("old", "new")}
+        clean = _without_addresses(both)
+        if clean == both:
+            continue
+        rest = {k: v for k, v in row.detail.items() if k not in both}
+        conn.execute(
+            text("UPDATE control_audit SET detail = CAST(:d AS jsonb) WHERE id = :id"),
+            {"d": json.dumps({**rest, **clean}), "id": row.id},
+        )
+        changed += 1
+    return changed
 
 _TOMBSTONE_RE = r"-purged-[0-9a-f]{6}$"
 
@@ -6778,12 +6845,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             text(_AUDIT_DETAIL_STRIP_SQL),
             {"i": org_id, "keys": list(_AUDIT_EMAIL_KEYS)},
         ).rowcount
+        scrubbed["control_audit.detail"] += _scrub_old_and_new(conn, org_id=org_id)
         scrubbed["control_audit.actor"] = conn.execute(
-            text(
-                "UPDATE control_audit SET actor = :p "
-                "WHERE organization_id = :i AND actor LIKE '%@%'"
-            ),
-            {"i": org_id, "p": _ACTOR_PURGED},
+            text(_AUDIT_ACTOR_PURGE_SQL), {"i": org_id, "p": _ACTOR_PURGED}
+        ).rowcount
+        scrubbed["control_audit.target_id"] = conn.execute(
+            text(_AUDIT_TARGET_PURGE_SQL), {"i": org_id}
         ).rowcount
         tombstone = f"{req.org_slug}-purged-{uuid.uuid4().hex[:6]}"
         conn.execute(
