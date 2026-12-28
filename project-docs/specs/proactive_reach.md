@@ -1000,8 +1000,11 @@ chat are two doors to it. One store holds the state: the My Day feed and
   take the row.
 - **An open counts as seen.** A tap on a push can come before any row exists.
   The open route then writes the row with the state `seen`, through the claim of
-  `state.py`. Two taps at the same time so make one chat. It never changes a
-  row that is `snoozed`, `dismissed` or `acted`.
+  `state.py`. On a row that
+  exists, the route locks the row and writes only the link. It never changes the
+  state. So two taps at the same time make one chat, on a new row and on an old
+  one. The link needs one migration that only expands (R6): a nullable
+  `chat_session_id` on `my_day_card_state`.
 - **An item that comes from a chat opens that chat**, at the question. It never
   makes a second chat.
 - **An archived chat, or a chat over 75 % of its context, does not reopen.** A
@@ -1035,9 +1038,9 @@ chat are two doors to it. One store holds the state: the My Day feed and
   `expires_at` (`chat_run_continuity.md` §4.12). The item then shows "Ask
   again" for the 7 days that the row still lives. The act makes the assistant
   ask on a new card. The old call never runs. NDG-2 builds the read, because no
-  reader takes an expired row today. The prune hook of the job worker first adds
-  the item to the day's count of closed items (`my_day_feed.md` §6.7), as "no
-  answer". Then it deletes the row. The hook needs `JOB_QUEUE`.
+  reader takes an expired row today. When the
+  prune hook deletes the row, the item leaves My Day. The question stays in its
+  chat. No count of it is kept.
 - The mark is the count of open items on My Day. The Chat row gets no mark of
   its own (this replaces BUD-3).
 
