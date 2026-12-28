@@ -10,8 +10,9 @@
  * above the button says what the press gives up. Silence proves nothing: the
  * old agent can still work, and the text says so.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
+import type { StepLeft } from "@/app/integrations/lib/runAgents";
 import Button from "@/components/ui/Button";
 import { failureWords } from "@/lib/failureWords";
 
@@ -24,6 +25,7 @@ import {
   silentOf,
   silentTarget,
   silentTargets,
+  targetStepLeft,
 } from "../lib/stoppedAgents";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
 import { useAgentNotice } from "./StoppedAgents";
@@ -34,6 +36,8 @@ export interface SilentAgentViewProps {
   targets: readonly BlockPlace[];
   /** The machine of the new agent, or null when none can take it. */
   target: BlockPlace | null;
+  /** What is missing on that machine, or null. */
+  left: StepLeft | null;
   picking: boolean;
   busy: boolean;
   onPicking: (on: boolean) => void;
@@ -43,7 +47,7 @@ export interface SilentAgentViewProps {
 
 /** The look, with no read and no state of its own, so a test draws each state. */
 export function SilentAgentView({
-  machine, targets, target, picking, busy, onPicking, onPick, onStart,
+  machine, targets, target, left, picking, busy, onPicking, onPick, onStart,
 }: SilentAgentViewProps) {
   return (
     <div data-silent-agent="" className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
@@ -60,6 +64,7 @@ export function SilentAgentView({
             />
           </div>
           {target.starts === "now" ? null : <p className="break-words">{SILENT_COPY.waits(target.name)}</p>}
+          {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)}</p> : null}
           {picking && targets.length > 1 ? (
             <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
           ) : null}
@@ -94,12 +99,15 @@ export function silentFailure(err: unknown): string {
  */
 export function useSilentAgent({
   runId,
+  projectId,
   places,
   actAt,
   onStarted,
   onReread,
 }: {
   runId: string | null;
+  /** The project of the task. A machine needs a folder for it. */
+  projectId: string;
   places: readonly BlockPlace[] | null;
   actAt?: string | null;
   /** The new session. It ends before the notice changes. */
@@ -121,7 +129,14 @@ export function useSilentAgent({
 
   const silent = silentOf(notice.read, runId);
   const targets = silent ? silentTargets(places, silent.seatId) : [];
-  const target = silent ? silentTarget(targets, silent.seatId, mine.place) : null;
+  const target = silent ? silentTarget(targets, silent.seatId, projectId, mine.place) : null;
+
+  // The places are older than this news: the silent machine can still read
+  // "Starts right away" there. So the host reads them again, once for each agent.
+  const silentRun = silent?.runId;
+  useEffect(() => {
+    if (silentRun) onReread?.();
+  }, [silentRun, onReread]);
 
   async function start(placeId: string) {
     if (runId === null) return;
@@ -138,6 +153,7 @@ export function useSilentAgent({
     machine: silent ? silentMachine(silent, places) : null,
     targets,
     target,
+    left: targetStepLeft(target, projectId),
     picking: mine.picking,
     busy: notice.busy,
     onPicking: (picking) => setChoice({ ...mine, picking }),

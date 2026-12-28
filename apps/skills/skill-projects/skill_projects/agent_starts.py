@@ -269,6 +269,10 @@ class _Place(NamedTuple):
     #: FORGE-8c: the hidden sign-ins of the same machine. A claim moves a run
     #: from the machine to its agent token, so the last run can name one.
     twins: frozenset[str] = frozenset()
+    #: FORGE-8f: the projects with a folder on the machine, or None when not known.
+    projects: frozenset[str] | None = None
+    #: FORGE-8f: why no agent can start there (``signed_out`` or another word), or empty.
+    agent_left: str = ""
 
     def holds(self, connection_id: str) -> bool:
         """True when a run of *connection_id* ran on this machine."""
@@ -285,7 +289,10 @@ def _place_of(row: dict[str, Any]) -> _Place | None:
     return _Place(str(row.get("id") or ""), str(place.get("name") or ""),
                   str(place.get("detail") or ""), str(place.get("starts") or ""),
                   str(place.get("starts_text") or ""), int(place.get("order") or 0), row,
-                  str(place.get("group") or ""))
+                  str(place.get("group") or ""),
+                  projects=(frozenset(str(p).lower() for p in found)
+                            if isinstance(found := place.get("projects"), list) else None),
+                  agent_left=str(place.get("agent_left") or ""))
 
 
 def _with_twins(place: _Place, twins: list[dict[str, Any]]) -> _Place:
@@ -917,10 +924,25 @@ def _silent_lines(row: dict[str, Any], places: list[_Place]) -> str:
             f"    run_id: {row.get('run_id')}")
 
 
-async def _silent_target(row: dict[str, Any], wanted: str,
-                         places: list[_Place]) -> _Place | str:
+def _step_left(place: _Place, project_id: str) -> str:
+    """The one step that is left on a machine that calls, or empty. The facts and the
+    words are those of the app (``runAgents.ts`` ``placeStepLeft`` and ``STEP_WORDS``).
+    A machine that names no folders gives no answer."""
+    if place.starts != _NOW or place.projects is None:
+        return ""
+    if project_id.lower() not in place.projects:
+        return "choose a folder on it"
+    if not place.agent_left:
+        return ""
+    return ("sign in to Claude Code on it" if place.agent_left == "signed_out"
+            else "install Claude Code on it and sign in")
+
+
+async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
+                         project_id: str) -> _Place | str:
     """The machine of the new agent, or the question. It must start now: a new agent
-    that waits for a silent machine is a choice that the member makes on the task."""
+    that waits for a silent machine is a choice that the member makes on the task.
+    With no name from the member, a machine with no step left comes first."""
     machines = [p for p in places if p.starts in (_NOW, _OFFLINE)]
     if not machines:
         return NO_PLACE
@@ -929,8 +951,10 @@ async def _silent_target(row: dict[str, Any], wanted: str,
             named[0].id == str(row.get("seat_connection_id"))):
         return (f"{data(named[0].name)} is the silent machine, so nothing was started. Ask the "
                 "member for another machine. On the task, the member can also pick the silent "
-                "one, and the agent then starts when it comes back.")
-    return await _pick_place(wanted, machines)
+                "one. The agent then starts when that machine comes back within 24 hours, "
+                "and not later.")
+    ready = [p for p in machines if p.starts == _NOW and not _step_left(p, project_id)]
+    return await _pick_place(wanted, machines if wanted else ready or machines)
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=True, card_write=True)
@@ -949,16 +973,20 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
     row = next((r for r in await _silent() if str(r.get("run_id")) == rid), None)
     if row is None:
         return NOT_SILENT
-    at = await _silent_target(row, place.strip(), places)
+    _tid, task = await _task(str(row.get("task_id")))
+    project_id = str(task.get("project_id") or "")
+    at = await _silent_target(row, place.strip(), places, project_id)
     if isinstance(at, str):
         return at
+    left = _step_left(at, project_id)
     old = _silent_name(row, places)
     try:
         context = _fields_block({
             "on task": _stopped_ref(row),
             "silent machine": f"{old}, last call {_age(row.get('last_seen_at'))}",
             "machine": f"{data(at.name)} ({data(at.starts_text)})",
-            "note": ("A new agent goes on with your saved answer, with your sign-ins. The old "
+            "note": ((f"That machine is not ready. One step is left: {left}. " if left else "")
+                     + "A new agent goes on with your saved answer, with your sign-ins. The old "
                      "agent may still work. If its machine comes back, it stops. Work that it "
                      "did not push stays there. If the next machine goes silent too, you cannot "
                      "do this again. Release the task then, and ask an agent again."),

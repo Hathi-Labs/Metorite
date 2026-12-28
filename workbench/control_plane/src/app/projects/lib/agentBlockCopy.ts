@@ -41,6 +41,10 @@ export const BLOCK_COPY = {
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
   waitsForOpen: (name: string) => `Waits until you open ${name}`,
+  // The 24 hours are the limit of the server (`OFFLINE_LIMIT_MS`).
+  waitsForMachine: (name: string) =>
+    `The agent starts when ${name} comes back. If that takes more than 24 hours, the agent does not start.`,
+  wordsFailed: "Could not read your saved answer, so nothing changed. Try again.",
 
   // Works
   works: (who: string) => `${who} works on it`,

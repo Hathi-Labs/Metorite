@@ -7,7 +7,10 @@
 //
 // Pure and framework-free, so `stoppedAgents.test.ts` holds every rule.
 
+import { STEP_WORDS, type StepLeft, placeStepLeft } from "@/app/integrations/lib/runAgents";
+
 import type { BlockPlace } from "./agentBlock";
+import { BLOCK_COPY } from "./agentBlockCopy";
 
 /** One agent that stopped, with the task it worked on. */
 export interface StoppedAgent {
@@ -165,11 +168,23 @@ export function silentTargets(places: readonly BlockPlace[] | null | undefined, 
   return (places ?? []).filter((p) => p.starts === "now" || (p.id === seatId && p.starts === "offline"));
 }
 
-/** The choice of the person while it stands, else a machine that starts now, and the silent one last. */
-export function silentTarget(targets: readonly BlockPlace[], seatId: string, chosen?: string | null): BlockPlace | null {
+/** What is missing on a machine that starts now, before it can do a task of this project. Null: nothing, or not known. */
+export function targetStepLeft(target: BlockPlace | null, projectId: string): StepLeft | null {
+  return target?.starts === "now" ? placeStepLeft(target, projectId) : null;
+}
+
+/**
+ * The choice of the person while it stands, else a machine that starts now, and
+ * the silent one last. A machine with no step left comes before the others.
+ */
+export function silentTarget(
+  targets: readonly BlockPlace[], seatId: string, projectId: string, chosen?: string | null,
+): BlockPlace | null {
+  const now = targets.filter((p) => p.starts === "now" && p.id !== seatId);
   return (
     targets.find((p) => p.id === chosen) ??
-    targets.find((p) => p.starts === "now" && p.id !== seatId) ??
+    now.find((p) => targetStepLeft(p, projectId) === null) ??
+    now[0] ??
     targets[0] ??
     null
   );
@@ -193,7 +208,8 @@ export const SILENT_COPY = {
     `The agent on ${name ?? "that machine"} may still work. If that machine comes back, its agent stops. Work that it did not push stays there.`,
   /** The new session holds no answer of its own, so the same press is not there a second time. */
   once: "If the next machine goes silent too, you cannot start again here. Release the task, then ask an agent again.",
-  waits: (name: string) => `The agent starts when ${name} comes back.`,
+  waits: BLOCK_COPY.waitsForMachine,
+  left: (name: string, left: StepLeft) => `${name} is not ready. One step is left: ${STEP_WORDS[left]?.step}.`,
   noMachine: "No machine can start an agent now. Turn one on first.",
   startFailed: "Could not start the agent. Try again.",
   cannotStart: "This machine cannot start an agent yet. Pick another one.",

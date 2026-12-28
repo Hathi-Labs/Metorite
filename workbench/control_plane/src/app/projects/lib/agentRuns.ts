@@ -139,6 +139,8 @@ export interface AgentActivity {
     withdrawn?: { at?: string | null; by?: string | null } | null;
     /** SW-43. On the marker prompt of a withdraw: the id of the answer it took back. */
     withdraws?: string | null;
+    /** FORGE-6b. The server wrote this prompt, and not a person. */
+    system?: boolean | null;
     /** SW-24. On a `response`: the note of an agent that stops. */
     handoff?: {
       done?: string | null;
@@ -1344,6 +1346,35 @@ export function stopPayload(idempotencyKey: string = newIdempotencyKey()): Agent
   };
 }
 
+/** The labels of the options that an answer picked. */
+function pickedLabels(prompt: AgentActivity, elicitation: AgentActivity): string[] {
+  const options = elicitation.signal_metadata?.options ?? [];
+  return (prompt.content.selected ?? []).map((id) => options.find((o) => o.id === id)?.label ?? id).filter(Boolean);
+}
+
+/** The newest question and its answer, in words for a new agent, or "" with no answer. */
+export function answerWords(activities: readonly AgentActivity[]): string {
+  const question = latestElicitation(activities);
+  const answer = question && answerTo(activities, question);
+  if (!question || !answer) return "";
+  const said = [pickedLabels(answer, question).join(", "), answer.content.body?.trim()].filter(Boolean).join("\n");
+  return said ? `Question: ${question.content.body?.trim() || "(no text)"}\nMy answer: ${said}` : "";
+}
+
+/** The first words of the server prompt of a new session (`HANDOFF_MARKER` of the gateway). An id follows. */
+export const HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run";
+
+/** True for a prompt that the server wrote. No screen may offer it as the words of a person. */
+export function isServerPrompt(a: AgentActivity): boolean {
+  return a.type === "prompt" && (a.content.system === true || Boolean(a.content.body?.startsWith(HANDOFF_MARKER)));
+}
+
+/** The session that this one goes on from, as its server prompt names it, or null. */
+export function handedFrom(activities: readonly AgentActivity[]): string | null {
+  const body = activities.find(isServerPrompt)?.content.body ?? "";
+  return body.startsWith(HANDOFF_MARKER) ? body.slice(HANDOFF_MARKER.length).trim().split(/\s/)[0] || null : null;
+}
+
 /** "Answered by Priya: Option A, Option B", the collapsed card's one line. */
 export function answeredLine(
   prompt: AgentActivity,
@@ -1351,12 +1382,8 @@ export function answeredLine(
   labels?: ReadonlyMap<string, string>,
 ): string {
   const who = personName(prompt.actor, labels) || "a member";
-  const options = elicitation.signal_metadata?.options ?? [];
-  const picked = (prompt.content.selected ?? [])
-    .map((id) => options.find((o) => o.id === id)?.label ?? id)
-    .filter(Boolean);
   const text = prompt.content.body?.trim();
-  const parts = [...picked];
+  const parts = pickedLabels(prompt, elicitation);
   if (text) parts.push(`“${text.length > 80 ? `${text.slice(0, 79)}…` : text}”`);
   return `Answered by ${who}: ${parts.join(", ") || "no choice"}`;
 }

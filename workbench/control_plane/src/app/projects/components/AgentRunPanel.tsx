@@ -128,6 +128,7 @@ import {
   startingView,
   summaryOf,
   tookText,
+  wordsToSend,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { SILENT_COPY, STOPPED_COPY, isStopped, silentSince } from "../lib/stoppedAgents";
@@ -429,6 +430,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     isRunMember(run, me) && (run.status === "created" || run.status === "in_progress");
   const silentAgent = useSilentAgent({
     runId: maySilent ? run.id : null,
+    projectId: task.project_id,
     places: placesState.places,
     actAt: run?.last_agent_activity_at,
     onStarted: showNewRun,
@@ -796,16 +798,27 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }
 
 
-  /** The words that the member first sent, for Try again. */
-  function firstWords(): string {
-    const first = activities.find((a) => a.type === "prompt" && a.content.body?.trim());
-    const body = first?.content.body?.trim() ?? "";
-    return body === BLOCK_COPY.defaultBody ? "" : body;
+  /** Both ends of a session: a long one has its first words and its answer on two pages. */
+  async function allOf(id: string) {
+    const [first, last] = await Promise.all([agentRunsApi.get(id), agentRunsApi.get(id, undefined, "newest")]);
+    return mergeActivities(first.activities, last.activities);
   }
 
-  /** Try again and Change: stop the session that did not start, then ask anew. */
+  /** Try again and Change: stop the session that did not start, then ask anew
+   * with the words of the member. The words come first, so a failed read stops nothing. */
   async function startOver(picking: boolean) {
-    const text = firstWords();
+    setBusy(true);
+    setError(null);
+    let text: string;
+    try {
+      text = await wordsToSend(activities.length ? activities : await allOf(shownRunId), allOf);
+    } catch {
+      setError(BLOCK_COPY.wordsFailed);
+      return;
+    } finally {
+      setBusy(false);
+    }
+    if (runRef.current?.id !== shownRunId) return;
     const ok = await write(
       () => agentRunsApi.post(shownRunId, stopPayload()),
       "stopping",

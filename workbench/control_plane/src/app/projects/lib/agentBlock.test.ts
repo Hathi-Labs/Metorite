@@ -22,6 +22,7 @@ import { AgentResultTiles } from "../components/AgentResultTiles";
 import { AgentStarting } from "../components/AgentStarting";
 import { placesState } from "../components/useAgentPlaces";
 import {
+  OFFLINE_LIMIT_MS,
   STARTING_LIMIT_MS,
   askLineBody,
   type BlockPlace,
@@ -41,11 +42,12 @@ import {
   startingView,
   summaryOf,
   tookText,
+  wordsToSend,
   writeLastPlace,
 } from "./agentBlock";
 import { BLOCK_COPY, STARTERS } from "./agentBlockCopy";
 import { ASK_COPY, type AskOutcome, bulkDescription, bulkLimitText, outcomeLine, startFailure } from "./askAgent";
-import type { AgentResultFile, AgentResultLink, AgentRun } from "./agentRuns";
+import { type AgentActivity, type AgentResultFile, type AgentResultLink, type AgentRun, HANDOFF_MARKER } from "./agentRuns";
 import { appViewerKind } from "./preview";
 
 const here = join(__dirname, "..");
@@ -301,8 +303,33 @@ describe("the Starting state", () => {
     expect(startingView({ created_at: made }, editor, "x", at(9999)).kind).toBe("waits");
   });
 
-  it("draws each of the three views", () => {
-    const draw = (kind: "starting" | "waits" | "stalled") =>
+  // Mutation caught: the wait has another length than the one of the server, or no end.
+  it("gives a machine that is off 24 hours to come back", () => {
+    const off = place({ starts: "offline" });
+    expect(OFFLINE_LIMIT_MS).toBe(24 * 3_600_000);
+    expect(startingView({ created_at: made }, off, "x", at(24 * 3600 - 1))).toEqual({ kind: "offline", name: "metorite-home" });
+    expect(startingView({ created_at: made }, off, "x", at(24 * 3600)).kind).toBe("stalled");
+  });
+
+  // Mutation caught: a restart of a restart loses the words of the person.
+  it("reads back over two sessions of the server to the words of the person", async () => {
+    const act = (seq: number, content: object, over: object = {}) => ({ id: `x${seq}`, seq, type: "prompt", content, ...over }) as AgentActivity;
+    const from = (id: string) => [act(1, { body: `${HANDOFF_MARKER} ${id}`, system: true })];
+    const old: Record<string, AgentActivity[]> = {
+      b: from("a"),
+      a: [act(1, { body: "Fix it" }), act(2, { body: "How?" }, { type: "elicitation" }), act(3, { body: "Fast" }, { in_reply_to: "x2" })],
+    };
+    const read = async (id: string) => old[id];
+    expect(await wordsToSend(from("b"), read)).toBe("Question: How?\nMy answer: Fast\n\nFix it");
+    expect(await wordsToSend([act(1, { body: "Work on this task" })], read)).toBe("");
+    expect(await wordsToSend([act(1, { body: " Do it " })], read)).toBe("Do it");
+    // A server prompt that names no session gives no words at all.
+    expect(await wordsToSend([act(1, { body: "Go on", system: true })], read)).toBe("");
+    expect(await wordsToSend([act(1, { body: HANDOFF_MARKER })], read)).toBe("");
+  });
+
+  it("draws each of the four views", () => {
+    const draw = (kind: "starting" | "waits" | "offline" | "stalled") =>
       renderToStaticMarkup(
         createElement(AgentStarting, { view: { kind, name: "metorite-home" }, busy: false, canChange: true, onCancel: () => undefined, onTryAgain: () => undefined, onChange: () => undefined }),
       );
@@ -313,6 +340,9 @@ describe("the Starting state", () => {
     expect(stalled).toContain("Try again");
     expect(stalled).toContain("Change");
     expect(draw("waits")).toContain("Waits until you open metorite-home");
+    expect(draw("offline")).toContain("The agent starts when metorite-home comes back.");
+    expect(draw("offline")).toContain("Change");
+    expect(draw("offline")).toContain("Cancel");
   });
 
   it("names the machine of a session", () => {

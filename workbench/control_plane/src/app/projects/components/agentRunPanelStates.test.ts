@@ -12,7 +12,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SILENT_COPY, silentSince } from "../lib/stoppedAgents";
+import { HANDOFF_MARKER } from "../lib/agentRuns";
 import { AgentRunPanel } from "./AgentRunPanel";
+import { AgentStarting } from "./AgentStarting";
 import { SilentAgentView, type SilentAgentViewProps } from "./SilentAgent";
 import { forgetPlaces } from "./useAgentPlaces";
 
@@ -105,6 +107,9 @@ const world = {
   lost: {} as Record<string, Row[] | number>,
   silent: [] as Row[] | number,
   press: {} as Row | number,
+  /** The session that a press makes, and the activities of each session. A number is a status. */
+  next: {} as Row,
+  acts: {} as Record<string, Row[] | number>,
 };
 const calls: string[] = [];
 const sent: { url: string; body: unknown }[] = [];
@@ -112,13 +117,15 @@ const sent: { url: string; body: unknown }[] = [];
 function answerOf(url: string): Row | number {
   if (url.includes("agent-access/connections")) return { connections: world.connections, quick_start: world.forge };
   if (url.includes("/silent-jobs")) return typeof world.silent === "number" ? world.silent : { jobs: world.silent };
-  if (url.includes(`agent-runs/${NEXT}`)) return { run: theRun({ id: NEXT, status: "created", connection_id: OTHER }), activities: [] };
+  const acts = Object.entries(world.acts).find(([id]) => url.includes(`agent-runs/${id}`))?.[1] ?? [];
+  if (typeof acts === "number") return acts;
+  if (url.includes(`agent-runs/${NEXT}`)) return { run: world.next, activities: acts };
   if (url.includes("/lost-jobs")) {
     const at = world.lost[url.split("agent-seats/")[1].split("/")[0]] ?? 403;
     return typeof at === "number" ? at : { jobs: at };
   }
   if (url.includes(`tasks/${TASK.id}/agent-runs`)) return { rows: [world.run] };
-  if (url.includes(`agent-runs/${RUN}`)) return { run: world.run, activities: [] };
+  if (url.includes(`agent-runs/${RUN}`)) return { run: world.run, activities: acts };
   return 404;
 }
 
@@ -146,11 +153,13 @@ beforeEach(() => {
   hooks.slots = [];
   calls.length = 0;
   sent.length = 0;
-  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], press: { run_id: NEXT } });
+  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], press: { run_id: NEXT }, acts: {},
+    next: theRun({ id: NEXT, status: "created", connection_id: OTHER, created_at: new Date().toISOString() }) });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     calls.push(String(url));
     if (init?.method === "POST") sent.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    if (String(init?.body).includes('"signal":"stop"')) world.next = { ...world.next, status: "stopped" };
     const said = init?.method === "POST" ? world.press : answerOf(String(url));
     if (typeof said === "number") return Response.json({ detail: "No." }, { status: said });
     return "refused" in said ? Response.json({ detail: said.refused }, { status: 409 }) : Response.json(said);
@@ -158,6 +167,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   slots().forEach((s) => s.cleanup?.());
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -355,6 +366,137 @@ describe("a silent machine with a saved answer (FORGE-4c-2)", () => {
     Object.assign(world, over);
     expect(await openCard()).not.toContain("is silent");
     expect(calls.filter((u) => u.includes("silent-jobs"))).toEqual([]);
+  });
+});
+
+/** The question and the saved answer of the session that was given up. */
+const ANSWERED = [
+  { id: "a1", seq: 1, type: "prompt", content: { body: "Fix the seal of the pump" } },
+  { id: "a2", seq: 2, type: "elicitation", content: { body: "Which seal?" }, signal_metadata: { options: [{ id: "o1", label: "Rubber" }] }, actor_via: "mcp:x" },
+  { id: "a3", seq: 3, type: "prompt", content: { selected: ["o1"], body: "Buy two" }, in_reply_to: "a2" },
+];
+const SERVER_PROMPT = [{ id: "b1", seq: 1, type: "prompt", content: { body: `${HANDOFF_MARKER} ${RUN}`, system: true } }];
+
+describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
+  /** The timers of the card that wait for a limit. A test fires them, with the clock that it sets. */
+  let limits: { due: number; fn: () => void }[] = [];
+  const HOUR = 3_600_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-28T09:00:00Z") });
+    limits = [];
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if ((ms ?? 0) < 1000) return real(fn, ms);
+      limits.push({ due: Date.now() + (ms ?? 0), fn });
+      return 0;
+    }) as never);
+    Object.assign(world, {
+      connections: TWO, silent: [silentRow()], run: theRun({ state: "answered" }), acts: { [RUN]: ANSWERED, [NEXT]: SERVER_PROMPT },
+      next: theRun({ id: NEXT, status: "created", state: "queued", connection_id: SEAT, created_at: new Date().toISOString(), last_agent_activity_at: null }),
+    });
+  });
+
+  async function pressSilentSeat(): Promise<string> {
+    await openCard();
+    silentPart().onStart(SEAT);
+    return openCard();
+  }
+  /** The card stays open, and only its own timers tell it the time. */
+  async function after(ms: number): Promise<string> {
+    vi.setSystemTime(Date.parse("2026-12-28T09:00:00Z") + ms);
+    // A timer fires one time only, as the real one does.
+    const ripe = limits.filter((t) => t.due <= Date.now());
+    limits = limits.filter((t) => !ripe.includes(t));
+    ripe.forEach((t) => t.fn());
+    return openCard();
+  }
+  const starting = () => elementOf((el) => el.type === AgentStarting, tree)!.props as { onTryAgain: () => void; onChange: () => void };
+
+  // Mutations caught: the 90 seconds hold for a machine that is off, and no timer ends the 24 hours.
+  it("waits with no error for 24 hours, and then offers Try again", async () => {
+    for (const html of [await pressSilentSeat(), await after(91_000), await after(24 * HOUR - 1000)]) {
+      expect(html).toContain('data-agent-block="offline"');
+      expect(html).toContain("The agent starts when VJ PC comes back. If that takes more than 24 hours, the agent does not start.");
+      expect(html).not.toMatch(/did not start it|Try again|animate-spin/);
+    }
+    const html = await after(24 * HOUR + 1000);
+    expect(html).toContain("VJ PC did not start it");
+    expect(html).toContain("Try again");
+  });
+
+  // Mutations caught: the box shows the text of the server, or it opens empty and the answer is lost.
+  it.each([["Try again", 25 * HOUR, "onTryAgain"], ["Change", 91_000, "onChange"]] as const)(
+    "%s puts the saved answer in the box, and never the text of the server",
+    async (_name, ms, press) => {
+      await pressSilentSeat();
+      await after(ms);
+      starting()[press]();
+      const html = await openCard();
+      expect(html).toContain("Question: Which seal?\nMy answer: Rubber\nBuy two\n\nFix the seal of the pump</textarea>");
+      expect(html).not.toContain("HAND-OFF");
+    },
+  );
+
+  it("stops nothing when the saved answer cannot be read", async () => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.acts[RUN] = 500;
+    sent.length = 0;
+    starting().onTryAgain();
+    expect(await openCard()).toContain("Could not read your saved answer, so nothing changed. Try again.");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the machine that the card offers first (FORGE-4c-2)", () => {
+  const facts = (id: string, name: string, place: Row): Row => ({ ...connection(id, name, place), scopes: ["box:runner"] });
+  const READY = { projects: ["P-1"], order: 5 };
+  beforeEach(() => Object.assign(world, { silent: [silentRow()], run: theRun({ state: "answered" }) }));
+
+  // Mutation caught: the first machine of the server wins, and the press gets a refusal.
+  it.each([["no folder", { projects: [] }], ["no sign-in", { projects: ["p-1"], agent_left: "signed_out" }]])(
+    "is a ready one, and not one with %s",
+    async (_what, place) => {
+      world.connections = [TWO[0], facts("bad", "old-box", place), facts("good", "new-box", READY)];
+      const html = await openCard();
+      expect(html).toContain('data-silent-start="good"');
+      expect(html).not.toContain("is not ready");
+    },
+  );
+
+  it.each([
+    [{ projects: [] }, "choose a folder on it"],
+    [{ projects: ["p-1"], agent_left: "signed_out" }, "sign in to Claude Code on it"],
+    [{ projects: ["p-1"], agent_left: "agent_missing" }, "install Claude Code on it and sign in"],
+  ])("says what is missing when no machine is ready: %j", async (place, step) => {
+    world.connections = [TWO[0], facts("bad", "old-box", place)];
+    const html = await openCard();
+    expect(html).toContain('data-silent-start="bad"');
+    expect(html).toContain(`old-box is not ready. One step is left: ${step}.`);
+  });
+
+  it("takes an absent fact as not known, and says nothing", async () => {
+    world.connections = TWO;
+    const html = await openCard();
+    expect(html).toContain(`data-silent-start="${OTHER}"`);
+    expect(html).not.toContain("is not ready");
+  });
+
+  // Mutation caught: the places of the first read stay, so the silent machine "Starts right away".
+  it("reads the machines again when the silent row first shows, and one time only", async () => {
+    world.connections = [facts(SEAT, "VJ PC", {})];
+    const said = world.connections;
+    vi.stubGlobal("fetch", ((next) => async (url: string, init?: RequestInit) => {
+      const answer = await next(url, init);
+      if (String(url).includes("agent-access/connections")) world.connections = [TWO[0]];
+      return answer;
+    })(globalThis.fetch as (u: string, i?: RequestInit) => Promise<Response>));
+    const html = await openCard();
+    expect(said).not.toBe(world.connections);
+    expect(calls.filter((u) => u.includes("agent-access/connections"))).toHaveLength(2);
+    expect(html).not.toContain("Starts right away");
+    expect(html).toContain("The agent starts when VJ PC comes back.");
   });
 });
 

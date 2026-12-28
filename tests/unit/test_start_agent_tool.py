@@ -76,6 +76,10 @@ this file holds one test for each way past the card.
   ``test_a_change_while_the_silent_card_is_open_starts_nothing``.
 * M32. ``_silent_target``: let a machine that does not start now through.
   ``test_a_silent_job_never_goes_to_a_machine_that_does_not_start_now``.
+* M33. ``_silent_target``: take the first machine, ready or not. Or ``_with_twins``
+  drops the facts. ``test_a_silent_job_goes_to_a_ready_machine_first``.
+* M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
+  ``test_each_text_names_the_limit_of_the_server``.
 """
 
 from __future__ import annotations
@@ -83,6 +87,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -1435,6 +1440,69 @@ def test_a_silent_job_with_no_machine_on_gives_the_question(monkeypatch) -> None
     asked = approve(monkeypatch)
     assert "starts an agent right now" in _run(_restart_silent())
     assert asked == [] and writes(gw.calls) == []
+
+
+def _machine(cid: str, name: str, order: int = 0, **facts: Any) -> list[dict[str, Any]]:
+    """A machine as the server sends it: its seat with the facts, and the hidden sign-in."""
+    seat = _conn(cid, name, order=order, scopes=["box:runner"])
+    twin = _conn(str(uuid.uuid4()), name, offer=False, order=9)
+    seat["place"].update(facts)
+    twin["place"]["same_as"] = cid
+    return [seat, twin]
+
+
+STEPS = [({"projects": []}, "choose a folder on it"),
+         ({"projects": [PROJ], "agent_left": "signed_out"}, "sign in to Claude Code on it"),
+         ({"projects": [PROJ], "agent_left": "agent_missing"},
+          "install Claude Code on it and sign in")]
+
+
+@pytest.mark.parametrize("facts", [facts for facts, _step in STEPS])
+def test_a_silent_job_goes_to_a_ready_machine_first(monkeypatch, facts) -> None:
+    """M33. The member named no machine, so one that can do the job wins."""
+    gw = Gateway(monkeypatch, places=[
+        *_machine(HOME, "metorite-home", **facts), *SILENT_PLACES[1:],
+        *_machine(NEVER, "new-box", order=5, projects=[PROJ.upper()])])
+    asked = approve(monkeypatch)
+    _run(_restart_silent())
+    assert _posts(gw)[0][1] == {"connection_id": NEVER}
+    assert "is not ready" not in asked[0]["context"]
+
+
+@pytest.mark.parametrize(("facts", "step"), STEPS)
+@pytest.mark.parametrize("place", ["", "metorite-home"])
+def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -> None:
+    """It never blocks. The server holds the rule."""
+    gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", **facts),
+                                      *SILENT_PLACES[1:]])
+    asked = approve(monkeypatch)
+    _run(_restart_silent(place=place))
+    assert f"That machine is not ready. One step is left: {step}." in asked[0]["context"]
+    assert _posts(gw)[0][1] == {"connection_id": HOME}
+
+
+def test_the_steps_of_the_chat_are_those_of_the_app() -> None:
+    app = (REPO_ROOT / "workbench/control_plane/src/app/integrations/lib/runAgents.ts"
+           ).read_text(encoding="utf-8")
+    for _facts, step in STEPS:
+        assert f'step: "{step}"' in app
+
+
+def test_each_text_names_the_limit_of_the_server(monkeypatch) -> None:
+    """M34. The card, the chat and the clock of the block say the TTL of the server."""
+    def read(path: str) -> str:
+        return (REPO_ROOT / path).read_text(encoding="utf-8")
+
+    server = read("apps/services/gateway/gateway/routes/projects/agent_run_starts.py")
+    hours = re.search(r"^ORDER_TTL_HOURS = (\d+)$", server, re.M)
+    marker = re.search(r'^HANDOFF_MARKER = (".+")$', server, re.M)
+    assert hours and marker
+    lib = "workbench/control_plane/src/app/projects/lib/"
+    assert f"OFFLINE_LIMIT_MS = {hours[1]} * 3_600_000;" in read(lib + "agentBlock.ts")
+    assert f"more than {hours[1]} hours, the agent does not" in read(lib + "agentBlockCopy.ts")
+    assert f"HANDOFF_MARKER = {marker[1]};" in read(lib + "agentRuns.ts")
+    Gateway(monkeypatch, places=SILENT_PLACES)
+    assert f"within {hours[1]} hours" in _run(_restart_silent(place="VJ PC"))
 
 
 @pytest.mark.parametrize("what", [
