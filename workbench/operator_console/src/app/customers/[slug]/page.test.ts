@@ -18,7 +18,7 @@ const seat = (plan_slug: string, purchased: number) => ({
 });
 const org = (slug: string, seats: object[]) => ({
   slug, name: slug, status: "active", subscription_status: "active", provider: "manual",
-  trial_ends_at: null, current_period_end: null, export_until: null, credit_balance: "0",
+  trial_ends_at: null, current_period_end: "2099-01-15", export_until: null, credit_balance: "0",
   mrr_paise: 500_000, live_keys: 0, seats,
 });
 const SUMMARY = {

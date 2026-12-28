@@ -13,7 +13,7 @@ import {
 } from "@/lib/format";
 import { creditsOf } from "@/lib/fleet";
 import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
-import { customerMoney, daysLeftLabel, formatCr, formatInr } from "@/lib/money";
+import { customerMoney, daysLeftLabel, formatCr, formatInr, seatMoneyInr } from "@/lib/money";
 import { rangeFrom } from "@/lib/range";
 import { isDeleted } from "@/lib/roster";
 import { seatCountPlans } from "@/lib/seatTiers";
@@ -67,14 +67,14 @@ export default async function CustomerPage({
     ? customerMoney({
         row: usage.value.row,
         price: usage.value.price,
-        seatsMonthlyInr: Number.isFinite(org.mrr_paise) ? org.mrr_paise / 100 : null,
+        seatsMonthlyInr: seatMoneyInr(org, now, range.days),
         seatsBought: seatsOnOnePlan(org.seats),
         windowDays: range.days,
         drawsSince: usage.value.drawsSince,
         now,
       })
     : null;
-  const plan = planFact(org);
+  const plan = planFact(org, now);
   const seats = seatsTotals(org.seats);
   const date = dateFact(org, now);
   const need = needs(org, now, usage.value?.row ?? null);

@@ -14,12 +14,14 @@
 //      /pricing, and the explanation shows the dollar figure.
 //   3. "We charged" is the value of what the customer USED in the window:
 //      seats plus paid credits spent. Cash received is a different figure.
+//      Seats count only with a payment on record (Ishaan, 2026-12-28).
 //   4. An estimate is LABELLED, never hidden. Each figure carries `estimated`.
 //
 // ⚠️ **Pure functions only.** This app's suite has no React renderer, so the
 // arithmetic AND the sentences that explain it live here, where
 // `money.test.ts` can reach them.
 
+import type { OrgRow } from "./format";
 import type { OrgUsageRow } from "./usage";
 
 /** The saved credit price, as numbers. `null` until the owner saves one. */
@@ -134,7 +136,7 @@ export function priceFrom(
 export type MoneyInput = {
   row: OrgUsageRow;
   price: Price | null;
-  /** Seat revenue a month, in rupees (`mrr_paise / 100`). `null` if unknown. */
+  /** Seat revenue a month, in rupees, from `seatMoneyInr`. `null` if unknown. */
   seatsMonthlyInr: number | null;
   /** Seats bought, for the explanation only. */
   seatsBought: number | null;
@@ -146,6 +148,34 @@ export type MoneyInput = {
 
 const NO_PRICE =
   "Set the credit price on the AI page to see rupees.";
+
+/**
+ * What the seats of a customer earn a month, in rupees. `null` if unknown.
+ *
+ * 🔴 **An active customer is not a paying customer.** The Console sends seats x
+ * plan price for each active subscription. An operator can set a customer active
+ * with no payment, and that act saves no provider and no paid period. A payment
+ * (Razorpay, or a bank transfer that an operator records) always saves both. So
+ * both must be there, and the paid period must reach into the window.
+ */
+export function seatMoneyInr(
+  org: Pick<OrgRow, "mrr_paise" | "provider" | "current_period_end">,
+  now: Date,
+  windowDays = 30,
+): number | null {
+  if (!Number.isFinite(org.mrr_paise)) return null;
+  return hasPaidTerm(org, now, windowDays) ? org.mrr_paise / 100 : 0;
+}
+
+/** Does the Console hold a payment for the seats, for a term in this window? */
+export function hasPaidTerm(
+  org: Pick<OrgRow, "provider" | "current_period_end">,
+  now: Date,
+  windowDays = 30,
+): boolean {
+  const end = Date.parse(org.current_period_end ?? "");
+  return !!org.provider && end >= now.getTime() - windowDays * 86_400_000;
+}
 
 /** Every money figure for one customer over one window. */
 export function customerMoney(input: MoneyInput): CustomerMoney {
@@ -214,7 +244,7 @@ export function customerMoney(input: MoneyInput): CustomerMoney {
       seatsMonthly === null
         ? "The subscription read did not answer, so seat revenue is unknown."
         : seatsMonthly === 0
-          ? "No active paid subscription today, so seats earn nothing." + SEATS_NOW
+          ? "No payment for the seats is on record, so seats earn nothing." + SEATS_NOW
           : (perSeat !== null
               ? `${input.seatsBought} seats × ${formatInr(perSeat)} a month = ${formatInr(seatsMonthly)} a month`
               : `${formatInr(seatsMonthly)} a month`) +

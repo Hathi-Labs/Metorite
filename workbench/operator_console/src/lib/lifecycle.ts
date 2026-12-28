@@ -13,7 +13,7 @@ import {
   type OrgRow,
 } from "./format";
 import type { IconName } from "./icons";
-import { formatCr, formatInr, type DaysLeft } from "./money";
+import { formatCr, formatInr, hasPaidTerm, type DaysLeft } from "./money";
 import { attentionFlags, nextDate } from "./roster";
 import type { StatusTone } from "./tone";
 import { isOwing, isWalled, type OrgUsageRow } from "./usage";
@@ -127,7 +127,11 @@ export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): N
   if (org.status === "past_due" && org.subscription_status !== "past_due") {
     out.push({ tone: "danger", text: "Payment failed" });
   }
-  for (const f of attentionFlags(org, now)) out.push({ tone: f.tone, text: f.label });
+  for (const f of attentionFlags(org, now)) {
+    // The use of the customer says it with one more fact, below.
+    if (f.kind === "owing" && use && isOwing(use)) continue;
+    out.push({ tone: f.tone, text: f.label });
+  }
   if (use) {
     // The balance reads the same with the gate on and off. This says that we
     // still serve them, so each call adds to what they owe.
@@ -159,12 +163,13 @@ export function perDayTip(money: { daysLeft: DaysLeft } | null): string | undefi
 }
 
 /** The plan of a customer: what they pay a month, or the state in a word. */
-export function planFact(org: OrgRow): { value: string; small: string | null; tone: "warn" | "danger" | null } {
+export function planFact(org: OrgRow, now: Date): { value: string; small: string | null; tone: "warn" | "danger" | null } {
   const sub = org.subscription_status;
   const words = org.status === "trial" && !sub ? "Trial" : subscriptionWords(sub);
   if (!org.mrr_paise) return { value: words, small: null, tone: null };
   const value = `${formatInr(org.mrr_paise / 100)} / month`;
-  if (sub === "active") return { value, small: null, tone: null };
+  // The price of the plan is not money that we got. Say so, or Profit reads wrong.
+  if (sub === "active") return { value, small: hasPaidTerm(org, now) ? null : "No payment on record", tone: null };
   return { value, small: words, tone: sub === "past_due" || sub === "unpaid" ? "danger" : "warn" };
 }
 

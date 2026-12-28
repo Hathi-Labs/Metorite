@@ -25,6 +25,7 @@ import {
   formatPct,
   formatUsdPlain,
   priceFrom,
+  seatMoneyInr,
   type CustomerMoney,
   type Price,
 } from "./money";
@@ -85,7 +86,7 @@ export function fleetMoney(
       money: customerMoney({
         row,
         price,
-        seatsMonthlyInr: Number.isFinite(org.mrr_paise) ? org.mrr_paise / 100 : null,
+        seatsMonthlyInr: seatMoneyInr(org, now, windowDays),
         seatsBought: seatsOnOnePlan(org.seats),
         windowDays,
         drawsSince: view?.drawsSince ?? null,
