@@ -101,6 +101,29 @@ describe("bannerFor", () => {
   });
 });
 
+describe("the deployment setting that hides the trial notice (task 6959)", () => {
+  it("hides each form of the trial notice", () => {
+    for (const end of [iso(12), iso(2), iso(-3), null]) {
+      expect(bannerFor("trial", end, NOW, true), String(end)).toBeNull();
+    }
+  });
+
+  it("hides NO other state", () => {
+    // The product can be free and still suspend a company. Each of these must
+    // read the same with the setting on and off.
+    for (const state of ["past_due", "suspended", "cancelled"]) {
+      const shown = bannerFor(state, iso(-3), NOW, true);
+      expect(shown, state).not.toBeNull();
+      expect(shown, state).toEqual(bannerFor(state, iso(-3), NOW));
+    }
+  });
+
+  it("shows the trial notice when nothing sets it", () => {
+    expect(bannerFor("trial", iso(-3), NOW)).toEqual(bannerFor("trial", iso(-3), NOW, false));
+    expect(bannerFor("trial", iso(-3), NOW)).not.toBeNull();
+  });
+});
+
 describe("the banner is presentation, never a gate", () => {
   const source = readFileSync(
     new URL("./AccountStateBanner.tsx", import.meta.url),

@@ -42,11 +42,21 @@ export async function GET(): Promise<NextResponse> {
     // shell keeps what it last knew.
     if (res.status >= 500) return unavailable(res.headers.get("Retry-After"));
     if (!res.ok) return NextResponse.json(NO_ACCESS, { status: 200 });
-    return NextResponse.json(await res.json());
+    const body = (await res.json()) as Record<string, unknown>;
+    return NextResponse.json(trialNoticeHidden() ? { ...body, trial_notice_hidden: true } : body);
   } catch {
     // No connection, a timeout, or a body that does not parse.
     return unavailable(null);
   }
+}
+
+/**
+ * Task 6959: a deployment that everybody uses for free hides the trial notice.
+ * Read at request time, so a change needs a restart of the workbench and no
+ * build. Only the exact value `true` hides it.
+ */
+function trialNoticeHidden(): boolean {
+  return process.env.TRIAL_NOTICE_HIDDEN?.trim() === "true";
 }
 
 function unavailable(retryAfter: string | null): NextResponse {
