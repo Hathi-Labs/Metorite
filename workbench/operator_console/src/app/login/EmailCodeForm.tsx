@@ -3,6 +3,10 @@
 import { useState } from "react";
 
 import { otpStartBody, otpStartUrl, otpVerifyBody } from "@/lib/otp";
+import { Button } from "../ui/Button";
+import { Field } from "../ui/Form";
+import { Notice } from "../ui/Layout";
+import s from "./login.module.css";
 
 // The EMAIL CODE sign-in — WS-31 CP-12j, **D71.3**.
 //
@@ -61,14 +65,14 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
         // `{{ .Token }}`.
         setNote(
           callback
-            ? "Check your email and click the sign-in link. It brings you straight back here."
-            : "Email sent. ⚠️ This deployment has no callback address set, so the link cannot return you here — ask an admin to set OPERATOR_CONSOLE_ORIGIN.",
+            ? "Open the link in the email, or type its code."
+            : "Email sent, but its link cannot return here. Ask an admin to set OPERATOR_CONSOLE_ORIGIN.",
         );
         return;
       }
       setError(await refusal(res, "We could not send a code."));
     } catch {
-      setError("The request did not complete — check the network, then retry.");
+      setError("The request did not complete. Check the network, then try again.");
     } finally {
       setBusy(false);
     }
@@ -108,67 +112,51 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
       }
       if (handoff.status === 403) {
         setError(
-          "That code was correct, and you are not on the operator registry. " +
+          "The code is correct, but you are not on the staff list. " +
             "Ask an admin to add you, and to allow the email method.",
         );
         return;
       }
       setError(await refusal(handoff, "Sign-in failed."));
     } catch {
-      setError("The exchange did not complete — check the network, then retry.");
+      setError("The exchange did not complete. Check the network, then try again.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form onSubmit={stage === "email" ? sendCode : verify}>
+    <form className={s.form} onSubmit={stage === "email" ? sendCode : verify}>
       {stage === "email" ? (
-        <>
-          <label className="field-label" htmlFor="op-email">
-            Work email
-          </label>
-          <input
-            id="op-email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(ev) => setEmail(ev.target.value)}
-            placeholder="you@example.com"
-          />
-        </>
+        <Field
+          key="email"
+          label="Work email"
+          type="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={(ev) => setEmail(ev.target.value)}
+        />
       ) : (
-        <>
-          <label className="field-label" htmlFor="op-code">
-            Sent to {email}. Click the link in that email — or, if it shows a
-            six-digit code, type it here.
-          </label>
-          <input
-            id="op-code"
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            required
-            value={code}
-            onChange={(ev) => setCode(ev.target.value)}
-            placeholder="123456"
-          />
-        </>
+        <Field
+          key="code"
+          label="Code"
+          hint={`Sent to ${email}`}
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          required
+          value={code}
+          onChange={(ev) => setCode(ev.target.value)}
+        />
       )}
-
-      <button type="submit" disabled={busy}>
-        {busy
-          ? "Working…"
-          : stage === "email"
-            ? "Email me a code"
-            : "Sign in"}
-      </button>
-
+      {note && <Notice tone={callback ? "info" : "warn"}>{note}</Notice>}
+      {error && <Notice tone="danger">{error}</Notice>}
+      <Button type="submit" kind="main" disabled={busy}>
+        {busy ? "Working…" : stage === "email" ? "Email me a code" : "Sign in"}
+      </Button>
       {stage === "code" && (
-        <button
-          type="button"
-          className="linklike"
+        <Button
           disabled={busy}
           onClick={() => {
             setStage("email");
@@ -177,12 +165,9 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
             setNote(null);
           }}
         >
-          Use a different address
-        </button>
+          Other address
+        </Button>
       )}
-
-      {note && <div className="field-hint">{note}</div>}
-      {error && <div className="result err">{error}</div>}
     </form>
   );
 }

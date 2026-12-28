@@ -29,6 +29,9 @@ import {
   DIRECTORY_SIGNIN_FLAG,
   EMAIL_OTP_FLAG,
 } from "@/lib/otp";
+import { Button } from "../ui/Button";
+import { Field } from "../ui/Form";
+import css from "./login.module.css";
 import LoginPage from "./page";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
@@ -105,6 +108,21 @@ function hrefs(node: Node, out: string[] = []): string[] {
   return out;
 }
 
+//: Every shared control that a person can press or fill, other than a link.
+//: ⚠️ The page draws `Button` and `Field`, so a search for the tag "button"
+//: alone finds nothing and proves nothing.
+function doors(node: Node, out: unknown[] = []): unknown[] {
+  if (Array.isArray(node)) {
+    node.forEach((child) => doors(child, out));
+    return out;
+  }
+  if (node === null || typeof node !== "object") return out;
+  const el = node as { props?: { children?: Node; href?: unknown }; type?: unknown };
+  if (el.type === Field || (el.type === Button && !el.props?.href)) out.push(el);
+  if (el.props && "children" in el.props) doors(el.props.children, out);
+  return out;
+}
+
 async function render(params: { origin?: string; error?: string } = {}) {
   return await LoginPage({ searchParams: Promise.resolve(params) });
 }
@@ -150,7 +168,8 @@ describe("flag ON, Supabase not configured", () => {
     // A passphrase box here would 400 on submit: with the flag on, `POST
     // /api/operator/session` wants a Supabase `access_token` and reads no
     // `secret`. The note is the whole remedy, on purpose.
-    const kinds = types(await render());
+    const page = await render();
+    const kinds = types(page);
     expect(kinds).not.toContain(InterimForm);
     // No form of any kind: no `<form>`, no `<input>`, no submit button. The
     // note mentions the passphrase, so a text probe would pass on the note
@@ -158,6 +177,7 @@ describe("flag ON, Supabase not configured", () => {
     expect(kinds).not.toContain("form");
     expect(kinds).not.toContain("input");
     expect(kinds).not.toContain("button");
+    expect(doors(page)).toEqual([]);
   });
 });
 
@@ -260,11 +280,13 @@ describe("the sign-in provider", () => {
   it("⚠️ still renders no second door on the Google path", async () => {
     // Done-when 29 does not weaken because the directory moved.
     vi.stubEnv(SIGNIN_PROVIDER_FLAG, "google");
-    const kinds = types(await render({ error: "refused" }));
+    const page = await render({ error: "refused" });
+    const kinds = types(page);
     expect(kinds).not.toContain(InterimForm);
     expect(kinds).not.toContain("form");
     expect(kinds).not.toContain("input");
     expect(kinds).not.toContain("button");
+    expect(doors(page)).toEqual([]);
   });
 });
 
@@ -379,11 +401,13 @@ describe("email-only sign-in — the owner's 2026-09-02 shape", () => {
     // ⚠️ Asserted on the className in the TREE, not on visible text. An
     // earlier version of this case read `text()` for "or-rule" — a class name
     // is never text, so it could not have failed and proved nothing.
-    expect(classes(await render())).not.toContain("or-rule");
+    expect(classes(await render())).not.toContain(css["or-rule"]);
+    // ⚠️ The name comes from the style module, so it must exist.
+    expect(css["or-rule"]).toBeTruthy();
     // And the divider IS there when both doors are offered, which is what
     // proves the walker above can see it at all.
     vi.stubEnv(DIRECTORY_SIGNIN_FLAG, "1");
-    expect(classes(await render())).toContain("or-rule");
+    expect(classes(await render())).toContain(css["or-rule"]);
   });
 
   it("still shows the banner when the code form is off TOO", async () => {
