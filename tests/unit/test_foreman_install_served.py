@@ -35,6 +35,7 @@ import select
 import shutil
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -123,10 +124,16 @@ class _Machine:
             d.mkdir()
         self.log = tmp / "spy.log"
         self.first, self.runner = _token(), _token()
-        for name in ("bash", "sh", "curl", "node", "uname", "id", "env", "rm"):
+        for name in ("bash", "sh", "curl", "uname", "id", "env", "rm"):
             real = shutil.which(name)
             assert real
-            (self.bin / name).symlink_to(os.path.realpath(real) if name == "node" else real)
+            (self.bin / name).symlink_to(real)
+        # A copy, not a link: a CI image keeps its Node in a folder that each user can
+        # write, and the service rightly refuses such a Node (FORGE-8d-2, P5 and P6).
+        node = shutil.which("node")
+        assert node
+        shutil.copy(os.path.realpath(node), self.bin / "node")
+        (self.bin / "node").chmod(0o755)
         for name in ("systemctl", "claude", "git"):
             self.fake(name, _SPY)
         run = subprocess.run([shutil.which("node") or "node", "--input-type=module", "-e", _NODE,
@@ -243,10 +250,14 @@ def box(tmp_path: Path) -> Iterator[_Machine]:
     try:
         assert fake.stdout and fake.stdin
         port = fake.stdout.readline().strip()
-        machine = _Machine(tmp_path, app, f"http://127.0.0.1:{port}/mcp")
-        state.write_text(json.dumps({"token": machine.first, "runnerToken": machine.runner}),
-                         encoding="utf-8")
-        yield machine
+        # Not under tmp_path: a runner can put the pytest folder below one that each
+        # user can write, and the service then leaves the PATH of the test out.
+        # /tmp is sticky, so only the owner of a folder in it can move that folder.
+        with tempfile.TemporaryDirectory(prefix="foreman-served-", dir="/tmp") as own:
+            machine = _Machine(Path(own), app, f"http://127.0.0.1:{port}/mcp")
+            state.write_text(json.dumps({"token": machine.first, "runnerToken": machine.runner}),
+                             encoding="utf-8")
+            yield machine
     finally:
         fake.stdin.close()
         try:
