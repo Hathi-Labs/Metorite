@@ -1478,11 +1478,28 @@ async def _ask_seed(account_id: str, provider: Any) -> tuple[bool, Any]:
         return False, None
 
 
+async def _seed_for_import(
+    org: str, account_id: str, provider: Any, stored: Any, *, resets: bool,
+) -> tuple[Any, bool, Any]:
+    """The cursor before an import, whether the import resets it, and the
+    fresh seed of that reset (task 6952).
+
+    A cycle that resets nothing stores a missing seed at once
+    (``_seed_and_store``). A Resync keeps its stored cursor and holds the
+    fresh seed in memory. When the seed fails, it resets nothing."""
+    if not resets:
+        return (await _seed_and_store(org, account_id, provider, stored),
+                False, None)
+    answered, fresh = await _ask_seed(account_id, provider)
+    return stored, answered, fresh
+
+
 async def _reset_cursor_after_import(
     org: str, account_id: str, provider: Any, stored: Any, fresh: Any, *,
-    complete: bool,
+    resets: bool, complete: bool,
 ) -> Any:
-    """The cursor that the sweep of a Resync reads from (task 6952).
+    """The cursor that the sweep after an import reads from (task 6952). With
+    ``resets`` false it is the stored one.
 
     The stored cursor names the point where the last good sync stopped, so
     it is the only record of the mail of a pause. It goes only when the
@@ -1494,6 +1511,8 @@ async def _reset_cursor_after_import(
     stays, and the sweep of this cycle reads the pause from it. Before task
     6952 the reset came first. The mailbox then counted as synced, and the
     mail of the pause never came in."""
+    if not resets:
+        return stored
     if not complete or getattr(provider, "import_capped", False) is True:
         logger.warning("sync.resync_keeps_cursor account=%s", account_id)
         return stored
@@ -2584,12 +2603,8 @@ async def _sync_cycle(
             # The history run (HIST-2) has a cursor, so its seed is a no-op.
             # A Resync takes its seed here too, but it stores it only after
             # the import (task 6952). A failed seed keeps the stored cursor.
-            fresh: Any = None
-            if resets:
-                resets, fresh = await _ask_seed(account_id, provider)
-            else:
-                history_id = await _seed_and_store(
-                    org, account_id, provider, history_id)
+            history_id, resets, fresh = await _seed_for_import(
+                org, account_id, provider, history_id, resets=resets)
             # A failed import does not raise. Phase (d) records its error,
             # and the next cycle resumes it (fix round 2). The storage limit
             # stops it after a batch (EM-T6c item 5). A history run reads one
@@ -2598,11 +2613,10 @@ async def _sync_cycle(
                 await _import_in_batches(
                     org, account_id, provider, row, floor=import_floor,
                     progress=first_import, history=history_run))
-            if resets:
-                history_id = await _reset_cursor_after_import(
-                    org, account_id, provider, history_id, fresh,
-                    complete=(import_error is None and import_stop is None
-                              and not stopped_at_limit))
+            history_id = await _reset_cursor_after_import(
+                org, account_id, provider, history_id, fresh, resets=resets,
+                complete=(import_error is None and import_stop is None
+                          and not stopped_at_limit))
 
         # The recurring sweep runs in every call, after an import too, and
         # after a failed import, so new mail always syncs (owner answer Q2,
