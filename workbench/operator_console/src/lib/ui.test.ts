@@ -48,7 +48,9 @@ describe("the styles", () => {
       expect(styleOf(chosen), chosen).toContain("background: Highlight");
     }
     // A filter has no edge of its own, so this is the only one it gets.
-    expect(styleOf('.bar :is(select, input[type="date"])')).toContain("border: 1px solid");
+    expect(styleOf('.bar > :is(select, input[type="date"])')).toContain("border: 1px solid");
+    // 🔴 A descendant rule also takes the edge of the date fields of <Period>.
+    expect(css).not.toMatch(/\.bar (:is\(|select|input)/);
   });
 
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
