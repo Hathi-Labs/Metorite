@@ -56,7 +56,7 @@ export default function CallList({ calls, now, foot }: { calls: Call[]; now: str
         })}
       </Table>
       {open && (
-        <Drawer title="Model call" sub={formatWhen(open.hour, at)} onClose={() => setOpen(null)}>
+        <Drawer title="Model call" sub={`Hour of ${formatWhen(open.hour, at)}`} onClose={() => setOpen(null)}>
           <Pairs items={callFacts(open)} />
         </Drawer>
       )}
