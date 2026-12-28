@@ -6,7 +6,7 @@
 // 🔴 **This file is the ONE place a money word is computed.** The owner could
 // not tell "Our cost" from what we charge, because six labels named the vendor
 // cost and "Margin" named four different numbers. Every page now asks this file,
-// and `GLOSSARY` in `glossary.ts` gives each word one meaning.
+// and `moneyWords.test.ts` keeps each word to one meaning.
 //
 // D94, in four rules:
 //   1. A FREE credit is not revenue. Its AI cost is "Given away".

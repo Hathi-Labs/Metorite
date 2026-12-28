@@ -94,7 +94,6 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
 | `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
-| `Legacy` | The old styles, for a board that OPC-2, OPC-3 or OPC-4 still replaces |
 
 **Rules:**
 

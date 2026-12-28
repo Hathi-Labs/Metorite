@@ -238,17 +238,6 @@ export function healthAlert(rows: VendorHealth[]): HealthAlert | null {
   };
 }
 
-/** The banner's class. `globals.css` defines `.banner.danger` and
- * `.banner.warn`, and `.banner` alone already draws the warning look. The
- * warning class is named anyway, so the tone is stated and never implied. */
-export function alertBannerClass(alert: HealthAlert): string {
-  return alert.tone === "danger" ? "banner danger" : "banner warn";
-}
-
-export function alertHeadline(alert: HealthAlert): string {
-  return alert.headline;
-}
-
 function joinNames(n: string[]): string {
   if (n.length <= 1) return n.join("");
   return `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;

@@ -18,8 +18,6 @@ import { describe, expect, it } from "vitest";
 import type { VendorHealth } from "./contract";
 import { readConsoleEnv, type FetchLike } from "./console";
 import {
-  alertBannerClass,
-  alertHeadline,
   
   
   
@@ -118,14 +116,14 @@ describe("the site-wide banner", () => {
     expect(a?.providers).toEqual(["deepseek"]);
     expect(a?.text).toContain("deepseek is out of credit");
     expect(a?.text).toContain("topped up");
-    expect(alertBannerClass(a!)).toBe("banner danger");
-    expect(alertHeadline(a!)).toBe("Out of credit — top up.");
+    expect(a!.tone).toBe("danger");
+    expect(a!.headline).toBe("Out of credit — top up.");
   });
 
   it("🔴 a rejected key says KEY, never top up", () => {
     const a = healthAlert([row({ status: "refusing", cause: "key" })]);
     expect(a?.tone).toBe("danger");
-    expect(alertHeadline(a!)).toBe("Key rejected.");
+    expect(a!.headline).toBe("Key rejected.");
     expect(a?.text).toContain("rejecting our key");
     expect(a?.text).not.toMatch(/top(ped)? up/);
   });
@@ -140,14 +138,14 @@ describe("the site-wide banner", () => {
     expect(a?.providers).toEqual(["b", "c"]);
     expect(a?.text).toContain("c is out of credit");
     expect(a?.text).toContain("b is rejecting our key");
-    expect(alertHeadline(a!)).toBe("AI is failing.");
+    expect(a!.headline).toBe("AI is failing.");
   });
 
   it("🔴 a RATE LIMIT is AMBER and says rate-limited, never 'AI is failing' or top up", () => {
     const a = healthAlert([row({ status: "rate_limited", cause: "rate_limit" })]);
     expect(a?.tone).toBe("warn");
-    expect(alertBannerClass(a!)).toBe("banner warn");
-    expect(alertHeadline(a!)).toBe("Rate-limited.");
+    expect(a!.tone).toBe("warn");
+    expect(a!.headline).toBe("Rate-limited.");
     expect(a?.text).toContain("rate-limiting our calls");
     expect(a?.text).not.toMatch(/top(ped)? up|AI is failing/);
   });
@@ -155,8 +153,8 @@ describe("the site-wide banner", () => {
   it("a LOW vendor raises a warning that says top up", () => {
     const a = healthAlert([row({ status: "low", cause: "balance" })]);
     expect(a?.tone).toBe("warn");
-    expect(alertBannerClass(a!)).toBe("banner warn");
-    expect(alertHeadline(a!)).toBe("Balance low.");
+    expect(a!.tone).toBe("warn");
+    expect(a!.headline).toBe("Balance low.");
   });
 
   it("a cause the wire omits falls back to the one the status implies", () => {
@@ -168,14 +166,6 @@ describe("the site-wide banner", () => {
     expect(healthAlert([row({ status: "unknown" }), row({ status: "probe_failed" })])).toBeNull();
     expect(healthAlert([row({ status: "ok" })])).toBeNull();
     expect(healthAlert([])).toBeNull();
-  });
-
-  it("the stylesheet defines the two banner classes it uses", () => {
-    const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
-    expect(css).toMatch(/\n\.banner \{/);
-    expect(css).toMatch(/\n\.banner\.danger \{/);
-    expect(css).toMatch(/\n\.banner\.warn \{/);
-    expect(css).toMatch(/\.wrap\.alertbar \{/);
   });
 
   it("🔴 the count is on the AI entry of EVERY page, and a failed read draws nothing", () => {

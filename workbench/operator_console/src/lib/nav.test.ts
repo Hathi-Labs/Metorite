@@ -77,11 +77,11 @@ describe("the pages", () => {
 });
 
 describe("the old styles", () => {
-  it("🔴 a screen with its own <main> says `legacy`, or it draws with no style at all", () => {
+  it("🔴 a screen with its own <main> has a class of a module, or it draws with no style at all", () => {
     // The passphrase form lost its look this way while OPC-1 was built.
     for (const f of files("app", /\.tsx$/)) {
       if (rel(f) === "app/ui/Page.tsx") continue;
-      for (const m of code(f).matchAll(/<main[^>]*>/g)) expect(m[0], rel(f)).toMatch(/\blegacy\b|\{s\.\w+\}/);
+      for (const m of code(f).matchAll(/<main[^>]*>/g)) expect(m[0], rel(f)).toMatch(/\{s\.\w+\}/);
     }
   });
 });

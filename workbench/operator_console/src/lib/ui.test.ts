@@ -36,8 +36,8 @@ describe("the parts", () => {
     }
   });
 
-  it("🔴 the browser's own confirm() and alert() stay out of the shared parts", () => {
-    for (const f of PARTS) expect(code(f), rel(f)).not.toMatch(/(?<![\w.])((window|globalThis)\.)?(confirm|alert)\(/);
+  it("🔴 the browser's own confirm() and alert() stay out of every screen", () => {
+    for (const f of files("app", /(?<!\.test)\.tsx?$/)) expect(code(f), rel(f)).not.toMatch(/(?<![\w.])((window|globalThis)\.)?(confirm|alert)\(/);
   });
 
   it("each icon belongs to one act", () => {

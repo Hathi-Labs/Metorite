@@ -18,12 +18,6 @@
 
 export type Tone = "neutral" | "accent" | "ok" | "warn" | "danger";
 
-/** The class a chip wears. `globals.css` is the only place these are drawn. */
-export function chipClass(tone: Tone, extra?: string): string {
-  const base = tone === "neutral" ? "chip" : `chip ${tone}`;
-  return extra ? `${base} ${extra}` : base;
-}
-
 /** Organization lifecycle. The four states the Console actually returns.
  *
  * ⚠️ `trial` is ACCENT, not ok. A trial is not a healthy paying customer and
