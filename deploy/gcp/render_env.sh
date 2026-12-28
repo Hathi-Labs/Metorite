@@ -393,6 +393,20 @@ case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_or
 # The Usage pages of the operator console (USG-1, task 7034). A missing key is off.
 operator_usage="$(md_key instance/attributes/aroh-operator-usage)" || exit 1
 case "${operator_usage:-off}" in on) operator_usage=1 ;; off) operator_usage="" ;; *) fail "aroh-operator-usage must be on or off" ;; esac
+
+# The clean start of customers (OPC-8, task 7048). A missing key is off.
+operator_clean_start="$(md_key instance/attributes/aroh-operator-clean-start)" || exit 1
+case "${operator_clean_start:-off}" in on) operator_clean_start=1 ;; off) operator_clean_start="" ;; *) fail "aroh-operator-clean-start must be on or off" ;; esac
+
+# How a new company starts (OPC-9, task 7055). `none` or no key keeps the
+# normal start of the Customer Console: 500 credits and 14 days.
+start_credits="$(md_key instance/attributes/aroh-start-credits)" || exit 1
+case "${start_credits:-none}" in none) start_credits="" ;; esac
+[[ "$start_credits" =~ ^([1-9][0-9]{0,4})?$ ]] || fail "aroh-start-credits must be a whole number from 1 to 99999, or none"
+trial_ends_on="$(md_key instance/attributes/aroh-trial-ends-on)" || exit 1
+case "${trial_ends_on:-none}" in none) trial_ends_on="" ;; esac
+[[ "$trial_ends_on" =~ ^(20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "aroh-trial-ends-on must be a date such as 2027-03-31, or none"
+
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
 # Console and of the console app. No key, `off` or `none` renders a blank, and
@@ -669,6 +683,9 @@ declare -A var=(
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
   [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
   [OPERATOR_USAGE]="${operator_usage:-}"
+  [OPERATOR_CLEAN_START]="${operator_clean_start:-}"
+  [CUSTOMER_CONSOLE_STARTER_CREDITS]="${start_credits:-}"
+  [CUSTOMER_CONSOLE_TRIAL_ENDS_ON]="${trial_ends_on:-}"
   [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
   [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
   [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"

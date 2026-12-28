@@ -41,7 +41,7 @@ type Params = Record<string, string | string[] | undefined>;
  *  and comes back still reads the month that they chose. */
 export function tabHref(slug: string, tab: TabKey, params: Params = {}): string {
   const q = new URLSearchParams(tab === "overview" ? {} : { tab });
-  for (const k of ["range", "from", "to"]) {
+  for (const k of ["range", "from", "to", "older"]) {
     const v = params[k];
     if (typeof v === "string" && v) q.set(k, v);
   }

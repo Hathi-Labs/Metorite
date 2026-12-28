@@ -23,6 +23,9 @@ export type UsageRange = {
   days: number;
   /** The words a page prints: "last 30 days", "1 Aug – 31 Aug 2026". */
   label: string;
+  /** `?older=1`: count the records from before each customer's start date too
+   *  (OPC-8). Off by default. */
+  older?: boolean;
   /** Set when a custom range in the URL could not be used, and why. */
   error: string | null;
 };
@@ -87,10 +90,15 @@ function fixed(key: RangeKey, from: string, to: string): UsageRange {
 
 /** The range a page's URL asks for. An unusable custom range falls back to
  *  the last 30 days and says why, rather than guessing what was meant. */
-export function rangeFrom(
-  params: { range?: string | string[]; from?: string | string[]; to?: string | string[] },
-  now: Date,
-): UsageRange {
+export function rangeFrom(params: RangeParams, now: Date): UsageRange {
+  const older = (Array.isArray(params.older) ? params.older[0] : params.older) === "1";
+  const range = periodFrom(params, now);
+  return older ? { ...range, older } : range;
+}
+
+type RangeParams = Partial<Record<"range" | "from" | "to" | "older", string | string[]>>;
+
+function periodFrom(params: RangeParams, now: Date): UsageRange {
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
   const key = one(params.range);
   const today = todayIst(now);
@@ -119,9 +127,17 @@ export function rangeFrom(
 
 /** The query string the Console takes for this range. */
 export function consoleQuery(r: UsageRange): string {
-  return r.from && r.to
-    ? `from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`
-    : `days=${r.days}`;
+  const period =
+    r.from && r.to ? `from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}` : `days=${r.days}`;
+  return r.older ? `${period}&older=true` : period;
+}
+
+/** The period in the parameters of a page link, with `older` when it is on. */
+export function rangeKeep(r: UsageRange): Record<string, string> {
+  return {
+    ...(r.key === "custom" ? { from: r.from ?? "", to: r.to ?? "" } : {}),
+    ...(r.older ? { older: "1" } : {}),
+  };
 }
 
 /** The window of the same length that ends the day before this one starts. */
