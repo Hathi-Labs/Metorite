@@ -32,7 +32,7 @@ export function Drawer({
     if (dirty) setAsking((a) => !a);
     else onClose();
   };
-  const ref = useModal(shut);
+  const ref = useModal(shut, "panel");
   return (
     <dialog
       ref={ref}

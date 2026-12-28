@@ -85,7 +85,7 @@ export function Table({
   );
 }
 
-const CONTROL = "a,button,input,select,textarea,label";
+const CONTROL = "a,button,input,select,textarea,label,dialog";
 
 /** One row. With `href` or `onOpen` a click anywhere on it opens the thing.
  *
@@ -110,7 +110,11 @@ export function Row({
       onClick={
         opens
           ? (e) => {
-              if ((e.target as Element).closest(CONTROL)) return;
+              // A control inside the row acts for itself. So does a dialog that
+              // a cell opened: its clicks bubble to here. The row can sit in a
+              // drawer too, and that outer dialog does not count.
+              const own = (e.target as Element).closest(CONTROL);
+              if (own && e.currentTarget.contains(own)) return;
               if (window.getSelection()?.toString()) return;
               if (onOpen) onOpen();
               else if (href && (e.metaKey || e.ctrlKey)) window.open(href, "_blank", "noopener");

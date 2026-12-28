@@ -39,8 +39,11 @@ export default async function ModelsPage() {
     catalog.data.machineIdentityVendors,
   );
 
+  // One banner for two reads. A key read that failed is the louder one.
+  const worst = accounts.origin === "error" && catalog.origin !== "error" ? accounts : catalog;
+
   return (
-    <Page title="AI" origin={catalog.origin} note={catalog.note ?? accounts.note}>
+    <Page title="AI" origin={worst.origin} note={worst.note ?? catalog.note ?? accounts.note}>
       <SectionTabs section="ai" current="/ai/models" faults={{ "/ai/models": faultMark(health.data) }} />
       <Legacy>
         <ProviderHealthPanel rows={health.data} origin={health.origin} note={health.note} />

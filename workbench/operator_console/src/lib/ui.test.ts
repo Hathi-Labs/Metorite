@@ -17,6 +17,10 @@ describe("the styles", () => {
     for (const m of css.matchAll(/font-size:\s*([^;}]+)/g)) expect(["13px", "14px", "16px", "20px", "24px"]).toContain(m[1].trim());
     // A colour is a token, so both brands and both themes draw from one file.
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch)\(/i);
+    expect(css).not.toMatch(/:\s*[^;{}]*\b(red|green|blue|white|black|gr[ae]y|orange|yellow|purple|pink|teal|navy|silver)\b/i);
+    // The shorthand hides a size.
+    for (const m of css.matchAll(/[\s;{]font:\s*([^;}]+)/g)) expect(m[1].trim()).toMatch(/^(inherit$|((400|500|600) )?(13|14|16|20|24)px\b)/);
+    expect(css).not.toMatch(/--r-pill|--shadow|--brand-grad|--lift|--accent-2/);
     expect(css).not.toMatch(/gradient\(/);
     expect(css).not.toMatch(/text-transform:\s*uppercase/);
     expect(css).not.toMatch(/border-radius:\s*(999|9999|50)px/);
@@ -25,12 +29,15 @@ describe("the styles", () => {
 });
 
 describe("the parts", () => {
-  it.each(PARTS.map((f) => [rel(f), f] as const))("%s writes no colour and no inline style of its own", (_n, f) => {
-    expect(code(f)).not.toMatch(/#[0-9a-f]{6}\b|rgba?\(/i);
+  it.each(PARTS.map((f) => [rel(f), f] as const))("%s writes no colour and no type size of its own", (_n, f) => {
+    expect(code(f)).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    for (const m of code(f).matchAll(/style=\{\{([\s\S]*?)\}\}/g)) {
+      expect(m[1]).not.toMatch(/color|background|font|border|shadow/i);
+    }
   });
 
   it("🔴 the browser's own confirm() and alert() stay out of the shared parts", () => {
-    for (const f of PARTS) expect(code(f), rel(f)).not.toMatch(/(^|[^.\w])(confirm|alert)\(/);
+    for (const f of PARTS) expect(code(f), rel(f)).not.toMatch(/(?<![\w.])((window|globalThis)\.)?(confirm|alert)\(/);
   });
 
   it("each icon belongs to one act", () => {

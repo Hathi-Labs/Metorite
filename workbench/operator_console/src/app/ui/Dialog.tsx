@@ -5,7 +5,7 @@
 // Mount it to open it: `{open && <Dialog … onClose={() => setOpen(false)} />}`.
 // So each opening starts with empty fields and no old error.
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { IconName } from "@/lib/icons";
 import { typedMatches } from "@/lib/confirm";
@@ -33,6 +33,7 @@ export function Dialog({
   children,
   act,
   typed,
+  dirty,
   onClose,
   closeLabel,
 }: {
@@ -47,16 +48,26 @@ export function Dialog({
   act?: DialogAct;
   /** The worst acts: the person types this name first. */
   typed?: string;
+  /** Escape must ask first, such as while a new key shows once. A form with
+   *  typed text asks by itself. */
+  dirty?: boolean;
   onClose: () => void;
   closeLabel?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [asking, setAsking] = useState(false);
   const shut = () => {
     if (!busy) onClose();
   };
-  const ref = useModal(shut);
+  // The Close button is a choice. Escape can be a slip, so it asks before it
+  // drops text that a person typed.
+  const ref = useModal(() => {
+    if (!busy && (dirty || (children && touched))) setAsking((a) => !a);
+    else shut();
+  });
   const off = Boolean(act?.blocked) || (typed !== undefined && !typedMatches(name, typed));
 
   async function submit() {
@@ -71,12 +82,24 @@ export function Dialog({
     }
     setBusy(false);
     if (said === null) onClose();
-    else if (said !== "stay") setError(said);
+    else if (said === "stay") setTouched(false);
+    else setError(said.trim() || "Refused, with no reason given.");
   }
+
+  // The button was off during the write, so the focus fell out of the form.
+  // Put it back, or the keyboard has no place after a refusal.
+  useEffect(() => {
+    const d = ref.current;
+    const at = document.activeElement;
+    if (error && d && (at === d || at === document.body)) {
+      d.querySelector<HTMLElement>("button[type=submit]")?.focus();
+    }
+  }, [error, ref]);
 
   return (
     <dialog ref={ref} className={s.dialog} aria-label={target ? `${title} ${target}` : title}>
       <form
+        onInput={() => setTouched(true)}
         onSubmit={(e) => {
           e.preventDefault();
           // A dialog inside a form of the page must not submit that form too.
@@ -107,6 +130,15 @@ export function Dialog({
             {error}
           </p>
         )}
+        {asking ? (
+          <footer role="alert">
+            <span className={s["text-muted"]}>Discard?</span>
+            <Button onClick={() => setAsking(false)}>Keep</Button>
+            <Button kind="danger" onClick={shut}>
+              Discard
+            </Button>
+          </footer>
+        ) : (
         <footer>
           {act?.blocked && <span className={s["text-muted"]}>{act.blocked}</span>}
           {act ? (
@@ -117,6 +149,7 @@ export function Dialog({
             <Button onClick={shut}>{closeLabel ?? "Close"}</Button>
           )}
         </footer>
+        )}
       </form>
     </dialog>
   );

@@ -1,7 +1,8 @@
 // 🔴 No act may be lost in the redesign (operator_console_redesign.md §5, §7).
 //
-// Each write of the BFF must have a caller that a person can REACH: a file on
-// the import graph of a page. A component that nothing mounts does not count.
+// Each write of the BFF must have a caller that a person can REACH: a declaration
+// that a page uses. An import is not a use, so a component that nothing mounts
+// does not count.
 // That is how an act is lost: the route stays, the tests stay, the button goes.
 
 import { describe, expect, it } from "vitest";
@@ -29,7 +30,7 @@ const reads = new Set(
     .map((f) => "/" + rel(f).replace(/^app\//, "").replace(/\/route\.ts$/, "")),
 );
 
-const screens = [...reachable()].filter((f) => !rel(f).startsWith("app/api/")).map((f) => ({ f, src: code(f) }));
+const screens = [...reachable()].map(([f, src]) => ({ f, src }));
 
 function callers(verb: string, path: string): string[] {
   const literal = path.replace(/[.*+?^${}()|\\]/g, "\\$&").replace(/\[[^\]]+\]/g, "\\$\\{[^}]+\\}");

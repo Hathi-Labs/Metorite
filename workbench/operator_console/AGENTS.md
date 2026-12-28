@@ -165,8 +165,8 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   holds every shared part. `DESIGN.md` §5 lists them, and `nav.test.ts` is the
   fence.
 - 🔴 **Every write route has a screen that a person can reach.** The fence is
-  `src/lib/writes.test.ts`. It walks the imports from each page, so a
-  component that nothing mounts does not count.
+  `src/lib/writes.test.ts`. It follows what each page uses, so a component that
+  is imported and not mounted does not count.
 - 🔴 **One console, two brands.** Only the words, the theme layer and the
   sample data differ. A file that reads the brand is on the list in
   `src/lib/parity.test.ts`, with its reason.

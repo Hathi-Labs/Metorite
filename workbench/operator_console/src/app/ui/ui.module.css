@@ -612,6 +612,12 @@
   .btn,
   .chip,
   .find { height: 44px; }
+  /* A finger needs 44 px. */
+  .tabs nav a { padding: 12px 0 10px; }
+  .name,
+  .sort,
+  .palette li { min-height: 44px; align-items: center; }
+  a.name { display: inline-flex; }
   .icon,
   .facts dd .icon { width: 44px; height: 44px; }
   .bar select,

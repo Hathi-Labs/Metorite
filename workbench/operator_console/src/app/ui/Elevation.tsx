@@ -32,6 +32,7 @@ import {
   remaining,
 } from "@/lib/elevation";
 import { Button, IconButton } from "./Button";
+import { send } from "@/lib/send";
 import { Dialog } from "./Dialog";
 import { Field } from "./Form";
 import s from "./ui.module.css";
@@ -81,40 +82,26 @@ export default function Elevation() {
     if (win?.elevated && left === null) void load();
   }, [win?.elevated, left, load]);
 
+  // `send` relays a refusal word for word. The Console is the authority on it.
   async function elevate(): Promise<string | null> {
-    try {
-      const res = await fetch("/api/operator/elevate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          reason: reason.trim(),
-          reference: reference.trim() || null,
-        }),
-      });
-      // Relayed VERBATIM. The Console is the authority on a refusal, and
-      // paraphrasing it here would invent a second vocabulary.
-      if (!res.ok) return await res.text();
-      setReason("");
-      setReference("");
-      await load();
-      return null;
-    } catch {
-      return "The Console did not answer. No window opened.";
-    }
+    const got = await send("/api/operator/elevate", "POST", {
+      reason: reason.trim(),
+      reference: reference.trim() || null,
+    });
+    if (!got.ok) return got.error;
+    setReason("");
+    setReference("");
+    await load();
+    return null;
   }
 
   async function close() {
     setBusy(true);
     setError(null);
-    try {
-      const res = await fetch("/api/operator/elevate", { method: "DELETE" });
-      if (!res.ok) setError(await res.text());
-      await load();
-    } catch {
-      setError("No answer. The window may still be open. Reload to see.");
-    } finally {
-      setBusy(false);
-    }
+    const got = await send("/api/operator/elevate", "DELETE");
+    if (!got.ok) setError(got.status ? got.error : "No answer. The window may still be open.");
+    await load();
+    setBusy(false);
   }
 
   // 🔴 The Console decides, and it now answers the right question.

@@ -77,8 +77,9 @@ describe("the surface exists and is reachable", () => {
   it("uses all three verbs the route already shipped", () => {
     // GET to read, POST to open, DELETE to close early. A control that could
     // only OPEN would train operators to wait the clock out.
-    expect(COMPONENT).toContain('method: "POST"');
-    expect(COMPONENT).toContain('method: "DELETE"');
+    expect(COMPONENT).toContain('fetch("/api/operator/elevate")');
+    expect(COMPONENT).toContain('send("/api/operator/elevate", "POST"');
+    expect(COMPONENT).toContain('send("/api/operator/elevate", "DELETE")');
   });
 
   it("is mounted in the menu of every page, not on a page nobody visits", () => {
@@ -93,9 +94,10 @@ describe("the surface exists and is reachable", () => {
   it("relays the Console's refusal VERBATIM", () => {
     // The Console is the authority on a refusal. Paraphrasing it here would
     // invent a second vocabulary for the same 400.
-    // The opening dialog shows what `run` returns. The close button has its own line.
-    expect(COMPONENT).toContain("if (!res.ok) return await res.text();");
-    expect(COMPONENT).toContain("setError(await res.text())");
+    // `send` gives the sentence of the Console (`send.test.ts`). The dialog
+    // shows what `run` returns, and the close button has its own line.
+    expect(COMPONENT).toContain("if (!got.ok) return got.error;");
+    expect(COMPONENT).toContain("setError(got.status ? got.error :");
   });
 
   it("never sends an operator id — elevation is always for the caller", () => {

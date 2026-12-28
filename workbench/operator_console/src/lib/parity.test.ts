@@ -34,7 +34,7 @@ const READS_BRAND: Record<string, string> = {
 };
 
 const all = [...files("app", /\.tsx?$/), ...files("lib", /\.tsx?$/)];
-const BRANDED = /from "(@\/lib|\.)\/brand"|NEXT_PUBLIC_BRAND|data-brand|[=!]==?\s*"(aroh|metorite)"/;
+const BRANDED = /from\s*["'][^"']*\/brand["']|import\(\s*["'][^"']*\/brand["']|NEXT_PUBLIC_BRAND|data-brand|[=!]==?\s*["'](aroh|metorite)["']|DEFAULT_THEME\s*[=!]==?|[=!]==?\s*DEFAULT_THEME/;
 
 describe("the brand is read in few places", () => {
   it("🔴 no other file reads it", () => {

@@ -59,7 +59,10 @@ describe("the old addresses", () => {
     for (const f of [...files("app", /\.tsx?$/), ...files("lib", /\.tsx?$/)]) {
       const src = code(f);
       for (const { from: old } of redirects) {
-        expect(src, `${rel(f)} links to ${old}`).not.toMatch(new RegExp(`href[=:]\\s*\\{?["'\`]${old}["'\`?#]`));
+        const at = `["'\`]${old}["'\`?#]`;
+        expect(src, `${rel(f)} links to ${old}`).not.toMatch(
+          new RegExp(`(href\\s*[=:]\\s*\\{?|\\b(assign|push|replace|redirect|open)\\()\\s*${at}`),
+        );
       }
     }
   });
