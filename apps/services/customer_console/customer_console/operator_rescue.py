@@ -42,7 +42,7 @@ import httpx
 
 from customer_console.keys import is_org_key_prefix, without_keys
 from customer_console.operator_roles import rank
-from customer_console.operators import ROLES, normalise_email
+from customer_console.operators import ROLES, SUPER_ADMIN, normalise_email
 
 __all__ = ["RescueRefused", "main"]
 
@@ -196,7 +196,8 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--reason", required=True, help="why, for the record and the task")
         return p
 
-    roles = sorted(ROLES, key=rank)
+    # The Console never takes `super_admin` from the shared key (D277).
+    roles = sorted(set(ROLES) - {SUPER_ADMIN}, key=rank)
     act("add", "add a person to the staff list", email=True).add_argument(
         "--role", required=True, choices=roles
     )

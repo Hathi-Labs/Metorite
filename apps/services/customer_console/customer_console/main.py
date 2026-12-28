@@ -2289,7 +2289,8 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
 # ── Operator administration (CP-12d) ────────────────────────────────────────
 #
 # Spec: operator_identity_and_access.md §6.1 · D64.3. The role matrix (§5)
-# gates these at the door: reading is `viewer`, writing is `admin`.
+# gates these at the door: reading is `viewer`, writing is `admin`. With
+# `OPERATOR_SUPER_ADMIN` on, `_staff_writer` narrows the writing (D277).
 #
 # ⚠️ These routes administer PLATFORM STAFF, not a customer's members. The
 # customer's own member admin is `POST /registry/members` and they are not the
@@ -2308,8 +2309,32 @@ class OperatorPatchRequest(BaseModel):
 
 
 def _admin_refusal(exc: Exception) -> HTTPException:
-    """`AdminRefused` is a 409, never a 403 — see its docstring."""
-    return HTTPException(status_code=409, detail=str(exc))
+    """`AdminRefused` is a 409, never a 403 — see its docstring. The one 403 of a
+    staff write is `StaffWriteForbidden`: this person may not do it at all."""
+    status = 403 if isinstance(exc, operators.StaffWriteForbidden) else 409
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
+    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
+    again, because the door read the role before the lock. The scope of a person
+    (OPC-ID-9b) is a staff write too.
+    """
+    store.lock_staff_list(conn)
+    me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
+    writer = operators.StaffWriter(
+        role=str(me["role"]) if me and me["status"] == "active" else None,
+        shared_key=not staff.is_session,
+        active_super_admins=store.operator_active_super_admin_count(conn),
+        super_admin_on=operators.super_admin_enabled(),
+    )
+    try:
+        operators.guard_staff_writer(writer)
+    except operators.StaffWriteForbidden as exc:
+        raise _admin_refusal(exc) from None
+    return writer
 
 
 @app.get("/operators")
@@ -2352,6 +2377,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        try:
+            # Again, because the flag can go off while this call waits.
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
+            operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
+            raise _admin_refusal(exc) from None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2400,8 +2435,15 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
     """
     if req.role is None and req.status is None:
         raise HTTPException(status_code=400, detail="nothing to change")
+    if req.role == operators.SUPER_ADMIN:
+        # With the flag off, nobody writes this value (D277).
+        try:
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
         target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
@@ -2409,18 +2451,24 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         try:
             if staff.operator_id is not None:
                 operators.guard_not_self(staff.operator_id, str(target["id"]))
+            operators.guard_super_admin_row(writer, str(target["role"]))
             if req.role is not None:
                 operators.guard_known_role(req.role)
             if req.status is not None:
                 operators.guard_known_status(req.status)
+            first_super_admin = operators.guard_super_admin_gift(
+                writer, target=target, new_role=req.role, new_status=req.status
+            )
             operators.guard_last_admin(
                 active_admins=store.operator_active_admin_count(conn),
+                active_super_admins=writer.active_super_admins,
+                super_admin_on=writer.super_admin_on,
                 target_role=str(target["role"]),
                 target_status=str(target["status"]),
                 new_role=req.role,
                 new_status=req.status,
             )
-        except operators.AdminRefused as exc:
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
 
         if req.role is not None:
@@ -2437,7 +2485,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         _audit(
             conn,
             None,
-            "operator.update",
+            "operator.first_super_admin" if first_super_admin else "operator.update",
             actor=staff.audit_actor,
             detail={
                 "email": target["email"],
@@ -2454,6 +2502,9 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
             target_id=str(target["email"]),
         )
 
+    if first_super_admin:
+        # After the commit, so the alarm never names a gift that rolled back.
+        _log.warning("operator.first_super_admin by=%s to=%s", staff.operator_id, operator_id)
     return {"id": operator_id, "sessions_revoked": revoked}
 
 
