@@ -654,8 +654,8 @@ def embed_on_router_sync(
         except TimeoutError:
             # The call has a time limit of its own. A loop that ended never
             # answers, and Python waits for this thread before it exits.
-            if answer.done():
-                raise
+            if answer.done():  # It came at the end of this step, or it timed out itself.
+                return answer.result()
             if not home.is_running():
                 answer.cancel()
                 raise RuntimeError("the event loop ended before the embedding") from None

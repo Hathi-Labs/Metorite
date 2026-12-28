@@ -295,6 +295,27 @@ def test_a_loop_that_ends_does_not_hold_the_process(monkeypatch):
     assert len(tries) == 3
 
 
+async def test_an_answer_at_the_end_of_a_wait_step_is_not_lost(monkeypatch):
+    """The step ends, and the answer arrives before the code looks at it."""
+    from concurrent.futures import Future
+
+    from acb_llm import routed
+
+    class Late(Future):
+        def result(self, timeout=None):
+            if timeout is not None:
+                self.set_result([[0.5]])
+                raise TimeoutError
+            return super().result()
+
+    def sent(work, loop):
+        work.close()
+        return Late()
+
+    monkeypatch.setattr(routed.asyncio, "run_coroutine_threadsafe", sent)
+    assert await routed.in_thread(lambda: routed.embed_on_router_sync(["a"])) == [[0.5]]
+
+
 async def test_many_waiting_threads_leave_the_default_pool_free(monkeypatch):
     """The loop looks up a host name on the default pool while the threads wait."""
     from acb_llm import routed
