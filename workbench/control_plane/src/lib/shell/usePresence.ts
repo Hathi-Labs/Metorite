@@ -5,8 +5,9 @@
  *
  * Spec: `project-docs/specs/operator_usage_analytics.md` §5.1. It sends at a
  * module change, and then once a minute. It sends only while the tab is visible
- * and the person acted in the last 60 s. A page load has no act yet, so its send
- * waits for the first one.
+ * and the person acted in the last 60 s. The send of a new minute also needs an
+ * act after the last send, so one act gives one send. A page load has no act yet,
+ * so its send waits for the first one.
  *
  * 🔴 It reads THAT an act occurred. It never reads the key, the target or the
  * text. The body holds the answer of `usageKey` only.
@@ -50,6 +51,7 @@ function startPresence(): Presence {
   let path: string | null = null;
   let last = "";
   let actedAt = Number.NEGATIVE_INFINITY;
+  let sentAt = Number.NEGATIVE_INFINITY;
   let waiting = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let looking: ReturnType<typeof setTimeout> | undefined;
@@ -81,12 +83,15 @@ function startPresence(): Presence {
     }
   }
 
-  function trySend(): void {
+  function trySend(newMinute = false): void {
     const key = path === null ? null : usageKey(path, window.location.search);
     if (off || !key) return;
     // A skip waits for the next act, so a person who comes back is seen at once.
-    waiting = document.visibilityState !== "visible" || Date.now() - actedAt > IDLE_MS;
-    if (!waiting) void send(key);
+    const idle = Date.now() - actedAt > IDLE_MS || (newMinute && actedAt <= sentAt);
+    waiting = document.visibilityState !== "visible" || idle;
+    if (waiting) return;
+    sentAt = Date.now();
+    void send(key);
   }
 
   function acted(): void {
@@ -99,7 +104,7 @@ function startPresence(): Presence {
   /** The next send is one minute from now. */
   function every(): void {
     clearInterval(timer);
-    timer = setInterval(trySend, EVERY_MS);
+    timer = setInterval(() => trySend(true), EVERY_MS);
   }
 
   /** Some browsers set `activeElement` after the event, so this looks a tick later. */

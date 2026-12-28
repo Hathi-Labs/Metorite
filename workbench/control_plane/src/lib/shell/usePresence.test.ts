@@ -84,6 +84,18 @@ it("sends at a module change, and then once a minute", async () => {
   expect(sent).toHaveLength(5);
 });
 
+it("one act gives one send, on each run", async () => {
+  await show("/crm");
+  press();
+  await wait(300_000);
+  expect(sent).toHaveLength(1);
+  press("keydown");
+  await wait(1_000);
+  press("keydown"); // An act after the send counts for the next minute.
+  await wait(300_000);
+  expect(sent).toHaveLength(3);
+});
+
 it("sends the module and the app id only, and nothing of the act", async () => {
   await show("/studio/package-preview", `?pkg=${APP}&q=zz-search`);
   press("keydown");
@@ -117,7 +129,7 @@ it.each(["idle", "hidden"])("a person who comes back after %s is seen at once, a
     seen.visibilityState = "hidden";
   }
   await wait(95_000);
-  expect(sent).toHaveLength(why === "hidden" ? 1 : 2);
+  expect(sent).toHaveLength(1);
   const before = sent.length;
   seen.visibilityState = "visible";
   press("wheel");
@@ -142,8 +154,8 @@ it("the move of the focus into a frame is one act, and an open app gives no more
   await wait(0);
   expect(bodies()).toEqual([{ module: "custom-app", app_id: APP }]);
   await wait(300_000);
-  // The act covers the next 60 s, and the focus alone gives no more minutes.
-  expect(sent.length).toBeLessThanOrEqual(2);
+  // One act gives one send, and the focus alone gives no more minutes.
+  expect(sent.length).toBe(1);
   press("blur", false);
   await act(async () => root!.unmount());
   root = null;

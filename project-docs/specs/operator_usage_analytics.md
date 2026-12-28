@@ -170,6 +170,8 @@ because no code writes `artifact_shares`.
 
 - A row that a person deletes before the totals run is not counted.
 - An app from before USG-2 has no `via`, so it counts as made by a person.
+- A run that a person gives to an agent in Projects writes no `via`. Its acts
+  count for that person. `PROJECTS_AGENT_DISPATCH` is off, and USG-3 repairs it.
 - The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
@@ -214,7 +216,8 @@ acts that exist --------> usage_day (tenant, 60 days)
 **The hook.** `cp/lib/shell/usePresence.ts` runs in `AppShell`, beside
 `usePinOpenCount`. It does not run on a chromeless route.
 
-- It sends at a module change, and then once a minute.
+- It sends at a module change, and then once a minute. The send of a new minute
+  needs an act after the last send, so one act gives one send.
 - It sends only while the tab is visible and the person acted in the last 60 s.
 - It reads that an act occurred. It never reads the key, the target or the text.
 - After a skip for no act or a hidden tab, the next act sends at once.
