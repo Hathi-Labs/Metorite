@@ -16,8 +16,18 @@
 // spender we have not loaded.
 
 import { seatsOnOnePlan, type OrgRow } from "./format";
-import { customerMoney, priceFrom, type CustomerMoney, type Price } from "./money";
-import type { OrgUsageView } from "./usage";
+import {
+  BURN_WINDOW_DAYS,
+  customerMoney,
+  formatCr,
+  formatInr,
+  formatPct,
+  priceFrom,
+  type CustomerMoney,
+  type Price,
+} from "./money";
+import { presetHref, type UsageRange } from "./range";
+import { hasUnbilled, isWalled, runwayTone, type OrgUsageRow, type OrgUsageView, type UsageDay } from "./usage";
 
 export type FleetRow = {
   org: OrgRow;
@@ -125,29 +135,224 @@ export function fleetTotals(rows: FleetRow[]): FleetTotals {
   return { charged, aiCost, givenAway, profit, margin, aiRevenue, aiMargin, owed, losing, estimated, missing };
 }
 
-export type FleetSort = "charged" | "profit";
+export type FleetKey = "name" | "charged" | "aiCost" | "profit" | "margin" | "credits" | "days";
+export type FleetSort = { by: FleetKey; dir: "asc" | "desc" };
 
-/** Biggest customers first, or the money-losers first. Unknown sorts last. */
-export function sortFleet(rows: FleetRow[], by: FleetSort): FleetRow[] {
-  const key = (r: FleetRow): number | null =>
-    by === "charged" ? r.money?.charged.value ?? null : r.money?.profit.value ?? null;
+/** The first click on a heading leads with the row that needs a person: the
+ *  biggest customer, the biggest cost, the least profit, the least credits. */
+const FIRST: Record<FleetKey, FleetSort["dir"]> = {
+  name: "asc",
+  charged: "desc",
+  aiCost: "desc",
+  profit: "asc",
+  margin: "asc",
+  credits: "asc",
+  days: "asc",
+};
+
+export function nextSort(now: FleetSort, by: FleetKey): FleetSort {
+  if (now.by !== by) return { by, dir: FIRST[by] };
+  return { by, dir: now.dir === "asc" ? "desc" : "asc" };
+}
+
+const FIGURE: Record<Exclude<FleetKey, "name">, (r: FleetRow) => number | null> = {
+  charged: (r) => r.money?.charged.value ?? null,
+  aiCost: (r) => r.money?.aiCost.value ?? null,
+  profit: (r) => r.money?.profit.value ?? null,
+  margin: (r) => r.money?.margin.value ?? null,
+  credits: creditsOf,
+  days: (r) => r.money?.daysLeft.days ?? null,
+};
+
+/** One order for the table. ⚠️ Unknown sorts last in BOTH directions: at the
+ *  top of "least profit" it would read as the worst customer. */
+export function sortFleet(rows: FleetRow[], { by, dir }: FleetSort): FleetRow[] {
+  const turn = dir === "asc" ? 1 : -1;
+  const byName = (a: FleetRow, b: FleetRow) => a.org.name.localeCompare(b.org.name);
+  if (by === "name") return [...rows].sort((a, b) => turn * byName(a, b));
   return [...rows].sort((a, b) => {
-    const ka = key(a);
-    const kb = key(b);
-    if (ka === null && kb === null) return a.org.name.localeCompare(b.org.name);
-    if (ka === null) return 1;
-    if (kb === null) return -1;
-    return by === "charged" ? kb - ka : ka - kb;
+    const ka = FIGURE[by](a);
+    const kb = FIGURE[by](b);
+    if (ka === null || kb === null) return ka === kb ? byName(a, b) : ka === null ? 1 : -1;
+    return turn * (ka - kb) || byName(a, b);
   });
 }
 
-/** The sentence a fleet total shows in its ⓘ. */
-export function totalsHow(t: FleetTotals, fleetSize: number): string {
-  const counted = fleetSize - t.missing;
-  const base = `The sum over ${counted} customer${counted === 1 ? "" : "s"}.`;
-  return t.missing > 0
-    ? `${base} ${t.missing} customer${t.missing === 1 ? " is" : "s are"} missing from the usage read, so ${
-        t.missing === 1 ? "its" : "their"
-      } money is not in this total.`
-    : base;
+/** The credits left. The customer list holds them too, so a customer outside
+ *  the usage read still has this one figure. */
+export function creditsOf(r: FleetRow): number | null {
+  if (r.money) return r.money.creditsLeft;
+  const raw = r.org.credit_balance;
+  return raw === null || raw === undefined || raw === "" || !Number.isFinite(Number(raw)) ? null : Number(raw);
+}
+
+// ── The honesty facts of the Money page ─────────────────────────────────────
+// Each one was a paragraph. Now it is one to four words and a tip.
+
+export type Fact = { key: string; text: string; tip: string; tone: "muted" | "warn" | "danger" };
+
+const many = (n: number, one: string, more = `${one}s`): string => `${n.toLocaleString("en-IN")} ${n === 1 ? one : more}`;
+
+/** Is a figure of this row an estimate, and why? `null` when it is exact. */
+export function estimateWhy(m: CustomerMoney | null): string | null {
+  if (!m || !m.profit.estimated) return null;
+  const why = [
+    // The credits side: no lot was recorded, or the lot has no rupee price.
+    m.charged.estimated && "some credits have no recorded price",
+    // 🔴 The cost side. The AI cost is then too LOW and the profit too high.
+    m.aiCost.estimated && "some calls have no recorded cost",
+  ].filter(Boolean);
+  return `Estimate: ${why.join(", and ")}`;
+}
+
+/** The line under the four figures. */
+export function fleetFacts(
+  fleet: Fleet,
+  unbilled: { orgs: number; calls: number; tokens: number },
+): Fact[] {
+  const { totals, rows } = fleet;
+  const out: Fact[] = [];
+  // 🔴 First: the customer holds the answer, we paid the vendor, and we
+  // charged nothing. It is money already lost.
+  if (unbilled.calls > 0) {
+    out.push({
+      key: "unbilled",
+      text: `${many(unbilled.calls, "call")} not billed`,
+      tip:
+        `Served, and we paid the vendor. ${many(unbilled.orgs, "customer")}` +
+        (unbilled.tokens > 0 ? `, ${many(unbilled.tokens, "token")}` : ""),
+      tone: "danger",
+    });
+  }
+  if (totals.owed > 0) {
+    out.push({
+      key: "owed",
+      text: `${formatInr(totals.owed)} owed`,
+      tip: "Credits spent below zero. Not in We charged",
+      tone: "danger",
+    });
+  }
+  // The usage read stops at a page limit. These customers have money that
+  // nobody added, so the totals are not complete.
+  if (totals.missing > 0) {
+    out.push({
+      key: "missing",
+      text: `${many(totals.missing, "customer")} left out`,
+      tip: "Outside the usage read, so not in the totals",
+      tone: "warn",
+    });
+  }
+  if (rows.some((r) => r.money?.profit.estimated)) {
+    out.push({
+      key: "estimate",
+      text: "Profit is an estimate",
+      tip: "Some credits or calls have no recorded price",
+      tone: "muted",
+    });
+  }
+  if (totals.givenAway !== null && totals.givenAway > 0) {
+    out.push({
+      key: "given",
+      text: `${formatInr(totals.givenAway)} given away`,
+      tip: "The AI cost of free credits. Part of AI cost",
+      tone: "muted",
+    });
+  }
+  return out;
+}
+
+/** The line under the table: which profits are an estimate. One line, and not
+ *  one mark on each row. */
+export function estimateLine(rows: FleetRow[], show = 3): string | null {
+  const known = rows.filter((r) => r.money && r.money.profit.value !== null);
+  const est = known.filter((r) => r.money?.profit.estimated).map((r) => r.org.name);
+  if (est.length === 0) return null;
+  if (est.length === known.length && est.length > 1) return "Each profit is an estimate";
+  const rest = est.length - show;
+  return `Estimated profit: ${est.slice(0, show).join(", ")}${rest > 0 ? `, and ${rest} more` : ""}`;
+}
+
+/** What a person must know about a customer, beside its name. */
+export function rowMarks(row: OrgUsageRow | undefined, silent: boolean): Fact[] {
+  const out: Fact[] = [];
+  // A refused call moves "last seen", so a blocked customer is never silent.
+  // It gets nothing from the product, and that is a call to make.
+  if (row && isWalled(row)) {
+    out.push({ key: "blocked", text: "Blocked", tip: `${many(row.refusals, "call")} refused, none answered`, tone: "danger" });
+  }
+  if (row && hasUnbilled(row)) {
+    out.push({
+      key: "unbilled",
+      text: `${row.unbilledCalls.toLocaleString("en-IN")} not billed`,
+      tip: "Served, and we paid the vendor",
+      tone: "danger",
+    });
+  }
+  if (silent || row?.silent) {
+    out.push({ key: "silent", text: "Silent", tip: "Holds credits. No AI call in two weeks", tone: "warn" });
+  }
+  return out;
+}
+
+/** The days-left cell. Below zero is not "no days": we still serve them. */
+export function daysCell(m: CustomerMoney): { text: string; tip: string; tone: "warn" | "danger" | null; muted: boolean } {
+  const { state, days, perDay } = m.daysLeft;
+  if (state === "owing") return { text: "0", tip: "Below zero, and still served", tone: "danger", muted: false };
+  if (state === "idle") return { text: "No use", tip: `No AI call in ${BURN_WINDOW_DAYS} days`, tone: null, muted: true };
+  const tone = runwayTone(days);
+  return {
+    text: String(days),
+    tip: perDay === null ? "" : `${formatCr(perDay)} credits a day`,
+    tone: tone === "danger" || tone === "warn" ? tone : null,
+    muted: false,
+  };
+}
+
+/** The margin cell. A trial pays nothing, so it has no margin to measure. */
+export function marginCell(r: FleetRow): string {
+  if (r.money && r.money.margin.value !== null) return formatPct(r.money.margin.value);
+  return r.money?.charged.value === 0 && r.org.status === "trial" ? "Trial" : "—";
+}
+
+// ── The daily chart ─────────────────────────────────────────────────────────
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-07" as "7 Dec". The day is an India day already, so no zone. */
+export function dayWord(iso: string): string {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
+  return m ? `${Number(m[2])} ${MONTHS[Number(m[1]) - 1] ?? m[1]}` : iso;
+}
+
+/** One bar for each day. A spike is a day that cost over 5 times the mean of
+ *  the days before it. The Console finds them. */
+export function dayBars(days: UsageDay[], spikes: string[]) {
+  const odd = new Set(spikes);
+  return days.map((d) => {
+    const value = Number(d.credits);
+    const label = dayWord(d.day);
+    const spike = odd.has(d.day);
+    return {
+      key: d.day,
+      label,
+      value: Number.isFinite(value) ? value : 0,
+      tip: `${label}: ${formatCr(Number.isFinite(value) ? value : 0)} credits${spike ? ". Over 5 times normal" : ""}`,
+      odd: spike,
+    };
+  });
+}
+
+/** The spike days in words, because a phone has no hover. */
+export function spikeWords(spikes: string[], show = 3): string | null {
+  if (spikes.length === 0) return null;
+  const rest = spikes.length - show;
+  return `Unusual: ${spikes.slice(0, show).map(dayWord).join(", ")}${rest > 0 ? `, and ${rest} more` : ""}`;
+}
+
+/** The address of one tab. It keeps the period, a custom one too. */
+export function moneyHref(range: UsageRange, by: "customer" | "vendor"): string {
+  return presetHref("/money", range.key, {
+    ...(range.key === "custom" ? { from: range.from ?? "", to: range.to ?? "" } : {}),
+    ...(by === "vendor" ? { by } : {}),
+  });
 }
