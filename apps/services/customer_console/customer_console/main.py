@@ -7445,8 +7445,9 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # `deployment_visible_orgs` hides an unaccepted invitation only
             # (task 7052), so a removed person still reaches this branch.
             # Without this read their next sign-in took a NEW Core seat, right
-            # after the remove door released their old one. The status is read AFTER the promotion above, so a just-activated
-            # invitee reads `active` and is seated as before.
+            # after the remove door released their old one. The status is read
+            # AFTER the promotion above, so a just-activated invitee reads
+            # `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
@@ -8983,7 +8984,8 @@ def _admin_scheme_for_deployment(
         )
     # Last, so a person with no right here learns nothing from it (task 7058).
     check_session_org(
-        org, caller.session_org, key_prefix=caller.key_prefix, door="member"
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="member",
     )
     return org_id, req.actor_email
 

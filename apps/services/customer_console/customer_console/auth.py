@@ -906,19 +906,26 @@ def _proven_member(
     return member
 
 
-#: Refuse a call whose box names another organization (task 7058). Off by
-#: default: the mismatch is only logged. The Console reads it on each request.
+#: Refuse each call whose box names another organization (task 7058). Off by
+#: default. The Console reads it on each request.
 SESSION_ORG_FLAG = "CUSTOMER_CONSOLE_SESSION_ORG_REFUSES"
 
 
 def session_org_refuses(env: Mapping[str, str] | None = None) -> bool:
-    """Does a mismatch of the organization stop the call? **Off** unless set."""
+    """Does EVERY mismatch of the organization stop the call? **Off** unless set."""
     source = os.environ if env is None else env
     return (source.get(SESSION_ORG_FLAG) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def check_session_org(
-    org: Mapping[str, Any], said: str | None, *, key_prefix: str, door: str
+    conn: Any,
+    org: Mapping[str, Any],
+    said: str | None,
+    *,
+    email: str,
+    deployment_id: str,
+    key_prefix: str,
+    door: str,
 ) -> None:
     """Compare OUR answer with the organization that the box signed the person in to.
 
@@ -931,17 +938,28 @@ def check_session_org(
     placement ∩ membership, made before this runs. The header can only stop a
     call. So a false header gains nothing: it refuses the call of its own sender.
 
+    Two mismatches, and only one waits for the flag:
+
+    * The person HAS a row in the named organization. Both planes know it, so the
+      row of ours is stale. This is always **409**, the answer before task 7052
+      hid that row.
+    * The person has none. It can be a stale row too, or one organization with two
+      slugs. A refusal there could stop a whole customer, so the flag decides.
+
     A box that sends no header is an old box or an app box, and it passes.
     """
     named = (said or "").strip().lower()
     if not named or named == str(org["slug"]).lower():
         return
-    refuses = session_org_refuses()
+    known = store.has_membership_row(
+        conn, deployment_id=deployment_id, email=email, slug=named
+    )
+    refuses = known or session_org_refuses()
     # The line names OUR organization by id, and no person. It never repeats the
     # header, which is text from outside.
     _log.warning(
         "deployment_key.session_org_mismatch",
-        extra={"key_prefix": key_prefix, "door": door,
+        extra={"key_prefix": key_prefix, "door": door, "known": known,
                "organization_id": str(org["organization_id"]), "refused": refuses},
     )
     if refuses:
@@ -1007,9 +1025,10 @@ def _caller_for_member(
             )
             visible = _drop_closed_orgs(placed)
             # 🔴 This read still returns a removed person, unlike the app read
-            # below (it hides an unaccepted invitation only). So when the drop leaves one organization, check
-            # it here. If not, a person who was removed from that live
-            # organization would spend its credits, where they got 409 before.
+            # below. It hides an unaccepted invitation only. So when the drop
+            # leaves one organization, check it here. If not, a person who was
+            # removed from that live organization would spend its credits, where
+            # they got 409 before.
             if (
                 len(placed) > len(visible) == 1
                 and store.membership_status(
@@ -1055,7 +1074,12 @@ def _caller_for_member(
         )
 
     org = visible[0]
-    check_session_org(org, x_cc_session_org, key_prefix=prefix, door="ai")
+    if x_cc_session_org:
+        with get_engine().begin() as conn:
+            check_session_org(
+                conn, org, x_cc_session_org, email=member,
+                deployment_id=deployment_id, key_prefix=prefix, door="ai",
+            )
     org_status = str(org.get("status") or "trial")
     # ⚠️ **The SAME lifecycle gate the organization arm applies.** Without this
     # the deployment arm would serve a `suspended` or `cancelled` tenant that

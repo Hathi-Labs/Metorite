@@ -136,11 +136,10 @@ class TestTheStaleRow:
         a, _, person = stale
         assert _ai(key, person).organization_id == a["id"]
 
-    def test_an_ai_call_is_refused_when_the_flag_is_on(
-        self, client, key, stale, monkeypatch
-    ):
+    @pytest.mark.parametrize("flag", ["", "1"])
+    def test_an_ai_call_is_refused(self, client, key, stale, monkeypatch, flag):
         a, b, person = stale
-        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
+        monkeypatch.setenv(SESSION_ORG_FLAG, flag)
         with pytest.raises(HTTPException) as refusal:
             _ai(key, person, b["slug"])
         assert refusal.value.status_code == 409
@@ -148,35 +147,50 @@ class TestTheStaleRow:
         for org in (a, b):
             assert org["slug"] not in refusal.value.detail and org["id"] not in refusal.value.detail
 
-    def test_an_admin_write_does_not_land_in_the_old_customer(
-        self, client, db, key, stale, monkeypatch
-    ):
+    def test_an_admin_write_does_not_land_in_the_old_customer(self, client, db, key, stale):
         a, b, person = stale
-        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
         who, r = _add(client, key, person, b["slug"])
         assert r.status_code == 409, r.text
         assert not _is_in(db, a, who) and not _is_in(db, b, who)
 
-    def test_a_sandbox_step_is_refused_too(self, client, key, stale, monkeypatch):
+    def test_a_sandbox_step_is_refused_too(self, client, key, stale):
         _, b, person = stale
-        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
         r = client.post("/sandbox/steps/admit", json=STEP, headers={
             "Authorization": f"Bearer {key}", "X-CC-Member": person,
             "X-CC-Member-Proven": "1", "X-CC-Session-Org": b["slug"]})
         assert r.status_code == 409, r.text
 
-    def test_with_the_flag_off_it_only_logs(self, client, db, key, stale, caplog):
+    def test_the_log_names_no_person_and_repeats_no_header(self, client, key, stale, caplog):
         a, b, person = stale
+        with caplog.at_level("WARNING"), pytest.raises(HTTPException):
+            _ai(key, person, b["slug"])
+        [line] = _lines(caplog)
+        assert (line.door, line.known, line.refused) == ("ai", True, True)
+        assert line.organization_id == a["id"]
+        assert person not in repr(vars(line)) and b["slug"] not in repr(vars(line))
+
+
+@needs_db
+class TestAnOrganizationWhereThePersonHasNoRow:
+    """The invitation of B did not come either, or one org has two slugs."""
+
+    def test_with_the_flag_off_it_only_logs(self, client, db, key, caplog):
+        a, b = _org(client), _org(client)
         with caplog.at_level("WARNING"):
-            assert _ai(key, person, b["slug"]).organization_id == a["id"]
-            who, r = _add(client, key, person, b["slug"])
+            assert _ai(key, a["owner"], b["slug"]).organization_id == a["id"]
+            who, r = _add(client, key, a["owner"], "no-such-org")
         assert r.status_code == 200 and _is_in(db, a, who)
-        lines = _lines(caplog)
-        assert [x.door for x in lines] == ["ai", "member"]
-        for x in lines:
-            assert x.organization_id == a["id"] and x.refused is False
-            # No person, and no text of the header.
-            assert person not in repr(vars(x)) and b["slug"] not in repr(vars(x))
+        assert [(x.door, x.known, x.refused) for x in _lines(caplog)] == [
+            ("ai", False, False), ("member", False, False)]
+
+    def test_with_the_flag_on_it_is_409(self, client, db, key, monkeypatch):
+        a, b = _org(client), _org(client)
+        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
+        with pytest.raises(HTTPException) as refusal:
+            _ai(key, a["owner"], b["slug"])
+        assert refusal.value.status_code == 409
+        who, r = _add(client, key, a["owner"], b["slug"])
+        assert r.status_code == 409 and not _is_in(db, a, who)
 
 
 @needs_db

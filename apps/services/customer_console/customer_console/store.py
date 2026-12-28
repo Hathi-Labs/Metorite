@@ -3223,6 +3223,30 @@ def deployment_visible_orgs(
     ])
 
 
+def has_membership_row(
+    conn: Connection, *, deployment_id: str, email: str, slug: str
+) -> bool:
+    """Has this person ANY membership row in the org *slug* that is placed here?
+
+    Only :func:`auth.check_session_org` asks, after a mismatch. It reads the rows
+    that :func:`lifecycle.drop_unaccepted` hides, the open invitation above all.
+    """
+    return conn.execute(
+        text(
+            """
+            SELECT 1
+              FROM user_identity ui
+              JOIN org_membership m ON m.user_identity_id = ui.id
+              JOIN organization o ON o.id = m.organization_id
+              JOIN org_placement p ON p.organization_id = o.id
+             WHERE ui.email = :email AND p.deployment_id = :dep AND o.slug = :slug
+             LIMIT 1
+            """
+        ),
+        {"email": email, "dep": deployment_id, "slug": slug},
+    ).first() is not None
+
+
 def deployment_placed_orgs(conn: Connection, *, deployment_id: str) -> list[dict[str, Any]]:
     """Every organization PLACED on this deployment, with its owner.
 
