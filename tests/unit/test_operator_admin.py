@@ -150,6 +150,39 @@ def test_adding_the_same_person_twice_is_not_a_duplicate(client, eng):
     )
 
 
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+def test_an_add_of_a_deactivated_person_says_reactivate(client, eng, role):
+    """Gap M11 (task 6977). It answered 200 and recorded an add, and the person
+    stayed locked out. The answer comes before "exists as another role", because
+    a role change does not let the person in."""
+    _, _, admin = _make(eng, "admin")
+    gone, email, _ = _make(eng, "viewer")
+    _, _, viewer = _make(eng, "viewer")
+    r = client.patch(f"/operators/{gone}", headers=_auth(admin), json={"status": "deactivated"})
+    assert r.status_code == 200, r.text
+
+    typed = f"  {email.upper()} "
+    r = client.post("/operators", headers=_auth(admin), json={"email": typed, "role": role})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == (
+        f"{email} is deactivated, and a second add does not change that. "
+        "Reactivate the person on the staff list")
+    # The add opened nothing, and it recorded no add.
+    assert _status(eng, gone) == ("viewer", "deactivated")
+    with eng.begin() as conn:
+        assert conn.execute(text(
+            "SELECT count(*) FROM control_audit WHERE action = 'operator.add' "
+            "AND target_id = :e"), {"e": email}).scalar_one() == 0
+    # A person who may not add learns nothing about the address.
+    r = client.post("/operators", headers=_auth(viewer), json={"email": email, "role": role})
+    assert (r.status_code, r.json()["detail"]) == (403, "Forbidden")
+
+    # After the reactivation, the same add is the idempotent 200 again.
+    client.patch(f"/operators/{gone}", headers=_auth(admin), json={"status": "active"})
+    r = client.post("/operators", headers=_auth(admin), json={"email": email, "role": "viewer"})
+    assert (r.status_code, r.json()["id"]) == (200, gone)
+
+
 def test_an_unknown_role_is_a_400_not_a_database_error(client, eng):
     _, _, admin = _make(eng, "admin")
     r = client.post("/operators", headers=_auth(admin),

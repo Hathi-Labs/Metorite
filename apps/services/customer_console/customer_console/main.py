@@ -2364,6 +2364,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
     this only records that they may. An email is the one identifier a human
     knows before that has ever happened, which is why the registry is keyed
     on it rather than on a directory subject.
+
+    **409** for a person who is on the list and not active: "Reactivate".
     """
     email = operators.normalise_email(req.email)
     try:
@@ -2382,6 +2384,17 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
+        # A second add never opens a deactivated person (gap M11, task 6977).
+        # It answered 200 and recorded an add. The PATCH is the one way back.
+        there = store.operator_by_email(conn, email)
+        if there is not None and there["status"] != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{email} is {there['status']}, and a second add does not "
+                    "change that. Reactivate the person on the staff list"
+                ),
+            )
         operator_id = store.operator_insert(
             conn,
             email=email,

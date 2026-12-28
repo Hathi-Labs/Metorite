@@ -240,7 +240,7 @@ the list first.
 | A role changes | An admin | The next request uses the new role. The Console reads the row on each request (`cc/store.py:4921`) |
 | A person leaves | An admin | Deactivate. Each session ends in the same transaction. The row and the records stay |
 | A person leaves, part 2 | The Workspace admin | Remove the Google account. Then check 1 fails too |
-| A person comes back | An admin | Reactivate the same row. OPC-ID-7 makes "Add" say this (M11) |
+| A person comes back | An admin | Reactivate the same row. "Add" answers 409 and says this (M11, built by OPC-ID-7) |
 | Google made a new account for an address | An admin | Reset the Google link of the row, with a reason. OPC-ID-7 adds this act with the subject check |
 
 **Roles for employees.** Give `editor` to an employee, and `admin` to 2
@@ -693,6 +693,12 @@ own rows (§4.2).
 46. "Add" for a deactivated address answers 409, and the text says "Reactivate".
 47. The session holds the address that the console app read from the browser
     request, and a mark that the console app stated it.
+
+**What of OPC-ID-7 is built, 2026-12-29.** Task 6977 builds 46, with a
+"Reactivate" act on the staff list. 47 waits for the reader of the address in
+the passkey slice (task 7028). The plan of task 7027 changes the sign-in to a
+passkey, so 42 to 45 serve only a console that keeps Google. They wait for the
+answer on that task.
 
 **OPC-ID-8**
 

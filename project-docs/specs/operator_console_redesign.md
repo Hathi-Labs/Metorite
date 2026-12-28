@@ -280,6 +280,7 @@ one shared dialog. "Typed" means that the person types the name.
 | Check the vendor balance | editor | AI, Models, refresh | None |
 | Add an operator, change a role | admin | Team, Staff | Form |
 | Deactivate an operator | admin | Team, Staff | Dialog (none today) |
+| Reactivate an operator | admin | Team, Staff | Dialog (task 6977) |
 | Find and take down a form | admin | Customers, Public forms | As today |
 | Open or close an elevation window | admin | Account menu, when the Console requires it | As today |
 | Sign out | any | Account menu | None |

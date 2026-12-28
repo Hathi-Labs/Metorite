@@ -128,7 +128,10 @@ const bottom = (over: object = {}, sight = role("admin")) => h(AccountDanger, { 
 const head = (over: object = {}) => () => [top(over), bottom(over)];
 const KEY = { prefix: "cc_live_fixture", token: "cc_live_fixture_notarealsecret" };
 const keys = () => h(Keys, { slug: "kite", keys: [{ prefix: KEY.prefix, label: null, created_at: "", revoked: false }], error: null, now: new Date() });
-const staff = () => h(Staff, { rows: [{ id: "7", email: "sam@example.com", role: "viewer", status: "active", has_signed_in: true, live_sessions: 1 }] });
+const staff = () => h(Staff, { rows: [
+  { id: "7", email: "sam@example.com", role: "viewer", status: "active", has_signed_in: true, live_sessions: 1 },
+  { id: "8", email: "old@example.com", role: "editor", status: "deactivated", has_signed_in: true, live_sessions: 0 },
+] });
 const seat = (assigned: number) => ({ plan_slug: "core", purchased: 9, assigned, available: 9 - assigned, oversubscribed: false });
 const who = (name: string, seats: string[], over: object = {}) => ({ email: `${name}@kite.example`, role: "member", status: "active", seats, ...over });
 const MEMBERS = [who("zed", ["core"], { role: "owner" }), who("ana", ["core"]), who("dev", []), who("ivy", [], { status: "invited" })];
@@ -198,6 +201,8 @@ const ACTS: Row[] = [
   { act: "Change a role, with no reason", screen: staff, opener: "Change role, sam@example.com", fields: { Role: "editor" }, confirm: "Save", path: "/api/operator/operators/7", body: { role: "editor" } },
   { act: "Deactivate", screen: staff, opener: "Deactivate, sam@example.com", fields: { Reason: " left " }, confirm: "Deactivate", danger: true, path: "/api/operator/operators/7", body: { status: "deactivated", reason: "left" } },
   { act: "Deactivate, with no reason", screen: staff, opener: "Deactivate, sam@example.com", confirm: "Deactivate", danger: true, path: "/api/operator/operators/7", body: { status: "deactivated" } },
+  { act: "Reactivate", screen: staff, opener: "Reactivate, old@example.com", fields: { Reason: " back " }, confirm: "Reactivate", path: "/api/operator/operators/8", body: { status: "active", reason: "back" } },
+  { act: "Reactivate, with no reason", screen: staff, opener: "Reactivate, old@example.com", confirm: "Reactivate", path: "/api/operator/operators/8", body: { status: "active" } },
   member("Give a seat", "dev", { confirm: "Give", path: "/api/operator/seats", body: { org_slug: "kite", plan_slug: "core", email: "dev@kite.example" } }),
   member("Release seat", "ana", { confirm: "Release", danger: true, path: "/api/operator/seats/release", body: { org_slug: "kite", plan_slug: "core", email: "ana@kite.example" } }),
   { act: "Release a seat by email", screen: people(), opener: "Release a seat by email", fields: { Email: "ghost@kite.example" }, confirm: "Release", danger: true, path: "/api/operator/seats/release", body: { org_slug: "kite", plan_slug: "core", email: "ghost@kite.example" } },

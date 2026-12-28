@@ -55,14 +55,13 @@ export function filterStaff(rows: StaffRow[], query: string): StaffRow[] {
   return q ? rows.filter((r) => `${r.email} ${capital(r.role)} ${staffState(r).text}`.toLowerCase().includes(q)) : rows;
 }
 
-/** Why "Add" cannot run. The Console ignores a second add of the same address
- *  and answers 200, so a deactivated person would look added and stay locked
- *  out. */
+/** Why "Add" cannot run, before the call. The Console answers 409 for a person
+ *  who is not active, and it ignores a second add of an active one. */
 export function addBlocked(rows: StaffRow[], email: string): string | null {
   const want = email.trim().toLowerCase();
   const had = rows.find((r) => r.email.toLowerCase() === want);
   if (!had) return null;
-  return had.status === "active" ? "Already on the list" : `Already here, ${had.status}`;
+  return had.status === "active" ? "Already on the list" : `Already here, ${had.status}. Use Reactivate`;
 }
 
 /** The refusal of the Console, word for word. Two answers hold no sentence, so
