@@ -655,6 +655,7 @@
       "tests/unit/test_observability_two_org_r8.py",
       "tests/unit/test_operator_activity.py",
       "tests/unit/test_operator_admin.py",
+      "tests/unit/test_operator_breakglass.py",
       "tests/unit/test_operator_door.py",
       "tests/unit/test_operator_elevation.py",
       "tests/unit/test_operator_form_takedown_r8.py",

@@ -14,6 +14,9 @@ cannot describe the staff. §4.1b holds the mode, the email fallback and the
 per-operator method pin. It ships dark — `OPERATOR_ADMISSION_MODE` defaults
 to `directory`, and a box nobody changes keeps all three checks.
 
+**◐ OPC-ID-2 BUILT 2026-12-28 (task 6969).** The shared key writes a record of
+each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
+
 **◐ CP-12a BUILT 2026-08-26** (`ws31-cp12a-staff-identity`) — the substrate
 half. Migration 009, `customer_console/operators.py`, five `store.py` reads and
 writes, and **28 tests against a real Postgres 16, 0 skipped**.
@@ -1261,6 +1264,7 @@ uv run pytest tests/unit/test_operator_session.py -q
 uv run pytest tests/unit/test_operator_roles.py -q
 uv run pytest tests/unit/test_operator_admin.py -q
 uv run pytest tests/unit/test_operator_elevation.py -q
+uv run pytest tests/unit/test_operator_breakglass.py -q
 uv run pytest tests/unit/test_operator_activity.py -q
 uv run pytest tests/unit/test_operator_signin.py -q
 uv run pytest tests/unit/test_operator_google_token.py -q   # AROH-5, no database

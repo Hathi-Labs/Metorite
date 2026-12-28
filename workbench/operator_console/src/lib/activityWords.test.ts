@@ -18,6 +18,12 @@ describe("actionWords", () => {
     expect(actionWords("credits.grant", { to: "suspended" })).toBe("Added credits");
   });
 
+  it("has words for the shared key and the first admin", () => {
+    for (const a of ["operator.bootstrap", "operator.breakglass", "operator.key_limited"]) {
+      expect(actionWords(a), a).not.toBe(a);
+    }
+  });
+
   it("keeps a new code readable rather than blank", () => {
     expect(actionWords("brand.new_thing")).toBe("brand.new_thing");
   });
