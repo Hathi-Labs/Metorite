@@ -434,7 +434,7 @@ Do step 3 only when all 4 are true. Post the evidence on the task.
 
 ### 5.4 The runbook for a lock-out
 
-OPC-ID-2 writes `docs/operator_break_glass.md` and one script for the box. The
+OPC-ID-2 writes the break-glass runbook in `docs/` and one script for the box. The
 script uses the shared key. It can add, promote and reactivate an operator. It
 can also suspend a customer and revoke a key, for the hour when Google is down.
 
@@ -542,7 +542,7 @@ owner holds them. Each code slice here serves both consoles. §9 decision 5.
     key from the same address still passes.
 11. The log message holds the method and the route.
 12. The bootstrap writes one record `operator.bootstrap`.
-13. `docs/operator_break_glass.md` exists, and one person did each case on the
+13. The break-glass runbook exists in `docs/`, and one person did each case on the
     test stack.
 14. The script adds, promotes and reactivates an operator, suspends a customer
     and revokes a key. Each act writes a `breakglass` record.
@@ -873,7 +873,7 @@ the list holds an active super admin.
 
 **The way back.** The console has no way in for a staff write when each
 super admin has lost the account. The repair is an act of the owner of that
-product on the database, by the runbook `docs/operator_break_glass.md`. It
+product on the database, by the break-glass runbook in `docs/`. It
 is rare, it is recorded, and no agent does it.
 
 **One release knows the rank before a row holds it.** Each exact test of
@@ -1052,13 +1052,22 @@ both. Demo D is after Demo A.
 
 | # | The question | The recommendation |
 |---|---|---|
-| 1 | Is "one super admin" one person, or one role with 2 people? Who holds it on the Aroh console? | One role, 2 people: `vijay.v@dewin.in` and `ishaan.pilar@dewin.in`. Both rows are `super_admin`, not `admin` |
+| 1 | Is "one super admin" one person, or one role with 2 people? Who holds it on the Aroh console? | One role, 2 different people. Both rows are `super_admin`, not `admin` |
 | 2 | What does only a super admin do? | The 4 staff acts of §11.3. Purge and large credit stay with `admin` for now |
 | 3 | What does a person with assigned customers see outside those customers? | Nothing of another customer. No totals over all customers, and no write to the catalog or the rates |
 | 4 | D64.3 says 3 roles, D71.6 names `admin` as the writer, and D70.2 says that the console reaches each customer. Vijay decided them. Do we ask Vijay to amend them, and to decide D72 (elevation) for employees? | Yes. The code is the same for both consoles. Vijay turns it on for the Metorite console (tasks 708, 709, 712) |
 
-The owner of each product says yes on the task before each of these acts: a
-flag flip, a production act, a role write, a real staff row.
+Four acts need a yes on the task from the owner of that product. They are a
+flag flip, a production act, a role write and a real staff row.
+
+**Decided, 2026-12-28.** Ishaan said yes to each of the 4 recommendations
+(task 7016). The slices of §11 may be built, and each one ships dark.
+
+- The 2 super admins must be 2 different people. Two logins of one person give
+  no protection against a lock-out. Ishaan names the second person before the
+  role write.
+- The question to Vijay is on task 7016: amend D64.3, D71.6 and D70.2, and
+  decide D72. No slice that needs the change merges before his answer.
 
 ### 11.10 The repairs after the review
 
