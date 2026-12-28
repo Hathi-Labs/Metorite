@@ -19,6 +19,7 @@ and it names nobody. So the console makes each use loud.
 |---|---|
 | Google sign-in fails for all people | §3 |
 | The last admin left the company | §4 |
+| Each super admin left, or lost the account | §4a |
 | A wrong setting refuses each person | §5 |
 | Google is down, and you must suspend a customer or revoke a key | §6 |
 
@@ -122,6 +123,37 @@ Nobody signs in until Google is back.
 
 On the Aroh production box, sign in with the staff secret as in §3. Then add
 the admin in **Team**, **Staff**.
+
+## 4a. Each super admin left, or lost the account
+
+This case can start only when `OPERATOR_SUPER_ADMIN` is on. An admin can sign
+in, and each change in **Team**, **Staff** answers "only a super admin changes
+the staff list". The shared key gets the same answer.
+
+🔴 **The owner of that product decides this. An agent never does it.**
+
+1. Do §2, step 1.
+2. Turn the flag off.
+
+   | Brand | How |
+   |---|---|
+   | Metorite | Remove the value of `OPERATOR_SUPER_ADMIN` in `apps/services/customer_console/.env`. Then restart `acb-customer-console` |
+   | Aroh | Set `AROH_OPERATOR_SUPER_ADMIN` to `off` in the deploy config. Merge it, and release |
+
+3. An admin can add and change staff again in **Team**, **Staff**. With no admin,
+   do §4.
+4. Take the lost row down. An admin cannot do it, and gets 403. Sign in with the
+   staff secret as in §3, and deactivate that person in **Team**, **Staff**.
+   ⚠️ OPC-ID-8 removes the staff secret, and no command of the script does this
+   step. So OPC-ID-8 must add that command.
+5. Turn the flag on again only with a new decision of the owner. The first super
+   admin must be an active person who signed in before.
+
+The script of §4 never gives the role `super_admin`. It also cannot reactivate a
+deactivated super admin. Add another person as an admin.
+
+The log line `operator.first_super_admin` and the record of the same name show
+who gave the role the first time. If you did not expect that line, do this case.
 
 ## 5. A wrong setting refuses each person
 
