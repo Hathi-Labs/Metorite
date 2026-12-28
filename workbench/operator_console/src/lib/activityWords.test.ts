@@ -33,6 +33,12 @@ describe("actionWords", () => {
     }
   });
 
+  it("says when the first person or the first gift is a super admin", () => {
+    expect(actionWords("operator.bootstrap", { role: "admin" })).toBe("Added the first admin");
+    expect(actionWords("operator.bootstrap", { role: "super_admin" })).toBe("Added the first super admin");
+    expect(actionWords("operator.first_super_admin")).toBe("Made the first super admin");
+  });
+
   it("keeps a new code readable rather than blank", () => {
     expect(actionWords("brand.new_thing")).toBe("brand.new_thing");
   });
