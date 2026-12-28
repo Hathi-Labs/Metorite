@@ -82,6 +82,11 @@ this file holds one test for each way past the card.
   ``test_an_unknown_machine_comes_last_and_never_beside_a_ready_one``.
 * M36. ``_silent_starts``: give the words of the server for each machine.
   ``test_the_silent_card_says_what_is_missing``.
+* M37. ``_left_words``: drop the limit. The same test.
+* M38. ``restart_silent_agent``: drop the answer for a machine with no folder.
+  ``test_a_silent_job_never_asks_for_a_machine_with_no_folder``.
+* M39. ``restart_silent_agent``: keep the text of the server in its list.
+  ``test_the_list_of_a_silent_job_never_promises_an_unready_machine``.
 * M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
   ``test_each_text_names_the_limit_of_the_server``.
 """
@@ -1474,10 +1479,37 @@ def test_a_silent_job_goes_to_a_ready_machine_first(monkeypatch, facts) -> None:
     assert "is not ready" not in asked[0]["context"]
 
 
-@pytest.mark.parametrize(("facts", "step"), STEPS)
+@pytest.mark.parametrize("place", ["", "metorite-home"])
+def test_a_silent_job_never_asks_for_a_machine_with_no_folder(monkeypatch, place) -> None:
+    """M38. The server must refuse that press, so there is no card and no write. The
+    answer has the command of the app."""
+    gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", projects=[]),
+                                      *SILENT_PLACES[1:]])
+    asked = approve(monkeypatch)
+    said = _run(_restart_silent(place=place))
+    assert asked == [] and writes(gw.calls) == []
+    app = (REPO_ROOT / "workbench/control_plane/src/app/integrations/lib/runAgents.ts"
+           ).read_text(encoding="utf-8")
+    command = re.search(r"return `(foreman allow .+)`;", app)
+    assert command and command[1].replace("${id}", PROJ) in said
+    assert "One step is left: choose a folder on it." in said and "nothing was started" in said
+
+
+def test_the_list_of_a_silent_job_never_promises_an_unready_machine(monkeypatch) -> None:
+    """M39. The question of this tool. ``agent_places`` keeps the text of the server."""
+    Gateway(monkeypatch, places=[
+        *_machine(HOME, "box one", projects=[]), *_machine(NEVER, "box two", projects=[PROJ]),
+        *SILENT_PLACES[1:]])
+    said = _run(_restart_silent(place="box")).split("\n")
+    assert any("box one" in x and "Not ready" in x for x in said)
+    assert any("box two" in x and "Starts right away" in x for x in said)
+    assert _run(skill_projects.agent_places()).count("Starts right away") == 2
+
+
+@pytest.mark.parametrize(("facts", "step"), STEPS[1:])
 @pytest.mark.parametrize("place", ["", "metorite-home"])
 def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -> None:
-    """It never blocks. The server holds the rule."""
+    """A step of the CLI never blocks. The server takes the press, and the order waits."""
     gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", **facts),
                                       *SILENT_PLACES[1:]])
     asked = approve(monkeypatch)
@@ -1486,6 +1518,9 @@ def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -
     # M36. One text: the row of the machine and the answer do not say the opposite.
     assert "Not ready" in asked[0]["context"] and f"Not ready. One step is left: {step}." in said
     assert "Starts right away" not in asked[0]["context"] + said
+    # M37. An order that waits for the CLI has a limit.
+    waits = "The agent starts after that step. If that takes more than 24 hours, it does not start."
+    assert waits in asked[0]["context"] and waits in said
     assert _posts(gw)[0][1] == {"connection_id": HOME}
 
 
@@ -1501,9 +1536,12 @@ def test_an_unknown_machine_comes_last_and_never_beside_a_ready_one(monkeypatch)
         places = [p for row in reversed(rows[best:]) for p in row]
         gw = Gateway(monkeypatch, places=[*places, SILENT_PLACES[1]])
         said = _run(_restart_silent())
+        if best == 2:  # no folder: the answer names the machine, and nothing starts
+            assert "«dir» is not ready" in said and writes(gw.calls) == []
+            continue
         assert _posts(gw)[0][1] == {"connection_id": rows[best][0]["id"]}
         assert ("Starts right away" in said) is (best == 0)
-        assert ("May not start an agent" in said) is (best == 3)
+        assert ("Might not be able to start an agent" in said) is (best == 3)
     asked = approve(monkeypatch)
     gw = Gateway(monkeypatch, places=[*rows[0], *rows[3], SILENT_PLACES[1]])
     assert _run(_restart_silent(place="metorite-home")) == st.CANNOT_START
@@ -1529,6 +1567,9 @@ def test_each_text_names_the_limit_of_the_server(monkeypatch) -> None:
     lib = "workbench/control_plane/src/app/projects/lib/"
     assert f"OFFLINE_LIMIT_MS = {hours[1]} * 3_600_000;" in read(lib + "agentBlock.ts")
     assert f"more than {hours[1]} hours, the agent does not" in read(lib + "agentBlockCopy.ts")
+    assert f"more than {hours[1]} hours, it does not start" in read(lib + "stoppedAgents.ts")
+    assert f"more than {hours[1]} hours, it does not start" in read(
+        "apps/skills/skill-projects/skill_projects/agent_starts.py")
     assert f"HANDOFF_MARKER = {marker[1]};" in read(lib + "agentRuns.ts")
     Gateway(monkeypatch, places=SILENT_PLACES)
     assert f"within {hours[1]} hours" in _run(_restart_silent(place="VJ PC"))

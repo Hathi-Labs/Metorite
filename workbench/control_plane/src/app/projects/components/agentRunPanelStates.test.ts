@@ -7,7 +7,7 @@
  * Then the real React draws the tree that the panel gave. `fetch` answers as
  * the gateway does.
  */
-import type { ReactElement } from "react";
+import { type ReactElement, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -294,15 +294,24 @@ describe("a silent machine with a saved answer (FORGE-4c-2)", () => {
     expect(told.at(-1)).toEqual([TASK.id, false]);
   });
 
+  // Mutation caught: the panel reports a silent machine always, or while it still reads.
+  it("tells the task panel nothing while the agent works", async () => {
+    world.silent = [];
+    const told: unknown[][] = [];
+    onRunSilent = (...said) => void told.push(said);
+    expect(await openCard()).not.toContain('data-agent-block="silent"');
+    expect(told.filter(([, silent]) => silent)).toEqual([]);
+  });
+
   // Mutation caught: two buttons with the name "Change" in one block.
   it("gives each Change button its own name", async () => {
     world.run = theRun({ state: "answered", answer: { id: "a2", seq: 2, changeable: true } });
     world.acts = { [RUN]: ANSWERED };
     const html = await openCard();
     const names = [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/g)]
-      .filter(([, , inside]) => plain(inside).trim() === "Change")
-      .map(([, attrs]) => attrs.match(/aria-label="([^"]*)"/)?.[1]);
-    expect(names.sort()).toEqual(["Change answer", "Change machine"]);
+      .map(([, attrs, inside]) => [plain(inside).trim(), attrs.match(/aria-label="([^"]*)"/)?.[1]])
+      .filter(([text]) => text?.startsWith("Change"));
+    expect(names.sort()).toEqual([["Change answer", undefined], ["Change", "Change machine"]]);
   });
 
   it("reads the same for a session that no agent claimed yet", async () => {
@@ -554,6 +563,31 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     const button = html.match(/<button[^>]*data-silent-start="bad"[^>]*>/)?.[0] ?? "";
     expect(/ disabled=""/.test(button)).toBe(held);
     expect(html.includes(SILENT_COPY.folderFirst)).toBe(held);
+    // The command shows in this state only. A step of the CLI has the limit of 24 hours.
+    expect(html.includes("run-agents-command")).toBe(held);
+    expect(html.includes(SILENT_COPY.folderNote)).toBe(held);
+    expect(html.includes(SILENT_COPY.afterStep)).toBe(!held);
+  });
+
+  // Mutations caught: the command has no project, or the card offers another machine when there is none.
+  it("gives the command of the project, and another machine only when there is one", async () => {
+    const id = "0A1B2C3D-0000-4000-8000-000000000001";
+    world.connections = [TWO[0], NO_FOLDER];
+    await openCard();
+    const props = silentPart();
+    const draw = (over: Partial<SilentAgentViewProps>) =>
+      renderToStaticMarkup(createElement(SilentAgentView, { ...props, projectId: id, ...over }));
+    expect(props.projectId).toBe(TASK.project_id);
+    expect(draw({})).toContain(`--project ${id.toLowerCase()} --label`);
+    expect(draw({})).toContain('aria-label="Copy the folder command"');
+    expect(draw({})).toContain(SILENT_COPY.orOther);
+    // The two reads of the card can take a little more than one minute, so the text promises no limit.
+    expect(draw({})).toContain("you can start again here in about a minute.");
+    expect(draw({ targets: [props.target!] })).not.toContain(SILENT_COPY.orOther);
+    world.connections = TWO;
+    forgetPlaces();
+    hooks.slots = [];
+    expect(await openCard()).not.toContain("run-agents-command");
   });
 
   // Mutations caught: the list says "Starts right away", or it draws the row in green.
@@ -563,7 +597,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     silentPart().onPicking(true);
     const list = (await openCard()).split("data-agent-places")[1];
     expect(list.match(/>Not ready</g)).toHaveLength(2);
-    expect(list).toContain(">May not start an agent<");
+    expect(list).toContain(">Might not be able to start an agent<");
     expect(list).not.toContain("Starts right away");
     expect(list).not.toContain("text-success");
   });
@@ -595,7 +629,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     hooks.slots = [];
     const html = await openCard();
     expect(html).toContain('data-silent-start="unknown"');
-    expect(html).toContain("May not start an agent");
+    expect(html).toContain("Might not be able to start an agent");
     expect(html).not.toContain("is not ready");
     expect(html).not.toContain("Starts right away");
   });

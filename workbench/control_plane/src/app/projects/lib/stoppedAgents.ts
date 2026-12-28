@@ -235,10 +235,14 @@ export const SILENT_COPY = {
   waits: BLOCK_COPY.waitsForMachine,
   left: (name: string, left: StepLeft) => `${name} is not ready. One step is left: ${STEP_WORDS[left]?.step}.`,
   /** The server refuses a machine with no folder, so the button waits for one. The card reads the machines each minute. */
-  folderFirst: "Do that first. After that, you can start again here in one minute or less.",
+  folderFirst: "Use this command there. After that, you can start again here in about a minute.",
+  folderNote: "Put your own folder and a short name in place of the examples.",
+  orOther: "You can also pick another machine.",
+  /** A missing or signed-out CLI. The limit is the one of the server (`ORDER_TTL_HOURS`). */
+  afterStep: "The agent starts after that step. If that takes more than 24 hours, it does not start.",
   /** The row of a machine, in place of "Starts right away". */
   notReady: "Not ready",
-  mayNotStart: "May not start an agent",
+  mayNotStart: "Might not be able to start an agent",
   /** The pill in the header of the task. */
   pill: "Machine is silent",
   noMachine: "No machine can start an agent now. Turn one on first.",

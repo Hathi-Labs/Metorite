@@ -12,7 +12,8 @@
  */
 import { useEffect, useState } from "react";
 
-import type { StepLeft } from "@/app/integrations/lib/runAgents";
+import { Command } from "@/app/integrations/components/RunAgentsHere";
+import { type StepLeft, allowCommand } from "@/app/integrations/lib/runAgents";
 import Button from "@/components/ui/Button";
 import { failureWords } from "@/lib/failureWords";
 
@@ -38,6 +39,8 @@ export interface SilentAgentViewProps {
   target: BlockPlace | null;
   /** What is missing on that machine, or null. */
   left: StepLeft | null;
+  /** The project of the task, for the command that gives the machine a folder. */
+  projectId: string;
   picking: boolean;
   busy: boolean;
   onPicking: (on: boolean) => void;
@@ -47,7 +50,7 @@ export interface SilentAgentViewProps {
 
 /** The look, with no read and no state of its own, so a test draws each state. */
 export function SilentAgentView({
-  machine, targets, target, left, picking, busy, onPicking, onPick, onStart,
+  machine, targets, target, left, projectId, picking, busy, onPicking, onPick, onStart,
 }: SilentAgentViewProps) {
   return (
     <div data-silent-agent="" className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
@@ -65,7 +68,13 @@ export function SilentAgentView({
             />
           </div>
           {target.starts === "now" ? null : <p className="break-words">{SILENT_COPY.waits(target.name)}</p>}
-          {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)}{left === "folder" ? ` ${SILENT_COPY.folderFirst}` : null}</p> : null}
+          {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)} {left === "folder" ? SILENT_COPY.folderFirst : SILENT_COPY.afterStep}</p> : null}
+          {left === "folder" ? (
+            <>
+              <Command text={allowCommand(projectId)} label="Copy the folder command" />
+              <p className="break-words">{SILENT_COPY.folderNote}{targets.length > 1 ? ` ${SILENT_COPY.orOther}` : null}</p>
+            </>
+          ) : null}
           {picking && targets.length > 1 ? (
             <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
           ) : null}
@@ -157,6 +166,7 @@ export function useSilentAgent({
     targets,
     target,
     left: targetStepLeft(target, projectId),
+    projectId,
     picking: mine.picking,
     busy: notice.busy,
     onPicking: (picking) => setChoice({ ...mine, picking }),

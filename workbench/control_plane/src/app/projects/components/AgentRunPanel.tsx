@@ -1260,7 +1260,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
                   icon="Pencil"
                   disabled={busy}
                   data-agent-change=""
-                  aria-label={changing ? undefined : BLOCK_COPY.changeAnswerName}
                   onClick={() => setChanging((open) => !open)}
                 >
                   {changing ? BLOCK_COPY.keepAnswer : BLOCK_COPY.changeAnswer}

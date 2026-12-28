@@ -958,7 +958,23 @@ def _silent_starts(place: _Place, project_id: str) -> str:
     "Starts right away" of the server, as on the task (``silentTargets``)."""
     if place.starts != _NOW or not (rank := _rank(place, project_id)):
         return place.starts_text
-    return "May not start an agent" if rank == _UNKNOWN else "Not ready"
+    return "Might not be able to start an agent" if rank == _UNKNOWN else "Not ready"
+
+
+def _left_words(left: str) -> str:
+    """The step of the CLI that is left. The order waits for it, and it ends after
+    ``ORDER_TTL_HOURS`` of the server."""
+    return (f"One step is left: {left}. The agent starts after that step. "
+            "If that takes more than 24 hours, it does not start.") if left else ""
+
+
+def _no_folder(place: _Place, left: str, project_id: str) -> str:
+    """The answer for a machine with no folder. The server refuses that press, so no card
+    asks for one. The command is ``allowCommand`` of ``runAgents.ts``."""
+    return (f"{data(place.name)} is not ready, so nothing was started. One step is left: {left}. "
+            f'The member can use this command there: foreman allow "<folder>" --project '
+            f'{project_id.lower()} --label "<short name>". They put their own folder and a short '
+            "name in place of the examples. Then try again, or ask the member for another machine.")
 
 
 async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
@@ -1006,17 +1022,21 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
         return NOT_SILENT
     _tid, task = await _task(str(row.get("task_id")))
     project_id = str(task.get("project_id") or "")
+    # Each list and each line below reads this text, so no unready machine "Starts right away".
+    places = [p._replace(starts_text=_silent_starts(p, project_id)) for p in places]
     at = await _silent_target(row, place.strip(), places, project_id)
     if isinstance(at, str):
         return at
     left = _step_left(at, project_id)
+    if "folder" in left:
+        return _no_folder(at, left, project_id)
     old = _silent_name(row, places)
     try:
         context = _fields_block({
             "on task": _stopped_ref(row),
             "silent machine": f"{old}, last call {_age(row.get('last_seen_at'))}",
-            "machine": f"{data(at.name)} ({data(_silent_starts(at, project_id))})",
-            "note": ((f"That machine is not ready. One step is left: {left}. " if left else "")
+            "machine": f"{data(at.name)} ({data(at.starts_text)})",
+            "note": ((f"That machine is not ready. {_left_words(left)} " if left else "")
                      + "A new agent goes on with your saved answer, with your sign-ins. The old "
                      "agent may still work. If its machine comes back, it stops. Work that it "
                      "did not push stays there. If the next machine goes silent too, you cannot "
@@ -1050,7 +1070,7 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
     except httpx.TransportError:
         return RESTART_UNKNOWN
     return (f"Asked {data(at.name)} to go on with {_stopped_ref(row)} and the saved answer. "
-            f"{_silent_starts(at, project_id)}.{f' One step is left: {left}.' if left else ''}"
+            f"{at.starts_text}.{' ' if left else ''}{_left_words(left)}"
             f"\n  link: /projects?task={row.get('task_id')}")
 
 

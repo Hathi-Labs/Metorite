@@ -86,7 +86,11 @@ export function PlaceList({
               layout="flex items-center"
               selected={pickKey(p) === placeId}
               className="w-full gap-2 px-2 py-2 text-left"
-              onClick={() => onPick(pickKey(p))}
+              onClick={(e) => {
+                // The list closes, so the focus goes back to the button that opened it.
+                e.currentTarget.closest("[data-agent-block]")?.querySelector<HTMLElement>("[data-agent-change-place]")?.focus();
+                onPick(pickKey(p));
+              }}
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-foreground">{p.name}</span>
