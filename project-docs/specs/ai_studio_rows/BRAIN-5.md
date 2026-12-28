@@ -493,7 +493,7 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 - A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
 - The time of the next question is in the memory of one process. A second process can ask sooner.
 
-**Out of scope:** a full gate and a restart (5f-3c), a limit for the whole organization, and a line on the card that names the waiting changes.
+**Out of scope:** a full gate and a restart (5f-3c), and a limit for the whole organization. The card does not name the changes that wait.
 
 ```bash
 uv run pytest tests/unit/test_workflows_record_queue.py tests/unit/test_workflows_record_queue_r8.py -q
