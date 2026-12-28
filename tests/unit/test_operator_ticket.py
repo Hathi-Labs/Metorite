@@ -439,11 +439,21 @@ class TestTheRecord:
         assert _redeem(client, key, r.json()["ticket"], org, "form_close",
                        value=words).status_code == 200
 
-    @pytest.mark.parametrize("field", ["target", "value", "label"])
-    def test_a_nul_character_is_refused(self, client, db, org, field):
-        r = _ask(client, _person(db)["auth"], org, "form_close",
-                 **{field: "a" + chr(0) + "b"})
+    @pytest.mark.parametrize("field, act", [
+        ("target", "member_add"), ("value", "form_close"), ("label", "form_close"),
+        ("org_slug", "form_close")])
+    def test_a_nul_character_is_refused(self, client, db, key, org, field, act):
+        r = _ask(client, _person(db)["auth"], org, act, **{field: "a" + chr(0) + "@b"})
         assert r.status_code == 422, r.text
+        assert _redeem(client, key, f"cc_tick_{chr(0)}_x", org).status_code == 422
+
+    @pytest.mark.parametrize("bad", [
+        {"act": "an act of a stranger"}, {"org_slug": "ada@corp.example"}, {"org_slug": "a\nb"}])
+    def test_a_refusal_logs_no_free_words(self, client, key, org, caplog, bad):
+        r = client.post("/registry/tickets/redeem", headers=key, json={
+            "ticket": "no ticket", "org_slug": org["slug"], "act": "purge"} | bad)
+        assert r.status_code == 422, r.text
+        assert "operator_ticket.refused" not in caplog.text
 
     def test_an_ask_during_the_purge_leaves_nothing(self, client, db, org):
         """The purge holds the customer, so the ask waits and then finds nobody."""
@@ -481,6 +491,52 @@ class TestTheRecord:
         with db.begin() as conn:
             assert conn.execute(text("SELECT count(*) FROM operator_ticket WHERE "
                                      "organization_id = :o"), {"o": org["id"]}).scalar_one() == 0
+
+    def test_a_purge_and_a_close_do_not_stop_each_other(self, client, db, org, monkeypatch):
+        """The close holds the customer first. In the other order, the purge waits
+        for the ticket while the record of the close waits for the purge."""
+        ada = _person(db)
+        ticket = _ask(client, ada["auth"], org).json()
+        with db.begin() as conn:
+            conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
+                         {"o": org["id"]})
+        real, reached, go_on = store.operator_ticket_close, threading.Event(), threading.Event()
+
+        def slow(conn, *args, **kwargs):
+            reached.set()
+            go_on.wait(20)
+            return real(conn, *args, **kwargs)
+
+        monkeypatch.setattr(store, "operator_ticket_close", slow)
+        quiet = TestClient(app, raise_server_exceptions=False)
+        with ThreadPoolExecutor(2) as pool:
+            close = pool.submit(quiet.post, "/orgs/tickets/close", headers=ada["auth"],
+                                json={"record": ticket["record"], "result": "done"})
+            assert reached.wait(20)
+            purge = pool.submit(quiet.post, "/orgs/purge", headers=SHARED,
+                                json={"org_slug": org["slug"], "confirm": org["slug"]})
+            with pytest.raises(TimeoutError):
+                purge.result(timeout=1.5)
+            go_on.set()
+            assert (close.result(30).status_code, purge.result(30).status_code) == (200, 200)
+
+    def test_a_purge_and_another_write_do_not_stop_each_other(self, client, db, org):
+        """A writer locks a row of the customer, and then writes its record."""
+        with db.begin() as conn:
+            conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
+                         {"o": org["id"]})
+        quiet = TestClient(app, raise_server_exceptions=False)
+        with ThreadPoolExecutor(1) as pool:
+            with db.begin() as conn:
+                conn.execute(text("SELECT 1 FROM org_membership WHERE organization_id = :o "
+                                  "FOR UPDATE"), {"o": org["id"]})
+                purge = pool.submit(quiet.post, "/orgs/purge", headers=SHARED,
+                                    json={"org_slug": org["slug"], "confirm": org["slug"]})
+                with pytest.raises(TimeoutError):
+                    purge.result(timeout=1.5)
+                conn.execute(text("INSERT INTO control_audit (organization_id, action, actor) "
+                                  "VALUES (:o, 'org.probe', 'x')"), {"o": org["id"]})
+            assert purge.result(30).status_code == 200
 
     def test_a_refused_ask_makes_no_ticket(self, client, db, org):
         eve = _person(db, "editor")

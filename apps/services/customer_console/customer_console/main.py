@@ -6832,13 +6832,18 @@ _FORM_TICKET_ACTIONS = {
 }
 
 
+#: A slug, or the tombstone of one. It keeps an address and a line break out of
+#: the log line of a refusal.
+_TICKET_ORG = r"^[A-Za-z0-9._-]{1,100}$"
+
+
 class TicketAsk(BaseModel):
     """The body of ``POST /orgs/tickets`` (OPC-ID-6). ``operator_tickets`` says
     which acts take a target and a value."""
 
     model_config = {"extra": "forbid"}
 
-    org_slug: str
+    org_slug: str = Field(pattern=_TICKET_ORG)
     act: str = Field(max_length=64)
     target: str = Field(default="", max_length=320)
     value: str = Field(default="", max_length=1000)
@@ -6860,8 +6865,8 @@ class TicketRedeem(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    ticket: str = Field(max_length=200)
-    org_slug: str = Field(pattern=r"^[A-Za-z0-9._-]{1,100}$")
+    ticket: str = Field(max_length=200, pattern=r"^[^\x00]*$")
+    org_slug: str = Field(pattern=_TICKET_ORG)
     act: str = Field(max_length=64)
     target: str = Field(default="", max_length=320)
     value: str = Field(default="", max_length=1000)
@@ -7147,7 +7152,8 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
     # Migration 055 (OPC-ID-6). A ticket can hold the address of a member. The
-    # record of the act is in the kept `control_audit`.
+    # record of the act is in the kept `control_audit`. ⚠️ Keep it the last one:
+    # the purge locks the customer before this delete.
     "operator_ticket",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
@@ -7331,9 +7337,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
         status = conn.execute(
-            # The lock waits for each open write that names this customer
-            # (`store.hold_organization`), so the deletes below see its rows.
-            text("SELECT status FROM organization WHERE id = :i FOR UPDATE"), {"i": org_id}
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
         if status != "deleted":
             raise HTTPException(
@@ -7346,6 +7350,15 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             )
         deleted: dict[str, int] = {}
         for table in _ORG_PURGE_DELETES:
+            if table == "operator_ticket":
+                # Wait for each open ask and close, so that this delete sees its
+                # ticket. ⚠️ Not before the deletes above: another writer locks
+                # a row of those tables first, and then its record needs this
+                # row. That order would deadlock.
+                conn.execute(
+                    text("SELECT 1 FROM organization WHERE id = :i FOR UPDATE"),
+                    {"i": org_id},
+                )
             deleted[table] = conn.execute(
                 text(f"DELETE FROM {table} WHERE organization_id = :i"),
                 {"i": org_id},
