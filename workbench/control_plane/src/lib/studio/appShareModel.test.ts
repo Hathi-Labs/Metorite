@@ -122,7 +122,7 @@ describe("a card of a removal", () => {
 });
 
 describe("reading an answer", () => {
-  it("nobody gives a card with no person", () => expect(card("nobody")).toEqual({ act: "share", version: 1, paused: false, hash: null, person: null }));
+  it("nobody gives a card with no person", () => expect(card("nobody")).toEqual({ act: "share", version: 1, paused: false, hash: null, readsApps: false, person: null }));
   it("a paused answer with a fact that nobody can know gives no card", () => {
     const p = real.paused.body;
     for (const over of [{ roles: [] }, { can_save: false }, { can_delete: false }]) {

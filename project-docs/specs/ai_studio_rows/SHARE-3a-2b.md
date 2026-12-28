@@ -2,15 +2,19 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-3a-2a. It merges dark (D218). Rung 2 (demo task 2893). Verified against code on 2026-12-25
+Gate: AGENT-SAFE. After SHARE-3a-2a. It merges dark (D218). Rung 2 (demo task 2893). Verified against code on 2026-12-28
 
 ## What
 
+🔨 **BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862).** The owner preview is open on task 6530.
+
 **Teams and Everyone (task 6862).** An owner with `studio:publish` adds, updates and removes a team or the company in the same window.
 
-Files: the files of SHARE-3a-2a, `lib/studio/installConsent.ts`, `components/studio/InstallWords.tsx` and `AppInstallBar.tsx`, `package-preview/page.tsx`, `AppFrame.tsx` and `build/components/ShellSheets.tsx`.
+New files, in `workbench/control_plane/src`: `lib/studio/appPlace.ts` (the calls and the flow), `lib/studio/appPlaceModel.ts` (the words), `components/studio/AppPlace.tsx` (the rows and the card) and `components/studio/ShareFacts.tsx`.
 
-- Add shows the terms of `install/consent`. It reuses `ConsentBody` and `createInstallFlow`.
+Changed files: the files of SHARE-3a-2a, `lib/studio/installConsent.ts`, `components/studio/InstallWords.tsx` and `AppInstallBar.tsx`, `package-preview/page.tsx`, `AppFrame.tsx` and `build/components/ShellSheets.tsx`.
+
+- Add shows the terms of `install/consent`. It reuses `ConsentBody` and the two calls of `installConsent.ts`.
 - "Update" shows when a team or the company has an older version. It shows what the new version adds.
 - A 202 says that the install waits for a review.
 - A paused app cannot go to Everyone. Show the words of the server.
@@ -25,7 +29,13 @@ Files: the files of SHARE-3a-2a, `lib/studio/installConsent.ts`, `components/stu
 - With the flag on, hide the install button, the install panel and the IDE install. The end-date control stays.
 - With the flag off, each screen is as before.
 
-Out: a new route, a server change, the transfer, and an admin who does not own the app.
+**One fact more from the server.** Some apps read CRM records, tasks or another app. In such an app no role can change a record.
+
+- `share/check` sends `core` for each person, and `reads_apps` for the app. The package read sends `core` beside `can`.
+- The card, the read-only sentence and the card of the chat then say that only the owner can change records. They do not ask for a role.
+- These keys are new and additive. The package read sends `core` only where it sends `can`, so the roles flag gates it.
+
+Out: a new route, a change to a right or to a door, the transfer, and an admin who does not own the app.
 
 **Parity.** `DELETE .../install` gets one debt row `P-9`, with task 6863 (SHARE-3a-5) in the row.
 

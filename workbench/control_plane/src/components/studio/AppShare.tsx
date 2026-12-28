@@ -7,7 +7,7 @@
  * The reader picks a person, reads a card and presses Share. A press on Remove gives a card too. So each act has two
  * presses, and the card takes the place of the field and the list. One thing is on the screen at a time, also on a phone.
  *
- * A team and everyone in the company are facts here, in the words of the server. SHARE-3a-2b adds their controls.
+ * The teams and everyone in the company have a list and a card of their own (`AppPlace.tsx`, SHARE-3a-2b).
  *
  * This file decides nothing. `lib/studio/appShare.ts` holds the calls and the rules of an act, and
  * `lib/studio/appShareModel.ts` holds the words.
@@ -16,13 +16,15 @@
  */
 import { useEffect, useId, useRef } from "react";
 
-import Icon from "@/components/Icon";
 import AccessRow, { TOUCH } from "@/components/studio/AccessRow";
+import { type AppWords, PlacePanel, Places } from "@/components/studio/AppPlace";
+import ShareFacts from "@/components/studio/ShareFacts";
 import Button from "@/components/ui/Button";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { REFUSED_SHARE_WORDS, SIGNED_OUT_WORDS } from "@/lib/studio/appAccess";
 import { shown, subjectName } from "@/lib/studio/appAccessModel";
+import type { Place, PlaceAct } from "@/lib/studio/appPlaceModel";
 import type { ShareView, Step, Who } from "@/lib/studio/appShare";
 import {
   type Act, type Block, LIST_FAILED_WORDS, LIST_OLD_WORDS, NOT_THERE_WORDS, UNSURE_FIX_WORDS, blockOf, cardFacts, cardNotes, cardTitle, personName, personWords, sharedAlready,
@@ -37,7 +39,12 @@ export interface ShareTabProps {
   /** The roles are on. Null while that is not known. */
   rolesOn: boolean | null;
   search: (query: string) => Promise<SearchHit[]>;
+  /** The teams and everyone, for the second field. */
+  searchPlaces: (query: string) => Promise<SearchHit[]>;
+  /** What the app states of itself, for the terms of a team. */
+  app?: AppWords;
   onStart: (act: Act, who: Who) => void;
+  onPlace: (act: PlaceAct, to: Place) => void;
   onPress: () => void;
   onAgain: () => void;
   onFix: (offer: Offer) => void;
@@ -65,7 +72,7 @@ function Asked({ words, problem, button }: { words: string; problem: string | nu
 
 /** The facts of one act, in the place of the field and the list. */
 function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel }: {
-  step: Exclude<Step, { kind: "pick" | "stopped" }>; panelId: string;
+  step: Exclude<Step, { kind: "pick" | "stopped" | "place" }>; panelId: string;
 } & Pick<ShareTabProps, "view" | "rolesOn" | "onPress" | "onAgain" | "onFix" | "onCancel">) {
   const card = step.kind === "card" ? step.card : null;
   const person = card?.person ?? { name: step.who.name, email: step.who.email };
@@ -84,20 +91,7 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
       {step.kind === "refused" ? (
         <Asked words={step.words} problem={view.problem} button={null} />
       ) : null}
-      {card ? (
-        <>
-          <ul aria-label="What this changes" className="flex flex-col gap-2">
-            {/* A fact can be a gain or a loss, so its mark is neutral. A check mark beside "cannot" reads as a yes. */}
-            {cardFacts(card, rolesOn).map(({ words, warn }) => (
-              <li key={words} className="flex items-start gap-2 text-sm text-foreground">
-                <Icon name={warn ? "TriangleAlert" : "ChevronRight"} className={`mt-0.5 h-4 w-4 shrink-0 ${warn ? "text-warning" : "text-muted-foreground"}`} aria-hidden />
-                <span className="min-w-0 break-words">{words}</span>
-              </li>
-            ))}
-          </ul>
-          {cardNotes(card).map((words) => <p key={words} className="break-words text-xs text-muted-foreground">{words}</p>)}
-        </>
-      ) : null}
+      {card ? <ShareFacts facts={cardFacts(card, rolesOn)} notes={cardNotes(card)} /> : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="secondary" size="sm" className={TOUCH} disabled={view.busy} onClick={onCancel}>
           {nothing || step.kind === "refused" ? "Back" : "Cancel"}
@@ -119,7 +113,8 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
 }
 
 /** The ids of the parts that take the focus. */
-export const shareIds = (prefix: string) => ({ panel: `${prefix}-panel`, field: `${prefix}-field`, people: `${prefix}-people`, fix: `${prefix}-fix`, remove: (user: string) => `${prefix}-remove-${user}` });
+export const shareIds = (prefix: string) => ({ panel: `${prefix}-panel`, field: `${prefix}-field`, people: `${prefix}-people`, fix: `${prefix}-fix`, remove: (user: string) => `${prefix}-remove-${user}`,
+  places: `${prefix}-places`, place: `${prefix}-place`, row: (scope: string) => `${prefix}-row-${scope}` });
 
 /** The tab, from one state. It holds no call, so a test draws each state. */
 export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }) {
@@ -145,6 +140,8 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
       <section aria-label="Who has the app now" className="flex flex-col gap-1">
         <h3 className="text-sm font-semibold text-foreground">Who has the app now</h3>
         {data.words.map((w) => <p key={w} className="break-words text-sm text-foreground">{w}</p>)}
+        {/* The result of an act on a person, a team or everyone, beside the words that it changed. */}
+        {stopped === null && view.notice ? <p aria-hidden className="break-words text-sm text-success">{view.notice}</p> : null}
         {view.old ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p role="alert" className="min-w-0 flex-1 basis-48 break-words text-sm text-destructive">{LIST_OLD_WORDS}</p>
@@ -152,13 +149,16 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
           </div>
         ) : null}
       </section>
-      {step.kind !== "pick" && step.kind !== "stopped" ? (
+      {step.kind === "pick" || step.kind === "stopped" ? <Places data={data} ids={ids} mayAct={stopped === null} acts={acts} search={p.searchPlaces} onPlace={p.onPlace} /> : null}
+      {step.kind === "place" ? (
+        <PlacePanel step={step} data={data} busy={view.busy} problem={view.problem} rolesOn={p.rolesOn} panelId={ids.panel} app={p.app}
+          onPress={p.onPress} onAgain={p.onAgain} onAsk={() => p.onFix("approval")} onCancel={p.onCancel} />
+      ) : step.kind !== "pick" && step.kind !== "stopped" ? (
         <Panel step={step} view={view} rolesOn={p.rolesOn} panelId={ids.panel} onPress={p.onPress} onAgain={p.onAgain} onFix={p.onFix} onCancel={p.onCancel} />
       ) : (
         <section aria-labelledby={ids.people} className="flex flex-col gap-3">
           <h3 id={ids.people} tabIndex={-1} className="text-sm font-semibold text-foreground rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">People you share with</h3>
           {stopped !== null ? <p role={step.kind === "stopped" ? "alert" : undefined} className="break-words text-sm text-foreground">{stopped}</p> : null}
-          {stopped === null && view.notice ? <p aria-hidden className="break-words text-sm text-success">{view.notice}</p> : null}
           {stopped === null && block ? (
             <Asked words={block.words} problem={view.problem} button={block.offer ? (
               <Button id={ids.fix} type="button" variant="secondary" size="sm" className={TOUCH} loading={view.busy || (block.offer === "read" && view.reading)} onClick={() => (block.offer === "read" ? p.onReadAgain() : p.onFix(block.offer as Offer))}>{block.offer === "read" ? "Try again" : offerWords(block.offer, view)}</Button>
@@ -207,15 +207,20 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
   );
 }
 
+/** The kind of a step. A card of a place goes through its phases, and each one can take the focused button away. */
+const kindKey = (step: Step): string => (step.kind === "place" ? `place ${step.phase}` : step.kind);
+
 /**
  * The ids that can take the focus after a change of the view, the best one first, or null when the focus stays. It moves when
  * the kind of the step changes, and when an act ends: the button that the reader pressed was off while the act ran, so the
  * browser took the focus from it. `lost` says that nothing has the focus: "Try again" and the pages go off while they read.
  */
 export function focusIds(before: ShareView, now: ShareView, ids: ReturnType<typeof shareIds>, lost = false): string[] | null {
-  if (before.step.kind === now.step.kind && !(before.busy && !now.busy)) return lost && before.found && before.reading && !now.reading ? [ids.fix, ids.people] : null;
+  if (kindKey(before.step) === kindKey(now.step) && !(before.busy && !now.busy)) return lost && before.found && before.reading && !now.reading ? [ids.fix, ids.people] : null;
   if (now.step.kind !== "pick" && now.step.kind !== "stopped") return [ids.panel];
   const { step } = before;
+  // A place that is still in the list gets its Remove back. Else the field of the places.
+  if (step.kind === "place") return [...(step.act !== "add" ? [ids.row(step.to.scope)] : []), ids.place, ids.places, ids.people];
   // After a removal that worked, the button of that person goes with the next read. The field stays.
   const user = step.kind !== "pick" && step.kind !== "stopped" && step.act === "unshare" && !now.notice && now.found?.kind === "ok"
     ? now.found.data.people.find((x) => x.email === step.who.email)?.id : undefined;

@@ -33,18 +33,19 @@ import AppShare from "@/components/studio/AppShare";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
+import type { AppWords } from "@/components/studio/AppPlace";
 import Modal from "@/components/ui/Modal";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { type DirectoryEntry, fetchDirectory } from "@/lib/rooms";
 import {
   type Answer, type RolesFlow, type RolesView,
-  FIRST_VIEW, NO_DETAILS_WORDS, REFUSED_WORDS, SIGNED_OUT_WORDS, createRolesFlow, markKey, readAudience, rolesState,
+  FIRST_VIEW, GONE_WORDS, NO_DETAILS_WORDS, REFUSED_WORDS, SIGNED_OUT_WORDS, createRolesFlow, markKey, readAudience, rolesState,
 } from "@/lib/studio/appAccess";
 import {
   type Audience, type Install, type RoleEntry, type SubjectKind,
   NOT_SHARED, OPEN_TAB, PUBLISH_FIRST, PUBLISH_THEN_SHARE, ROLES_TAB, SHARE_THERE, andList, entriesOf, installHiddenWords, kindOf,
-  reachWords, roleHits, roleName, roleWords, sectionWords, shown, shownRoles, subjectName,
+  placeHits, reachWords, roleHits, roleName, roleWords, sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
 import { type ShareFlow, type ShareView, FIRST_SHARE_VIEW, createShareFlow } from "@/lib/studio/appShare";
 import { type RolesState, buttonShows, mayShareApp, rolesKnown, shareHits, showsRolesTab } from "@/lib/studio/appShareModel";
@@ -247,11 +248,23 @@ export function sharedDirectory(ask: Directory = fetchDirectory): Directory {
   };
 }
 
+/** A way that went while its roles were on the screen (SHARE-3a-2b). */
+export function WayGone({ onAgain }: { onAgain: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p role="status" className="break-words text-sm text-foreground">{WAY_GONE_WORDS}</p>
+      <Button variant="secondary" size="sm" className={TOUCH} onClick={onAgain}>Read again</Button>
+    </div>
+  );
+}
+
 /** The roles of one install, with its flow. */
-function Roles({ pkg, scope, directory, onClose, share = false, turn = 0 }: {
+function Roles({ pkg, scope, directory, onClose, share = false, turn = 0, onGone }: {
   pkg: string; scope: string; directory: Directory; onClose: () => void; share?: boolean;
   /** It moves when the reader changed the audience in the other tab, so the roles are read again. */
   turn?: number;
+  /** The way went. The window that shares reads the audience again, and this section leaves with it. */
+  onGone?: () => void;
 }) {
   const [view, setView] = useState<RolesView>(FIRST_VIEW);
   const flow = useRef<RolesFlow | null>(null);
@@ -259,6 +272,8 @@ function Roles({ pkg, scope, directory, onClose, share = false, turn = 0 }: {
   const fieldId = (role: string) => `${prefix}-${role}`;
   /** An act of the owner runs. When it ends, a control that works gets the focus. */
   const acted = useRef(false);
+  const tellGone = useRef(onGone);
+  useEffect(() => { tellGone.current = onGone; }, [onGone]);
   useEffect(() => {
     const f = createRolesFlow(pkg, scope, { onChange: setView, share });
     flow.current = f;
@@ -266,6 +281,8 @@ function Roles({ pkg, scope, directory, onClose, share = false, turn = 0 }: {
     return () => { f.dispose(); flow.current = null; };
   }, [pkg, scope, share]);
   useEffect(() => { if (turn > 0) void flow.current?.refresh(); }, [turn]);
+  const gone = share && view.phase === "stopped" && view.words === GONE_WORDS;
+  useEffect(() => { if (gone) tellGone.current?.(); }, [gone]);
   useEffect(() => {
     if (!acted.current || view.busy || view.phase === "loading") return;
     acted.current = false;
@@ -279,6 +296,8 @@ function Roles({ pkg, scope, directory, onClose, share = false, turn = 0 }: {
     acted.current = true;
     void run(flow.current);
   };
+  // The window reads who has the app now. A read that fails leaves this button, and never "Close this window".
+  if (gone) return <WayGone onAgain={() => tellGone.current?.()} />;
   return (
     <RolesSection view={view} fieldId={fieldId} share={share}
       search={async (role, query) => {
@@ -373,6 +392,7 @@ export function AppAccessDialog({ pkg, name, onClose }: { pkg: string; name: str
   );
 }
 
+export const WAY_GONE_WORDS = "The app is not shared in this way any more, so there is no role to give here.";
 const ROLES_FAILED_WORDS = "What each person can do did not load.";
 const SHARE_TABS = [{ id: "open", label: OPEN_TAB }, { id: "roles", label: ROLES_TAB }];
 
@@ -380,7 +400,7 @@ const SHARE_TABS = [{ id: "open", label: OPEN_TAB }, { id: "roles", label: ROLES
  * The window that also shares the app (SHARE-3a-2a). Each tab stays in the page while the other one shows, so a change of a
  * role that is not saved does not go away. After a share or a removal, the roles are read again.
  */
-export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: string; onClose: () => void }) {
+export function AppShareDialog({ pkg, name, onClose, app }: { pkg: string; name: string; onClose: () => void; app?: AppWords }) {
   const { access } = useAccess();
   const mayShare = mayShareApp(access);
   const [view, setView] = useState<ShareView>(FIRST_SHARE_VIEW);
@@ -416,6 +436,12 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
                 const now = flow.current?.view().found;
                 return shareHits(entries, now?.kind === "ok" ? now.data : null, access.email);
               }}
+              searchPlaces={async (query) => {
+                const entries = await directory(query);
+                const now = flow.current?.view().found;
+                return placeHits(entries, query, now?.kind === "ok" ? now.data.installs.map((i) => i.scope) : []);
+              }}
+              app={app} onPlace={(act, to) => void flow.current?.place(act, to)}
               onStart={(act, who) => void flow.current?.start(act, who)} onPress={() => void flow.current?.press()} onAgain={() => void flow.current?.again()}
               onFix={(offer) => void flow.current?.fix(offer)} onCancel={() => flow.current?.cancel()}
               onPage={(after) => void flow.current?.read(after)} onReadAgain={() => void flow.current?.read()} />
@@ -428,7 +454,7 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
           </div>
           {both && data ? (
             <div hidden={opens}>
-              <RolesPart data={data} share roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} directory={directory} onClose={onClose} share turn={view.acts} />} />
+              <RolesPart data={data} share roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} directory={directory} onClose={onClose} share turn={view.acts} onGone={() => void flow.current?.read()} />} />
             </div>
           ) : null}
         </div>
@@ -438,11 +464,11 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
 }
 
 /** The window that the button opens. */
-export const accessWindow = (share: boolean, p: { pkg: string; name: string; onClose: () => void }) =>
-  (share ? <AppShareDialog {...p} /> : <AppAccessDialog {...p} />);
+export const accessWindow = (share: boolean, { app, ...p }: { pkg: string; name: string; onClose: () => void; app?: AppWords }) =>
+  (share ? <AppShareDialog {...p} app={app} /> : <AppAccessDialog {...p} />);
 
 /** The button of the owner bar. The caller mounts it for the owner only. It shows when the roles are on. With the sharing on, it always shows. */
-export default function AppAccessButton({ pkg, name, share = SHARE_ON }: { pkg: string; name: string; share?: boolean }) {
+export default function AppAccessButton({ pkg, name, share = SHARE_ON, app }: { pkg: string; name: string; share?: boolean; app?: AppWords }) {
   /** The roles are on. Null while that is not known. */
   const [on, setOn] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
@@ -456,7 +482,7 @@ export default function AppAccessButton({ pkg, name, share = SHARE_ON }: { pkg: 
   return (
     <>
       <Button type="button" variant="secondary" size="sm" icon="Users" aria-haspopup="dialog" onClick={() => setOpen(true)}>Who can use this app</Button>
-      {open ? accessWindow(share, { pkg, name, onClose: () => setOpen(false) }) : null}
+      {open ? accessWindow(share, { pkg, name, app, onClose: () => setOpen(false) }) : null}
     </>
   );
 }
