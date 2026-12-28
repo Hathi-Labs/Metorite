@@ -32,12 +32,11 @@ export function useModal(
     const from = document.activeElement as HTMLElement | null;
     if (!d.open) d.showModal();
     // The browser starts on the first button, which is Close. A person who
-    // opened a form by keyboard then closed it with the next Enter.
-    if (first === "field") d.querySelector<HTMLElement>(FIELD)?.focus();
-    else {
-      d.tabIndex = -1;
-      d.focus();
-    }
+    // opened it by keyboard then closed it with the next Enter, and lost what
+    // it showed. With no field, the focus starts on the panel itself.
+    d.tabIndex = -1;
+    const start = () => ((first === "field" && d.querySelector<HTMLElement>(FIELD)) || d).focus();
+    start();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
       e.preventDefault();
@@ -59,7 +58,9 @@ export function useModal(
       if (gone || e.target !== d || d.open) return;
       escape.current();
       requestAnimationFrame(() => {
-        if (!gone && d.isConnected && !d.open) d.showModal();
+        if (gone || !d.isConnected || d.open) return;
+        d.showModal();
+        start();
       });
     };
     d.addEventListener("keydown", onKey);
