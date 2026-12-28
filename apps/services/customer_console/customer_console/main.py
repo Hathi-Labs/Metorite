@@ -2384,6 +2384,7 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
+        known = store.operator_by_email(conn, email) is not None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2408,7 +2409,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "operator.add",
-            {"email": email, "role": row["role"]},
+            # A second add of the same person changes nothing, so no stamp (§6).
+            {"email": email, "role": row["role"], **({"changed": False} if known else {})},
             actor=staff.audit_actor,
             target_kind="operator",
             target_id=email,

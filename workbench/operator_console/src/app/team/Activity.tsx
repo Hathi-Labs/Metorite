@@ -16,10 +16,10 @@ import {
   actIcon,
   actorChoices,
   actorWords,
+  datesCross,
   detailWords,
   emergencyKeyWarning,
   istTime,
-  moveDate,
   targetChoices,
   type ActivityRow,
   type When,
@@ -42,6 +42,7 @@ export default function Activity({
   missing,
   named,
   start = "",
+  names = {},
 }: {
   /** Only the acts that happened, read from the log and not from a list. */
   actions: string[];
@@ -53,6 +54,8 @@ export default function Activity({
   named: boolean;
   /** The target of the address, such as "tier:tier-fast": a stamp opened it. */
   start?: string;
+  /** The name of a target, such as "Fast" for the tier "tier-fast". */
+  names?: Record<string, string>;
 }) {
   /** `null`: the first page did not arrive yet. Never show that as "none". */
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
@@ -67,6 +70,7 @@ export default function Activity({
   /** The uses of the shared key. `null`: not read yet, so no line. */
   const [uses, setUses] = useState<number | null>(null);
   const turn = useRef(0);
+  const crossed = datesCross(when);
 
   const load = useCallback(
     async (next: string | null) => {
@@ -109,12 +113,19 @@ export default function Activity({
   useEffect(() => {
     setRows(null);
     setCursor(null);
+    if (crossed) {
+      // An answer that is on its way belongs to the old dates.
+      turn.current++;
+      setBusy(false);
+      setError(null);
+      return;
+    }
     void load(null);
-  }, [load]);
+  }, [load, crossed]);
 
   const now = new Date();
   const alarm = emergencyKeyWarning(named, uses);
-  const things = targetChoices(rows ?? [], target);
+  const things = targetChoices(rows ?? [], target, names);
   const kinds = Object.entries(KIND_WORDS).sort((a, b) => a[1].localeCompare(b[1]));
   const words = [...actions].sort((a, b) => actionWords(a).localeCompare(actionWords(b)));
 
@@ -186,17 +197,18 @@ export default function Activity({
               aria-label={end === "from" ? "First day" : "Last day"}
               data-tip={end === "from" ? "First day" : "Last day"}
               value={when[end]}
-              onChange={(e) => setWhen(moveDate(when, end, e.target.value))}
+              onChange={(e) => setWhen({ ...when, [end]: e.target.value })}
             />
           ))}
-        <IconButton icon="refresh" label="Newest" onClick={() => void load(null)} busy={busy} />
+        <IconButton icon="refresh" label="Newest" onClick={() => void load(null)} busy={busy} refused={crossed ? "The first day is after the last day" : null} />
         {missing.length > 0 && <Toned tone="warn">Filters not loaded: {missing.join(", ")}</Toned>}
       </Bar>
       {error && <Notice tone="danger">{error}</Notice>}
+      {crossed && <Notice tone="warn">The first day is after the last day.</Notice>}
       <Table
         label="Activity"
         cols={COLS}
-        empty={rows?.length ? null : error ? "Not loaded" : rows === null ? "Loading" : "No acts"}
+        empty={rows?.length ? null : error || crossed ? "Not loaded" : rows === null ? "Loading" : "No acts"}
       >
         {(rows ?? []).map((r) => (
           <Row key={r.id}>

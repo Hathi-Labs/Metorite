@@ -14,11 +14,12 @@ import {
   activityQuery,
   actorChoices,
   actorWords,
+  datesCross,
   detailWords,
   emergencyKeyWarning,
   istTime,
-  moveDate,
   targetChoices,
+  targetNames,
   whenWindow,
 } from "./activity";
 import { ACTION_WORDS } from "./activityWords";
@@ -117,12 +118,16 @@ describe("the filters", () => {
     expect(w("30d")).toBe("2026-11-29T00:00:00+05:30");
     expect(whenWindow({ key: "custom", from: "0002-12-01", to: "" }, late)).toEqual({ since: "", until: "" });
   });
-  it("never hold a first day after the last day", () => {
+  it("say when the first day is after the last day, and move no other day", () => {
     const w = { key: "custom", from: "2026-12-10", to: "2026-12-12" } as const;
-    expect(moveDate(w, "from", "2026-12-20")).toMatchObject({ from: "2026-12-20", to: "2026-12-20" });
-    expect(moveDate(w, "to", "2026-12-01")).toMatchObject({ from: "2026-12-01", to: "2026-12-01" });
-    expect(moveDate(w, "to", "2026-12-15")).toMatchObject({ from: "2026-12-10", to: "2026-12-15" });
-    expect(moveDate(w, "to", "")).toMatchObject({ from: "2026-12-10", to: "" });
+    expect(datesCross(w)).toBe(false);
+    expect(datesCross({ ...w, to: "2026-12-10" })).toBe(false);
+    // The "1" of "15", on the way.
+    expect(datesCross({ ...w, to: "2026-12-01" })).toBe(true);
+    expect(datesCross({ ...w, to: "" })).toBe(false);
+    expect(datesCross({ ...w, to: "0002-12-12" })).toBe(false);
+    expect(datesCross({ ...w, key: "today", to: "2026-12-01" })).toBe(false);
+    expect(code(join(SRC, "app/team/Activity.tsx"))).toContain("setWhen({ ...when, [end]: e.target.value })");
   });
   it("offer the targets of the rows, and the one that a stamp opened", () => {
     const rows = [
@@ -131,13 +136,20 @@ describe("the filters", () => {
       { target_kind: null, target_id: null, org_name: null },
       { target_kind: "new_kind", target_id: "x", org_name: null },
     ];
-    expect(targetChoices(rows, "tier:tier-old")).toEqual([
+    const names = targetNames([{ slug: "tier-fast", label: "Quick", task: "chat" }], [{ id: "0b6f2a11-bbbb", name: "Kaveri" }, { name: "No id" }]);
+    expect(targetChoices(rows, "tier:tier-old", names)).toEqual([
       { value: "org:0b6f2a11-aaaa", label: "Customer: Northwind" },
-      { value: "tier:tier-fast", label: "Tier: tier-fast" },
-      { value: "tier:tier-old", label: "Tier: tier-old" },
+      { value: "tier:tier-old", label: "Tier: Old" },
+      { value: "tier:tier-fast", label: "Tier: Quick" },
     ]);
-    expect(targetChoices(rows, "org:0b6f2a11-aaaa")[0].label).toBe("Customer: Northwind");
-    expect(targetChoices([], "tier")).toEqual([]);
+    expect(targetChoices(rows, "org:0b6f2a11-aaaa", {})[0].label).toBe("Customer: Northwind");
+    expect(targetChoices([], "tier", {})).toEqual([]);
+    const one = (target: string) => targetChoices([], target, names)[0].label;
+    expect(one("tier_rate:tier-fast/chat")).toBe("Tier price: Quick");
+    expect(one("tier_rate:tier-fast/decide")).toBe("Tier price: Fast, decide");
+    expect(one("org:0b6f2a11-bbbb")).toBe("Customer: Kaveri");
+    expect(one("model:deepseek/deepseek-v4-pro")).toBe("Model: deepseek-v4-pro");
+    expect(one("provider_key:deepseek")).toBe("Vendor key: DeepSeek");
     const page = renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing: [], named: true, start: "tier:tier-old" }));
     expect(page).toContain('<option value="tier:tier-old" selected="">');
   });
@@ -153,7 +165,7 @@ describe("the filters", () => {
   });
   it("a read that failed never says No acts", () => {
     expect(code(join(SRC, "app/team/Activity.tsx"))).toContain(
-      'empty={rows?.length ? null : error ? "Not loaded" : rows === null ? "Loading" : "No acts"}',
+      'empty={rows?.length ? null : error || crossed ? "Not loaded" : rows === null ? "Loading" : "No acts"}',
     );
   });
   it("🔴 the cursor is never kept: a short miss would become a permanent one", () => {

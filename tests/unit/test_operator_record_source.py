@@ -318,9 +318,13 @@ def _unsorted_acts(modules: list[_Module]) -> list[str]:
                 continue
             # `"a" if x else "b"` spells two acts. A try call that
             # passes its act to `_audit_try` spells none here.
-            acts = {n.value for arg in call.args for n in ast.walk(arg)
+            said = [*call.args, *(k.value for k in call.keywords if k.arg == "action")]
+            acts = {n.value for arg in said for n in ast.walk(arg)
                     if not isinstance(arg, ast.Dict | ast.Call) and isinstance(n, ast.Constant)
                     and isinstance(n.value, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", n.value)}
+            if not acts and m.said(call.func) != "_audit_try":
+                bad.append(f"{m.name}:{call.lineno} writes an act on {kind.value!r} that this fence "
+                           "cannot read. Spell the act as a string in the call.")
             for act in sorted(acts - STAMP_ACTIONS[kind.value] - UNSTAMPED_ACTIONS):
                 bad.append(f"{m.name}:{call.lineno} writes {act!r} on {kind.value!r}. Put it in "
                            "STAMP_ACTIONS if it changes the thing, or in UNSTAMPED_ACTIONS.")
@@ -332,8 +336,9 @@ def test_each_act_on_a_stamped_kind_is_sorted():
     assert STAMP_ACTIONS.keys() <= TARGET_KINDS
     assert not frozenset().union(*STAMP_ACTIONS.values()) & UNSTAMPED_ACTIONS
     assert not (bad := _unsorted_acts(_modules())), "\n".join(bad)
-    probe = _Module("main.py", "_audit(c, o, 'org.probe', {}, actor=a, target_kind='org', target_id=o)")
-    assert len(_unsorted_acts([probe])) == 1
+    for act in ("'org.probe', {}", "ACT, {}", "action='org.probe', detail={}", "action=ACT, detail={}"):
+        probe = _Module("main.py", f"_audit(c, o, {act}, actor=a, target_kind='org', target_id=o)")
+        assert len(_unsorted_acts([probe])) == 1, act
 
 
 def test_each_call_passes_an_actor_that_a_credential_made():

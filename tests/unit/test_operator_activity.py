@@ -539,7 +539,7 @@ def test_the_stamp_is_the_newest_change_of_each_target(client, eng):
     ("tier", "catalog.binding", "refused", {}),
     ("tier", "catalog.binding", "catalog.chat_try", {}),
     ("tier", "catalog.binding", "catalog.binding", {"old": {}, "new": {}, "changed": False}),
-    ("tier", "catalog.binding", "router.failover", {}),
+    ("tier", "catalog.binding", "catalog.decide_try", {}),
     ("operator", "operator.update", "operator.signin", {}),
     ("org", "org.lifecycle", "org.form_close_asked", {}),
     ("org", "org.lifecycle", "org.provision", {"changed": False}),
@@ -587,6 +587,27 @@ def test_a_real_route_sets_the_stamp(client, eng):
     assert r.status_code == 200, r.text
     [row] = _last(client, viewer, ("org_key", r.json()["prefix"])).json()["last"]
     assert row["action"] == "key.issue" and row["actor_kind"] == "breakglass"
+
+
+def test_a_second_add_of_the_same_person_sets_no_stamp(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    body = {"email": f"{_id()}@x.io".lower(), "role": "viewer"}
+    target = ("operator", body["email"])
+    assert client.post("/operators", headers=_auth(SHARED), json=body).status_code == 200
+    [first] = _last(client, viewer, target).json()["last"]
+    assert client.post("/operators", headers=_auth(SHARED), json=body).status_code == 200
+    assert _last(client, viewer, target).json()["last"] == [first]
+
+
+def test_the_target_filter_on_a_page_shows_the_uses_of_the_shared_key(client, eng):
+    from customer_console import operator_activity
+
+    _, _, viewer = _make(eng, "viewer")
+    page = ("route", _id())
+    _act(eng, page, operator_activity.BREAKGLASS_USE)
+    got = client.get("/activity", headers=_auth(viewer),
+                     params={"target_kind": "route", "target_id": page[1]}).json()["activity"]
+    assert [r["action"] for r in got] == [operator_activity.BREAKGLASS_USE]
 
 
 def test_the_org_list_gives_the_target_of_a_customer(client, eng):

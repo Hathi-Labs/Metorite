@@ -128,14 +128,6 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "operator.signin",
     "operator.signout",
     "provider.health.check",
-    "router.byok_unbilled",
-    "router.capability_missing",
-    "router.decide_unreadable",
-    "router.failover",
-    "router.unmeasured_quantity",
-    "router.unpriced_tier",
-    "router.usage_partition_failed",
-    "router.usage_unreadable",
 })
 
 #: The most targets of one ``GET /activity/last``.

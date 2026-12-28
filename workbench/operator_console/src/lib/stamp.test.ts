@@ -23,6 +23,9 @@ describe("the words", () => {
     expect(stampTip(PRIYA, NOW)).toBe("priya.nair@example.com, 25 Dec, 11:30");
     expect(whoWords({ actor: "42@example.com", actor_kind: "staff" })).toBe("42@example.com");
   });
+  it("🔴 a person of the customer never reads as our staff", () => {
+    expect(whoWords({ ...PRIYA, actor_kind: "member" })).toBe("Priya (customer)");
+  });
   it("🔴 the shared key is never a person", () => {
     const shared = { ...PRIYA, actor: "breakglass", actor_kind: "breakglass" };
     expect(whoWords(shared)).toBe("Shared token");
@@ -122,6 +125,11 @@ describe("the places of §6", () => {
     expect(live.get(screen)).toContain(`<Stamp kind="${kind}" id=`);
     expect(live.get(page)).toContain(`kind: "${kind}"`);
     expect(live.get(page)).toContain("<Stamps data={stamps}>");
+  });
+  it("asks for a tier price by the id that the Console writes", () => {
+    expect(service("main.py")).toContain('target_id=f"{req.tier}/{req.task}"');
+    expect(live.get("app/ai/page.tsx")).toContain('kind: "tier_rate", id: `${r.tier.slug}/${r.job.task}`');
+    expect(live.get("app/ai/TierDrawer.tsx")).toContain('kind="tier_rate" id={`${row.tier.slug}/${row.task}`}');
   });
   it("adds no menu entry", () => {
     expect(code(join(SRC, "lib/nav.ts"))).not.toMatch(/target=/);

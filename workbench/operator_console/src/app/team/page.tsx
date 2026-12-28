@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 
 import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations } from "@/lib/console";
+import { targetNames } from "@/lib/activity";
 import { partitionRoster } from "@/lib/format";
+import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import { targetFrom } from "@/lib/stamp";
 import Page, { Unconfigured } from "../ui/Page";
@@ -39,10 +41,12 @@ export default async function ActivityPage({ searchParams }: { searchParams: Sea
   const { target } = await searchParams;
   const start = typeof target === "string" && targetFrom(target) ? target : "";
   const deps = { authToken: session.authToken };
-  const [actions, staff, orgs] = await Promise.all([
+  const [actions, staff, orgs, catalog] = await Promise.all([
     choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
     choices(listOperators(deps), (b: { operators: { email: string }[] }) => b.operators.map((o) => o.email)),
-    choices(listOrganizations(deps), (b: { organizations: { slug: string; name: string }[] }) => b.organizations),
+    choices(listOrganizations(deps), (b: { organizations: { id?: string; slug: string; name: string }[] }) => b.organizations),
+    // Only for the names of the tiers. Without them, the filter makes a name from the id.
+    readAiCatalog(deps),
   ]);
 
   // A purged customer keeps its acts, so it stays in the filter, at the end.
@@ -57,6 +61,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Sea
         // Only a session of a person carries a token of its own (`session.ts`).
         named={session.authToken !== undefined}
         start={start}
+        names={targetNames(catalog.origin === "live" ? catalog.data.tiers : [], orgs ?? [])}
         actions={actions ?? []}
         staff={staff ?? []}
         orgs={[...named(roster), ...named(purged, ", deleted")]}

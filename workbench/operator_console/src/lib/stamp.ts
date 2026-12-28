@@ -62,7 +62,9 @@ export function whoWords(last: Pick<Last, "actor" | "actor_kind">): string {
   if (last.actor_kind === "system") return "System";
   if (last.actor_kind === "deployment") return "A server";
   const first = /^\p{L}+/u.exec(last.actor)?.[0];
-  return first ? first[0].toUpperCase() + first.slice(1) : last.actor;
+  const name = first ? first[0].toUpperCase() + first.slice(1) : last.actor;
+  // A customer renamed the company in the app. That person is none of our staff.
+  return last.actor_kind === "member" ? `${name} (customer)` : name;
 }
 
 /** "3 days ago". Days are India days. After 30 days it is the date. */

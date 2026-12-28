@@ -239,7 +239,7 @@ def prompt_cache_for_step(kwargs: dict[str, Any], model: str) -> dict[str, Any]:
         return kwargs
     try:
         return _apply(kwargs, model)
-    except Exception:  # noqa: BLE001 - a cache mark must never fail a member's turn
+    except Exception:
         _log.warning("router.prompt_cache_failed", extra={"pc_model": model}, exc_info=True)
         return kwargs
 

@@ -63,6 +63,10 @@
 .pick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .pick small { grid-column: 2 / -1; color: var(--muted); font-size: 13px; }
 
+/* The price row wraps under the tabs, and it needs air below their line. */
+@media (max-width: 600px) {
+  .credit { padding-top: 16px; }
+}
 @media (max-width: 900px) {
   .setup a, .check, .links a { min-height: 44px; }
   .more summary { padding: 12px 0; }

@@ -5424,7 +5424,8 @@ def activity_page(
     known and measured limitation (H-7).
 
     ⚠️ **The uses of the shared key are left out** unless *action* names them
-    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
+    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`), or
+    *target_kind* is ``route``, the kind of their target.
     :func:`breakglass_uses` counts them.
     """
     rows = (
@@ -5445,7 +5446,8 @@ def activity_page(
              WHERE (CAST(:actor AS TEXT) IS NULL OR a.actor = CAST(:actor AS TEXT))
                AND (CAST(:action AS TEXT) IS NULL
                     OR a.action = CAST(:action AS TEXT))
-               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden)
+               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden
+                    OR CAST(:target_kind AS TEXT) = 'route')
                AND (CAST(:org_slug AS TEXT) IS NULL
                     OR o.slug = CAST(:org_slug AS TEXT))
                AND (CAST(:target_kind AS TEXT) IS NULL

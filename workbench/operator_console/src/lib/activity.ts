@@ -2,9 +2,13 @@
 // The words of an act are in `activityWords.ts`.
 
 import { SHARED_TOKEN_WORDS, describeDetail } from "./activityWords";
+import { splitChange } from "./changeWords";
 import type { IconName } from "./icons";
 import { todayIst } from "./range";
 import { refusalTitle } from "./refusal";
+import type { Tier } from "./contract";
+import { identityLabel } from "./providers";
+import { shortModel, tierName } from "./tierTable";
 import { type Target, KIND_WORDS, targetFrom, targetKey } from "./stamp";
 
 export type ActivityRow = {
@@ -138,11 +142,10 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/;
 export function detailWords(action: string, detail: unknown, now: Date): string {
   if (action === "refused") return refusalTitle(detail);
   if (!detail || typeof detail !== "object" || Array.isArray(detail)) return describeDetail(detail);
-  return describeDetail(
-    Object.fromEntries(
-      Object.entries(detail).map(([k, v]) => [k, typeof v === "string" && INSTANT.test(v) ? istTime(v, now) : v]),
-    ),
-  );
+  const show = (v: unknown) => (typeof v === "string" && INSTANT.test(v) ? istTime(v, now) : v);
+  const { said, rest } = splitChange(detail as Record<string, unknown>, show);
+  const others = describeDetail(Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, show(v)])));
+  return [...said, ...(others ? [others] : [])].join(" · ");
 }
 
 // ── The filters ─────────────────────────────────────────────────────────────
@@ -156,27 +159,55 @@ export function actorChoices(staff: string[], rows: Pick<ActivityRow, "actor">[]
   return [...[...names].sort((a, b) => a.localeCompare(b)), SHARED_TOKEN];
 }
 
+/** The names of the things, by target: a tier and a customer by the name that
+ *  their own page uses. */
+export function targetNames(
+  tiers: Pick<Tier, "slug" | "label" | "task">[],
+  orgs: { id?: string; name: string }[],
+): Record<string, string> {
+  return Object.fromEntries([
+    ...tiers.flatMap((t) => [
+      [`tier:${t.slug}`, tierName(t)],
+      [`tier_rate:${t.slug}/${t.task}`, tierName(t)],
+    ]),
+    ...orgs.flatMap((o) => (o.id ? [[`org:${o.id}`, o.name]] : [])),
+  ]);
+}
+
 /** The targets of the target filter: the ones that the loaded rows hold, and
  *  the chosen one. A stamp opens the log on one target, and its rows can be
  *  gone after another filter. */
 export function targetChoices(
   rows: Pick<ActivityRow, "target_kind" | "target_id" | "org_name">[],
   now: string,
+  names: Record<string, string>,
 ): { value: string; label: string }[] {
   const found = new Map<string, string>();
-  const add = (t: Target, org: string | null) => found.set(targetKey(t), `${KIND_WORDS[t.kind]}: ${targetWords(t, org)}`);
-  const chosen = targetFrom(now);
-  if (chosen?.id) add(chosen as Target, null);
-  for (const r of rows) {
-    const t = targetFrom(`${r.target_kind}:${r.target_id ?? ""}`);
-    if (t?.id) add(t as Target, r.org_name);
-  }
+  const add = (raw: string, org: string | null) => {
+    const t = targetFrom(raw);
+    if (!t?.id) return;
+    const one = { kind: t.kind, id: t.id };
+    found.set(targetKey(one), `${KIND_WORDS[t.kind]}: ${names[targetKey(one)] ?? targetWords(one, org)}`);
+  };
+  add(now, null);
+  for (const r of rows) add(`${r.target_kind}:${r.target_id ?? ""}`, r.org_name);
   return [...found].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** A customer has a long id, so its name stands there when a row holds it. */
-const targetWords = (t: Target, org: string | null): string =>
-  t.kind === "org" ? (org ?? t.id.slice(0, 8)) : t.kind === "credit_price" ? "all" : t.id;
+/** A thing that the lists do not name. A raw id shows only when nothing better
+ *  is there. */
+function targetWords(t: Target, org: string | null): string {
+  if (t.kind === "org") return org ?? t.id.slice(0, 8);
+  if (t.kind === "credit_price") return "all";
+  if (t.kind === "provider_key") return identityLabel(t.id);
+  if (t.kind === "model") return shortModel(t.id);
+  if (t.kind === "tier") return tierName({ slug: t.id, label: t.id });
+  if (t.kind === "tier_rate") {
+    const [slug, task] = t.id.split("/");
+    return `${tierName({ slug, label: slug })}${task ? `, ${task}` : ""}`;
+  }
+  return t.id;
+}
 
 // ── The dates ───────────────────────────────────────────────────────────────
 
@@ -200,12 +231,13 @@ export function whenWindow(w: When, now: Date): { since: string; until: string }
   return { since: starts(nextDay(todayIst(now), -back)), until: "" };
 }
 
-/** One end of the dates moved. The other end follows, so the first day is
- *  never after the last one and a wrong pair never reads as "No acts". */
-export function moveDate(w: When, end: "from" | "to", day: string): When {
-  const next = { ...w, [end]: day };
-  if (starts(next.from) && starts(next.to) && next.from > next.to) return { ...next, from: day, to: day };
-  return next;
+/** The first day is after the last one. The page says so and reads nothing,
+ *  because "No acts" would be false.
+ *
+ *  🔴 Never move the other end instead. A browser sends a change for each digit,
+ *  so the "1" of "15" would move it, and the "5" does not move it back. */
+export function datesCross(w: When): boolean {
+  return w.key === "custom" && Boolean(starts(w.from) && starts(w.to)) && w.from > w.to;
 }
 
 export type Filters = { actor: string; action: string; org: string; target: string; when: When };
