@@ -12,13 +12,57 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+/** Another lane can hold 8199 on a shared box. */
+const PORT = Number(process.env.PORT ?? 8199);
+
 const here = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(here, "fixtures.json"), "utf8"));
+
+// The Usage tab (USG-1). One made-up customer for each state of its read, so one
+// run draws them all: /customers/<slug>?tab=usage.
+const USAGE_ORGS = [
+  ["kite-works", "Kite Works"],
+  ["lark-empty", "Lark Foods"],
+  ["wren-off", "Wren Studio"],
+  ["finch-failed", "Finch Motors"],
+].map(([slug, name]) => ({
+  slug, name, status: "active", subscription_status: "active", provider: "manual",
+  trial_ends_at: null, current_period_end: "2027-01-15T00:00:00Z", export_until: null,
+  credit_balance: "4000", mrr_paise: 1_250_000, live_keys: 1,
+  seats: [{ plan_slug: "core", purchased: 25, assigned: 14, available: 11, oversubscribed: false }],
+}));
+
+/** 200 with the counts, or the failure of this customer. */
+function usageOf(query) {
+  const slug = query.get("org_slug");
+  if (slug === "wren-off") return [404, { detail: "usage_off" }];
+  if (slug === "finch-failed") return [500, { detail: "Internal Server Error" }];
+  const span = query.get("from")
+    ? (Date.parse(query.get("to")) - Date.parse(query.get("from"))) / 86_400_000 + 1
+    : Number(query.get("days") ?? 30);
+  const last = query.get("to") ? Date.parse(query.get("to")) : Date.now();
+  const empty = slug !== "kite-works";
+  const days = Array.from({ length: span }, (_, i) => {
+    const at = new Date(last - (span - 1 - i) * 86_400_000);
+    const weekend = [0, 6].includes(at.getUTCDay());
+    return { day: at.toISOString().slice(0, 10), people: empty ? 0 : weekend ? 1 : 5 + ((i * 7) % 6),
+      unprovedCalls: empty ? 0 : 20 };
+  });
+  if (empty) return [200, { windowDays: span, people: 0, people7: 0, people30: 0, unprovedCalls: 0, days, modules: [] }];
+  return [200, {
+    windowDays: span, people: 14, people7: 11, people30: 14, unprovedCalls: span * 20, days,
+    modules: [
+      { module: "chat", people: 12, calls: 1840 }, { module: "projects", people: 9, calls: 611 },
+      { module: "custom-app", people: 6, calls: 204 }, { module: "crm", people: 4, calls: 96 },
+      { module: "email", people: 1, calls: 7 }, { module: null, people: 3, calls: 41 },
+    ],
+  }];
+}
 
 const byPath = new Map([
   ["/catalog/models", FIX["catalog/models"]],
   ["/providers/credentials", FIX["providers/credentials?include_revoked=true"]],
-  ["/orgs", FIX["orgs"]],
+  ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
   ["/activity", { activity: [], next_cursor: null }],
   ["/operators", { operators: [] }],
@@ -128,12 +172,15 @@ const byPath = new Map([
 
 createServer((req, res) => {
   const path = req.url.split("?")[0];
-  const body = byPath.get(path);
+  let body = byPath.get(path);
   res.setHeader("content-type", "application/json");
+  if (path === "/admin/usage/people") {
+    [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
+  }
   if (body === undefined) {
     res.statusCode = 404;
     res.end(JSON.stringify({ detail: `fake console has no ${path}` }));
     return;
   }
   res.end(JSON.stringify(body));
-}).listen(8199, "127.0.0.1", () => console.log("fake console on 8199"));
+}).listen(PORT, "127.0.0.1", () => console.log(`fake console on ${PORT}`));

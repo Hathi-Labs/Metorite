@@ -36,6 +36,11 @@ node e2e/visual/capture.mjs ./shots
 node e2e/visual/capture-open.mjs ./shots
 ```
 
+On a shared box, `PORT` moves the fake Console, and `BASE` names the app for
+`capture.mjs`. `CHROMIUM` names an installed browser. `ROUTES` is a list of
+paths. The Usage tab has one made-up customer for each state: `kite-works`,
+`lark-empty`, `wren-off` and `finch-failed`.
+
 Then **open the PNGs and look at them**. That is the point.
 
 `capture.mjs` walks the pages. `capture-open.mjs` clicks a control first, which

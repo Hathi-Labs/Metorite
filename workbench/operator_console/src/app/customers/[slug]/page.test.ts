@@ -12,6 +12,8 @@ vi.mock("next/headers", () => ({
 import type { CustomerMoney } from "@/lib/money";
 import People from "./People";
 import CustomerDetailPage from "./page";
+import Overview from "./Overview";
+import Usage from "./Usage";
 
 const seat = (plan_slug: string, purchased: number) => ({
   plan_slug, purchased, assigned: 1, available: purchased - 1, oversubscribed: false,
@@ -33,7 +35,14 @@ const SUMMARY = {
 
 let orgSeats: object[];
 let asked: string[];
+const USE = {
+  windowDays: 30, people: 2, people7: 1, people30: 2, unprovedCalls: 3,
+  days: [{ day: "2026-12-28", people: 2, unprovedCalls: 3 }], modules: [{ module: "crm", people: 2, calls: 9 }],
+};
+/** What the Console says to the Usage read. A throw is a lost answer. */
+let usePeople: () => Response;
 beforeEach(() => {
+  usePeople = () => new Response(JSON.stringify(USE));
   orgSeats = SUMMARY.seats;
   asked = [];
   vi.stubEnv("OPERATOR_IDENTITY_ENABLED", "true");
@@ -52,6 +61,7 @@ beforeEach(() => {
         paidCredits: "0", paidValueInr: "0", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
         costedShare: "1", lastSeen: null }] });
     }
+    if (path === "/admin/usage/people") return usePeople();
     return say({}, 404);
   });
 });
@@ -86,5 +96,39 @@ describe("the customer page", () => {
     expect(await how()).toMatch(/^₹5,000 a month/);
     orgSeats = [seat("core", 10)];
     expect(await how()).toMatch(/^10 seats × ₹500 a month/);
+  });
+});
+
+describe("the Usage tab", () => {
+  const links = (els: El[]) =>
+    (els.find((e) => Array.isArray(e.props.tabs))!.props.tabs as { label: string }[]).map((t) => t.label);
+  const saying = (status: number, body: string) => () => new Response(body, { status });
+
+  it("hands the counts of the chosen period to the tab", async () => {
+    const els = await page("usage");
+    expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
+    expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage"]);
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
+  });
+  it.each([
+    ["off", saying(404, '{"detail":"usage_off"}')],
+    ["from before the route", saying(404, '{"detail":"Not Found"}')],
+  ])("🔴 a Console that is %s gives no tab, and its address opens the overview", async (_n, answer) => {
+    usePeople = answer;
+    const els = await page("usage");
+    expect(links(els)).toEqual(["Overview", "Billing", "People"]);
+    expect(els.some((e) => e.type === Usage)).toBe(false);
+    expect(els.some((e) => e.type === Overview)).toBe(true);
+  });
+  it.each([
+    ["an error", saying(500, "{}"), "The Console answered 500."],
+    ["a page of a proxy", saying(200, "<html>"), "The answer was not readable."],
+    ["a missing count", saying(200, '{"people":2}'), "This Console does not report it."],
+    ["no answer", () => { throw new Error("reset"); }, "The Console did not answer."],
+  ])("🔴 %s keeps the tab and says so, and the rest of the page stays", async (_n, answer, error) => {
+    usePeople = answer;
+    const els = await page("usage");
+    expect(links(els)).toContain("Usage");
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: null, error });
   });
 });

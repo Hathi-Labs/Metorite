@@ -15811,6 +15811,70 @@ def admin_usage_breakdown(
     )
 
 
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: Opens the Usage reads. Default OFF.
+_OPERATOR_USAGE_ENV = "OPERATOR_USAGE"
+
+
+class AiPeopleDay(BaseModel):
+    day: str
+    people: int
+    unprovedCalls: int
+
+
+class AiPeopleModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    people: int
+    calls: int
+
+
+class AiPeopleView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+
+    windowDays: int
+    people: int
+    people7: int
+    people30: int
+    unprovedCalls: int
+    days: list[AiPeopleDay]
+    modules: list[AiPeopleModule]
+
+
+@app.get("/admin/usage/people")
+def admin_usage_people(
+    _: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+) -> AiPeopleView:
+    """How many people of one customer used AI, for each day and module.
+
+    ⚠️ Off, it answers 404 with the word ``usage_off``, before it looks at the
+    customer. The page tells that word apart from a customer that is not there
+    and from a Console with no such route.
+    """
+    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
+        raise HTTPException(status_code=404, detail="usage_off")
+    days, lo, hi = _usage_window(days, start, end)
+    with get_engine().begin() as conn:
+        use = store.ai_people(conn, org_id=_org_id(conn, org_slug), days=days, start=lo, end=hi)
+    return AiPeopleView(
+        windowDays=days,
+        people=use["people"],
+        people7=use["people7"],
+        people30=use["people30"],
+        unprovedCalls=use["unproved"],
+        days=[
+            AiPeopleDay(day=d["day"], people=d["people"], unprovedCalls=d["unproved"])
+            for d in use["days"]
+        ],
+        modules=[AiPeopleModule(**m) for m in use["modules"]],
+    )
+
+
 @app.get("/my/tiers")
 def my_tiers(_: KeyCaller) -> CustomerTierView:
     """The tiers this customer may pick, with the words they read.

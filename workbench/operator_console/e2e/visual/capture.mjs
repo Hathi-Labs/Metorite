@@ -3,7 +3,7 @@ import { chromium } from "playwright-core";
 import { mkdirSync } from "node:fs";
 
 const OUT = process.argv[2];
-const BASE = "http://localhost:3102";
+const BASE = process.env.BASE ?? "http://localhost:3102";
 mkdirSync(OUT, { recursive: true });
 
 // The console's own contexts. 1440 is the width that matters most: a row that
@@ -12,13 +12,15 @@ const CONTEXTS = [
   { name: "dark-1440", w: 1440, light: false },
   { name: "light-1440", w: 1440, light: true },
   { name: "mobile-390", w: 390, light: false },
+  { name: "mobile-light-390", w: 390, light: true },
 ];
 
 const ROUTES = process.env.ROUTES
   ? process.env.ROUTES.split(",")
   : ["/", "/forms", "/money", "/ai", "/ai/models", "/team", "/team/staff"];
 
-const browser = await chromium.launch();
+// CHROMIUM names a browser that is on the box, when the pinned one is not.
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
 const errors = [];
 
 for (const ctx of CONTEXTS) {
@@ -39,11 +41,10 @@ for (const ctx of CONTEXTS) {
   for (const route of ROUTES) {
     try {
       await page.goto(BASE + route, { waitUntil: "domcontentloaded", timeout: 60000 });
-      if (ctx.light) {
-        await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
-      }
+      // Always set it: the first theme of Aroh is light, and of Metorite dark.
+      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), ctx.light ? "light" : "dark");
       await page.waitForTimeout(2500);
-      const slug = route === "/" ? "home" : route.replace(/\//g, "_").replace(/^_/, "");
+      const slug = route === "/" ? "home" : route.replace(/[^\w-]+/g, "_").replace(/^_/, "");
       await page.screenshot({
         path: `${OUT}/${slug}__${ctx.name}.png`,
         fullPage: true,

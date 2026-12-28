@@ -1,0 +1,245 @@
+"""How many people of a customer used AI, for our staff. USG-1 (task 7034).
+
+Spec: ``project-docs/specs/operator_usage_analytics.md`` §4.1, §6 and §10 USG-1.
+
+The failure modes:
+
+  1. **The answer holds a person or the text of a customer.** An address, a
+     name, an id, or the name of an app in ``module_slug``.
+  2. **A job counts as a person.** ``member_proven`` is not TRUE on its row.
+  3. **Our own staff count as use of the customer.**
+  4. **One person counts twice**, by two spellings or in two of their own apps.
+  5. **Off and "no such customer" look alike**, so the page guesses.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import uuid
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+from tests.unit._customer_console_ladder import apply_ladder
+
+_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+r8 = pytest.mark.skipif(
+    not _URL, reason="R8 requires a REAL Postgres; set CUSTOMER_CONSOLE_DATABASE_URL"
+)
+
+TOKEN = "test-operator-token"
+OP = {"Authorization": f"Bearer {TOKEN}"}
+IST = ZoneInfo("Asia/Kolkata")
+PATH = "/admin/usage/people"
+
+
+def test_the_module_keys_are_the_shell_manifests():
+    """The Console holds a copy, so a new manifest must reach it."""
+    from customer_console.usage_keys import CUSTOM_APP, MODULE_KEYS
+
+    folder = _ROOT / "packages/acb_common/acb_common/app_manifests/shell"
+    ids = {json.loads(f.read_text(encoding="utf-8"))["id"] for f in folder.glob("*.json")}
+    assert len(ids) > 20
+    assert ids | {CUSTOM_APP} == MODULE_KEYS
+
+
+@pytest.fixture(scope="module")
+def _schema():
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+    eng.dispose()
+
+
+@pytest.fixture
+def db(_schema):
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", TOKEN)
+    monkeypatch.setenv("OPERATOR_USAGE", "1")
+    from customer_console.main import app
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def org(db) -> str:
+    slug = f"kite-{uuid.uuid4().hex[:8]}"
+    with db.begin() as c:
+        c.execute(text("INSERT INTO organization (slug, name) VALUES (:s, 'Kite Works')"),
+                  {"s": slug})
+    return slug
+
+
+def _call(db, slug: str, email: str | None, *, module: str | None = "chat",
+          proven: bool | None = True, at: datetime | None = None,
+          refused: str | None = None) -> None:
+    with db.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO usage_event (organization_id, request_id, user_email, "
+                "module_slug, member_proven, refusal_reason, created_at) "
+                "SELECT id, :r, :e, :m, :p, :f, :at FROM organization WHERE slug = :s"
+            ),
+            {"r": f"up-{uuid.uuid4().hex}", "e": email, "m": module, "p": proven,
+             "f": refused, "at": at or datetime.now(IST), "s": slug},
+        )
+
+
+def _read(client, slug: str, **params) -> dict:
+    r = client.get(PATH, headers=OP, params={"org_slug": slug, **params})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _modules(body: dict) -> dict:
+    return {m["module"]: (m["people"], m["calls"]) for m in body["modules"]}
+
+
+def _ago(days: int, hour: int = 12) -> datetime:
+    day = datetime.now(IST).date() - timedelta(days=days)
+    return datetime.combine(day, time(hour), tzinfo=IST)
+
+
+@r8
+class TestWhoCounts:
+    def test_a_proved_person_counts_one_time_in_a_day(self, client, db, org):
+        _call(db, org, f"asha@{org}.example")
+        _call(db, org, f"ASHA@{org}.example")
+        _call(db, org, f"ben@{org}.example")
+        body = _read(client, org)
+        assert body["days"][-1] == {
+            "day": datetime.now(IST).date().isoformat(), "people": 2, "unprovedCalls": 0}
+        assert (body["people"], body["people7"], body["people30"]) == (2, 2, 2)
+
+    @pytest.mark.parametrize("proven", [False, None])
+    def test_a_call_with_no_proof_is_its_own_number(self, client, db, org, proven):
+        _call(db, org, f"asha@{org}.example", proven=proven)
+        _call(db, org, None, proven=proven)
+        body = _read(client, org)
+        assert (body["people"], body["people7"], body["unprovedCalls"]) == (0, 0, 2)
+        assert body["days"][-1]["unprovedCalls"] == 2
+        assert body["modules"] == []
+
+    def test_a_proof_with_no_address_is_not_a_person(self, client, db, org):
+        _call(db, org, None, proven=True)
+        body = _read(client, org)
+        assert (body["people"], body["unprovedCalls"]) == (0, 1)
+
+    def test_a_refused_call_is_not_a_use(self, client, db, org):
+        _call(db, org, f"asha@{org}.example", refused="insufficient_credits")
+        body = _read(client, org)
+        assert (body["people"], body["unprovedCalls"]) == (0, 0)
+
+    @pytest.mark.parametrize("status", ["active", "suspended", "deactivated"])
+    def test_our_staff_do_not_count_in_any_state(self, client, db, org, status):
+        staff = f"staff-{uuid.uuid4().hex[:8]}@ours.example"
+        with db.begin() as c:
+            c.execute(text("INSERT INTO operator (email, status) VALUES (:e, :s)"),
+                      {"e": staff, "s": status})
+        _call(db, org, staff.upper())
+        _call(db, org, staff, proven=False)
+        body = _read(client, org)
+        assert (body["people"], body["people30"], body["unprovedCalls"]) == (0, 0, 0)
+        assert body["modules"] == []
+
+    def test_another_customer_is_not_in_the_answer(self, client, db, org):
+        other = f"other-{uuid.uuid4().hex[:8]}"
+        with db.begin() as c:
+            c.execute(text("INSERT INTO organization (slug, name) VALUES (:s, 'O')"),
+                      {"s": other})
+        _call(db, other, "zoe@other.example")
+        assert _read(client, org)["people30"] == 0
+
+
+@r8
+class TestTheDays:
+    def test_the_week_and_the_month_hold_today(self, client, db, org):
+        for days in (0, 6, 7, 29, 30):
+            _call(db, org, f"p{days}@{org}.example", at=_ago(days))
+        body = _read(client, org, days=7)
+        assert (body["windowDays"], len(body["days"])) == (7, 7)
+        assert (body["people"], body["people7"], body["people30"]) == (2, 2, 4)
+        assert [d["people"] for d in body["days"]] == [1, 0, 0, 0, 0, 0, 1]
+
+    def test_a_day_is_a_day_in_India(self, client, db, org):
+        ist = lambda *a: datetime(*a, tzinfo=IST)  # noqa: E731
+        _call(db, org, f"a@{org}.example", at=ist(2026, 7, 31, 23, 50))  # before
+        _call(db, org, f"b@{org}.example", at=ist(2026, 8, 1, 0, 10))
+        _call(db, org, f"c@{org}.example", at=ist(2026, 8, 2, 23, 50))
+        _call(db, org, f"d@{org}.example", at=ist(2026, 8, 3, 0, 10))  # after
+        body = _read(client, org, **{"from": "2026-08-01", "to": "2026-08-02"})
+        assert [(d["day"], d["people"]) for d in body["days"]] == [
+            ("2026-08-01", 1), ("2026-08-02", 1)]
+        # The week and the month end today, whatever period the page shows.
+        assert (body["people"], body["people7"]) == (2, 0)
+
+    def test_an_unanswerable_range_is_a_422(self, client, org):
+        r = client.get(PATH, headers=OP, params={"org_slug": org, "to": "2026-08-02"})
+        assert r.status_code == 422, r.text
+
+
+@r8
+class TestTheAnswerHoldsNoText:
+    def test_each_module_word_becomes_a_key(self, client, db, org):
+        asha, ben = f"asha@{org}.example", f"ben@{org}.example"
+        _call(db, org, asha, module="app:acme-payroll")
+        _call(db, org, asha, module="app:acme-salaries")
+        _call(db, org, ben, module="crm")
+        _call(db, org, ben, module="Secret Merger")
+        _call(db, org, asha, module=None)
+        body = _read(client, org)
+        # One person in two of their apps is one person of `custom-app`.
+        assert _modules(body) == {"custom-app": (1, 2), "crm": (1, 1), None: (2, 2)}
+        assert body["modules"][-1]["module"] is None
+
+    def test_no_address_no_name_and_no_id(self, client, db, org):
+        with db.begin() as c:
+            org_id = str(c.execute(text("SELECT id FROM organization WHERE slug = :s"),
+                                   {"s": org}).scalar_one())
+        for person in ("asha", "ben"):
+            _call(db, org, f"{person}@{org}.example", module="app:acme-payroll")
+            _call(db, org, f"{person}@{org}.example", module="Secret Merger", proven=False)
+        r = client.get(PATH, headers=OP, params={"org_slug": org})
+        assert r.json()["people"] == 2
+        raw = r.text.lower()
+        for word in ("@", "asha", "ben", "acme", "payroll", "app:", "secret", "merger",
+                     "kite", org, org_id):
+            assert word not in raw, word
+
+
+@r8
+class TestTheSwitch:
+    @pytest.mark.parametrize("value", [None, "", "0", "false", "maybe"])
+    def test_off_is_a_404_with_a_closed_word(self, client, org, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv("OPERATOR_USAGE")
+        else:
+            monkeypatch.setenv("OPERATOR_USAGE", value)
+        for slug in (org, "no-such-customer"):
+            r = client.get(PATH, headers=OP, params={"org_slug": slug})
+            assert (r.status_code, r.json()) == (404, {"detail": "usage_off"})
+
+    def test_an_absent_customer_is_another_404(self, client, _schema):
+        r = client.get(PATH, headers=OP, params={"org_slug": "no-such-customer"})
+        assert r.status_code == 404
+        assert r.json()["detail"] != "usage_off"
+
+    def test_nobody_reads_it_with_no_credential(self, client, org, monkeypatch):
+        assert client.get(PATH, params={"org_slug": org}).status_code == 401
+        monkeypatch.delenv("OPERATOR_USAGE")
+        assert client.get(PATH, params={"org_slug": org}).status_code == 401

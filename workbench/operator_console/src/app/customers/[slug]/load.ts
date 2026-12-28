@@ -17,6 +17,7 @@ import {
   readActivity,
   usageBreakdown,
   usageDaily,
+  usagePeople,
 } from "@/lib/console";
 import { staffActs, staffEmails, type StaffAct } from "@/lib/customerActs";
 import {
@@ -35,6 +36,7 @@ import {
   type OrgRow,
 } from "@/lib/format";
 import { priceFrom, type Price } from "@/lib/money";
+import { notServed, readPeopleUse, type PeopleUse } from "@/lib/peopleUse";
 import { consoleQuery, type UsageRange } from "@/lib/range";
 import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { readBreakdown, type OrgUsageRow, type OrgUsageView, type UsageBreakdown, type UsageDay } from "@/lib/usage";
@@ -66,6 +68,8 @@ export type Customer = {
   days: Got<UsageDay[]>;
   breakdown: Got<UsageBreakdown>;
   acts: Got<StaffAct[]>;
+  /** Null: this Console does not serve it, so the page has no Usage tab. */
+  peopleUse: Got<PeopleUse> | null;
 };
 
 type Res = { status: number; body: string };
@@ -94,6 +98,8 @@ export async function loadCustomer(
   // Console as `breakglass`: past the role matrix, and logged on each view.
   const d = { authToken };
   const q = consoleQuery(range);
+  // Its own catch: a new read that breaks must not take the page down.
+  const people = usagePeople(slug, d, q).catch(() => null);
   let res: Res[];
   try {
     res = await Promise.all([
@@ -133,6 +139,7 @@ export async function loadCustomer(
     return raw && (raw.length === 0 || rows.length > 0) ? rows : null;
   });
   const staff = got(staffRes, staffEmails);
+  const peopleRes = await people;
   const usage = got(usageRes, (b) => {
     const view = b as Partial<OrgUsageView>;
     return {
@@ -164,6 +171,12 @@ export async function loadCustomer(
           : staff.value === null
             ? { value: null, error: staff.error }
             : got(actRes, (b) => staffActs(b, staff.value, members.value.map((m) => m.email), now)),
+      peopleUse:
+        peopleRes === null
+          ? { value: null, error: "The Console did not answer." }
+          : notServed(peopleRes)
+            ? null
+            : got(peopleRes, readPeopleUse),
     },
     error: null,
   };

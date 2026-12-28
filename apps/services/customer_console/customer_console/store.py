@@ -16,13 +16,15 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console import usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -2172,6 +2174,111 @@ def usage_cost_by(
         key = (r.k0, r.k1) if by == "app_agent" else r.k0
         out[key] = Decimal(r.cost)
     return out
+
+
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: The served AI rows of one customer, with no address of our own staff.
+#: ``person`` is set only when the caller proved the member (045). ``module``
+#: is a key of ``usage_keys``, so the free text of ``module_slug`` ends here.
+_PROVED_AI_ROWS = """
+    SELECT u.created_at,
+           (u.created_at AT TIME ZONE :tz)::date AS day,
+           CASE WHEN u.member_proven THEN u.user_email END AS person,
+           CASE WHEN starts_with(u.module_slug, CAST(:app_prefix AS text))
+                     THEN CAST(:custom_app AS text)
+                WHEN u.module_slug = ANY(CAST(:modules AS text[]))
+                     THEN u.module_slug
+           END AS module
+    FROM usage_event u
+    WHERE u.organization_id = :org
+      AND u.refusal_reason IS NULL
+      AND u.created_at >= :start
+      AND u.created_at < :end
+      AND NOT EXISTS (SELECT 1 FROM operator o
+                      WHERE CAST(o.email AS citext) = u.user_email)
+"""
+
+
+def ai_people(
+    conn: Connection,
+    *,
+    org_id: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    """How many people of one customer used AI. **Counts only, operator-only.**
+
+    ⚠️ **It returns no address.** A person is counted in SQL, by the CITEXT
+    column, so two spellings of one address are one person.
+
+    ⚠️ **A call with no proved member is not a person.** A job makes such calls,
+    so they are a number of their own and are in no module row.
+
+    With no ``start``, the window is the last ``days`` days in India, today
+    included. ``people7`` and ``people30`` always end today.
+    """
+    tz = ZoneInfo(RANGE_TZ)
+    tomorrow = datetime.combine(
+        datetime.now(tz).date() + timedelta(days=1), datetime.min.time(), tzinfo=tz
+    )
+    lo = start or tomorrow - timedelta(days=days)
+    hi = end or tomorrow
+    fixed = {
+        "org": org_id, "tz": RANGE_TZ, "app_prefix": usage_keys.APP_SLUG_PREFIX,
+        "custom_app": usage_keys.CUSTOM_APP, "modules": sorted(usage_keys.MODULE_KEYS),
+    }
+    total = {"people": 0, "unproved": 0}
+    by_day: dict[Any, dict[str, int]] = {}
+    modules: list[dict[str, Any]] = []
+    for r in conn.execute(
+        text(
+            f"""
+            SELECT GROUPING(day) AS no_day, GROUPING(module) AS no_module, day, module,
+                   COUNT(DISTINCT person) AS people,
+                   COUNT(person) AS proved,
+                   COUNT(*) - COUNT(person) AS unproved
+            FROM ({_PROVED_AI_ROWS}) ai
+            GROUP BY GROUPING SETS ((), (day), (module))
+            """  # the fragment is a literal, and each value is a parameter
+        ),
+        {**fixed, "start": lo, "end": hi},
+    ):
+        counts = {"people": int(r.people), "unproved": int(r.unproved)}
+        if not r.no_day:
+            by_day[r.day] = counts
+        elif r.no_module:
+            total = counts
+        elif r.proved:
+            modules.append({"module": r.module, "people": counts["people"], "calls": int(r.proved)})
+    # The largest first, and Unknown last, because it is a gap and not a module.
+    modules.sort(key=lambda m: (m["module"] is None, -m["people"], -m["calls"], m["module"]))
+    recent = conn.execute(
+        text(
+            f"""
+            SELECT COUNT(DISTINCT person) FILTER (WHERE created_at >= :week) AS people7,
+                   COUNT(DISTINCT person) AS people30
+            FROM ({_PROVED_AI_ROWS}) ai
+            """
+        ),
+        {**fixed, "start": tomorrow - timedelta(days=30), "end": tomorrow,
+         "week": tomorrow - timedelta(days=7)},
+    ).one()
+    none = {"people": 0, "unproved": 0}
+    first = lo.astimezone(tz).date()
+    span = (hi.astimezone(tz).date() - first).days
+    return {
+        **total,
+        "people7": int(recent.people7),
+        "people30": int(recent.people30),
+        # Each day has a row, so a chart never draws a line over a gap.
+        "days": [
+            {"day": d.isoformat(), **by_day.get(d, none)}
+            for d in (first + timedelta(days=i) for i in range(span))
+        ],
+        "modules": modules,
+    }
 
 
 # ── The tier words a customer may see (WS-31 slice 3) ───────────────────────

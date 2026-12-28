@@ -31,6 +31,7 @@ import { loadCustomer, type Customer } from "./load";
 import Overview from "./Overview";
 import People from "./People";
 import SeatCount from "./SeatCount";
+import Usage from "./Usage";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,6 @@ export default async function CustomerPage({
 
   const { slug } = await params;
   const sp = await searchParams;
-  const tab = tabFrom(sp.tab);
   const now = new Date();
   const range = rangeFrom(sp, now);
   const { customer, error } = await loadCustomer(slug, gate.authToken, range, now);
@@ -61,7 +61,11 @@ export default async function CustomerPage({
     );
   }
 
-  const { org, usage, plans, plansError, picture, members } = customer;
+  const { org, usage, plans, plansError, picture, members, peopleUse } = customer;
+  // Off, or a Console from before it: no Usage tab, and its address opens the overview.
+  const tabs = TABS.filter((t) => t.key !== "usage" || peopleUse !== null);
+  const asked = tabFrom(sp.tab);
+  const tab = tabs.some((t) => t.key === asked) ? asked : "overview";
   // Every money figure of this customer, computed once.
   const money = usage.value?.row
     ? customerMoney({
@@ -159,7 +163,7 @@ export default async function CustomerPage({
       <Tabs
         label="Customer"
         current={tabHref(org.slug, tab, sp)}
-        tabs={TABS.map((t) => ({ href: tabHref(org.slug, t.key, sp), label: t.label }))}
+        tabs={tabs.map((t) => ({ href: tabHref(org.slug, t.key, sp), label: t.label }))}
       />
 
       {tab === "overview" && <Overview customer={customer} money={money} range={range} now={now} />}
@@ -174,6 +178,7 @@ export default async function CustomerPage({
           picture={picture}
         />
       )}
+      {tab === "usage" && peopleUse && <Usage slug={org.slug} use={peopleUse} range={range} now={now} />}
     </Page>
   );
 }

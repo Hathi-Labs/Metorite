@@ -223,6 +223,11 @@ export const usageBreakdown = (days: number, orgSlug: string, d?: Deps, rangeQ?:
     d ?? {},
   );
 
+/** How many people of one customer used AI, in counts only (USG-1). It answers
+ *  404 with `usage_off` while `OPERATOR_USAGE` is off on the Console. */
+export const usagePeople = (orgSlug: string, d: Deps, rangeQ: string) =>
+  callConsole(`/admin/usage/people?${rangeQ}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
+
 export const catalog = (d?: Deps) =>
   callConsole("/billing/catalog", { method: "GET" }, d ?? {});
 
