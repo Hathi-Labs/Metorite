@@ -98,6 +98,7 @@ STAMP_ACTIONS: Mapping[str, frozenset[str]] = {
     }),
     "org": frozenset({
         "credits.grant",
+        "org.clean_start",
         "org.lifecycle",
         "org.provision",
         "org.purge",
