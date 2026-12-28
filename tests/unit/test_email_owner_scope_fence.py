@@ -249,6 +249,12 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "read through _public_image, the same headers, and no body "
         "(test_email_signature_images_r8.py)."
     ),
+    "notify_channels": (
+        "Task 6997. Reads no email table and no mailbox. It answers four "
+        "booleans about the channels of the session member: WhatsApp and web "
+        "push. The org and the member come from the session only "
+        "(test_mail_push.py)."
+    ),
     "preview_signature": (
         "WS-17 SG-2, D-EM-65. Reads no email table and no mailbox, and writes "
         "nothing. It renders the layout and the fields of the request body "
@@ -280,6 +286,14 @@ OUTSIDE_EMAIL_READERS: dict[str, str] = {
         "user_id = that owner, skips shared mailboxes, and returns one "
         "boolean. The owner comes from the email_accounts row, never from "
         "the mail. Fence: test_calendar_mail_invites.py."
+    ),
+    "apps/services/gateway/gateway/reach/mail_push.py": (
+        "The web push of an email rule (task 6997). It reads the sender, the "
+        "subject and the time of ONE mail for the push to the owner of its "
+        "mailbox. The read runs inside tenant_session(org) under RLS, names "
+        "the organization and user_id = that owner, and skips shared "
+        "mailboxes. The send reads it again before the push goes. Fence: "
+        "test_mail_push_r8.py."
     ),
     "apps/services/gateway/gateway/kb_entities/graph.py": (
         "The WS-KG graph sweep (KG-5) runs as the graph.sweep job inside "

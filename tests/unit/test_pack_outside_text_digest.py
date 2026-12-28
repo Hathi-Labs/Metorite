@@ -130,6 +130,10 @@ OWNER_FILES: dict[str, str] = {
 #: ``False``.
 #: Task 6941 (2026-12-27): ``_card_shows_mail`` reads the head of the card with
 #: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
+#: Task 6997 (2026-12-28) gave ``create_rule`` the helper ``_notify_not_ready``.
+#: It reads three booleans of the member's own channels and answers fixed words
+#: with the name of the rule. ``_rule_acts`` gained one fixed phrase, which
+#: ``delete_rule`` and ``install_default_rules`` reach. So each stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -141,13 +145,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "5285ee1f727ebef543ab58de9c563326509644c4e58476e24bc48328c9607170",
+            "3a05ee99b2adb2e5ae44798e88fe3ac158517365905e04413506d2b5dc58e85d",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
-            "933219d8c5fa22fab532772f748520b318a058ac90878d5e1689dda90b81918f",
+            "50513ab9f2cad1cc84a78de1773aaaa61823812a411da7c72047864312f9bb9e",
         (EA, "install_default_rules"):
-            "312c92c5533db934482dbe97f7884ecfac47a7d4c78eb03720d5330ccbe12b9d",
+            "681fd9395200009e0e7b30a5a7c387d17d5ad51dab32c1426e68bd624710e0ff",
         (EA, "list_accounts"):
             "f755d9d8ed1b92f1ce742d9abef2f0f789ab3e3a023e1a4a6615aa5f6b85b8a2",
         (EA, "mark_thread_done"):
@@ -175,13 +179,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "209b8180d74d42f9239822d50a42a0ad76bda919978c28b44f2b31b54e806371",
+            "3ca82b1a068306b9620c0adf9761030afc13df572e5a3df1fee7d382015d3168",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
-            "6dc8c3c69ec07749694fbb0b9c558d6657dbcd5348afd92c4c2d091d7bb1b0b9",
+            "ea73e8a76e8dc02300bbe8a148d49b66cb75a85fd8aeffd54bff6a92a7554292",
         (EA, "install_default_rules"):
-            "75ddc5fc04653d7b63c685a105a2dc5291f5b8fe62e4ede79312bd08d093b5c9",
+            "9aa7308a17fea46d1c0e428aa5f6b04ddf37d0c5e6284dcbf969d6b2731db201",
         (EA, "list_accounts"):
             "4d64ac973019f7037b58960cf15fb5fcc340e4d11d3f53fbf26bf73eba32d06c",
         (EA, "mark_thread_done"):
