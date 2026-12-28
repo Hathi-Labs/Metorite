@@ -26,8 +26,8 @@ export default function Unrouted({ read }: { read: UnroutedSignins }) {
   const now = new Date();
   return (
     <div className={s.unrouted}>
-      <Card title="Sign-ins with no customer" end={read.recording ? "Last 14 days" : "Recording is off"} flush>
-        <Table label="Sign-ins with no customer" cols={COLS} empty={rows.length > 0 ? null : "None in 14 days"} flush>
+      <Card title="Sign-ins with no customer" end={!read.recording ? "Recording is off" : read.truncated ? "Only the newest 200" : "Kept 14 days"} flush>
+        <Table label="Sign-ins with no customer" cols={COLS} empty={rows.length > 0 ? null : "None recorded"} flush>
           {rows.map((r) => (
             <Row key={`${r.box} ${r.email}`}>
               <Cell>{r.email}</Cell>

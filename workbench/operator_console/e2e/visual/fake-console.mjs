@@ -78,8 +78,8 @@ const byPath = new Map([
   ["/activity", { activity: [], next_cursor: null }],
   ["/operators", { operators: [] }],
   // `--unrouted=off` is the state of a Console that does not record (task 711).
-  ["/signins/unrouted", flag("unrouted") === "off" ? { recording: false, signins: [] } : {
-    recording: true,
+  ["/signins/unrouted", flag("unrouted") === "off" ? { recording: false, truncated: false, signins: [] } : {
+    recording: true, truncated: false,
     signins: Array.from({ length: 7 }, (_, n) => ({
       email: n === 1 ? "a.very.long.first.and.last.name@a-long-company-name.example" : `person${n}@example.com`,
       box: n % 2 ? "aroh" : "gateway", attempts: n === 0 ? 12 : 1,

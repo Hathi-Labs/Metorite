@@ -7124,6 +7124,17 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 ),
             )
         deleted: dict[str, int] = {}
+        # Task 711. No organization id there, so it goes by the address of each
+        # member, and before `org_membership` goes.
+        deleted["unrouted_signin"] = conn.execute(
+            text(
+                "DELETE FROM unrouted_signin WHERE email IN ("
+                "SELECT ui.email FROM user_identity ui "
+                "JOIN org_membership m ON m.user_identity_id = ui.id "
+                "WHERE m.organization_id = :i)"
+            ),
+            {"i": org_id},
+        ).rowcount
         for table in _ORG_PURGE_DELETES:
             deleted[table] = conn.execute(
                 text(f"DELETE FROM {table} WHERE organization_id = :i"),
@@ -7586,6 +7597,7 @@ def _app_resolve_activates_invited() -> bool:
 #: no customer (work_plan §6 D4, `enforcement-flip`).
 _RECORD_UNROUTED_SIGNINS_ENV = "CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS"
 UNROUTED_SWEEP_EVERY_SECONDS = 3600
+_UNROUTED_LIST_MAX = 200
 
 
 def _records_unrouted_signins() -> bool:
@@ -7635,12 +7647,16 @@ def list_unrouted_signins(staff: Operator) -> dict[str, Any]:
 
     ⚠️ The address is what the box sent. Not each box proves it, so no reader
     may call it verified. ``recording`` is false while the flag is off, so an
-    empty list is not read as "nobody tried".
+    empty list is not read as "nobody tried". ``truncated`` says that more rows
+    exist, so nobody reads "not in the list" as "did not try".
     """
     with get_engine().begin() as conn:
-        rows = store.unrouted_signin_list(conn)
+        rows = store.unrouted_signin_list(conn, limit=_UNROUTED_LIST_MAX + 1)
+    truncated = len(rows) > _UNROUTED_LIST_MAX
+    rows = rows[:_UNROUTED_LIST_MAX]
     return {
         "recording": _records_unrouted_signins(),
+        "truncated": truncated,
         "signins": [
             {
                 "email": r["email"],

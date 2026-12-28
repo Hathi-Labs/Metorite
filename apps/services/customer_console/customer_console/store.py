@@ -3666,28 +3666,40 @@ def app_visible_orgs(
 #: company with the app off did MATCH a customer, and they are not in this list.
 #: It is not "holds a membership": a company on another box, or on none, is the
 #: failed sign-in that the operator must see.
+#:
+#: ⚠️ Each kind of box has its own arm, as the two reads have. An app box never
+#: reads `org_placement`, so a placement there does not help the person.
 _MATCHED_SIGNIN = """
     EXISTS (
         SELECT 1
           FROM user_identity i
           JOIN org_membership m ON m.user_identity_id = i.id
+          JOIN deployment b ON b.id = u.deployment_id
          WHERE i.email = u.email
-           AND (EXISTS (SELECT 1 FROM org_placement p
-                         WHERE p.organization_id = m.organization_id
-                           AND p.deployment_id = u.deployment_id)
-             OR EXISTS (SELECT 1 FROM org_app a
-                         WHERE a.organization_id = m.organization_id
-                           AND a.deployment_id = u.deployment_id)))
+           AND ((b.app IS NULL AND EXISTS (
+                     SELECT 1 FROM org_placement p
+                      WHERE p.organization_id = m.organization_id
+                        AND p.deployment_id = b.id))
+             OR EXISTS (
+                     SELECT 1 FROM org_app a
+                      WHERE a.organization_id = m.organization_id
+                        AND a.deployment_id = b.id AND a.app = b.app)))
 """
 
-#: How long an address of a person who is no customer stays (task 711).
+#: How long an address of a person who is no customer stays (task 711). It
+#: counts from the FIRST try, so a person who tries each day does not stay.
 UNROUTED_SIGNIN_DAYS = 14
-#: More rows than this is an attack or a fault, and nobody reads them all.
+#: For each box. More is an attack or a fault, and nobody reads them all.
 UNROUTED_SIGNIN_MAX_ROWS = 10_000
+
+
+_OLD_SIGNIN = "unrouted_signin.first_seen_at <= now() - make_interval(days => :days)"
 
 
 def unrouted_signin_note(conn: Connection, *, deployment_id: str, email: str) -> None:
     """Count one sign-in that found no customer. A matched person writes nothing.
+
+    A row that is too old starts again: the sweep can be an hour behind.
 
     ⚠️ It waits 200 ms at most for a lock: a person waits for the answer. The
     caller holds a savepoint, so a failure here cannot end the sign-in.
@@ -3702,14 +3714,18 @@ def unrouted_signin_note(conn: Connection, *, deployment_id: str, email: str) ->
                            CAST(:email AS citext) AS email) u
              WHERE NOT {_MATCHED_SIGNIN}
             ON CONFLICT (deployment_id, email) DO UPDATE
-               SET last_seen_at = now(), attempts = unrouted_signin.attempts + 1
+               SET last_seen_at = now(),
+                   attempts = CASE WHEN {_OLD_SIGNIN} THEN 1
+                                   ELSE unrouted_signin.attempts + 1 END,
+                   first_seen_at = CASE WHEN {_OLD_SIGNIN} THEN now()
+                                        ELSE unrouted_signin.first_seen_at END
             """
         ),
-        {"dep": deployment_id, "email": email},
+        {"dep": deployment_id, "email": email, "days": UNROUTED_SIGNIN_DAYS},
     )
 
 
-def unrouted_signin_list(conn: Connection, *, limit: int = 200) -> list[dict[str, Any]]:
+def unrouted_signin_list(conn: Connection, *, limit: int) -> list[dict[str, Any]]:
     """The sign-ins that found no customer, newest first."""
     return [
         dict(r)
@@ -3720,7 +3736,7 @@ def unrouted_signin_list(conn: Connection, *, limit: int = 200) -> list[dict[str
                        u.first_seen_at, u.last_seen_at, u.attempts
                   FROM unrouted_signin u
                   JOIN deployment d ON d.id = u.deployment_id
-                 WHERE u.last_seen_at > now() - make_interval(days => :days)
+                 WHERE u.first_seen_at > now() - make_interval(days => :days)
                    AND NOT {_MATCHED_SIGNIN}
                  ORDER BY u.last_seen_at DESC, u.email
                  LIMIT :limit
@@ -3732,16 +3748,23 @@ def unrouted_signin_list(conn: Connection, *, limit: int = 200) -> list[dict[str
 
 
 def unrouted_signin_sweep(conn: Connection, *, max_rows: int = UNROUTED_SIGNIN_MAX_ROWS) -> int:
-    """Delete the old rows, the matched rows and the rows above the cap."""
+    """Delete the old rows, the matched rows and the rows above the cap.
+
+    The cap is for each box, so the noise of one box deletes no row of another.
+    """
     result = conn.execute(
         text(
             f"""
             DELETE FROM unrouted_signin u
-             WHERE u.last_seen_at <= now() - make_interval(days => :days)
+             WHERE u.first_seen_at <= now() - make_interval(days => :days)
                 OR {_MATCHED_SIGNIN}
                 OR (u.deployment_id, u.email) IN (
-                    SELECT deployment_id, email FROM unrouted_signin
-                     ORDER BY last_seen_at DESC, email OFFSET :max)
+                    SELECT deployment_id, email
+                      FROM (SELECT deployment_id, email, row_number() OVER (
+                                       PARTITION BY deployment_id
+                                       ORDER BY last_seen_at DESC, email) AS place
+                              FROM unrouted_signin) ranked
+                     WHERE place > :max)
             """
         ),
         {"days": UNROUTED_SIGNIN_DAYS, "max": max_rows},

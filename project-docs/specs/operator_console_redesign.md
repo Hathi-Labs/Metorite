@@ -352,8 +352,10 @@ time and the count, so staff can answer "I cannot sign in".
 `CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS`, off by default.
 
 **What it keeps.** The address, the box, two times and a count. No name and no
-IP address. A row lives 14 days at most, and the table holds 10,000 rows at
-most. A sweeper runs each hour, also with the flag off. The 14 days are a
+IP address. A row lives 14 days at most, from the first try. The table holds
+10,000 rows at most for each box. A sweeper runs each hour, also with the flag off.
+The purge of a customer deletes the rows of its members. No act deletes one
+address on request: the row goes by itself. The 14 days are a
 proposal of the builder: the person who approves the flip decides them.
 
 **Know this before you read the list:**
@@ -364,7 +366,7 @@ proposal of the builder: the person who approves the flip decides them.
   person when the company is there.
 - The list is wider than the log line `access_request_no_matching_org`. That
   line skips a person whose mail domain belongs to a customer.
-- The count can be low, because the box keeps an answer for some time.
+- The count can be low: a write that waits more than 200 ms for a lock is lost.
 - A box that does not call resolve records nothing. Check
   `CUSTOMER_CONSOLE_RESOLVE_ENABLED` and `SIGNIN_LANDING_ENABLED` before a flip.
 
@@ -381,18 +383,21 @@ change of a sign-in answer.
    The locked case answers in less than 1 second.
 3. With the flag off, resolve writes no row.
 4. These make no row: a 403 for a closed company, a resolve by staff, and a
-   removed or suspended member or a company with the app off, on an app box.
+   removed or suspended member or a company with the app off, on an app box. A
+   company that is placed on an app box and never had the app does make a row.
 5. The list hides a person who then gets a company on that box. It keeps a
    person whose company is on another box, or on none.
-6. One sweep deletes a row of 14 days, a row of a person who got a company, and
-   each row above the cap. It does so with the flag off.
-7. A swept person does not come back when the company is purged.
-8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first. A box
-   key and a caller with no key get a refusal.
+6. One sweep deletes a row that is 14 days old, also when the person tried
+   again today. It deletes a row of a person who got a company, and each row
+   above the cap of its box. It does so with the flag off.
+7. After the purge of a company, no row holds the address of a member.
+8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first, and
+   says when more exist. A box key and a caller with no key get a refusal.
 9. After OPC-ID-9b, a person with a scope of assigned customers gets 403,
    because a row names no customer.
-10. Activity hides the block while the Console does not record and holds no row.
-    A failed read shows an error, and never an empty list.
+10. Activity hides the block while the Console does not record and holds no row,
+    and on a Console that does not have the route. Any other failed read shows an
+    error, and never an empty list.
 11. No log line of this slice holds the address.
 
 **Fences.** 1 to 8 and 11: `tests/unit/test_unrouted_signin_r8.py` (R8). 10:

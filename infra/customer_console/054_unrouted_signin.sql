@@ -7,10 +7,12 @@
 -- and the last time, and a count. It holds no name and no IP address.
 --
 -- ⚠️ It holds the address of a person who is NOT a customer. So a row lives 14
--- days at most: `main._unrouted_sweeper` deletes it, also with the flag off.
+-- days at most, from the FIRST try. `main._unrouted_sweeper` deletes it, also with
+-- the flag off. It runs each hour.
 --
--- ⚠️ No `organization_id`, because there is none. So no purge of a customer
--- reads this table. The sweeper deletes the row when the person gets a company.
+-- ⚠️ No `organization_id`, because there is none. The purge of a customer
+-- deletes the rows by the address of each member. The sweeper deletes the row
+-- when the person gets a company.
 --
 -- R6: expand only. The old code does not read it. The write is behind
 -- `CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS`, off by default.

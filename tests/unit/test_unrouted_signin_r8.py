@@ -139,7 +139,7 @@ def _org(client, *, box: str = BOX) -> dict:
 
 def _age(db, email: str, days: int) -> None:
     with db.begin() as c:
-        c.execute(text("UPDATE unrouted_signin SET last_seen_at = now() - make_interval(days => :d) "
+        c.execute(text("UPDATE unrouted_signin SET first_seen_at = now() - make_interval(days => :d) "
                        "WHERE email = :e"), {"d": days, "e": email})
 
 
@@ -297,18 +297,73 @@ def test_a_row_lives_fourteen_days(client, db, key, monkeypatch):
     assert _row(db, fresh) is not None
 
 
-def test_a_swept_person_does_not_come_back_after_a_purge(client, db, key):
+def test_a_person_who_keeps_trying_does_not_stay(client, db, key):
+    """The storage time counts from the first try, and not from the last one."""
+    email = _stranger()
+    _resolve(client, key, email)
+    _age(db, email, 13)
+    _resolve(client, key, email)
+    assert _row(db, email)["attempts"] == 2
+    _age(db, email, 14)
+    assert _listed(client, email) is None
+    # The sweep is an hour behind: a new try starts a new row, with a new time.
+    _resolve(client, key, email)
+    assert _listed(client, email)["attempts"] == 1
+    _age(db, email, 14)
+    _sweep(db)
+    assert _row(db, email) is None
+
+
+def test_the_purge_of_a_company_takes_the_address_of_each_member(client, db, key):
     org = _org(client, box=OTHER_BOX)
     _resolve(client, key, org["owner"])
+    other = _stranger()
+    _resolve(client, key, other)
     with db.begin() as c:
-        c.execute(text("UPDATE org_placement SET deployment_id = "
-                       "(SELECT id FROM deployment WHERE label = :b) "
-                       "WHERE organization_id = :o"), {"b": BOX, "o": org["id"]})
-    _sweep(db)
-    assert _row(db, org["owner"]) is None
+        c.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
+                  {"o": org["id"]})
+    r = client.post("/orgs/purge", headers=OP, json={
+        "org_slug": org["slug"], "confirm": org["slug"], "reason": "test"})
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["unrouted_signin"] == 1
+    assert _row(db, org["owner"]) is None and _row(db, other) is not None
+
+
+def test_a_company_placed_on_an_app_box_with_no_app_makes_a_row(client, db, app_box):
+    """The app box never reads the placement, so this person cannot sign in."""
     with db.begin() as c:
-        c.execute(text("DELETE FROM org_membership WHERE organization_id = :o"), {"o": org["id"]})
-    assert _listed(client, org["owner"]) is None
+        label = c.execute(text("SELECT label FROM deployment WHERE id = :d"), {"d": app_box}).scalar_one()
+    org = _org(client, box=label)
+    assert _resolve(client, _key(db, app_box), org["owner"]).json()["organizations"] == []
+    assert _listed(client, org["owner"])["box"] == label
+
+
+def test_the_cap_is_for_each_box(client, db, key):
+    from customer_console import store
+
+    mine, noise = _stranger(), [_stranger(), _stranger()]
+    _resolve(client, key, mine)
+    with db.connect() as conn:
+        conn.execute(text("INSERT INTO unrouted_signin (deployment_id, email, last_seen_at) "
+                          "SELECT id, e, now() + interval '1 day' FROM deployment, "
+                          "unnest(CAST(:e AS text[])) e WHERE label = :b"),
+                     {"e": noise, "b": OTHER_BOX})
+        conn.execute(text("UPDATE unrouted_signin SET last_seen_at = now() + interval '1 hour' "
+                          "WHERE email = :e"), {"e": mine})
+        store.unrouted_signin_sweep(conn, max_rows=1)
+        left = set(conn.execute(text("SELECT CAST(email AS text) FROM unrouted_signin")).scalars())
+        conn.rollback()
+    assert mine in left and len(left & set(noise)) == 1
+
+
+def test_the_list_says_when_more_rows_exist(client, db, key, monkeypatch):
+    from customer_console import main
+
+    for _ in range(3):
+        _resolve(client, key, _stranger())
+    monkeypatch.setattr(main, "_UNROUTED_LIST_MAX", 2)
+    body = client.get("/signins/unrouted", headers=OP).json()
+    assert (body["truncated"], len(body["signins"])) == (True, 2)
 
 
 def test_the_sweep_keeps_the_newest_rows_up_to_the_cap(client, db, key):
@@ -324,7 +379,7 @@ def test_the_sweep_keeps_the_newest_rows_up_to_the_cap(client, db, key):
                           "WHERE email = :e"), {"e": new})
         store.unrouted_signin_sweep(conn, max_rows=1)
         left = conn.execute(text("SELECT CAST(email AS text) FROM unrouted_signin")).scalars().all()
-        assert left == [new]
+        assert new in left and old not in left
     finally:
         conn.rollback()
         conn.close()
@@ -363,7 +418,7 @@ def test_the_list_is_newest_first_and_says_if_it_records(client, db, key, monkey
     _resolve(client, key, first)
     _resolve(client, key, second)
     body = client.get("/signins/unrouted", headers=OP).json()
-    assert body["recording"] is True and len(body["signins"]) <= 200
+    assert body["recording"] is True and body["truncated"] is False and len(body["signins"]) <= 200
     mails = [s["email"] for s in body["signins"]]
     assert mails.index(second) < mails.index(first)
 
