@@ -3265,8 +3265,8 @@ from the code, not from an older spec text.
 SEM-20b and SEM-20c do not wait on these facts. Their tests give a fake list
 with slug ids and meaning texts.
 
-**Why the build starts before ONT-1a (a choice of this design).** ONT-1a waits
-on CI rungs 1, 2 and 4. The hard parts of SEM-20 are the request, the checks
+**Why the build started before ONT-1a (a choice of this design).** ONT-1a then
+waited on CI rungs 1, 2 and 4. D276 released it on 2026-12-28. The hard parts of SEM-20 are the request, the checks
 and the caps, and they do not depend on the words of the list. So SEM-20b
 reads the list only through a reader seam, and its tests give a fake list.
 Until SEM-20d plugs in `company_types.py`, the production reader gives no
