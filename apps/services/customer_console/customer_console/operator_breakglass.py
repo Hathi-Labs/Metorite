@@ -105,17 +105,18 @@ def _record(
     detail: dict[str, Any],
     *,
     actor: Actor,
-    mark: str,
+    mark: str | None,
     target_kind: str,
     target_id: str,
 ) -> None:
     """Write one row for *mark* in a minute, on its OWN connection.
 
     Its own connection, because a request that ends in a refusal rolls its
-    transaction back, and the use still happened.
+    transaction back, and the use still happened. With no *mark*, each call
+    writes. ``operator_code`` writes its records here too, after the answer.
     """
-    claimed = _claim(mark)
-    if claimed is None:
+    claimed = _claim(mark) if mark is not None else None
+    if mark is not None and claimed is None:
         return
     try:
         with get_engine().begin() as conn:
@@ -133,7 +134,7 @@ def _record(
     except Exception:  # see the module note: a record never fails a request
         # Give the minute back, or a failed insert would hide the next use too.
         with _lock:
-            if _marks.get(mark) == claimed:
+            if mark is not None and _marks.get(mark) == claimed:
                 del _marks[mark]
         _log.warning("operator.record_failed %s", action, exc_info=True)
 

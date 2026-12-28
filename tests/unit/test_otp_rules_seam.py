@@ -4,8 +4,8 @@ Spec: ``project-docs/specs/operator_passkey_signin.md`` §8.1 and threat T25.
 ``acb_auth.email_otp`` runs the live sign-in of the customers on both brands,
 so this file pins each value that it had before the move.
 
-This file holds the tenant half, and threat T26: no file of the Console
-imports ``acb_auth``. OPC-PK-1b adds the numbers of the Console half.
+This file holds both halves, and threat T26: no file of the Console imports
+``acb_auth``. ``customer_console.operator_code`` is the Console half (OPC-PK-1b).
 No case needs a database.
 """
 from __future__ import annotations
@@ -183,6 +183,47 @@ def _imported_roots(tree: ast.AST) -> set[str]:
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             roots.add(node.module.split(".")[0])
     return roots
+
+
+def test_both_planes_read_one_set_of_numbers() -> None:
+    """T25. Each name that the Console holds is the OBJECT of the seam."""
+    from customer_console import operator_code
+
+    held = {n for n in (*_NUMBERS, *_FUNCTIONS) if hasattr(operator_code, n)}
+    assert held == {"SEND_WINDOW_S", "VERIFY_WINDOW_S", *_FUNCTIONS}
+    for name in held:
+        assert getattr(operator_code, name) is getattr(otp_rules, name), name
+        assert getattr(email_otp, name) is getattr(otp_rules, name), name
+
+
+def test_the_console_defines_no_number_of_its_own() -> None:
+    """No Console file binds a name of the seam, and the code store asks the seam.
+
+    The two counts of 3 and 5 stay inside ``send_allowed`` and ``try_allowed``.
+    The two windows go to the SQL as the names, so no literal can differ.
+    """
+    names = set(_NUMBERS) | _FUNCTIONS
+    files = [p for p in _CONSOLE.rglob("*.py") if "__pycache__" not in p.parts]
+    assert {p.name: _defined(_tree(p)) & names for p in files if _defined(_tree(p)) & names} == {}
+
+    tree = _tree(_CONSOLE / "operator_code.py")
+    imported = {
+        alias.name for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "acb_common.otp_rules"
+        for alias in node.names
+    }
+    assert imported == names - {"SEND_MAX_PER_WINDOW", "VERIFY_MAX_ATTEMPTS"}
+    calls = {
+        ast.unparse(node.func).split(".")[-1]: node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+    assert {"send_allowed", "try_allowed"} <= set(calls)
+    windows = {
+        name: next(ast.unparse(k.value) for k in calls[name].keywords if k.arg == "window_s")
+        for name in ("operator_code_sends", "operator_code_tries")
+    }
+    assert windows == {"operator_code_sends": "SEND_WINDOW_S",
+                       "operator_code_tries": "VERIFY_WINDOW_S"}
 
 
 def test_the_console_does_not_import_acb_auth() -> None:

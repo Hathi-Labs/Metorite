@@ -70,6 +70,7 @@ __all__ = [
     "ROLES",
     "SIGNIN_PROVIDER_ENV",
     "STATUSES",
+    "TRUTHY",
     "VIEWER",
     "AdminRefused",
     "Operator",
@@ -213,7 +214,8 @@ ADMISSION_MODE_ENV = "OPERATOR_ADMISSION_MODE"
 
 EMAIL_OTP_ENV = "OPERATOR_ALLOW_EMAIL_OTP"
 
-_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+#: Each spelling of "on". `operator_passkey_config` reads it too.
+TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 
 #: The ONE refusal an admitted-check failure produces, whatever the cause.
 #:
@@ -408,7 +410,7 @@ def email_otp_allowed(env: dict[str, str] | None = None) -> bool:
     """
     source = os.environ if env is None else env
     raw = (source.get(EMAIL_OTP_ENV) or "").strip().lower()
-    wanted = raw in _TRUTHY
+    wanted = raw in TRUTHY
     if not wanted:
         return False
     if admission_mode(env) != REGISTRY_MODE:
@@ -647,8 +649,14 @@ class BootstrapRefused(Exception):
     """The registry is not empty, so the one-time bootstrap does not apply."""
 
 
-def bootstrap(conn: Any, *, env: dict[str, str] | None = None) -> str | None:
+def bootstrap(
+    conn: Any, *, env: dict[str, str] | None = None, directory: bool = True
+) -> str | None:
     """Insert the first operator, ONCE, when the registry is empty.
+
+    *directory* is ``False`` for the sign-in with a code by mail only
+    (OPC-PK-1b). That box has no staff directory and no staff domains, and the
+    correct code proved the address. See :mod:`customer_console.operator_code`.
 
     Returns the new operator id, or ``None`` when ``OPERATOR_BOOTSTRAP_EMAIL``
     is unset. Raises :class:`BootstrapRefused` when any row already exists.
@@ -675,14 +683,15 @@ def bootstrap(conn: Any, *, env: dict[str, str] | None = None) -> str | None:
 
     # The two configuration checks bind the bootstrap too. A box that has not
     # pinned a directory must not be able to mint its first operator either.
-    staff_directory_id(env)
-    domains = staff_domains(env)
-    _, _, domain = email.partition("@")
-    if domain not in domains:
-        raise BootstrapRefused(
-            "OPERATOR_BOOTSTRAP_EMAIL is not on a domain in "
-            "OPERATOR_STAFF_DOMAINS"
-        )
+    if directory:
+        staff_directory_id(env)
+        domains = staff_domains(env)
+        _, _, domain = email.partition("@")
+        if domain not in domains:
+            raise BootstrapRefused(
+                "OPERATOR_BOOTSTRAP_EMAIL is not on a domain in "
+                "OPERATOR_STAFF_DOMAINS"
+            )
 
     if store.operator_count(conn) > 0:
         raise BootstrapRefused(

@@ -950,6 +950,9 @@ def _reset_the_operator_key_limit():
     alarm = sys.modules.get("customer_console.operator_breakglass")
     if alarm is not None:
         alarm.reset()
+    signin = sys.modules.get("customer_console.operator_code")  # OPC-PK-1b, the same reason
+    if signin is not None:
+        signin.reset()
     yield
 
 

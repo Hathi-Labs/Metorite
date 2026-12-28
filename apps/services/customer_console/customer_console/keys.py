@@ -29,6 +29,7 @@ __all__ = [
     "ENV_DEPLOYMENT",
     "ENV_DISCOUNT",
     "ENV_SESSION",
+    "ENV_SETUP",
     "KEY_REMOVED",
     "MintedKey",
     "hash_secret",
@@ -73,6 +74,10 @@ ENV_DISCOUNT = "disc"
 #: a disclosed cookie used to be a disclosed passphrase for the whole team,
 #: with nothing to revoke. This one names one person, expires, and has a row.
 ENV_SESSION = "sess"
+#: The set-up ticket's env segment, ``cc_setup_<prefix>_<secret>`` (OPC-PK-1b).
+#: A correct sign-in code gives one. ⚠️ It is NOT a session and it opens no route
+#: of the console. Only the two routes that set up a passkey take it.
+ENV_SETUP = "setup"
 _PREFIX_BYTES = 6   # 12 hex chars — enough to be unique, short enough to show
 _SECRET_BYTES = 32  # 256 bits
 
@@ -187,7 +192,7 @@ def names_another_scheme(token: str) -> bool:
     """
     return any(
         _names_env(token, env)
-        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION)
+        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_SETUP)
     )
 
 
