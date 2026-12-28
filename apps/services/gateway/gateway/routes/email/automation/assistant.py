@@ -311,6 +311,18 @@ def insights_on(row: Any) -> bool:
     return getattr(row, "insights_enabled", None) is not False
 
 
+def _insights_available() -> bool:
+    """True when Insights exists for the bound organization (task 6933).
+
+    ``EMAIL_INSIGHTS`` and its organization list, through their ONE reader.
+    The settings page draws the Insights switch only for True.
+    """
+    from gateway.routes.email.automation.insights_store import (
+        insights_enabled,
+    )
+    return insights_enabled()
+
+
 def auto_run_chosen(row: Any) -> bool:
     """True when the member chose Auto-run (task 2305, §12.3.13.7).
 
@@ -483,6 +495,8 @@ async def get_assistant_settings(
             # D-EM-76: a missing row, or a row with no stamp, reads ON. The
             # rule of ``insights_store.opt_in_sql``, read in Python.
             "insights_enabled": insights_on(row),
+            # Read-only (task 6933): False hides the Insights switch.
+            "insights_available": _insights_available(),
             # Read-only: the account's own domain, always treated as internal.
             "own_domain": own_domain,
             # Read-only (WS-17 SG-1, §23.3.9): False when this server has no
@@ -676,6 +690,7 @@ async def put_assistant_settings(
             # D-EM-76: the stored choice, which the upsert RETURNs. A body
             # with no marker changes nothing.
             "insights_enabled": insights_on(saved),
+            "insights_available": _insights_available(),
             "own_domain": own_domain,
             "signature_image_upload": _signature_upload_on(),
             # WS-17 SG-1 (D-EM-70): each link or image address that the clean

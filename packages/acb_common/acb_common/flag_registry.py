@@ -3237,6 +3237,23 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_seamless_tools.py.
     seamless_tools_orgs: str = ""
 
+    # ── Sign-in: a person with no free seat waits (WS-SGN SGN-7, task 6620,
+    #    signin_and_joining.md §3.2 and §4.5) ───────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, a sign-in with no free seat gives
+    # the code `seat-waiting`, the person reads the waiting card, and the
+    # gateway writes one row that the admins of the org read. Off, that person
+    # reads `AccessDenied` as before, and no row is written.
+    #
+    # It acts on the landing path only, so it does nothing alone. Turn it on
+    # with `SIGNIN_LANDING_ENABLED`, or before it. The one reader is `acb_auth.seat_waiting.seat_waiting_allowed`,
+    # and only the gateway reads it. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). 🔴 OWNER-ONLY on a box: it changes what a real
+    # person reads at sign-in. Read the report of §4.8 before the first flip.
+    # Fence: tests/unit/test_seat_waiting_r8.py.
+    seat_waiting_orgs: str = ""
+
     # `semantic_model_orgs` (WS-SEM SEM-7, task 3737, 2026-11-18) lists the
     # organization ids whose CRM plan takes the semantic kinds `measure`,
     # `join` and `query`, in the grammar of `crm_orgs`. Default empty means
@@ -4364,6 +4381,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
+    seat_waiting_orgs
     setup_chat_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
