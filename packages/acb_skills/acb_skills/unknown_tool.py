@@ -43,9 +43,9 @@ The org comes from that run, never from request input (R5). Fence:
 * A refusal of the loader stays for the run (task 3599). A later call of the
   same name gets the text of that try, and the loader is not asked again. So
   a model that calls the name again and again cannot spin the loader. Task 6983
-  tries again in two cases only. A pack that loaded and left may come back,
+  tries again in these cases only. A pack that loaded and left may come back,
   and ``SWAP_LIMIT`` ends that. A refusal in a step that loaded another pack
-  is not kept, because that pack may leave later.
+  or called a tool of a held pack is not kept, because room may come free.
 
 Task 6983: the FIRST call runs. MAF builds its tool map from the live list when
 it takes the calls of a model answer, and a tool that joins later does not count
