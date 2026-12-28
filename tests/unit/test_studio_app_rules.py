@@ -86,7 +86,7 @@ async def test_the_hiring_app_gives_its_rules_before_an_interview_note(gw) -> No
     ({"actions": ["find"]}, {"visit"}),
     ({"actions": ["object:note.get", "find", 7, "gone"]}, {"note", "visit"}),
     ({"actions": ["find", "object:note.create"]}, {"visit"}),  # mutation Q1 -> red
-    ({"actions": ["object:note.create"]}, set()),
+    ({"actions": ["object:note.create"]}, None),
     ({"actions": ["workflow:x"]}, None), ({"actions": []}, None), ({"actions": "find"}, None),
     ({}, None), (None, None), ("find", None)])
 def test_the_objects_that_a_skill_reads(skill, used) -> None:

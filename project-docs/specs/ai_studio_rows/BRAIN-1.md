@@ -41,10 +41,11 @@ Rung: 1 of the group. It ends in the demo of the group.
 
 12. **The rules of an app (task 6645).** The index loads no skill, so a rule of the app did not reach the chat. The Hiring app says: never tell an interview score, an offer amount or a rejection reason. With the flag on, `studio_record_list` repairs it, for an app that is installed already too:
     - Each read gives the rules of the app as `app_rules`, in a frame. Our note lets Mira use them for one thing: which values of THIS app stay out of the chat.
-    - A read of an object that the skill does not read (`studio_manifest.skill_reads`) gives the rules first and no record. Mira then calls again with `rules_read`, when the rules let her. This binds each read mode.
+    - A read of an object that the skill does not read (`studio_manifest.skill_reads`) gives the rules first and no record. Mira then calls again with `rules_read`, when the rules let her. This binds each read mode. A skill that reads no object stops no read.
+    - The records card of the web chat draws nothing for a call with `rules_read`, because its table shows each field.
     - The index keeps the name of each object. A skill lists what it does, not what is private. A shorter index hides the stock balances of the Operations app.
 
-    ⚠️ The model says `rules_read`, so this is no access rule. The member can open each of these records. The rules also bind when the member asks for the notes: Mira then says that the values are in the app. The company search and the answer of a record write give no rules. A value that must reach no model takes a `sensitivity` (SHARE-2).
+    ⚠️ The model says `rules_read`, so this is no access rule. The member can open each of these records. The rules also bind when the member asks for the notes: Mira then says that the values are in the app. The company search and the answer of a record write give no rules (task 6984). The records card still shows each field of an object that the skill reads. A value that must reach no model takes a `sensitivity` (SHARE-2).
 
 ## Not in scope
 

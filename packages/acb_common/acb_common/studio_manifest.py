@@ -351,7 +351,7 @@ def parse_uses(uses: object) -> UsesRef | None:
 
 
 def skill_reads(manifest: object) -> frozenset[str] | None:
-    """The objects that the skill of *manifest* reads, or None when the skill names no object.
+    """The objects that the skill of *manifest* reads, or None when it reads none.
     None says nothing, so a caller then stops nothing (BRAIN-1, task 6645).
 
     An item is the id of a declared action, or an ``object:<name>.<verb>`` text. A create, an
@@ -363,10 +363,8 @@ def skill_reads(manifest: object) -> frozenset[str] | None:
             if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
     refs = [parse_uses(uses.get(item, item)) for item in (listed if isinstance(listed, list) else [])
             if isinstance(item, str)]
-    found = [r for r in refs if r is not None and r.source == "object"]
-    if not found:
-        return None
-    return frozenset(str(r.object) for r in found if r.op not in ("create", "update", "delete"))
+    return frozenset(str(r.object) for r in refs if r is not None and r.source == "object"
+                     and r.op not in ("create", "update", "delete")) or None
 
 
 @dataclass(frozen=True)
