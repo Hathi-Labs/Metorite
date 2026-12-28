@@ -8198,19 +8198,28 @@ and one thing that cannot be written until a second person exists.
 > misread the ticket.
 > **(g)** rotating that token after an incident — `secrets`.
 > **Extended 2026-12-28 for D278, the passkey sign-in (`specs/operator_passkey_signin.md` §16).**
-> Seven more acts are **OWNER-GATE**. Refuse each one by name.
+> Ten more acts are **OWNER-GATE**. Refuse each one by name.
 > **(h)** The flip of `OPERATOR_PASSKEY_SIGNIN` on a box: `enforcement-flip`.
 > **(i)** A value of that sign-in on a box: the origin, the brand name, the sender, the
-> mail transport, the first admin and the set-up window. This is `env-write`.
+> mail transport and the first admin. This is `env-write`.
 > **(j)** The secrets `OPERATOR_CODE_SECRET` and the mail key: `secrets`. A person adds each value.
 > **(k)** The first mail to a real person from the Console of a box.
 > **(l)** A reset of the passkeys of a real person, and an add of a real person: a staff write.
 > **(m)** The merge of OPC-PK-3a. It removes the direct Google sign-in of the operator console.
 > **(n)** The merge of OPC-PK-3b. It removes the Supabase sign-in of the operator console.
-> ⚠️ **The dated grant of `.claude/OWNER_GRANTS.md` does not cover (h) to (n).** Each one
+> **(o)** The merge of OPC-PK-2d. It adds a `header_up` line to the operator site of
+> `deploy/hostinger/caddy/Caddyfile`. That is gate (a) of the Caddy entry of this section.
+> `tests/unit/test_caddy_auth_gate.py` fails until Vijay writes the
+> `CADDY-AUTH-APPROVED` line. The next release restarts Caddy, so this slice is not dark.
+> **(p)** The restart of Caddy with that line on a box, and the check of the client
+> address after it: `deploy`.
+> **(q)** A fixed host and `aroh-tls=acme` on the Aroh test stack: `deploy`, and a DNS record.
+> Acts (c), (d), (e) and (f) above cover the other rows of §16 of that spec.
+> ⚠️ **The dated grant of `.claude/OWNER_GRANTS.md` does not cover (h) to (q).** Each one
 > needs a yes on the task from the owner of that console. Ishaan says yes for the Aroh
-> console. Vijay says yes for the Metorite console, and only Vijay says yes to (n).
-> Building the slices OPC-PK-1a to OPC-PK-2c is **AGENT-SAFE**.
+> console. Vijay says yes for the Metorite console, and only Vijay says yes to (n) and (o).
+> Building the slices OPC-PK-1a to OPC-PK-2c is **AGENT-SAFE**. An agent can build the
+> branch of OPC-PK-2d. It does not merge it.
 > An agent asked to "give the team logins" must **build CP-12a…g behind the flag, leave
 > the flag OFF, and stop.**
 

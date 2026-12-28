@@ -505,7 +505,7 @@ does not name.
 OpenID Connect, not Identity Platform. **Ships dark.**
 
 ⛔ **D278, 2026-12-28.** This token source cannot admit the Aroh staff (§3a).
-Slice OPC-PK-3 of `operator_passkey_signin.md` removes it. Do not turn it on.
+Slice OPC-PK-3a of `operator_passkey_signin.md` removes it. Do not turn it on.
 
 **The setting.** `OPERATOR_TOKEN_SOURCE` picks where the sign-in token comes
 from. It has two values:
