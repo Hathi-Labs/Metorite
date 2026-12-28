@@ -1726,11 +1726,11 @@ def test_a_sign_before_the_shape_of_a_key_does_not_lose_the_record(client, eng, 
 
 
 @needs_db
-@pytest.mark.parametrize("path", ["connect", "adopt"])
-def test_a_refusal_that_cuts_the_typed_text_keeps_no_part_of_a_secret(client, eng, path):
+@pytest.mark.parametrize(("path", "body"), [
+    ("connect", {"secret": "x" * 30}), ("adopt", {"models": [{"id": "m"}]})])
+def test_a_refusal_that_cuts_the_typed_text_keeps_no_part_of_a_secret(client, eng, path, body):
     secret = split_key(mint_key().token)[1]
-    r = client.post(f"/catalog/providers/{secret}/{path}", headers=KEY,
-                    json={"secret": "x" * 30, "models": []})
+    r = client.post(f"/catalog/providers/{secret}/{path}", headers=KEY, json=body)
     assert r.status_code == 400, r.text
     said = json.dumps([r["detail"] for r in _rows(eng)])
     assert secret[:20] not in said and "Metorite has no provider '[key]'" in said
@@ -1777,7 +1777,8 @@ def test_the_writer_removes_a_whole_key_from_each_field(eng):
              "prefix": prefix},
             actor=Actor("system", "system"), target_id=f"{'x' * 480}{token}")
         write_audit(conn, None, "seed2", {}, actor=Actor("system", "system"), target_id=model)
-    first, second = _rows(eng)
+    # One transaction gives both rows one time, so read each by its name.
+    [first], [second] = _rows(eng, "action = 'seed'"), _rows(eng, "action = 'seed2'")
     assert first["detail"] == {
         "label": 'a\n[key]\n"b"', "deep": [{"x": "[key]"}], "model": model, "prefix": prefix}
     assert first["target_id"] == f"{'x' * 480}[key]"
