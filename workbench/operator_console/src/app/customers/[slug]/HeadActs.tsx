@@ -25,11 +25,13 @@ import {
   type CreditForm,
   type CreditKind,
 } from "@/lib/customerForms";
+import { productName } from "@/lib/brand";
 import { canActivate, formatPaise, TOMBSTONE_RE, type CatalogPlan } from "@/lib/format";
 import { headActs, type HeadAct } from "@/lib/lifecycle";
 import { refusedBy } from "@/lib/memberRemove";
 import { formatInr, type Price } from "@/lib/money";
 import { renameBlocked } from "@/lib/orgRename";
+import { planLabel } from "@/lib/seatAssign";
 import { send } from "@/lib/send";
 import styles from "../../customers.module.css";
 import { Acts, Button, IconButton } from "../../ui/Button";
@@ -212,12 +214,12 @@ function PlanDialog({
             <SelectField label="Plan" value={form.plan} onChange={set("plan")}>
               {plans.map((p) => (
                 <option key={p.slug} value={p.slug}>
-                  {p.name}, {formatPaise(p.price_paise)} a seat
+                  {planLabel(p, productName())}, {formatPaise(p.price_paise)} a seat
                 </option>
               ))}
             </SelectField>
           )}
-          <Field label="Seats" type="number" min={1} value={form.seats} onChange={set("seats")} />
+          <Field label="Seats" hint="Added to the seats they have" type="number" min={1} value={form.seats} onChange={set("seats")} />
           <Field label="Credits" hint="Optional" inputMode="decimal" value={form.credits} onChange={set("credits")} />
           <Field label="Payment reference" hint="Optional" value={form.reference} onChange={set("reference")} />
         </>

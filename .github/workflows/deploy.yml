@@ -2333,7 +2333,13 @@ jobs:
             done
             # A teardown flake after the smoke passed is still a pass.
             if grep -qF "$SMOKE_DONE" /tmp/smoke.log; then
-              echo "✅ Chat saves on production."
+              # Task 6936: a save is not an answer. Name what was checked.
+              if grep -q '^ok   T3 ' /tmp/smoke.log; then
+                echo "✅ Chat saves on production, and one real model turn answered."
+              else
+                echo "✅ Chat saves on production. ⚠️ No model turn ran, so chat ANSWERS were NOT checked."
+                echo "::warning title=Chat answers not checked::No model turn ran in this release smoke. Chat saves, but nobody checked that chat answers."
+              fi
               exit 0
             fi
             # ⚠️ A STEP FAILED, and then ssh dropped. The log holds the smoke's

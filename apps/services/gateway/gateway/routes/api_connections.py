@@ -1211,7 +1211,10 @@ class ChatConnection:
     reconnect. Such a row gets no tool and one fixed brief line. ``ops`` are
     the op names that the model may see (class A while writes are off).
     ``first_party`` is True for a T1 template (``api.is_first_party``). It
-    holds no host, no client id and no credential."""
+    holds no host, no client id and no credential. FLOW-5: ``reasons`` are
+    the codes of ``connect.attention``, and ``connect_href`` is the deep link
+    of ``connect.connect_href``, or "" for an API with no sign-in in the
+    console."""
 
     name: str
     label: str
@@ -1219,6 +1222,8 @@ class ChatConnection:
     ops: tuple[str, ...]
     usable: bool
     first_party: bool
+    reasons: tuple[str, ...] = ()
+    connect_href: str = ""
 
 
 async def chat_connections(user: Caller) -> list[ChatConnection]:
@@ -1256,6 +1261,9 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
             ops=tuple(op.name for op in template.operations
                       if _visible_op(template, op.name) is not None),
             usable=usable, first_party=api_templates.is_first_party(template),
+            reasons=connect.attention(row.status, row.last_error, template,
+                                      row.provider_meta, row.scopes).reasons,
+            connect_href=connect.connect_href(name),
         ))
     return out
 

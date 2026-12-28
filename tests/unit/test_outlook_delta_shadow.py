@@ -157,6 +157,7 @@ class _Graph:
         self.list_fails = False
         self.children: dict[str, dict[str, str]] = {}
         self.child_fail: set[str] = set()
+        self.child_status = 503
         self.token_status: int | None = None
         self.on_round: Callable[[str], None] | None = None
         self.requests: list[httpx.Request] = []
@@ -207,7 +208,7 @@ class _Graph:
         parts = path.split("/")
         if len(parts) == 6 and parts[3] == "mailFolders" and parts[5] == "childFolders":
             if parts[4] in self.child_fail:
-                return httpx.Response(503, json={"error": {"code": "busy"}})
+                return httpx.Response(self.child_status, json={"error": {"code": "busy"}})
             return httpx.Response(200, json={
                 "value": self._folders(self.children.get(parts[4], {}))})
         if len(parts) in (6, 7) and parts[3] == "mailFolders" and parts[5] == "messages":
@@ -1327,3 +1328,76 @@ async def test_a_deep_sync_runs_no_delta(wire) -> None:
     res = await _poll(None, deep=True)
     assert graph.delta_requests() == []
     assert res.new_history_id is None and res.delta_report is None
+
+
+@pytest.mark.parametrize(("status", "missed"), [(503, True), (403, False)])
+async def test_a_failed_subtree_is_no_good_sync_and_a_refused_one_is(
+    wire, status, missed,
+) -> None:
+    """Task 6952. A nested folder that the list left out for a short fault
+    keeps the watermark, and it stops an import. A 403 stays the same for each
+    read, so it skips the subtree, as it does for one folder."""
+    graph = wire(_Graph(user={"uf-a": "Projects"}))
+    graph.add_folder("uf-n", "Nested", parent="uf-a")
+    _mailbox(graph)
+    graph.child_fail.add("uf-a")
+    graph.child_status = status
+
+    result = await _provider().sync_messages()
+
+    assert result.catch_up_incomplete is missed
+    assert result.catch_up_folders == (["your own folders"] if missed else [])
+    if missed:
+        with pytest.raises(RuntimeError, match="list of your folders"):
+            await _provider()._user_sweep_folders()
+    else:
+        assert [f for f, _ in await _provider()._user_sweep_folders()] == ["uf-a"]
+
+
+@pytest.mark.parametrize(("sync", "waits"), [(True, [1.0]), (False, [])])
+async def test_a_throttled_subtree_waits_only_in_a_sync(
+    wire, monkeypatch, sync, waits,
+) -> None:
+    """Task 6952. A sync waits before the second try. The folder list of a
+    member does not, so the page stays fast."""
+    graph = wire(_Graph(user={"uf-a": "Projects"}))
+    graph.add_folder("uf-n", "Nested", parent="uf-a")
+    graph.child_fail.add("uf-a")
+    slept: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(outlook.asyncio, "sleep", _sleep)
+    box = _provider()
+    await (box._user_sweep_folder_list() if sync else box.list_folders())
+    assert slept == waits
+
+
+async def test_the_waits_of_one_list_have_one_budget(wire, monkeypatch) -> None:
+    """The budget covers the second try of the whole list too."""
+    slept: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(outlook.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(outlook, "_LIST_WAIT_SECS", 2.5)
+    graph = wire(_Graph(user={f"uf-{n}": f"Folder {n}" for n in range(5)}))
+    for n in range(5):
+        graph.add_folder(f"uf-{n}-n", "Nested", parent=f"uf-{n}")
+        graph.child_fail.add(f"uf-{n}")
+    box = _provider()
+    plain, calls = box.list_folders, []
+
+    async def _busy_once() -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.HTTPStatusError(
+                "busy", request=httpx.Request("GET", "https://graph.test/"),
+                response=httpx.Response(503))
+        return await plain()
+
+    box.list_folders = _busy_once  # type: ignore[method-assign]
+    await box._user_sweep_folder_list()
+    assert slept == [1.0, 1.0, 0.5] and box._list_wait_left == 0.0

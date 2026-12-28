@@ -45,9 +45,10 @@ describe("a control that refuses says why", () => {
     // A greyed control with no reason reads as broken, not as refusing.
     // `disabled={busy}` alone is exempt: an in-flight spinner explains itself.
     const bare: string[] = [];
+    let seen = 0;
     for (const page of PAGES) {
       for (const [name, src] of sourcesFor(page)) {
-        const re = /<button\b((?:[^>"]|"[^"]*"|\{[^}]*\})*?)>/g;
+        const re = /<(?:button|Button)\b((?:[^>"]|"[^"]*"|\{[^}]*\})*?)>/g;
         let m: RegExpExecArray | null;
         while ((m = re.exec(src)) !== null) {
           const attrs = m[1];
@@ -64,12 +65,17 @@ describe("a control that refuses says why", () => {
             .replace(/[!=]==?\s*null/g, "")
             .replace(/[()|!&\s]/g, "");
           if (residue === "") continue;
-          if (!attrs.includes("title=")) bare.push(`${page}/${name}: ${cond}`);
+          seen += 1;
+          // A wrapper can carry the reason, as "Test" in the tier drawer does.
+          const wrapped = src.slice(Math.max(0, m.index - 160), m.index).includes("data-tip=");
+          if (!attrs.includes("title=") && !wrapped) bare.push(`${page}/${name}: ${cond}`);
         }
       }
     }
     expect(bare, `disabled with no reason given:\n  ${bare.join("\n  ")}`).toEqual(
       [],
     );
+    // The scan must find controls, or it proves nothing.
+    expect(seen).toBeGreaterThan(3);
   });
 });
