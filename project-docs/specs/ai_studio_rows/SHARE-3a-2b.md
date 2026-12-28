@@ -33,9 +33,12 @@ Changed files: the files of SHARE-3a-2a, `lib/studio/installConsent.ts`, `compon
 
 - `share/check` sends `core` for each person, and `reads_apps` for the app. The package read sends `core` beside `can`.
 - The card, the read-only sentence and the card of the chat then say that only the owner can change records. They do not ask for a role.
+- A viewer with no role costs no extra read. So the page knows only the CRM records and the tasks of the installed version. For a read of another app, the page still asks for a role.
 - These keys are new and additive. The package read sends `core` only where it sends `can`, so the roles flag gates it.
 
 Out: a new route, a change to a right or to a door, the transfer, and an admin who does not own the app.
+
+**Known limit.** A removal also deletes the values in fields that the app adds to tasks or CRM records (`package_field_value`). No screen writes these values today. The slice that adds such a screen must add the sentence to this card.
 
 **Parity.** `DELETE .../install` gets one debt row `P-9`, with task 6863 (SHARE-3a-5) in the row.
 

@@ -178,7 +178,12 @@ export function createPlaceFlow(pkg: string, host: PlaceHost): PlaceFlow {
     if (out.kind === "installed") return host.done(placeDoneWords(act, to, out.version));
     if (out.kind === "pending") return patch({ phase: "waits", words: pendingWords(act, to, now.answer?.version ?? null) });
     if (out.kind === "changed") {
-      if (now.phase === "gone") return host.stop(NOT_THERE_WORDS);
+      if (now.phase === "gone") {
+        // The new terms did not come. One more read says why: a team that went is no app that went.
+        const read = await install?.load();
+        if (mine !== job) return;
+        return read?.kind === "hidden" ? refuse(read.why, act) : patch({ phase: "again", words: CHECK_FAILED_WORDS });
+      }
       return now.changed ? patch({ answer: now.answer, version: now.answer?.version ?? null, words: MOVED_WORDS }) : patch({ phase: "again", words: CHECK_FAILED_WORDS });
     }
     if (out.status === 0 || out.status >= 500) return settle(act, to);

@@ -47,8 +47,18 @@ const FRONT = "another_install_in_front";
 /** The ways of the list: everyone, then each team. */
 export const placesOf = (a: Pick<Audience, "installs">): Install[] => a.installs.filter((i) => i.kind !== "private").sort((x, y) => Number(y.kind === "org") - Number(x.kind === "org"));
 const orgOf = (a: Pick<Audience, "installs">): Install | undefined => a.installs.find((i) => i.kind === "org");
-/** Does everyone have the app now, so that a team changes nothing? */
-const allFirst = (a: Pick<Audience, "installs">): boolean => orgOf(a)?.hidden === null;
+/**
+ * A pause of the app hides each other reason but `team_gone`, so in a paused app the server does not say which way is in
+ * front. The order is then the one of after the pause. An end date that passed still counts, and only the date tells it.
+ */
+const waitsForPause = (i: Install): boolean => i.hidden === "app_paused" && !(i.endsAt !== null && Date.parse(i.endsAt) <= Date.now());
+/** Does everyone have the app, now or after the pause, so that a team changes nothing? */
+const allFirst = (a: Pick<Audience, "installs">): boolean => {
+  const org = orgOf(a);
+  return org !== undefined && (org.hidden === null || waitsForPause(org));
+};
+/** Does this way count again when everyone has the app no more? */
+const isBehind = (i: Install): boolean => i.hidden === FRONT || waitsForPause(i);
 
 /**
  * The ways whose roles the card must name, before the flow reads them. Everyone comes before each team and each share. A
@@ -59,7 +69,7 @@ export function waysToRead(act: PlaceAct, p: Place, a: Pick<Audience, "installs"
   const own = a.installs.filter((i) => i.scope === p.scope);
   const others = a.installs.filter((i) => i.scope !== p.scope);
   if (act === "add") return isAll(p) ? others : others.filter((i) => i.kind === "private");
-  return [...own, ...(isAll(p) ? others.filter((i) => i.hidden === FRONT) : [])];
+  return [...own, ...(isAll(p) ? others.filter(isBehind) : [])];
 }
 
 /** The roles that somebody has in one way. */
@@ -107,13 +117,20 @@ function removeFacts(p: Place, a: Audience, f: PlaceFacts): Fact[] {
   else if (!isAll(p) && allFirst(a)) out.push({ words: "Everyone in the company has the app, so the people of this team keep it." });
   else out.push({ words: `${isAll(p) ? "People" : "People of this team"} who have the app in no other way cannot open it any more.`, warn: true });
   if (isAll(p)) {
-    for (const i of a.installs.filter((x) => x.kind === "group" && x.hidden === FRONT)) {
+    const again = a.paused ? "again after the pause" : "again";
+    const teams = a.installs.filter((x) => x.kind === "group" && isBehind(x));
+    for (const i of teams) {
       const roles = f.ways.find((w) => w.scope === i.scope)?.roles ?? [];
       const at = i.older && i.version !== null ? `, at version ${i.version}` : "";
-      out.push({ words: `${placeLabel(i)} has the app in its own way again${at}${f.rolesOn !== true ? "" : roles.length > 0 ? `, with ${rolesText(roles)}` : ", with no roles"}.` });
+      out.push({ words: `${placeLabel(i)} has the app in its own way ${again}${at}${f.rolesOn !== true ? "" : roles.length > 0 ? `, with ${rolesText(roles)}` : ", with no roles"}.` });
     }
     const share = f.ways.find((w) => w.scope === "private");
-    if (a.people.length + a.peopleMore > 0) out.push({ words: `The people you share with keep the app from your share${f.rolesOn === true && share && share.roles.length > 0 ? `, with ${rolesText(share.roles)}` : ""}.` });
+    if (a.people.length + a.peopleMore > 0 && a.installs.some((x) => x.kind === "private" && isBehind(x))) {
+      const as = f.rolesOn === true && share && share.roles.length > 0 ? `, with ${rolesText(share.roles)}` : "";
+      // A team comes before a share, so a person of a team gets the app, and the roles, from the team.
+      out.push({ words: teams.length === 0 ? `The people you share with keep the app from your share${as}.`
+        : `The people you share with who are in no team with the app keep it from your share${as}. The others get the app through their team${f.rolesOn === true ? ", with the roles of the team only" : ""}.` });
+    }
   }
   const mine = f.ways.find((w) => w.scope === p.scope)?.roles ?? [];
   if (f.rolesOn === true && mine.length > 0) out.push({ words: `The list of ${rolesText(mine)} here goes too. A new share does not bring it back.`, warn: true });

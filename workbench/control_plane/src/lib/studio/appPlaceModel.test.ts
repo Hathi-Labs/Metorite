@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import real from "./__fixtures__/appShare.json";
 import { type Audience, type Install, parseAudience, placeHits } from "./appAccessModel";
-import { type PlaceFacts, mayUpdate, pendingWords, placeFacts, placeNotes, placeRowWords, placeTitle, placesOf } from "./appPlaceModel";
+import { type PlaceFacts, mayUpdate, pendingWords, placeFacts, placeNotes, placeRowWords, placeTitle, placesOf, waysToRead } from "./appPlaceModel";
 import { READS_APPS_LINE } from "./appShareModel";
 import type { ConsentAnswer } from "./installConsent";
 
@@ -40,6 +40,15 @@ describe("an add", () => {
     expect(words).toContain("this changes nothing for the team now");
     expect(words).not.toContain("role");
   });
+  it("in a paused app Everyone still comes first, so a team stops no role", () => {
+    const off = { hidden: "app_paused" };
+    const words = say(placeFacts("add", TEAM, aud([install("org", off), install("private", off)], { paused: true }), facts({ ways: [{ scope: "private", name: "You", roles: ["manager"] }] })));
+    expect(words).toContain("The app is paused, so nobody can use it now.");
+    expect(words).toContain("this changes nothing for the team now");
+    expect(words).not.toContain("role");
+    const ended = say(placeFacts("add", TEAM, aud([install("org", { ...off, endsAt: "2020-01-01T00:00:00Z" })], { paused: true }), facts()));
+    expect(ended).toContain("A new team starts with no roles");
+  });
   it("with the roles off or not known, no sentence speaks of a role", () => {
     for (const rolesOn of [false, null]) expect(say(placeFacts("add", ALL, aud([]), facts({ rolesOn })))).not.toContain("role");
   });
@@ -65,9 +74,23 @@ describe("a removal", () => {
     const words = say(placeFacts("remove", ALL, a, facts({ answer: null, ways: [{ scope: "org", name: null, roles: ["manager"] }, { scope: "group:operations", name: "Operations", roles: ["manager"] }, { scope: "group:sales", name: "Sales", roles: [] }] })));
     expect(words).toContain("The team Operations has the app in its own way again, at version 1, with the role Manager.");
     expect(words).toContain("The team Sales has the app in its own way again, with no roles.");
-    expect(words).toContain("The people you share with keep the app from your share.");
+    // A team comes before a share (`resolve.SCOPE_RANK`), so a person of a team keeps no role of the share.
+    expect(words).toContain("The people you share with who are in no team with the app keep it from your share. The others get the app through their team, with the roles of the team only.");
     expect(words).toContain("The list of the role Manager here goes too.");
     expect(words).not.toContain("a team with no name");
+  });
+  it("with no team behind Everyone, each share counts again, and a share that ended does not", () => {
+    const card = (hidden: string) => say(placeFacts("remove", ALL, aud([install("org"), install("private", { hidden })], { people: base.people }), facts({ answer: null, ways: [{ scope: "private", name: "You", roles: ["manager"] }] })));
+    expect(card(FRONT)).toContain("The people you share with keep the app from your share, with the role Manager.");
+    expect(card("ended")).not.toContain("your share");
+  });
+  it("in a paused app, it names the same ways, for after the pause", () => {
+    const off = { hidden: "app_paused" };
+    const a = aud([install("org", off), install("group:operations", off), install("group:old", { ...off, name: "Old", endsAt: "2020-01-01T00:00:00Z" }), install("private", off)], { paused: true, people: base.people });
+    expect(waysToRead("remove", ALL, a).map((i) => i.scope)).toEqual(["org", "group:operations", "private"]);
+    const words = say(placeFacts("remove", ALL, a, facts({ answer: null, ways: [{ scope: "group:operations", name: "Operations", roles: ["manager"] }] })));
+    expect(words).toContain("The team Operations has the app in its own way again after the pause, with the role Manager.");
+    expect(words).not.toContain("Old");
   });
   it("a team: who loses the app, and never a count", () => {
     const words = say(placeFacts("remove", TEAM, aud([install("group:operations")]), facts({ answer: null })));

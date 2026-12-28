@@ -154,6 +154,13 @@ describe("a refusal", () => {
     expect((await press(no(403, "forbidden"))).step()).toMatchObject({ kind: "stopped", words: REFUSED_SHARE_WORDS });
     expect((await press(OFF)).step()).toMatchObject({ kind: "stopped", words: NOT_THERE_WORDS });
   });
+  it("the team went between the terms and the press: the words of the team, and the window goes on", async () => {
+    const w = await open({ [TERMS]: [terms(), no(403, "unknown_group")], [ADD]: [no(409, "consent_changed")] });
+    await w.flow.place("add", TEAM);
+    await w.flow.press();
+    expect(w.step()).toMatchObject({ kind: "place", phase: "refused", words: TEAM_GONE_WORDS });
+    expect(w.count(ADD)).toBe(1);
+  });
   it("a refusal of the terms sends nothing", async () => {
     const w = await open({ [TERMS]: [no(403, "unknown_group")] });
     await w.flow.place("add", TEAM);
