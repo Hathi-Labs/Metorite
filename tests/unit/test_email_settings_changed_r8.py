@@ -262,6 +262,12 @@ async def test_r8_the_reply_rule_follows_the_stored_switch(
         await _save(box, body, ["about"], about="x")
         assert _drafts() == 1
         assert _stored(p, box.aid)["draft_replies"] is True
+        # The rule follows the STORED switch, and not the rule of now: a lost
+        # action comes back, as with a body that the client read.
+        with p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM email_actions WHERE rule_id = :r"), {"r": rid})
+        await _save(box, body, ["about"], about="y")
+        assert _drafts() == 1
 
 
 @_DB_GATE
