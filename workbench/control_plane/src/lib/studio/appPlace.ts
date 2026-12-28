@@ -156,7 +156,9 @@ export function createPlaceFlow(pkg: string, host: PlaceHost): PlaceFlow {
       if (mine !== job) return;
       if (!now) return patch({ phase: "again", words: PLACE_UNSURE_WORDS });
       // A list that is cut can miss a team, so a place that is not in it is not a proof there.
-      if (!now.installs.some((i) => i.scope === to.scope) && now.installsMore === 0) return host.done(placeDoneWords(act, to, null));
+      if (!now.installs.some((i) => i.scope === to.scope)) {
+        return now.installsMore === 0 ? host.done(placeDoneWords(act, to, null)) : patch({ phase: "again", words: PLACE_UNSURE_WORDS });
+      }
       lost = false;
       return patch({ phase: "ready", words: PLACE_LOST_WORDS.remove });
     }

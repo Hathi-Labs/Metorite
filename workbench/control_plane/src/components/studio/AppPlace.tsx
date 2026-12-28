@@ -70,7 +70,7 @@ export function PlacePanel({ step, data, busy, problem, rolesOn, panelId, app, o
 
 /** The list of the places, with the field that adds one. With no `acts`, the list is a list of facts. */
 export function Places({ data, ids, mayAct, acts, search, onPlace }: {
-  data: Audience; ids: { places: string; place: string; row: (scope: string) => string };
+  data: Audience; ids: { places: string; place: string; row: (scope: string) => string; update: (scope: string) => string };
   /** The reader may share in this window, and an act may start now. */
   mayAct: boolean; acts: boolean;
   search: (query: string) => Promise<SearchHit[]>; onPlace: (act: PlaceAct, to: Place) => void;
@@ -101,7 +101,7 @@ export function Places({ data, ids, mayAct, acts, search, onPlace }: {
                 action={mayAct ? (
                   <span className="flex items-center gap-1">
                     {mayUpdate(i) ? (
-                      <Button type="button" variant="secondary" size="sm" className={TOUCH} disabled={!acts}
+                      <Button id={ids.update(i.scope)} type="button" variant="secondary" size="sm" className={TOUCH} disabled={!acts}
                         aria-label={`Update the app for ${placeName(to)}`} onClick={() => onPlace("update", to)}>Update</Button>
                     ) : null}
                     <Button id={ids.row(i.scope)} type="button" variant="ghost" size="sm" className={TOUCH} disabled={!acts}

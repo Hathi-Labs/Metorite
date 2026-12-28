@@ -82,6 +82,7 @@ describe("the focus", () => {
   it("each phase gives it to the card, and the end gives it back to the row or the field", () => {
     expect(focusIds(at(step({ phase: "again" })), at(step({ phase: "checking" })), ids)).toEqual([ids.panel]);
     expect(focusIds(at(step({ act: "remove" })), at({ kind: "pick" }), ids)?.[0]).toBe(ids.row("group:operations"));
+    expect(focusIds(at(step({ act: "update" })), at({ kind: "pick" }), ids)?.slice(0, 2)).toEqual([ids.update("group:operations"), ids.row("group:operations")]);
     expect(focusIds(at(step()), at({ kind: "pick" }), ids)?.[0]).toBe(ids.place);
   });
 });
@@ -96,6 +97,18 @@ describe("a way that went", () => {
     const src = readFileSync(new URL("./AppAccessDialog.tsx", import.meta.url), "utf8");
     expect(src).toContain('const gone = share && view.phase === "stopped" && view.words === GONE_WORDS;');
     expect(src).toContain("useEffect(() => { if (gone) tellGone.current?.(); }, [gone]);");
+  });
+});
+
+describe("the wiring", () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  it("the window sends each press on a place to the flow", () => {
+    expect(read("./AppAccessDialog.tsx")).toContain("onPlace={(act, to) => void flow.current?.place(act, to)}");
+  });
+  it("the IDE says where the share is, in the place of the install", () => {
+    const src = read("../../app/studio/build/components/ShellSheets.tsx");
+    expect(src).toContain('To share the app, open it and press "Who can use this app".');
+    expect(src.match(/SHARE_IN_APP/g)?.length).toBeGreaterThan(1);
   });
 });
 

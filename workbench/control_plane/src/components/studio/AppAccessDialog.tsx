@@ -48,7 +48,7 @@ import {
   placeHits, reachWords, roleHits, roleName, roleWords, sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
 import { type ShareFlow, type ShareView, FIRST_SHARE_VIEW, createShareFlow } from "@/lib/studio/appShare";
-import { type RolesState, buttonShows, mayShareApp, rolesKnown, shareHits, showsRolesTab } from "@/lib/studio/appShareModel";
+import { type RolesState, buttonShows, mayShareApp, rolesKnown, shareHits, showsRolesTab, teamName } from "@/lib/studio/appShareModel";
 import { SHARE_ON } from "@/lib/studio/shareFlag";
 
 const ICONS: Record<SubjectKind, string> = { everyone: "Building2", team: "Users", person: "User" };
@@ -56,7 +56,7 @@ const ICONS: Record<SubjectKind, string> = { everyone: "Building2", team: "Users
 /** The title of one way that the app reaches people. */
 export function sectionTitle(i: Pick<Install, "kind" | "name">): string {
   if (i.kind === "org") return "Everyone in the company";
-  if (i.kind === "group") return i.name ? `The team ${shown(i.name)}` : "A team";
+  if (i.kind === "group") return i.name ? teamName(i.name).replace(/^./, (c) => c.toUpperCase()) : "A team";
   return "People you share the app with";
 }
 

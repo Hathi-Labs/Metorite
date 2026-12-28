@@ -114,7 +114,7 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
 
 /** The ids of the parts that take the focus. */
 export const shareIds = (prefix: string) => ({ panel: `${prefix}-panel`, field: `${prefix}-field`, people: `${prefix}-people`, fix: `${prefix}-fix`, remove: (user: string) => `${prefix}-remove-${user}`,
-  places: `${prefix}-places`, place: `${prefix}-place`, row: (scope: string) => `${prefix}-row-${scope}` });
+  places: `${prefix}-places`, place: `${prefix}-place`, row: (scope: string) => `${prefix}-row-${scope}`, update: (scope: string) => `${prefix}-update-${scope}` });
 
 /** The tab, from one state. It holds no call, so a test draws each state. */
 export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }) {
@@ -219,8 +219,8 @@ export function focusIds(before: ShareView, now: ShareView, ids: ReturnType<type
   if (kindKey(before.step) === kindKey(now.step) && !(before.busy && !now.busy)) return lost && before.found && before.reading && !now.reading ? [ids.fix, ids.people] : null;
   if (now.step.kind !== "pick" && now.step.kind !== "stopped") return [ids.panel];
   const { step } = before;
-  // A place that is still in the list gets its Remove back. Else the field of the places.
-  if (step.kind === "place") return [...(step.act !== "add" ? [ids.row(step.to.scope)] : []), ids.place, ids.places, ids.people];
+  // A place that is still in the list gets its button back. Else the field of the places.
+  if (step.kind === "place") return [...(step.act === "update" ? [ids.update(step.to.scope)] : []), ...(step.act !== "add" ? [ids.row(step.to.scope)] : []), ids.place, ids.places, ids.people];
   // After a removal that worked, the button of that person goes with the next read. The field stays.
   const user = step.kind !== "pick" && step.kind !== "stopped" && step.act === "unshare" && !now.notice && now.found?.kind === "ok"
     ? now.found.data.people.find((x) => x.email === step.who.email)?.id : undefined;

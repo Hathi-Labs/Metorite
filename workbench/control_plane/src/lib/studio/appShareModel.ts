@@ -127,7 +127,9 @@ export const CORE_CARD_LINE = "Nobody but you can change records in this app, be
 /** The app reads another app, and a role here opens nothing there. */
 export const READS_APPS_LINE = "This app also shows records of another app. A person sees those screens only with access to that app too.";
 
-export const teamName = (team: string | null): string => (team?.trim() ? `the team ${shown(team)}` : "a team with no name");
+export const teamName = (team: string | null): string => (team?.trim() ? (team === GONE_TEAM ? "a team that is gone" : `the team ${shown(team)}`) : "a team with no name");
+/** The name that `audience._install_name` of the server gives for a team that is gone. It is no name, so "the team" does not go before it. */
+const GONE_TEAM = "A team that is gone";
 
 /** How a person gets the app, as the end of a sentence. */
 function wayWords(way: Way, live: number | null): string {

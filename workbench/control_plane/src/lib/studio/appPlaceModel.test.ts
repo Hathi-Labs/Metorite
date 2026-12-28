@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import real from "./__fixtures__/appShare.json";
 import { type Audience, type Install, parseAudience, placeHits } from "./appAccessModel";
-import { type PlaceFacts, mayUpdate, pendingWords, placeFacts, placeNotes, placeRowWords, placeTitle, placesOf, waysToRead } from "./appPlaceModel";
+import { type PlaceFacts, mayUpdate, pendingWords, placeFacts, placeLabel, placeNotes, placeRowWords, placeTitle, placesOf, waysToRead } from "./appPlaceModel";
 import { READS_APPS_LINE } from "./appShareModel";
 import type { ConsentAnswer } from "./installConsent";
 
@@ -129,6 +129,12 @@ describe("the list", () => {
     expect(placeHits(dir, "", []).map((h) => h.id)).toEqual(["org", "group:operations"]);
     expect(placeHits(dir, "oper", ["org"]).map((h) => h.id)).toEqual(["group:operations"]);
     expect(placeHits(dir, "", ["org", "group:operations"])).toEqual([]);
+  });
+  it("a team that is gone reads as a sentence, and its roles stop for nobody", () => {
+    const gone = install("group:x", { name: "A team that is gone", hidden: "team_gone" });
+    expect(placeTitle("remove", gone)).toBe("Remove the app from a team that is gone?");
+    expect(placeLabel(gone)).toBe("A team that is gone");
+    expect(waysToRead("add", ALL, aud([install("private"), gone])).map((i) => i.scope)).toEqual(["private"]);
   });
   it("a name of another person is text with its marks", () => {
     expect(placeTitle("add", { scope: "group:x", name: "Sa\u202eles" })).not.toContain("\u202e");

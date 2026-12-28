@@ -220,6 +220,13 @@ describe("a removal", () => {
     expect(dark.flow.view()).toMatchObject({ step: { kind: "pick" }, acts: 1 });
     expect([still.count(DROP), dark.count(DROP)]).toEqual([1, 1]);
   });
+  it("a list that is cut proves nothing, so the words do not say that the app is still there", async () => {
+    const cut: Reply = { status: 200, body: { ...real.people.body, installs: [own], installs_more: 3 } };
+    const w = await open({ [LIST]: [list(own, team), cut], [DROP]: ["drop"] });
+    await w.flow.place("remove", TEAM);
+    await w.flow.press();
+    expect(w.step()).toMatchObject({ phase: "again", words: PLACE_UNSURE_WORDS });
+  });
   it("everyone: it reads the teams that show again, and not a team that is paused", async () => {
     const w = await open({ [LIST]: [list(all, { ...own, shows_now: false, hidden_reason: "another_install_in_front" }, { ...team, shows_now: false, hidden_reason: "another_install_in_front" }, row("group:sales", { shows_now: false, hidden_reason: "ended" }))], [ROLES]: [roles({})] });
     await w.flow.place("remove", ALL);

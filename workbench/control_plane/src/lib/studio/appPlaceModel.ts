@@ -68,7 +68,8 @@ export function waysToRead(act: PlaceAct, p: Place, a: Pick<Audience, "installs"
   if (act === "update") return [];
   const own = a.installs.filter((i) => i.scope === p.scope);
   const others = a.installs.filter((i) => i.scope !== p.scope);
-  if (act === "add") return isAll(p) ? others : others.filter((i) => i.kind === "private");
+  // A team that is gone holds no person, so its roles stop for nobody.
+  if (act === "add") return isAll(p) ? others.filter((i) => i.hidden !== "team_gone") : others.filter((i) => i.kind === "private");
   return [...own, ...(isAll(p) ? others.filter(isBehind) : [])];
 }
 
