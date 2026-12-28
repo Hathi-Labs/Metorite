@@ -135,7 +135,7 @@ if [ -n "$open" ]; then
 else
   gh label create "$label" --repo "$repo" \
     --description "A release does not reach production" --color "B60205" 2>/dev/null || true
-  url="$(gh issue create --repo "$repo" --title "A release did not reach production" \
+  url="$(gh issue create --repo "$repo" --title "Merged work did not reach production on time" \
     --label "$label" --body-file "$body")"
   echo "$url"
   assign "${url##*/}"

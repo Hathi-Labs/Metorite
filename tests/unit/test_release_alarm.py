@@ -318,6 +318,8 @@ def test_clean_needs_the_proof(tmp_path: Path, monkeypatch, serving: str | None,
 @pytest.mark.parametrize(("now", "merged", "moves", "slots"), [
     # The 13:30 slot of 12-22 shipped nothing, and the 21:30 slot shipped at 22:35.
     ("2026-12-22 23:00", "2026-12-22 05:42", ["2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    # `release` moved two times since. The line names the first move.
+    ("2026-12-23 07:00", "2026-12-22 05:42", ["2026-12-23 06:30", "2026-12-22 22:35"], ["2026-12-22 13:30"]),
     # Two slots in a row were lost. Each one gets its line.
     ("2026-12-23 07:00", "2026-12-22 05:42", ["2026-12-23 06:30"], ["2026-12-22 13:30", "2026-12-22 21:30"]),
     # The slot shipped at the end of its window.
@@ -345,7 +347,18 @@ def test_a_lost_slot_is_named_after_the_next_slot_shipped(
     rows = [x.split("\t") for x in alarm.read_text(encoding="utf-8").splitlines()] if alarm.exists() else []
     assert [(r[0], r[2]) for r in rows] == [(f"slot {s}", "past") for s in slots], out
     # `merged` holds for the commit before `base` too, so one commit waited.
-    assert all("left 1 commit(s) behind that merged 6 h or more before it." in r[1] and f"moved next at {moves[0]} UTC" in r[1] for r in rows), rows
+    assert all("left 1 commit(s) behind that merged 6 h or more before it." in r[1] and f"moved next at {moves[-1]} UTC" in r[1] for r in rows), rows
+
+
+@daily.needs_bash
+def test_a_slot_that_is_still_open_is_not_lost(tmp_path: Path, monkeypatch) -> None:
+    """The 13:30 slot closes at 20:30. Until then it can still ship."""
+    alarm = tmp_path / "alarm.tsv"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    rc, out, _ = daily._run_delivery_check(tmp_path, green="main", now="2026-12-22 20:29",
+                                           merged="2026-12-22 05:42", log=[("2026-12-01 05:40", "base")])
+    assert rc == 0 and not alarm.exists(), out
 
 
 @daily.needs_bash
