@@ -1,4 +1,4 @@
-"""Task 7061: each route of the Console has a limit on its request body.
+"""Tasks 7061 and 7065: each route of the Console has a limit on its request body.
 
 FastAPI reads the body before the sign-in check of the route, so the limit is a
 layer around the app. ``TestEachRoute`` walks the route table of the running
@@ -8,7 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import pathlib
+import re
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -148,6 +154,76 @@ class TestTheLayer:
             _Call("/x", 10).run(BodyLimit(app))
 
 
+class _Slow(_Call):
+    """Sends one byte, then waits *gap* seconds before each other byte."""
+
+    gap = 0.05
+
+    async def receive(self):
+        if self.taken:
+            await asyncio.sleep(self.gap)
+        self.taken += 1
+        self.left -= 1
+        return {"type": "http.request", "body": b"x", "more_body": self.left > 0}
+
+
+@pytest.fixture
+def short(monkeypatch):
+    """The default time is 0.3 seconds."""
+    monkeypatch.setattr(body_limit, "BASE_SECONDS", 0.3)
+
+
+class TestTheTime:
+    def test_a_body_that_does_not_arrive_gets_the_fixed_answer(self, short):
+        call = _Slow("/x", 10_000).run(BodyLimit(_reads_all))
+        assert (call.status, call.body) == (408, body_limit.LATE)
+        assert (b"connection", b"close") in call.sent[0]["headers"]
+
+    def test_the_time_is_for_the_whole_body(self, short):
+        """Each byte comes well inside the time, and that does not help."""
+        assert _Slow.gap < body_limit.BASE_SECONDS / 3
+        assert _Slow("/x", 10_000).run(BodyLimit(_reads_all)).taken < 20
+
+    def test_a_silent_caller_is_refused_too(self, short, monkeypatch):
+        monkeypatch.setattr(_Slow, "gap", 30)
+        assert _Slow("/x", 5).run(BodyLimit(_reads_all)).status == 408
+
+    def test_a_slow_body_that_ends_in_time_passes(self, short):
+        call = _Slow("/x", 4).run(BodyLimit(_reads_all))
+        assert (call.status, call.body) == (200, b"4")
+
+    def test_the_work_and_the_stream_of_a_route_have_no_clock(self, short):
+        """A streamed answer waits for the caller to leave, with one more read."""
+        left = asyncio.Event()
+
+        async def app(scope, receive, send):
+            await receive()
+            leaves = asyncio.create_task(receive())
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            for _ in range(8):
+                await asyncio.sleep(0.1)
+                assert not leaves.done(), "the clock ended a stream"
+                await send({"type": "http.response.body", "body": b".", "more_body": True})
+            left.set()
+            assert (await leaves)["type"] == "http.disconnect"
+            await send({"type": "http.response.body", "body": b"end"})
+
+        class _Stays(_Call):
+            async def receive(self):
+                if self.left > 0:
+                    return await super().receive()
+                await left.wait()
+                return {"type": "http.disconnect"}
+
+        call = _Stays("/x", 10).run(BodyLimit(app))
+        assert (call.status, call.body) == (200, b"........end")
+
+    def test_a_larger_limit_has_more_time(self):
+        assert body_limit.seconds_for("/any") == body_limit.BASE_SECONDS == 30
+        assert body_limit.seconds_for("/v1/audio/transcriptions") == 130
+        assert body_limit.seconds_for("/v1/chat/completions") == 154
+
+
 class TestEachRoute:
     @pytest.mark.parametrize(("path", "method"), ROUTES)
     def test_no_route_reads_past_its_limit(self, path, method):
@@ -280,7 +356,71 @@ class TestARealServer:
                              kind="multipart/form-data; boundary=b")
         assert status not in (0, 413)
 
+    def test_a_slow_caller_is_answered_and_closed(self, port, short):
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+            sock.sendall(b"POST /operators/session HTTP/1.1\r\nHost: c\r\n"
+                         b"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n{")
+            start = time.monotonic()
+            answer = b""
+            while part := sock.recv(65536):  # it ends when the server closes
+                answer += part
+            assert time.monotonic() - start < 5
+        assert answer.startswith(b"HTTP/1.1 408")
+        assert answer.endswith(body_limit.LATE)
+
     def test_the_server_still_answers_after_all_that(self, port):
         with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
             sock.sendall(b"GET /health HTTP/1.1\r\nHost: c\r\nConnection: close\r\n\r\n")
             assert sock.recv(100).startswith(b"HTTP/1.1 200")
+
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+#: systemd's own default. The unit sets no `TimeoutStopSec`.
+KILLED_AFTER = 90
+
+
+class TestAStop:
+    """A slow caller must not hold a restart until systemd kills the process."""
+
+    @pytest.mark.parametrize("path", [
+        "deploy/hostinger/acb-customer-console.service", "deploy/gcp/release.sh"])
+    def test_each_start_of_the_console_bounds_the_stop(self, path):
+        text = (REPO / path).read_text(encoding="utf-8")
+        starts = [line for line in text.splitlines()
+                  if "customer_console.main:app" in line and not line.startswith("#")]
+        assert starts and "TimeoutStopSec" not in "".join(starts)
+        for line in starts:
+            bound = re.search(r"--timeout-graceful-shutdown (\d+)", line)
+            assert bound, line
+            assert 60 <= int(bound[1]) <= KILLED_AFTER - 10, line
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to catch")
+    def test_the_process_ends_with_slow_callers_open(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        process = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "customer_console.main:app", "--host", "127.0.0.1",
+             "--port", str(port), "--lifespan", "off", "--log-level", "critical",
+             "--timeout-graceful-shutdown", "1"],
+            cwd=REPO, env={**os.environ, "CUSTOMER_CONSOLE_OPERATOR_TOKEN": TOKEN})
+        callers = []
+        try:
+            end = time.monotonic() + 40
+            while len(callers) < 5:
+                try:
+                    callers.append(socket.create_connection(("127.0.0.1", port), timeout=5))
+                except OSError:
+                    assert time.monotonic() < end, "the server did not start"
+                    time.sleep(0.1)
+            for sock in callers:
+                sock.sendall(b"POST /operators/session HTTP/1.1\r\nHost: c\r\n"
+                             b"Content-Type: application/json\r\nContent-Length: 9\r\n\r\n{")
+            time.sleep(0.5)
+            process.send_signal(signal.SIGTERM)
+            process.wait(10)  # The time of a body is 30 s, so only the setting ends it.
+        finally:
+            for sock in callers:
+                sock.close()
+            process.kill()
+            process.wait(10)

@@ -164,7 +164,7 @@ zdr_cand_start() {
   cand_env "$d/workbench/operator_console/.env.local" "$CAND/op.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
   CAND_PROPS=(-p "Environment=PATH=$d/.venv/bin:/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin VIRTUAL_ENV=$d/.venv PYTHONUTF8=1")
   cand_unit aroh-cand-cc "$d" "$CAND/cc.env" \
-    "$d/.venv/bin/uvicorn" customer_console.main:app --host 127.0.0.1 --port 18090 || return 1
+    "$d/.venv/bin/uvicorn" customer_console.main:app --host 127.0.0.1 --port 18090 --timeout-graceful-shutdown 80 || return 1
   cand_gw_props "$d"
   cand_unit aroh-cand-gw "$d" "$CAND/gw.env" \
     "$d/.venv/bin/uvicorn" gateway.main:app --host 127.0.0.1 --port 18080 --timeout-graceful-shutdown 5 || return 1

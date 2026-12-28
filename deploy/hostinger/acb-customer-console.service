@@ -19,7 +19,11 @@ EnvironmentFile=/opt/acb/app/apps/services/customer_console/.env
 # Bound to 127.0.0.1: the gateway/BFF reach it locally; its only PUBLIC surface
 # is the Razorpay webhook, which is deferred, so nothing is exposed and no Caddy
 # vhost is needed. When Razorpay lands, add a webhook-only Caddy route (D47).
-ExecStart=/home/acb/.local/bin/uv run uvicorn customer_console.main:app --host 127.0.0.1 --port 8090
+# On a stop, uvicorn waits up to 80 s for open requests and then ends them, so a
+# streamed answer can still settle its credits. systemd kills after 90 s (its
+# default), and a killed process settles nothing.
+# Fence: tests/unit/test_customer_console_body_limit.py.
+ExecStart=/home/acb/.local/bin/uv run uvicorn customer_console.main:app --host 127.0.0.1 --port 8090 --timeout-graceful-shutdown 80
 Restart=always
 RestartSec=5
 
