@@ -75,15 +75,20 @@ for a proved member: `job_member_scope` binds the owner of a mailbox or a workfl
 as proved. So a page from AI rows says "Used AI", never "Active".
 
 **A person used AI only when the person started it.** The Console reads that from
-the name in `usage_event.agent`. A chat agent has a name with no dot, or a name
-that starts with `agent:`. Our automatic work has a name with a dot, such as
-`email.automation`. A call of a custom app counts as started by the person.
-Automatic work counts in the calls, and never as a person. Some buttons, such as
-an AI draft in Email, carry the name of automatic work. So the number is low
-until USG-3.
+the name in `usage_event.agent`. Our automatic work has a name of one closed
+shape, such as `email.automation`. `cc/usage_keys.py` holds that shape, and it is
+the one place. Each other agent name is a chat that a person started. A call of a
+custom app also counts as started by the person. Automatic work counts in the
+calls, and never as a person.
+
+**The number is an estimate until USG-3.** Some buttons, such as an AI draft in
+Email, carry the name of automatic work, so those people do not count. An agent
+step of a workflow, and a task that a person gives to an agent, count the owner
+as a person.
 
 **A day with no proof is not known.** `member_proven` is NULL before migration
-045. The page says "Not known" for such a day, and never 0.
+045. The page says "Not known" for such a day, and never 0. The answer gives
+`knownFrom`, the first day after the last unknown one.
 
 **Each percentage has its count beside it.**
 
@@ -442,7 +447,9 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 3. Staff addresses are out of the counts.
 4. A row of `app:acme-payroll` shows as `custom-app`, and an unknown word shows
    as Unknown. A test reads the whole answer for the raw words.
-5. Off, the route answers 404 and the page has no Usage tab.
+5. Off, the two routes answer 404 and the page has no Usage tab. The page asks
+   `GET /admin/usage/status` for the tab. That route runs no SQL, and only the
+   Usage tab runs the full read.
 6. The captures pass in both brands, light and dark, at 1440 and 390 px.
 
 ### USG-2
