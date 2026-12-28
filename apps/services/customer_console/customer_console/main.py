@@ -16504,7 +16504,8 @@ class ActiveUseView(BaseModel):
     """⚠️ Counts only. Never add an address, a name or an id to this answer."""
 
     windowDays: int
-    #: ``never``: no report of the box ever came. ``stopped``: none in 26 hours.
+    #: ``never``: no day is measured. ``on``: the newest one is today or yesterday,
+    #: with a report in the last 26 hours. ``stopped``: each other case.
     tracking: Literal["never", "on", "stopped"]
     #: The first and the last day with a report of the box.
     since: date | None
@@ -16590,7 +16591,8 @@ def usage_days_of_box(
 ) -> dict[str, list[int]]:
     """Replace the rows of each person for one India day. With no people it is the
     report of a box that has nothing to send. The answer is the positions of the
-    people with no membership, and never an address.
+    people with no membership, and never an address. ``not_measured`` takes the mark
+    of a day away, after the Console refused a batch of it.
 
     Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
     then keeps no mark, so it sends the same days again.
@@ -16601,6 +16603,9 @@ def usage_days_of_box(
     if not 0 <= age <= usage_days.MAX_AGE_DAYS:
         raise HTTPException(status_code=422, detail="the day is outside the window")
     with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        if req.not_measured:
+            usage_days.unmark(conn, org_id=org_id, day=req.day)
+            return {"dropped": []}
         dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
     return {"dropped": dropped}
 

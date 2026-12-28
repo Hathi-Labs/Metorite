@@ -14,7 +14,8 @@ and then this lock, and a door never takes the row, so no two wait for each othe
 **A day is measured when the box reported on it.** Each accepted push marks its own
 day in ``usage_report``, and no other day, also a push with no people. The box sends
 one of those for today each hour while it counts. So 0 people and no tracking are not
-the same, and a late push of an old day is no sign that the box counts today.
+the same, and a late push of an old day is no sign that the box counts today. When the
+Console refused a batch, the box takes the mark of that day away (:func:`unmark`).
 
 **The totals follow the change.** A push takes the old rows of its people out of
 the two company tables and puts the new ones in. It does not count the day again
@@ -49,6 +50,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictBool,
     ValidationError,
     model_validator,
 )
@@ -76,6 +78,7 @@ __all__ = [
     "sweep_batch",
     "sweep_orphans",
     "today",
+    "unmark",
 ]
 
 #: The oldest day that a push may write. The box looks at 34 days.
@@ -85,7 +88,10 @@ MAX_BODY = 10 * 2**20
 #: The rows of a person and a day. The closed keys give 34, and each app 4 more.
 MAX_ROWS = 500
 #: A call that waits for a lock holds a connection of the pool, so the wait ends.
-LOCK_WAIT = "10s"
+#: The box gives up at 10 s.
+LOCK_WAIT = "8s"
+#: More fields than this in one object is no body of ours. The largest has 5.
+MAX_FIELDS = 20
 #: A call that is older than this does not commit.
 DEADLINE_S = 60.0
 #: How long a named row lives.
@@ -169,7 +175,7 @@ def _parse[Body: BaseModel](model: type[Body], raw: bytes | bytearray) -> Body:
     """⚠️ A thread alone is not enough: one call in C keeps the interpreter lock to
     its end. The Python function for each object lets the loop take it in between."""
     try:
-        data = json.loads(raw, object_pairs_hook=lambda pairs: dict(pairs))
+        data = json.loads(raw, object_pairs_hook=_fields)
     except (ValueError, RecursionError):
         raise RequestValidationError([_NO_JSON]) from None
     try:
@@ -179,6 +185,14 @@ def _parse[Body: BaseModel](model: type[Body], raw: bytes | bytearray) -> Body:
             _quiet({**e, "loc": ("body", *e["loc"])})
             for e in exc.errors(include_url=False, include_context=False, include_input=False)
         ]) from None
+
+
+def _fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """⚠️ Each unknown field makes an error of its own, and 800,000 of them stopped the
+    loop for 4.9 s. So the parse stops at the first object that has too many."""
+    if len(pairs) > MAX_FIELDS:
+        raise ValueError("too many fields")
+    return dict(pairs)
 
 
 def _quiet(error: Any) -> dict[str, Any]:
@@ -254,6 +268,14 @@ class UsageDaysRequest(_Closed):
     org_slug: _Text
     day: date
     people: list[UsagePerson] = Field(max_length=500, fail_fast=True)
+    #: The box lost a batch of this day, so nobody knows the count of the day.
+    not_measured: StrictBool = False
+
+    @model_validator(mode="after")
+    def _nobody_or_measured(self) -> Self:
+        if self.not_measured and self.people:
+            raise ValueError("a day with people is measured")
+        return self
 
 
 class UsageForgetRequest(_Closed):
@@ -440,6 +462,21 @@ def push(
     return [at for at in range(len(people)) if at not in found]
 
 
+def unmark(conn: Connection, *, org_id: str, day: date) -> None:
+    """*day* is not measured, so the read shows None and never 0 for it.
+
+    ⚠️ A day with a total keeps its mark, because somebody was accepted. It reads the
+    totals and not the named rows, which a forget deletes.
+    """
+    _drop_staff(conn, org_id=org_id)
+    conn.execute(
+        text(
+            "DELETE FROM usage_report WHERE organization_id = :org AND day = :day "
+            "AND NOT EXISTS (SELECT 1 FROM usage_company_day "
+            "WHERE organization_id = :org AND day = :day)"
+        ), {"org": org_id, "day": day})
+
+
 def _drop_staff(conn: Connection, *, org_id: str) -> None:
     """Take each person who became our staff out of the rows and the totals.
 
@@ -612,9 +649,10 @@ def active_use(
             f"max(day) FILTER (WHERE day >= :floor) AS last, "
             # Of the newest day. A late push of an old day says nothing about now.
             f"(array_agg(last_at ORDER BY day DESC))[1] > now() - interval '{STOPPED_AFTER}' "
-            "AS on_time "
+            # The box can send an old day again each hour, for a person it cannot place.
+            "AND max(day) >= CAST(:now AS date) - 1 AS on_time "
             "FROM usage_report WHERE organization_id = :org"
-        ), {"org": org_id, "floor": floor}).one()
+        ), {"org": org_id, "floor": floor, "now": now}).one()
     out: dict[str, Any] = {
         "tracking": {None: "never", True: "on", False: "stopped"}[report.on_time],
         "since": report.first, "last_day": report.last, "unmeasured": None, "minutes": None,

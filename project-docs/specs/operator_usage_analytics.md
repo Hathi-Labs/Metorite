@@ -307,7 +307,7 @@ person. The row stays until the person goes. It is the evidence for a forget.
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
 
-- The body is `{org_slug, day, people}`, with 500 people at most. Each person is
+- The body is `{org_slug, day, people, not_measured?}`, 500 people at most. Each person is
   `{email, department, role, rows}`. A row is `{kind, key, app_id, count, minutes}`.
   Each level has `extra: forbid`. Until USG-4, `department` is null and `role` is
   `unknown`.
@@ -321,7 +321,14 @@ person. The row stays until the person goes. It is the evidence for a forget.
 - **A body has 10 MiB at most, and a person 500 rows.** The Console checks the key
   first. Then it counts the bytes while they arrive, and stops with 422 before the
   parse. The parse runs in a thread, because the process also carries the AI streams.
-- **A call waits 10 s at most for a lock.** Then it gets 503.
+  An object with more than 20 fields stops the parse. Such a body of 9 MB stops the
+  other calls of the process for about 0.3 s. It needs the key of a box, so we
+  accept that.
+- **A call waits 8 s at most for a lock.** Then it gets 503. The box gives up at 10 s.
+- **`not_measured`: true or false, and false when absent.** The box sends it with
+  `people: []` after a 422 for a batch of that day. The Console then removes the mark
+  of the day. The mark stays when the day has a total, because somebody was accepted.
+  With people it gets 422.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request.
 - **No text of an address gives 422.** An address that names nobody goes in
@@ -419,13 +426,13 @@ of `usage_report` for its own day, and for no other day. A push with `people: []
 legal, and it touches no total. The box sends one for today each hour while its
 capture is on. So a customer with nobody active and a customer with tracking off do
 not look alike. With the capture off and the push on, `tracking` is `stopped` after
-26 hours.
+26 hours. A day whose batch got a 422 loses its mark, so it reads as null and never 0.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
 | Field | Meaning |
 |---|---|
-| `tracking` | `never`: no report ever. `on`: the newest measured day has a report in the last 26 hours. `stopped`: it has none |
+| `tracking` | `never`: no day is measured. `on`: the newest measured day is today or yesterday, with a report in the last 26 hours. `stopped`: each other case |
 | `since`, `lastDay` | The first and the last measured day |
 | `unmeasuredDays` | The days of the period, from `since` to today, that are not measured |
 | `active` | The people of 1, 7 and 30 days up to today, and of the window before |
@@ -675,6 +682,8 @@ Each rule is advisory until its slice builds the test.
 | The parse of the largest push stops no other call for 100 ms | the same file | USG-3 |
 | No code deletes a row of `organization` | the same file | USG-3 |
 | A push marks only its own day | `test_usage_days_r8.py` | USG-3 |
+| A day whose batch was refused reads as null and never 0 | the same file | USG-3 |
+| A new report of an old day does not make `tracking` say `on` | the same file | USG-3 |
 | An AI call and a sign-in never wait for a push | the same file | USG-3 |
 | A forget works for a customer that is suspended, cancelled, deleted or switched off | the same file | USG-3 |
 | Tracking that is on with nobody active, off, and off for some days look different | the same file | USG-3 |

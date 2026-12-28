@@ -10,7 +10,7 @@ export type Known = number | null;
 
 export type ActiveUse = {
   windowDays: number;
-  /** "never": no report of the box ever came. "stopped": none in 26 hours. */
+  /** "never": no day is measured. "stopped": no report for today or yesterday in 26 hours. */
   tracking: "never" | "on" | "stopped";
   /** The first and the last day with a report. Null: none yet. */
   since: string | null;

@@ -658,7 +658,7 @@ def test_a_wait_for_a_lock_ends_and_gives_503(eng, box, monkeypatch, call):
     """A call that waits holds a connection of the pool."""
     from customer_console import usage_days
 
-    assert usage_days.LOCK_WAIT == "10s"
+    assert usage_days.LOCK_WAIT == "8s", "the box gives up at 10 s"
     monkeypatch.setattr(usage_days, "LOCK_WAIT", "200ms")
     one = box.org()
     who = one.member()
@@ -951,6 +951,57 @@ def test_a_push_marks_only_its_own_day(eng, box, read):
     got = read(one)
     assert (got["tracking"], got["lastDay"]) == ("stopped", "2026-12-25")
     assert got["active"][0] == {"days": 1, "people": None, "before": None}
+
+
+@pytest.mark.parametrize("back, word", [(0, "on"), (1, "on"), (2, "stopped")])
+def test_a_new_report_of_an_old_day_is_not_on(box, read, back, word):
+    """The box sends an old day again for a person with no membership, each hour."""
+    one = box.org()
+    box.push(one, {"stranger@x.example": [module()]}, TODAY - timedelta(days=back))
+    assert read(one)["tracking"] == word
+
+
+def _not_measured(box, one, day=TODAY):
+    return box._post(DAYS, {"org_slug": getattr(one, "slug", one), "day": day.isoformat(),
+                            "people": [], "not_measured": True})
+
+
+def test_a_day_that_is_not_measured_reads_as_null_and_never_0(box, read):
+    """A quiet run marked today, and then the Console refused a batch of today."""
+    one = box.org()
+    box.report(one, range(3))
+    for _ in range(2):
+        r = _not_measured(box, one)
+        assert (r.status_code, r.json()) == (200, {"dropped": []})
+    got = read(one)
+    assert (got["tracking"], got["lastDay"], got["unmeasuredDays"]) == ("on", "2026-12-27", 1)
+    assert got["days"][-1] == {"day": "2026-12-28", "people": None} and len(got["days"]) == 3
+    assert got["active"][0]["people"] is None
+    box.push(one, {one.member(): [module()]})
+    got = read(one)
+    assert got["days"][-1]["people"] == 1 and got["unmeasuredDays"] == 0
+
+
+def test_a_day_with_an_accepted_person_stays_measured(box, read):
+    """Also when that person was forgotten, because the totals of the day stay."""
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    before = (one.held(), one.totals(), one.active())
+    assert _not_measured(box, one).status_code == 200
+    assert read(one)["days"] == [{"day": "2026-12-28", "people": 1}]
+    assert (one.held(), one.totals(), one.active()) == before
+    box.forget(one, who)
+    _not_measured(box, one)
+    assert read(one)["days"] == [{"day": "2026-12-28", "people": 1}]
+
+
+def test_only_the_box_of_a_customer_takes_a_mark_away(client, eng, box, read):
+    one = box.org()
+    box.report(one, range(1))
+    for r in (_not_measured(Box(client, eng), one), _not_measured(box, "co-nobody")):
+        assert (r.status_code, r.json()) == (404, {"detail": "no such organization"})
+    assert read(one)["days"] == [{"day": "2026-12-28", "people": 0}]
 
 
 def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch):

@@ -80,6 +80,8 @@ BAD_DAYS = {
     "a department before USG-4": body(person(row(), department="leak")),
     "a role before USG-4": body(person(row(), role="owner")),
     "no rows": body({"email": SECRET, "department": None, "role": "unknown"}),
+    "a day that is not measured, with a person": body(person(row()), not_measured=True),
+    "a mark that is no true or false": body(not_measured="leak"),
     "a day that is no day": body(person(row()), day="leak"),
     "an address that is no text": body(person(row(), email=["leak"])),
     "501 people": body(*[person(row())] * 501),
@@ -216,6 +218,27 @@ def test_the_parse_of_the_largest_push_stops_no_other_call():
     assert min(waits) < 0.1, waits
 
 
+@pytest.mark.parametrize("where", ["body", "person", "row"])
+def test_a_body_of_unknown_fields_stops_no_other_call(where):
+    """It needs the key of a box. Each unknown field gave an error of its own, and
+    800,000 of them stopped the loop for 4.9 s."""
+    from fastapi.exceptions import RequestValidationError
+
+    many = {f"f{i}": 1 for i in range(700_000)}
+    raw = json.dumps({"body": body(**many), "person": body(person(**many)),
+                      "row": body(person(row(**many)))}[where]).encode()
+    assert usage_days.MAX_BODY * 0.7 < len(raw) <= usage_days.MAX_BODY
+
+    async def work():
+        with pytest.raises(RequestValidationError) as refused:
+            await usage_days.parse_in_thread(usage_days.UsageDaysRequest, raw)
+        assert len(refused.value.errors()) == 1
+
+    waits = [asyncio.run(longest_wait(work())) for _ in range(3)]
+    print("the wait of another call, in ms:", [round(w * 1000) for w in waits])
+    assert min(waits) < 1.5, waits
+
+
 def test_nothing_deletes_the_row_of_a_customer():
     """The four tables have no foreign key to ``organization`` (051). ⚠️ New code
     that deletes or moves a customer must delete their rows too."""
@@ -228,7 +251,7 @@ def test_nothing_deletes_the_row_of_a_customer():
 
 
 def test_each_field_of_a_person_and_a_row_is_in_the_spec():
-    assert set(usage_days.UsageDaysRequest.model_fields) == {"org_slug", "day", "people"}
+    assert set(usage_days.UsageDaysRequest.model_fields) == {"org_slug", "day", "people", "not_measured"}
     assert set(usage_days.UsagePerson.model_fields) == {"email", "department", "role", "rows"}
     assert set(usage_days.UsageRow.model_fields) == {"kind", "key", "app_id", "count", "minutes"}
     assert set(usage_days.UsageForgetRequest.model_fields) == {"org_slug", "emails"}
