@@ -54,8 +54,8 @@ from tests.unit.test_reach_push import (  # noqa: F401
 pytestmark = _DB_GATE
 #: The mail of ``_utc`` arrives in 2099, and the end date reads the real clock.
 ARMED = _utc(1, 1)
-PAST = datetime.now(UTC) - timedelta(days=1)
-SOON = datetime.now(UTC) + timedelta(days=20)
+PAST = datetime(2020, 1, 1, tzinfo=UTC)
+SOON = datetime(2098, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture
