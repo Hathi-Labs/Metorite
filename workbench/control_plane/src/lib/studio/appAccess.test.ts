@@ -16,7 +16,7 @@ import { clearAll } from "@/lib/dataCache";
 
 import real from "./__fixtures__/appAccess.json";
 import {
-  CHANGED_WORDS, FULL_WORDS, GONE_WORDS, LOAD_WORDS, MARKED_WORDS, NOT_SAVED_WORDS, REFUSED_WORDS, SAME_CHANGE_WORDS,
+  CHANGED_WORDS, FULL_WORDS, GONE_WORDS, LOAD_WORDS, MARKED_WORDS, OWN_CHANGE_WORDS, NOT_SAVED_WORDS, REFUSED_WORDS, SAME_CHANGE_WORDS,
   SAVED_WORDS, SIGNED_OUT_WORDS, UNSURE_WORDS, WAITS_WORDS, createRolesFlow, markKey, readAudience, rolesState,
 } from "./appAccess";
 import { serverForm } from "./appAccessModel";
@@ -305,5 +305,96 @@ describe("who reads", () => {
     const before = drawn;
     await going;
     expect(drawn).toBe(before);
+  });
+});
+
+/** Mutation 11: drop `old` from `createRolesFlow`. "a read that fails leaves a mark" turns red.
+ *  Mutation 12: let a save start with no new number of `reads`. "a late read" turns red. */
+describe("the owner changes who has the app in the other tab", () => {
+  const change = (g: Awaited<ReturnType<typeof open>>) => { g.state.map = { accountant: ["org"] }; };
+  it("the list reads again, says nothing about somebody else, and the next save meets no 409", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    change(g);
+    await g.flow.refresh();
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: null, busy: false });
+    expect(g.flow.view().answer!.map).toEqual({ accountant: ["org"] });
+    await g.flow.add("manager", "org", "x");
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view().notice).toBe(SAVED_WORDS);
+  });
+  it("a read that fails leaves a mark, so the next save reads first", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    change(g);
+    g.state.next.GET.push("drop");
+    await g.flow.refresh();
+    await g.flow.add("manager", "org", "x");
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a refresh while a save runs reads after the save", async () => {
+    const g = await open();
+    const save = g.flow.add("manager", "org", "x");
+    await g.flow.refresh();
+    const n = g.state.calls.length;
+    await save;
+    expect(g.state.calls.slice(n).filter((c) => c.method === "GET").length).toBeGreaterThan(0);
+    await g.flow.add("accountant", "org", "x");
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a late read never covers the list of a newer save", async () => {
+    const g = await open();
+    let release = () => {};
+    const gate = new Promise<void>((ok) => { release = ok; });
+    let first = true;
+    const flow = createRolesFlow(PKG, "private", { onChange: () => {}, fetchImpl: (async (input: string, init?: RequestInit) => {
+      const answer = await g.fetchImpl(input, init);
+      if (armed && first && !init?.method) { first = false; await gate; }
+      return answer;
+    }) as unknown as typeof fetch });
+    let armed = false;
+    await flow.load();
+    armed = true;
+    const late = flow.refresh();
+    await flow.add("manager", "org", "x");
+    release();
+    await late;
+    expect(flow.view().answer!.map).toEqual({ manager: ["org"] });
+  });
+  it("a change that waits stays in the list", async () => {
+    const g = await open();
+    g.state.next.PUT.push({ status: 503, body: {} });
+    await g.flow.add("manager", "org", "x");
+    await g.flow.refresh();
+    expect(g.flow.view().changes).toHaveLength(1);
+  });
+  it("a change of the audience during the first read of a save is not lost, so the save meets no 409", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    g.state.next.GET.push("drop");
+    await g.flow.refresh();
+    // The answer of the first read is older than the act in the other tab.
+    g.state.next.GET.push({ status: 200, body: { ...real.empty.body, role_map: g.state.map, map_hash: hashOf(g.state.map) } });
+    const save = g.flow.add("manager", "org", "x");
+    change(g);
+    await g.flow.refresh();
+    await save;
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a 409 after the own act names that act, when the act ends during the read after the 409", async () => {
+    const g = gateway({ manager: [`rohan${K}`], accountant: ["org"] });
+    let act: (() => Promise<void>) | null = null;
+    let put = false;
+    const flow = createRolesFlow(PKG, "private", { onChange: () => {}, share: true, fetchImpl: (async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") put = true;
+      else if (put && act) { const run = act; act = null; await run(); }
+      return g.fetchImpl(input, init);
+    }) as unknown as typeof fetch });
+    await flow.load();
+    act = () => flow.refresh();
+    g.state.next.PUT.push(real.stale);
+    await flow.add("manager", "org", "x");
+    expect(flow.view().problem).toEqual({ words: OWN_CHANGE_WORDS, next: "retry" });
+    await flow.retry();
+    expect(flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
   });
 });

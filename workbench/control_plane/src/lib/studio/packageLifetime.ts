@@ -45,6 +45,12 @@ const text = (v: unknown): string | null => (typeof v === "string" && v ? v : nu
 /** The cache key of the lifetime of one package. */
 export const lifetimeKey = (pkg: string): string => `studio:package-lifetime:${pkg}`;
 
+/** The install of the reader changed. Drop each cached answer that reads it, so the bar and the page read again. */
+export function lifetimeChanged(pkg: string): void {
+  invalidate(lifetimeKey(pkg));
+  invalidate(`studio:package-preview:pkg:${pkg}`);
+}
+
 /** The install of the wire, or null when the body is not one. */
 export function parseInstall(body: unknown): LifetimeInstall | null {
   if (!isObject(body) || !isObject(body.install)) return null;
@@ -127,11 +133,16 @@ export function endsText(days: number): string {
 // The same idiom as `appRequest.ts`: one formatter, in the zone and the locale of the member.
 const DATE = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 
+/** A date of the server in the zone of the member, or null for a text that is no date. */
+export function dayText(iso: string | null): string | null {
+  const at = iso ? Date.parse(iso) : Number.NaN;
+  return Number.isNaN(at) ? null : DATE.format(new Date(at));
+}
+
 /** "Archived. You can restore it until 5 Dec 2026." With no date, the sentence stops at "Archived." */
 export function archivedText(restoreUntil: string | null): string {
-  const at = restoreUntil ? Date.parse(restoreUntil) : Number.NaN;
-  if (Number.isNaN(at)) return "Archived.";
-  return `Archived. You can restore it until ${DATE.format(new Date(at))}.`;
+  const day = dayText(restoreUntil);
+  return day ? `Archived. You can restore it until ${day}.` : "Archived.";
 }
 
 /** The text of the bar for an install, or null when there is no bar. */
@@ -187,8 +198,7 @@ export function createLifetimeFlow(pkg: string, deps: FlowDeps) {
         set({ ...state, busy: false, problem: end.message });
         return false;
       }
-      invalidate(lifetimeKey(pkg));
-      invalidate(`studio:package-preview:pkg:${pkg}`);
+      lifetimeChanged(pkg);
       set({ busy: false, kept: verb === "keep" ? true : state.kept, problem: null });
       return true;
     },

@@ -3741,8 +3741,9 @@ def _frame_insights(
         where = ("No mailbox in All inboxes has Insights on" if pooled
                  else "Insights is off for this mailbox")
         lines.append(
-            f"{where}. The member can turn it on in the AI settings of a "
-            "mailbox. For mail that Insights does not cover, search with "
+            f"{where}. A member who can manage a mailbox can turn it on: in "
+            "the Email app, open AI Settings, then Advanced Settings, and use "
+            "the Insights switch. For mail that Insights does not cover, search with "
             "query_inbox, and say that those figures come from a search.")
         if not rows:
             return "\n".join([lines[0], *period])
@@ -9237,20 +9238,19 @@ async def send_email(
         files=detail_files if detail_files else None,
         subject=(subject or "(none)")[:120],
     )
-    card_context = _card_context(
-        _card_head(
-            sender, to=to, cc=cc, bcc=bcc,
-            # A workspace path keeps its extension when it is long. A
-            # Metorite file shows its name and its size (H-392).
-            files=card_files if card_files else None,
-        ) + "".join(f"\n{n}" for n in reply_notices),
-        body,
+    targets = _card_head(
+        sender, to=to, cc=cc, bcc=bcc,
+        # A workspace path keeps its extension when it is long. A
+        # Metorite file shows its name and its size (H-392).
+        files=card_files if card_files else None,
     )
+    card_context = _card_context(targets + "".join(f"\n{n}" for n in reply_notices), body)
     # Task 6226 (§18.9.2): the gateway records the exact mail of a new mail's
     # card under the card's id, so a late Approve of a parked card sends it
     # once. With no record, the card is the card of before.
-    plain = await _record_plain_card(payload, card_detail, card_context,
-                                     reply=bool(reply_to_email_id))
+    plain = await _record_plain_card(
+        payload, card_detail, card_context, head=targets,
+        files=[{"filename": f.get("name")} for f in shared], reply=bool(reply_to_email_id))
     approved = await request_confirmation(
         title=f"Send this {verb}?",
         detail=card_detail,
@@ -9296,6 +9296,7 @@ _PLAIN_CARD_TIMEOUT_S = 2.0
 
 
 async def _record_plain_card(payload: dict[str, Any], detail: str, context: str, *,
+                             head: str, files: list[dict[str, Any]],
                              reply: bool) -> tuple[str, str] | None:
     """The card id under which the gateway recorded this new mail, and the
     chat thread of the record, or None.
@@ -9320,8 +9321,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     * the run has no chat thread (``_run_thread``);
     * the mail has a workspace file, which carries no digest, so a late send
       could not prove it unchanged (review P3);
-    * the card does not show the whole mail: each person, the subject and
-      the text (:func:`_card_shows_mail`).
+    * the card does not show the whole mail: each person, each of *files*,
+      the subject and the text (:func:`_card_shows_mail`).
 
     Each fault gives None too, and so does an answer slower than
     :data:`_PLAIN_CARD_TIMEOUT_S`. A record that the gateway writes after
@@ -9336,7 +9337,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     except Exception:
         return None
     thread = _run_thread()
-    if not thread or payload.get("artifacts") or not _card_shows_mail(payload, detail, context):
+    if not thread or payload.get("artifacts") or not _card_shows_mail(
+            payload, detail, context, head=head, files=files):
         return None
     try:
         out = await asyncio.wait_for(_post("/email/new-card/plain", {
@@ -9354,23 +9356,19 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
 
 
-def _card_shows_mail(payload: dict[str, Any], detail: str, context: str) -> bool:
+def _card_shows_mail(payload: dict[str, Any], detail: str, context: str, *,
+                     head: str, files: list[dict[str, Any]]) -> bool:
     """True when the plain card shows the whole mail that a late send would
     send: no field of the card is clipped, ``detail`` holds the whole
-    subject, and ``context`` holds each person and the whole text."""
-    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_MAX:
-        return False
+    subject, and ``context`` holds the whole text. *head* is the top of
+    ``context``, with the targets and the files. It shows each person and
+    each of *files* (:func:`_send_card_shows`), because the text of the mail
+    can name a person that a "+2 more" line hides (task 6941)."""
     subject = str(payload.get("subject") or "")
-    if f"Subject: {subject or '(none)'}" not in detail:
-        return False
-    people = [*(payload.get("to") or []), *(payload.get("cc") or []),
-              *(payload.get("bcc") or [])]
-    text = str(payload.get("body_text") or "").strip()
-    # A person counts only as a whole address: "a@b.test" inside
-    # "xa@b.test" is not shown.
-    shown = all(re.search(rf"(?<![\w.+@-]){re.escape(str(p))}(?![\w.@-])", context)
-                for p in people)
-    return shown and text in context
+    lists = {key: [str(p) for p in payload.get(key) or []] for key, _, _ in _DRAFT_FIELDS}
+    return (_send_card_shows(head, detail, context, lists, files, _CARD_FILE_NAME_LIMIT)
+            and f"Subject: {subject or '(none)'}" in detail
+            and str(payload.get("body_text") or "").strip() in context)
 
 
 async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) -> None:
