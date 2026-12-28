@@ -1120,11 +1120,11 @@ async def test_a_failed_seed_before_the_import_still_imports(
                for r in caplog.records)
 
 
-async def test_a_resync_clears_the_cursor_and_seeds_a_new_one(
+async def test_a_resync_replaces_the_cursor_after_its_import(
         fake: _Gmail, cycle: SimpleNamespace) -> None:
-    """Item 11. A Resync clears the cursor in phase (a). Item 1 then seeds
-    a new one before the import, and the sweep reads from the new seed, not
-    from the old cursor."""
+    """Item 11, amended by task 6952. A Resync takes a new seed before the
+    import, and stores it when the import read everything. The sweep reads
+    from the new seed, not from the old cursor."""
     fake.profile = [_ok({"historyId": "800"})]
     fake.history = [_ok({"historyId": "805"})]
 
@@ -1132,7 +1132,8 @@ async def test_a_resync_clears_the_cursor_and_seeds_a_new_one(
                           reset_cursor=True)
 
     assert "error" not in res, res
-    assert any("SET last_history_id = NULL" in sql for sql, _ in cycle.log)
+    assert [p["seed"] for sql, p in cycle.log
+            if "SET last_history_id = :seed" in sql] == ["800"]
     assert [p["startHistoryId"] for p in fake.requests("/history")] == [["800"]]
     assert [p["history_id"] for p in cycle.phase_d()] == ["805"]
 
@@ -1376,6 +1377,100 @@ async def test_a_rate_limit_in_the_first_sweep_keeps_the_finished_labels(
     lines = [r.getMessage() for r in caplog.records
              if r.getMessage().startswith("gmail.sweep_partial")]
     assert lines == ["gmail.sweep_partial labels=3 left=3"]
+
+
+def _refuse_label(label: str, status: int, **ids: list[str]) -> Answer:
+    """``_by_label``, and *label* answers *status*."""
+    plain = _by_label(**ids)
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("labelIds") == label:
+            return httpx.Response(status, json={"error": {"message": "refused"}})
+        return plain(request)
+    return _answer
+
+
+async def test_a_failed_label_is_read_again_and_is_no_good_sync(
+        fake: _Gmail) -> None:
+    """Task 6952. The sweep keeps the mail of the other labels. Its cursor
+    names the inbox and the failed label, and the next sweep ends on the
+    first seed."""
+    fake.user_labels = [("Label_1", "Work")]
+    fake.listing = _refuse_label("Label_1", 500, INBOX=["m1"], SPAM=["m2"])
+    _serve(fake, "m1", "m2", "m3")
+
+    result = await _provider().sync_messages()
+
+    assert _ids(result) == ["m1", "m2"]
+    assert result.catch_up_incomplete is True and result.rate_limited is False
+    assert result.catch_up_folders == ["your Gmail labels"]
+    assert result.reseed_history_id == "500"
+    assert json.loads(result.new_history_id) == {
+        "v": 1, "seed": "500", "sweep": [["INBOX", None], ["Label_1", WORK]]}
+
+    fake.listing = _by_label(Label_1=["m3"])
+    again = await _provider().sync_messages(history_id=result.new_history_id)
+    assert _ids(again) == ["m3"] and again.new_history_id == "500"
+    assert again.catch_up_incomplete is False
+
+
+async def test_a_failed_label_before_a_rate_limit_stays_in_the_cursor(
+        fake: _Gmail) -> None:
+    limited = _limit_label("SPAM", INBOX=["m1"])
+    refused = _refuse_label("SENT", 500)
+    fake.listing = lambda request: (
+        refused if request.url.params.get("labelIds") == "SENT" else limited
+    )(request)
+    _serve(fake, "m1")
+
+    result = await _provider().sync_messages()
+
+    assert result.rate_limited is True
+    assert json.loads(result.new_history_id)["sweep"] == [
+        ["SPAM", None], ["TRASH", None], ["SENT", None]]
+
+
+@pytest.mark.parametrize("status", [400, 404])
+async def test_a_label_that_is_gone_is_no_failure(
+        fake: _Gmail, status: int) -> None:
+    fake.user_labels = [("Label_1", "Work")]
+    fake.listing = _refuse_label("Label_1", status, INBOX=["m1"])
+    _serve(fake, "m1")
+
+    result = await _provider().sync_messages()
+
+    assert result.new_history_id == "500"
+    assert result.catch_up_incomplete is False
+
+
+async def test_a_failed_label_list_gives_no_cursor(
+        fake: _Gmail, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No cursor can hold a label that no list named, so the next cycle
+    starts the sweep again."""
+    async def _fails(_self: Any) -> Any:
+        raise RuntimeError("no list")
+
+    monkeypatch.setattr(GmailProvider, "list_folders", _fails)
+    fake.listing = _by_label(INBOX=["m1"])
+    _serve(fake, "m1")
+
+    result = await _provider().sync_messages()
+
+    assert _ids(result) == ["m1"]
+    assert result.catch_up_incomplete is True
+    assert result.new_history_id is None and result.reseed_history_id == "500"
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_the_abandon_of_a_failed_label_takes_the_seed(abandoned: bool) -> None:
+    """While the loop tries again, the cursor names the labels. The abandon
+    takes the seed, so the history read goes on."""
+    cut = gmail_mod._format_sweep("500", [("INBOX", None), ("Label_1", WORK)])
+    result = SyncResult(new_history_id=cut, reseed_history_id="500",
+                        catch_up_incomplete=True)
+    outcome = sched._CatchUp(not abandoned, "a note", not abandoned)
+    cursor, kept = sched._next_cursor("acc-1", result, outcome)
+    assert cursor == ("500" if abandoned else cut) and kept == outcome
 
 
 async def test_the_next_cycle_goes_on_from_the_label_that_the_limit_cut(

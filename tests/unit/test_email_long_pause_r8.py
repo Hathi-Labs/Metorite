@@ -13,6 +13,8 @@ real SQL runs against the two-org catalog of
 3. A removal, 730 days and the start of an extend bind the sweep.
 4. The mail of the pause that is older than the window starts no rule.
 5. A normal cycle keeps its floor.
+6. A Resync whose import does not end keeps its cursor, and a failed folder
+   list is no good sync (task 6952).
 
 Run (real Postgres)::
 
@@ -27,6 +29,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from acb_common.db import clear_tenant, release_tenant
 
 pytest.importorskip("sqlalchemy")
 
@@ -37,6 +40,7 @@ from email_ingestion.providers.gmail import GmailProvider
 from gateway.routes.email.automation import runner
 from sqlalchemy import text
 
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_history_extend_r8 import (
     _ago,
     _box,
@@ -57,10 +61,10 @@ from tests.unit.test_email_imap_import import _provider as _imap
 from tests.unit.test_email_import_batches import _FakeGraph, _outlook
 from tests.unit.test_email_import_from_choice_r8 import _kept, _remove
 from tests.unit.test_email_import_true_start_r8 import _imap_sign_in, _set
-from tests.unit.test_email_scheduler_tenancy import _assert_non_priv
+from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _Store
 from tests.unit.test_gmail_import import _provider as _gmail_provider
 from tests.unit.test_gmail_import import gmail  # noqa: F401
-from tests.unit.test_gmail_send_and_drafts import _as_member
+from tests.unit.test_gmail_send_and_drafts import _as_member, _dsn
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -369,6 +373,168 @@ async def test_a_plain_resync_after_a_short_pause_still_resets(
         asked = _history(monkeypatch, gmail, known=True)
         await _sync(m, monkeypatch, make(), deep=True, reset_cursor=True)
         assert asked == ["500"] and _kept(m) == [3, 169]
+    finally:
+        _drop(m)
+
+
+# ── 6. A Resync whose import does not end (task 6952) ───────────────────────
+
+
+def _cut_import(monkeypatch: Any, cls: Any, cut: str) -> None:
+    """Make the next import of *cls* leave mail unread: its first request
+    fails, the storage limit stops it after one mail, or it reaches its cap
+    after one page of one mail."""
+    if cut == "fails":
+        async def _fails(_self: Any, *_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the import did not answer")
+            yield []
+
+        monkeypatch.setattr(cls, "import_batches", _fails)
+        return
+    monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 1)
+    if cut == "limit":
+        monkeypatch.setattr(storage, "storage_limit_bytes", lambda: 1)
+    else:
+        monkeypatch.setattr(GmailProvider, "IMPORT_MAX_PAGES", 1)
+
+
+async def _resync(m: SimpleNamespace, monkeypatch: Any, box: Any) -> dict:
+    """A Resync as the route runs it. Its result can hold an error."""
+    from acb_llm import key_store
+
+    monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+    monkeypatch.setattr(sched, "build_provider", lambda name, creds: box)
+    token = clear_tenant()
+    try:
+        async with tenant_engine_scope(_dsn(m.p)):
+            return await sched._sync_account(
+                m.aid, organization_id=m.org, deep=True, if_busy="skip",
+                reset_cursor=True)
+    finally:
+        release_tenant(token)
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["live", "stale"])
+@pytest.mark.parametrize("cut", ["fails", "limit", "capped"])
+async def test_a_resync_whose_import_is_cut_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail, cut, known):  # noqa: F811
+    """The example of the task. 40 days with no sync, then a Resync whose
+    import does not end. The mail of the 40 days still comes in, from the
+    cursor or, when Gmail does not know it, from the last good sync."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    pause = (38, 20, 8, 5, 1)
+    try:
+        make = _lost_sign_in(m, "gmail", gmail, _dates(50, *pause), held=1)
+        asked = _history(monkeypatch, gmail, known=known)
+        _cut_import(monkeypatch, GmailProvider, cut)
+        res = await _resync(m, monkeypatch, make())
+        assert ("error" in res) == (cut == "fails"), res
+        assert asked == ["100"], "the sweep did not read from the old cursor"
+        assert set(_kept(m)) == set(pause), "mail of the pause is missing"
+        assert _cursor(m) == "500" and _near(_synced(m), _now())
+    finally:
+        _drop(m)
+
+
+async def test_a_cut_resync_of_imap_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail):  # noqa: F811
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    pause = (38, 20, 8, 5, 1)
+    try:
+        make = _lost_sign_in(m, "imap", gmail, _dates(50, *pause), held=1)
+        box = make()
+        _cut_import(monkeypatch, type(box), "fails")
+        assert "error" in await _resync(m, monkeypatch, box)
+        assert set(_kept(m)) == set(pause)
+        assert _cursor(m) == "6:7"
+    finally:
+        _drop(m)
+
+
+async def test_a_resync_that_dies_in_its_sweep_keeps_a_good_cursor(
+        promoted, app_engine, monkeypatch, gmail):  # noqa: F811
+    """The import failed, and then the sweep raises. The next loop cycle reads
+    the pause from the cursor that stayed."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    pause = (38, 20, 8, 5, 1)
+    try:
+        make = _lost_sign_in(m, "gmail", gmail, _dates(50, *pause), held=1)
+        _history(monkeypatch, gmail, known=True)
+
+        async def _dies(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the sweep did not answer")
+
+        with monkeypatch.context() as mp:
+            _cut_import(mp, GmailProvider, "fails")
+            box = make()
+            box.sync_messages = _dies  # type: ignore[method-assign]
+            assert "error" in await _resync(m, mp, box)
+        assert _cursor(m) == "100" and _kept(m) == []
+        await _sync(m, monkeypatch, make(), from_loop=True)
+        assert set(_kept(m)) == set(pause)
+    finally:
+        _drop(m)
+
+
+async def test_a_failed_seed_of_a_resync_keeps_the_cursor(
+        promoted, app_engine, monkeypatch, gmail):  # noqa: F811
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    pause = (38, 20, 8, 5, 1)
+    try:
+        make = _lost_sign_in(m, "gmail", gmail, _dates(50, *pause), held=1)
+        asked = _history(monkeypatch, gmail, known=True)
+
+        async def _no_seed(_self: Any) -> Any:
+            raise RuntimeError("the profile did not answer")
+
+        monkeypatch.setattr(GmailProvider, "seed_cursor", _no_seed)
+        await _resync(m, monkeypatch, make())
+        assert asked == ["100"] and set(_kept(m)) == {50, *pause}
+        assert _cursor(m) == "500"
+    finally:
+        _drop(m)
+
+
+async def test_a_failed_folder_list_is_no_good_sync(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Outlook. The list of the user folders fails after a pause of 40 days.
+    The last good sync stays, and the next cycle reads the folder."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    graph = _FakeGraph({"inbox": _dates(5), "u-1": _dates(38, 2)})
+    try:
+        before = _synced(m)
+        broken = _outlook(graph, ("u-1",))
+        broken.list_folders.side_effect = RuntimeError("no list")
+        await _sync(m, monkeypatch, broken, from_loop=True)
+        assert _synced(m) == before and _kept(m) == [5]
+        assert _note(m) is not None and "your own folders" in _note(m)
+
+        await _sync(m, monkeypatch, _outlook(graph, ("u-1",)), from_loop=True)
+        assert set(_kept(m)) == {2, 5, 38}
+        assert _near(_synced(m), _now()) and _note(m) is None
+    finally:
+        _drop(m)
+
+
+async def test_a_resync_with_no_folder_list_says_so(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """The import ends as done only with each user folder."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    graph = _FakeGraph({"inbox": _dates(5), "u-1": _dates(38)})
+    try:
+        before = _synced(m)
+        broken = _outlook(graph, ("u-1",))
+        broken.list_folders.side_effect = RuntimeError("no list")
+        res = await _resync(m, monkeypatch, broken)
+        assert res["error"] == (
+            "Outlook did not give the list of your folders."), res
+        assert _synced(m) == before and _kept(m) == [5]
     finally:
         _drop(m)
 

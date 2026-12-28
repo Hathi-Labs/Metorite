@@ -157,6 +157,7 @@ class _Graph:
         self.list_fails = False
         self.children: dict[str, dict[str, str]] = {}
         self.child_fail: set[str] = set()
+        self.child_status = 503
         self.token_status: int | None = None
         self.on_round: Callable[[str], None] | None = None
         self.requests: list[httpx.Request] = []
@@ -207,7 +208,7 @@ class _Graph:
         parts = path.split("/")
         if len(parts) == 6 and parts[3] == "mailFolders" and parts[5] == "childFolders":
             if parts[4] in self.child_fail:
-                return httpx.Response(503, json={"error": {"code": "busy"}})
+                return httpx.Response(self.child_status, json={"error": {"code": "busy"}})
             return httpx.Response(200, json={
                 "value": self._folders(self.children.get(parts[4], {}))})
         if len(parts) in (6, 7) and parts[3] == "mailFolders" and parts[5] == "messages":
@@ -1327,3 +1328,27 @@ async def test_a_deep_sync_runs_no_delta(wire) -> None:
     res = await _poll(None, deep=True)
     assert graph.delta_requests() == []
     assert res.new_history_id is None and res.delta_report is None
+
+
+@pytest.mark.parametrize(("status", "missed"), [(503, True), (403, False)])
+async def test_a_failed_subtree_is_no_good_sync_and_a_refused_one_is(
+    wire, status, missed,
+) -> None:
+    """Task 6952. A nested folder that the list left out for a short fault
+    keeps the watermark, and it stops an import. A 403 stays the same for each
+    read, so it skips the subtree, as it does for one folder."""
+    graph = wire(_Graph(user={"uf-a": "Projects"}))
+    graph.add_folder("uf-n", "Nested", parent="uf-a")
+    _mailbox(graph)
+    graph.child_fail.add("uf-a")
+    graph.child_status = status
+
+    result = await _provider().sync_messages()
+
+    assert result.catch_up_incomplete is missed
+    assert result.catch_up_folders == (["your own folders"] if missed else [])
+    if missed:
+        with pytest.raises(RuntimeError, match="list of your folders"):
+            await _provider()._user_sweep_folders()
+    else:
+        assert [f for f, _ in await _provider()._user_sweep_folders()] == ["uf-a"]
