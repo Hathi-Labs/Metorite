@@ -27,8 +27,8 @@ const READS_BRAND: Record<string, string> = {
   "app/page.tsx": "the product name and the sign-in address",
   "app/NewCustomer.tsx": "the sign-in address of a new customer",
   "app/customers/[slug]/Actions.tsx": "the product name, and the tiers of this brand",
-  "app/login/page.tsx": "the product name and the sign-in address",
-  "app/login/InterimForm.tsx": "the product name and the sign-in address",
+  "app/login/page.tsx": "the sign-in address of the customers",
+  "app/login/SignIn.tsx": "the product name beside the logo",
   "app/api/operator/seats/route.ts": "the seat plans of this brand",
   "app/api/operator/members/make-owner/route.ts": "WS-31 make-owner is an act of the Aroh sign-in",
 };
