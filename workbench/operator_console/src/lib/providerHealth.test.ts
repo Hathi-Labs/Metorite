@@ -18,11 +18,10 @@ import { describe, expect, it } from "vitest";
 import type { VendorHealth } from "./contract";
 import { readConsoleEnv, type FetchLike } from "./console";
 import {
-  alertBannerClass,
-  alertHeadline,
-  describeBalance,
-  describeDaysLeft,
-  describeRefusals,
+  
+  
+  
+  faultMark,
   healthAlert,
   healthFromWire,
   healthLabel,
@@ -117,14 +116,14 @@ describe("the site-wide banner", () => {
     expect(a?.providers).toEqual(["deepseek"]);
     expect(a?.text).toContain("deepseek is out of credit");
     expect(a?.text).toContain("topped up");
-    expect(alertBannerClass(a!)).toBe("banner danger");
-    expect(alertHeadline(a!)).toBe("Out of credit — top up.");
+    expect(a!.tone).toBe("danger");
+    expect(a!.headline).toBe("Out of credit — top up.");
   });
 
   it("🔴 a rejected key says KEY, never top up", () => {
     const a = healthAlert([row({ status: "refusing", cause: "key" })]);
     expect(a?.tone).toBe("danger");
-    expect(alertHeadline(a!)).toBe("Key rejected.");
+    expect(a!.headline).toBe("Key rejected.");
     expect(a?.text).toContain("rejecting our key");
     expect(a?.text).not.toMatch(/top(ped)? up/);
   });
@@ -139,14 +138,14 @@ describe("the site-wide banner", () => {
     expect(a?.providers).toEqual(["b", "c"]);
     expect(a?.text).toContain("c is out of credit");
     expect(a?.text).toContain("b is rejecting our key");
-    expect(alertHeadline(a!)).toBe("AI is failing.");
+    expect(a!.headline).toBe("AI is failing.");
   });
 
   it("🔴 a RATE LIMIT is AMBER and says rate-limited, never 'AI is failing' or top up", () => {
     const a = healthAlert([row({ status: "rate_limited", cause: "rate_limit" })]);
     expect(a?.tone).toBe("warn");
-    expect(alertBannerClass(a!)).toBe("banner warn");
-    expect(alertHeadline(a!)).toBe("Rate-limited.");
+    expect(a!.tone).toBe("warn");
+    expect(a!.headline).toBe("Rate-limited.");
     expect(a?.text).toContain("rate-limiting our calls");
     expect(a?.text).not.toMatch(/top(ped)? up|AI is failing/);
   });
@@ -154,8 +153,8 @@ describe("the site-wide banner", () => {
   it("a LOW vendor raises a warning that says top up", () => {
     const a = healthAlert([row({ status: "low", cause: "balance" })]);
     expect(a?.tone).toBe("warn");
-    expect(alertBannerClass(a!)).toBe("banner warn");
-    expect(alertHeadline(a!)).toBe("Balance low.");
+    expect(a!.tone).toBe("warn");
+    expect(a!.headline).toBe("Balance low.");
   });
 
   it("a cause the wire omits falls back to the one the status implies", () => {
@@ -169,35 +168,26 @@ describe("the site-wide banner", () => {
     expect(healthAlert([])).toBeNull();
   });
 
-  it("the stylesheet defines the two banner classes it uses", () => {
-    const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
-    expect(css).toMatch(/\n\.banner \{/);
-    expect(css).toMatch(/\n\.banner\.danger \{/);
-    expect(css).toMatch(/\n\.banner\.warn \{/);
-    expect(css).toMatch(/\.wrap\.alertbar \{/);
+  it("🔴 the count is on the AI entry of EVERY page, and a failed read draws nothing", () => {
+    // OPC-1 moved the alert from a banner to a count on the menu, then on the
+    // tab, then on the row. `Page` draws the menu, and every page is a `Page`
+    // (`nav.test.ts`).
+    const page = readFileSync(join(__dirname, "..", "app", "ui", "Page.tsx"), "utf8");
+    expect(page).toContain("<AiFault />");
+    expect(page).toContain('if (health.origin === "live") mark = faultMark(health.data);');
+    expect(page).toMatch(/catch \{\s*return null;/);
+    expect(readFileSync(join(__dirname, "..", "app", "ui", "Sidebar.tsx"), "utf8")).toContain(
+      'e.key === "ai" && aiFault',
+    );
   });
 
-  it("is mounted in the ROOT layout, so every page carries it", () => {
-    const layout = readFileSync(join(__dirname, "..", "app", "layout.tsx"), "utf8");
-    expect(layout).toContain("<ProviderAlert />");
-  });
-});
-
-describe("the words in a row", () => {
-  it("names the currency and converts nothing", () => {
-    expect(describeBalance(row({ balance: "110", currency: "CNY" }))).toBe("110.00 CNY");
-  });
-
-  it("says 'not exposed' for a vendor with no probe, and 'not read yet' for one with", () => {
-    expect(describeBalance(row({ balance: null, balanceExposed: false }))).toBe("not exposed");
-    expect(describeBalance(row({ balance: null, balanceExposed: true }))).toBe("not read yet");
-  });
-
-  it("days left and refusals", () => {
-    expect(describeDaysLeft(row({ daysLeft: "2.5" }))).toBe("about 2.5 days");
-    expect(describeDaysLeft(row({ daysLeft: null }))).toBe("—");
-    expect(describeRefusals(row())).toBe("12 refused (last 402) in 24 h");
-    expect(describeRefusals(row({ refusals24h: 0, serverErrors24h: 0 }))).toBe("none in 24 h");
+  it("🔴 the count is the same rows and the same level as the alert", () => {
+    expect(faultMark([row({ status: "ok" }), row({ status: "unknown" }), row({ status: "probe_failed" })])).toBeNull();
+    const rows = [row({ status: "refusing" }), row({ status: "ok" })];
+    const mark = faultMark(rows);
+    expect(mark?.count).toBe(1);
+    expect(mark?.tone).toBe("danger");
+    expect(healthAlert(rows)).not.toBeNull();
   });
 });
 

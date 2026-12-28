@@ -1280,6 +1280,31 @@ class TestTheRead:
         assert box["clis"] == [{"agent": {"untrusted_text": "claude"},
                                 "version": {"untrusted_text": "2.1.357"}}]
 
+    async def test_a_needed_version_comes_and_goes_with_the_sync(self, live, monkeypatch):
+        """CLI-4a N2 and N3 (§20.8): the real sync, then the real read. A
+        report with no key stores no key, and it clears the value before it."""
+        monkeypatch.setattr(get_settings(), "forge_cli_orgs", live.org_a)
+
+        async def seen(**mark: str) -> tuple[Any, Any]:
+            r = await _signed(live, "box_a", "POST", agent_oauth.FOREMAN_SYNC_ROUTE, {
+                "instance": "1" * 16, "machine": "a" * 32, "foreman_version": "0.4.0",
+                "agents": [{"agent": "claude", "version": "2.1.300", **mark}]})
+            assert r.status_code == 200, r.text
+            with live.admin.connect() as c:
+                stored = c.execute(text(
+                    "SELECT agents FROM agent_box_health WHERE connection_id = CAST(:c AS uuid)"),
+                    {"c": live.c["box_a"]}).scalar_one()
+            return stored, _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]["clis"]
+
+        stored = {"agent": "claude", "version": "2.1.300", "signed_in": "unknown",
+                  "proof": "untested"}
+        shown = {"agent": "claude", "version": "2.1.300"}
+        assert await seen() == ([stored], [shown])
+        for value in ("2.1.326", "unknown"):
+            mark = {"needs_update": value}
+            assert await seen(**mark) == ([{**stored, **mark}], [{**shown, **mark}])
+        assert await seen() == ([stored], [shown])
+
 
 @_DB_GATE
 class TestOffline:

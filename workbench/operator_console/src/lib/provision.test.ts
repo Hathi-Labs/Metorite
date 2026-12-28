@@ -11,10 +11,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import type { MemberRow } from "./format";
 import {
   alreadyThere,
-  joinSplit,
   mayProvision,
   mintedKeyFrom,
   provisionBothPlanes,
@@ -25,6 +23,7 @@ import {
 } from "./provision";
 
 const SRC = join(__dirname, "..");
+const KEY_ONCE = readFileSync(join(SRC, "app", "KeyOnce.tsx"), "utf8");
 const COMPONENT = readFileSync(join(SRC, "app", "NewCustomer.tsx"), "utf8");
 
 // ⚠️ **Deliberately LOW ENTROPY, and the word "notarealsecret" is the point.**
@@ -87,32 +86,35 @@ describe("mintedKeyFrom", () => {
 describe("the create screen SHOWS the key it was handed", () => {
   it("renders the token", () => {
     // Parsing it and never drawing it is the same outcome as not parsing it.
-    expect(COMPONENT).toContain("{minted.token}");
+    expect(COMPONENT).toContain("<KeyOnce token={minted.token} />");
+    expect(KEY_ONCE).toContain("{token}");
   });
 
   it("warns that it is shown once", () => {
     // Only the hash is stored. An operator who navigates away without copying
     // has to revoke and mint again, so the screen has to say so BEFORE they do.
-    expect(COMPONENT).toContain("shown once and never again");
+    expect(KEY_ONCE).toContain("Copy it now. It never shows again.");
+    // Escape asks first, so a slip never loses the only copy.
+    expect(COMPONENT).toContain("dirty={minted !== null}");
   });
 
-  it("⚠️ uses the SAME banner + token shape as the customer key panel", () => {
+  it("⚠️ uses the SAME part as the new key of a customer", () => {
     // One look, one vocabulary (DESIGN_SYSTEM.md). A second secret-display
     // style would be a parallel seam for an act that already has one.
-    const KEYS = readFileSync(
-      join(SRC, "app", "customers", "[slug]", "Actions.tsx"),
-      "utf8",
-    );
-    for (const cls of ['className="banner danger"', 'className="token"']) {
-      expect(KEYS, "the pattern this copies moved").toContain(cls);
-      expect(COMPONENT, "the create screen invented its own").toContain(cls);
-    }
+    const keys = readFileSync(join(SRC, "app", "customers", "[slug]", "Keys.tsx"), "utf8");
+    expect(keys).toContain("<KeyOnce token={token} />");
+    expect(keys).toContain("dirty");
   });
 
   it("names where the key has to GO", () => {
-    // A secret with no instruction is a secret that gets pasted nowhere. The
-    // box reads it from one env var.
-    expect(COMPONENT).toContain("CUSTOMER_CONSOLE_ORG_KEY");
+    // A secret with no instruction is a secret that gets pasted nowhere.
+    expect(KEY_ONCE).toContain("It goes on their server.");
+  });
+
+  it("🔴 keeps the key out of the address, the log and the browser stores", () => {
+    for (const src of [KEY_ONCE, COMPONENT]) {
+      expect(src).not.toMatch(/localStorage|sessionStorage|console\.|location|document\.cookie/);
+    }
   });
 });
 
@@ -223,63 +225,13 @@ describe("refusalWordsOf", () => {
   });
 });
 
-describe("joinSplit — who joined, and who waits", () => {
-  const m = (email: string, status: string, seats: string[], role = "member"): MemberRow => ({
-    email,
-    role,
-    status,
-    seats,
-  });
-
-  it("puts each person in one list, or in none", () => {
-    expect(
-      joinSplit([
-        m("owner@acme.test", "active", ["core"], "owner"),
-        m("noseat@acme.test", "active", []),
-        m("asked@acme.test", "invited", []),
-        // A held seat does not make an invited person joined.
-        m("held@acme.test", "invited", ["core"]),
-        m("gone@acme.test", "removed", ["core"]),
-        m("paused@acme.test", "suspended", ["core"]),
-        m("odd@acme.test", "", ["core"]),
-      ]),
-    ).toEqual({
-      joined: ["owner@acme.test"],
-      waiting: [
-        { email: "noseat@acme.test", why: "Member with no seat" },
-        { email: "asked@acme.test", why: "Invited" },
-        { email: "held@acme.test", why: "Invited" },
-      ],
-    });
-  });
-
-  it("is empty for an empty roster", () => {
-    expect(joinSplit([])).toEqual({ joined: [], waiting: [] });
-  });
-});
-
-describe("the two surfaces stay behind the flag", () => {
+describe("the create stays behind the flag", () => {
   const read = (...p: string[]) => readFileSync(join(SRC, "app", ...p), "utf8");
-
-  it("draws the joined panel only when the flag is on, with no control in it", () => {
-    expect(read("customers", "[slug]", "page.tsx")).toMatch(
-      /provisionBothPlanes\(\) && \(\s*<JoinedPanel/,
-    );
-    const panel = read("customers", "[slug]", "JoinedPanel.tsx");
-    expect(panel).not.toMatch(/<button|<form|<input|fetch\(|onClick/);
-    expect(panel).toContain("From the billing registry");
-    expect(panel).toContain("before the first sign-in");
-    expect(panel).toContain("can still read as invited here");
-  });
 
   it("reads the flag on the server and defaults the form to off", () => {
     expect(read("page.tsx")).toContain("bothPlanes={provisionBothPlanes()}");
     expect(COMPONENT).toContain("bothPlanes = false");
-    expect(COMPONENT).toContain("bothPlanes && result ? tenantOutcomeFrom(");
-    // The intro names both writes only when the create does both.
-    expect(COMPONENT).toMatch(
-      /bothPlanes && deploymentLabel\.trim\(\) === defaultDeploymentLabel \? \(\s*<>\s*Creates the company in the app and on the billing registry/,
-    );
+    expect(COMPONENT).toContain("bothPlanes ? tenantOutcomeFrom(");
   });
 });
 

@@ -17,7 +17,7 @@
 #      smoke org. A restart gives a short 502 window (H-60), so it retries.
 #   3. It runs scripts/smoke_chat_persist.py, and exits with its code.
 #
-# 🤖 THE MODEL TURN (CIV-SMOKE-TURN, task 4061). It is DARK. When the switch
+# 🤖 THE MODEL TURN (CIV-SMOKE-TURN, task 4061). When the switch
 # is on, step 3 also runs ONE short real model turn, with tools on, in the
 # smoke org (scripts/smoke_chat_turn.py). The turn must stream to its `done`
 # event and save an answer with text. A failure of either is red. In the
@@ -40,10 +40,12 @@
 # Two guards come before the turn, and either one skips it. The smoke keeps
 # its own count of this month's turns in /var/lib/acb/smoke-chat-turn.json
 # (SMOKE_TURN_STATE), and it writes count + 1 BEFORE the turn. It skips when
-# count x SMOKE_CHAT_TURN_EST_USD reaches the cap. It also reads the smoke
-# org's metered spend of this UTC month. A skip prints a WARNING line, and
-# the smoke stays green. A retry after an ssh drop can run up to 3 turns in
-# one release. The count counts each one.
+# (count + 1) x SMOKE_CHAT_TURN_EST_USD is over the cap. It also reads the smoke
+# org's metered spend of this UTC month, and skips when that reaches the cap.
+# A spend that is not known does not skip, because the count holds the cap
+# (task 6936). A skip prints a WARNING line and a NOTE line, and the smoke
+# stays green. With --turn-only a skip is exit 3, never 0. A retry after an
+# ssh drop can run up to 3 turns in one release. The count counts each one.
 #
 # ⚠️ BEFORE THE FLIP, run `journalctl -u acb-gateway -n 1` as acb. If acb
 # cannot read it, add acb to the systemd-journal group. Without that, T4
@@ -51,15 +53,15 @@
 # ⚠️ T4 can be red ONLY with LOG_FORMAT=json in the gateway environment. With
 # the console format (the box default on 2026-11-27), a Traceback spans many
 # journal lines, so its line never holds the thread id, and T4 only warns.
-# ⚠️ After the first turn, check that the cost rollup of the smoke org shows
-# calls > 0. A model with no price writes no calls, and then each later turn
-# of the month skips with a WARNING.
+# ⚠️ The metered spend reads "unknown" after the first turn of a month. The
+# Customer Console meters a routed turn, so the gateway rollup holds no call.
+# The count then holds the cap alone. So set SMOKE_CHAT_TURN_EST_USD high.
 # ⚠️ Size the cap: about 7 turns a day x SMOKE_CHAT_TURN_EST_USD (0.25) is
 # about 53 USD a month. A lower cap stops the turn early in the month.
 #
 # `--turn-only` runs the turn alone: no sweep, no save check. A later
 # flag_flip.sh calls it after a flag flip. With the switch off, it checks
-# the identity, prints one `skip T0` line and exits 0.
+# the identity, prints one `skip T0` line and exits 3.
 #
 # Steps 2 and 3 hold a SHARED lock on the deploy lock. `vps_apply.sh` takes
 # that same file EXCLUSIVE for the whole apply (`deploy_lock_acquire`), on the
@@ -81,12 +83,15 @@
 # expires on a date is a red run with no fault in it.
 #
 # Exit codes are the smoke's own:
-#   0  all four steps passed. A turn that is off or skipped is still 0.
+#   0  all four steps passed. A turn that is off is still 0. A skipped turn is
+#      0 too, with a NOTE line, because the save steps passed.
 #   1  a step failed. Chat does not save, or the model turn failed. Do NOT
 #      retry, look at the box.
 #   2  the environment is wrong: no AUTH_SECRET, no node, no smoke org, a
 #      session that the workbench does not accept, an unknown argument, or
 #      SMOKE_CHAT_TURN on with no SMOKE_CHAT_TURN_CAP_USD.
+#   3  only with --turn-only: the switch is off, or a guard skipped the turn.
+#      NOTHING was checked. Not a pass and not a red.
 #   75 BUSY. Another deploy held the lock for SMOKE_LOCK_WAIT seconds, so
 #      nothing was checked. That deploy runs its own smoke. Not a red.
 #
@@ -290,7 +295,7 @@ SMOKE_COOKIE="$SMOKE_COOKIE" timeout -k 10 "$run_s" "$PY" "$SMOKE_PY" </dev/null
 unset SMOKE_COOKIE
 [ "$rc" = 0 ] || echo "smoke_chat: the box holds $(served_sha)" >&2
 case "$rc" in
-  0|1|2) exit "$rc" ;;
+  0|1|2|3) exit "$rc" ;;
   124|137) echo "smoke_chat: the smoke did not finish in ${run_s}s (exit $rc)" >&2; exit 1 ;;
   *) echo "smoke_chat: the smoke exited $rc" >&2; exit 1 ;;
 esac

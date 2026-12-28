@@ -10,10 +10,11 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { detailWords } from "./activity";
 import { refusalTitle } from "./refusal";
 
 const SRC = join(__dirname, "..");
-const FEED = readFileSync(join(SRC, "app", "activity", "ActivityFeed.tsx"), "utf8");
+const FEED = readFileSync(join(SRC, "app", "team", "Activity.tsx"), "utf8");
 
 /** The exact shape the Console writes. */
 const REAL = {
@@ -67,15 +68,13 @@ describe("refusalTitle", () => {
   });
 });
 
-describe("the activity feed marks a refusal apart", () => {
+describe("the activity log marks a refusal apart", () => {
   it("uses the sentence rather than the raw JSON", () => {
-    // `JSON.stringify(detail)` is fine for a success — the reader is
-    // skimming. It is the wrong shape for the one row they came to find.
-    expect(FEED).toContain("refusalTitle(r.detail)");
+    expect(detailWords("refused", REAL, new Date())).toBe(refusalTitle(REAL));
+    expect(FEED).toContain("detailWords(r.action, r.detail, now)");
   });
 
-  it("gives it a tone, so it can be found by eye", () => {
-    expect(FEED).toContain('r.action === "refused"');
-    expect(FEED).toContain('chipClass("danger")');
+  it("gives it a tone and a shape, so it can be found by eye", () => {
+    expect(FEED).toMatch(/r\.action === "refused" \? \(\s*<Status tone="danger">/);
   });
 });

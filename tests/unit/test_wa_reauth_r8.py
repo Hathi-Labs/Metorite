@@ -1075,25 +1075,6 @@ async def test_a_hand_over_row_ends_failed_with_number_reauth(world):
 # ── wa-reauth-voice (A3, A7) ────────────────────────────────────────────────
 
 
-@pytest.fixture()
-def bound_get_db(monkeypatch):
-    """The batch opens an unbound session, which FORCE RLS blinds (WA-C1b owns
-    that). This gives it a session bound to the org, so the path after the read
-    runs. The broadcast binds by itself since task 6760."""
-    from acb_common.db import get_session_factory
-    from gateway.routes.whatsapp.automation import transcription
-
-    def use(org: str) -> None:
-        async def _get_db() -> Any:
-            db = get_session_factory()()
-            await db.execute(text("SELECT set_config('app.tenant_id', :o, false)"), {"o": org})
-            return db
-
-        monkeypatch.setattr(transcription, "_get_db", _get_db)
-
-    return use
-
-
 def _voice(p: Any, media: str | None) -> str:
     return _one(p, "SELECT transcription_status AS s FROM wa_media WHERE id = CAST(:i AS uuid)",
                 i=media).s
@@ -1130,12 +1111,11 @@ async def test_a_late_refusal_of_a_voice_note_asks_for_a_new_try(world):
     assert _voice(world.p, media) == "pending" and n.state() == ("live", None)
 
 
-async def test_a_voice_batch_stops_and_leaves_each_note_pending(world, bound_get_db):
+async def test_a_voice_batch_stops_and_leaves_each_note_pending(world):
     from gateway.routes.whatsapp.automation.transcription import transcribe_pending
 
     n = world.number()
     notes = [n.message(kind="voice", media="audio/ogg")[1] for _ in range(3)]
-    bound_get_db(n.org)
     for _ in range(2):
         assert await _bound(world.p, n.org, lambda: transcribe_pending(n.id)) == 0
         assert [_voice(world.p, m) for m in notes] == ["pending"] * 3
@@ -1332,7 +1312,7 @@ async def test_a_late_refusal_of_a_history_retry_stores_no_text(world, monkeypat
 
 @pytest.mark.parametrize("flag", ["", "another-org"])
 async def test_with_the_flag_off_nothing_is_marked_or_held(
-    world, monkeypatch, bound_get_db, flag,
+    world, monkeypatch, flag,
 ):
     _reauth(monkeypatch, flag and world.p.org_b)
     monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
@@ -1343,7 +1323,6 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
     n = world.number(history="failed")
     with pytest.raises(httpx.HTTPStatusError):  # the 500 of today
         await _member_send(n)
-    bound_get_db(n.org)
     out = await _broadcast(n)  # no words of a refused token, and 3 calls
     assert (out["ok"], out["sent"], out["failed"]) == (False, 0, 3)
     assert out["error"] == WORDS_NOBODY

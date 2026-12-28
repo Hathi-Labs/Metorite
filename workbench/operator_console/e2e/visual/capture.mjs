@@ -16,7 +16,7 @@ const CONTEXTS = [
 
 const ROUTES = process.env.ROUTES
   ? process.env.ROUTES.split(",")
-  : ["/tiers", "/pricing", "/models", "/providers", "/", "/activity"];
+  : ["/", "/forms", "/money", "/ai", "/ai/models", "/team", "/team/staff"];
 
 const browser = await chromium.launch();
 const errors = [];
