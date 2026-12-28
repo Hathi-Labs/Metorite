@@ -4,8 +4,8 @@
 
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253. No slice is built.
-Ishaan said yes to the 5 recommendations of §9 on 2026-12-28. One name is
-open: the second admin of the Aroh console.
+Ishaan said yes to the 5 recommendations of §9 on 2026-12-28. One address is
+open: the first admin of the Aroh console.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
@@ -688,10 +688,14 @@ Google sign-in. §5.4 says which, before and after OPC-ID-8.
 record is answer `79d72818` on task 6967. Each recommendation is now the
 decision.
 
-**Open: the second admin.** The answer holds no name for the second admin of
-the Aroh console. Ishaan is the first admin. No agent selects the second
-person. Ishaan gives the name before the role write of §3.3 step 4. No build
-slice needs the name.
+**The second admin, 2026-12-28.** Ishaan named `ishaan.pilar@dewin.in` as the
+second admin of the Aroh console. He said it in chat, and task 6967 holds the
+record.
+
+**Open: the first admin.** Two admins are two addresses, so the address of
+the first admin is open. No agent selects that person, and no agent writes a
+role. Ishaan gives the address before step 2 of §3.3. No build slice needs
+it.
 
 ### 9.1 The owner-gated steps, and who does each
 
