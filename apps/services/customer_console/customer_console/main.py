@@ -2669,7 +2669,8 @@ def patch_operator_scope(
             conn,
             None,
             "operator.scope",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "email": target["email"],
                 "reason": _typed_reason(req.reason, purge_reaches_it=False),
                 # ⚠️ The ids. This row names no organization, so no purge reaches
@@ -2679,7 +2680,6 @@ def patch_operator_scope(
                     {"customer_scope": req.customer_scope, "customers": sorted(new)},
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="operator",
             target_id=str(target["email"]),
         )
@@ -2712,14 +2712,14 @@ def patch_operator_named_usage(
             conn,
             None,
             "operator.named_usage",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "email": target["email"],
                 "reason": _typed_reason(req.reason, purge_reaches_it=False),
                 **changes(
                     {"named_usage": target["named_usage"]}, {"named_usage": req.named_usage}
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="operator",
             target_id=str(target["email"]),
         )
