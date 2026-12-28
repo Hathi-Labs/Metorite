@@ -28,7 +28,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 pytest.importorskip("fastapi")
-from customer_console import operator_code, operator_passkey, operator_sessions, store
+from customer_console import (
+    operator_breakglass,
+    operator_code,
+    operator_passkey,
+    operator_sessions,
+    store,
+)
 from customer_console.audit import SECRET_FIELDS, write_audit
 from customer_console.operator_breakglass import SYSTEM_ACTOR
 from fastapi.testclient import TestClient
@@ -300,7 +306,7 @@ def test_routes_3_and_4_read_the_person_again(client, eng, mail, change, why) ->
     said = client.post(NEW, headers=header, json={"credential": SoftKey().create(options)})
     assert _said(said) == NOT_ACCEPTED
     assert _said(client.post(NEW_OPTIONS, headers=header)) == NOT_ACCEPTED
-    assert _passkeys(eng) == [] and _sessions(eng) == 0 and _whys(eng) == [why, why]
+    assert _passkeys(eng) == [] and _sessions(eng) == 0 and _whys(eng) == [why]
 
 
 def test_a_live_ticket_adds_nothing_to_a_live_passkey(client, eng, mail) -> None:
@@ -313,7 +319,7 @@ def test_a_live_ticket_adds_nothing_to_a_live_passkey(client, eng, mail) -> None
     assert _said(said) == NOT_ACCEPTED
     assert _said(client.post(NEW_OPTIONS, headers=header)) == NOT_ACCEPTED
     assert _tickets(eng)[0]["consumed_at"] is None
-    assert len(_passkeys(eng)) == 1 and _sessions(eng) == 0 and _whys(eng) == ["state"] * 2
+    assert len(_passkeys(eng)) == 1 and _sessions(eng) == 0 and _whys(eng) == ["state"]
 
 
 def test_a_ticket_that_waits_for_a_deactivation_sees_it(client, eng, mail) -> None:
@@ -331,6 +337,76 @@ def test_a_ticket_that_waits_for_a_deactivation_sees_it(client, eng, mail) -> No
         act.commit()
         assert _said(racing.result(30)) == NOT_ACCEPTED
     assert _passkeys(eng) == [] and _sessions(eng) == 0
+
+
+@pytest.mark.parametrize("path", [NEW_OPTIONS, NEW])
+def test_a_ticket_row_that_goes_during_the_wait_is_refused(client, eng, mail, path) -> None:
+    """The removal of old rows reads no lock of a person. It answers 401, no 500."""
+    person = _add(eng)
+    header = _ticket(client, mail, person)
+    said = SoftKey().create(_new_options(client, header))
+    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        racing = pool.submit(client.post, path, headers=header, json={"credential": said})
+        time.sleep(0.5)
+        assert not racing.done(), "the route did not wait for the staff row"
+        assert conn.execute(text("DELETE FROM operator_setup_ticket")).rowcount == 1
+        act.commit()
+        assert _said(racing.result(30)) == NOT_ACCEPTED
+    assert _passkeys(eng) == [] and _sessions(eng) == 0
+
+
+@pytest.mark.parametrize("path", [NEW_OPTIONS, NEW])
+@pytest.mark.parametrize("change", [
+    "UPDATE operator_session SET revoked_at = now()",  # a sign-out
+    "UPDATE operator SET status = 'suspended'",
+], ids=["a sign-out", "a suspend"])
+def test_a_session_that_ends_during_the_wait_adds_no_passkey(
+    client, eng, mail, change, path,
+) -> None:
+    person = _set_up(client, eng, mail)
+    said = SoftKey().create(_new_options(client, person.header))
+    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        racing = pool.submit(client.post, path, headers=person.header, json={"credential": said})
+        time.sleep(0.5)
+        assert not racing.done(), "the route did not wait for the staff row"
+        conn.execute(text(change))
+        act.commit()
+        assert _said(racing.result(30)) == NOT_ACCEPTED
+    assert len(_passkeys(eng)) == 1
+
+
+def test_a_dead_ticket_and_an_old_session_write_one_record_a_minute(
+    client, eng, mail, monkeypatch, caplog,
+) -> None:
+    """The holder can call routes 3 and 4 with no limit. Each call has a log line."""
+    at = [1000.0]
+    monkeypatch.setattr(operator_breakglass, "_now", lambda: at[0])
+    late, old = _add(eng), _set_up(client, eng, mail)
+    ticket = _ticket(client, mail, late)
+    _set(eng, "UPDATE operator_setup_ticket SET expires_at = now() WHERE consumed_at IS NULL")
+    _set(eng, "UPDATE operator_session SET issued_at = now() - interval '11 minutes'")
+
+    def flood() -> None:
+        for header in (ticket, old.header):
+            for path in (NEW_OPTIONS, NEW, NEW_OPTIONS, NEW, NEW_OPTIONS):
+                said = client.post(path, headers=header, json={"credential": {}})
+                assert _said(said) == NOT_ACCEPTED
+
+    caplog.set_level(logging.WARNING)
+    flood()
+    refused = [(r["target_id"], r["detail"]) for r in _records(eng, "operator.signin_refused")]
+    assert refused == [(late.email, {"why": "state"}), (old.email, {"why": "state"})]
+    assert caplog.text.count("operator.signin_refused step=register") == 10
+    _set(eng, "UPDATE operator SET status = 'suspended' WHERE id = CAST(:i AS UUID)", i=late.id)
+    flood()  # another reason is another record
+    assert _whys(eng) == ["state", "state", "inactive"]
+    at[0] += 60
+    flood()
+    assert _whys(eng)[3:] == ["inactive", "state"]
 
 
 @pytest.mark.parametrize("header", [
@@ -561,6 +637,20 @@ def test_a_credential_id_of_another_person_is_refused(client, eng, mail) -> None
     assert str(passkey["operator_id"]) == person.id
     assert _sign_in(client, person.device).status_code == 200
     # The ticket stays, so the other person sets up a true device.
+    assert _enrol(client, header, SoftKey()).status_code == 200
+
+
+@pytest.mark.parametrize(("bits", "cose"), [
+    (0, {-3: bytes(31) + b"\x05"}), (0, {-2: b"\xff" * 32}), (0, {-1: 99}),
+    (2048, {-2: b"\x02"}), (2048, {-1: b"\x03"}),
+], ids=["no point of the curve", "a number over the field", "no such curve",
+        "an even exponent", "a short modulus"])
+def test_a_public_key_that_does_not_load_is_refused(client, eng, mail, bits, cose) -> None:
+    """Else the person holds a passkey that never signs in. The ticket stays good."""
+    person = _add(eng)
+    header = _ticket(client, mail, person)
+    assert _said(_enrol(client, header, SoftKey(rsa_bits=bits), cose=cose)) == NOT_ACCEPTED
+    assert _passkeys(eng) == [] and _sessions(eng) == 0 and _whys(eng) == ["passkey"]
     assert _enrol(client, header, SoftKey()).status_code == 200
 
 
@@ -1184,8 +1274,17 @@ def test_the_migration_runs_two_times_and_the_old_statements_still_work(_scratch
     with eng.begin() as conn:
         with open(path, encoding="utf-8") as f:
             sql = f.read()
+        kept = []
         for _ in range(2):
             conn.exec_driver_sql(sql)
+            kept.append(conn.execute(text(
+                "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) "
+                "FROM pg_constraint WHERE conrelid = ANY(CAST(:t AS regclass[])) ORDER BY 1, 2"),
+                {"t": ["operator", "operator_session", "operator_passkey",
+                       "operator_webauthn_challenge"]}).all())
+        assert kept[0] == kept[1], "the second run made one more constraint"
+        assert {r[0] for r in kept[0]} == {
+            "operator", "operator_session", "operator_passkey", "operator_webauthn_challenge"}
         conn.execute(text(
             "INSERT INTO operator_session (operator_id, prefix, key_hash, expires_at, ip, user_agent) "
             "VALUES (CAST(:o AS UUID), 'p', 'h', now(), NULL, NULL)"), {"o": person.id})

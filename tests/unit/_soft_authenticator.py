@@ -38,11 +38,13 @@ class SoftKey:
     def create(
         self, options: dict[str, Any], *, origin: str = ORIGIN, rp_id: str | None = None,
         verified: bool = True, challenge: str | None = None, kind: str = "webauthn.create",
+        cose: dict[int, Any] | None = None,
     ) -> dict[str, Any]:
-        """The answer to creation options."""
+        """The answer to creation options. *cose* changes parts of the public key."""
         self.handle = base64url_to_bytes(options["user"]["id"])
         client = self._client(kind, challenge or options["challenge"], origin)
-        attested = bytes(16) + struct.pack(">H", len(self.id)) + self.id + self._cose()
+        key = cbor2.dumps(cbor2.loads(self._cose()) | (cose or {}))
+        attested = bytes(16) + struct.pack(">H", len(self.id)) + self.id + key
         data = self._data(rp_id or options["rp"]["id"], verified, _AT) + attested
         whole = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": data})
         return self._whole({
@@ -51,7 +53,7 @@ class SoftKey:
             "transports": ["internal", "hybrid"],
             # A browser sends these three too. The library reads none of them.
             "authenticatorData": bytes_to_base64url(data),
-            "publicKey": bytes_to_base64url(self._cose()),
+            "publicKey": bytes_to_base64url(key),
             "publicKeyAlgorithm": -7,
         })
 

@@ -46,6 +46,8 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers import (
+    decode_credential_public_key,
+    decoded_public_key_to_cryptography,
     options_to_json_dict,
     parse_authentication_credential_json,
     parse_registration_credential_json,
@@ -161,9 +163,11 @@ def _by_ticket(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
     if found is None or not verify_secret(secret, str(found["key_hash"])):
         return Refused(None, "state")
     person = store.operator_lock_by_id(conn, str(found["operator_id"]))
-    # Again, because another route can have used the ticket during the wait.
+    # Again, because another route can have used the ticket during the wait. The
+    # removal of old rows can also delete it, and it takes no lock of the person.
     ticket = store.operator_ticket_by_prefix(conn, prefix)
-    assert person is not None and ticket is not None  # no code deletes a staff row (D63)
+    if person is None or ticket is None:
+        return Refused(None, "state")
     passkeys = store.operator_passkeys_live(conn, str(person["id"]))
     email = str(person["email"])
     if person["status"] != "active":
@@ -309,6 +313,10 @@ def _check_new(
 
     ⚠️ EACH error refuses. The answer comes from outside, and the library can
     raise an error that is not its own for a value that nobody expected.
+
+    ⚠️ The library does not LOAD the new public key here, but only at a sign-in. A
+    key that does not load would then be a passkey that never signs in. So this
+    loads it one time, with the two calls of the library's own sign-in check.
     """
     try:
         said = parse_registration_credential_json(credential)
@@ -318,6 +326,9 @@ def _check_new(
             expected_rp_id=config.rp_id,
             expected_origin=config.origin,
             require_user_verification=True,
+        )
+        decoded_public_key_to_cryptography(
+            decode_credential_public_key(good.credential_public_key)
         )
     except Exception as exc:
         return type(exc).__name__
@@ -497,7 +508,11 @@ def _staff_record(conn: Connection, action: str, detail: dict[str, Any], email: 
 
 def after_refusal(refused: Refused, step: str, client: str) -> None:
     """The part of a refusal that comes after the answer: one log line, and for a
-    person whom we know one record."""
+    person whom we know one record.
+
+    Routes 3 and 4 have no limit of calls. So the holder of a dead ticket or of an
+    old session gets one record a minute for each reason, and each call its line.
+    """
     _log.warning(
         "operator.signin_refused step=%s why=%s fault=%s client=%s",
         step,
@@ -506,4 +521,10 @@ def after_refusal(refused: Refused, step: str, client: str) -> None:
         client,
     )
     if refused.known is not None:
-        operator_code._note("operator.signin_refused", {"why": refused.why}, refused.known)
+        enrols = step in ("register", "register-options")
+        operator_code._note(
+            "operator.signin_refused",
+            {"why": refused.why},
+            refused.known,
+            once=f"enrol {refused.why} {refused.known}" if enrols else None,
+        )
