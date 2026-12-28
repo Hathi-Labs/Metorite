@@ -241,6 +241,7 @@ describe("the create stays behind the flag", () => {
     expect(read("page.tsx")).toContain("bothPlanes={provisionBothPlanes()}");
     expect(COMPONENT).toContain("bothPlanes = false");
     expect(COMPONENT).toContain("bothPlanes ? tenantOutcomeFrom(");
+    expect(COMPONENT).toContain("title={madeTitle(done.text)}");
   });
 });
 
