@@ -266,6 +266,35 @@ async def test_a_delete_of_mem0_may_embed_too(memory, monkeypatch, org_key_box):
     assert embedded == [routed.EMBED_DIMS] * 2
 
 
+def test_a_loop_that_ends_does_not_hold_the_process(monkeypatch):
+    """Mem0 tries each text again after a failure, so the second call can come
+    when the loop stops. Python waits for that thread before it exits."""
+    from acb_llm import routed
+
+    ended, tries = threading.Event(), []
+
+    async def slow(texts, *, timeout):
+        await asyncio.sleep(60)
+
+    def work():
+        for _ in range(3):
+            try:
+                routed.embed_on_router_sync(["a"])
+            except Exception as exc:
+                tries.append(type(exc).__name__)
+        ended.set()
+
+    async def main():
+        job = asyncio.create_task(routed.in_thread(work))
+        await asyncio.sleep(0.1)
+        return job
+
+    monkeypatch.setattr(routed, "embed_on_router", slow)
+    asyncio.run(main())
+    assert ended.wait(10), "the thread still waits for a loop that ended"
+    assert len(tries) == 3
+
+
 async def test_many_waiting_threads_leave_the_default_pool_free(monkeypatch):
     """The loop looks up a host name on the default pool while the threads wait."""
     from acb_llm import routed

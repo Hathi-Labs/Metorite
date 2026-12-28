@@ -647,8 +647,18 @@ def embed_on_router_sync(
         pass
     else:
         raise RuntimeError("embed_on_router_sync blocks, so it cannot run on an event loop")
-    return asyncio.run_coroutine_threadsafe(
-        embed_on_router(texts, timeout=timeout), home).result()
+    answer = asyncio.run_coroutine_threadsafe(embed_on_router(texts, timeout=timeout), home)
+    while True:
+        try:
+            return answer.result(1.0)
+        except TimeoutError:
+            # The call has a time limit of its own. A loop that ended never
+            # answers, and Python waits for this thread before it exits.
+            if answer.done():
+                raise
+            if not home.is_running():
+                answer.cancel()
+                raise RuntimeError("the event loop ended before the embedding") from None
 
 
 def _vectors_of(body: Any, count: int) -> list[list[float]]:

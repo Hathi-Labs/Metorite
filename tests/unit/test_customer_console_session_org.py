@@ -188,6 +188,19 @@ class TestAnOrganizationWhereThePersonHasNoRow:
         assert [(x["door"], x["known"], x["refused"]) for x in _lines(caplog)] == [
             ("ai", "false", "false"), ("member", "false", "false")]
 
+    def test_a_row_on_another_box_is_not_told_to_this_box(self, db, key, stale, caplog):
+        """A 409 here would say to this box that the person is a member there."""
+        a, b, person = stale
+        with db.begin() as conn:
+            other = ensure_deployment(conn, label=f"{BOX}-other")
+            moved = conn.execute(text(
+                "UPDATE org_placement SET deployment_id = :d WHERE organization_id = :o"),
+                {"d": other, "o": b["id"]})
+            assert moved.rowcount == 1
+        with caplog.at_level("WARNING"):
+            assert _ai(key, person, b["slug"]).organization_id == a["id"]
+        assert [x["known"] for x in _lines(caplog)] == ["false"]
+
     def test_with_the_flag_on_it_is_409(self, client, db, key, monkeypatch):
         a, b = _org(client), _org(client)
         monkeypatch.setenv(SESSION_ORG_FLAG, "1")
