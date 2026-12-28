@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import usage_keys
+from customer_console import operator_roles, usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -1449,6 +1449,7 @@ def draws_by_org(
     days: int,
     start: datetime | None = None,
     end: datetime | None = None,
+    held_by: str | None = None,
 ) -> dict[str, Any]:
     """Paid and free credits each organization SPENT in the window. Operator-only.
 
@@ -1475,11 +1476,13 @@ def draws_by_org(
 
     ⚠️ **`since` is fleet-wide, not per organization.** It says when draws
     began to be recorded at all. A window that starts before it is partly
-    estimated, for every customer alike.
+    estimated, for every customer alike. With *held_by* it is the first draw of
+    the customers of that person, because the first draw of all is a fact about
+    another customer.
     """
     window = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug AS slug,
                    COALESCE(SUM(d.credits) FILTER
                        (WHERE l.source = ANY(:paid)), 0)        AS paid_credits,
@@ -1499,14 +1502,15 @@ def draws_by_org(
             LEFT JOIN credit_lot l ON l.id = d.lot_id
             WHERE d.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND d.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {customers_held_sql('o.id', held_by)}
             GROUP BY o.slug
             """
         ),
-        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES)},
+        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES), "held_by": held_by},
     ).all()
     lifetime = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug AS slug,
                    COALESCE(SUM(l.credits_used) FILTER
                        (WHERE l.source = ANY(:paid)), 0)        AS paid_used,
@@ -1521,12 +1525,19 @@ def draws_by_org(
                        (WHERE NOT (l.source = ANY(:paid))), 0)  AS free_used
             FROM credit_lot l
             JOIN organization o ON o.id = l.organization_id
+            WHERE {customers_held_sql('o.id', held_by)}
             GROUP BY o.slug
             """
         ),
-        {"paid": list(LOT_PAID_SOURCES)},
+        {"paid": list(LOT_PAID_SOURCES), "held_by": held_by},
     ).all()
-    since = conn.execute(text("SELECT MIN(created_at) FROM credit_draw")).scalar_one_or_none()
+    since = conn.execute(
+        text(
+            "SELECT MIN(d.created_at) FROM credit_draw d "
+            f"WHERE {customers_held_sql('d.organization_id', held_by)}"
+        ),
+        {"held_by": held_by},
+    ).scalar_one_or_none()
 
     zero = Decimal(0)
     out: dict[str, dict[str, Decimal]] = {}
@@ -2440,6 +2451,7 @@ def unbilled_fleet_total(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    held_by: str | None = None,
 ) -> dict[str, int]:
     """Consumption we served and did not bill, over EVERY organization.
 
@@ -2465,7 +2477,7 @@ def unbilled_fleet_total(
     """
     row = conn.execute(
         text(
-            """
+            f"""
             SELECT COUNT(DISTINCT organization_id) FILTER
                        (WHERE metering_fault <> :client_left) AS orgs,
                    COUNT(*) FILTER
@@ -2474,13 +2486,15 @@ def unbilled_fleet_total(
                        (WHERE metering_fault <> :client_left), 0) AS tokens,
                    COUNT(*) FILTER
                        (WHERE metering_fault = :client_left) AS client_left_calls
-            FROM usage_event
+            FROM usage_event u
             WHERE metering_fault IS NOT NULL
               AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {customers_held_sql('u.organization_id', held_by)}
             """
         ),
-        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT},
+        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT,
+         "held_by": held_by},
     ).one()
     return {
         "orgs": int(row.orgs),
@@ -2490,7 +2504,7 @@ def unbilled_fleet_total(
     }
 
 
-def last_seen_by_org(conn: Connection) -> dict[str, Any]:
+def last_seen_by_org(conn: Connection, *, held_by: str | None = None) -> dict[str, Any]:
     """Every organization's last AI call, UNCAPPED. slug -> timestamp.
 
     🔴 **This read exists because the silent-customer flag was computed over
@@ -2502,13 +2516,15 @@ def last_seen_by_org(conn: Connection) -> dict[str, Any]:
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug, MAX(u.created_at) AS last_seen
             FROM organization o
             LEFT JOIN usage_event u ON u.organization_id = o.id
+            WHERE {customers_held_sql('o.id', held_by)}
             GROUP BY o.slug
             """
-        )
+        ),
+        {"held_by": held_by},
     )
     return {r.slug: r.last_seen for r in rows}
 
@@ -2521,6 +2537,7 @@ def usage_by_org(
     end: datetime | None = None,
     limit: int = SPEND_PAGE_SIZE,
     slug: str | None = None,
+    held_by: str | None = None,
 ) -> dict[str, Any]:
     """Per-organization AI usage over the window. **Operator-only.**
 
@@ -2575,7 +2592,7 @@ def usage_by_org(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug                                AS slug,
                    o.name                                AS name,
                    -- 🔴 **A FILTER clause, never a WHERE clause** (migration
@@ -2656,7 +2673,8 @@ def usage_by_org(
             -- records: a bare `:slug IS NULL` gives Postgres no type to infer
             -- and the statement fails to PREPARE with AmbiguousParameter, on
             -- every call including the unfiltered one.
-            WHERE CAST(:slug AS TEXT) IS NULL OR o.slug = CAST(:slug AS TEXT)
+            WHERE (CAST(:slug AS TEXT) IS NULL OR o.slug = CAST(:slug AS TEXT))
+              AND {customers_held_sql('o.id', held_by)}
             GROUP BY o.id, o.slug, o.name
             ORDER BY credits DESC, calls DESC, o.slug ASC
             LIMIT :lim
@@ -2665,7 +2683,7 @@ def usage_by_org(
         {
             "days": days, "start": start, "end": end,
             "lim": max(1, int(limit)), "slug": slug,
-            "client_left": FAULT_CLIENT_LEFT,
+            "client_left": FAULT_CLIENT_LEFT, "held_by": held_by,
         },
     )
     out = [
@@ -2700,10 +2718,11 @@ def usage_by_org(
     # would make `shown < total` — which the console renders as "1 of 25,959".
     total = conn.execute(
         text(
-            "SELECT count(*) FROM organization "
-            "WHERE CAST(:slug AS TEXT) IS NULL OR slug = CAST(:slug AS TEXT)"
+            "SELECT count(*) FROM organization o "
+            "WHERE (CAST(:slug AS TEXT) IS NULL OR o.slug = CAST(:slug AS TEXT)) "
+            f"AND {customers_held_sql('o.id', held_by)}"
         ),
-        {"slug": slug},
+        {"slug": slug, "held_by": held_by},
     ).scalar_one()
     return {"rows": out, "total": int(total), "shown": len(out)}
 
@@ -2715,12 +2734,13 @@ def usage_daily(
     start: datetime | None = None,
     end: datetime | None = None,
     org_id: str | None = None,
+    held_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """AI usage per day. One series, two callers.
 
     Pass ``org_id`` for one organization — that is the customer-facing trend,
     and it is tenant-safe. Leave it ``None`` for the platform total, which is
-    operator-only.
+    operator-only. ``held_by`` narrows that total to the customers of one person.
 
     🔴 **The gap fill is the whole function.** A series built by grouping
     `usage_event` alone returns only days that HAVE rows, and a chart drawing a
@@ -2735,7 +2755,7 @@ def usage_daily(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             WITH span AS (
               -- WS-50 slice 7: a chosen range draws its own days, cut at
               -- midnight in :tz. With no range, the last :days days, as before.
@@ -2763,11 +2783,12 @@ def usage_daily(
                    ON date_trunc('day', u.created_at AT TIME ZONE :tz) = s.day
                   AND (CAST(:org AS UUID) IS NULL
                        OR u.organization_id = CAST(:org AS UUID))
+                  AND {customers_held_sql('u.organization_id', held_by)}
             GROUP BY s.day
             ORDER BY s.day
             """
         ),
-        {"days": days, "start": start, "end": end, "org": org_id,
+        {"days": days, "start": start, "end": end, "org": org_id, "held_by": held_by,
          "tz": "UTC" if start is None else RANGE_TZ},
     )
     return [
@@ -2776,7 +2797,7 @@ def usage_daily(
     ]
 
 
-def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
+def credit_balance_by_org(conn: Connection, *, held_by: str | None = None) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 
     ⚠️ **Summed from the ledger, never read from a column.** `credit_ledger` is
@@ -2797,14 +2818,16 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug                       AS slug,
                    COALESCE(SUM(l.delta), 0)    AS balance
             FROM organization o
             LEFT JOIN credit_ledger l ON l.organization_id = o.id
+            WHERE {customers_held_sql('o.id', held_by)}
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"held_by": held_by},
     )
     return {r.slug: Decimal(r.balance) for r in rows}
 
@@ -2812,7 +2835,7 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
 # ── Keys ────────────────────────────────────────────────────────────────────
 
 
-def live_key_count_by_org(conn: Connection) -> dict[str, int]:
+def live_key_count_by_org(conn: Connection, *, held_by: str | None = None) -> dict[str, int]:
     """How many LIVE `cc_live_` keys each organization holds, keyed by slug.
 
     🔴 **Why the operator list needs this at all.** A customer's deployment
@@ -2837,16 +2860,18 @@ def live_key_count_by_org(conn: Connection) -> dict[str, int]:
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug                AS slug,
                    COUNT(k.id)           AS live_keys
             FROM organization o
             LEFT JOIN llm_api_key k
                    ON k.organization_id = o.id
                   AND k.revoked_at IS NULL
+            WHERE {customers_held_sql('o.id', held_by)}
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"held_by": held_by},
     )
     return {r.slug: int(r.live_keys) for r in rows}
 
@@ -4143,7 +4168,7 @@ def live_seats_by_email(conn: Connection, *, org_id: str) -> dict[str, list[str]
 # ── Operator Console: the cross-org read (§4.1a / CP-8) ─────────────────────
 
 
-def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
+def cross_org_summary(conn: Connection, *, held_by: str | None = None) -> list[dict[str, Any]]:
     """Every organization with the numbers the Operator Console renders (§4.1a).
 
     The ONE cross-org read behind CP-8's customer list: per company, its
@@ -4160,6 +4185,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
     §0.9.2); it carries no ``organization_id`` filter because its whole job is to
     answer "which customers exist and how are they doing" — the question no
     single tenant deployment can answer and no customer credential may ask.
+    ``held_by`` narrows each statement to the customers of one staff person.
 
     **Bounded queries, never N+1.** Four statements regardless of how many
     organizations exist: the org/subscription/balance join, the effective seat
@@ -4195,7 +4221,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
     orgs = (
         conn.execute(
             text(
-                """
+                f"""
             SELECT o.id, o.slug, o.name, o.status, o.export_until,
                    o.created_at,
                    s.status AS sub_status, s.trial_ends_at, s.provider,
@@ -4208,9 +4234,11 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
                 FROM credit_ledger
                 GROUP BY organization_id
             ) c ON c.organization_id = o.id
+            WHERE {customers_held_sql('o.id', held_by)}
             ORDER BY o.created_at, o.slug
             """
-            )
+            ),
+            {"held_by": held_by},
         )
         .mappings()
         .all()
@@ -4219,25 +4247,29 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
     grants: dict[tuple[str, str], list[int]] = {}
     for r in conn.execute(
         text(
-            """
+            f"""
             SELECT organization_id, plan_slug, quantity_purchased
-            FROM seat_grant
+            FROM seat_grant g
             WHERE effective_from <= now()
+              AND {customers_held_sql('g.organization_id', held_by)}
             """
-        )
+        ),
+        {"held_by": held_by},
     ):
         grants.setdefault((str(r[0]), r[1]), []).append(int(r[2]))
 
     assigned: dict[tuple[str, str], int] = {}
     for r in conn.execute(
         text(
-            """
+            f"""
             SELECT organization_id, plan_slug, count(*)
-            FROM seat_assignment
+            FROM seat_assignment a
             WHERE released_at IS NULL
+              AND {customers_held_sql('a.organization_id', held_by)}
             GROUP BY organization_id, plan_slug
             """
-        )
+        ),
+        {"held_by": held_by},
     ):
         assigned[(str(r[0]), r[1])] = int(r[2])
 
@@ -5323,11 +5355,86 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 #
 # Spec: ``operator_signin_and_record.md`` §11.4.
 
+
+
+def _link_sql(person: str, customer: str) -> str:
+    """Is the customer given to the person? ⚠️ The alias is long on purpose. A short
+    one can hide the alias of the caller, and the test is then true for each row."""
+    return (
+        "EXISTS (SELECT 1 FROM operator_customer held_link "
+        f"WHERE held_link.operator_id = {person} AND held_link.organization_id = {customer})"
+    )
+
+
 #: Does the person *op* hold the customer *o*? One text for each reader.
-_IN_SCOPE_SQL = (
-    "(op.customer_scope = 'all' OR EXISTS (SELECT 1 FROM operator_customer c "
-    "WHERE c.operator_id = op.id AND c.organization_id = o.id))"
-)
+_IN_SCOPE_SQL = f"(op.customer_scope = 'all' OR {_link_sql('op.id', 'o.id')})"
+
+
+def customers_held_sql(customer: str, held_by: str | None) -> str:
+    """🔴 The ONE filter of each list and each total: the rows of the customers of
+    *held_by*. Part B of §11.4.
+
+    *customer* is the column with the id of the customer. A NULL there is no customer
+    of anybody. None for *held_by* means that no filter binds. Bind ``:held_by``.
+    ⚠️ Give the column WITH the name or the alias of its table.
+
+    ⚠️ Put it in EACH statement of a list, also in the one that counts. Never filter
+    in Python: a page, a count or an order that saw the other rows gives them away.
+    """
+    # 🔴 With a bare name, Postgres takes the column of `operator_customer`, and the
+    # filter is then true for each row of each customer.
+    if "." not in customer:
+        raise ValueError(f"name the table of {customer!r}, or the filter keeps each row")
+    return "TRUE" if held_by is None else _link_sql("CAST(:held_by AS UUID)", customer)
+
+
+#: Own acts that name no customer in the row, and hold the ids of customers in the detail.
+_ACTS_THAT_HOLD_CUSTOMERS = ("operator.scope",)
+
+
+def acts_visible_sql(row: str, held_by: str | None) -> str:
+    """Which rows of ``control_audit`` (alias *row*) the person *held_by* reads.
+
+    A row of an own customer, whoever acted. Or the OWN act that names no customer.
+    Each other row is hidden, also an own act on a customer outside the scope.
+
+    ⚠️ A refused row with no customer is shown only for a route that takes none. At
+    the other routes the person typed a name. The row of a real customer is hidden, so
+    a row for a free name says which names are real.
+    """
+    if held_by is None:
+        return "TRUE"
+    return (
+        f"({customers_held_sql(f'{row}.organization_id', held_by)} OR ("
+        f"{row}.organization_id IS NULL "
+        f"AND {row}.actor = (SELECT me.email FROM operator me WHERE me.id = CAST(:held_by AS UUID)) "
+        f"AND COALESCE({row}.actor_kind, 'staff') = 'staff' "
+        f"AND {row}.action <> ALL(:hold_customers) "
+        f"AND ({row}.action <> 'refused' OR {row}.target_id = ANY(:no_customer))))"
+    )
+
+
+def acts_visible_params(held_by: str | None) -> dict[str, Any]:
+    """The values of :func:`acts_visible_sql`."""
+    if held_by is None:
+        return {}
+    return {
+        "held_by": held_by,
+        "hold_customers": list(_ACTS_THAT_HOLD_CUSTOMERS),
+        "no_customer": operator_roles.routes_that_name_no_customer(),
+    }
+
+
+def named_customer(conn: Connection, slug: str) -> str | None:
+    """The id of the customer that a REFUSED act named, for its record only.
+
+    🔴 It asks no scope, so its answer never goes to the caller. A route finds its
+    customer through ``main._org_id``.
+    """
+    row = conn.execute(
+        text("SELECT id FROM organization WHERE slug = :slug"), {"slug": slug}
+    ).first()
+    return None if row is None else str(row[0])
 
 
 def organization_in_scope(
@@ -5531,6 +5638,7 @@ def activity_page(
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    held_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """One page of ``control_audit``, newest first, across ALL organizations.
 
@@ -5558,11 +5666,14 @@ def activity_page(
     ⚠️ **The uses of the shared key are left out** unless *action* names them
     (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
     :func:`breakglass_uses` counts them.
+
+    ⚠️ *held_by* filters BEFORE the limit. So a page is short only at the end, and
+    the cursor comes from a row that the person reads.
     """
     rows = (
         conn.execute(
             text(
-                """
+                f"""
             SELECT a.id,
                    a.actor,
                    a.action,
@@ -5582,6 +5693,7 @@ def activity_page(
                     OR (a.created_at, a.id)
                        < (CAST(:cursor_ts AS TIMESTAMPTZ),
                           CAST(:cursor_id AS UUID)))
+               AND {acts_visible_sql('a', held_by)}
              ORDER BY a.created_at DESC, a.id DESC
              LIMIT :limit
             """
@@ -5594,6 +5706,7 @@ def activity_page(
                 "cursor_ts": cursor_created_at,
                 "cursor_id": cursor_id,
                 "limit": limit,
+                **acts_visible_params(held_by),
             },
         )
         .mappings()
@@ -5619,14 +5732,20 @@ def breakglass_uses(conn: Connection, *, days: int) -> int:
     )
 
 
-def activity_actions(conn: Connection) -> list[str]:
+def activity_actions(conn: Connection, *, held_by: str | None = None) -> list[str]:
     """Every ``action`` value that actually occurs, for a filter control.
 
     Read from the data rather than from a constant list, because the constant
     would be a second vocabulary to keep in step with the call sites. An action
     nobody has performed does not need a filter entry.
     """
-    rows = conn.execute(text("SELECT DISTINCT action FROM control_audit ORDER BY action")).all()
+    rows = conn.execute(
+        text(
+            "SELECT DISTINCT a.action FROM control_audit a "
+            f"WHERE {acts_visible_sql('a', held_by)} ORDER BY a.action"
+        ),
+        acts_visible_params(held_by),
+    ).all()
     return [r[0] for r in rows]
 
 
@@ -5678,7 +5797,7 @@ def provider_credential_insert(
 
 
 def provider_credential_list(
-    conn: Connection, *, include_revoked: bool = False
+    conn: Connection, *, include_revoked: bool = False, held_by: str | None = None
 ) -> list[dict[str, Any]]:
     """Every credential, as METADATA. **`secret_enc` is not selected.**
 
@@ -5686,22 +5805,26 @@ def provider_credential_list(
     A caller cannot leak what a query never fetched, so the plaintext cannot
     reach a response through this function however carelessly it is used.
     ``test_provider_keys.py`` asserts the column list at source level.
+
+    With *held_by*, only the own keys of the customers of that person. The accounts
+    of the platform name no customer, so they are not in it.
     """
     rows = (
         conn.execute(
             text(
-                """
+                f"""
             SELECT c.id, c.provider, c.api_base, c.label,
                    c.created_at, c.revoked_at,
                    o.slug AS org_slug
               FROM provider_credential c
               LEFT JOIN organization o ON o.id = c.organization_id
              WHERE (:all_rows OR c.revoked_at IS NULL)
+               AND {customers_held_sql('c.organization_id', held_by)}
              ORDER BY c.provider, c.organization_id NULLS FIRST,
                       c.created_at DESC
             """
             ),
-            {"all_rows": include_revoked},
+            {"all_rows": include_revoked, "held_by": held_by},
         )
         .mappings()
         .all()

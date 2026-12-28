@@ -1255,6 +1255,13 @@ class OrgSummaryView(BaseModel):
     seats: list[SeatPlanView]
 
 
+#: ``assigned``: the answer covers the customers of the reader only (OPC-ID-9b).
+#: Absent for each other reader.
+AssignedNote = Annotated[
+    Literal["assigned"] | None, Field(exclude_if=lambda v: v is None)
+]
+
+
 class OrgListView(BaseModel):
     """Every organization, one :class:`OrgSummaryView` each (§4.1a, CP-8).
 
@@ -1263,6 +1270,7 @@ class OrgListView(BaseModel):
     """
 
     organizations: list[OrgSummaryView]
+    scope: AssignedNote = None
 
 
 class UsageRequest(BaseModel):
@@ -1524,6 +1532,27 @@ def _require_all_customers(conn, staff: StaffIdentity | None, what: str) -> None
         raise HTTPException(status_code=403, detail="Forbidden")
 
 
+def _held_by(conn, staff: StaffIdentity | None, what: str) -> str | None:
+    """The person whose customers a LIST keeps to, or None for each customer.
+
+    Give it to each statement of the list (``store.customers_held_sql``). ``report``
+    filters nothing. It logs that the answer would change. *what* is the route.
+    """
+    mode, operator_id = _scoped_staff(staff)
+    if operator_id is None or store.operator_customer_scope(conn, operator_id) == operators.ALL_CUSTOMERS:
+        return None
+    if mode == operators.SCOPE_ENFORCE:
+        return operator_id
+    _outside_scope(mode, operator_id, what)
+    return None
+
+
+def _assigned_note(held_by: str | None) -> dict[str, Any]:
+    """The word of an answer that covers the own customers only. ⚠️ The field is
+    ABSENT for each other person, so no answer of today changes."""
+    return {} if held_by is None else {"scope": "assigned"}
+
+
 def _optional_org_id(conn, slug: str | None, staff: StaffIdentity | None, what: str) -> str | None:
     """The customer of a field that may be blank. ⚠️ Blank means an act for ALL
     customers, so a person with assigned customers gets 403 there."""
@@ -1620,6 +1649,21 @@ def _tier_lists(
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+async def _named_customer(conn, request: Request) -> str | None:
+    """The customer that a refused act NAMED, for its record, or None.
+
+    Only while the flag is ``enforce``, because the answer of Activity changes. It
+    reads the one field ``org_slug`` of the body. FastAPI has read that body before.
+    """
+    if operators.customer_scope_mode() != operators.SCOPE_ENFORCE:
+        return None
+    try:
+        slug = (await request.json()).get("org_slug")
+    except Exception:  # no body, or no object
+        return None
+    return store.named_customer(conn, slug.strip()) if isinstance(slug, str) else None
+
+
 @app.exception_handler(HTTPException)
 async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     """Record a REFUSED staff write, then answer exactly as FastAPI would.
@@ -1645,7 +1689,7 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     a secret.
 
     ⚠️ **But our `detail` string can quote the caller**, for example the member
-    address at `make-owner`. This row names no organization, so no purge
+    address at `make-owner`. This row can name no organization, and then no purge
     reaches it. So `without_addresses` takes each address out before the write.
 
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
@@ -1665,7 +1709,7 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                 with get_engine().begin() as conn:
                     _audit(
                         conn,
-                        None,
+                        await _named_customer(conn, request),
                         "refused",
                         {
                             "method": request.method,
@@ -2762,7 +2806,8 @@ def deactivate_operator(operator_id: str, staff: Operator) -> dict[str, Any]:
 def list_activity_actions(staff: Operator) -> dict[str, Any]:
     """The distinct `action` values present, so a filter can offer real ones."""
     with get_engine().begin() as conn:
-        return {"actions": store.activity_actions(conn)}
+        held_by = _held_by(conn, staff, "GET /activity/actions")
+        return {"actions": store.activity_actions(conn, held_by=held_by), **_assigned_note(held_by)}
 
 
 @app.get("/activity")
@@ -2798,8 +2843,7 @@ def read_activity(
 
     size = operator_activity.clamp_limit(limit)
     with get_engine().begin() as conn:
-        if not org_slug:
-            _require_all_customers(conn, staff, "GET /activity")
+        held_by = None if org_slug else _held_by(conn, staff, "GET /activity")
         # A customer outside the scope reads as an unknown one: an empty page.
         hidden = bool(org_slug) and _find_org(conn, org_slug, staff) is None
         rows = [] if hidden else store.activity_page(
@@ -2810,13 +2854,15 @@ def read_activity(
             actor=actor,
             action=action,
             org_slug=org_slug,
+            held_by=held_by,
         )
         # The red line of Team, Activity. It answers for the box, and only the
         # first page draws it. The page of one customer does not, and the count
-        # scans the table, so that read skips it.
+        # scans the table, so that read skips it. A person with assigned customers
+        # gets none: the key acts on each customer.
         uses = (
             store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
-            if mark is None and org_slug is None
+            if mark is None and org_slug is None and held_by is None
             else None
         )
 
@@ -2843,6 +2889,7 @@ def read_activity(
         ],
         "next_cursor": next_cursor,
         "breakglass_uses_7d": uses,
+        **_assigned_note(held_by),
     }
 
 
@@ -3045,8 +3092,12 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
     * ``unserved`` — bound and NOT capable. The Router resolves a model and
       then cannot decide which verb to call. That is a 500 waiting for the
       first request, and it is invisible in either table alone.
+
+    A person with assigned customers gets no margin and no failover. Each is a number
+    over the calls of all customers (OPC-ID-9b).
     """
     with get_engine().begin() as conn:
+        held_by = _held_by(conn, staff, "GET /catalog/models")
         tasks = [
             {"slug": r[0], "label": r[1], "natural_unit": r[2]}
             for r in conn.execute(
@@ -3235,7 +3286,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
         # (migration 029, `credit_pricing.md` §4.3). Grouped by TIER, because
         # the question is whether a PRODUCT is priced right and one customer's
         # mix says nothing about that.
-        tier_margins = store.margin_by_tier(conn, days=MARGIN_WINDOW_DAYS)
+        tier_margins = [] if held_by else store.margin_by_tier(conn, days=MARGIN_WINDOW_DAYS)
 
         # The credit's own price (017) — what one credit SELLS for, in
         # rupees, plus the planning rate margins convert dollars with.
@@ -3271,7 +3322,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
         # row. A real failover always joins: the rank it served is a rank
         # somebody bound. A tier that binds `vision` itself keeps reporting its
         # own failovers, because that pair does join.
-        failovers = [
+        failovers = [] if held_by else [
             {
                 "day": _iso(r[0]),
                 "tier": r[1],
@@ -3475,6 +3526,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
             "rows": feed_rows,
             "available": feed_available,
         },
+        **_assigned_note(held_by),
         # AROH-4c: the key is absent while the setting is off, so Metorite
         # reads the same bytes as before.
         **({"machine_identity_vendors": sorted(signed)} if signed else {}),
@@ -6084,7 +6136,10 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
     query does not select `secret_enc`, so there is nothing to leak.
     """
     with get_engine().begin() as conn:
-        rows = store.provider_credential_list(conn, include_revoked=include_revoked)
+        held_by = _held_by(conn, staff, "GET /providers/credentials")
+        rows = store.provider_credential_list(
+            conn, include_revoked=include_revoked, held_by=held_by
+        )
     # AROH-4c (review P1): a vendor that signs with the machine's identity is
     # armed with no row. The key is absent while the setting is off.
     signed = vertex_identity.machine_identity_vendors()
@@ -6104,7 +6159,8 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
                 "revoked_at": _iso(r["revoked_at"]),
             }
             for r in rows
-        ]
+        ],
+        **_assigned_note(held_by),
     }
 
 
@@ -8106,7 +8162,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
 
 
 @app.get("/orgs")
-def list_organizations(_: Operator) -> OrgListView:
+def list_organizations(staff: Operator) -> OrgListView:
     """Every organization, with plan/MRR, seats, credits, status and trial
     expiry — the Operator Console's customer list (§4.1a, CP-8).
 
@@ -8132,11 +8188,12 @@ def list_organizations(_: Operator) -> OrgListView:
     OWNER-GATE (§8). This is the route existing, not running.
     """
     with get_engine().begin() as conn:
-        rows = store.cross_org_summary(conn)
+        held_by = _held_by(conn, staff, "GET /orgs")
+        rows = store.cross_org_summary(conn, held_by=held_by)
         # ⚠️ Its own read, not a column on the summary. `cross_org_summary` is
         # the seat-and-money shape several callers share, and widening it for
         # one page's question is how a shared read grows a tail nobody needs.
-        live_keys = store.live_key_count_by_org(conn)
+        live_keys = store.live_key_count_by_org(conn, held_by=held_by)
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
@@ -8175,7 +8232,7 @@ def list_organizations(_: Operator) -> OrgListView:
             )
         )
 
-    return OrgListView(organizations=organizations)
+    return OrgListView(organizations=organizations, **_assigned_note(held_by))
 
 
 _TERM_ROW = text(
@@ -15393,6 +15450,7 @@ class OrgUsageView(BaseModel):
     #: in rupees (D94). NULL until the owner saves one on /pricing.
     inrPerCredit: str | None = None
     usdToInr: str | None = None
+    scope: AssignedNote = None
 
 
 class UsageDayRow(BaseModel):
@@ -15405,6 +15463,7 @@ class UsageSeriesView(BaseModel):
     windowDays: int
     days: list[UsageDayRow]
     spikes: list[str]
+    scope: AssignedNote = None
 
 
 def _usage_window(
@@ -15446,7 +15505,7 @@ def _usage_window(
 
 @app.get("/admin/usage/orgs")
 def admin_usage_by_org(
-    _: Operator,
+    staff: Operator,
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
@@ -15459,9 +15518,10 @@ def admin_usage_by_org(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        page = store.usage_by_org(conn, days=days, start=lo, end=hi)
+        held_by = _held_by(conn, staff, "GET /admin/usage/orgs")
+        page = store.usage_by_org(conn, days=days, start=lo, end=hi, held_by=held_by)
         rows = page["rows"]
-        balances = store.credit_balance_by_org(conn)
+        balances = store.credit_balance_by_org(conn, held_by=held_by)
         # The burn window is its own read rather than a slice of the first —
         # a 30-day total cannot answer "what is the recent rate".
         # ⚠️ Uncapped on purpose: this dict is a FACT the page's rows are
@@ -15474,14 +15534,15 @@ def admin_usage_by_org(
                 conn,
                 days=analytics.BURN_WINDOW_DAYS,
                 limit=max(page["total"], 1),
+                held_by=held_by,
             )["rows"]
         }
-        last_seen = store.last_seen_by_org(conn)
+        last_seen = store.last_seen_by_org(conn, held_by=held_by)
         # 🔴 UNCAPPED, for the reason `last_seen_by_org` is. A leak bills zero
         # by definition, so the leaking organization sorts last and falls off
         # the page — the worse the leak, the more certainly it hides.
-        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi)
-        draws = store.draws_by_org(conn, days=days, start=lo, end=hi)
+        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi, held_by=held_by)
+        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, held_by=held_by)
         # The same row `/catalog/tiers` and the breakdown read.
         price = conn.execute(
             text(
@@ -15499,6 +15560,7 @@ def admin_usage_by_org(
         slug for slug, bal in balances.items() if analytics.is_silent(bal, last_seen.get(slug), now)
     )
     return OrgUsageView(
+        **_assigned_note(held_by),
         windowDays=days,
         rangeFrom=None if start is None else start.isoformat(),
         rangeTo=None if hi is None else (hi - timedelta(days=1)).date().isoformat(),
@@ -15572,10 +15634,17 @@ def admin_usage_daily(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        org_id = _optional_org_id(conn, org_slug, staff, "GET /admin/usage/daily")
-        series = store.usage_daily(conn, days=days, org_id=org_id, start=lo, end=hi)
+        org_id = held_by = None
+        if org_slug:
+            org_id = _org_id(conn, org_slug, staff)
+        else:
+            held_by = _held_by(conn, staff, "GET /admin/usage/daily")
+        series = store.usage_daily(
+            conn, days=days, org_id=org_id, start=lo, end=hi, held_by=held_by
+        )
 
     return UsageSeriesView(
+        **_assigned_note(held_by),
         windowDays=days,
         days=[
             UsageDayRow(day=r["day"], calls=r["calls"], credits=str(r["credits"])) for r in series

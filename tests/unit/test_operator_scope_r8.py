@@ -319,14 +319,15 @@ def test_a_missing_customer_is_no_act_for_all_customers(client, eng, person, org
     who = person("admin", org())
     before = _tables(eng)
     r = _probe(client, who, key, None)
-    if key == ("GET", "/orgs/scope"):  # the own scope, and no word of another customer
+    if key in FILTERED:  # the own scope or the own customers, and no word of another one
         assert r.status_code == 200
         return
     assert r.status_code in {400, 403, 422}, r.text
     assert _tables(eng) == before
 
 
-OPTIONAL = [("GET", "/admin/usage/daily"), ("GET", "/activity"), ("POST", "/discounts"),
+FILTERED = {("GET", "/orgs/scope"), ("GET", "/admin/usage/daily"), ("GET", "/activity")}
+OPTIONAL = [("POST", "/discounts"),
             ("POST", "/providers/credentials"), ("POST", "/providers/credentials/revoke"),
             ("POST", "/catalog/providers/{provider_id}/connect")]
 
@@ -390,7 +391,7 @@ def test_no_staff_identity_is_a_fault_and_never_an_answer(eng, org):
 def _limited_rows() -> list[tuple[str, str]]:
     from customer_console.operator_roles import MATRIX
 
-    return [k for k, r in MATRIX.items() if r.scope in {"list", "total", "global"}]
+    return [k for k, r in MATRIX.items() if r.scope in {"total", "global"}]
 
 
 def _bare(client, who, key):
@@ -398,7 +399,7 @@ def _bare(client, who, key):
     return client.request(key[0], path, headers=_auth(who), **({} if key[0] == "GET" else {"json": {}}))
 
 
-def test_each_list_total_and_global_row_is_403_for_an_assigned_person(client, eng, person, org, enforce):
+def test_each_total_and_global_row_is_403_for_an_assigned_person(client, eng, person, org, enforce):
     """No body, so a route that read its body first would say 422."""
     who = person("admin", org())
     before = _tables(eng)
@@ -446,8 +447,8 @@ def test_the_rank_still_comes_first(client, person, org, enforce):
     ("enforce", 403), (" ENFORCE ", 403), ("on", 403), ("enforced", 403)])
 def test_the_modes(client, person, org, monkeypatch, mode, status):
     monkeypatch.setenv(FLAG, mode)
-    assert client.get("/orgs", headers=person("viewer", org()).auth).status_code == status
-    assert client.get("/orgs", headers=person("viewer").auth).status_code == 200
+    assert client.get("/providers/health", headers=person("viewer", org()).auth).status_code == status
+    assert client.get("/providers/health", headers=person("viewer").auth).status_code == 200
 
 
 def test_report_logs_ids_only(client, person, org, monkeypatch, caplog):
@@ -917,6 +918,270 @@ def test_the_customers_are_locked_in_the_order_of_the_id(eng, org):
     with eng.begin() as conn:
         rows = store.lock_customers(conn, [o.slug for o in reversed(made)])
     assert [str(r["id"]) for r in rows] == sorted(o.id for o in made)
+
+
+# ── Part B: the lists and the totals of the own customers ──────────────────
+#
+# ⚠️ The fence of this part is `test_data_outside_the_scope_changes_no_byte`. A new
+# list adds its path to `LISTS`, or `test_each_list_row_is_read_here` fails.
+
+LISTS: dict[tuple[str, str], list[dict]] = {
+    ("GET", "/orgs"): [{}],
+    ("GET", "/providers/credentials"): [{}, {"include_revoked": "true"}],
+    ("GET", "/activity"): [{}, {"limit": "2"}, {"action": "key.issue"}, {"action": "refused"},
+                           {"actor": "boss@staff.example"}],
+    ("GET", "/activity/actions"): [{}],
+    ("GET", "/admin/usage/orgs"): [{}, {"days": "7"}, {"from": "2026-01-01", "to": "2026-01-05"}],
+    ("GET", "/admin/usage/daily"): [{}, {"days": "3"}, {"org_slug": ""}],
+    ("GET", "/catalog/models"): [{}],
+    ("GET", "/operators"): [{}],
+}
+
+
+def test_each_list_row_is_read_here():
+    from customer_console.operator_roles import MATRIX
+
+    lists = {k for k, r in MATRIX.items() if r.scope == "list"}
+    assert set(LISTS) == lists | {("GET", "/admin/usage/daily"), ("GET", "/activity")}
+
+
+@pytest.fixture
+def busy(eng) -> Callable[..., None]:
+    """Give a customer one row in each table that a list reads."""
+    def make(one: Org, *, calls: int = 1, by: str = "boss@staff.example") -> None:
+        n = uuid.uuid4().hex
+        with eng.begin() as conn:
+            run = lambda sql, **k: conn.execute(text(sql), {"o": one.id, "n": n, **k})  # noqa: E731
+            run("INSERT INTO org_subscription (organization_id, status, provider) "
+                "VALUES (:o, 'active', 'manual') ON CONFLICT DO NOTHING")
+            run("INSERT INTO seat_grant (organization_id, plan_slug, quantity_purchased, reason) "
+                "VALUES (:o, 'core', 3, 'test')")
+            who = run("INSERT INTO user_identity (email) VALUES (:n || '@member.example') RETURNING id").scalar_one()
+            run("INSERT INTO seat_assignment (organization_id, user_identity_id, plan_slug) "
+                "VALUES (:o, :w, 'core')", w=who)
+            run("INSERT INTO llm_api_key (organization_id, prefix, key_hash) VALUES (:o, 'cc_live_' || :n, 'x')")
+            run("INSERT INTO provider_credential (organization_id, provider, secret_enc, label, revoked_at) "
+                "VALUES (:o, 'openai', 'x', 'byok-' || :n, now())")
+            run("INSERT INTO credit_ledger (organization_id, delta, reason, ref) VALUES (:o, 70, 'manual', :n)")
+            lot = run("INSERT INTO credit_lot (organization_id, source, credits, credits_used, price_paid_inr) "
+                      "VALUES (:o, 'purchase', 90, 40, 45) RETURNING id").scalar_one()
+            run("INSERT INTO credit_draw (organization_id, lot_id, credits, created_at) "
+                "VALUES (:o, :l, 5, now() - interval '2 days'), (:o, NULL, 1, now() - interval '9 days')", l=lot)
+            for i in range(calls):
+                for fault, rank in ((None, 1), ("usage_partition", 2), ("client_left", 1)):
+                    run("INSERT INTO usage_event (organization_id, user_email, model, tier, task, prompt_tokens, "
+                        "provider_cost_usd, billed_credits, request_id, metering_fault, served_rank, created_at) "
+                        "VALUES (:o, :n || '@member.example', 'openai/gpt-x', 'tier-fast', 'chat', 11, 0.5, 2, "
+                        ":r, :f, :k, now() - interval '1 day')", r=f"{n}{i}{fault}", f=fault, k=rank)
+            run("INSERT INTO control_audit (organization_id, actor, actor_kind, action, target_kind, target_id) "
+                "VALUES (:o, :b, 'staff', 'key.issue', 'org_key', :n), (:o, :b, 'staff', 'only.' || :n, 'org', :o)",
+                b=by)
+    return make
+
+
+def _lists(client, who) -> dict[tuple, bytes]:
+    out = {}
+    for (method, path), queries in LISTS.items():
+        for q in queries:
+            r = client.request(method, path, headers=_auth(who), params=q)
+            assert r.status_code == 200, (path, q, r.text)
+            out[(path, tuple(q.items()))] = r.content
+    return out
+
+
+@pytest.mark.parametrize("held", [2, 1, 0])
+def test_data_outside_the_scope_changes_no_byte(client, eng, person, org, busy, enforce, held):
+    """🔴 The one rule of the lists. An id, a count, a total, a cursor or an order that
+    moves with another customer gives that customer away."""
+    mine = [org() for _ in range(held)]
+    who, other = person("admin", *mine, assigned=True), org()
+    for one in mine:
+        busy(one)
+    before = _lists(client, who)
+    # The other customer is new, old, larger, and the person acted on it too.
+    for one, calls in ((other, 6), (org(), 1), (org("deleted"), 1)):
+        busy(one, calls=calls)
+        busy(one, by=who.email)
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE credit_draw SET created_at = now() - interval '90 days' "
+                          "WHERE organization_id = :o"), {"o": other.id})
+        # Acts of other people that name no customer, and a use of the shared key.
+        for action, kind in (("operator.add", "staff"), ("catalog.binding", "staff"), ("refused", "staff"),
+                             ("operator.breakglass", "breakglass")):
+            conn.execute(text("INSERT INTO control_audit (actor, actor_kind, action) VALUES "
+                              "('else@staff.example', :k, :a)"), {"a": action, "k": kind})
+    after = _lists(client, who)
+    moved = {k: (before[k][:3000], after[k][:3000]) for k in before if before[k] != after[k]}
+    assert not moved, moved
+    said = b"".join(after.values()).decode()
+    assert other.slug not in said and other.id not in said
+    # The same reads of a person with all customers do move. So the test can fail.
+    assert other.slug in b"".join(_lists(client, person("viewer")).values()).decode()
+
+
+def test_a_list_holds_the_whole_row_of_each_own_customer(client, person, org, busy, enforce):
+    a, b, other = org(), org(), org()
+    for one in (a, b, other):
+        busy(one)
+    who, wide = person("viewer", a, b), person("viewer")
+    read = lambda p, path: client.get(path, headers=p.auth).json()  # noqa: E731
+    own = {a.slug, b.slug}
+    for path, rows, slug in (("/orgs", "organizations", "slug"), ("/admin/usage/orgs", "rows", "slug"),
+                             ("/providers/credentials?include_revoked=true", "credentials", "org_slug")):
+        mine, all_ = read(who, path), read(wide, path)
+        assert mine[rows] == [r for r in all_[rows] if r[slug] in own] and len(mine[rows]) == 2, path
+        assert mine["scope"] == "assigned" and "scope" not in all_
+    usage = read(who, "/admin/usage/orgs")
+    assert (usage["total"], usage["shown"]) == (2, 2)
+    assert (usage["unbilledOrgs"], usage["unbilledCallsTotal"], usage["clientLeftCallsTotal"]) == (2, 2, 2)
+    daily = read(who, "/admin/usage/daily")
+    assert sum(d["calls"] for d in daily["days"]) == 6 and daily["scope"] == "assigned"
+    # One named customer is that customer, with no filter beside it.
+    assert "scope" not in read(who, f"/admin/usage/daily?org_slug={a.slug}")
+
+
+def test_a_silent_customer_outside_is_not_named(client, eng, person, org, enforce):
+    mine, other = org(), org()
+    with eng.begin() as conn:
+        for one in (mine, other):
+            conn.execute(text("INSERT INTO credit_ledger (organization_id, delta, reason) VALUES (:o, 9, 'manual')"),
+                         {"o": one.id})
+    read = lambda p: client.get("/admin/usage/orgs", headers=p.auth).json()["silentSlugs"]  # noqa: E731
+    assert read(person("viewer", mine)) == [mine.slug]
+    assert {mine.slug, other.slug} <= set(read(person("viewer")))
+
+
+def test_the_list_of_models_has_no_number_of_all_customers(client, person, org, busy, enforce):
+    """§11.4: the models, without the credits, the cost and the margin."""
+    mine = org()
+    busy(mine)
+    read = lambda p: client.get("/catalog/models", headers=p.auth).json()  # noqa: E731
+    limited, wide = read(person("viewer", mine)), read(person("viewer"))
+    assert wide["tier_margins"] and "scope" not in wide
+    assert limited["tier_margins"] == [] and limited["failovers"] == [] and limited["scope"] == "assigned"
+    same = set(wide) - {"tier_margins", "failovers"}
+    assert {k: limited[k] for k in same} == {k: wide[k] for k in same}
+
+
+def test_a_page_of_activity_never_shows_that_rows_are_hidden(client, eng, person, org, enforce):
+    from customer_console import operator_activity
+
+    mine, other = org(), org()
+    who = person("viewer", mine)
+    with eng.begin() as conn:
+        for i in range(12):
+            conn.execute(text("INSERT INTO control_audit (organization_id, actor, action, created_at) VALUES "
+                              "(:o, 'boss@staff.example', :a, now() - make_interval(mins => :i))"),
+                         {"o": mine.id if i % 3 == 2 else other.id, "a": f"act.{i}", "i": i})
+    seen, cursor, ids = [], None, set()
+    while True:
+        page = client.get("/activity", headers=who.auth,
+                          params={"limit": 2, **({"cursor": cursor} if cursor else {})}).json()
+        ids |= {r["id"] for r in page["activity"]}
+        seen += [r["action"] for r in page["activity"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+        assert len(page["activity"]) == 2, "a short page with a cursor"
+        assert operator_activity.decode_cursor(cursor).row_id in ids
+    assert seen == ["act.2", "act.5", "act.8", "act.11"]
+    # A cursor of a hidden row, made by hand, opens nothing.
+    with eng.begin() as conn:
+        at, row = conn.execute(text("SELECT created_at, id FROM control_audit WHERE action = 'act.4'")).one()
+    page = client.get("/activity", headers=who.auth,
+                      params={"cursor": operator_activity.encode_cursor(at, str(row))}).json()
+    assert [r["action"] for r in page["activity"]] == ["act.5", "act.8", "act.11"]
+
+
+def test_the_own_acts_that_name_no_customer_are_read_and_the_others_are_not(client, eng, person, org, enforce):
+    mine, other = org(), org()
+    who = person("admin", mine)
+    with eng.begin() as conn:
+        for actor, kind, action, on in (
+            (who.email, "staff", "catalog.binding", None), ("else@staff.example", "staff", "operator.add", None),
+            (who.email, "staff", "own.outside", other.id), ("else@staff.example", "staff", "their.inside", mine.id),
+            # This record holds the ids of customers, and it names none.
+            (who.email, "staff", "operator.scope", None),
+            # A member of a customer can have the same address. It is no staff person.
+            (who.email, "member", "seat.request", None)):
+            conn.execute(text("INSERT INTO control_audit (organization_id, actor, actor_kind, action) "
+                              "VALUES (:o, :a, :k, :c)"), {"o": on, "a": actor, "k": kind, "c": action})
+    body = client.get("/activity", headers=who.auth).json()
+    assert {r["action"] for r in body["activity"]} == {"catalog.binding", "their.inside"}
+    assert body["breakglass_uses_7d"] is None and body["scope"] == "assigned"
+    assert client.get("/activity/actions", headers=who.auth).json() == {
+        "actions": ["catalog.binding", "their.inside"], "scope": "assigned"}
+
+
+@pytest.mark.parametrize("mode", ["", "off", "report", "enforce"])
+def test_a_refused_row_names_its_customer_only_with_enforce(client, eng, person, org, monkeypatch, mode):
+    monkeypatch.setenv(FLAG, mode)
+    one, wide = org("deleted"), person("admin")
+    r = client.post("/registry/members", headers=wide.auth, json={"org_slug": one.slug, "member_email": _WHO})
+    assert r.status_code == 403, r.text
+    with eng.begin() as conn:
+        row = conn.execute(text("SELECT organization_id, target_id FROM control_audit WHERE action = 'refused'")).one()
+    assert row.target_id == "POST /registry/members"
+    assert (row.organization_id and str(row.organization_id)) == (one.id if mode == "enforce" else None)
+
+
+def test_nobody_tries_a_name_and_then_reads_it_in_the_own_row(client, eng, person, org, enforce):
+    """🔴 The row of a customer that exists and of one that does not stay hidden, both.
+    One hidden row and one shown row is the answer that the prober wants."""
+    mine, other, nobody = org(), org(), f"co-{uuid.uuid4().hex[:10]}"
+    who = person("admin", mine)
+    before = _lists(client, who)
+    # Rows from the time before `enforce` name no customer. They stay hidden too.
+    with eng.begin() as conn:
+        for target in ("POST /keys", None):
+            conn.execute(text("INSERT INTO control_audit (actor, actor_kind, action, target_kind, target_id, detail) "
+                              "VALUES (:a, 'staff', 'refused', 'route', :t, CAST(:d AS jsonb))"),
+                         {"a": who.email, "t": target, "d": json.dumps({"why": f"no organization {other.slug!r}"})})
+    for slug in (other.slug, nobody, f" {other.slug} "):
+        for path, more in (("/keys", {"label": "x"}), ("/orgs/provision", {
+                "name": "N", "owner_email": _WHO, "deployment_label": "box"})):
+            field = "slug" if path == "/orgs/provision" else "org_slug"
+            assert client.post(path, headers=who.auth, json={field: slug, **more}).status_code in {403, 404}
+    assert _lists(client, who) == before
+    # A refusal at the own customer, and one at a route that takes no customer, are shown.
+    assert client.post("/orgs/lifecycle", headers=who.auth, json={
+        "org_slug": mine.slug, "target": "deleted", "reason": "x"}).status_code == 409
+    assert client.post("/catalog/feed/sync", headers=who.auth).status_code == 403
+    rows = client.get("/activity", headers=who.auth).json()["activity"]
+    assert [(r["org_slug"], r["detail"]["path"]) for r in rows] == [
+        (None, "/catalog/feed/sync"), (mine.slug, "/orgs/lifecycle")]
+    wide = client.get("/activity", headers=person("viewer").auth, params={"org_slug": other.slug}).json()
+    assert {r["action"] for r in wide["activity"]} == {"refused"}
+
+
+@pytest.mark.parametrize("mode", ["", "off", "report"])
+def test_with_no_enforce_each_list_is_the_one_of_a_person_with_all(client, person, org, busy, monkeypatch, mode):
+    monkeypatch.setenv(FLAG, mode)
+    a, b = org(), org()
+    busy(a)
+    busy(b)
+    limited, wide = person("viewer", a), person("viewer")
+    client.get("/orgs", headers=limited.auth)
+    said = _lists(client, limited)
+    assert said == _lists(client, wide)
+    assert not [k for k, v in said.items() if b'"scope":"assigned"' in v]
+
+
+def test_report_logs_each_list_that_would_be_filtered(client, person, org, monkeypatch, caplog):
+    monkeypatch.setenv(FLAG, "report")
+    who = person("viewer", org())
+    with caplog.at_level(logging.WARNING, logger="platform.operators"):
+        _lists(client, who)
+        _lists(client, person("viewer"))
+    said = {m.split("what=")[1] for m in caplog.messages if "operator.scope_would_refuse" in m}
+    # The staff list holds no customer, so it changes for nobody.
+    assert said == {f"{m} {p}" for m, p in LISTS} - {"GET /operators"}
+
+
+def test_a_list_that_is_filtered_is_no_refusal_in_the_log(client, person, org, enforce, caplog):
+    with caplog.at_level(logging.WARNING, logger="platform.operators"):
+        _lists(client, person("viewer", org()))
+    assert not [m for m in caplog.messages if "operator.scope" in m]
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

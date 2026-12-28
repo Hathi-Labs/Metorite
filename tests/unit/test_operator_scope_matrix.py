@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import inspect
 import pathlib
 import re
 import typing
@@ -50,7 +51,13 @@ OWN_REFUSAL = {
     ("POST", "/registry/providers/health"): "400: only a box asks",
 }
 
-_LIMITED = {"list", "total", "global"}
+_LIMITED = {"total", "global"}
+
+#: A list that needs no filter, and why.
+UNFILTERED_LISTS = {("GET", "/operators"): "a row of our staff is no row of a customer"}
+
+#: The routes that read a list, or a total, when no customer is sent.
+OPTIONAL_LISTS = {("GET", "/activity"), ("GET", "/admin/usage/daily")}
 
 
 def _calls(fn: ast.AST) -> list[ast.Call]:
@@ -140,6 +147,7 @@ def test_the_scan_of_the_inputs_sees_the_routes_that_name_a_customer():
 
 
 def test_a_route_that_names_a_customer_is_of_the_class_customer():
+    assert set(GLOBAL_WITH_A_SLUG) == operator_roles.GLOBAL_WITH_A_SLUG
     wrong = []
     for key, rule in MATRIX.items():
         if not (names := _names_a_customer(_ROUTES[key])):
@@ -159,13 +167,26 @@ def test_each_customer_row_takes_a_name_and_reaches_the_scope():
         assert _reaches(route.endpoint.__name__, {"_org_id", "_find_org"}), f"{key} never reads the scope"
 
 
-#: A second handle: it can name a row of ANOTHER customer beside the own slug.
-_HANDLE = re.compile(r"(^|_)(id|ids|prefix|ref|refs|reference|token)$", re.I)
+#: Inputs that are plain data: a word, a number, a date, a switch, a page, a secret to
+#: store, or a name of our own catalog. An address names a person, and each statement
+#: matches it inside the customer. ⚠️ A name that can find a row (a lot, an invoice, a
+#: code) never goes here. It goes in ``SECOND_HANDLES``, with a reason.
+PLAIN_DATA = frozenset({
+    "action", "actor", "amount_paise", "api_base", "app", "confirm", "credits", "days",
+    "display_name", "enabled", "end", "expires_at", "export_window_days", "form", "kind",
+    "label", "limit", "max_redemptions", "mode", "name", "note", "percent_bp", "plan_slug",
+    "price_paid_inr", "provider", "reason", "seat_tier", "seats", "secret", "source", "start",
+    "step", "target", "term_months",
+    "actor_email", "email", "member_email", "new_owner_email",
+    # The body itself, which FastAPI also names.
+    "req",
+})
 
-#: Each second handle of a ``customer`` row, and why it opens no other customer.
+#: Each other input of a ``customer`` row, and why it opens no other customer.
 #: ⚠️ Add one only after you read the statement that uses it.
 SECOND_HANDLES = {
-    ("POST", "/keys/revoke", "prefix"): "store.revoke_org_key matches the customer and the prefix",
+    ("POST", "/keys/revoke", "prefix"): "store.revoke_key matches the customer and the prefix",
+    ("GET", "/activity", "cursor"): "a place in the order. The statement still filters each row",
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
     ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
@@ -174,13 +195,25 @@ SECOND_HANDLES = {
 
 
 def _second_handles(route) -> set[str]:
-    named = _names_a_customer(route)
-    return {n for n in _inputs(route) if _HANDLE.search(n) and n not in named}
+    return _inputs(route) - _names_a_customer(route) - PLAIN_DATA
+
+
+def test_a_customer_row_takes_one_customer_and_no_second_one():
+    """``_org_id`` checks one name. A second one beside it goes past the check."""
+    many = {k: sorted(names) for k, r in MATRIX.items() if r.scope == "customer"
+            if len(names := _names_a_customer(_ROUTES[k])) != 1}
+    assert not many
+
+
+def test_each_word_of_plain_data_is_in_use():
+    """A word that no route takes hides the next input with that name."""
+    used = set().union(*(_inputs(_ROUTES[k]) for k, r in MATRIX.items() if r.scope == "customer"))
+    assert used >= PLAIN_DATA, sorted(PLAIN_DATA - used)
 
 
 def test_each_second_handle_of_a_customer_route_has_a_reason():
     """The own slug with the lot of another customer passes ``_org_id``. So a person
-    reads the statement behind each handle, and says why it is safe."""
+    reads the statement behind each input that is no plain data, and says why it is safe."""
     found = {(*key, n) for key, rule in MATRIX.items() if rule.scope == "customer"
              for n in _second_handles(_ROUTES[key])}
     assert found == set(SECOND_HANDLES), (
@@ -194,7 +227,10 @@ def test_the_scan_sees_the_lot_of_another_customer():
 
     class Refund(BaseModel):
         org_slug: str
+        target_org_slug: str
         lot_id: str
+        invoice: str
+        code: str
         reason: str
 
     app = FastAPI()
@@ -204,8 +240,8 @@ def test_the_scan_sees_the_lot_of_another_customer():
     refund.__annotations__ = {"req": Refund, "batch_ref": str | None, "return": None}
     app.post("/credits/refund")(refund)
     [route] = [r for r in app.routes if r.path == "/credits/refund"]
-    assert _second_handles(route) == {"lot_id", "batch_ref"}
-    assert _names_a_customer(route) == {"org_slug"}
+    assert _second_handles(route) == {"lot_id", "batch_ref", "invoice", "code"}
+    assert _names_a_customer(route) == {"org_slug", "target_org_slug"}
 
 
 def test_an_optional_customer_never_skips_the_check_when_it_is_missing():
@@ -258,6 +294,51 @@ def test_no_route_takes_the_operator_door_without_the_scope():
     bare = [r.path for r in main.app.routes if hasattr(r, "dependant")
             and any(d.call is require_operator for d in r.dependant.dependencies)]
     assert not bare
+
+
+def test_each_list_asks_whose_customers_it_keeps_to():
+    want = {k for k, r in MATRIX.items() if r.scope == "list"} - set(UNFILTERED_LISTS) | OPTIONAL_LISTS
+    asks = {k for k in MATRIX if _reaches(_ROUTES[k].endpoint.__name__, {"_held_by"})}
+    assert asks == want
+
+
+def test_each_statement_of_a_list_takes_the_filter():
+    """⚠️ One read of the page with no filter gives a count or an order of all customers.
+    A call of the store that can take ``held_by`` and does not get it fails here."""
+    from customer_console import store
+
+    seen = 0
+    for fn in _FUNCTIONS.values():
+        if "_held_by" not in {c.func.id for c in _calls(fn)}:
+            continue
+        for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+            if not (isinstance(call.func, ast.Attribute) and ast.unparse(call.func.value) == "store"):
+                continue
+            takes = inspect.signature(getattr(store, call.func.attr)).parameters
+            if "held_by" in takes:
+                seen += 1
+                assert any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords), (
+                    f"{fn.name}: store.{call.func.attr} reads each customer, line {call.lineno}")
+            else:
+                assert call.func.attr in {"margin_by_tier", "breakglass_uses", "operator_customer_scope"}, (
+                    f"{fn.name}: store.{call.func.attr} takes no held_by")
+    assert seen == 12
+
+
+def test_the_filter_refuses_a_column_with_no_table():
+    """A bare ``organization_id`` is the one of the link table, so each row passes."""
+    from customer_console import store
+
+    for held_by in ("x", None):
+        with pytest.raises(ValueError):
+            store.customers_held_sql("organization_id", held_by)
+    assert store.customers_held_sql("o.id", None) == "TRUE"
+    assert "held_link.organization_id = o.id" in store.customers_held_sql("o.id", "x")
+
+
+def test_the_refused_rows_that_an_assigned_person_reads_are_of_routes_with_no_customer():
+    shown = set(operator_roles.routes_that_name_no_customer())
+    assert {f"{m} {p}" for m, p in MATRIX if not _names_a_customer(_ROUTES[(m, p)])} == shown
 
 
 def test_a_route_with_no_class_is_refused_and_not_let_in():

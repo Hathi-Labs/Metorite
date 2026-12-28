@@ -32,6 +32,7 @@ _log = logging.getLogger("platform.operators")
 
 __all__ = [
     "DEFAULT_CREDIT_ELEVATION",
+    "GLOBAL_WITH_A_SLUG",
     "LIMITED_CLASSES",
     "MATRIX",
     "SCOPE_CLASSES",
@@ -40,6 +41,7 @@ __all__ = [
     "check_route",
     "credit_elevation",
     "rank",
+    "routes_that_name_no_customer",
     "rule_for",
     "scope_class",
 ]
@@ -97,9 +99,10 @@ class RouteRule:
 
 #: It names a customer. ``main._org_id`` answers 404 for one outside the scope.
 CUSTOMER = "customer"
-#: Rows of many customers. 403 until OPC-ID-9b part B filters the rows.
+#: Rows of many customers. The person gets the rows of the own ones: the handler
+#: takes ``main._held_by``, and each statement takes ``store.customers_held_sql``.
 LIST = "list"
-#: A sum over all customers. 403 until part B.
+#: A number of the vendor or of all customers, which no filter can split. 403.
 TOTAL = "total"
 #: It changes or uses a thing that each customer shares. 403.
 GLOBAL = "global"
@@ -112,7 +115,12 @@ OPEN = "open"
 SCOPE_CLASSES: frozenset[str] = frozenset({CUSTOMER, LIST, TOTAL, GLOBAL, SELF, OPEN})
 
 #: The classes that ``main._scoped_operator`` refuses for an assigned person.
-LIMITED_CLASSES: frozenset[str] = frozenset({LIST, TOTAL, GLOBAL})
+LIMITED_CLASSES: frozenset[str] = frozenset({TOTAL, GLOBAL})
+
+#: Routes of the class ``global`` that still take the slug of a customer.
+GLOBAL_WITH_A_SLUG: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/orgs/provision"), ("PATCH", "/operators/{operator_id}/scope"),
+})
 
 
 _R = RouteRule
@@ -274,7 +282,9 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # ── The model catalog (CP-10 slice 3) ───────────────────────────────
     # Reading it is ordinary work: what we can call, what we use it for,
     # what it costs, and the two gaps between those.
-    ("GET", "/catalog/models"): _R(VIEWER, TOTAL),
+    # LIST: a person with assigned customers gets the models, without the margins and
+    # the failovers. Those are numbers of all customers.
+    ("GET", "/catalog/models"): _R(VIEWER, LIST),
     # Declaring a capability is a FACT about a model, not a commercial
     # term. Nobody is billed against it and it is reversible, so `editor`
     # and no window. Getting it wrong fails loudly at the provider.
@@ -351,6 +361,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # ⚠️ The three writes stay at ADMIN, also for `super_admin` (D277). Who may
     # write depends on the flag and on the staff list, and `_staff_writer` in
     # `main.py` decides that inside the transaction.
+    # LIST with no filter: a row of our staff is no row of a customer.
     ("GET", "/operators"): _R(VIEWER, LIST),
     # Signing MYSELF out is not a privilege (CP-12f2). ⚠️ There is no row
     # for `POST /operators/session`, and there must not be: that route is
@@ -395,6 +406,16 @@ def scope_class(method: str, path: str) -> str:
     """The scope class of a route. A route with no row is ``global``, the closed one."""
     rule = rule_for(method, path)
     return rule.scope if rule else GLOBAL
+
+
+def routes_that_name_no_customer() -> list[str]:
+    """``METHOD template`` of each route that takes no customer. It is the target of a
+    refused row. A route with no row here can take one, so it is not in the list."""
+    return sorted(
+        f"{method} {path}"
+        for (method, path), rule in MATRIX.items()
+        if rule.scope != CUSTOMER and (method, path) not in GLOBAL_WITH_A_SLUG
+    )
 
 
 def credit_elevation(env: dict[str, str] | None = None) -> Decimal:
