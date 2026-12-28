@@ -352,17 +352,21 @@ def test_r8_another_org_and_a_member_with_no_app_get_no_hit(m) -> None:
 
 
 def test_r8_an_older_install_shows_the_fields_of_its_own_version(m) -> None:
-    """Version 2 adds ``memo`` to the search. Mutation: no ``project`` in ``_open_object`` -> red."""
+    """Version 2 adds ``memo`` to the search. A match on it gives the install no hit, and a match on the
+    title does not show it. ``project`` and ``project_record`` both hold this. Mutation: remove the
+    two -> red."""
     async def go() -> Any:
         pid = await _live(m.a, OWEN)
         await _install_ops(m.a, OWEN, pid)
         await _publish_doc(m.a, OWEN, pid, _doc(_MIDS[pid], memo=True, search_of={
             "fields": ["title", "memo"], "semantic": True}))
         await _note(m, pid, {"memo": "SECRET-MEMO"}, memo=0.95)
-        return await _mean(m.a, ANA), await _mean(m.a, OWEN)
+        seen = await _note(m, pid, {"memo": "SECRET-TWO"}, title=0.5)
+        return seen, await _mean(m.a, ANA), await _mean(m.a, OWEN)
 
-    ana, owen = _run(m, go)
-    assert ana == [] and [h.snippet.startswith("SECRET-MEMO") for h in owen] == [True]
+    seen, ana, owen = _run(m, go)
+    assert _ids(ana) == {seen} and "SECRET" not in repr(ana)
+    assert len(owen) == 2 and owen[0].snippet.startswith("SECRET-MEMO")
 
 
 def test_r8_an_object_with_no_opt_in_is_not_read(m) -> None:
@@ -379,21 +383,28 @@ def test_r8_an_object_with_no_opt_in_is_not_read(m) -> None:
     assert len(before) == 1 and after == []
 
 
-def test_r8_the_bits_come_from_the_vector_and_the_exact_distance_decides(m, monkeypatch) -> None:
-    """The bits rank, and the distance of the whole vector gives the order. The writer names no
-    ``bits``. Mutation: answer in the order of ``near`` -> red."""
+def test_r8_the_bits_come_from_the_vector_and_the_exact_distance_decides(m) -> None:
+    """The bits rank, and the distance of the whole vector gives the order. These vectors have the same
+    bits. The writer names no ``bits``. Mutation: no last ORDER BY in ``_NEAREST_SQL`` -> red."""
+    nears = (0.5, 0.9, 0.7, 0.4, 0.8, 0.6)
+
     async def go() -> Any:
         pid = await _live(m.a, OWEN)
-        ids = [await _note(m, pid, title=near) for near in (0.5, 0.9, 0.7)]
+        ids = [await _note(m, pid, title=near) for near in nears]
         async with tenant_session(m.a) as db:
             same = (await db.execute(text(
                 "SELECT count(*) FROM studio_record_vectors WHERE record_id = ANY(CAST(:r AS uuid[])) "
                 "AND bits = CAST(binary_quantize(embedding) AS bit(1536))"), {"r": ids})).scalar_one()
-        return ids, same, await _mean(m.a, OWEN)
+            obj = await objects_store.get_object_by_name(db, "note", package_id=pid)
+            found = await objects_store.nearest_records(
+                db, obj.id, _vec(1.0), ["title"], package_id=pid, limit=4, max_distance=0.7,
+                viewer=Viewer(OWEN, surface=SURFACE_SEARCH), budget_s=9)
+        return ids, same, found
 
-    ids, same, hits = _run(m, go)
-    assert same == 3
-    assert [h.id.rsplit("/", 1)[1] for h in hits] == [ids[1], ids[2], ids[0]]
+    ids, same, found = _run(m, go)
+    assert same == len(nears)
+    assert [n.record_id for n in found] == [ids[nears.index(x)] for x in (0.9, 0.8, 0.7, 0.6)]
+    assert [round(n.distance, 3) for n in found] == [0.1, 0.2, 0.3, 0.4]
 
 
 # ── 13 and 14. The time ─────────────────────────────────────────────────────
