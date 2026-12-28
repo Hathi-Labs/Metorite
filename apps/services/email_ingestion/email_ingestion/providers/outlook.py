@@ -294,7 +294,9 @@ _RETRY_STATUSES = frozenset({429, 503, 504})
 #: The name of the user folders in the note of a sweep that could not list
 #: them, and the error of an import that could not (task 6952).
 USER_FOLDERS_NAME = "your own folders"
-FOLDERS_NOT_LISTED = "Outlook did not give the list of your folders."
+FOLDERS_NOT_LISTED = (
+    "Outlook did not give the full list of your folders. "
+    "Try again in a few minutes.")
 
 
 def _status(exc: BaseException) -> int | None:
@@ -891,6 +893,12 @@ class OutlookProvider(BaseEmailProvider):
         self._folder_list_failures: list[int] = []
         # The error of the last failed ``list_folders`` of a sweep.
         self._folder_list_error: Exception | None = None
+        # True while a sync reads the list, so a throttled subtree waits
+        # before its second try. A route of a member does not wait.
+        self._list_waits = False
+        #: The scheduler sets it for a mailbox whose catch-up it abandoned.
+        #: The import then goes on without the missing folders (task 6952).
+        self.take_short_folder_list = False
         #: The account id, set by the gateway. It scopes the shared cache.
         self.folder_cache_scope: str | None = None
 
@@ -1154,6 +1162,7 @@ class OutlookProvider(BaseEmailProvider):
                                 self._folder_list_failures.append(
                                     resp.status_code if resp is not None else 0)
                                 raise
+                            await self._wait_in_a_sync(exc)
                     for child in children or []:
                         out.extend(await _descend(child, raw["id"]))
                 except Exception:  # noqa: BLE001
@@ -2292,14 +2301,22 @@ class OutlookProvider(BaseEmailProvider):
             out.append((f.provider_folder_id, canon))
         return out, not self._folder_list_partial
 
+    async def _wait_in_a_sync(self, exc: BaseException) -> None:
+        """The wait before the second read of a throttled subtree."""
+        if self._list_waits and _status(exc) in _RETRY_STATUSES:
+            await asyncio.sleep(_retry_after(exc))
+
     async def _folders_with_retry(self) -> list[EmailFolder]:
         """``list_folders``, with the one more try of ``_page_with_retry``."""
+        self._list_waits = True
         try:
             return await self.list_folders()
         except Exception as exc:
             if _status(exc) not in _RETRY_STATUSES:
                 raise
             await asyncio.sleep(_retry_after(exc))
+        finally:
+            self._list_waits = False
         return await self.list_folders()
 
     def _folders_missing(self) -> bool:
@@ -2318,9 +2335,16 @@ class OutlookProvider(BaseEmailProvider):
 
         A list with a folder missing raises (task 6952). Else the import
         ends as done without that folder, and nothing reads it later. The
-        next cycle resumes the import, and a member act shows the error."""
+        next cycle resumes the import, and a member act shows the error.
+
+        A folder that never answers must not stop the import for good. After
+        ``CATCH_UP_MAX_MISSES`` short cycles, ``take_short_folder_list`` is
+        true, and the import reads the folders that the list gave."""
         folders, _ = await self._user_sweep_folder_list()
-        if self._folders_missing():
+        if self._folders_missing() and self.take_short_folder_list:
+            logger.warning("outlook.import_folders_missing statuses=%s",
+                           self._folder_list_failures)
+        elif self._folders_missing():
             raise RuntimeError(FOLDERS_NOT_LISTED) from self._folder_list_error
         return folders
 

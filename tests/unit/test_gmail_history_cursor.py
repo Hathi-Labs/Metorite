@@ -1443,22 +1443,46 @@ async def test_a_label_that_is_gone_is_no_failure(
     assert result.catch_up_incomplete is False
 
 
-async def test_a_failed_label_list_gives_no_cursor(
+async def test_a_failed_label_list_keeps_the_seed_and_asks_again(
         fake: _Gmail, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No cursor can hold a label that no list named, so the next cycle
-    starts the sweep again."""
+    """The cursor names the list, not a label. The next cycle asks for the
+    list, reads the user label, and ends on the first seed."""
     async def _fails(_self: Any) -> Any:
         raise RuntimeError("no list")
 
-    monkeypatch.setattr(GmailProvider, "list_folders", _fails)
-    fake.listing = _by_label(INBOX=["m1"])
+    fake.user_labels = [("Label_1", "Work")]
+    fake.listing = _by_label(INBOX=["m1"], Label_1=["m2"])
+    _serve(fake, "m1", "m2")
+    with monkeypatch.context() as mp:
+        mp.setattr(GmailProvider, "list_folders", _fails)
+        first = await _provider().sync_messages()
+        assert _ids(first) == ["m1"] and first.catch_up_incomplete is True
+        assert first.reseed_history_id == "500"
+        assert json.loads(first.new_history_id) == {
+            "v": 1, "seed": "500", "sweep": [["INBOX", None], ["*", None]]}
+        held = await _provider().sync_messages(history_id=first.new_history_id)
+        assert held.new_history_id == first.new_history_id
+        assert held.catch_up_incomplete is True
+
+    fake.profile = [_ok({"historyId": "900"})]
+    last = await _provider().sync_messages(history_id=held.new_history_id)
+    assert _ids(last) == ["m1", "m2"] and last.catch_up_incomplete is False
+    assert last.new_history_id == "500", "the first seed is lost"
+    assert "*" not in _swept(fake)
+
+
+async def test_a_failed_inbox_comes_first_after_a_cut(fake: _Gmail) -> None:
+    limited = _limit_label("SPAM", SENT=["m1"])
+    refused = _refuse_label("INBOX", 500)
+    fake.listing = lambda request: (
+        refused if request.url.params.get("labelIds") == "INBOX" else limited
+    )(request)
     _serve(fake, "m1")
 
     result = await _provider().sync_messages()
 
-    assert _ids(result) == ["m1"]
-    assert result.catch_up_incomplete is True
-    assert result.new_history_id is None and result.reseed_history_id == "500"
+    assert json.loads(result.new_history_id)["sweep"] == [
+        ["INBOX", None], ["SPAM", None], ["TRASH", None]]
 
 
 @pytest.mark.parametrize("abandoned", [False, True])

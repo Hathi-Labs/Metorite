@@ -630,6 +630,10 @@ GMAIL_LABELS_NAME = "your Gmail labels"
 
 #: One label of the first sweep: its id, and its ``canonical_override``.
 SweepLabel = tuple[str, str | None]
+#: The entry of a sweep cursor that means "ask for the label list again"
+#: (task 6952). It is no label id of Gmail. An older process asks Gmail for
+#: it, gets an error and goes on.
+_LIST_LABELS: SweepLabel = ("*", None)
 #: The seed of a reset sweep, the time range that it still has to read, and
 #: the cycles that a failed fetch held its bound (EM-G4b-f4).
 ResetPoint = tuple[str, datetime | None, datetime | None, int]
@@ -3214,24 +3218,31 @@ class GmailProvider(BaseEmailProvider):
         A label that fails, or a label list that fails, is no good sync (task
         6952). The sweep then sets ``catch_up_incomplete``, so the watermark
         stays. The cursor names the inbox and the failed labels, and the next
-        cycle reads them. With no label list there is no cursor, so the whole
-        sweep runs again. ``reseed_history_id`` holds the seed for the abandon
+        cycle reads them. After a failed label list it names ``_LIST_LABELS``,
+        and the next cycle asks for the list again. So the first seed stays,
+        and the history read misses no change. ``reseed_history_id`` holds the seed for the abandon
         after ``CATCH_UP_MAX_MISSES`` (``scheduler._next_cursor``). A label
         that Gmail no longer knows (``_LABEL_GONE``) is no failure."""
-        listed = True
         if resume is None:
             seed = await self._try_seed()
             plan, listed = await self._sweep_plan()
         else:
             seed, plan = resume
-        failed: list[SweepLabel] = []
+            listed = _LIST_LABELS not in plan
+            if not listed:
+                users, listed = await self._user_labels()
+                plan = [item for item in plan if item != _LIST_LABELS] + users
+        inbox: SweepLabel = (_SWEEP_FIRST[0], None)
+        failed: list[SweepLabel] = [] if listed else [_LIST_LABELS]
+
+        def _again(left: list[SweepLabel]) -> list[SweepLabel]:
+            # The inbox comes first, so new mail does not wait.
+            rest = [item for item in left + failed if item != inbox]
+            return [inbox, *rest] if inbox in failed else rest
 
         def _cut(finished: int) -> SyncResult:
-            # A cursor cannot hold a label that no list named. With no list,
-            # the next cycle starts the sweep again.
-            return self._cut_sweep(messages, seed if listed else None,
-                                   plan[finished:] + failed, finished,
-                                   first_failure)
+            return self._cut_sweep(messages, seed, _again(plan[finished:]),
+                                   finished, first_failure)
 
         # The order does not set the folder: ``list_messages`` keeps the
         # folder of the parse, from the system labels only (WS-17 EM-G2
@@ -3260,7 +3271,7 @@ class GmailProvider(BaseEmailProvider):
                 continue
             messages.extend(found)
             finished = done + 1
-            if seed and listed and finished < len(plan) and self._share_spent():
+            if seed and finished < len(plan) and self._share_spent():
                 return _cut(finished)
 
         result = SyncResult(
@@ -3269,13 +3280,10 @@ class GmailProvider(BaseEmailProvider):
             new_history_id=seed,
             errors=self.fetch_failures[first_failure:],
         )
-        if failed or not listed:
-            # The next cycle reads the failed labels again, and the inbox
-            # first, so new mail does not wait for them.
-            inbox: SweepLabel = (_SWEEP_FIRST[0], None)
+        if failed:
+            # The next cycle reads the inbox and the failed labels again.
             again = [inbox, *(item for item in failed if item != inbox)]
-            result.new_history_id = (
-                _format_sweep(seed, again) if seed and listed else None)
+            result.new_history_id = _format_sweep(seed, again) if seed else None
             result.reseed_history_id = seed
             result.catch_up_incomplete = True
             result.catch_up_folders = [GMAIL_LABELS_NAME]
@@ -3310,13 +3318,20 @@ class GmailProvider(BaseEmailProvider):
         it (``email_app_master_plan.md`` §12.3.6.1, E-G5-7). A rate limit on
         the label list raises, and each other failure leaves the user
         labels out."""
-        listed = True
+        users, listed = await self._user_labels()
+        return ([(label, None) for label in _SWEEP_FIRST] + users
+                + [(label, None) for label in _SWEEP_LAST]), listed
+
+    async def _user_labels(self) -> tuple[list[SweepLabel], bool]:
+        """The user labels of the first sweep, and False when the label list
+        failed. A rate limit on it raises."""
         try:
             folders = await self.list_folders()
         except Exception as exc:
             _raise_rate_limit(exc)
-            folders = []
-            listed = False
+            logger.warning("gmail.label_list_failed error=%s",
+                           type(exc).__name__)
+            return [], False
         users: list[SweepLabel] = []
         for f in folders:
             if f.type != "user":
@@ -3326,8 +3341,7 @@ class GmailProvider(BaseEmailProvider):
             if canon in ("inbox", "sent", "drafts", "trash", "junk", "archive"):
                 continue
             users.append((f.provider_folder_id, canon))
-        return ([(label, None) for label in _SWEEP_FIRST] + users
-                + [(label, None) for label in _SWEEP_LAST]), listed
+        return users, True
 
     async def estimate_window(
         self, since: datetime, until: datetime | None = None,

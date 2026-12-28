@@ -2203,8 +2203,9 @@ async def _sync_account(
     caller waits, the holder runs ONE more shallow cycle (``_rerun_once``).
     The rerun keeps the tenant binding of the holder.
 
-    ``purge`` and ``reset_cursor`` (the resync) run in phase (a) of the
-    cycle, under the lock, so a running tick cannot write the cursor back.
+    ``purge`` (the resync) runs in phase (a) of the cycle, and
+    ``reset_cursor`` after its import (``_reset_cursor_after_import``). Both
+    run under the lock, so a running tick cannot write the cursor back.
 
     ``from_loop`` is true for the background loop only. Only a loop cycle
     adds to the count of short catch-ups (fix round 4,
@@ -2557,6 +2558,10 @@ async def _sync_cycle(
         # window keeps 180 days. The IMAP import reads the same value.
         max_days = window_policy.window_max_days(row)
         provider.window_max_days = max_days
+        # Outlook only (task 6952): a folder that never answers does not stop
+        # the import for good.
+        provider.take_short_folder_list = (
+            _lock_key(account_id) in _catch_up_abandoned)
         floor = import_window.sync_floor(
             since=since, import_since=getattr(row, "import_since", None),
             max_days=max_days)

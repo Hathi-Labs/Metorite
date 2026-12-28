@@ -1352,3 +1352,23 @@ async def test_a_failed_subtree_is_no_good_sync_and_a_refused_one_is(
             await _provider()._user_sweep_folders()
     else:
         assert [f for f, _ in await _provider()._user_sweep_folders()] == ["uf-a"]
+
+
+@pytest.mark.parametrize(("sync", "waits"), [(True, [1.0]), (False, [])])
+async def test_a_throttled_subtree_waits_only_in_a_sync(
+    wire, monkeypatch, sync, waits,
+) -> None:
+    """Task 6952. A sync waits before the second try. The folder list of a
+    member does not, so the page stays fast."""
+    graph = wire(_Graph(user={"uf-a": "Projects"}))
+    graph.add_folder("uf-n", "Nested", parent="uf-a")
+    graph.child_fail.add("uf-a")
+    slept: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(outlook.asyncio, "sleep", _sleep)
+    box = _provider()
+    await (box._user_sweep_folder_list() if sync else box.list_folders())
+    assert slept == waits

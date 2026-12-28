@@ -398,8 +398,10 @@ def _cut_import(monkeypatch: Any, cls: Any, cut: str) -> None:
         monkeypatch.setattr(GmailProvider, "IMPORT_MAX_PAGES", 1)
 
 
-async def _resync(m: SimpleNamespace, monkeypatch: Any, box: Any) -> dict:
-    """A Resync as the route runs it. Its result can hold an error."""
+async def _resync(m: SimpleNamespace, monkeypatch: Any, box: Any,
+                  **kw: Any) -> dict:
+    """A Resync as the route runs it, or the cycle of *kw*. Its result can
+    hold an error."""
     from acb_llm import key_store
 
     monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
@@ -408,8 +410,8 @@ async def _resync(m: SimpleNamespace, monkeypatch: Any, box: Any) -> dict:
     try:
         async with tenant_engine_scope(_dsn(m.p)):
             return await sched._sync_account(
-                m.aid, organization_id=m.org, deep=True, if_busy="skip",
-                reset_cursor=True)
+                m.aid, organization_id=m.org, **(kw or {
+                    "deep": True, "if_busy": "skip", "reset_cursor": True}))
     finally:
         release_tenant(token)
 
@@ -533,9 +535,39 @@ async def test_a_resync_with_no_folder_list_says_so(
         broken.list_folders.side_effect = RuntimeError("no list")
         res = await _resync(m, monkeypatch, broken)
         assert res["error"] == (
-            "Outlook did not give the list of your folders."), res
+            "Outlook did not give the full list of your folders. "
+            "Try again in a few minutes."), res
         assert _synced(m) == before and _kept(m) == [5]
     finally:
+        _drop(m)
+
+
+async def test_a_folder_that_never_answers_does_not_stop_the_import_for_good(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """The first import waits for the list, and the loop counts its short
+    cycles. After the give-up it reads the other folders and ends."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300)
+    _set(m, initial_sync_done=False, import_phase="importing",
+         last_synced_at=None)
+    graph = _FakeGraph({"inbox": _dates(90, 5)})
+    key = sched._lock_key(m.aid)
+    try:
+        def broken() -> Any:
+            box = _outlook(graph)
+            box.list_folders.side_effect = RuntimeError("no list")
+            return box
+
+        for _ in range(sched.CATCH_UP_MAX_MISSES):
+            assert _row(m).import_phase != "done" and _synced(m) is None
+            res = await _resync(m, monkeypatch, broken(), from_loop=True)
+            assert "full list of your folders" in res["error"]
+        assert key in sched._catch_up_abandoned
+        await _sync(m, monkeypatch, broken(), from_loop=True)
+        assert _row(m).import_phase == "done"
+        assert set(_kept(m)) == {5, 90}
+    finally:
+        sched._catch_up_abandoned.discard(key)
         _drop(m)
 
 
