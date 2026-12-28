@@ -7533,7 +7533,7 @@ He also said that the operator console has no Google sign-in, and that no rule l
 
 **What does not change.** The staff list, the roles (D64.3, D277), the record of each act, the sessions and `registry` admission (D71.1, D71.2). D71.5 stands: the bootstrap is one-time. D64.4 and D64.5 stand. D72 stays open. The customer app keeps its sign-in, and Google stays there.
 
-**One code path for both brands.** One setting, `OPERATOR_PASSKEY_SIGNIN`, turns it on, and its default is off. Only the origin, the RP ID, the sender address, the brand name and the first admin come from settings.
+**One code path for both brands.** One setting, `OPERATOR_PASSKEY_SIGNIN`, turns it on, and its default is off. Only the origin, the sender address, the brand name and the first admin come from settings. The RP ID is the host of the origin.
 
 **Nothing is built yet.** The slices are tasks 7028 to 7031, and each one ships dark. Each flip, each production act and the removal of the passphrase need their own yes.
 
@@ -8197,6 +8197,20 @@ and one thing that cannot be written until a second person exists.
 > builds, and that is all of its purpose. An agent that believes it needs this has
 > misread the ticket.
 > **(g)** rotating that token after an incident — `secrets`.
+> **Extended 2026-12-28 for D278, the passkey sign-in (`specs/operator_passkey_signin.md` §16).**
+> Seven more acts are **OWNER-GATE**. Refuse each one by name.
+> **(h)** The flip of `OPERATOR_PASSKEY_SIGNIN` on a box: `enforcement-flip`.
+> **(i)** A value of that sign-in on a box: the origin, the brand name, the sender, the
+> mail transport, the first admin and the set-up window. This is `env-write`.
+> **(j)** The secrets `OPERATOR_CODE_SECRET` and the mail key: `secrets`. A person adds each value.
+> **(k)** The first mail to a real person from the Console of a box.
+> **(l)** A reset of the passkeys of a real person, and an add of a real person: a staff write.
+> **(m)** The merge of OPC-PK-3a. It removes the direct Google sign-in of the operator console.
+> **(n)** The merge of OPC-PK-3b. It removes the Supabase sign-in of the operator console.
+> ⚠️ **The dated grant of `.claude/OWNER_GRANTS.md` does not cover (h) to (n).** Each one
+> needs a yes on the task from the owner of that console. Ishaan says yes for the Aroh
+> console. Vijay says yes for the Metorite console, and only Vijay says yes to (n).
+> Building the slices OPC-PK-1a to OPC-PK-2c is **AGENT-SAFE**.
 > An agent asked to "give the team logins" must **build CP-12a…g behind the flag, leave
 > the flag OFF, and stop.**
 
