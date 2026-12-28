@@ -15,7 +15,14 @@ const COLS = [
   { label: "Our estimate", num: true, tip: "Worked out from the prices that we saved" },
 ];
 
-export default function ByVendor({ spend }: { spend: ProviderSpend[] }) {
+export default function ByVendor({
+  spend,
+  allDates = false,
+}: {
+  spend: ProviderSpend[];
+  /** The figures above count from a start date, and this table does not. */
+  allDates?: boolean;
+}) {
   const rows = vendorRows(spend);
   const total = vendorTotal(rows);
   return (
@@ -33,6 +40,7 @@ export default function ByVendor({ spend }: { spend: ProviderSpend[] }) {
             ) : (
               <span>No cost recorded</span>
             )}
+            {allDates && <span>Older records are in this table</span>}
             {total !== null && total.unknown > 0 && <Toned tone="warn">{total.unknown} not known</Toned>}
           </>
         )

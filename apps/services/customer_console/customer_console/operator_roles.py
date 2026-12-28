@@ -262,6 +262,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
 
     # ── The sharp edges. Admin, and CP-12e adds a window ────────────────────
     ("POST", "/orgs/lifecycle"): _R(ADMIN, CUSTOMER, elevated=True),
+    # Puts customers on a free trial with a given balance (OPC-8). It closes a
+    # paid period and gives AI away, so it ranks with the lifecycle. GLOBAL and not
+    # LIST: it is an act for the whole fleet, so an assigned person never gets it.
+    ("POST", "/orgs/clean-start"): _R(ADMIN, GLOBAL, elevated=True),
     ("POST", "/keys"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/keys/revoke"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/discounts"): _R(ADMIN, CUSTOMER, elevated=True),

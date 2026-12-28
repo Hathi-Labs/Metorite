@@ -11,13 +11,14 @@ const [LAST, REST] = [PRESETS.filter((p) => p.key in SHORT), PRESETS.filter((p) 
 export function Period({
   path,
   range,
-  keep = {},
+  keep: more = {},
 }: {
   path: string;
   range: UsageRange;
   /** Other parameters of the URL to keep, such as the tab. */
   keep?: Record<string, string>;
 }) {
+  const keep = range.older ? { ...more, older: "1" } : more;
   // The control names the choice that is not one of its three parts.
   const other = range.key === "custom" ? range.label : REST.find((p) => p.key === range.key)?.label;
   const link = (p: (typeof PRESETS)[number]) => (

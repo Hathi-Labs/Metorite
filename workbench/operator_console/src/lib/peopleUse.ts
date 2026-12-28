@@ -21,6 +21,9 @@ export type PeopleUse = {
   /** Each count and list starts here, when it is inside the window. It is the
    *  first full known day, or tomorrow, or null when each day is known. */
   knownFrom: string | null;
+  /** The start date of the customer (OPC-8). Null when it has none, or when the
+   *  page asked for the older records too. An older Console does not say. */
+  countsFrom?: string | null;
   days: { day: string; people: number }[];
   /** `module` is a key of the Console's closed list. Null is Unknown. The calls
    *  hold automatic work too, so a module can have calls and 0 people. */
@@ -74,10 +77,10 @@ export const knownSince = (use: PeopleUse, range: UsageRange, today: string): st
   sinceOf(use, use.people, range.from ?? daysBefore(today, range.days - 1));
 
 /** The figures of one window, or null when it has no known day. A day that has
- *  not come yet is no part of the average. */
+ *  not come yet, or that is before the start date, is no part of the average. */
 export function totals(use: PeopleUse, today: string): Totals | null {
   if (use.people === null) return null;
-  const days = use.days.filter((d) => d.day <= today);
+  const days = use.days.filter((d) => d.day <= today && d.day >= (use.countsFrom ?? ""));
   const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
   return {
     people: use.people,
@@ -86,10 +89,10 @@ export function totals(use: PeopleUse, today: string): Totals | null {
   };
 }
 
-/** 🔴 The window before counts only when each day of it is known. A part of a
- *  window would show a growth that did not happen. */
+/** 🔴 The window before counts only when each day of it is known and counted. A
+ *  part of a window would show a growth that did not happen. */
 export const totalsBefore = (use: PeopleUse | null, from: string, today: string): Totals | null =>
-  use === null || (use.knownFrom !== null && use.knownFrom > from) ? null : totals(use, today);
+  use === null || [use.knownFrom, use.countsFrom].some((day) => day && day > from) ? null : totals(use, today);
 
 export type Figure = {
   key: keyof Totals;

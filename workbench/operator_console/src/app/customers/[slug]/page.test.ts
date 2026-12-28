@@ -79,9 +79,9 @@ function elements(node: unknown): El[] {
   const el = node as El;
   return [el, ...Object.values(el.props).flatMap(elements)];
 }
-const page = async (tab: string) =>
+const page = async (tab: string, more: Record<string, string> = {}) =>
   elements(await CustomerDetailPage({
-    params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab }),
+    params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab, ...more }),
   }));
 
 describe("the customer page", () => {
@@ -125,6 +125,16 @@ describe("the Usage tab", () => {
     });
     // The same read for the window before, of the same length.
     expect(asked.filter((a) => a.startsWith("/admin/usage/people?from="))).toHaveLength(1);
+  });
+  it("🔴 compares with nothing when the start date cuts the window before", async () => {
+    const change = async (more = {}) =>
+      ((await page("usage", more)).find((e) => e.type === Usage)!.props.use as { value: { before: unknown } }).value.before;
+    useBefore = () => new Response(JSON.stringify({ ...USE, countsFrom: "2026-12-29" }));
+    expect(await change()).toBeNull();
+    // With the older records counted, both windows ask for them.
+    useBefore = () => new Response(JSON.stringify({ ...USE, countsFrom: null }));
+    expect(await change({ older: "1" })).toMatchObject({ people: 2 });
+    expect(asked.filter((a) => a.startsWith("/admin/usage/people?") && a.includes("older=true"))).toHaveLength(2);
   });
   it.each([
     ["an error", saying(500, "{}")],
