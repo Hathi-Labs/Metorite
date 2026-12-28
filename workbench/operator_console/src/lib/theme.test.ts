@@ -150,10 +150,15 @@ describe("the light palette exists and is not an inversion", () => {
 });
 
 describe("the chrome (operator_console_redesign.md §4.4)", () => {
-  it("draws one flat ground: no glow and no gradient behind a page", () => {
+  it("draws one ground, and one wash of the accent behind the glass", () => {
     // The brand layer still declares `--bg-glow`. Nothing outside it reads it.
     expect(RULES).not.toContain("var(--bg-glow)");
-    expect(RULES.match(/\n\s*body\s*\{[^}]*\}/)?.[0]).toContain("background: var(--bg)");
+    expect(RULES.match(/\n\s*html\s*\{[^}]*\}/)?.[0]).toContain("background: var(--bg)");
+    // Each stop of the wash is the one token, so no second hue comes in.
+    const wash = RULES.match(/body::before\s*\{[^}]*\}/)![0];
+    expect(wash.match(/gradient\(/g)).toHaveLength(2);
+    expect(new Set(wash.match(/var\(--[\w-]+\)|#[0-9a-f]{3,8}\b|(?:rgb|hsl|color-mix|oklch)\w*\(/gi))).toEqual(new Set(["var(--wash)"]));
+    expect(RULES).toMatch(/--wash: color-mix\(in srgb, var\(--accent\) \d+%, transparent\)/);
   });
 
   it("🔴 goes still when the OS asks for reduced motion", () => {

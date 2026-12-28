@@ -29,7 +29,15 @@ export default function Tip() {
       if (e.type === "focusin" && !at.matches(":focus-visible")) return;
       hide();
       on = at;
-      tip.textContent = words;
+      // A bar of a chart: "28 Dec: 10 people" draws the value, then its day.
+      const of = at.getAttribute("data-tip-of");
+      if (of && words.startsWith(`${of}: `)) {
+        const value = document.createElement("b");
+        value.textContent = words.slice(of.length + 2);
+        tip.replaceChildren(value, of);
+      } else {
+        tip.textContent = words;
+      }
       tip.showPopover();
       const r = at.getBoundingClientRect();
       const left = r.left + r.width / 2 - tip.offsetWidth / 2;

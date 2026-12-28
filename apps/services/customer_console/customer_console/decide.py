@@ -20,6 +20,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from customer_console.handlers import QUESTION_TYPES, Question
+from customer_console.keys import without_keys
 
 __all__ = [
     "MAX_CHOICE_OPTIONS",
@@ -185,8 +186,9 @@ def decide_refusal(req: DecideRequest) -> str | None:
                     f"{MAX_CRITERION_KEY_CHARS} characters"
                 )
             if len(value) > MAX_CRITERION_CHARS:
+                # Mask first: the refusal record keeps this text (task 7040).
                 return (
-                    f"question {qid!r}: criterion {key[:40]!r} takes at most "
+                    f"question {qid!r}: criterion {without_keys(key)[:40]!r} takes at most "
                     f"{MAX_CRITERION_CHARS} characters"
                 )
 
