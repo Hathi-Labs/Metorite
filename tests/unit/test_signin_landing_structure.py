@@ -85,11 +85,17 @@ def test_one_module_writes_the_seat_waiting_table() -> None:
 
 
 def test_no_env_template_turns_the_seat_card_on() -> None:
-    """The flip is an owner act (``work_plan.md`` §6 D4)."""
+    """The flip is an owner act (``work_plan.md`` §6 D4).
+
+    The Aroh template holds a placeholder, which is empty until the setting is
+    on. ``test_aroh_seat_waiting_setting.py`` proves that no box has it on.
+    """
+    on = re.compile(r"^SEAT_WAITING_ORGS=(?!\{\{var:SEAT_WAITING_ORGS\}\}$)\S", re.M)
+    assert on.search("SEAT_WAITING_ORGS=*")
     for path in [ROOT / ".env.example", *(ROOT / "deploy").rglob("*")]:
         if path.is_file():
             body = path.read_text(encoding="utf-8", errors="ignore")
-            assert not re.search(r"^SEAT_WAITING_ORGS=\S", body, re.M), path
+            assert not on.search(body), path
 
 
 # ── The report and the alias ─────────────────────────────────────────────────

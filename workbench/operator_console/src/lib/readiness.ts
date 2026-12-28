@@ -77,20 +77,13 @@ export function vendorWarning(
   const id = model.trim();
   if (!id) return null;
   if (!id.includes("/")) {
-    return (
-      "This id names no vendor. The Router reads the vendor from the part " +
-      "before the first slash, so it will look for a credential called " +
-      `"${id}".`
-    );
+    return "The id needs its vendor first: vendor/model.";
   }
   const vendor = providerOf(id);
   if (armedProviders(accounts).includes(vendor)) return null;
   // AROH-4c: the platform's identity signs this vendor, so it needs no key.
   if (machineIdentityVendors.includes(vendor)) return null;
-  const known = KNOWN_PROVIDERS.includes(vendor);
-  return known
-    ? `No live key for ${vendorLabel(vendor)}. Declaring this is fine — a ` +
-      "tier bound to it answers 503 until you install one on Providers."
-    : `"${vendor}" is not a vendor we hold a key for, and not one we have ` +
-      "written up. Check it is the id litellm uses, not the company's name.";
+  return KNOWN_PROVIDERS.includes(vendor)
+    ? `No key for ${vendorLabel(vendor)} yet. Its calls fail until you add one.`
+    : `We know no vendor "${vendor}". Check the id.`;
 }

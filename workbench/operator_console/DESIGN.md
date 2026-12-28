@@ -26,7 +26,8 @@ all.
 | Surface | `--bg` `--bg-subtle` `--panel` `--panel-2` `--panel-3` |
 | Line and text | `--border` `--border-strong` `--text` `--muted` `--faint` |
 | Semantic hue | `--accent` `--ok` `--warn` `--danger` |
-| Scale | `--r-sm` `--r` `--r-lg` `--r-pill` `--shadow-1` `--shadow-2` |
+| Control | `--on` (ink on the accent) `--edge` (a border at 3 : 1) `--hover` `--scrim` |
+| Shape and type | `--r-sm` (a control) `--r` (a card) `--sans` `--mono` |
 
 **Each semantic hue carries two partners.** `--accent-soft` fills a background.
 `--accent-line` draws a border. Use them instead of `rgba()`.
@@ -64,37 +65,61 @@ answers "how broken" or "how urgent".
 | `warn` | A person must act soon |
 | `danger` | Broken now, or money is lost |
 
+A status is a shape and a word, so colour is never alone. `statusShape` in
+`tone.ts` gives `ok` a circle, `warn` a diamond, `danger` a square and `off` a
+hollow circle.
+
 **Do not add a second vocabulary.** Extend `tone.ts` instead. Three vocabularies
 existed before this file, and they disagreed.
 
 ⚠️ **A tone is not an identity.** Do not use a tone to say which tier or which
 tag. That is a categorical hue and this app has none yet.
 
-## 5. Components
+## 5. The shared parts
 
-| Class | Use |
+`src/app/ui/` holds them, and `ui.module.css` is their one stylesheet. The
+target is `project-docs/specs/operator_console_redesign.md` §4.4.
+
+| Part | Use |
 |---|---|
-| `.panel` + `.panel-head` | A section with a title and a description |
-| `.stat` | One number. Add `good`, `caution` or `alarm` |
-| `.chip` | A short state label. `tone.ts` picks the modifier |
-| `.banner` | A message. Add `info` or `danger` |
-| `.tabs` | Three or more tables in one panel |
-| `.toolbar` + `.segmented` | Search and filter above a list |
-| `.matrix` | A grid where two axes meet |
-| `.formrow` + `.field` | A form on one line |
-| `.empty` | A first-run state |
+| `Page` | The frame of every page: menu, top bar, data banner. `origin` is required |
+| `SectionTabs`, `Tabs` | The tabs of an entry from `nav.ts`, or of one record |
+| `PageHead`, `Facts` + `Fact` | The head of a record, and its strip of facts |
+| `Bar`, `Filter`, `Chip` | The filters above a list, and its one main button |
+| `Table`, `Row`, `Cell`, `Name`, `GroupRow` | Every list. A number uses `num` |
+| `Card`, `Two`, `Pairs`, `Did`, `Figures` | The content of a record or of Money |
+| `Status`, `Toned`, `Notice` | A state in one or two words, a coloured figure, a message |
+| `Button`, `IconButton`, `Acts` | An act. An icon alone needs a `label` |
+| `Dialog` | A form, or the confirm step of a hard act |
+| `Drawer` | One row, read or edited, while the list stays in place |
+| `Field`, `SelectField`, `TextField` | One labelled control |
+| `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
 
-**Do not hand-roll a control.** Add the class to `globals.css`.
+**Rules:**
+
+1. **Do not copy a part and do not draw a second one.** When a part is missing,
+   add it to `src/app/ui/`.
+2. **A page style goes in a CSS module beside the page.** `globals.css` holds
+   tokens and base elements only. `ui.test.ts` checks each module.
+3. **Mount a `Dialog` or a `Drawer` to open it.** Each opening then starts empty.
+4. **`act.run` returns the refusal, or `null` when it worked.** Send each write
+   with `send` from `src/lib/send.ts`. It never throws.
+5. **A hard act names its target in `target`.** The worst acts also set `typed`.
+   Never call `confirm()` or `alert()`.
+6. **Use an icon from `src/lib/icons.ts` for its one act.** Do not reuse it for
+   a second act.
+7. **Remove words.** A label is one or two words. A `data-tip` holds at most
+   ten.
 
 ## 6. Type
 
 | Size | Use |
 |---|---|
-| 21px | The page title |
-| 15px | A section title |
+| 24px | A money figure |
+| 20px | The page title |
+| 16px | The title of a dialog, and a fact |
 | 14px | Body |
-| 12px | A hint, or `.small` |
-| 11px | A label, or a table heading |
+| 13px | A label, a heading of a table, a note |
 
 **Use `--mono` for a model id, a slug or a token.** These are strings a person
 copies.
@@ -110,16 +135,16 @@ copies.
    second vocabulary.
 5. **Put the logic in `src/lib/`.** This app has no React renderer in its test
    suite. Logic inside JSX has no test.
-6. **A card's actions are QUIET and equal.** `/providers` is the pattern. It
-   draws Replace and Remove as one size, with one border. Remove is red text
-   on the same button, never a filled red block.
+6. **The acts of a row are QUIET and equal.** They are icon buttons of one size
+   in `Acts`. A destructive one is red on hover, never a filled red block. The
+   confirm dialog holds the filled red button.
 7. **One filled button per page.** A filled `button` is the page-level act.
    The Models page once drew eight of them. Every card offered a filled
    accent slab beside a 28px quiet one. Measured 2026-09-21. *Advisory
    — no test counts them. `DESIGN.md` §8 is where a person checks.*
-8. **One name per act.** `src/lib/words.ts` holds the Models page vocabulary,
-   and `words.test.ts` is the fence. That page carried four different "Add"
-   buttons, and one of them added no model.
+8. **One name per act.** The old Models page had four different "Add" buttons,
+   and one of them added no model. *Advisory — `words.test.ts` checked the
+   components that OPC-3 deleted, and it left with them.*
 
 ## 8. Before you open a pull request
 
@@ -158,8 +183,8 @@ fastest way to put fiction in front of an operator.
    `read.ts`.
 2. **`read.ts` stamps an origin on every read.** The origin travels with the
    data, so a screen cannot hold one without the other.
-3. **`Shell` draws the banner.** A page that drew its own banner is a page that
-   can forget one. `Shell` takes the origin as a required value.
+3. **`Page` draws the banner.** A page that drew its own banner is a page that
+   can forget one. `Page` takes the origin as a required value.
 4. **No file under `src/app/` may import `@/lib/sample`.**
    `source.test.ts` scans for it and fails.
 

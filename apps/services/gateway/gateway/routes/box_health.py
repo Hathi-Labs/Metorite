@@ -1236,6 +1236,50 @@ async def own_seats(me: str, connection_ids: list[str]) -> dict[str, datetime]:
     return {row.connection_id: row.foreman_seen_at for row in rows}
 
 
+#: FORGE-4c (``metorite_forge.md`` §14.2). What the last call of the Foreman
+#: said, for own seats of one member. The arms are those of
+#: :data:`_OWN_SEATS_SQL`. ``silent`` reads ``foreman_seen_at`` only: another
+#: program can send a health report, so ``reported_at`` proves no Foreman. It
+#: does not read the connection, so a revoked seat still answers.
+_SEAT_FACTS_SQL = (
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at,"
+    "       h.agents, h.folders,"
+    "       h.foreman_seen_at < now() - CAST(:offline_s AS integer) * interval '1 second'"
+    "         AS silent"
+    "  FROM agent_box_health h"
+    " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND lower(h.member_email) = :me"
+    "   AND h.foreman_seen_at IS NOT NULL"
+)
+
+
+@dataclass(frozen=True)
+class SeatFacts:
+    """FORGE-4c. The last call of the Foreman of one seat. ``agents`` and
+    ``folders`` are untrusted display data of the machine."""
+
+    seen_at: datetime
+    silent: bool
+    agents: list[dict[str, Any]]
+    folders: list[dict[str, Any]]
+
+
+async def seat_facts(db: Any, me: str, seats: list[str]) -> dict[str, SeatFacts]:
+    """FORGE-4c. The :class:`SeatFacts` of each of *seats* that is a seat of
+    the member *me* and whose machine reported a Foreman. *me* is the member of
+    the session. It reads in *db*, so a press reads it under its own locks."""
+    if not seats:
+        return {}
+    rows = (await db.execute(text(_SEAT_FACTS_SQL), {
+        "ids": seats, "me": me.strip().lower(),
+        "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S})).fetchall()
+    return {row.connection_id: SeatFacts(
+        seen_at=row.foreman_seen_at, silent=bool(row.silent),
+        agents=row.agents if isinstance(row.agents, list) else [],
+        folders=row.folders if isinstance(row.folders, list) else [],
+    ) for row in rows}
+
+
 def _iso_or_none(value: Any) -> str | None:
     """A TIMESTAMPTZ column as an ISO time, or ``None``."""
     return value.isoformat() if isinstance(value, datetime) else None

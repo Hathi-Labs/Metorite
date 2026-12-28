@@ -80,12 +80,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _DB:
     async def session():
         yield fake
 
-    async def get_db():
-        return fake
-
     for mod in (accounts, messages, outbound, send, transcription):
         monkeypatch.setattr(mod, "_tenant_session", session)
-    monkeypatch.setattr(transcription, "_get_db", get_db)
 
     import acb_llm.key_store as ks
 

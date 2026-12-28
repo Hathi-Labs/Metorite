@@ -407,7 +407,7 @@ async def resync_account(
     # mailbox lock (EM-T4f fix round 2). Here, before the lock, a running
     # tick could write the old cursor back, and the resync then fetched
     # nothing new. When a sync runs, the resync answers 409 and purges
-    # nothing. The cursor reset makes the provider do a full sweep.
+    # nothing. The cursor goes only after an import that read everything.
     # Re-fetch through the shared core, forcing the DEEP (all-folder) backfill
     # to the import floor — ``full=True`` overrides the ``initial_sync_done``
     # gate so an already-initialised account actually pulls its older mail

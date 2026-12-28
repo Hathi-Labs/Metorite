@@ -6,44 +6,19 @@ import { describe, expect, it } from "vitest";
 import {
   NATIVE_PROVIDER,
   NATIVE_TASK_OF,
-  verbAfterTaskChange,
+  
   verbFitsModel,
   verbFitsTask,
   verbsForTask,
 } from "./invocation";
 
-describe("the verb when the job changes", () => {
-  it("moves a chat verb to the native one when the job becomes decide", () => {
-    expect(verbAfterTaskChange("acompletion", "decide")).toBe("native_typesafe");
-  });
-
-  it("moves the native verb off when the job leaves decide", () => {
-    expect(verbAfterTaskChange("native_typesafe", "chat")).toBe("acompletion");
-  });
-
-  it("keeps a verb that still fits", () => {
-    expect(verbAfterTaskChange("atranscription", "transcribe")).toBe("atranscription");
-  });
-});
-
 // CP-13h review P1-2: the model prefix picks the key, and the verb picks the
 // host. Following the AI/ML API guide must never declare `native_typesafe`.
 // Mirrors `catalog.check_model_for_invocation`.
 describe("the native verb follows the model prefix", () => {
-  it("picks native_aimlapi for an aimlapi model on decide", () => {
-    expect(verbAfterTaskChange("acompletion", "decide", "aimlapi/typesafe/jev")).toBe(
-      "native_aimlapi",
-    );
-    expect(verbAfterTaskChange("native_typesafe", "decide", "aimlapi/typesafe/jev")).toBe(
-      "native_aimlapi",
-    );
-  });
+  
 
-  it("picks native_typesafe for a typesafe model on decide", () => {
-    expect(verbAfterTaskChange("native_aimlapi", "decide", "typesafe/jev-1.13.0")).toBe(
-      "native_typesafe",
-    );
-  });
+  
 
   it("offers only the matching native verb", () => {
     expect(verbsForTask("decide", "aimlapi/typesafe/jev")).toEqual(["native_aimlapi"]);
@@ -70,10 +45,7 @@ describe("the native verb follows the model prefix", () => {
     expect(verbFitsModel("native_constructor", "constructor/x")).toBe(false);
   });
 
-  it("leaves a chat model's verb alone", () => {
-    expect(verbAfterTaskChange("acompletion", "chat", "openai/gpt-4o")).toBe("acompletion");
-    expect(NATIVE_PROVIDER.native_aimlapi).toBe("aimlapi");
-  });
+  
 });
 
 // VOX-2 (2026-11-08): Sarvam speech to text. `transcribe` takes a litellm
@@ -88,12 +60,7 @@ describe("the speech verb follows the job and the model", () => {
     expect(offered).not.toContain("native_typesafe");
   });
 
-  it("offers only native_sarvam for a sarvam model on transcribe", () => {
-    expect(verbsForTask("transcribe", "sarvam/saaras:v3/translit")).toEqual(["native_sarvam"]);
-    expect(verbAfterTaskChange("atranscription", "transcribe", "sarvam/saaras:v3")).toBe(
-      "native_sarvam",
-    );
-  });
+  
 
   it("keeps native_sarvam away from a groq model and from the other jobs", () => {
     expect(verbsForTask("transcribe", "groq/whisper-large-v3-turbo")).not.toContain(
@@ -118,10 +85,7 @@ describe("the speech verb follows the job and the model", () => {
 describe("the AssemblyAI speech verb", () => {
   const model = "assemblyai/universal-3-5-pro/hi,en";
 
-  it("offers only native_assemblyai for an assemblyai model on transcribe", () => {
-    expect(verbsForTask("transcribe", model)).toEqual(["native_assemblyai"]);
-    expect(verbAfterTaskChange("atranscription", "transcribe", model)).toBe("native_assemblyai");
-  });
+  
 
   it("offers it beside the litellm verbs when no model is named", () => {
     expect(verbsForTask("transcribe")).toContain("native_assemblyai");

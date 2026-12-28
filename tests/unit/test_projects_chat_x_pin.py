@@ -169,6 +169,10 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
+    # FORGE-4c-1 (task 6139) ships the press on a silent machine dark, and
+    # FORGE-4c-2 adds its chat tool. FORGE-4c-2 deletes these lines.
+    "GET /projects/agent-seats/silent-jobs": "FORGE-4c-2",
+    "POST /projects/agent-runs/{run_id}/restart-silent": "FORGE-4c-2",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -179,7 +183,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "FORGE-4c-2"})
 
 
 def _class_x() -> dict[str, str]:
@@ -254,11 +258,13 @@ def test_the_counts_the_spec_states() -> None:
     FORGE-10a (task 5963) added the read and the press of the lost jobs, which
     waited for the chat twin of FORGE-10b: 46 stay, and 55 in all. FORGE-10b
     (task 5963) built that twin, stopped_agents and restart_agents, and both
-    routes left class X: 46 stay, and 53 in all."""
+    routes left class X: 46 stay, and 53 in all. FORGE-4c-1 (task 6139) added
+    the read and the press of a silent machine, which wait for the chat tool of
+    FORGE-4c-2: 46 stay, and 55 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+    assert len(PENDING_TOOL) == 9
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 55
 
 
 def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:

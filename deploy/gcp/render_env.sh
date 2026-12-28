@@ -385,6 +385,53 @@ if [ "$signin_landing" = true ] && [ "$cc_router_depl" != true ]; then
   signin_landing=false
   note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, because it refuses everybody on a box with no key."
 fi
+# The waiting card (SGN-7, task 6956). `on` renders SEAT_WAITING_ORGS=*, for
+# every org of the box. A missing key is off. It acts on the landing path only,
+# so alone it changes no sign-in. The gateway is its one reader.
+seat_waiting="$(md_key instance/attributes/aroh-seat-waiting)" || exit 1
+case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_orgs="" ;; *) fail "aroh-seat-waiting must be on or off" ;; esac
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
+# metadata keys, always written by infra.sh, feed the env of the Customer
+# Console and of the console app. No key, `off` or `none` renders a blank, and
+# both programs read a blank as they read a missing line: the staff secret is
+# the door. A bad value stops the render, and infra.sh refuses it before that.
+operator_setting() {  # KEY REGEX
+  local v
+  v="$(md_key "instance/attributes/$1")" || exit 1
+  [ "$v" != none ] || v=""
+  [ -z "$v" ] || [[ "$v" =~ $2 ]] || fail "$1 holds a value that is not allowed"
+  printf '%s' "$v"
+}
+operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+operator_identity="$(operator_setting aroh-operator-identity '^(on|off)$')" || exit 1
+operator_fallback="$(operator_setting aroh-operator-passphrase-fallback '^(on|off)$')" || exit 1
+operator_token_source="$(operator_setting aroh-operator-token-source '^(google|supabase)$')" || exit 1
+operator_provider="$(operator_setting aroh-operator-signin-provider '^(google|azure)$')" || exit 1
+operator_admission="$(operator_setting aroh-operator-admission-mode '^(directory|registry)$')" || exit 1
+operator_hd="$(operator_setting aroh-operator-google-hd "^$operator_domain\$")" || exit 1
+operator_domains="$(operator_setting aroh-operator-staff-domains "^$operator_domain(;$operator_domain)*\$")" || exit 1
+operator_domains="${operator_domains//;/,}"
+operator_first_admin="$(operator_setting aroh-operator-bootstrap-email '^[a-z0-9._%+-]+@[a-z0-9.-]+$')" || exit 1
+if [ "$operator_fallback" = on ]; then operator_fallback=1; else operator_fallback=""; fi
+if [ "$operator_identity" = on ]; then operator_identity=1; else operator_identity=""; fi
+# The lock-out fence, for a metadata key that a person wrote by hand. With a
+# part missing, the named sign-in admits nobody. So it stays off, and the staff
+# secret opens the console as before. OPC-ID-8 (task 6978) changes this check.
+if [ "$operator_identity" = 1 ]; then
+  if [ "$operator_token_source" != google ] || [ "$operator_provider" != google ] \
+     || [ -z "$operator_hd" ] || [ -z "$operator_domains" ] || [ "$operator_fallback" != 1 ]; then
+    operator_identity=""
+    note "!! aroh-operator-identity is on, but a part is missing (token source and provider google, Google domain, staff domains, passphrase fallback on). The named sign-in stays off."
+  else
+    # A secret that cannot be read renders blank, and the Google button goes
+    # away. The staff secret still works, because the fallback is on.
+    load operator-google-id 1
+    load operator-google-secret 1
+    if [ -z "${cache[operator-google-id]}" ] || [ -z "${cache[operator-google-secret]}" ]; then
+      note "!! the named sign-in is on, but $prefix-operator-google-id or $prefix-operator-google-secret is not readable. The Google button is gone until a render reads both."
+    fi
+  fi
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -599,6 +646,15 @@ declare -A var=(
   [CHAT_SUMMARY_ORGS]="$chat_summary_orgs"
   [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
+  [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
+  [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
+  [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
+  [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"
+  [OPERATOR_SIGNIN_PROVIDER]="${operator_provider:-}"
+  [OPERATOR_ADMISSION_MODE]="${operator_admission:-}"
+  [OPERATOR_GOOGLE_HD]="${operator_hd:-}"
+  [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
+  [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
