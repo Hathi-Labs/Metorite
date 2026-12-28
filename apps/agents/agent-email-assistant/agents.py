@@ -6082,7 +6082,7 @@ async def _target_refusal(
 
 async def _outward_rule_refusal(
     title: str, rules: list[dict[str, Any]], act: str,
-    *, known_urls: frozenset[str] = frozenset(),
+    *, known_urls: frozenset[str] = frozenset(), scope: str = "",
 ) -> str | None:
     """None when the save may go on. Else the text that the tool answers.
 
@@ -6117,6 +6117,8 @@ async def _outward_rule_refusal(
             "card. Ask the user for fewer rules or fewer targets at a time."
         )
     context += "\n\nEach rule, with each action:\n" + _rule_lines(rules)
+    if scope:  # task 7002: "once" or the end date changes, so the card says it
+        context = f"{scope}\n\n{context}"
     if len(context) > _CARD_CONTEXT_LIMIT:
         return (
             "Not saved. These are too many rules to show on one card. Ask "
@@ -7093,6 +7095,7 @@ async def update_rule(
     # added action or a re-enable of a rule that sends mail out sends more
     # mail out, so each one asks too.
     was_outward = _has_outward_action(rule.get("actions"))
+    timing = one_time is not None or expires_on is not None
     first_read = _rule_fingerprint(rule)
     old_actions = [dict(a) for a in rule.get("actions") or [] if isinstance(a, dict)]
     # H-404: the list can hold a forward and a webhook now, so a rule that
@@ -7183,6 +7186,7 @@ async def update_rule(
         refusal = await _outward_rule_refusal(
             "Change a rule that sends mail out of the mailbox?", [rule], unchanged,
             known_urls=_rule_urls(old_actions),
+            scope=_rule_scope(rule) if timing else "",
         )
         if refusal:
             return refusal
@@ -7193,8 +7197,7 @@ async def update_rule(
             f"Mailbox: {await _named(account_id)}. After the change the rule "
             f"{_rule_acts(rule.get('actions'))}"
             + (", and it is on." if rule.get("enabled") else ", and it is off.")
-            + (f" {_rule_scope(rule)}" if one_time is not None or expires_on is not None
-               else ""),
+            + (f" {_rule_scope(rule)}" if timing else ""),
             unchanged, [rule], widens=widens,
             changes=_action_changes(old_actions, list(rule.get("actions") or [])),
         )

@@ -173,16 +173,46 @@ def test_r8_two_runs_of_one_mail_never_share_a_claim(box, first) -> None:
     ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test timeout"}, True),
     ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test redirect 302"}, True),
     ({"type": "CALL_WEBHOOK", "error": ""}, True),
-    ({"type": "CALL_WEBHOOK", "error": "All connection attempts failed"}, True),
+    ({"type": "CALL_WEBHOOK", "error": "All connection attempts failed"}, False),
     ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test unresolvable"}, False),
     ({"type": "DRAFT_EMAIL", "error": "The read operation timed out"}, True),
     ({"type": "DRAFT_EMAIL", "error": RUN_NOT_ENDED}, True),
     ({"type": "DRAFT_EMAIL", "error": "the model gave no draft"}, False),
     ({"type": "LABEL", "error": NO_DATABASE}, False),
+    # A label or a move is safe to repeat, so a timeout keeps the rule.
+    ({"type": "ARCHIVE", "error": ""}, False),
+    ({"type": "STAR", "error": "The read operation timed out"}, False),
     ({"type": "NOTIFY_ME", "error": mail_push.CAPPED}, False),
     ({"type": "NOTIFY_ME", "error": mail_push.NO_DEVICE}, False)])
 def test_an_act_with_an_unknown_result_uses_the_rule(error, ran) -> None:
     assert rule_once.may_have_run([], [error]) is ran
+
+
+def test_r8_a_run_that_waits_gives_its_claim_back(box, monkeypatch) -> None:
+    rid = _rule(box, action="CALL_WEBHOOK", label=None)
+    _sql(box, "UPDATE email_actions SET url = 'https://x.test/a' WHERE rule_id = CAST(:r AS uuid)", r=rid)
+
+    async def waits(*a: Any, **kw: Any) -> bool:
+        raise RunWaits("no connection")
+    monkeypatch.setattr(runner.RuleRun, "start", waits)
+    _message(box)
+    _job(box)
+    assert _state(box, rid).used is None and _state(box, rid).enabled
+
+
+def test_r8_the_mark_of_a_live_run_does_not_end_the_rule(box) -> None:
+    mid = _message(box)
+    rid = _rule(box, used_message_id=mid, used_at=datetime.now(UTC), claimed_by="job:x")
+
+    async def end() -> None:
+        async with tenant_session(box.p.org_b) as db:
+            await rule_once.done_by_stopped(db, rid, mid)
+    _in_org(box, box.p.org_b, end)
+    assert _state(box, rid).enabled
+    _sql(box, "UPDATE email_rules SET used_at = now() - interval '11 minutes' "
+              "WHERE id = CAST(:r AS uuid)", r=rid)
+    _in_org(box, box.p.org_b, end)
+    assert not _state(box, rid).enabled
 
 
 @pytest.mark.parametrize("answer", [302, "timeout"])

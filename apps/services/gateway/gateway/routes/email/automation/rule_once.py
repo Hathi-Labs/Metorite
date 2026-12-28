@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -34,12 +35,14 @@ from gateway.reach.mail_push import KEY_PREFIX
 from gateway.routes.email.automation.rule_run import (
     _MARKER,
     NO_DATABASE,
+    NOT_REPEATED,
     RUN_NOT_ENDED,
     NotOpened,
     RunWaits,
     no_connection,
     own_block,
 )
+from gateway.routes.email.core import _log
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
 from sqlalchemy import text
 
@@ -80,6 +83,12 @@ _DONE_SQL = text(
     "UPDATE email_rules SET enabled = false, updated_at = now() "
     "WHERE id = CAST(:rid AS uuid) AND one_time "
     "AND used_message_id = CAST(:mid AS uuid)")
+
+#: As :data:`_DONE_SQL`, but not while a live run may still hold the claim: that
+#: run ends it by the result of its own act.
+_DONE_STOPPED_SQL = text(
+    _DONE_SQL.text + " AND (claimed_by IS NULL "
+    "OR used_at < now() - make_interval(mins => :resume))")
 
 _FREE_SQL = text(
     "UPDATE email_rules SET used_message_id = NULL, used_at = NULL, claimed_by = NULL "
@@ -180,10 +189,12 @@ _UNSURE = re.compile(
 
 
 def _surely_not(error: dict[str, Any]) -> bool:
-    """True when the act of this *error* surely did not run. A webhook proves it
-    only with a refusal before the call, because its answer proves nothing."""
+    """True when the act of this *error* surely did not run, or is safe to run
+    again, such as a label or a move. A webhook proves it only with no
+    connection or a refusal before the call: its answer proves nothing."""
     words = str(error.get("error") or "").strip()
-    if words in (NO_DATABASE, MESSAGE_GONE_DETAIL):
+    if error.get("type") not in NOT_REPEATED or words in (
+            NO_DATABASE, MESSAGE_GONE_DETAIL, "All connection attempts failed"):
         return True
     if not words or words == RUN_NOT_ENDED or _UNSURE.search(words):
         return False
@@ -199,6 +210,22 @@ def may_have_run(taken: list[str], errors: list[dict[str, Any]]) -> bool:
 async def done(db: Any, rule_id: str, message_id: str) -> None:
     """The mail used the rule, so the rule turns off."""
     await db.execute(_DONE_SQL, {"rid": rule_id, "mid": message_id})
+
+
+async def done_by_stopped(db: Any, rule_id: str, message_id: str) -> None:
+    """An earlier run of this mail started each act, so the rule turns off."""
+    await db.execute(_DONE_STOPPED_SQL, {
+        "rid": rule_id, "mid": message_id, "resume": RESUME_MINUTES})
+
+
+async def give_back(rule_id: str, held: str) -> None:
+    """:func:`free` in a block of its own, for a run that waits. With no
+    connection the claim ends by its age."""
+    try:
+        await own_block(partial(free, rule_id=rule_id, held=held))
+    except Exception as exc:
+        _log.warning("email.once_claim_kept", rule_id=rule_id,
+                     error_type=type(exc).__name__)
 
 
 async def free(db: Any, rule_id: str, held: str) -> None:
@@ -233,8 +260,10 @@ def last_day(expires_at: Any, tz: Any) -> str | None:
     return (end - timedelta(seconds=1)).astimezone(tz).date().isoformat() if end else None
 
 
-def default_end(now: datetime | None = None) -> datetime:
-    return (now or datetime.now(UTC)) + timedelta(days=DEFAULT_DAYS)
+def default_end(tz: Any, now: datetime | None = None) -> datetime:
+    """The end of the day :data:`DEFAULT_DAYS` from now, in the member's zone."""
+    at = now or datetime.now(UTC)
+    return end_of(at.astimezone(tz).date() + timedelta(days=DEFAULT_DAYS), tz, at)
 
 
 def refuse(rule: dict[str, Any]) -> None:
@@ -254,7 +283,7 @@ def refuse(rule: dict[str, Any]) -> None:
 
 
 def after_patch(cur: dict[str, Any], *, enabled: bool, enabled_was: bool | None,
-                one_time: bool | None, ends: datetime | None, ends_sent: bool,
+                one_time: bool | None, ends: datetime | None, ends_sent: bool, tz: Any = UTC,
                 now: datetime | None = None) -> dict[str, Any]:
     """The state columns of a rule after a save.
 
@@ -269,9 +298,9 @@ def after_patch(cur: dict[str, Any], *, enabled: bool, enabled_was: bool | None,
     once = is_once(cur) if one_time is None else one_time
     end = ends if ends_sent else _at(cur.get("expires_at"))
     if once and not is_once(cur) and not ends_sent and end is None:
-        end = default_end(at)
+        end = default_end(tz, at)
     if turned_on and end is not None and end <= at:
-        end = default_end(at) if once else None
+        end = default_end(tz, at) if once else None
     armed = once and (turned_on or not is_once(cur))
     return {"enabled": enabled, "one_time": once, "expires_at": end, "armed": armed,
             "clear": armed or not once}

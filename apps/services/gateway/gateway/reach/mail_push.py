@@ -104,11 +104,14 @@ def is_mail(key: str) -> bool:
 
 
 #: True when a push must not ring: it waited for the morning, and its rule was
-#: deleted or its mail is in the trash now. A push that did not wait goes at once.
+#: deleted or its mail is in the trash now. A rule that moves the mail there
+#: itself still rings. A push that did not wait goes at once.
 _DROPPED_SQL = (
     "SELECT EXISTS (SELECT 1 FROM reach_outbox o JOIN email_messages em "
     "ON em.id = CAST(:id AS uuid) WHERE o.dedupe_key = :k AND o.not_before IS NOT NULL "
-    "AND (lower(em.folder) IN ('trash', 'deleteditems', 'junk', 'spam') "
+    "AND (lower(em.folder) IN ('trash', 'deleteditems', 'junk', 'spam') AND NOT EXISTS ("
+    "SELECT 1 FROM email_actions a WHERE a.rule_id = CAST(:r AS uuid) "
+    "AND a.type IN ('TRASH', 'MARK_SPAM', 'MOVE_FOLDER')) "
     "OR NOT EXISTS (SELECT 1 FROM email_rules r WHERE r.id = CAST(:r AS uuid))) "
     "AND o.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid))"
 )

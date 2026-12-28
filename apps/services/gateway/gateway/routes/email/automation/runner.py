@@ -1545,8 +1545,8 @@ async def _apply_and_log_match(
             actions = run.actions_of(rule)
             if actions is None:
                 if once:
-                    await mail.at_end(partial(rule_once.done, rule_id=str(rule["id"]),
-                                              message_id=str(r.id)))
+                    await mail.at_end(partial(rule_once.done_by_stopped,
+                                              rule_id=str(rule["id"]), message_id=str(r.id)))
                 return None  # each action ran in the run that stopped
         held = await rule_once.claim(rule, str(r.id), job=run is not None) if once else ""
         if held is None:
@@ -1555,16 +1555,22 @@ async def _apply_and_log_match(
                 account_id, r, frm, match, pmid=mail.pmid, status="SKIPPED",
                 actions=[], errors=[], reason=rule_once.NOT_CLAIMED), None))
             return None
-        if run is not None:
-            await run.begin(rule, execution_row(
-                account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
-                actions=[], errors=[]))
-        actions_taken = await _apply_rule_actions(
-            db, provider, str(r.id), mail.pmid,
-            actions, email, about, forms, account_user,
-            account_id=account_id, errors_out=action_errors,
-            rule_id=str(rule.get("id") or ""), mail=mail,
-        )
+        try:
+            if run is not None:
+                await run.begin(rule, execution_row(
+                    account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
+                    actions=[], errors=[]))
+            actions_taken = await _apply_rule_actions(
+                db, provider, str(r.id), mail.pmid,
+                actions, email, about, forms, account_user,
+                account_id=account_id, errors_out=action_errors,
+                rule_id=str(rule.get("id") or ""), mail=mail,
+            )
+        except RunWaits:
+            # No act that must not repeat began, so the next cycle claims again.
+            if held and run is not None and str(rule["id"]) not in run.marks:
+                await rule_once.give_back(str(rule["id"]), held)
+            raise
         if run is not None and run.left_out and not (actions_taken or action_errors):
             return None  # another run started its one action, and logs it
         # A row that changed NOTHING must not claim it did. APPLIED is what the

@@ -228,9 +228,7 @@ async def list_rules(
         await _assert_account_owner(db, account_id, user.email or "anonymous", level="send")
         rules = await _load_rules(db, account_id)
         if any(r["expires_at"] for r in rules):
-            from gateway.reminders.loop import member_day
-
-            zone = (await member_day(db, user.email or "anonymous")).tz
+            zone = await _zone_of(db, user.email or "anonymous")
             for r in rules:
                 r["ends_on"] = rule_once.last_day(r["expires_at"], zone)
         return {"rules": rules}
@@ -798,22 +796,22 @@ async def sync_draft_reply_action(db: Any, account_id: str, enabled: bool) -> bo
     return True
 
 
-async def _end_of_rule(db: Any, req: RuleModel, member: str) -> datetime | None:
-    """``expires_on`` of the request as a time, in the zone of *member*."""
-    if req.expires_on is None:
-        return None
+async def _zone_of(db: Any, member: str) -> Any:
+    """The time zone of *member*. An end date is a day on that clock."""
     from gateway.reminders.loop import member_day
 
-    return rule_once.end_of(req.expires_on, (await member_day(db, member)).tz)
+    return (await member_day(db, member)).tz
 
 
 async def _insert_rule(db: Any, req: RuleModel, member: str) -> str:
     """Insert a rule + its actions; returns the new rule id. Caller commits."""
     rule_id = str(uuid4())
     once = req.one_time is True
-    end = await _end_of_rule(db, req, member)
-    if once and "expires_on" not in req.model_fields_set:
-        end = rule_once.default_end()
+    end = None
+    if req.expires_on is not None:
+        end = rule_once.end_of(req.expires_on, await _zone_of(db, member))
+    elif once and "expires_on" not in req.model_fields_set:
+        end = rule_once.default_end(await _zone_of(db, member))
     rule_once.refuse({**req.model_dump(), "one_time": once, "expires_at": end})
     await db.execute(text(
         """INSERT INTO email_rules
@@ -925,13 +923,23 @@ def _gen_once_text(today: date) -> str:
     )
 
 
-def _gen_day(value: Any) -> date | None:
+async def _today_of(user: Any) -> date:
+    """The day of the member. The UTC day when the read fails."""
+    try:
+        async with _tenant_session() as db:
+            return datetime.now(await _zone_of(db, user.email or "anonymous")).date()
+    except Exception as exc:
+        _log.warning("email.generate_rules_day_failed", error=type(exc).__name__)
+        return datetime.now(UTC).date()
+
+
+def _gen_day(value: Any, today: date) -> date | None:
     """``expires_on`` of a generated rule. A day that passed, or no day, is None."""
     try:
         day = date.fromisoformat(str(value or "").strip())
     except ValueError:
         return None
-    return day if day >= datetime.now(UTC).date() else None
+    return day if day >= today else None
 
 
 async def _push_available(user: Any, account_id: str) -> tuple[bool, bool, bool]:
@@ -986,7 +994,7 @@ async def _generate_for(
     push_on, device, own = await _push_available(user, account_id)
     blocked = (push_on or wa_on or not own) and not (linked or device)
     specs = await _llm_generate_rules(
-        prompt, notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
+        prompt, today=await _today_of(user), notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
     if not specs:
         return [], "Couldn't turn that into a rule — try rephrasing."
     if blocked and any(a.get("type") == "NOTIFY_ME"
@@ -997,7 +1005,7 @@ async def _generate_for(
     return specs, None
 
 
-async def _llm_generate_rules(prompt: str, *,
+async def _llm_generate_rules(prompt: str, *, today: date | None = None,
                               notify_me: bool = False,
                               push: bool = False) -> list[dict[str, Any]]:
     """Turn a natural-language rule description (one or several, often a bullet
@@ -1030,7 +1038,7 @@ async def _llm_generate_rules(prompt: str, *,
             f"ACTION must be one of: {action_names}.\n"
             + (_GEN_NOTIFY_ME_TEXT if notify_me else "")
             + (_GEN_PUSH_TEXT if push else "")
-            + _gen_once_text(datetime.now(UTC).date())
+            + _gen_once_text(today or datetime.now(UTC).date())
             + "Rules of thumb: 'label X as Y' → LABEL with label Y; 'archive' → "
             "ARCHIVE; 'forward to a@b.com' → FORWARD to_address a@b.com; 'draft a "
             "reply' → DRAFT_EMAIL; 'reply with …' → REPLY content. Prefer an AI "
@@ -1050,7 +1058,7 @@ async def _llm_generate_rules(prompt: str, *,
             job="judgement",
         )
         rules = data.get("rules") if isinstance(data, dict) else data
-        got = _normalize_generated_rules(rules)
+        got = _normalize_generated_rules(rules, today)
         return _fit_notify_me(got, whatsapp=notify_me, push=push)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.generate_rules_failed", error=str(exc)[:200])
@@ -1079,7 +1087,9 @@ def _fit_notify_me(specs: list[dict[str, Any]], *, whatsapp: bool,
     return out
 
 
-def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
+def _normalize_generated_rules(
+    data: Any, today: date | None = None,
+) -> list[dict[str, Any]]:
     """Validate/sanitize the LLM's JSON into rule specs (pure; unit-tested).
 
     Drops specs without a name or any valid action; clamps action types to the
@@ -1107,7 +1117,7 @@ def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
         if not actions:
             continue
         op = str(spec.get("conditional_operator", "AND")).upper()
-        day = _gen_day(spec.get("expires_on"))
+        day = _gen_day(spec.get("expires_on"), today or datetime.now(UTC).date())
         out.append({
             "name": str(spec["name"]).strip()[:60],
             "instructions": (str(spec.get("instructions") or "")).strip() or None,
@@ -1357,20 +1367,20 @@ async def update_rule(
         if not owner:
             raise HTTPException(status_code=404, detail="Rule not found")
         ends_sent = "expires_on" in req.model_fields_set
-        if req.expires_on is not None and owner.expires_at is not None:
-            # The stored day again is no change. An ended rule then still saves.
-            from gateway.reminders.loop import member_day
-
-            zone = (await member_day(db, user.email or "anonymous")).tz
-            if rule_once.last_day(owner.expires_at, zone) == req.expires_on.isoformat():
-                ends_sent = False
+        zone: Any = UTC
+        if owner.one_time or req.one_time or owner.expires_at or req.expires_on:
+            zone = await _zone_of(db, user.email or "anonymous")
+        # The stored day again is no change. An ended rule then still saves.
+        if req.expires_on is not None and req.expires_on.isoformat() == rule_once.last_day(
+                owner.expires_at, zone):
+            ends_sent = False
         state = rule_once.after_patch(
             {"enabled": owner.enabled, "one_time": owner.one_time,
              "expires_at": owner.expires_at},
             enabled=req.enabled, enabled_was=req.enabled_was, one_time=req.one_time,
-            ends=(await _end_of_rule(db, req, user.email or "anonymous")
-                  if ends_sent else None),
-            ends_sent=ends_sent)
+            ends=(rule_once.end_of(req.expires_on, zone)
+                  if ends_sent and req.expires_on else None),
+            ends_sent=ends_sent, tz=zone)
         rule_once.refuse({**req.model_dump(), **state})
         await db.execute(text(
             """UPDATE email_rules SET

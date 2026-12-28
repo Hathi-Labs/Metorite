@@ -894,3 +894,14 @@ async def test_the_rule_list_and_the_batch_card_name_a_one_time_rule(gw: Gateway
     await agents.create_rules_from_prompt(BOX, prompt="tell me when the bank replies")
     assert "acts on ONE email" in gw.cards[-1]["context"]
     assert gw.saves[-1][1]["rules"][0]["one_time"] is True
+
+
+@pytest.mark.parametrize("change", [{"one_time": False}, {"expires_on": ""}])
+async def test_the_outward_card_says_that_the_rule_stops_being_one_time(
+        gw: Gateway, change) -> None:
+    gw.rules[0].update(one_time=True, enabled=True, ends_on="2099-01-01")
+    await agents.update_rule(BOX, "r-fwd", **change)
+    [card] = gw.cards
+    words = ("acts on each new email that matches" if "one_time" in change
+             else "acts on the next email that matches")
+    assert words in card["context"].split("\n")[0]
