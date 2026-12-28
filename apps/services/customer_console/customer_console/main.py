@@ -6842,7 +6842,7 @@ class TicketAsk(BaseModel):
     act: str = Field(max_length=64)
     target: str = Field(default="", max_length=320)
     value: str = Field(default="", max_length=1000)
-    label: str = Field(default="", max_length=200)
+    label: str = Field(default="", max_length=200, pattern=r"^[^\x00]*$")
 
 
 class TicketClose(BaseModel):
@@ -6861,7 +6861,7 @@ class TicketRedeem(BaseModel):
     model_config = {"extra": "forbid"}
 
     ticket: str = Field(max_length=200)
-    org_slug: str
+    org_slug: str = Field(pattern=r"^[A-Za-z0-9._-]{1,100}$")
     act: str = Field(max_length=64)
     target: str = Field(default="", max_length=320)
     value: str = Field(default="", max_length=1000)
@@ -6886,7 +6886,7 @@ def _audit_ticket(conn, ticket: Mapping[str, Any], step: str, *, actor: Actor) -
     detail: dict[str, Any] = {"act": act, "ticket": str(ticket["id"])}
     if act == "form_close":
         detail |= {"form_id": ticket["target"], "form": ticket["label"],
-                   "reason": ticket["value"]}
+                   "reason": _typed_reason(ticket["value"])}
     elif act == "rename":
         detail["new"] = {"name": ticket["value"]}
     elif act == "member_remove":
@@ -6926,6 +6926,8 @@ def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
         org_id = _org_id(conn, req.org_slug)
         if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
             raise HTTPException(status_code=403, detail="Forbidden")
+        if not store.hold_organization(conn, org_id, slug=req.org_slug):
+            raise HTTPException(status_code=404, detail=f"no organization {req.org_slug!r}")
         row = {
             "prefix": minted.prefix,
             "key_hash": minted.key_hash,
@@ -6988,13 +6990,14 @@ def redeem_operator_ticket(req: TicketRedeem, caller: DoorRedeemCaller) -> dict[
             status_code=400,
             detail="this door is for the key of a deployment; an operator redeems no ticket",
         )
-    presented = split_key(req.ticket)
-    if presented is None:
-        raise _ticket_refused(caller, req, "unknown")
+    # First, so that a refusal below logs an act that we know.
     try:
         target, value = operator_tickets.bound(req.act, req.target, req.value)
     except operator_tickets.TicketInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    presented = split_key(req.ticket)
+    if presented is None:
+        raise _ticket_refused(caller, req, "unknown")
     prefix, secret = presented
     with get_engine().begin() as conn:
         row = store.operator_ticket_by_prefix(conn, prefix)
@@ -7245,7 +7248,7 @@ _AUDIT_TARGET_PURGE_SQL = (
 #: The top-level keys of ``detail`` whose value is free: the value before and
 #: after a change, and the words that a person typed.
 _AUDIT_FREE_KEYS: tuple[str, ...] = (
-    "old", "new", "reason", "note", "why", "label", "reference",
+    "old", "new", "reason", "note", "why", "label", "reference", "form",
 )
 
 
@@ -7328,7 +7331,9 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
         status = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+            # The lock waits for each open write that names this customer
+            # (`store.hold_organization`), so the deletes below see its rows.
+            text("SELECT status FROM organization WHERE id = :i FOR UPDATE"), {"i": org_id}
         ).scalar_one()
         if status != "deleted":
             raise HTTPException(

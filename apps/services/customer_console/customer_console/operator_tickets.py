@@ -72,6 +72,8 @@ def bound(act: str, target: str, value: str) -> tuple[str, str]:
     rule = ACTS.get(act)
     if rule is None:
         raise TicketInvalid(f"unknown act {act!r}")
+    if "\x00" in target or "\x00" in value:
+        raise TicketInvalid("a NUL character is not text")
     target = target.strip()
     if rule.target_kind == "member":
         target = target.lower()
@@ -116,6 +118,10 @@ def refusal(
     """
     if ticket["redeemed_at"] is not None:
         return "used"
+    # The app closed it: it gave up on this box, or the act failed. A box that
+    # comes late must not do an act that the record calls failed.
+    if ticket["closed_at"] is not None:
+        return "closed"
     if ticket["expires_at"] <= now:
         return "expired"
     if ticket["act"] != act:

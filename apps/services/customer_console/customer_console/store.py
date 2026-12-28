@@ -6159,13 +6159,26 @@ def operator_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] |
     return dict(row) if row else None
 
 
+def hold_organization(conn: Connection, organization_id: str, *, slug: str) -> bool:
+    """Keep ``/orgs/purge`` out until this transaction ends. It waits for a purge
+    that runs. False when that purge took the slug away."""
+    return conn.execute(
+        text(
+            "SELECT 1 FROM organization WHERE id = CAST(:i AS UUID) AND slug = :s "
+            "FOR KEY SHARE"
+        ),
+        {"i": organization_id, "s": slug},
+    ).first() is not None
+
+
 def operator_ticket_use(conn: Connection, ticket_id: str, *, deployment_id: str) -> bool:
-    """Use the ticket. False when it was used, or when its time is over."""
+    """Use the ticket. False when it was used or closed, or its time is over."""
     return conn.execute(
         text(
             "UPDATE operator_ticket SET redeemed_at = now(), "
             "redeemed_by = CAST(:d AS UUID) WHERE id = CAST(:i AS UUID) "
-            "AND redeemed_at IS NULL AND expires_at > clock_timestamp()"
+            "AND redeemed_at IS NULL AND closed_at IS NULL "
+            "AND expires_at > clock_timestamp()"
         ),
         {"i": ticket_id, "d": deployment_id},
     ).rowcount == 1
