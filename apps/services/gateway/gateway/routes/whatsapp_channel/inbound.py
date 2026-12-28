@@ -605,14 +605,17 @@ async def _record_file(links: list[Any], wa_id: str,
         _log.info("whatsapp_channel.bot.linked_no_action", phone_hint=wa_id[-4:],
                   type=str(msg.raw.get("type")))
         return None
+    link = bot_run.current_link(links)
+    forwarded = is_forwarded(msg.raw)
     caption = str(msg.body_text or "").strip()
     if link_code_attempt(caption) is not None:
         caption = ""
     return await bot_run.record_inbound(
         links, wa_id, wamid, caption or files.NO_CAPTION[str(msg.raw.get("type"))],
         context_wamid=str(msg.quoted_wa_message_id or "").strip() or None,
-        forwarded=is_forwarded(msg.raw),
-        media=files.media_of(msg, caption=bool(caption)))
+        forwarded=forwarded,
+        media=files.media_of(msg, caption=bool(caption), stranger=forwarded and (
+            link is None or flags.forward_guard_on(str(link["organization_id"])))))
 
 
 async def handle_bot_group(

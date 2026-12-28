@@ -929,13 +929,17 @@ def _safe_write(root: Path, rel: str, data: bytes) -> None:
         raise HTTPException(status_code=400, detail="That path is not a plain file.") from exc
 
 
-def _safe_upload(root: Path, folder: str, name: str, data: bytes) -> str:
+def _safe_upload(
+    root: Path, folder: str, name: str, data: bytes, *, reuse_same: bool = False,
+) -> str:
     """Write an upload under *folder* with a free name. Returns its rel path.
 
     The exclusive create picks the name in the same call that writes, so two
-    uploads of one name never overwrite each other.
+    uploads of one name never overwrite each other. *reuse_same* returns a taken
+    name that holds the same bytes, and writes nothing.
     """
     from acb_skills import safe_open
+    from acb_skills.write_artifact import _holds_same
 
     stem, ext = Path(name).stem, Path(name).suffix
     candidate, counter = name, 1
@@ -945,6 +949,8 @@ def _safe_upload(root: Path, folder: str, name: str, data: bytes) -> str:
             safe_open.write_bytes(root, rel, data, exclusive=True)
             return rel
         except FileExistsError:
+            if reuse_same and _holds_same(root, rel, data):
+                return rel
             candidate = f"{stem} ({counter}){ext}"
             counter += 1
         except safe_open.UnsafePath as exc:
@@ -2348,6 +2354,39 @@ class UploadRefused(Exception):
 _UPLOAD_STATUS = {"too_large": 413, "not_stored": 500}
 
 
+def _upload_folder(workspace: Path, session_id: str, organization_id: str | None) -> str:
+    """The folder of an upload in this chat, or :class:`UploadRefused`.
+
+    The tenant dir is told from its PATH and the caller's own tenant, as
+    `_own_thread_slug` tells it, never from the `.cc-instance` marker that a
+    container could rewrite.
+    """
+    from acb_skills.agent_paths import tenant_instance, upload_dir_rel
+
+    tenant_key = (
+        tenant_instance(organization_id)
+        if _own_thread_slug(workspace, session_id, organization_id) is not None else ""
+    )
+    try:
+        return upload_dir_rel(tenant_key, session_id)
+    except ValueError as exc:
+        raise UploadRefused(
+            "thread",
+            "This chat cannot take an upload: its id is not a plain thread id.",
+        ) from exc
+
+
+def _upload_name(name: str) -> tuple[str, str]:
+    """The last part of *name* and its ending, or :class:`UploadRefused`."""
+    safe_name = Path(name or "untitled").name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in _ALLOWED_EXTENSIONS:
+        raise UploadRefused(
+            "kind", f"Unsupported file type: {ext}. "
+                    f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}")
+    return safe_name, ext
+
+
 async def store_chat_upload(
     workspace: Path, session_id: str, name: str, data: bytes, *,
     organization_id: str | None, owner_email: str | None, reuse_same: bool = False,
@@ -2363,30 +2402,11 @@ async def store_chat_upload(
     It raises :class:`UploadRefused`, and never an HTTP error.
     """
     from acb_skills import safe_open
-    from acb_skills.agent_paths import tenant_instance, upload_dir_rel
     from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
     from acb_skills.chat_inputs import _publish
 
-    # The tenant dir is told from its PATH and the caller's own tenant, as
-    # `_own_thread_slug` tells it, never from the `.cc-instance` marker that
-    # a container could rewrite.
-    tenant_key = (
-        tenant_instance(organization_id)
-        if _own_thread_slug(workspace, session_id, organization_id) is not None else ""
-    )
-    try:
-        folder = upload_dir_rel(tenant_key, session_id)
-    except ValueError as exc:
-        raise UploadRefused(
-            "thread",
-            "This chat cannot take an upload: its id is not a plain thread id.",
-        ) from exc
-    safe_name = Path(name or "untitled").name
-    ext = Path(safe_name).suffix.lower()
-    if ext not in _ALLOWED_EXTENSIONS:
-        raise UploadRefused(
-            "kind", f"Unsupported file type: {ext}. "
-                    f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}")
+    folder = _upload_folder(workspace, session_id, organization_id)
+    safe_name, ext = _upload_name(name)
     if len(data) > _MAX_UPLOAD_BYTES:
         raise UploadRefused(
             "too_large", f"File '{safe_name}' too large "
@@ -2398,8 +2418,12 @@ async def store_chat_upload(
 
     try:
         if reuse_same:
-            rel_path = await asyncio.to_thread(
-                _publish, workspace, f"{folder}/{safe_name}", data)
+            try:
+                rel_path = await asyncio.to_thread(
+                    _publish, workspace, f"{folder}/{safe_name}", data)
+            except FileExistsError:  # `_publish` tries 100 names
+                rel_path = await asyncio.to_thread(
+                    _safe_upload, workspace, folder, safe_name, data, reuse_same=True)
         else:
             # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
             # name is taken and written in one exclusive create, with no link.
@@ -2409,8 +2433,6 @@ async def store_chat_upload(
         raise UploadRefused("unsafe", str(exc.detail)) from exc
     except safe_open.UnsafePath as exc:
         raise UploadRefused("unsafe", "That folder is not a plain dir.") from exc
-    except FileExistsError as exc:  # `_publish` tries 100 names
-        raise UploadRefused("not_stored", "The upload was not stored.") from exc
     stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)
     if stat is None:
         raise UploadRefused("not_stored", "The upload was not stored.")
@@ -2463,18 +2485,20 @@ async def upload_files(
     _refuse_shared_clone_write(workspace)
 
     # The session id is the thread id, and the room check above admitted the
-    # caller to it.
+    # caller to it. The thread and the ending are refused before any read.
     uploaded: list[FileEntry] = []
-    for f in files:
-        try:
+    try:
+        _upload_folder(workspace, session_id, _user.organization_id)
+        for f in files:
+            name, _ext = _upload_name(f.filename or "untitled")
             uploaded.append(await store_chat_upload(
-                workspace, session_id, f.filename or "untitled", await f.read(),
+                workspace, session_id, name, await f.read(),
                 organization_id=_user.organization_id, owner_email=_user.email,
             ))
-        except UploadRefused as exc:
-            raise HTTPException(
-                status_code=_UPLOAD_STATUS.get(exc.reason, 400), detail=exc.detail,
-            ) from exc
+    except UploadRefused as exc:
+        raise HTTPException(
+            status_code=_UPLOAD_STATUS.get(exc.reason, 400), detail=exc.detail,
+        ) from exc
     return uploaded
 
 

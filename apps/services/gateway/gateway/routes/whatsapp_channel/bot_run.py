@@ -1872,7 +1872,7 @@ async def _file_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any], 
     from acb_skills.paste_frame import upload_note
 
     asked = media.get("caption") is True
-    # The flag went off after the 200: the line of §5.4, at most once a minute.
+    # The flag went off after the 200: the line of §5.4.
     got = (files.Brought(stop="shared") if shared
            else await files.bring(req, media) if files_on
            else files.Brought(line=_unread_line()))
@@ -1888,7 +1888,7 @@ async def _file_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any], 
         if asked:
             return note
     line = got.line or files.REPLY_HAVE
-    if not (asked and files_on) and not files.line_due(req.wa_id, line):
+    if not asked and not files.line_due(req.wa_id, line):
         await _end(req.message_id, "failed" if got.failed else "replied",
                    got.failed or "media_quiet")
         return None
@@ -1896,6 +1896,47 @@ async def _file_turn(req: RunRequest, attempt: _Attempt, media: dict[str, Any], 
     if not (attempt.sent or attempt.unsure):
         files.line_not_sent(req.wa_id, line)
     return None
+
+
+async def _read_turns(
+    req: RunRequest, files_on: bool,
+) -> tuple[dict[str, Any] | None, str | None, list[dict[str, str]], bool]:
+    """The file of this message or None, then :func:`_thread_turns` (FILES-5a).
+
+    With the flag off, only a message that already names a file reads the files.
+    """
+    from acb_skills.paste_frame import words_before_note
+
+    shown = await files.thread_media(req) if files_on or req.has_media else {}
+    media = shown.get(turn_id(req.wamid))
+    message, history, forwarded = await _thread_turns(
+        req.chat_session_id, turn_id(req.wamid),
+        **({"media": shown} if files_on and shown else {}))
+    if message and media and media.get("path"):
+        # An earlier try put the note in the stored turn.
+        message = words_before_note(message, str(media["path"]))
+    if not files_on:
+        history = await _without_notes(req, history)
+    return media, message, history, forwarded
+
+
+async def _without_notes(req: RunRequest,
+                         history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*history* for a run with the flag off (FILES-5a): the run holds no reader,
+    so the note of a file that this chat brought goes. Each other text stays as it
+    is, a note of a web upload too. With no note at all, nothing is read."""
+    from acb_skills.paste_frame import note_paths, words_before_note
+
+    if not any(t.get("role") == "user" and note_paths(t.get("content")) for t in history):
+        return history
+    ours = {(str(m["path"]),) for m in (await files.thread_media(req)).values()
+            if m.get("path")}
+    out = []
+    for turn in history:
+        paths = note_paths(turn.get("content")) if turn.get("role") == "user" else None
+        out.append({**turn, "content": words_before_note(turn["content"], paths[0])}
+                   if paths in ours else turn)
+    return out
 
 
 def _unread_line() -> str:
@@ -1924,14 +1965,8 @@ async def _plain_line(req: RunRequest, attempt: _Attempt, line: str,
 
 async def _answer(req: RunRequest, attempt: _Attempt) -> None:
     """The claimed run: read the turn, run the assistant, write, send."""
-    # FILES-5a: the files of the thread, by turn. With the flag off, only a
-    # message that already names a file reads them.
     files_on = flags.files_enabled(req.organization_id)
-    shown = await files.thread_media(req) if files_on or req.has_media else {}
-    media = shown.get(turn_id(req.wamid))
-    message, history, forwarded = await _thread_turns(
-        req.chat_session_id, turn_id(req.wamid),
-        **({"media": shown} if files_on and shown else {}))
+    media, message, history, forwarded = await _read_turns(req, files_on)
     if not message:
         if await _end(req.message_id, "failed", "no_turn"):
             await _send(req, [REPLY_FAILED], kind="failed", attempt=attempt)
@@ -1990,11 +2025,6 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
                 settled = await _crm_text_answer(req, message)
         note = ""
         if media:
-            if media.get("path"):
-                from acb_skills.paste_frame import words_before_note
-
-                # An earlier try put the note in the stored turn.
-                message = words_before_note(message, str(media["path"]))
             brought = await _file_turn(req, attempt, media,
                                        files_on=files_on, shared=shared)
             if brought is None:

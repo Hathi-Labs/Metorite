@@ -3560,9 +3560,9 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 
 **After the 200.** The run of the row fetches the file first.
 
-1. `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
+1. The run waits for its turn, 120 s at most. Then `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
 2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
-3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A document with no name gets a name from its type. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
+3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A photo or a document with no name gets a name from its type and a digest of the message id, such as `photo-1a2b3c4d.jpg`. So a long chat never runs out of names. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
 4. One file at a time comes in, over all members, so the memory of the gateway stays bounded.
 5. The hash of Meta must match the bytes.
 6. The file goes to the folder of the thread. The row keeps the path in `media`, and the turn gets the upload note.
@@ -3585,14 +3585,16 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 
 1. The text of a file is data. The bot calls `egress.mark_untrusted_answer` when it stores the file, before the model runs. A call that returns False is a fault.
 2. A file name is outside text. It goes through `input_name`. Then each backtick, guillemet and character of the categories Cc, Cf, Zl and Zp becomes `_`. The note holds the name on disk. A dot at the start goes, because no reader opens a hidden file.
-3. A forwarded file follows the forward guard (WB-45). The caption of a forward is not the member's words.
+3. A forwarded file follows the forward guard (WB-45). The caption of a forward is not the member's words. With the guard on, the file gets the name `forwarded-<digest>` and its ending, because the note stands outside the frame.
 4. The caption never confirms an act. Only a tap or a typed text does.
 5. A log line holds no file name, no caption and no media id.
 6. View-once media does not arrive on this path. A type that Meta marks `unsupported` keeps its present answer.
 
-**Known limits.** WhatsApp sends each photo of an album as its own message, and the caption is on the first one. So Mira answers from the first photo, and the others wait for the next question. A video and an audio file keep the plain line, and a sticker still gets no answer. `analyze_image` refuses a picture over 4 MB, so a photo of 4 to 5 MB gets OCR only.
+**Known limits.** WhatsApp sends each photo of an album as its own message, and the caption is on the first one. So Mira answers from the first photo, and the others wait for the next question. A video and an audio file keep the plain line, and a sticker still gets no answer. `analyze_image` refuses a picture over 4 MB, so a photo of 4 to 5 MB gets OCR only. A forward that came before the guard was on keeps its own name.
 
-Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then loses the answer until the next message of the member.
+When the write to `agent_blob` fails, the file is on the disk only, as for each web upload. The run reads it, and a new box does not have it.
+
+Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash, a database fault or a long wait for the turn then loses the answer until the next message of the member.
 
 **How the build does it** (audit of 2026-12-25, GO-NARROWED). Short names: `bot_run`, `acts`, `inbound`, `flags` and `files` are in `routes/whatsapp_channel/`, and `ws` is `routes/workspace.py`. `files` is new. It holds the name, the fetch and the lines.
 
@@ -3600,11 +3602,11 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then lo
 |---|---|
 | Folder | Use `ws._tenant_agent_workspace("orchestrator", org)`, never `_get_workspace_path`. The member can choose another agent for the thread on the web, but the run is always the orchestrator. None is a failed fetch |
 | Shared function | `ws.store_chat_upload`. It takes the workspace, the thread, the org, the owner, the name and the bytes. It knows no route, and it raises `UploadRefused` and no HTTP error. `_refuse_unless_room` stays in the route, and `_check` replaces it for the bot |
-| Same file twice | The bot reuses a file with the same bytes, as `chat_inputs._publish` does. The route keeps its rule |
+| Same file twice | The bot reuses a file with the same bytes, as `chat_inputs._publish` does. After its 100 names, `_safe_upload` goes on with no limit. The route keeps its rule. It refuses a bad ending before it reads the body |
 | Note for the model | It comes from `media.path`, for this turn and for the history, matched by `turn_id(wamid)`. An open tab writes the content of the turn back, so the stored note can go |
 | Note for the page | A new helper in `chat.py`, `append_member_note`, updates the member's row and never inserts one. The text comes from `paste_frame.upload_note`, the one public builder |
 | Chat deleted or shared | Read both again after the fetch. After the store, if the chat is gone, call `purge_thread_files`, end the row and send nothing |
-| Order in `_answer` | Stored reply, shared check, settle, CRM ask, fetch, note. Then the plain line or the model. With the flag off by then, send the line of §5.4 |
+| Order in `_answer` | Stored reply, shared check, settle, CRM ask, fetch, note. Then the plain line or the model. With the flag off by then, send the line of §5.4. The history of a run with the flag off holds the words with no note, because that run holds no reader |
 | A pending act | A media turn voids it. `acts.settle` gets an empty text and a keyword for "not typed", so a caption can never confirm or cancel |
 | Other captions | No quick view, no CRM pick and no answer to a reply code. A caption with a link code counts as no caption |
 | Member's words | Only the caption goes to `member_typed` and `_memory_preread`. The note never does |
@@ -3612,8 +3614,10 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then lo
 | Tool gate | `whatsapp_run(files=)`, set from `flags.files_enabled(org)`. `_whatsapp_withheld` then gives the two readers back. Both names stay in `WITHHELD_TOOLS` |
 | `files_enabled` | It needs the org in the list, `org_allowed` and `native_ui_enabled` |
 | Scope | A new `FILES_RULE` puts a file of the chat in scope. With `IMAGE_ANALYSIS_ORGS` off, it says that Mira reads the text in a photo and cannot see the picture. With OCR off too, a photo gets one plain line and no model |
-| Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers the wait, both calls, the store and the second try. `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
-| Tries | Two in one run, then the line and the end state `failed`. The write of the path sets `updated_at`, so the stale time starts again |
+| Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers both calls and the second try. No limit cancels the mark, the store or the write of the path, so no file stays while the member reads "send it again". `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
+| The turn | One lock holds the bytes of one file at a time, also in the store. The wait has its own limit of 120 s. Then the row goes back to `received` with the media id, its try counted, and no line. After 3 tries it ends with the general text. The sum of 120 s and 90 s is 210 s, under the stale time of 300 s |
+| A database fault | It raises, and it is no fault of Meta. The row goes back to `received`, and the sweep runs it again |
+| Tries | Two calls to Meta in one run, then the line and the end state `failed`. The write of the path sets `updated_at`, so the stale time starts again |
 | Plain line | It goes through `_write_reply` and `_deliver` with `VIEW_MARK`. The same line in 60 s is not sent again to a phone when the message has no caption, and its row ends `replied` with `media_quiet`. A caption is a question, so its message always gets its line |
 | Privacy of `media` | The media id and the hash go when the path is written or the row ends. The delete of a chat sets `media` to NULL first. The purge of a member and `minimise.sql` do it too |
 | Mark | The bot marks the chat before the store, so a failed mark leaves no file. A later try marks it again |
@@ -3645,7 +3649,7 @@ cd workbench/control_plane && npx vitest run src/lib/chatUpload.test.ts
 12. An old tab saves the turn with no note, and the next run still sees the file.
 13. The member chose another agent for the thread, and the reader still finds the file.
 14. A caption "Cancel", "YES 7K3Q", "2" or "today" settles nothing and opens no view.
-15. A chat deleted during the fetch leaves no file and no `media`.
+15. A chat deleted during the fetch leaves no file and no `media`. With `ARTIFACT_REGISTRY_ENABLED` on, a file that was already in the store goes to the library of the member (AM-10), and the folder of the chat holds none.
 16. A name with a backtick and U+2028 still shows as a chip on the web.
 
 ### 20.3 FILES-5b: a voice note (WAC-5, task 6804, HIGH)
