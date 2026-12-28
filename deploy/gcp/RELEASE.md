@@ -384,6 +384,7 @@ until then.
    Do this at once: until then, a boot can turn the landing on again. The card
    goes off too, because no sign-in clears its list with the landing off.
 4. Merge the `off` edit. Without it, the next `configure` writes `on` again.
+   Change the two tests of "On" step 1 in the same pull request, or pr-check fails.
 
 When a rollback does not fit, do step 3 with the live sha, merge the edit, and
 release a new commit. This is slower: it takes a backup and does a full build.
