@@ -141,7 +141,7 @@ export function RunAgentsSteps({
             If it says that the machine is signed in already, type n and press Enter.
           </Note>
         </Step>
-        <Step id="agent-token" title="When it asks for the box token, paste this one.">
+        <Step id="agent-token" title="When it asks for the setup code, paste this token.">
           <TokenField issued={pair.agent} label="Box token" onCopied={() => took("agent")} />
           <Note>Nothing shows while you paste. To give this token again later, run foreman connect.</Note>
         </Step>

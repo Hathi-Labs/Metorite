@@ -123,12 +123,15 @@ describe("the steps (D8 to D11)", () => {
     // Mutation: rename a prompt in the program, or a label here.
     const foreman = join(process.cwd(), "..", "..", "apps", "connectors", "foreman", "src");
     const prompts = readFileSync(join(foreman, "connect.mjs"), "utf8");
-    expect(prompts).toContain("Paste the box token of this machine.");
+    expect(prompts).toContain("Paste the setup code from Metorite.");
     expect(prompts).toContain("Paste the runner token of this machine.");
     const setup = readFileSync(join(foreman, "setup.mjs"), "utf8");
-    expect(setup.indexOf("foreman(['connect'], 1)")).toBeGreaterThan(0);
-    expect(setup.indexOf("foreman(['connect'], 1)")).toBeLessThan(setup.indexOf("foreman(['connect', '--runner'], 1)"));
-    expect(setup).toContain("type n and press Enter to give new tokens");
+    // FORGE-8f-1: one prompt takes the setup code, or the first of these two tokens. Then the second prompt comes.
+    expect(setup).toContain("foreman(['connect', '--code'], first)");
+    expect(prompts.indexOf("await connect({ readSecret: async () => text })")).toBeGreaterThan(0);
+    expect(prompts.indexOf("await connect({ readSecret: async () => text })")).toBeLessThan(prompts.indexOf("await connectRunner({ readSecret })"));
+    expect(setup).toContain("type n and press Enter to give a new setup code");
+    expect(words(steps())).toContain("When it asks for the setup code, paste this token.");
     expect(words(steps())).toContain("type n and press Enter");
     expect(steps()).toContain('aria-label="Box token"');
     expect(steps()).toContain('aria-label="Runner token"');

@@ -949,6 +949,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-8d-2 (6931) | The PATH and the Node of the service leave out a link that an agent or another person can replace. BUILT on branch `forge8d2-path`, not merged | 2 | HIGH | AGENT-SAFE | none: a person runs `foreman service install` | FORGE-8a | none |
 | FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
 | FORGE-8e (6999) | A write from another machine of the member hides no machine of "Ask an agent" | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8c | none |
+| FORGE-8f (7000) | Setup with one paste. 8f-1 is the installer, and 8f-2 is the dialog | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED` for 8f-1, `FORGE_ORGS` for 8f-2 | FORGE-8b, FORGE-8d-1 | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
@@ -1207,7 +1208,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-8 · Connect a machine.**
 - **Four slices (2026-12-25).** FORGE-8a is the start at sign-in (task 6828). FORGE-8b is the one command (task 6829). FORGE-8c makes the machine a place (task 6830). FORGE-8d is the dialog (task 6831).
-- **FORGE-8c, status (2026-12-27).** Merged (#5173), dark behind `FORGE_ORGS`, with no migration. A start on the offered row writes an order for that seat. No real Foreman ran it. FORGE-8d-1 gives the two tokens one name.
+- **FORGE-8c, status (2026-12-28).** Merged (#5173), behind `FORGE_ORGS`, with no migration. The flag is on for each organization since 2026-12-28, 06:01 UTC. A start on the offered row writes an order for that seat. No real Foreman ran it. FORGE-8d-1 gives the two tokens one name.
 - **FORGE-8e, the pair of tokens (task 6999, 2026-12-28).** The list pairs an agent token with a machine by the stamp of the claim (`client_via`). It does not read `connection_id`, because each agent write moves that column. So a write from another machine of the member hides no row. No migration and no flag. Fence: `test_forge_starts_r8.py`.
 - **Scope.** The dialog of `BoxConnect.tsx` gets "Run agents on this machine". It makes the two tokens of §4.2, with a project pin on the second one if the person picks a project. It shows one command for each system. The command installs the Foreman and starts it when the person signs in: a systemd user unit, a Windows scheduled task or a launchd agent. A second command removes all of it.
 - **Done when.** A member connects a Linux box and a Windows PC with one command each. The dialog says "Connected". No page, log or command line holds a token. A revoke in Integrations ends the sync.
@@ -1244,6 +1245,14 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **A7, the brand.** A brand gets the files only when its MCP address is the one in the program. So the Aroh host answers 404. The name of the program for Aroh waits for the owner (Q1).
   - **A8, the person.** The installer and the removal refuse root, an administrator and a coding agent.
   - **A9, dark.** With the flag off, each path answers 404, also for a member and in another encoding of the path. Fence: `proxy.test.ts`.
+- **FORGE-8f-1, the installer (task 7000, 2026-12-28).** It amends A3, A5 and A8 of FORGE-8b. It adds no server API and no migration.
+  - **F1, one paste.** `foreman connect --code` asks one time at a hidden prompt. The code is `<agent token>.<runner token>.<project id>`. It proves and seals both tokens before it changes one. The sign-in is the last write, so a stop leaves a machine that is not signed in. The two tokens of the dialog of FORGE-8d-1 still work at the same prompt.
+  - **F2, the folder.** The installer asks for the folder, and if agents may run commands there. No answer means no. `foreman allow` checks and saves the choice, and the short name is the name of the folder. A code at this visible question goes into no argument. With no folder, the installer names the one step that is left. The questions come before `foreman service install`, so a service that fails does not lose the project. The PATH of the service then leaves the folder out too (FORGE-8d-2).
+  - **F3, the logout.** On Linux, the installer offers `loginctl enable-linger` for this person alone. When the system refuses, it prints the command for an administrator.
+  - **F4, root.** The installer still refuses root. On a Linux with `useradd` and `loginctl`, it prints the exact steps that make an ordinary user. A `sudo` from another user gets no steps.
+  - **F5, the old commands.** `foreman connect` and `foreman connect --runner` stay as they were.
+- **FORGE-8f-1, known limits.** No real server with root only ran the steps of F4, and no real Windows ran the questions. Task 5964 holds that walk.
+- **FORGE-8f-1, fences.** `connect.test.mjs`, `setup.test.mjs` and `test_foreman_install_served.py`.
 - **FORGE-8b, Node.** Homebrew and nvm put the version in the path of Node. So the command `foreman` looks for Node on the PATH when the saved one is gone. With no Node, it names the install command. The service uses the name on the PATH that leads to this Node, so an upgrade by Homebrew does not break it.
 - **FORGE-8b, the place.** The program is in `~/.local/share/metorite-foreman/app`, or in `%LOCALAPPDATA%\MetoriteForeman\app` on Windows. No agent may work there. The same command installs a newer version, and it can keep the sign-in.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.

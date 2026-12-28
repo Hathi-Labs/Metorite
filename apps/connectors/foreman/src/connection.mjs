@@ -120,6 +120,24 @@ export function saveRunner(token) {
   writeJson(runnerFile(), { version: 1, kind: 'runner', savedAt: new Date().toISOString(), ...sealed(token, BAD_RUNNER) });
 }
 
+/**
+ * Save both tokens of one setup code (FORGE-8f). The caller has checked them.
+ * Both are sealed before the first change, so a Windows that cannot protect one keeps the old pair.
+ * The runner token goes first: a stop between the two writes leaves a machine that is not
+ * signed in. Then nothing starts an agent, and the next install asks for the code again.
+ * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null}} c
+ */
+export function savePair({ token, runner, email, machine, organizationId }) {
+  const savedAt = new Date().toISOString();
+  const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
+  const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt, ...sealed(token, BAD_STORE) };
+  forgetConnection(); // the old two go first, so an old token never stands beside a new one
+  try {
+    writeJson(runnerFile(), second);
+    writeJson(connectionFile(), first);
+  } catch (e) { forgetConnection(); throw e; }
+}
+
 /** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */
 export const hasRunner = () => stampOf(runnerFile()) !== null;
 

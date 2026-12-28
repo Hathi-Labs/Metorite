@@ -3,14 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { filesWith, forge, MACHINE, ME, newToken } from './forge-helpers.mjs';
 import { FOREMAN, WIN } from './helpers.mjs';
-import { connect, readHidden } from '../src/connect.mjs';
-import { connectionFile, connectionInfo, forgetConnection, loadToken, mcpConfig, metoriteUrl, redact, saveConnection } from '../src/connection.mjs';
+import { connect, connectCode, readCode, readHidden, readLine } from '../src/connect.mjs';
+import { connectionFile, connectionInfo, forgetConnection, hasRunner, loadRunner, loadToken, mcpConfig, metoriteUrl, redact, runnerFile, saveConnection, savePair, saveRunner } from '../src/connection.mjs';
 
 const HEADERS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'headers.mjs');
 const REFUSED = { Authorization: 'Bearer box-token-helper-refused' };
@@ -90,6 +91,132 @@ world('the token comes from a hidden prompt of a terminal only', async (f) => {
   assert.match(pipe.err, /hidden prompt only\. Run this command in a terminal/);
   none(f.run(['connect'], { env: { METORITE_BOX_TOKEN: f.token, FOREMAN_TOKEN: f.token }, input: '' }));
   assert.equal(f.calls().length, 0);
+});
+
+// ---- One paste with both tokens (FORGE-8f) ----
+
+const PROJECT = '11111111-2222-4333-8444-55555555555a';
+
+test('a setup code holds two tokens that differ and at most one project, and nothing else', () => {
+  const [a, b] = [newToken(), newToken()];
+  assert.deepEqual(readCode(`${a}.${b}.${PROJECT.toUpperCase()}`), { agent: a, runner: b, projectId: PROJECT });
+  assert.deepEqual(readCode(`${a}.${b}`), { agent: a, runner: b, projectId: null });
+  for (const bad of ['', '.', a, `${a}.`, `${a}.${a}`, `${a}.${b}.`, `${a}.${b}.x`, `${a}.${b}.${PROJECT}.`, `${a}.${b}.${PROJECT}.x`, `${a} ${b}`, `${a}.${b.slice(1)}`, `${a}.${b}.${PROJECT}\n-x`]) assert.equal(readCode(bad), null, bad.replace(/mbt_/g, ''));
+});
+
+world('one setup code saves both tokens, and no output holds one', async (f) => {
+  const runner = newToken();
+  f.set({ runnerToken: runner });
+  const c = await connectCode(give(` ${f.token}.${runner}.${PROJECT}\n`));
+  assert.deepEqual(c, { email: ME, machine: MACHINE, projectId: PROJECT });
+  assert.deepEqual([loadToken(), loadRunner()], [f.token, runner]);
+  assert.deepEqual(f.calls().map((x) => x.tool).filter(Boolean), ['whoami', 'whoami']);
+});
+
+world('a setup code that is wrong in any part changes nothing: both tokens or none', async (f) => {
+  const runner = newToken();
+  f.set({ runnerToken: runner });
+  await connectCode(give(`${f.token}.${runner}`));
+  const was = [loadToken(), loadRunner()];
+  const other = newToken();
+  const no = async (text, why) => {
+    await assert.rejects(connectCode(give(text)), (e) => why.test(e.message) && !e.message.includes('mbt_'));
+    assert.deepEqual([loadToken(), loadRunner()], was);
+  };
+  const calls = f.calls().length;
+  await no(`${f.token}.${runner}.`, /not a complete setup code/);
+  await no(`${f.token}.${runner.slice(0, -4)}`, /not a complete setup code/);
+  assert.equal(f.calls().length, calls, 'a wrong shape makes no call');
+  await no(`${other}.${runner}.${PROJECT}`, /did not accept/);
+  await no(`${f.token}.${other}.${PROJECT}`, /did not accept/);
+  await no(`${runner}.${f.token}.${PROJECT}`, /./); // the wrong order
+  f.set({ who: { scopes: ['projects:read'] } });
+  await no(`${f.token}.${runner}.${PROJECT}`, /may not read and change tasks/);
+});
+
+test('a write that fails or stops leaves no half pair that can start an agent', { ...T, skip: WIN }, async () => {
+  const f = await forge({ connected: false });
+  try {
+    const pair = { token: f.token, runner: newToken(), email: ME, machine: MACHINE };
+    const old = () => { saveConnection({ token: newToken(), email: ME, machine: MACHINE }); saveRunner(newToken()); };
+    const files = [runnerFile(), connectionFile()];
+    for (const bad of files) { // the write of one file fails: none stays
+      old();
+      const real = fs.renameSync;
+      const at = [];
+      fs.renameSync = (from, to) => { at.push([to, connectionInfo() !== null, hasRunner()]); if (to === bad) throw new Error('full'); return real(from, to); };
+      try { assert.throws(() => savePair(pair), /full/); } finally { fs.renameSync = real; }
+      assert.deepEqual([connectionInfo(), hasRunner()], [null, false]);
+      assert.ok(at.every(([, signedIn]) => !signedIn), 'the sign-in is the last write, so a stop before it is "not connected"');
+    }
+    old();
+    const was = files.map((x) => fs.readFileSync(x, 'utf8'));
+    assert.throws(() => savePair({ ...pair, token: 'bad' }));
+    assert.deepEqual(files.map((x) => fs.readFileSync(x, 'utf8')), was, 'a token that cannot be sealed keeps the old pair');
+  } finally { await f.cleanup(); }
+});
+
+world('a stop at the second prompt keeps the old pair whole', async (f) => {
+  const runner = newToken();
+  f.set({ runnerToken: runner });
+  await connectCode(give(`${f.token}.${runner}`));
+  const was = [connectionFile(), runnerFile()].map((x) => fs.readFileSync(x, 'utf8'));
+  const left = [f.token];
+  await assert.rejects(connectCode({ readSecret: async () => { if (!left.length) throw new Error('You stopped the command.'); return left.shift(); } }), /stopped/);
+  assert.deepEqual([connectionFile(), runnerFile()].map((x) => fs.readFileSync(x, 'utf8')), was);
+});
+
+test('an Enter from before a visible question does not answer it', async () => {
+  const seen = [];
+  const output = new PassThrough().on('data', (d) => seen.push(`show ${d}`));
+  let raws = 0;
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: (on) => { seen.push(`raw ${on}`); raws += 1; if (raws === 1) input.write('\r\r'); } });
+  let done = false;
+  const asked = readLine('Which? ', input, output).then((x) => { done = true; return x; });
+  await new Promise((r) => { setTimeout(r, 300); });
+  assert.equal(done, false);
+  assert.ok(seen.join().indexOf('raw false') < seen.join().indexOf('Which? '), 'the question shows after the drop');
+  input.write('~/app\r');
+  assert.equal(await asked, '~/app');
+});
+
+world('the code prompt takes the two tokens of an older dialog too', async (f) => {
+  const runner = newToken();
+  f.set({ runnerToken: runner });
+  const left = [f.token, runner];
+  const asked = [];
+  const c = await connectCode({ readSecret: async (q) => { asked.push(q); return left.shift(); } });
+  assert.deepEqual(c, { email: ME, machine: MACHINE, projectId: null });
+  assert.deepEqual(asked.map((q) => q.split('.')[0]), ['Paste the setup code from Metorite', 'Paste the runner token of this machine']);
+  assert.deepEqual([loadToken(), loadRunner()], [f.token, runner]);
+  // A new first token with the old runner token would be a mixed pair, so the second prompt comes again.
+  left.push(f.token, runner); asked.length = 0;
+  await connectCode({ readSecret: async (q) => { asked.push(q); return left.shift(); } });
+  assert.equal(asked.length, 2);
+  assert.ok(hasRunner());
+});
+
+world('foreman connect --code takes no code as an argument and none from a pipe', async (f) => {
+  const code = `${f.token}.${newToken()}.${PROJECT}`;
+  const arg = f.run(['connect', '--code', code]);
+  assert.match(arg.err, /^Give nothing after "foreman connect --code"/);
+  const pipe = f.run(['connect', '--code'], { input: `${code}\n` });
+  assert.match(pipe.err, /hidden prompt only/);
+  for (const r of [arg, pipe]) assert.ok(!(r.out + r.err).includes('mbt_'));
+  assert.equal(f.calls().length, 0);
+  noFile();
+});
+
+test('a visible question gives the line, and null when the terminal closes', async () => {
+  const io = () => ({ input: new PassThrough(), output: new PassThrough() });
+  const a = io();
+  const one = readLine('Which? ', a.input, a.output);
+  a.input.write('~/my app\n');
+  assert.equal(await one, '~/my app');
+  const b = io();
+  const two = readLine('Which? ', b.input, b.output);
+  b.input.end();
+  assert.equal(await two, null);
 });
 
 /** A fake terminal. It records what happened, in order. */
