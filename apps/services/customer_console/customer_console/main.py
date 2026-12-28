@@ -508,7 +508,12 @@ class ProvisionRequest(BaseModel):
     gstin: str | None = None
     billing_state: str | None = None
     owner_email: str
-    core_seats: int = Field(default=1, ge=1)
+    #: The Core seats of a NEW organization. FIVE when the body sends none, on
+    #: both arms and both products (SGN-6: Q3 of ``signin_and_joining.md``
+    #: §6.2, which Vijay approved on 2026-12-27). :func:`provision` reads it
+    #: only when the organization holds no Core grant, so an organization that
+    #: holds one keeps its count.
+    core_seats: int = Field(default=5, ge=1)
 
     @field_validator("slug")
     @classmethod

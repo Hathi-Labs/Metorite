@@ -526,9 +526,19 @@ def test_a_test_file_that_ran_in_no_shard_holds_the_release(release: Release) ->
 
 
 @needs_bash
+def test_a_slow_release_ships_until_the_window_closes(release: Release) -> None:
+    """The release of 26 December read its clock at 02:32 UTC. Its window closed
+    at 02:00 then, so it shipped nothing. The window now closes at 04:00."""
+    release.now = "2026-12-27T02:32:00"
+    gate = release.run()
+    assert (gate.result, gate.open) == ("success", "true"), gate.log
+    assert release.publishes(gate)
+
+
+@needs_bash
 def test_the_closed_window_holds_a_green_release(release: Release) -> None:
-    """Run 52011426477, when its gate gets a runner after 02:00 UTC."""
-    release.now = "2026-12-27T02:00:00"
+    """The same release, when its gate gets a runner after 04:00 UTC."""
+    release.now = "2026-12-27T04:00:00"
     gate = release.run()
     assert (gate.result, gate.open) == ("success", "false"), gate.log
     assert "Ship once per slot" not in gate.ran
@@ -576,7 +586,7 @@ def test_a_clock_step_that_fails_holds_the_release(release: Release, monkeypatch
 @needs_bash
 def test_a_rerun_publishes_outside_the_window(release: Release) -> None:
     """A rerun is a person's act: no clock and no `once`. The checks stay."""
-    release.now, release.attempt = "2026-12-27T03:10:00", "2"
+    release.now, release.attempt = "2026-12-27T04:10:00", "2"
     release.other_runs = [{"id": 401, "event": "schedule", "display_title": "deploy"}]
     gate = release.run()
     assert (gate.result, gate.open) == ("success", "true"), gate.log
@@ -594,7 +604,7 @@ def test_a_rerun_does_not_pass_a_red_shard(release: Release) -> None:
 @needs_bash
 @pytest.mark.parametrize("hold", ["", "1"])
 def test_a_plain_dispatch_does_the_checks_and_never_reads_the_clock(release: Release, hold: str) -> None:
-    release.ctx, release.now, release.hold = PLAIN, "2026-12-27T03:10:00", hold
+    release.ctx, release.now, release.hold = PLAIN, "2026-12-27T04:10:00", hold
     gate = release.run()
     assert (gate.result, gate.open) == ("success", ""), gate.log
     assert gate.ran[-1] == "Each test file ran in one shard"
