@@ -35,6 +35,7 @@ import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -42,9 +43,23 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from customer_console import auth, credits, lifecycle, payments, store
+from customer_console import (
+    auth,
+    credits,
+    lifecycle,
+    operator_roles,
+    operator_sessions,
+    payments,
+    store,
+)
 from customer_console.auth import SHARED_TOKEN_ACTOR
-from customer_console.keys import ENV_DISCOUNT, mint_key, split_key
+from customer_console.keys import (
+    ENV_DEPLOYMENT,
+    ENV_DISCOUNT,
+    ENV_SESSION,
+    mint_key,
+    split_key,
+)
 from customer_console.main import app
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -2091,6 +2106,134 @@ class TestTheCatalogsOperatorArm:
             auth.customer_or_operator in auth.ORGANIZATION_KEY_DEPENDENCIES
         )
         assert "billing_catalog" in _org_key_routes()
+
+
+def _staff_session(
+    db, role: str = "viewer", *, status: str = "active",
+    expires_in: timedelta = timedelta(hours=12), idle: timedelta = timedelta(0),
+    revoked: bool = False, stored_as: str | None = None,
+) -> str:
+    """The TOKEN of a named operator's session, written straight to the tables.
+
+    ``stored_as`` puts the row under another prefix, for the case that proves
+    which table a door reads.
+    """
+    now = datetime.now(UTC)
+    issued = operator_sessions.issue(now=now)
+    prefix = stored_as or issued.prefix
+    with db.begin() as c:
+        operator_id = c.execute(
+            text("INSERT INTO operator (email, role, status) "
+                 "VALUES (:e, :r, :s) RETURNING id"),
+            {"e": f"cat-{uuid.uuid4().hex[:8]}@staff.test", "r": role, "s": status},
+        ).scalar_one()
+        session_id = store.operator_session_insert(
+            c, operator_id=str(operator_id), prefix=prefix,
+            key_hash=issued.key_hash, expires_at=now + expires_in,
+        )
+        c.execute(
+            text("UPDATE operator_session SET last_seen_at = :seen "
+                 "WHERE id = CAST(:id AS UUID)"),
+            {"seen": now - idle, "id": session_id},
+        )
+        if revoked:
+            store.operator_session_revoke(c, session_id)
+    return f"{prefix}_{split_key(issued.token)[1]}"
+
+
+class TestTheCatalogsNamedSession:
+    """A staff person who signed in by NAME reads the catalog (task 7057).
+
+    The token of a named session is ``cc_sess_<prefix>_<secret>``, so it parses
+    as a key. The door sent each token that parses to the customer arm. The
+    shared key is no key shape, so it worked, and each test above used it. A
+    named person got *"Invalid API key"* and an empty plan picker.
+    """
+
+    @pytest.mark.parametrize("role", ["viewer", "editor", "admin"])
+    def test_a_named_session_reads_the_catalog(self, client, db, role):
+        r = client.get("/billing/catalog", headers=_headers(_staff_session(db, role)))
+        assert r.status_code == 200, r.text
+        assert "core" in {p["slug"] for p in r.json()["plans"]}
+
+    def test_a_named_session_gets_the_answer_of_the_customer(self, client, db, org):
+        """The third caller gets the same body, so it holds no org state."""
+        staff = client.get("/billing/catalog", headers=_headers(_staff_session(db)))
+        customer = client.get("/billing/catalog", headers=_headers(org["key"]))
+        assert staff.status_code == customer.status_code == 200
+        assert staff.json() == customer.json()
+
+    def test_a_refused_session_does_not_say_which_part_was_wrong(self, client, db):
+        live = _staff_session(db)
+        refused = {
+            "expired": _staff_session(db, expires_in=timedelta(seconds=-1)),
+            "idle": _staff_session(db, idle=timedelta(hours=2)),
+            "signed out": _staff_session(db, revoked=True),
+            "deactivated": _staff_session(db, status="deactivated"),
+            "wrong secret": f"{split_key(live)[0]}_{'w' * 43}",
+            "unknown": f"cc_sess_{'0' * 12}_{'w' * 43}",
+            "no secret": split_key(live)[0],
+        }
+        for why, token in refused.items():
+            r = client.get("/billing/catalog", headers=_headers(token))
+            # The operator door's own refusal, so it also names the arm.
+            assert (r.status_code, r.json()) == (401, {"detail": "Unauthorized"}), why
+        # The control: the person whose secret was guessed still gets in.
+        assert client.get("/billing/catalog", headers=_headers(live)).status_code == 200
+
+    def test_a_session_is_never_tried_as_a_customer_key(self, client, db, org):
+        """The row of a VALID key sits under a session prefix, and it opens nothing."""
+        minted = mint_key(env=ENV_SESSION)
+        with db.begin() as c:
+            store.issue_key(c, org_id=org["id"], prefix=minted.prefix,
+                            key_hash=minted.key_hash)
+        r = client.get("/billing/catalog", headers=_headers(minted.token))
+        assert (r.status_code, r.json()["detail"]) == (401, "Unauthorized")
+
+    def test_a_key_is_never_tried_as_a_session(self, client, db):
+        """The reverse: a VALID session row under a key prefix opens nothing."""
+        for env in ("live", ENV_DEPLOYMENT, ENV_DISCOUNT, "other"):
+            token = _staff_session(
+                db, "admin", stored_as=f"cc_{env}_{uuid.uuid4().hex[:12]}",
+            )
+            r = client.get("/billing/catalog", headers=_headers(token))
+            assert (r.status_code, r.json()["detail"]) == (401, "Invalid API key"), env
+
+    def test_a_session_shaped_shared_key_is_not_the_shared_key(
+        self, client, monkeypatch
+    ):
+        """The operator arm keeps its own shape rule: no retry there either."""
+        shaped = f"cc_sess_{'0' * 12}_{'w' * 43}"
+        monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", shaped)
+        assert client.get(
+            "/billing/catalog", headers=_headers(shaped)
+        ).status_code == 401
+
+    def test_a_named_session_needs_no_shared_key_on_the_box(
+        self, client, db, monkeypatch
+    ):
+        """A box that retired the shared key still serves its staff."""
+        token = _staff_session(db)
+        monkeypatch.delenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", raising=False)
+        assert client.get(
+            "/billing/catalog", headers=_headers(token)
+        ).status_code == 200
+        # And the box still fails closed for a caller with no key at all.
+        assert client.get("/billing/catalog").status_code == 503
+
+    def test_the_role_matrix_judges_the_session(self, client, db, monkeypatch):
+        """The arm runs the whole operator check, not the credential half."""
+        monkeypatch.setitem(
+            operator_roles.MATRIX, ("GET", "/billing/catalog"),
+            operator_roles.RouteRule("editor"),
+        )
+        codes = {
+            role: client.get(
+                "/billing/catalog", headers=_headers(_staff_session(db, role))
+            ).status_code
+            for role in ("viewer", "editor")
+        }
+        assert codes == {"viewer": 403, "editor": 200}
 
 
 # ── §6 item (g) — the customer-key seats read ──────────────────────────────
