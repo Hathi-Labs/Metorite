@@ -83,7 +83,7 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
 
 /** A person pressed Ctrl+C at a visible question of the installer. */
 export class Stopped extends Error {
-  constructor() { super('You stopped the installation before its end. To finish it, run the install command again.'); }
+  constructor() { super('You stopped the installation before its end. To finish it, run the install command again, type n, and paste the same code again.'); }
 }
 
 /**

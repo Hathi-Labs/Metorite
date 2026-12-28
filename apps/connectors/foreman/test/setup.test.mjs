@@ -333,7 +333,7 @@ test('F2 Ctrl+C at a question stops the install before the service', { skip }, (
   const from = program(root);
   for (const at of [[new Stopped()], [root, new Stopped()]]) {
     m.kids.length = 0; m.answer = 'n'; m.lines = at;
-    await assert.rejects(install({ ...o, from }), /^Error: You stopped the installation before its end\. To finish it, run the install command again\.$/);
+    await assert.rejects(install({ ...o, from }), /^Error: You stopped the installation before its end\. To finish it, run the install command again, type n, and paste the same code again\.$/);
     assert.ok(!lines(m).some((l) => l.startsWith('allow') || l === 'service install'));
   }
 }));

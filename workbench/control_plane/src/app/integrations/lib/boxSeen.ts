@@ -85,6 +85,8 @@ export interface WatchBoxSeenOptions {
    * the stamp decides, as before.
    */
   isSeen?: (row: AgentConnection) => boolean;
+  /** FORGE-8f. Each read of the row that does not end the poll. The caller can show a step between. */
+  onRow?: (row: AgentConnection) => void;
   /** The list of the member's connections, or `null` when agent access is off. */
   fetchRows?: () => Promise<AgentConnection[] | null>;
   /** True while the tab is hidden. */
@@ -109,6 +111,7 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
     rotate,
     onState,
     isSeen,
+    onRow,
     fetchRows = listMine,
     isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden",
     everyMs = BOX_SEEN_EVERY_MS,
@@ -121,6 +124,8 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
   // `undefined`: the reference is not known yet (a rotation before its first read).
   let baseline: string | null | undefined = rotate ? undefined : null;
   let first = true;
+  // The newest look made no request, because the tab was hidden.
+  let missed = false;
 
   const finish = (state: BoxSeenState): void => {
     if (ended) return;
@@ -136,9 +141,12 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
 
   async function tick(): Promise<void> {
     if (ended) return;
-    if (!first && now() - started >= giveUpMs) return finish("timeout");
+    const late = !first && now() - started >= giveUpMs;
+    // One last read for a tab that was hidden: the member works on the machine then, and it can be there now.
+    if (late && !missed) return finish("timeout");
     // The first read always runs: a rotation needs its reference.
-    if (!first && isHidden()) return schedule();
+    missed = !first && !late && isHidden();
+    if (missed) return schedule();
     first = false;
     try {
       const rows = await fetchRows();
@@ -147,6 +155,7 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
       const row = rows.find((r) => r.id === connectionId);
       if (row && isSeen) {
         if (isSeen(row)) return finish("connected");
+        onRow?.(row);
       } else if (row) {
         const last = row.last_used_at ?? null;
         if (baseline === undefined) baseline = last;
@@ -158,6 +167,7 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
       if (status === 401 || status === 403) return finish("stopped");
       // Any other fault (network, 5xx) is silent. The next tick tries again.
     }
+    if (late) return finish("timeout");
     schedule();
   }
 

@@ -91,6 +91,33 @@ export function allowCommand(projectId: string | null): string {
 
 export const REMOVE_COMMAND = "foreman uninstall";
 
+/** The tabs of the first step (FORGE-8f). A server is a Linux with other notes. */
+export type SetupSystem = "windows" | "macos" | "linux" | "server";
+export const SETUP_SYSTEMS: readonly { id: SetupSystem; label: string; os: MachineOs }[] = [
+  { id: "windows", label: "Windows", os: "windows" },
+  { id: "macos", label: "Mac", os: "macos" },
+  { id: "linux", label: "Linux", os: "linux" },
+  { id: "server", label: "Server", os: "linux" },
+];
+
+/** The tab that opens first: the system of this browser. The member can set up another machine. */
+export function systemOf(userAgent: string): SetupSystem {
+  if (/Windows/.test(userAgent)) return "windows";
+  if (/Mac OS X|Macintosh/.test(userAgent) && !/iPhone|iPad/.test(userAgent)) return "macos";
+  return "linux";
+}
+
+/**
+ * The one value to paste (F1): the agent token, the runner token and the project,
+ * with a dot between them. `readCode` of the program reads it.
+ *
+ * ⚠️ It holds two raw tokens. It goes in the field and the clipboard, and never
+ * in a command, a URL or a log.
+ */
+export function setupCode(pair: MachinePair, projectId: string): string {
+  return [pair.agent.token, pair.runner.token, projectId.toLowerCase()].join(".");
+}
+
 // ── The name (D3, D6) ──────────────────────────────────────────────────────
 
 export const DEFAULT_MACHINE_NAME = "My machine";
@@ -205,7 +232,7 @@ export const NOT_READ = `${productName()} could not read your list of agents, so
 export const NOT_ON = "This is not turned on for your organization.";
 export const TAKEN = "You have a machine with this name. Choose another name.";
 export const NAME_REFUSED = "This name is not allowed. Use a short name with normal letters, such as My laptop.";
-export const PROJECT_GONE = "You cannot see this project now. Choose another project, or none.";
+export const PROJECT_GONE = "You cannot see this project now. Choose another project.";
 export const FULL =
   "You reached the limit of connected agents and machines. Revoke one that you do not use, then try again.";
 export const NO_ANSWER = `The connection to ${productName()} dropped. ${LATER}`;
@@ -392,10 +419,35 @@ export function machineSeen(row: AgentConnection): boolean {
   return row.place?.offer === true && row.place.starts === "now";
 }
 
+/**
+ * An agent can start for this project (D11, amended by FORGE-8f). The machine
+ * calls now, and it reports a folder for the project. The start needs exactly
+ * this project (`agent_run_starts.py`), so a parent project does not count.
+ */
+export function machineReady(row: AgentConnection, projectId: string): boolean {
+  return machineSeen(row) && (row.place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
+}
+
+/** The machine is there, and only its folder is left. A gateway that names no folders gives no answer, so this says no. */
+export function folderLeft(row: AgentConnection, projectId: string): boolean {
+  return machineSeen(row) && Array.isArray(row.place?.projects) && !machineReady(row, projectId);
+}
+
+export const FOLDER_LEFT = "The machine is connected. One step is left: choose a folder on it.";
+
 export const MACHINE_SEEN_WORDS: Record<BoxSeenState | "note", string> = {
   waiting: "Waiting for the machine...",
-  connected: "Connected",
-  note: "Agents start on this machine only after the last step.",
+  connected: "Ready",
+  note: "Open a task and press “Ask an agent”.",
   timeout: "Still waiting. You can close this dialog. The machine shows in the list when it connects.",
   stopped: "The check stopped. You can close this dialog. The machine shows in the list when it connects.",
+};
+
+const FOLDER_CHECK_ENDED = "This dialog does not check any more. Agents can start after you choose a folder on the machine.";
+/** The words while only the folder is left. The machine is there, so no text says that it did not connect. */
+export const FOLDER_LEFT_WORDS: typeof MACHINE_SEEN_WORDS = {
+  ...MACHINE_SEEN_WORDS,
+  waiting: FOLDER_LEFT,
+  timeout: FOLDER_CHECK_ENDED,
+  stopped: FOLDER_CHECK_ENDED,
 };

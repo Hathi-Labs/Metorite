@@ -106,11 +106,13 @@ class SeatUse:
 
     *seen* is the last sync of the Foreman, by the clock of the server.
     *agents* are the box connections that claimed a start order of this seat:
-    the agent tokens of the same machine (spec §4.2).
+    the agent tokens of the same machine (spec §4.2). *projects* are the
+    projects that have a folder on the machine (FORGE-8f).
     """
 
     seen: datetime
     agents: frozenset[str] = frozenset()
+    projects: tuple[str, ...] = ()
 
 
 def _utc(value: datetime) -> datetime:
@@ -333,6 +335,7 @@ def make_places(
             "_use": last_use or created, "_created": created,
             "anonymous": (not is_box) and len(hosts) != 1,
             "box": is_box, "seat": seat is not None, "same_as": None,
+            "_projects": list(seat.projects) if seat else None,
         })
     _one_row_per_machine(drafts, seats, now)
     # Two rows with one name: only the newer one is offered.
@@ -358,6 +361,7 @@ def make_places(
             "name": d["name"], "detail": d["detail"], "starts": d["starts"],
             "starts_text": d["starts_text"], "offer": d["offer"], "order": i,
             **({"same_as": d["same_as"]} if d["same_as"] else {}),
+            **({"projects": d["_projects"]} if d["_projects"] is not None else {}),
             **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
         }
         for i, d in enumerate(drafts)

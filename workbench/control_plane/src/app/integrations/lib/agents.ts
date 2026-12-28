@@ -181,6 +181,8 @@ export interface AgentPlace {
   price?: string | null;
   /** FORGE-8c: on a hidden row of a machine, the id of the row that stands for that machine (§11.4). */
   same_as?: string;
+  /** FORGE-8f: on an own machine with a Foreman, the ids of the projects with a folder there. `[]` is "no folder yet". */
+  projects?: string[];
 }
 
 /**

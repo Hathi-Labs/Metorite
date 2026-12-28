@@ -31,18 +31,19 @@ import type { AgentConnection } from "../lib/agents";
 /**
  * The state of the poll. It stops when the panel unmounts or the box connects.
  * The state carries the id it belongs to, so a panel that gets another
- * connection starts at "waiting" and never shows the last answer. `isSeen` is a
- * function of a module, so it never starts the poll again.
+ * connection starts at "waiting" and never shows the last answer. `isSeen` and
+ * `onRow` keep one identity, so they never start the poll again.
  */
 export function useBoxSeen(
   connectionId: string,
   rotate: boolean,
   isSeen?: (row: AgentConnection) => boolean,
+  onRow?: (row: AgentConnection) => void,
 ): BoxSeenState {
   const [seen, setSeen] = useState<{ id: string; state: BoxSeenState } | null>(null);
   useEffect(
-    () => watchBoxSeen({ connectionId, rotate, onState: (state) => setSeen({ id: connectionId, state }), isSeen }),
-    [connectionId, rotate, isSeen],
+    () => watchBoxSeen({ connectionId, rotate, onState: (state) => setSeen({ id: connectionId, state }), isSeen, onRow }),
+    [connectionId, rotate, isSeen, onRow],
   );
   return seen && seen.id === connectionId ? seen.state : "waiting";
 }

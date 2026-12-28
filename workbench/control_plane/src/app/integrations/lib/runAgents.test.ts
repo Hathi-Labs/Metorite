@@ -22,6 +22,8 @@ import {
   freeName,
   installCommand,
   machineNameProblem,
+  folderLeft,
+  machineReady,
   machineSeen,
   makePair,
   nameTaken,
@@ -30,6 +32,7 @@ import {
   pairingName,
   runAgentsReady,
   type PairResult,
+  systemOf,
 } from "./runAgents";
 import { boxBody } from "./box";
 
@@ -298,7 +301,7 @@ describe("D4, D5 and D6: what each mint sends", () => {
 describe("D7: no orphan", () => {
   it.each<[Mint, string]>([
     ["cap", FULL],
-    ["unseen", PROJECT_GONE],
+    ["unseen", PROJECT_GONE], // it names no choice that the form does not have: a project is needed
     ["name", NAME_REFUSED],
     // Mutation: read each 422 as a bad name.
     ["writes", NOT_ON],
@@ -556,6 +559,38 @@ describe("D8 and D10: the commands", () => {
     for (const bad of [null, "", HOSTILE, `${PROJECT}; id`]) {
       expect(allowCommand(bad)).toBe('foreman allow "<folder>" --project <project id> --label "<short name>"');
     }
+  });
+});
+
+describe("the setup code and the tabs (FORGE-8f-2)", () => {
+  it("opens the tab of this browser, and Linux when it does not know", () => {
+    expect(systemOf("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("windows");
+    expect(systemOf("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe("macos");
+    expect(systemOf("Mozilla/5.0 (X11; Linux x86_64)")).toBe("linux");
+    expect(systemOf("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)")).toBe("linux");
+    expect(systemOf("")).toBe("linux");
+  });
+
+  it("is ready only with a folder for exactly this project, on a machine that calls now", () => {
+    // Mutation: drop `machineSeen`, or read "any folder" as ready.
+    const place = { name: "x", detail: null, starts: "now", starts_text: "", offer: true, order: 0 };
+    const other = "11111111-0000-4000-8000-000000000001";
+    expect(machineReady(row({ place: { ...place, projects: [other, PROJECT.toUpperCase()] } }), PROJECT)).toBe(true);
+    for (const projects of [undefined, [], [other]]) expect(machineReady(row({ place: { ...place, projects } }), PROJECT)).toBe(false);
+    expect(machineReady(row({ place: { ...place, starts: "offline", projects: [PROJECT] } }), PROJECT)).toBe(false);
+    expect(machineReady(row({}), PROJECT)).toBe(false);
+  });
+
+  it("says that the folder is left only when the machine calls and names no folder of this project", () => {
+    // Mutation: `true`, `false`, or drop one of the three conditions.
+    const place = { name: "x", detail: null, starts: "now", starts_text: "", offer: true, order: 0 };
+    const left = (over: object) => folderLeft(row({ place: { ...place, ...over } }), PROJECT);
+    expect(left({ projects: [] })).toBe(true);
+    expect(left({ projects: ["11111111-0000-4000-8000-000000000001"] })).toBe(true);
+    expect(left({ projects: [PROJECT] })).toBe(false);
+    expect(left({})).toBe(false); // an older gateway names no folders
+    expect(left({ starts: "offline", projects: [] })).toBe(false);
+    expect(folderLeft(row({}), PROJECT)).toBe(false);
   });
 });
 

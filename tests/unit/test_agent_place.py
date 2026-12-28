@@ -200,6 +200,15 @@ class TestAMachineWithAForeman:
         assert got["offer"] is True and got["name"] == "vj-pc"
         assert (got["starts"], got["starts_text"]) == ("now", "Starts right away")
 
+    def test_a_machine_names_the_projects_with_a_folder_there(self) -> None:
+        """FORGE-8f. ``[]`` says "no folder yet". A row with no Foreman has no key."""
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER), box("a", "vj-pc", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1), projects=("p1", "p2"))})
+        assert got["s"]["projects"] == ["p1", "p2"]
+        assert "projects" not in got["a"]
+        assert seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]["projects"] == []
+        assert not any("projects" in p for p in places(rows).values()), "with no seats, as before"
+
     def test_a_reporter_with_no_foreman_is_never_offered(self) -> None:
         rows = [box("r", "vj-pc", ago(minutes=1), scopes=RUNNER)]
         assert shown(seated(rows, {})) == []

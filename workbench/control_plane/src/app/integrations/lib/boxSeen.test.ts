@@ -175,6 +175,16 @@ describe("a caller with its own sign (FORGE-8d-1)", () => {
     expect(states).toEqual(["connected"]);
   });
 
+  it("gives each own row that is not the sign to onRow, and never the last one (FORGE-8f)", async () => {
+    // Mutation: call `onRow` before `isSeen`, or for a row of another connection.
+    const got: (string | null)[] = [];
+    const fetchRows = answers([row({ id: "another", place })], [row({ last_used_at: T0 })], [row({ last_used_at: T1, place })]);
+    const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r.last_used_at) });
+    await tick(2 * BOX_SEEN_EVERY_MS);
+    expect(got).toEqual([T0]);
+    expect(states).toEqual(["connected"]);
+  });
+
   it("stop() ends it, and the ten minutes hold", async () => {
     const { stop } = start(answers([row()]), { isSeen });
     await tick(0);
@@ -252,6 +262,20 @@ describe("the bounds", () => {
     hidden = true;
     await tick(BOX_SEEN_GIVE_UP_MS);
     expect(states).toEqual(["timeout"]);
+  });
+
+  it("a hidden tab gets one last read before it gives up", async () => {
+    // Mutation: give up with no read, or go on after the last one.
+    const fetchRows = answers([row()], [row({ last_used_at: T1 })]);
+    const { states } = start(fetchRows, { isHidden: () => true });
+    await tick(BOX_SEEN_GIVE_UP_MS);
+    expect(states).toEqual(["connected"]);
+    expect(fetchRows).toHaveBeenCalledTimes(2);
+    const dead = vi.fn(async (): Promise<AgentConnection[]> => Promise.reject(new Error("no network")));
+    const second = start(dead, { isHidden: () => true });
+    await tick(2 * BOX_SEEN_GIVE_UP_MS);
+    expect(second.states).toEqual(["timeout"]);
+    expect(dead).toHaveBeenCalledTimes(2);
   });
 
   it("stop() ends it: no timer, no request, no state, also for an answer in flight", async () => {

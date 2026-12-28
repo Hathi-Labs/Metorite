@@ -1238,9 +1238,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8b, done when.** The tests are in `foreman/test/setup.test.mjs`, `test_foreman_install_served.py` and `foremanInstallFiles.test.ts`.
   - **A1, the files.** The build makes them from `apps/connectors/foreman`. `proxy.ts` opens three exact paths, and no folder and no pattern.
   - **A2, the download.** The installer checks the sha256 of the program and stops when it differs. An installer that arrives in part runs nothing.
-  - **A3, the tokens.** `foreman connect` and `foreman connect --runner` ask for them at hidden prompts. No token is in an argument, an environment value or an output, also under `bash -x`.
+  - **A3, the tokens (amended by F1).** `foreman connect` and `foreman connect --runner` ask for them at hidden prompts. No token is in an argument, an environment value or an output, also under `bash -x`.
   - **A4, Node.** Without Node 20 or newer, the installer stops with one sentence.
-  - **A5, the service.** It runs `foreman service install`. Then it names the one step that is left: `foreman allow` with the folder and its project.
+  - **A5, the service (amended by F2 and F3).** It runs `foreman service install`. Then it names the one step that is left: `foreman allow` with the folder and its project.
   - **A6, the removal.** `foreman uninstall` removes the service, the entries of `foreman app install`, both tokens and the program. The copies of projects, the settings and the records of jobs stay. It refuses while an agent works, in each Foreman home that it knows. It also refuses when the service uses another home, and it names that home. The output says only what it really removed. It takes no argument but `--json`.
   - **A7, the brand.** A brand gets the files only when its MCP address is the one in the program. So the Aroh host answers 404. The name of the program for Aroh waits for the owner (Q1).
   - **A8, the person.** The installer and the removal refuse root, an administrator and a coding agent.
@@ -1253,6 +1253,15 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **F5, the old commands.** `foreman connect` and `foreman connect --runner` stay as they were.
 - **FORGE-8f-1, known limits.** No real server with root only ran the steps of F4, and no real Windows ran the questions. Task 5964 holds that walk.
 - **FORGE-8f-1, fences.** `connect.test.mjs`, `setup.test.mjs` and `test_foreman_install_served.py`.
+- **FORGE-8f-2, the dialog (task 7000, 2026-12-28).** It amends D3, D4, D9, D10, D11, D12 and D13 of FORGE-8d-1. It adds no route, no flag and no migration.
+  - **G1, one code.** The dialog shows one code with one Copy. The code is the one of F1. A close asks first until the member copied it.
+  - **G2, three steps.** Run the command, paste the code, give a folder. The tabs are Windows, Mac, Linux and Server. The Server tab holds the Linux command. It says that the command shows root how to make a user (F4).
+  - **G3, a project.** The form needs one project, because an agent starts only in a folder of the project of its task.
+  - **G4, "Ready".** The runner row must read as connected (D11), and its place must name the project. Before that, the dialog names the step that is left, with the command for it. After the ten minutes it still says so, and never that the machine did not connect. A hidden tab gets one last read before the check ends.
+  - **G5, the key.** `place.projects` holds the ids of the projects with a folder on an own machine with a Foreman. `[]` says that no folder is there yet. It holds no folder name and no path. Each other row has no such key.
+  - **G6, the rights.** The person gives the folder and the command right on the machine. The dialog has no field for them.
+- **FORGE-8f-2, known limits.** With `foreman watch --off`, the machine reports no folder, so the dialog names the folder step. The installer says on the machine that watching is off. A gateway from before this slice names no folders, so the dialog waits and never says "Ready".
+- **FORGE-8f-2, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `boxSeen.test.ts`, `test_agent_place.py` and `test_agent_connections_r8.py`.
 - **FORGE-8b, Node.** Homebrew and nvm put the version in the path of Node. So the command `foreman` looks for Node on the PATH when the saved one is gone. With no Node, it names the install command. The service uses the name on the PATH that leads to this Node, so an upgrade by Homebrew does not break it.
 - **FORGE-8b, the place.** The program is in `~/.local/share/metorite-foreman/app`, or in `%LOCALAPPDATA%\MetoriteForeman\app` on Windows. No agent may work there. The same command installs a newer version, and it can keep the sign-in.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
@@ -1263,17 +1272,17 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8d-1, done when.** The rules are in `lib/runAgents.ts`, and the dialog is `RunAgentsHere.tsx`, both under `src/app/integrations`.
   - **D1, dark.** The entry draws only when four answers are yes: `quick_start` of the list, box tokens, the machine reporter and `HEAD /foreman/install.sh`. One that is off or unknown gives no entry. The rest of the page stays as it was.
   - **D2, mountable.** The dialog content takes props only. It reads no `FORGE_PLACES_ORGS` and no page. So CLD-2 can mount it, and the host decides when.
-  - **D3, one question.** It asks a name, with a start value, and one optional project. It never asks a scope, a kind of token, an end date or personal tasks. The form says "agent" and "machine" only (UX-5).
-  - **D4, the agent token.** Its scopes are `projects:read projects:write`, with no personal tasks. The project of the member is its one pin, and with no project it has no pin (rule B4). A pin reaches the projects in that project too, and the form says so. While the tokens are made, the choice is closed, and the steps show the project of the press.
+  - **D3, one question (amended by G3).** It asks a name, with a start value, and one optional project. It never asks a scope, a kind of token, an end date or personal tasks. The form says "agent" and "machine" only (UX-5).
+  - **D4, the agent token (amended by G3).** Its scopes are `projects:read projects:write`, with no personal tasks. The project of the member is its one pin, and with no project it has no pin (rule B4). A pin reaches the projects in that project too, and the form says so. While the tokens are made, the choice is closed, and the steps show the project of the press.
   - **D5, the runner token.** Its one scope is `box:runner`, with no pin and no personal tasks.
   - **D6, one name.** Both tokens get the same trimmed name. The dialog refuses the name of a live box token of the member, before it makes one. It compares as the server pairs (§11.4): no hidden character, one space, 60 characters, any case. A name has 60 characters at most. The two sides share the cases of `machineNames.json`.
   - **D7, both or none.** No token shows before both exist. When one fails, the dialog revokes the other. After a lost reply, it reads the list again. It revokes only one new row with this name, these scopes and no use, made near the press by the time of the server. Two such rows, or an unknown time, can hide a good token of another window. Then it revokes none, and it names the row. It does so too when a revoke fails. "Try again" clears the old row first.
   - **D8, the commands.** One command for each system, from the app host of the brand. No command holds a token, the name of the machine or the name of a project.
-  - **D9, the order.** The box token comes first and the runner token second, as the installer asks. Each has its label, Copy and the warnings. The steps name Node 20, Claude Code and git.
-  - **D10, the last step.** It is `foreman allow` with the project id, when the member chose one. Else the step says where the id is. The dialog also shows `foreman uninstall`.
-  - **D11, "Connected".** It needs `offer` true and `starts` `now` on the runner token. A new `last_used_at` is no proof. The dialog says that agents start only after the last step.
-  - **D12, one poll.** `lib/boxSeen.ts` stays the one poll. A caller may give its own sign. "Connect a box" and Rotate keep the old one.
-  - **D13, the tokens.** They live in the state of the open dialog only. A close asks first until the member copied both.
+  - **D9, the order (amended by G1).** The box token comes first and the runner token second, as the installer asks. Each has its label, Copy and the warnings. The steps name Node 20, Claude Code and git.
+  - **D10, the last step (amended by G2 and G4).** It is `foreman allow` with the project id, when the member chose one. Else the step says where the id is. The dialog also shows `foreman uninstall`.
+  - **D11, "Connected" (amended by G4).** It needs `offer` true and `starts` `now` on the runner token. A new `last_used_at` is no proof. The dialog says that agents start only after the last step.
+  - **D12, one poll (amended by G4).** `lib/boxSeen.ts` stays the one poll. A caller may give its own sign. "Connect a box" and Rotate keep the old one.
+  - **D13, the tokens (amended by G1).** They live in the state of the open dialog only. A close asks first until the member copied both.
   - **D14, one machine, one name.** The card of a run on a hidden agent token names its machine (§11.4). A change of access answers the same `place` as the list. An editor sign-in is never a token of a machine.
 - **FORGE-8d-1, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `BoxConnect.test.tsx`, `boxSeen.test.ts`, `agentBlock.test.ts`, `test_agent_place.py` and `test_agent_change_access.py`.
 - **FORGE-8d-1, known limits.** No real Foreman ran behind the dialog. A browser tab that closes while the tokens are made cannot undo them. The two tokens stop after 90 days, and FORGE-8d-3 rotates them together. The seat of a stopped agent on the card still matches by the id of the connection only.

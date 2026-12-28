@@ -142,7 +142,7 @@ describe("the dialog", () => {
     // The effect RETURNS the stop function, so an unmount or a close ends the poll.
     // Mutation: call watchBoxSeen in a block with no return.
     expect(seen).toMatch(/\(\) => watchBoxSeen\(\{ connectionId, rotate, onState: /);
-    expect(seen).toContain("[connectionId, rotate, isSeen],");
+    expect(seen).toContain("[connectionId, rotate, isSeen, onRow],");
     expect(seen).not.toMatch(/setInterval|setTimeout/);
   });
 
