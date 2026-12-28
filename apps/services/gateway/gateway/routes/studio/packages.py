@@ -2553,6 +2553,8 @@ class Migration:
     unchecked: tuple[str, ...] = ()
     #: S3d. What the person agreed to, or None for a publish.
     press: Press | None = None
+    #: S2b. What the Publish box named to the person who pressed.
+    seen: data_publish.Seen | None = None
 
 
 @dataclass(frozen=True)
@@ -2657,7 +2659,7 @@ async def _start_move(db: Any, pid: str, migration: Migration | None, objects: S
         raise data_publish.Refused("no_backup", "This app has no such backup that is ready.")
     return await data_publish.prepare(
         db, backup, live_version=live_version, objects=objects,
-        remove_objects=migration.remove_objects)
+        remove_objects=migration.remove_objects, seen=migration.seen)
 
 
 async def _end_move(db: Any, user: UserContext, migration: Migration | None, plan: data_publish.Plan,
@@ -2751,6 +2753,8 @@ AGENT_NAMES_TREE = "An agent publishes with tree_sha, the value that the read of
 
 #: STU-MCP S3b-2. A migration names the draft that its records fit.
 BACKUP_NAMES_TREE = "A publish with backup_id names the draft with tree_sha."
+BAD_SEEN = ("seen names what the Publish box showed: live_version, staged and staged_removed, each a "
+            "whole number. A press with the two hashes and a backup needs it.")
 BAD_MIGRATION = ("backup_id is the id of a backup, and remove_objects is a list of at most 50 table "
                  "names. remove_objects needs backup_id.")
 MOVE_MISFIT = "Some records do not fit the new version, so nothing was published."
@@ -2782,6 +2786,15 @@ def _migration_sent(user: UserContext, body: Mapping[str, Any]
     return backup, tuple(names)
 
 
+def _seen_sent(value: Any) -> data_publish.Seen:
+    """``seen`` of a press in the Publish box (STU-MCP S2b)."""
+    names = ("live_version", "staged", "staged_removed")
+    found = [value.get(n) for n in names] if isinstance(value, dict) else []
+    if len(found) != 3 or not all(type(n) is int and 0 <= n < 2**31 for n in found):
+        raise _unprocessable(BAD_SEEN, [{"path": "$.seen", "message": BAD_SEEN}])
+    return data_publish.Seen(*found)
+
+
 async def _with_move(user: UserContext, pid: str, refused: HTTPException) -> HTTPException:
     """The refusal of a plain publish of a person, with ``move`` when the live data refused it and
     the org can migrate (STU-MCP S2b). ``move`` names EACH table and field that goes, because the
@@ -2799,6 +2812,7 @@ async def _with_move(user: UserContext, pid: str, refused: HTTPException) -> HTT
             db, pid, manifest.get("objects") or [], exports=manifest.get("exports"),
             reads=field_reads(manifest.get("views"), manifest.get("actions")))
     move = {"possible": bool(found.shape) and not found.refused,
+            "live_version": package.live_version,
             "tables": [p.object for p in found.shape if p.kind == objects_store.OBJECT_REMOVED],
             "fields": [[p.object, p.field] for p in found.shape
                        if p.kind == objects_store.FIELD_REMOVED]}
@@ -2807,11 +2821,13 @@ async def _with_move(user: UserContext, pid: str, refused: HTTPException) -> HTT
 
 async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: str,
                    backup_id: str, remove: tuple[str, ...],
-                   press: Press | None = None) -> dict[str, Any]:
+                   press: Press | None = None,
+                   seen: data_publish.Seen | None = None) -> dict[str, Any]:
     """Run the migration as a job, or read the one that runs (STU-MCP S3b-2). The
     backup and *tree* name the job, so a repeat never starts a second one. The
     answer is ``state`` ``running``, or the answer of the publish, or ``prepared``
-    when a person must approve the version first (S3d). *press* is that person."""
+    when a person must approve the version first (S3d). *press* is that person.
+    *seen* is what the Publish box named to the person who pressed there (S2b)."""
     async with _tenant_session() as db:
         with _store_errors():
             backup = await data_backups.read(db, pid, backup_id)
@@ -2845,7 +2861,7 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
         job = await data_publish.claim(db, backup_id, tree)
     if job is not None:
         task = asyncio.get_running_loop().create_task(
-            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked, press),
+            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked, press, seen),
             name="studio-data-migrate")
         _MOVES.add(task)
         task.add_done_callback(_MOVES.discard)
@@ -2893,7 +2909,8 @@ async def _still_allowed(user: UserContext) -> None:
 
 async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: str,
                     backup_id: str, job: str, remove: tuple[str, ...],
-                    unchecked: list[str], press: Press | None = None) -> None:
+                    unchecked: list[str], press: Press | None = None,
+                    seen: data_publish.Seen | None = None) -> None:
     """The job. It runs in the context of the request, so the bound org is the
     org of the caller. It never raises, but for a cancel: a refusal goes on the
     row of the backup, and the next call reads it."""
@@ -2904,7 +2921,7 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
                     asyncio.timeout(seconds)):
             await _still_allowed(user)
             migration = Migration(backup_id, job, remove, time.monotonic() + seconds,
-                                  tuple(unchecked), press)
+                                  tuple(unchecked), press, seen)
             if press is not None:
                 await _publish_prepared(user, pid, migration, press)
                 return
@@ -3051,9 +3068,11 @@ async def publish(
     origin = _origin(body.get("origin"))
     tree = _based_on(body.get("tree_sha"), "$.tree_sha")
     move = _migration_sent(user, body)
+    seen = None
     if tree is None and move is not None and expected is not None and user.agent is None:
         # STU-MCP S2b: the Publish box holds the two hashes of the draft that the member read.
         # They make its ``tree_sha``, and the job compares it under the lock.
+        seen = _seen_sent(body.get("seen"))
         tree, expected, files_expected = tree_sha(expected, files_expected), None, None
     if tree is None and move is not None:
         raise _unprocessable(BACKUP_NAMES_TREE, [
@@ -3071,7 +3090,7 @@ async def publish(
         raise _unprocessable(TREE_AND_HASHES, [
             {"path": "$.tree_sha", "message": TREE_AND_HASHES}])
     if move is not None:
-        return await _migrate(user, pid, tree, notes, origin, *move)
+        return await _migrate(user, pid, tree, notes, origin, *move, seen=seen)
     unchecked = await _tree_checks(user, pid, tree)
     done = await _publish_draft(user, pid, notes, None, origin, tree=tree)
     return {**done, "unchecked_screens": unchecked}

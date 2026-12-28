@@ -121,8 +121,8 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
   const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
   const canPublish = live.state === "ready" && !nothing && !!seen.hash && seen.files.known && !busy && !done;
 
-  const land = (r: PublishResult) => {
-    setBusy(false);
+  /** Each press stays busy until this ends, so no press runs with an offer that is old. */
+  const land = async (r: PublishResult) => {
     if (r.kind === "prepared") { p.onPrepared(r.backupId); return; }
     setResult(r);
     // The offer stays set after a publish, so the box never says again that no field can go.
@@ -133,14 +133,16 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
     if (!next || r.kind === "stale") return;
     const resume = r.kind === "unknown" ? r.backupId : undefined;
     const mine = turn.current;
-    void offerMove(pkg, next).then((offer) => {
-      if (mine === turn.current) setMove((was) => (offer ? { ...offer, ...(resume ? { resume } : {}) } : was));
-    });
+    const offer = await offerMove(pkg, next);
+    if (mine !== turn.current) return;
+    // With no list the box keeps its offer, and it still knows the press that got no answer.
+    const kept = typeof offer !== "string" ? offer : offer === "unread" || resume ? move : null;
+    setMove(kept && resume ? { ...kept, resume } : kept);
   };
   const sendWithData = () => {
     if (!seen.hash || !seen.files.known || busy || !move) return;
     setBusy(true); setResult(null);
-    void publishWithData(pkg, { notes, basedOn: seen.hash, filesBasedOn: seen.files.sha, offer: move }).then(land);
+    void publishWithData(pkg, { notes, basedOn: seen.hash, filesBasedOn: seen.files.sha, offer: move }).then(land).finally(() => setBusy(false));
   };
 
   const send = () => {
@@ -149,10 +151,9 @@ function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (
     publishDraft(pkg, notes, seen.hash, seen.files.sha).then(
       land,
       (e: unknown) => {
-        setBusy(false);
         setResult({ kind: "failed", message: e instanceof StudioOff ? "This app is not available to you any more. Nothing was published. Go back to Studio." : "Studio could not publish. Nothing was published. Press Publish again." });
       },
-    );
+    ).finally(() => setBusy(false));
   };
 
   return (

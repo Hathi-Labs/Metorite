@@ -79,7 +79,7 @@ async function install(page: Page, w: World = {}) {
       const body = JSON.parse(req.postData() ?? "{}");
       if (!body.backup_id) {
         return send({ detail: { code: "objects_out_of_sync", message: "The data does not fit.", problems: CHANGES.data.shape,
-          move: { possible: true, tables: [], fields: [["visit", "city"]] } } }, 409);
+          move: { possible: true, live_version: 1, tables: [], fields: [["visit", "city"]] } } }, 409);
       }
       app.live += 1;
       backups.forEach((b) => { if (b.backup_id === body.backup_id) b.used = true; });

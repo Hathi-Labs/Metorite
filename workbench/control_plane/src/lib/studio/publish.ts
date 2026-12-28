@@ -51,7 +51,7 @@ export type PublishResult =
   | { kind: "failed"; message: string };
 
 /** What a publish that moves the data takes out of the live app (STU-MCP S2b). The server sends the whole list. */
-export interface DataMove { tables: string[]; fields: { table: string; field: string }[] }
+export interface DataMove { tables: string[]; fields: { table: string; field: string }[]; /** The live version that the list was made for. */ liveVersion: number }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -73,11 +73,11 @@ export function syncProblems(body: unknown): Problem[] {
 export function moveOf(body: unknown): DataMove | null {
   const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
   const move = isObject(detail.move) ? detail.move : {};
-  if (move.possible !== true || !Array.isArray(move.tables) || !Array.isArray(move.fields)) return null;
+  if (move.possible !== true || typeof move.live_version !== "number" || !Array.isArray(move.tables) || !Array.isArray(move.fields)) return null;
   const pairs = move.fields.map(strings);
   // A list that does not read whole is no list to agree to.
   if (strings(move.tables).length !== move.tables.length || pairs.some((f) => f.length !== 2)) return null;
-  return { tables: strings(move.tables), fields: pairs.map(([table, field]) => ({ table, field })) };
+  return { tables: strings(move.tables), fields: pairs.map(([table, field]) => ({ table, field })), liveVersion: move.live_version };
 }
 
 /** The code files that the member saw when the box opened. `known` false means the page has no read. */

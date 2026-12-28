@@ -66,6 +66,11 @@ async def _hashes(w: Any) -> dict[str, str]:
             **({"files_based_on": files} if files else {})}
 
 
+def _seen(live: int = 1, staged: int = 0, removed: int = 0) -> dict[str, dict[str, int]]:
+    """What the box named to the member before the press."""
+    return {"seen": {"live_version": live, "staged": staged, "staged_removed": removed}}
+
+
 async def _job(w: Any, fn: Any, body: dict[str, Any], **kw: Any) -> Any:
     """A route that starts a job, called again while it runs."""
     for _ in range(40):
@@ -183,10 +188,10 @@ def test_r8_the_whole_chain_of_the_page_brings_each_record_back(world, monkeypat
         hashes = await _hashes(world)
         plain = await _job(world, packages.publish, hashes)
         bid = (await _export(world))["backup_id"]
-        wrong = await _job(world, packages.publish, {**hashes, "based_on": "c" * 64, "backup_id": bid})
+        wrong = await _job(world, packages.publish, {**hashes, "based_on": "c" * 64, "backup_id": bid, **_seen()})
         agent = await _call(world.a, OWEN, packages.publish, package_id=world.pid,
                             request=_Body({**hashes, "backup_id": bid}), agent=True)
-        done = _ok(await _job(world, packages.publish, {**hashes, "backup_id": bid}))
+        done = _ok(await _job(world, packages.publish, {**hashes, "backup_id": bid, **_seen()}))
         moved = _data(world)
         live = _ok(await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid))
         back = _ok(await _job(world, routes.restore_backup, {
@@ -198,7 +203,7 @@ def test_r8_the_whole_chain_of_the_page_brings_each_record_back(world, monkeypat
     assert mid == first
     out = _no(plain, "objects_out_of_sync")
     assert [p["kind"] for p in out["problems"]] == ["field_removed"]
-    assert out["move"] == {"possible": True, "tables": [], "fields": [["invoice", "title"]]}
+    assert out["move"] == {"possible": True, "live_version": 1, "tables": [], "fields": [["invoice", "title"]]}
     _no(wrong, "draft_changed")
     assert isinstance(agent, HTTPException) and agent.status_code == 422
     assert done["state"] == "done" and done["version"]["version"] == 2
@@ -271,7 +276,8 @@ def test_r8_a_sensitive_field_is_refused_with_the_words_for_a_person(world, monk
         _ok(await _put(world, base, new))
         bid = (await _export(world))["backup_id"]
         plain = await _job(world, packages.publish, await _hashes(world))
-        return found, plain, await _job(world, packages.publish, {**await _hashes(world), "backup_id": bid})
+        return found, plain, await _job(
+            world, packages.publish, {**await _hashes(world), "backup_id": bid, **_seen()})
 
     found, plain, press = _run(world, go)
     # No migration carries this change, so the box offers none.
@@ -296,7 +302,17 @@ def test_r8_the_list_says_which_backup_holds_the_records_of_the_agent(world, mon
             {"id": world.r1, "data": {"city": "Pune"}}, {"id": world.r2, "data": None}]))
         other = (await _export(world))["backup_id"]
         before = _ok(await _call(world.a, OWEN, routes.list_backups, package_id=world.pid))
-        _ok(await _job(world, packages.publish, {**await _hashes(world), "backup_id": bid}))
+        press = {**await _hashes(world), "backup_id": bid}
+        was = _data(world)
+        # The box named other records, another live version, or nothing at all.
+        for wrong in (_seen(), _seen(1, 2, 0), _seen(1, 1, 1)):
+            _no(await _job(world, packages.publish, {**press, **wrong}), "staged_changed")
+        _no(await _job(world, packages.publish, {**press, **_seen(2, 2, 1)}), "live_changed")
+        for bad in ({}, {"seen": None}, {"seen": {"live_version": 1, "staged": True, "staged_removed": 0}}):
+            none = await _job(world, packages.publish, {**press, **bad})
+            assert isinstance(none, HTTPException) and none.status_code == 422
+        assert _data(world) == was
+        _ok(await _job(world, packages.publish, {**press, **_seen(1, 2, 1)}))
         return bid, other, before, _ok(await _call(world.a, OWEN, routes.list_backups, package_id=world.pid))
 
     bid, other, before, after = _run(world, go)
