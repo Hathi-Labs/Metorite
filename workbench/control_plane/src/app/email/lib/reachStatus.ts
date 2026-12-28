@@ -21,7 +21,7 @@ export const REACH_OFF: ReachStatus = {
 };
 
 /** The hint when the member has no device with notifications on. */
-export const PUSH_FIRST = "Turn on notifications first";
+export const PUSH_FIRST = "Turn on notifications in My Profile first";
 
 /** The hint on the disabled action. */
 export const LINK_FIRST = "Link WhatsApp in My Profile first";

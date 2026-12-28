@@ -60,15 +60,16 @@ def mail(world, monkeypatch):  # noqa: F811
                   {"a": world.account})
 
 
-def _message(w: Any, subject: str = "Your statement") -> str:
+def _message(w: Any, subject: str = "Your statement", at: Any = None) -> str:
     mid = str(uuid.uuid4())
     with w.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO email_messages (id, account_id, provider_message_id, thread_id, "
             "folder, from_address, to_addresses, subject, received_at, organization_id) VALUES "
             "(CAST(:id AS uuid), CAST(:a AS uuid), :id, 't', 'inbox', "
-            "CAST(:f AS jsonb), '[]'::jsonb, :s, now(), CAST(:o AS uuid))"),
+            "CAST(:f AS jsonb), '[]'::jsonb, :s, :at, CAST(:o AS uuid))"),
             {"id": mid, "a": w.account, "s": subject, "o": w.p.org_b,
+             "at": at or _utc(10, 9),
              "f": '{"name": "The Bank", "email": "bank@x.test"}'})
     return mid
 
@@ -78,6 +79,16 @@ def _plan(w: Any, monkeypatch: Any, mid: str, at: Any, member: str = ALICE,
     monkeypatch.setattr(mail_push, "_now", lambda: at)
     org = org or w.p.org_b
     return _in_org(w, org, lambda: mail_push.plan(org, member, message_id=mid, rule_id=RULE))
+
+
+def _force(w: Any, org: str, member: str, mid: str) -> None:
+    """A planned row that skips the checks of ``mail_push.plan``."""
+    async def go() -> None:
+        async with tenant_session(org) as db:
+            await outbox.plan_push(db, member.lower(), kind=mail_push.KIND, signal_ids=[],
+                                   key=mail_push.dedupe_key(mid, RULE), body="mail",
+                                   local_date=_utc(10, 10).date())
+    _in_org(w, org, go)
 
 
 def _rows(w: Any, member: str = ALICE) -> list[Any]:
@@ -104,7 +115,10 @@ def test_r8_the_owner_gets_one_push_that_opens_the_mail(mail, monkeypatch) -> No
 def test_r8_a_member_who_does_not_own_the_mailbox_gets_nothing(
         mail, monkeypatch, member, org) -> None:
     oid = getattr(mail.p, org)
-    _plan(mail, monkeypatch, _message(mail), _utc(10, 10), member, oid)
+    mid = _message(mail)
+    with pytest.raises(mail_push.CannotNotify, match="not your own mailbox"):
+        _plan(mail, monkeypatch, mid, _utc(10, 10), member, oid)
+    _force(mail, oid, member, mid)  # the send checks again
     _send(mail, oid, _utc(10, 10, 1))
     [row] = _rows(mail, member)
     assert (row.state, row.reason) == ("skipped", "gone")
@@ -129,8 +143,12 @@ def test_r8_mail_and_agent_questions_never_share_a_budget(mail, monkeypatch) -> 
     """The interrupt cap is 3 in the world. Five mails all go, and the count of
     the agent questions stays 0. The mail cap then holds the sixth."""
     monkeypatch.setattr(mail_push, "DAILY_CAP", 5)
-    for n in range(6):
+    for n in range(5):
         _plan(mail, monkeypatch, _message(mail, f"Mail {n}"), _utc(10, 10, n))
+    late = _message(mail, "Mail 5")
+    with pytest.raises(mail_push.CannotNotify, match="email notifications today"):
+        _plan(mail, monkeypatch, late, _utc(10, 10, 6))  # History says why
+    _force(mail, mail.p.org_b, ALICE, late)  # the send holds the cap too
     _send(mail, mail.p.org_b, _utc(10, 10, 7))
     states = [(r.state, r.reason) for r in _rows(mail)]
     assert states.count(("sent", None)) == 5 and states.count(("skipped", "capped")) == 1
@@ -141,3 +159,31 @@ def test_r8_mail_and_agent_questions_never_share_a_budget(mail, monkeypatch) -> 
                 db, ALICE.lower(), kind=interrupt_push.KIND, self_id=str(uuid.uuid4()),
                 local_date=_utc(10, 10).date())
     assert _in_org(mail, mail.p.org_b, questions) == 0
+
+
+def test_r8_an_old_mail_never_rings(mail, monkeypatch) -> None:
+    """A manual run or a reconnected mailbox reads a backlog."""
+    with pytest.raises(mail_push.CannotNotify, match="hours ago"):
+        _plan(mail, monkeypatch, _message(mail, at=_utc(9, 10)), _utc(10, 10))
+    assert _rows(mail) == []
+
+
+def test_r8_a_shared_mailbox_never_rings_its_connector(mail, monkeypatch) -> None:
+    mid = _message(mail)
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": mail.account})
+    with pytest.raises(mail_push.CannotNotify, match="not your own mailbox"):
+        _plan(mail, monkeypatch, mid, _utc(10, 10))
+    _force(mail, mail.p.org_b, ALICE, mid)
+    _send(mail, mail.p.org_b, _utc(10, 10, 1))
+    assert [(r.state, r.reason) for r in _rows(mail)] == [("skipped", "gone")]
+
+
+def test_r8_the_evening_close_out_leaves_the_mail_pushes_out(mail, monkeypatch) -> None:
+    _plan(mail, monkeypatch, _message(mail), _utc(10, 10))
+    _send(mail, mail.p.org_b, _utc(10, 10, 1))
+    assert _rows(mail)[0].state == "sent"
+    got = _in_org(mail, mail.p.org_b, lambda: outbox.sent_rows(
+        mail.p.org_b, ALICE.lower(), _utc(1, 0).replace(year=2000), _utc(28, 0)))
+    assert not [r for r in got if any(s.startswith("email:") for s in r.signal_ids)]

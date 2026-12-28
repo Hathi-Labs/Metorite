@@ -117,6 +117,62 @@ def test_the_generator_drops_it_when_no_channel_is_there():
     assert rules._fit_notify_me([spec], whatsapp=False, push=False) == []
 
 
+def _user() -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(organization_id=ORG, email="me@org.test")
+
+
+def _channels(monkeypatch: Any, whatsapp: tuple[bool, bool], push: tuple[bool, bool],
+              actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The channels of the member, and a generator that answers *actions*."""
+    asked: list[dict[str, Any]] = []
+
+    async def wa(org: str, member: str) -> tuple[bool, bool]:
+        return whatsapp
+
+    async def web(org: str, member: str) -> tuple[bool, bool]:
+        return push
+
+    async def llm(prompt: str, **kw: Any) -> list[dict[str, Any]]:
+        asked.append(kw)
+        return [{"name": "Bank", "actions": actions}]
+
+    monkeypatch.setattr(requests, "reach_status", wa)
+    monkeypatch.setattr(mail_push, "status", web)
+    monkeypatch.setattr(rules, "_llm_generate_rules", llm)
+    return asked
+
+
+@pytest.mark.parametrize(("whatsapp", "push", "offered"), [
+    ((True, True), (True, False), {"notify_me": True, "push": False}),
+    ((True, False), (True, True), {"notify_me": False, "push": True}),
+    ((True, True), (True, True), {"notify_me": True, "push": True}),
+], ids=["whatsapp-only", "push-only", "both"])
+async def test_the_generator_is_offered_only_a_channel_that_can_deliver(
+        monkeypatch, whatsapp, push, offered):
+    asked = _channels(monkeypatch, whatsapp, push, [{"type": "NOTIFY_ME"}])
+    specs, error = await rules._generate_for(_user(), "notify me")
+    assert asked == [offered] and len(specs) == 1 and error is None
+
+
+@pytest.mark.parametrize(("whatsapp", "push", "word"), [
+    ((False, False), (True, False), "Turn on notifications"),
+    ((True, False), (False, False), "Link WhatsApp"),
+])
+async def test_a_notify_rule_that_cannot_ring_is_not_saved_in_silence(
+        monkeypatch, whatsapp, push, word):
+    _channels(monkeypatch, whatsapp, push, [{"type": "NOTIFY_ME"}])
+    specs, error = await rules._generate_for(_user(), "notify me")
+    assert specs == [] and "Nothing was saved" in error and word in error
+
+
+async def test_a_rule_with_no_notify_still_saves_with_no_channel(monkeypatch):
+    _channels(monkeypatch, (False, False), (True, False), [{"type": "STAR"}])
+    specs, error = await rules._generate_for(_user(), "star it")
+    assert len(specs) == 1 and error is None
+
+
 async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatch):
     from types import SimpleNamespace
 

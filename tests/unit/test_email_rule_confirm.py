@@ -791,3 +791,42 @@ async def test_h404_a_chat_webhook_takes_https_only(gw: Gateway, path: str) -> N
         out = await agents.create_rules_from_prompt(BOX, prompt="hook")
     assert out.startswith("Not saved.") and "https" in out, out
     assert gw.cards == [] and gw.saves == []
+
+
+# ── "Notify me" that cannot ring yet (task 6997) ─────────────────────────────
+
+
+def _channels(monkeypatch, **got: Any) -> None:
+    """The answer of ``/email/rules/notify-channels``, over the fake gateway."""
+    inner = agents._get
+
+    async def fake_get(path, params=None):
+        return got if path == "/email/rules/notify-channels" else await inner(path, params)
+
+    monkeypatch.setattr(agents, "_get", fake_get)
+
+
+@pytest.mark.parametrize(("label", "got", "word"), [
+    ("push", {"push_available": True, "push_device": False}, "turn on notifications"),
+    ("push", {"push_available": False, "push_device": False}, "not on for this organization"),
+    ("normal", {"available": True, "linked": False}, "link WhatsApp"),
+])
+async def test_a_notify_rule_with_no_channel_saves_nothing_and_says_why(
+        gw, monkeypatch, label, got, word) -> None:
+    _channels(monkeypatch, **got)
+    out = await agents.create_rule(BOX, name="Bank", from_pattern="bank",
+                                   action_type="NOTIFY_ME", label=label)
+    assert "was not created" in out and word in out
+    assert gw.saves == [] and gw.cards == []
+    out = await agents.update_rule(BOX, "r-lbl", add_action_type="NOTIFY_ME",
+                                   add_action_label=label)
+    assert "was not changed" in out and word in out
+    assert gw.patches == [] and gw.cards == []
+
+
+async def test_a_notify_rule_with_a_device_saves_after_the_card(gw, monkeypatch) -> None:
+    _channels(monkeypatch, push_available=True, push_device=True, linked=False)
+    await agents.create_rule(BOX, name="Bank", from_pattern="bank",
+                             action_type="NOTIFY_ME", label="push")
+    [(_, body)] = gw.saves
+    assert body["actions"] == [{"type": "NOTIFY_ME", "label": "push"}] and len(gw.cards) == 1

@@ -870,32 +870,56 @@ _GEN_PUSH_TEXT = (
 )
 
 
-async def _push_available(user: Any) -> bool:
-    """True when the "Notify me" push is available to *user* (task 6997)."""
+async def _push_available(user: Any) -> tuple[bool, bool]:
+    """``(available, device)`` of the "Notify me" push for *user* (task 6997)."""
     from gateway.reach import mail_push
 
     try:
-        available, _ = await mail_push.status(
+        return await mail_push.status(
             str(getattr(user, "organization_id", None) or ""), user.email)
     except Exception as exc:
         _log.warning("email.generate_rules_push_status_failed",
                      error=type(exc).__name__)
-        return False
-    return available
+        return False, False
 
 
-async def _notify_me_available(user: Any) -> bool:
-    """True when "Tell me on WhatsApp" is available to *user* (RE-5)."""
+async def _notify_me_available(user: Any) -> tuple[bool, bool]:
+    """``(available, linked)`` of "Tell me on WhatsApp" for *user* (RE-5)."""
     from gateway.reach import requests as reach_requests
 
     try:
-        available, _ = await reach_requests.reach_status(
+        return await reach_requests.reach_status(
             str(getattr(user, "organization_id", None) or ""), user.email)
     except Exception as exc:
         _log.warning("email.generate_rules_reach_status_failed",
                      error=type(exc).__name__)
-        return False
-    return available
+        return False, False
+
+
+#: What the member reads when a rule asks for "Notify me" and nothing can
+#: deliver it yet. No rule is saved then: a rule that never rings is worse.
+_NOTIFY_FIRST_PUSH = (
+    "Nothing was saved. Turn on notifications in My Profile first, on the phone or "
+    "browser that you use. Then create the rule again.")
+_NOTIFY_FIRST_WHATSAPP = (
+    "Nothing was saved. Link WhatsApp in My Profile first. Then create the rule again.")
+
+
+async def _generate_for(user: Any, prompt: str) -> tuple[list[dict[str, Any]], str | None]:
+    """The specs of *prompt* and an error for the member. "Notify me" goes to a
+    channel that can deliver. With a channel that is available and none that can
+    deliver, a "Notify me" rule gives no spec, and the error names the step."""
+    wa_on, linked = await _notify_me_available(user)
+    push_on, device = await _push_available(user)
+    blocked = (push_on or wa_on) and not (linked or device)
+    specs = await _llm_generate_rules(
+        prompt, notify_me=linked or (blocked and wa_on), push=device or (blocked and push_on))
+    if not specs:
+        return [], "Couldn't turn that into a rule — try rephrasing."
+    if blocked and any(a.get("type") == "NOTIFY_ME"
+                       for s in specs for a in s.get("actions") or []):
+        return [], _NOTIFY_FIRST_PUSH if push_on else _NOTIFY_FIRST_WHATSAPP
+    return specs, None
 
 
 async def _llm_generate_rules(prompt: str, *,
@@ -907,10 +931,9 @@ async def _llm_generate_rules(prompt: str, *,
     Returns a list of dicts shaped like RuleModel (minus account_id). Best
     effort: returns [] if the LLM is unavailable or nothing parses.
 
-    *notify_me* offers NOTIFY_ME to the model. The caller passes True only
-    when "Tell me on WhatsApp" is available to the member (RE-5). Else the
-    prompt does not name it, and an answer that holds it drops it. *push*
-    does the same for the web push (task 6997)."""
+    *notify_me* offers NOTIFY_ME on WhatsApp to the model, and *push* offers
+    it as a web push. :func:`_generate_for` picks both (RE-5, task 6997). With
+    neither, the prompt does not name it, and an answer that holds it drops it."""
     try:
         action_names = ("ARCHIVE, LABEL, MARK_READ, STAR, MARK_SPAM, TRASH, "
                         "MOVE_FOLDER, REPLY, FORWARD, DRAFT_EMAIL, CALL_WEBHOOK"
@@ -1159,16 +1182,16 @@ async def generate_rules(
 
     The text may describe several rules at once; each is turned into a
     structured rule and created. Returns the created rules."""
-    # Read before the session opens: the read opens a tenant session of its own.
-    notify_me, push = await _notify_me_available(user), await _push_available(user)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
-        if not (req.prompt or "").strip():
-            return {"created": [], "error": "Describe at least one rule."}
-        specs = await _llm_generate_rules(req.prompt, notify_me=notify_me, push=push)
-        if not specs:
-            return {"created": [],
-                    "error": "Couldn't turn that into a rule — try rephrasing."}
+    if not (req.prompt or "").strip():
+        return {"created": [], "error": "Describe at least one rule."}
+    # The status reads open sessions of their own, and the model call holds none.
+    specs, error = await _generate_for(user, req.prompt)
+    if error:
+        return {"created": [], "error": error}
+    async with _tenant_session() as db:
+        await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         created_ids = await _insert_specs(db, req.account_id, specs)
         rules = await _load_rules(db, req.account_id)
         created = [r for r in rules if r["id"] in set(created_ids)]
@@ -1191,12 +1214,9 @@ async def preview_generated_rules(
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
     if not (req.prompt or "").strip():
         return {"specs": [], "error": "Describe at least one rule."}
-    specs = await _llm_generate_rules(
-        req.prompt, notify_me=await _notify_me_available(user),
-        push=await _push_available(user))
-    if not specs:
-        return {"specs": [],
-                "error": "Couldn't turn that into a rule — try rephrasing."}
+    specs, error = await _generate_for(user, req.prompt)
+    if error:
+        return {"specs": [], "error": error}
     return {"specs": specs}
 
 

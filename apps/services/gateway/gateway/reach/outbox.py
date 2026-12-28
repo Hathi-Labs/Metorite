@@ -152,6 +152,16 @@ _PUSHES_COUNTED_SQL = (
     f"AND (state = 'sent' OR (state = 'planned' AND {_HELD}))"
 )
 
+#: The mail pushes of one member and one local date that went out or still
+#: wait. ``:key`` is the push that the caller plans, so a second run of one
+#: rule on one mail never counts itself.
+_MAIL_TAKEN_SQL = (
+    "SELECT count(*) FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
+    "AND channel = 'web_push' AND local_date = :d AND dedupe_key LIKE 'mail:%' "
+    "AND dedupe_key <> :key AND state IN ('planned', 'sent')"
+)
+
 #: The planned push rows that no send step holds, one member after another,
 #: the oldest first. Each tick reads it for each org, so the partial index
 #: ``reach_outbox_push_planned_idx`` of migration 318 serves it.
@@ -221,6 +231,7 @@ _SENT_ROWS_SQL = (
     "SELECT id::text, channel, kind, signal_ids, sent_at FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND state = 'sent' AND sent_at >= :since AND sent_at < :until "
+    "AND dedupe_key NOT LIKE 'mail:%' "
     "ORDER BY sent_at, id LIMIT :n"
 )
 #: The most rows that :func:`sent_rows` gives.
@@ -397,7 +408,9 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
     """The rows in state ``sent`` that went to *member* from *since* up to
     *until*, the oldest first, :data:`SENT_ROWS_MAX` at most (BR-7b-1,
     ``core_brief.md`` §8). The caller takes *org* and *member* from its run,
-    never from request input. A read: it changes no row."""
+    never from request input. A read: it changes no row. The pushes of email
+    rules (key ``mail:``) are left out: the member asked for each one, and they
+    would push the changes out of the close-out (task 6997)."""
     n = max(1, min(int(limit), SENT_ROWS_MAX))
     async with tenant_session(org) as db:
         rows = (await db.execute(text(_SENT_ROWS_SQL), {
@@ -452,6 +465,14 @@ async def pushes_counted(db: Any, member: str, *, kind: str, local_date: date,
     return int((await db.execute(text(_PUSHES_COUNTED_SQL), {
         "m": member, "k": kind, "d": local_date, "self": self_id, "mail": mail,
         "lease": PUSH_LEASE_S})).scalar() or 0)
+
+
+async def mail_pushes_taken(db: Any, member: str, *, local_date: date, key: str) -> int:
+    """How many pushes of email rules *member* has on *local_date*, sent or
+    planned, without the one of *key*. ``mail_push.plan`` reads it, so the
+    History of a rule can say that the cap held a mail."""
+    return int((await db.execute(text(_MAIL_TAKEN_SQL), {
+        "m": member, "d": local_date, "key": key})).scalar() or 0)
 
 
 async def planned_pushes(org: str, *, limit: int) -> list[tuple[str, str]]:

@@ -748,7 +748,11 @@ of org A is invisible in org B (R8). The same key records one request.
 - **One push for each rule and mail.** The key is `mail:<message id>:<rule id>`.
 - **Its own count.** A member gets 30 mail pushes a day at most. They never use the budget of the agent questions, and the agent questions never use theirs.
 - **Quiet hours hold.** A mail that arrives in quiet hours sends nothing, and History says so.
-- **History says why** when push is off or no device takes it.
+- **An old mail never rings.** A mail that arrived more than four hours ago sends nothing. So a manual run, or a mailbox that signs in again, never rings the phone for a backlog.
+- **Only your own mailbox.** A shared mailbox sends no push, because its `user_id` is a record and gives no access (D-SM-3).
+- **History says why** when push is off, no device takes it, the mail is old or the daily count is full.
+- **No rule that cannot ring saves in silence.** The rule generator and the chat use a channel that can deliver. When none can, nothing saves. The member then reads which step comes first.
+- **The evening close-out leaves these pushes out.** They would push the changes of the day off the list.
 - **The flag** is `PUSH_INTERRUPTS_ORGS`, the flag of the other interrupt pushes.
 
 **A one-time wish is a rule, not a workflow.** "Tell me when the bank replies" becomes a rule that turns itself off after its first match, with an end date. That is the next slice. A workflow starts only when a step reaches another app (D238.1).

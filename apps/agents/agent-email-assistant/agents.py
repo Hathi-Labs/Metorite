@@ -6233,6 +6233,32 @@ def _rule_card_fits(listing: str) -> bool:
     return len(listing) <= _CARD_CONTEXT_LIMIT
 
 
+async def _notify_not_ready(actions: Any, unchanged: str) -> str | None:
+    """Why a new "Notify me" cannot reach the member yet, or None (task 6997).
+
+    A rule that can never ring must not save in silence. A gateway that gives
+    no answer blocks nothing: History then says why a mail did not ring."""
+    wanted = {"push" if str(a.get("label") or "").strip().lower() == "push" else "whatsapp"
+              for a in actions or [] if a.get("type") == "NOTIFY_ME"}
+    if not wanted:
+        return None
+    try:
+        got = await _get("/email/rules/notify-channels")
+    except GatewayError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    if "push" in wanted and got.get("push_device") is False:
+        if got.get("push_available") is False:
+            return f"{unchanged} Notifications are not on for this organization yet."
+        return (f"{unchanged} Tell the user to turn on notifications in My Profile first, on "
+                "the phone or browser that they use. Then create the rule again.")
+    if "whatsapp" in wanted and got.get("linked") is False:
+        return (f"{unchanged} Tell the user to link WhatsApp in My Profile first. Or offer "
+                "a notification on the phone or browser: label \"push\".")
+    return None
+
+
 async def _inward_rule_card(
     title: str, detail: str, act: str, rules: list[dict[str, Any]],
     *, widens: bool = False, changes: list[str] | None = None,
@@ -6584,6 +6610,9 @@ async def create_rule(
         "actions": actions,
     }
     unchanged = f"The rule '{name}' was not created."
+    refusal = await _notify_not_ready(actions, unchanged)
+    if refusal:
+        return refusal
     refusal = await _outward_rule_refusal(
         "Create a rule that sends mail out of the mailbox?", [rule], unchanged,
     )
@@ -6932,8 +6961,10 @@ async def update_rule(
         automated: true = act automatically; false = propose for approval.
         run_on_threads: also act on replies in a thread, not only new mail.
         add_action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
-                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD.
+                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD | NOTIFY_ME.
         add_action_label: label/folder for an added LABEL / MOVE_FOLDER action.
+            For NOTIFY_ME: "push" for a notification ("notify me"), or
+            "normal" or "urgent" for WhatsApp.
         remove_action_types: remove each action of these types, e.g. ["ARCHIVE"].
         actions: the WHOLE new action list, which replaces every action. Each
             item is {type, label?, delay_minutes?, label_ai?}. Use it to change
@@ -7037,6 +7068,13 @@ async def update_rule(
     # model to pause a rule that warns the member (a NOTIFY_ME alert).
     pause_only = _pause_asks_no_card(enabled, widens)
     unchanged = f"The rule '{rule.get('name')}' was not changed."
+    if add_action_type or actions is not None:
+        had = {str(a.get("label") or "") for a in old_actions if a.get("type") == "NOTIFY_ME"}
+        refusal = await _notify_not_ready(
+            [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
+            unchanged)
+        if refusal:
+            return refusal
     carded = False
     # A change that removes the last outward action asks the inward card,
     # because the outward card asks nothing for a rule that sends nothing.

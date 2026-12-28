@@ -19,7 +19,10 @@ the budget: ``outbox.pushes_counted`` counts the keys that start ``mail:``
 apart. :data:`DAILY_CAP` holds the mail pushes of one member and one day.
 
 **What the plan refuses.** Each refusal raises :class:`CannotNotify`, so the
-History of the rule shows the reason: push is off, no device, quiet hours.
+History of the rule shows the reason: push is off, no device, quiet hours, an
+old mail, a mailbox that the member does not own alone, or the daily cap. A
+mail is old when it arrived more than ``INTERRUPT_TTL_S`` ago, so a manual run
+or a reconnected mailbox never rings the phone for a backlog.
 
 **What the send reads again.** The mail must still exist in a mailbox of the
 member of the row. Else nothing goes, so a subject never reaches another
@@ -56,16 +59,21 @@ KEY_PREFIX = "mail:"
 DAILY_CAP = 30
 
 OFF = "Notifications are not on for this mailbox owner yet"
-NO_DEVICE = "Turn on notifications on your phone or browser first"
+NO_DEVICE = "Turn on notifications in My Profile, on the phone or browser that you use"
 QUIET = "No notification was sent, because it is your quiet hours"
+OLD = "No notification was sent, because the email arrived hours ago"
+NOT_YOURS = "No notification was sent, because this is not your own mailbox"
+CAPPED = f"No notification was sent, because you had {DAILY_CAP} email notifications today"
 
-#: The mail, only while the member of the row owns its mailbox. RLS binds the
-#: tenant too.
+#: The mail, only while the member of the row owns its mailbox. ``user_id`` of
+#: a shared mailbox is a record and gives no access (D-SM-3), so a shared one
+#: never matches. RLS binds the tenant too.
 _MAIL_SQL = (
     "SELECT em.id::text AS id, em.account_id::text AS account_id, em.subject, "
-    "em.from_address FROM email_messages em "
+    "em.from_address, em.received_at FROM email_messages em "
     "JOIN email_accounts ea ON ea.id = em.account_id "
     "WHERE em.id = CAST(:id AS uuid) AND lower(ea.user_id) = lower(:m) "
+    "AND ea.shared_since IS NULL "
     "AND em.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 )
 
@@ -129,9 +137,27 @@ async def plan(org: str, member: str, *, message_id: str, rule_id: str) -> str |
         day = await member_day(db, email)
         if push_channel.quiet_blocks(KIND, day, at):
             raise CannotNotify(QUIET)
+        mail = (await db.execute(text(_MAIL_SQL), {"id": message_id, "m": email})).first()
+        if mail is None:
+            raise CannotNotify(NOT_YOURS)
+        if _is_old(mail.received_at, at):
+            raise CannotNotify(OLD)
+        key, local = dedupe_key(message_id, rule_id), day.feed_day(at)
+        if await outbox.mail_pushes_taken(db, email, local_date=local, key=key) >= DAILY_CAP:
+            raise CannotNotify(CAPPED)
         return await outbox.plan_push(
             db, email, kind=KIND, signal_ids=[f"email:{message_id}"],
-            key=dedupe_key(message_id, rule_id), body=BODY, local_date=day.feed_day(at))
+            key=key, body=BODY, local_date=local)
+
+
+def _is_old(received: Any, at: datetime) -> bool:
+    """True when the mail arrived longer ago than a push lives. A mail with no
+    time is never old."""
+    if not isinstance(received, datetime):
+        return False
+    if received.tzinfo is None:
+        received = received.replace(tzinfo=UTC)
+    return (at - received).total_seconds() > push_message.INTERRUPT_TTL_S
 
 
 def _sender(value: Any) -> str:
