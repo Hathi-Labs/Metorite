@@ -8268,7 +8268,9 @@ expanding a real deployment key's capability set beyond `{resolve}`** (§8 gate
 to the public internet; the capability growth (`{resolve, provision}`) is
 (f)'s issuance class applied to a wider credential and is CP-2c's proposed
 answer to D43-2's open sub-question. Building the flow against fixtures,
-minting wide keys in tests and fencing both flag positions is agent-safe ·
+minting wide keys in tests and fencing both flag positions is agent-safe.
+The capability `domain_join` is the same class (SGN-4b, `signin_and_joining.md`
+§4.4). The owner adds it by hand to a live key, and the demo of SGN-4 needs it ·
 **(i) the `decide` vendor: TypeSafe, directly or through AI/ML API — the
 account, its live key, and the first real tenant content sent to it** (§8 gate
 9, **new 2026-09-23 with CP-13**, D75, **widened 2026-09-24 by CP-13h**, D75
