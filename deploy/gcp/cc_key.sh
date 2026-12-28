@@ -96,9 +96,10 @@ esac
 # door_redeem as absent, as it does for provision.
 ticket="$(md_key instance/attributes/aroh-operator-ticket)" || exit 1
 case "${ticket:-off}" in
-  off) ;;
   report|require) CC_KEY_CAPS="$CC_KEY_CAPS,door_redeem" ;;
-  *) fail "aroh-operator-ticket must be off, report or require" ;;
+  # Any other word gives nothing. A stop here would drop the AI arm of the box,
+  # and render_env.sh already stops the release for a wrong word.
+  *) ;;
 esac
 label="$(deployment_label)" || exit 1
 key_org="$(md_key instance/attributes/aroh-cc-key-org)" || exit 1

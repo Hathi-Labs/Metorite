@@ -45,7 +45,7 @@ def test_infra_refuses_a_wrong_word_and_a_mode_with_no_box_key(
 @needs_bash
 @pytest.mark.parametrize(("key", "want"), [
     ("", "[base]"), ("off", "[base]"), ("report", "[base,door_redeem]"),
-    ("require", "[base,door_redeem]"), ("on", "FAIL")])
+    ("require", "[base,door_redeem]"), ("on", "[base]"), ("REQUIRE", "[base]")])
 def test_the_box_key_can_redeem_only_while_the_mode_is_not_off(key: str, want: str) -> None:
     text = _read(GCP / "cc_key.sh")
     assert "door_redeem" not in next(
