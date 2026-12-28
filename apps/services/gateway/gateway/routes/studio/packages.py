@@ -2365,7 +2365,7 @@ async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
     history = await store.copy_history(db, pid, skip=version.version)
-    return await asyncio.to_thread(app_exports.newly_open, [was, *await _manifests_of(db, user, pid, moved)], manifest, history, levels)
+    return await asyncio.to_thread(app_exports.newly_open, was, await _manifests_of(db, user, pid, moved), manifest, history, levels)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
