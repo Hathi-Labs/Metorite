@@ -20249,6 +20249,8 @@ body that it read. So two saves at the same time can undo each other.
 - With no stored row, each other setting gets the default that the GET answers.
 - One `INSERT ... ON CONFLICT` does this, so two first saves at the same time keep both changes.
 - An unknown name gives 422. A name whose value is not in the body gives 422.
+- `insights_enabled` with no `insights_choice` gives 422, because the PUT would not write it.
+- A failed reply-rule sync rolls back to a savepoint, so the settings stay stored.
 - `follow_up_awaiting_days` and its old alias `follow_up_days` change together.
 - A choice marker counts only when `changed` names its setting.
 - The answer carries the stored settings with each key of the GET.
@@ -20261,6 +20263,8 @@ body that it read. So two saves at the same time can undo each other.
 - The page uses an answer only for the mailbox that it came from. No queue holds a save.
 - After a refused save, the page reads the settings again, and shows the value of the server.
 - For an error with no status or a 5xx, the page says "We could not confirm the change. Load the page again."
+- A form that stays open names again what it could not confirm. A generated writing style counts as stored.
+- A chat tool never says "not changed" after a 5xx or a lost answer.
 
 **Not closed.** Two saves of the same setting can answer in the other order from the one that the
 server stored. The page then shows the value of the newer save until the next load.

@@ -132,11 +132,14 @@ OWNER_FILES: dict[str, str] = {
 #: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
 #: Task 6954 (2026-12-27): ``update_assistant_settings`` and
 #: ``apply_settings_to_mailboxes`` name the changed settings in the PUT body.
-#: No answer changed, so both stay as they were classified.
+#: No answer changed, so both stay as they were classified. The review of that
+#: task added fixed words for a save with no clear end: a line of
+#: ``apply_settings_to_mailboxes`` that names the member's own mailbox, and the
+#: detail of ``_patch_settings``. No outside text reaches either answer.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
-            "5d946de18d3b7e54bf17e69631d4c7fa9671af4a24a936fc8a893ca95ead7d97",
+            "f0a2748e75e28417cd665746d124d784815eeb14214616302ca0b6d952279dd5",
         (EA, "bulk_manage_inbox"):
             "b1e82e8bbdc3af9a8bafd75d3c461722868d765ea5b0f7ea262de1defceb6138",
         (EA, "cancel_scheduled_send"):
@@ -166,11 +169,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
-            "97c4a7b540c200ce753679667983ae4950a511902860c807442b385d9b354839",
+            "d8a9b4ff58170f9344e890a52f72a59915ce35032ed1a7ed3bbed6c977ba7748",
     },
     (3, 13): {
         (EA, "apply_settings_to_mailboxes"):
-            "451a41e193e666f87e6f4d53ce8c32a2ec2fe29aafda73173dcc84a96ac61398",
+            "c5300e2bbcb1d6b09603f4547ed8083b174263ad62aae6d37a29c33fed4bd206",
         (EA, "bulk_manage_inbox"):
             "3b03c9fe05cb96d0ca0a6663eb4cb37fd1a89b6514488de231ec710410732158",
         (EA, "cancel_scheduled_send"):
@@ -200,7 +203,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):
-            "baeb3351dc03e9f8b7de4127d64f012fa6dbcc26f734ca18da3a364a69cbeb79",
+            "6eaa9b5c505f52e0c01664995de9cd28da42c1e9307ff410af65632ca0453e54",
     },
 }
 

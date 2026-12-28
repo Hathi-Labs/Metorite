@@ -327,13 +327,16 @@ class AssistantSettingsModel(BaseModel):
 
     @model_validator(mode="after")
     def _changed_names_are_in_the_body(self) -> AssistantSettingsModel:
-        """422 for a name that is no setting, and for a named setting with no
-        value in the body: its model default must never be stored."""
+        """422 for a name that is no setting, for a named setting with no
+        value in the body (its model default must never be stored), and for
+        ``insights_enabled`` with no marker, which the PUT would not write."""
         named = set(self.changed or ())
         if unknown := sorted(named - _SETTABLE):
             raise ValueError(f"changed names an unknown setting: {', '.join(unknown)}")
         if missing := sorted(named - self.model_fields_set):
             raise ValueError(f"changed names a setting with no value: {', '.join(missing)}")
+        if "insights_enabled" in named and not self.insights_choice:
+            raise ValueError("changed names insights_enabled, so it needs insights_choice")
         return self
 
 
@@ -575,8 +578,11 @@ async def _sync_drafts(db: Any, account_id: str, enabled: bool) -> None:
         from gateway.routes.email.automation.rules import (  # noqa: PLC0415
             sync_draft_reply_action,
         )
-        # The wrapper's exit commit lands any action change this makes.
-        await sync_draft_reply_action(db, account_id, enabled)
+        # The wrapper's exit commit lands any action change this makes. A
+        # failed statement aborts its transaction, so the savepoint keeps the
+        # settings of this save (task 6954 review F2).
+        async with db.begin_nested():
+            await sync_draft_reply_action(db, account_id, enabled)
     except Exception as exc:  # noqa: BLE001 — best-effort; the settings save must not fail over it
         _log.warning("email.draft_replies_sync_failed",
                      account_id=account_id, error=str(exc)[:200])

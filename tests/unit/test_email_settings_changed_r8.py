@@ -316,3 +316,27 @@ async def test_r8_a_first_save_stores_the_defaults_of_the_get(
         stored = _stored(p, box.aid)
         assert stored["draft_replies"] is True
         assert [stored[c] for c in ("signature", "writing_style", "personal_instructions")] == ["", "", ""]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("changed", [["about"], None], ids=["changed", "whole-body"])
+async def test_r8_a_failed_rule_sync_keeps_the_settings(
+    promoted, app_engine, monkeypatch, changed,  # noqa: F811
+) -> None:
+    """A failed SQL statement aborts its transaction. The savepoint keeps the
+    upsert, so the answer never says "saved" over a rollback."""
+    p = promoted
+    ran = []
+
+    async def _fails(db, account_id, enabled):
+        ran.append(account_id)
+        await db.execute(text("SELECT 1 / 0"))
+
+    async with _mailbox(p) as box:
+        _store(p, box.aid, about="old")
+        body = await _read(box)
+        monkeypatch.setattr(rules, "sync_draft_reply_action", _fails)
+        answer = await _save(box, body, changed, about="new")
+        assert ran == [box.aid]
+        assert _stored(p, box.aid)["about"] == "new"
+        assert answer["about"] == "new"
