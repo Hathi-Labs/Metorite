@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -5148,7 +5149,8 @@ def lock_staff_list(conn: Connection) -> None:
     So two admins who demote each other at once would both pass.
 
     ⚠️ **The order, for each writer of an ``operator`` row:** this lock first,
-    then the row ``FOR UPDATE``, then the sessions. Read the writer and the old
+    then the row ``FOR NO KEY UPDATE``, then the sessions. The write of a scope
+    goes on with the customers (:func:`lock_customers`) and then the links. Read the writer and the old
     role AFTER this lock. It ends with the transaction, and it takes no other
     lock. A sign-in takes it only for the first row of an empty list.
     """
@@ -5345,7 +5347,8 @@ def operator_by_id(
     row = (
         conn.execute(
             text(
-                "SELECT id, email, role, status, directory_subject, created_at "
+                "SELECT id, email, role, status, directory_subject, created_at, "
+                "customer_scope, named_usage "
                 "FROM operator WHERE id = CAST(:id AS UUID)"
                 + (" FOR NO KEY UPDATE" if for_update else "")
             ),
@@ -5410,6 +5413,141 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 
 
 # ── Operator elevation (CP-12e) ─────────────────────────────────────────────
+
+
+# ── The customers of a person (OPC-ID-9b, task 7018) ────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.4.
+
+#: Does the person *op* hold the customer *o*? One text for each reader.
+_IN_SCOPE_SQL = (
+    "(op.customer_scope = 'all' OR EXISTS (SELECT 1 FROM operator_customer c "
+    "WHERE c.operator_id = op.id AND c.organization_id = o.id))"
+)
+
+
+def organization_in_scope(
+    conn: Connection, *, slug: str, operator_id: str | None
+) -> dict[str, Any] | None:
+    """The customer of *slug*, and ``in_scope`` for this person. ONE statement, so
+    no change can come between the two answers.
+
+    ``None`` for *operator_id* means that no scope binds: the flag is off, or the
+    call has the shared key. A person whose row is gone holds nothing.
+    """
+    if operator_id is None:
+        sql = "SELECT id, TRUE AS in_scope FROM organization WHERE slug = :slug"
+    else:
+        sql = (
+            f"SELECT o.id, COALESCE((SELECT {_IN_SCOPE_SQL} FROM operator op "
+            "WHERE op.id = CAST(:op AS UUID)), FALSE) AS in_scope "
+            "FROM organization o WHERE o.slug = :slug"
+        )
+    row = conn.execute(text(sql), {"slug": slug, "op": operator_id}).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_customer_scope(conn: Connection, operator_id: str) -> str | None:
+    """``all`` or ``assigned``, or ``None`` when no such person exists."""
+    return conn.execute(
+        text("SELECT customer_scope FROM operator WHERE id = CAST(:id AS UUID)"),
+        {"id": operator_id},
+    ).scalar()
+
+
+def operator_customers(conn: Connection, operator_id: str) -> list[dict[str, Any]]:
+    """The customers that this person was given, by name. Empty with ``all``."""
+    rows = conn.execute(
+        text(
+            "SELECT o.id, o.slug, o.name FROM operator_customer c "
+            "JOIN organization o ON o.id = c.organization_id "
+            "WHERE c.operator_id = CAST(:id AS UUID) ORDER BY o.name, o.slug"
+        ),
+        {"id": operator_id},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def lock_customers(conn: Connection, slugs: Collection[str]) -> list[dict[str, Any]]:
+    """The customers of *slugs*, held ``FOR SHARE`` until the commit.
+
+    Two holders pass each other. The purge of a customer does not: it takes the
+    same row ``FOR NO KEY UPDATE`` before its deletes. ``FOR KEY SHARE`` lets it pass. ⚠️ The order of the id is the
+    order of the locks. A slug that a purge took away during the wait is no longer
+    in the answer, because Postgres reads the row again after the lock.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT id, slug FROM organization WHERE slug = ANY(CAST(:slugs AS text[])) "
+            "ORDER BY id FOR SHARE"
+        ),
+        {"slugs": sorted(slugs)},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def operator_set_scope(
+    conn: Connection,
+    *,
+    operator_id: str,
+    scope: str,
+    organization_ids: Collection[str],
+    added_by: str | None,
+) -> None:
+    """Write the scope and make the links equal to *organization_ids*.
+
+    ⚠️ The caller holds the staff list, the row of the person and each customer.
+    A link that stays keeps the person who added it.
+    """
+    ids = sorted(organization_ids)
+    conn.execute(
+        text(
+            "UPDATE operator SET customer_scope = :scope, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "scope": scope},
+    )
+    conn.execute(
+        text(
+            "DELETE FROM operator_customer WHERE operator_id = CAST(:id AS UUID) "
+            "AND organization_id <> ALL(CAST(:ids AS uuid[]))"
+        ),
+        {"id": operator_id, "ids": ids},
+    )
+    conn.execute(
+        text(
+            "INSERT INTO operator_customer (operator_id, organization_id, added_by) "
+            "SELECT CAST(:id AS UUID), o, CAST(:by AS UUID) "
+            "FROM unnest(CAST(:ids AS uuid[])) AS o ON CONFLICT DO NOTHING"
+        ),
+        {"id": operator_id, "ids": ids, "by": added_by},
+    )
+
+
+def operator_set_named_usage(conn: Connection, *, operator_id: str, allowed: bool) -> None:
+    """Give or take the right to read the named use of a customer."""
+    conn.execute(
+        text(
+            "UPDATE operator SET named_usage = :allowed, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "allowed": allowed},
+    )
+
+
+def operator_named_usage(
+    conn: Connection, *, operator_id: str, organization_id: str
+) -> dict[str, Any] | None:
+    """What ``operators.named_usage_allowed`` judges, in one read."""
+    row = conn.execute(
+        text(
+            f"SELECT op.role, op.status, op.named_usage, {_IN_SCOPE_SQL} AS in_scope "
+            "FROM operator op JOIN organization o ON o.id = CAST(:org AS UUID) "
+            "WHERE op.id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "org": organization_id},
+    ).mappings().first()
+    return dict(row) if row else None
 
 
 def operator_elevation_open(
