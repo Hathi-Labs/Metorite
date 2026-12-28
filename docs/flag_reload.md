@@ -2862,8 +2862,8 @@ an open object of a published app.
 
 For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
 
-⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
-agent then names what the publish opened. Until then, that agent does not see it.
+⚠️ **SHARE-2c-2d must be on each box too.** It is built (task 6729). The answer of `studio_publish`
+to an outside agent names what the publish opened. An older box leaves the lists out.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
