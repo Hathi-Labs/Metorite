@@ -155,3 +155,23 @@ def test_a_repeat_after_a_new_setting_changes_nothing(create, db, monkeypatch):
     monkeypatch.setenv(ENDS_ON, in_days(90).isoformat())
     create(slug)
     assert start_of(db, slug) == before
+
+
+def test_a_create_that_resumes_an_old_company_keeps_its_start(create, db, monkeypatch):
+    """With no run row, the repeat goes past the early return and reaches the SQL."""
+    from sqlalchemy import text
+
+    monkeypatch.setenv(CREDITS, "0")
+    slug = create()
+    before = start_of(db, slug)
+    assert before[1] == 0
+    with db.begin() as c:
+        gone = c.execute(
+            text("DELETE FROM provisioning_run WHERE idempotency_key = :k"),
+            {"k": f"provision:{slug}"},
+        )
+        assert gone.rowcount == 1
+    monkeypatch.setenv(CREDITS, "5000")
+    monkeypatch.setenv(ENDS_ON, in_days(90).isoformat())
+    create(slug)
+    assert start_of(db, slug) == before
