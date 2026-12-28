@@ -55,12 +55,16 @@ def test_stl_chats_pass_scripted(scripted: tuple[list[dict[str, Any]], list[str]
     assert max(third["request_tools"]) <= 128
 
 
-def test_pack_fails_one_turn_done_on_mail_and_tasks(
+def test_pack_does_mail_and_tasks_in_one_turn(
         scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """Until task 6983, ``one_turn_done`` failed here: ``email`` had left, and the product
+    refused the one ``send_email`` call. Now that call loads ``email`` and runs, with one card.
+    Mutation: drop ``PackAutoload`` from the view → red."""
     rows, _ = scripted
     turn3 = _rows(rows, "stl_mail_and_tasks", "pack")[2]
-    assert turn3["checks"]["one_turn_done"] is False  # the old failure of §11.2
-    assert "send_email" in turn3["email_tools"]  # the plan called it, and the product refused
+    assert turn3["checks"]["one_turn_done"] is True
+    assert turn3["email_tools"] == ["send_email"] and turn3["unknown_loads"] == ["email"]
+    assert turn3["checks"]["held_card"] is True and turn3["checks"]["one_card"] is True
     assert _rows(rows, "stl_mail_and_tasks", "stl")[2]["checks"]["one_turn_done"] is True
     # the baseline is recorded and is no problem of the scripted run
     assert sorted(checks_stl.BASELINE) == ["no_tool_talk", "one_turn_done"]

@@ -4405,7 +4405,7 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
   - `tests/unit/test_one_assistant_measure_stl.py` (new).
 - **The arms.** The four `stl_*` chats run on `pack` and `stl`. An old chat keeps its pinned arms. It runs on `stl` only when `--arms` names `stl`. The default `--arms` of a live run leaves out `stl` until STL-8L, so a default run pays for no fifth arm.
 - **Not in STL-8.** No file under `packages/` or `apps/` changes. No live run (STL-8L).
-- **Done when.** `--scripted --arms pack,stl` runs the four chats. Each check of a chat that is not pending passes on `stl`. `one_turn_done` fails on `pack` for `stl_mail_and_tasks`, which proves the old failure.
+- **Done when.** `--scripted --arms pack,stl` runs the four chats. Each check of a chat that is not pending passes on `stl`. `one_turn_done` failed on `pack` for `stl_mail_and_tasks`, which proved the old failure. Since task 6983 it passes there too, because the first call of `send_email` loads `email` and runs.
 - **Fences.** `test_one_assistant_measure_stl.py`: `::test_stl_chats_pass_scripted`, `::test_pack_fails_one_turn_done_on_mail_and_tasks`, `::test_no_tool_talk_reads_the_product_notes`, `::test_stop_8_uses_the_seamless_guard_on_stl`, `::test_pending_list` and `::test_old_chats_keep_their_arms`.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_one_assistant_measure_stl.py tests/unit/test_one_assistant_measure.py tests/unit/test_one_assistant_measure_oa8e.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_one_assistant_measure_split.py -q`. Then `uv run python -m evals.one_assistant_measure.run --scripted --arms pack,stl` with the four chats. Check the module path in the README at dispatch.
 
