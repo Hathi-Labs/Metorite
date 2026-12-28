@@ -1139,7 +1139,7 @@ A screen that hides a customer is not a control. The server does each check.
 | `POST /orgs/provision` | Refused with 403, before any read. Only a person with the scope `all` makes a customer |
 | `POST /registry/orgs` and `POST /registry/providers/health` | Only a box may ask. Each staff person gets 400, as today |
 | `GET /orgs/scope` | The own scope and the own customers. With a customer: 200, or the same 404 |
-| `POST /orgs/clean-start` (task 7048, not built) | It takes a list of customers. It finds each one through `_org_id` first. One customer outside gives 404, and the route writes nothing |
+| `POST /orgs/clean-start` (task 7048) | Refused with 403 before the list is read, for the preview and for the own customer too. It is an act for the whole fleet, so its class is `global`. **Part B:** keep that class, and hide the link and the page from a person with the scope `assigned`. Today the 403 of `GET /orgs` hides them |
 | A route with an optional customer, and no customer sent | Refused with 403. The act is for all customers |
 | `GET /orgs`, search, the list of own-key credentials | The SQL joins the link table. The list holds only the assigned customers |
 | `GET /activity` | Only rows of an assigned customer, and the own acts that name no customer. **An act on a customer outside the scope is hidden, also when it is an own act.** With a customer outside: the blank page of an unknown customer. In part A, with no customer: 403 |
