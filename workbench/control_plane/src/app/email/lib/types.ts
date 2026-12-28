@@ -817,6 +817,12 @@ export interface AssistantSettings {
   /** Read-only: the account's own email domain, always treated as internal.
    *  Returned by GET/PUT for display; never sent back to change it. */
   own_domain?: string;
+  /** Insights for this mailbox (D-EM-76: ON unless a member chose OFF). Only
+   *  `insightsChoiceBody` changes it. */
+  insights_enabled?: boolean;
+  /** Read-only (task 6933): true when Insights exists for the organization.
+   *  Anything else hides the switch. */
+  insights_available?: boolean;
 }
 
 /**
@@ -825,7 +831,12 @@ export interface AssistantSettings {
  * the choice. Only `autoRunChoiceBody` (`lib/assistantSettings.ts`) sets it,
  * and no answer carries it.
  */
-export type AssistantSettingsSave = AssistantSettings & { auto_run_choice?: true };
+export type AssistantSettingsSave = AssistantSettings & {
+  auto_run_choice?: true;
+  /** The same marker for the Insights switch (task 6933). Only
+   *  `insightsChoiceBody` sets it. */
+  insights_choice?: true;
+};
 
 export type DraftConfidence = "ALL_EMAILS" | "STANDARD" | "HIGH_CONFIDENCE";
 

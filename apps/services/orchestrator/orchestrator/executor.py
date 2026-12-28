@@ -4498,6 +4498,12 @@ async def _run_sub_agent_streaming(
     _worker_refused = _worker_refusal(agent_name)
     if _worker_refused is not None:
         return _worker_refused
+    # RSA-3 rows C and D: a run with no pack record, such as a shared room, starts no
+    # retired specialist. The consult answers, on the parent's frame.
+    from orchestrator.consult import retired_handoff
+    _retired = await retired_handoff(agent_name, message_str)
+    if _retired is not None:
+        return _retired
     settings = get_settings()
     # WS-67 OA-1 and OA-2: the member's own words, verbatim, and the reply
     # rules (quoted or inferred) head every delegated task. The executor adds

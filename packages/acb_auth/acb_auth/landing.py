@@ -21,7 +21,9 @@ Case   The person                  The landing
 1      active row, seat            the company opens
 2      invited row, seat           the row becomes active, the company opens
 3      active or invited, no seat  refuse, the row does not change. "No seat"
-                                   is a 409, or an answer that gave none
+                                   is a 409, or an answer that gave none. The
+                                   409 gives ``seat-waiting`` for an org in
+                                   ``SEAT_WAITING_ORGS`` (SGN-7)
 4      suspended row               a session with no company, no seat step
 5      removed row                 a session with no company, no seat step
 7      no row, sign-up open        a session with no company
@@ -52,9 +54,12 @@ from acb_auth.access import (
 )
 from acb_auth.console_resolve import (
     CONSOLE_UNAVAILABLE,
+    SEAT_WAITING,
+    ResolveDecision,
     is_wired,
     resolve_for_signin,
 )
+from acb_auth.seat_waiting import clear_waiting, record_waiting, seat_waiting_allowed
 
 __all__ = [
     "LANDING_OFF",
@@ -149,6 +154,21 @@ def _refused(code: str | None, source: str) -> Landing:
     )
 
 
+async def _refused_member(
+    email: str, person: PersonRow, decision: ResolveDecision
+) -> Landing:
+    """The refusal of a member whom the Console did not admit (case 3).
+
+    🔴 The waiting card says that the admin can see the person. So the row comes
+    first, and with no row the honest answer is an outage (SGN-7).
+    """
+    if decision.code == SEAT_WAITING and not await record_waiting(
+        email=email, org_id=person.org_id,
+    ):
+        return _refused(CONSOLE_UNAVAILABLE, "waiting-write-failed")
+    return _refused(decision.code, decision.source)
+
+
 async def _made_active(email: str, person: PersonRow) -> bool:
     """Is the admitted person active on both tables that a request reads?
 
@@ -225,21 +245,26 @@ async def resolve_landing(
             return _refused(CONSOLE_UNAVAILABLE, "unknown-status")
 
         source = "tenant-row"
+        # SGN-7. The org is the org of the person row, never request input.
+        waits = seat_waiting_allowed(person.org_id)
         if wired:
             decision = await resolve_for_signin(
                 email, display_name, tenant_org_id=person.org_id, require_seat=True,
+                tell_seat_cap=waits,
             )
             if not decision.admit:
                 # 🔴 ``signup_eligible`` stays False here. The Console may list
                 # no org for a person who holds a tenant row. An org-less
                 # session would then open the company with no seat, because the
                 # gateway gates on the tenant row only.
-                return _refused(decision.code, decision.source)
+                return await _refused_member(email, person, decision)
             source = decision.source
 
         if not await _made_active(email, person):
             _log.error("signin.landing_promotion_failed", org=person.org_id)
             return _refused(CONSOLE_UNAVAILABLE, "promotion-failed")
+        if waits:
+            await clear_waiting(email=email, org_id=person.org_id)
         return Landing(LandingCase.OPEN, admit=True, source=source)
     except PersonReadFailed as exc:
         _log.error("signin.landing_read_failed", error=str(exc)[:200])

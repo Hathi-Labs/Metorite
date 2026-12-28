@@ -721,6 +721,7 @@
       "tests/unit/test_sandbox_door_timeline_mail_r8.py",
       "tests/unit/test_sandbox_metering.py",
       "tests/unit/test_seat_admin_proxy_route.py",
+      "tests/unit/test_seat_waiting_r8.py",
       "tests/unit/test_semantic_refusal_r8.py",
       "tests/unit/test_sent_record_r8.py",
       "tests/unit/test_sequence_merge_r8.py",
