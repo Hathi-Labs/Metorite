@@ -156,7 +156,8 @@ describe("the chrome (operator_console_redesign.md §4.4)", () => {
     expect(RULES.match(/\n\s*html\s*\{[^}]*\}/)?.[0]).toContain("background: var(--bg)");
     // Each stop of the wash is the one token, so no second hue comes in.
     const wash = RULES.match(/body::before\s*\{[^}]*\}/)![0];
-    expect(wash.match(/gradient\([^;]*?\)/g)!.every((g) => g.includes("var(--wash)"))).toBe(true);
+    expect(wash.match(/gradient\(/g)).toHaveLength(2);
+    expect(new Set(wash.match(/var\(--[\w-]+\)|#[0-9a-f]{3,8}\b|(?:rgb|hsl|color-mix|oklch)\w*\(/gi))).toEqual(new Set(["var(--wash)"]));
     expect(RULES).toMatch(/--wash: color-mix\(in srgb, var\(--accent\) \d+%, transparent\)/);
   });
 

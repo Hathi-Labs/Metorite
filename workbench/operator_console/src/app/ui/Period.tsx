@@ -36,7 +36,7 @@ export function Period({
         <nav aria-label="Period">{LAST.map(link)}</nav>
         <details>
           <summary data-on={other ? "" : undefined}>
-            {other ?? "More"}
+            <span>{other ?? "More"}</span>
             <Icon name="more" />
           </summary>
           <div className={s.menu}>

@@ -73,21 +73,23 @@ function sinceOf(use: PeopleUse, people: People, first: string): string | null {
 export const knownSince = (use: PeopleUse, range: UsageRange, today: string): string | null =>
   sinceOf(use, use.people, range.from ?? daysBefore(today, range.days - 1));
 
-/** The figures of one window, or null when it has no known day. */
-export function totals(use: PeopleUse): Totals | null {
+/** The figures of one window, or null when it has no known day. A day that has
+ *  not come yet is no part of the average. */
+export function totals(use: PeopleUse, today: string): Totals | null {
   if (use.people === null) return null;
+  const days = use.days.filter((d) => d.day <= today);
   const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
   return {
     people: use.people,
-    perDay: use.days.length ? sum(use.days.map((d) => d.people)) / use.days.length : 0,
+    perDay: days.length ? sum(days.map((d) => d.people)) / days.length : 0,
     calls: sum(use.modules.map((m) => m.calls)),
   };
 }
 
 /** 🔴 The window before counts only when each day of it is known. A part of a
  *  window would show a growth that did not happen. */
-export const totalsBefore = (use: PeopleUse | null, from: string): Totals | null =>
-  use === null || (use.knownFrom !== null && use.knownFrom > from) ? null : totals(use);
+export const totalsBefore = (use: PeopleUse | null, from: string, today: string): Totals | null =>
+  use === null || (use.knownFrom !== null && use.knownFrom > from) ? null : totals(use, today);
 
 export type Figure = {
   key: keyof Totals;
@@ -103,8 +105,9 @@ const whole = (n: number): string => n.toLocaleString("en-IN", { maximumFraction
 const average = (n: number): string => n.toLocaleString("en-IN", { maximumFractionDigits: n < 10 ? 1 : 0 });
 
 /** The three figures of the period, each with its count of the period before. */
-export function figures(use: PeopleUse, days: number): Figure[] {
-  const now = totals(use);
+export function figures(use: PeopleUse, range: UsageRange, today: string): Figure[] {
+  const now = totals(use, today);
+  const open = range.to === null || range.to >= today ? ". Today is not over" : "";
   const make = (key: keyof Totals, label: string, tip: string, show: (n: number) => string): Figure => {
     const was = now && use.before ? use.before[key] : null;
     const [a, b] = [now ? show(now[key]) : "Not known", was === null ? null : show(was)];
@@ -120,7 +123,7 @@ export function figures(use: PeopleUse, days: number): Figure[] {
               // The words decide, so "5.6, was 5.6" never shows an arrow.
               way: a === b ? "same" : now[key] > was ? "up" : "down",
               words: a === b ? "Same as before" : `was ${b}`,
-              tip: `The ${days} days before: ${b}. Today is not over`,
+              tip: `The ${range.days} days before: ${b}${open}`,
             },
     };
   };
