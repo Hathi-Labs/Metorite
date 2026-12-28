@@ -878,6 +878,31 @@ async def test_15_the_delete_of_a_chat_clears_the_media_of_its_rows(fb) -> None:
     assert _rows(fb)[0].media is None and _on_disk(fb) == []
 
 
+async def test_15_the_purge_of_a_member_clears_the_media_of_their_rows(fb, monkeypatch) -> None:
+    from acb_common.db import tenant_session
+    from gateway.routes.admin import members as admin
+
+    await _send(fb, _file(fb.phone, fb.meta.add(_JPEG)))
+    other, phone = _email("stays"), _phone()
+    _seed_member(fb.p.admin_engine, org=fb.p.org_a, email=other)
+    _seed_link(fb.p.admin_engine, org=fb.p.org_a, email=other, phone=phone)
+    await _send(fb, _file(phone, fb.meta.add(_JPEG)))
+    assert _rows(fb)[0].media["path"] and _rows(fb, phone)[0].media["path"]
+
+    async def _an_owner_stays(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(admin, "assert_owner_survives", _an_owner_stays)
+
+    async def _purge() -> None:
+        async with tenant_session(fb.p.org_a) as db:
+            member = await admin.get_member(db, fb.p.org_a, fb.email)
+            await admin.purge_member_rows(db, fb.p.org_a, member, actor_email=other)
+
+    await _in_scope(fb.bot, _purge)
+    assert _rows(fb)[0].media is None and _rows(fb, phone)[0].media["path"]
+
+
 async def test_a_chat_shared_during_the_fetch_gets_no_file_and_no_answer(fb) -> None:
     await _send(fb, _change(fb.phone, "Say something new"))
     fb.meta.sent.clear()

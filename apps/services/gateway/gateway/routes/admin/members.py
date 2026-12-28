@@ -1592,6 +1592,12 @@ async def purge_member_rows(
     # shared room of the member stays, so its summary is cleared here, in
     # this transaction, through the one module of the column.
     await clear_for_member(db, addr)
+    # FILES-5a: the delete of a private chat above only empties the chat id of a
+    # WhatsApp message. The name of the file that the member sent goes here.
+    await db.execute(
+        text("UPDATE whatsapp_bot_messages SET media = NULL WHERE media IS NOT NULL "
+             f"AND lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+        {"email": addr})
 
     # WS-64 PJM-6: their roles on the company's projects. The tasks and the
     # personal tree stay (D63).

@@ -12,7 +12,7 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
-**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag. D275 point 4 (2026-12-27) lifts D115 for the read of it: tasks 6803 and 6804.
+**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). It has no migration and no flag. D275 point 4 (2026-12-27) lifts D115 for the read of it: tasks 6803 and 6804.
 
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
@@ -20,7 +20,9 @@
 
 **FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 841. Nothing calls it before Part 4, and it is dark behind the same flag.
 
-**§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804. Neither is built.
+**§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
+
+**FILES-5a is built on branch `wa-files-5` (2026-12-28, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 867. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`. FILES-5b is not built.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -550,7 +552,7 @@ before the first part of its reply goes out, and nothing runs it again.
   | Wrong, used or expired code (one text for all three) | "That link code did not work. Open My Profile in Metorite and get a new link." |
   | The phone belongs to another person | "This phone is already linked to another Metorite account. Unlink it there first." |
   | Too many failed codes | The same text as a wrong code |
-  | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone |
+  | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone. For an org on `WHATSAPP_BOT_FILES_ORGS`, a photo and a document go to §20.2, and the others keep this line |
   | Success | "Linked to <org name> as <member name>. Ask me about your tasks, projects or calendar." |
 
   One text covers wrong, used and expired codes, so a reply never tells a
@@ -781,6 +783,7 @@ Every ticket ships dark behind `WHATSAPP_ASSISTANT_ENABLED` (default OFF) and
 | **WAC-3** ✅ built 2026-10-10, dark | A linked text runs the main Chat assistant and the reply comes back (§5.4 bot message record, §5.5, §5.6). Read tools only: a card is denied at once (capture moves to WAC-4) | AGENT-SAFE | *(Made testable 2026-10-10.)* A1: a linked sender's message writes one `received` row, the route answers 200 before the run, and `run_agent` gets agent `orchestrator`, the link row's org, the link's email as the session user, and the scope rule in `system_context`. A2: one payload delivered twice, or twice at once, starts one run. A3: `resolve_identity` returning another org or none starts no run and sends the fixed refusal. A4: a member not active in the link's org gets no run and no reply. A5 (R8): a `chat_session` with channel `whatsapp` and its user and assistant rows exist in the link's org, `GET /chat/sessions` lists them for that member, and another org sees none. A6: a card tool in a WhatsApp run returns at once and writes nothing. A7: a `credits` failure sends the credits text, any other failure sends the general text, and the row ends `failed`. A8: the sweep runs a stale `received` row once, a row older than 24 hours ends `expired` with no send, and the tries stop at 3. A9: flag off or org off the allowlist starts no run. A10: the migration applies on a real database and `test_tenant_coverage.py` passes. Fences: `tests/unit/test_wac_bot_run.py`, `tests/unit/test_wac_bot_run_r8.py`. The live phone check stays the manual step of §8 |
 | **WAC-4** ✅ built 2026-10-11, dark | A confirmed write from WhatsApp (§14, §14.8): an allowed Projects act parks, and a Confirm runs it once with no model call. Class C and X acts get a web link. Behind `WHATSAPP_ASSISTANT_WRITES` | AGENT-SAFE to build, **OWNER-GATE** to switch on for an org (WAC-9) | §14.7, W1 to W9. Fences: `tests/unit/test_wac_writes.py`, `tests/unit/test_wac_writes_r8.py` |
 | **WAC-5** | Voice notes (§5.7). FILES-5b, task 6804, §20.3 | AGENT-SAFE | A voice note runs as its transcript, the reply echoes the transcript, and no audio file remains after the run |
+| **FILES-5a** ✅ built 2026-12-28, dark | A photo or a document from a member (§20.2), task 6803, behind `WHATSAPP_BOT_FILES_ORGS` | AGENT-SAFE to build, **OWNER-GATE** to switch on for an org | §20.2, 1 to 16. Fences: `tests/unit/test_wac_files.py`, `tests/unit/test_wac_files_r8.py` |
 | **WAC-6** | Flow B, the Metorite-initiated link (§5.2) | AGENT-SAFE to build, **OWNER-GATE** to send to a real person | With a test template, YES links the phone and no reply links nothing |
 | **WAC-7** | Proactive messages: the daily brief and the nudge, STOP and START (§5.8) | AGENT-SAFE to build, **OWNER-GATE** to switch on | A brief goes only to an opted-in, linked phone. STOP ends every Metorite-initiated message to that phone |
 | **WAC-8** | Org controls: the org setting, admin revoke, revoke on membership removal, link expiry | AGENT-SAFE | An org with the channel off gets no run and no new link. A removed member's link is `revoked` before their next message |
@@ -861,6 +864,8 @@ manual step, and its evidence is the reply on the phone plus the run log line.
 | The bot path fails closed with no app secret | A test with `WHATSAPP_APP_SECRET` unset (WAC-2) |
 | No class C or class X act runs from WhatsApp | A structural test over every class C tool, with writes on (WAC-4, W5) |
 | A WhatsApp run gets each tool, context block and prompt line of a web run, except the delivery tools of `WHATSAPP_FORMS` and the open gaps of §17.3 | `tests/unit/test_wac_channel_parity.py` (WAC-P1, §17.4) |
+| A file of a member goes only in the folder of that member's chat. A caption confirms nothing, and no log line holds a name, a caption or a media id | `tests/unit/test_wac_files_r8.py` (FILES-5a, §20.2) |
+| Only a run of an org on `WHATSAPP_BOT_FILES_ORGS` gets `read_attachment` and `analyze_image` | `tests/unit/test_wac_files.py` and `tests/unit/test_wac_channel_parity.py` (FILES-5a) |
 | The bot refuses open-domain questions | **Advisory.** The instruction text carries the rule, and an eval case checks it. No unit test can prove a model's refusal |
 
 ---
@@ -1953,7 +1958,7 @@ most likely `crm_answer_question` (§17.2). The causes were in the prompt:
 | A page of the app | A link | A link button to `app.metorite.com` | Delivery. Built |
 | Todo panel | A panel | None. A long job sends a "working" line first | Delivery |
 | Background run | Posts into the thread | None. One reply a message | Delivery |
-| An upload (image, document) | `read_attachment` | None. The bot reads text and taps | Open: WAC-5 |
+| An upload (image, document) | `read_attachment` and `analyze_image` | The same two tools, for a photo or a document that the member sends, in an org on `WHATSAPP_BOT_FILES_ORGS`. A voice note: none | Built dark (FILES-5a, §20.2). Open: WAC-5 |
 
 ### 17.3 The open defects
 
@@ -3549,7 +3554,7 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 **Before the 200.** The bot reads `image` and `document` messages. It writes the turn and the row of `whatsapp_bot_messages`, as for a text.
 
 1. The turn holds the caption. With no caption, it holds "Photo" or "File".
-2. The row gets a new nullable column `media` (JSONB). It holds the media id, the type, the name, the hash and the kind. A CHECK holds it to an object.
+2. The row gets a new nullable column `media` (JSONB). It holds the media id, the type, the name on disk, the hash and the kind. It also holds if the member wrote a caption. A CHECK holds it to an object.
 3. The media id goes in no other place. The web page writes `custom_events` back, so a member could put the media id of another person there.
 4. No byte is fetched before the 200.
 
@@ -3557,7 +3562,7 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 
 1. `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
 2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
-3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A document with no name gets a name from its type.
+3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A document with no name gets a name from its type. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
 4. One file at a time comes in, over all members, so the memory of the gateway stays bounded.
 5. The hash of Meta must match the bytes.
 6. The file goes to the folder of the thread. The row keeps the path in `media`, and the turn gets the upload note.
@@ -3572,13 +3577,14 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 | Too large | "That file is too large for me. I can take a photo of 5 MB and a document of 25 MB." |
 | A kind that an upload refuses | "I cannot open that kind of file. Send a PDF, an Office file, a text file or a photo." |
 | The fetch failed after the tries | "I could not get that file from WhatsApp. Please send it again." |
+| A photo, with image analysis and OCR both off for the org | "I cannot open photos yet. Type your question here, or send a PDF, an Office file or a text file." No byte is fetched |
 
 **The tools.** `read_attachment` and `analyze_image` leave `WITHHELD_TOOLS` for a run of an org with the flag. Off the flag, both stay withheld. `WHATSAPP_FORMS` names the new form.
 
 **The safety rules.**
 
 1. The text of a file is data. The bot calls `egress.mark_untrusted_answer` when it stores the file, before the model runs. A call that returns False is a fault.
-2. A file name is outside text. It goes through `input_name`. Then each backtick, guillemet and character of the categories Cc, Cf, Zl and Zp becomes `_`. The note holds the name on disk.
+2. A file name is outside text. It goes through `input_name`. Then each backtick, guillemet and character of the categories Cc, Cf, Zl and Zp becomes `_`. The note holds the name on disk. A dot at the start goes, because no reader opens a hidden file.
 3. A forwarded file follows the forward guard (WB-45). The caption of a forward is not the member's words.
 4. The caption never confirms an act. Only a tap or a typed text does.
 5. A log line holds no file name, no caption and no media id.
@@ -3588,15 +3594,15 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 
 Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then loses the answer until the next message of the member.
 
-**How the build does it** (audit of 2026-12-25, GO-NARROWED). Short names: `bot_run`, `acts`, `inbound` and `flags` are in `routes/whatsapp_channel/`, and `ws` is `routes/workspace.py`.
+**How the build does it** (audit of 2026-12-25, GO-NARROWED). Short names: `bot_run`, `acts`, `inbound`, `flags` and `files` are in `routes/whatsapp_channel/`, and `ws` is `routes/workspace.py`. `files` is new. It holds the name, the fetch and the lines.
 
 | Part | The rule |
 |---|---|
 | Folder | Use `ws._tenant_agent_workspace("orchestrator", org)`, never `_get_workspace_path`. The member can choose another agent for the thread on the web, but the run is always the orchestrator. None is a failed fetch |
-| Shared function | It takes the workspace, the thread, the org, the owner, the name and the bytes. It knows no route and raises no HTTP error. `_refuse_unless_room` stays in the route, and `_check` replaces it for the bot |
+| Shared function | `ws.store_chat_upload`. It takes the workspace, the thread, the org, the owner, the name and the bytes. It knows no route, and it raises `UploadRefused` and no HTTP error. `_refuse_unless_room` stays in the route, and `_check` replaces it for the bot |
 | Same file twice | The bot reuses a file with the same bytes, as `chat_inputs._publish` does. The route keeps its rule |
 | Note for the model | It comes from `media.path`, for this turn and for the history, matched by `turn_id(wamid)`. An open tab writes the content of the turn back, so the stored note can go |
-| Note for the page | A new helper in `chat.py` updates the member's row and never inserts one. The shape is that of `paste_frame._upload_note`, from one public builder |
+| Note for the page | A new helper in `chat.py`, `append_member_note`, updates the member's row and never inserts one. The shape is that of `paste_frame._upload_note`, from one public builder |
 | Chat deleted or shared | Read both again after the fetch. After the store, if the chat is gone, call `purge_thread_files`, end the row and send nothing |
 | Order in `_answer` | Stored reply, shared check, settle, CRM ask, fetch, note. Then the plain line or the model. With the flag off by then, send the line of §5.4 |
 | A pending act | A media turn voids it. `acts.settle` gets an empty text and a keyword for "not typed", so a caption can never confirm or cancel |
@@ -3606,13 +3612,14 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then lo
 | Tool gate | `whatsapp_run(files=)`, set from `flags.files_enabled(org)`. `_whatsapp_withheld` then gives the two readers back. Both names stay in `WITHHELD_TOOLS` |
 | `files_enabled` | It needs the org in the list, `org_allowed` and `native_ui_enabled` |
 | Scope | A new `FILES_RULE` puts a file of the chat in scope. With `IMAGE_ANALYSIS_ORGS` off, it says that Mira reads the text in a photo and cannot see the picture. With OCR off too, a photo gets one plain line and no model |
-| Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers the wait, both calls and the store. `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
+| Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers the wait, both calls, the store and the second try. `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
 | Tries | Two in one run, then the line and the end state `failed`. The write of the path sets `updated_at`, so the stale time starts again |
-| Plain line | It goes through `_write_reply` and `_deliver` with `VIEW_MARK`. A second one in 60 s is not sent, and its row ends `replied` with `media_quiet` |
+| Plain line | It goes through `_write_reply` and `_deliver` with `VIEW_MARK`. The same line in 60 s is not sent again to a phone when the message has no caption, and its row ends `replied` with `media_quiet`. A caption is a question, so its message always gets its line |
 | Privacy of `media` | The media id and the hash go when the path is written or the row ends. The delete of a chat sets `media` to NULL first. `minimise.sql` does it too |
-| Logs | The shared function logs the folder and the size, and no path |
+| Mark | The bot marks the chat before the store, so a failed mark leaves no file. A later try marks it again |
+| Logs | The shared function logs the folder and the size, and no path. A failed write of a file under `inputs/` logs the folder and the class of the error, in `blob_store` and in the registry too |
 
-**Files:** `ws`, `chat.py`, `bot_run`, `inbound`, `flags`, `acts`, `whatsapp_ui.py`, `_tool_injection.py`, `flag_registry.py`, `docs/flag_reload.md`, `work_plan.md` §6 D4, `minimise.sql`, one migration, `gateway/AGENTS.md`, and §7, §9 and §17.2 of this spec.
+**Files:** `ws`, `chat.py`, `bot_run`, `inbound`, `flags`, `acts`, `files`, `whatsapp_ui.py`, `paste_frame.py`, `_tool_injection.py`, `blob_store.py`, `artifacts.py`, `flag_registry.py`, `env_guard.py`, `docs/flag_reload.md`, `work_plan.md` §6 D4, `minimise.sql`, one migration, `gateway/AGENTS.md`, and §7, §9 and §17.2 of this spec.
 
 **Verify with:**
 
