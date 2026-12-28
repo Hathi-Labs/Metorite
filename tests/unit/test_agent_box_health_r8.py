@@ -2244,6 +2244,9 @@ class TestTheAccountPrivacy:
         assert set(rows) == {live.c["box_a"], live.c["box_admin_a"]}
         other, own = rows[live.c["box_a"]], rows[live.c["box_admin_a"]]
         assert other["accounts"] is None and other["accounts_at"] is None
+        # FORGE-W10c: the page can say "Private". Only a hidden list has the key.
+        assert other["accounts_hidden"] is True
+        assert "accounts_hidden" not in own and "accounts_hidden" not in own_off
         # The names of the switch and of the limit go, and the stop state stays.
         assert other["last_switch"] == {**off[live.c["box_a"]]["last_switch"],
                                         "from": None, "to": None}
@@ -2259,7 +2262,7 @@ class TestTheAccountPrivacy:
         assert [a["id"] for a in own["accounts"]] == [ACC_B] and own["accounts_at"]
         _named(own, *_PRIVACY_BOXES["box_admin_a"][2:])
         # The machine stays for the admin: each other key of the row.
-        gated = ("accounts", "accounts_at", "last_switch", "limits")
+        gated = ("accounts", "accounts_at", "accounts_hidden", "last_switch", "limits")
         keep = {k: v for k, v in off[live.c["box_a"]].items() if k not in gated}
         assert {k: v for k, v in other.items() if k not in gated} == keep
         # The edge tool reads the same route, so it gets the same answer.
