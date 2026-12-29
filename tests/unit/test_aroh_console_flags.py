@@ -26,7 +26,8 @@ _spec.loader.exec_module(flags)
 
 NAMES = [name for _, name, _ in flags.SETTINGS]
 VALUES = ["", "0", "1", "on", "off", "On", "TRUE", "false", "yes", "no", "report", "enforce", "maybe", " 1 "]
-SECRET_WORDS = re.compile(r"SECRET|TOKEN|PASSWORD|PASSWD|KEY|DSN|DATABASE|URL|EMAIL|CREDENTIAL|DOMAIN|_ID$|_HD$")
+SECRET_WORDS = re.compile(r"SECRET|TOKEN|PASSWORD|PASSWD|KEY|DSN|DATABASE|URL|EMAIL|CREDENTIAL|DOMAIN|_ID$|_HD$"
+                          r"|PASS(?!PHRASE_FALLBACK$)|PWD|COOKIE|AUTH|PEPPER|SALT")
 
 
 def _run(tmp_path: Path, console: str | None, operator: str | None) -> subprocess.CompletedProcess[str]:
@@ -75,6 +76,21 @@ def test_an_absent_setting_prints_its_default(tmp_path: Path) -> None:
 def test_the_last_line_wins_and_quotes_go(tmp_path: Path) -> None:
     r = _run(tmp_path, "OPERATOR_USAGE=1\nOPERATOR_USAGE=0\nCUSTOMER_CONSOLE_SPEND_GATE=\"on\"\n", "")
     assert "OPERATOR_USAGE off" in r.stdout and "CUSTOMER_CONSOLE_SPEND_GATE on" in r.stdout
+
+
+def test_a_space_round_the_equals_sign_counts(tmp_path: Path) -> None:
+    """systemd takes these lines, so a switch that is on may not print off."""
+    r = _run(tmp_path, "OPERATOR_CLEAN_START =1\nCUSTOMER_CONSOLE_PROMPT_CACHE = 0\nOPERATOR_USAGE=1\nOPERATOR_USAGE =0\n",
+             "OPERATOR_PASSPHRASE_FALLBACK = 1\n")
+    for row in ("OPERATOR_CLEAN_START on", "CUSTOMER_CONSOLE_PROMPT_CACHE off", "OPERATOR_USAGE off",
+                "OPERATOR_PASSPHRASE_FALLBACK on"):
+        assert row in r.stdout.splitlines()
+
+
+def test_an_export_line_counts_only_for_the_operator_app(tmp_path: Path) -> None:
+    """systemd ignores it. Next loads .env.local itself and takes it."""
+    r = _run(tmp_path, "export OPERATOR_USAGE=1\n", "export OPERATOR_IDENTITY_ENABLED=1\n")
+    assert "OPERATOR_USAGE off" in r.stdout and "OPERATOR_IDENTITY_ENABLED on" in r.stdout
 
 
 @pytest.mark.parametrize("missing", ["console", "operator"])

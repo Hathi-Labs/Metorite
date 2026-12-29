@@ -975,6 +975,17 @@ def test_agent_flags_prints_names_and_states_only(agent) -> None:
         assert leak not in out, leak
 
 
+def test_agent_flags_says_when_the_console_part_is_not_installed(agent) -> None:
+    md, tmp, start = agent
+    (tmp / "lib" / "ops_console_flags.py").unlink()
+    md.set_request(_ops(id="fl-2", cmd="flags", at=int(time.time())))
+    start()
+    md.wait_guest("aroh-release/state", "fl-2 done 2")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "AROH-FLAGS-SUMMARY flags=7 on=5 rc=0" in port2
+    assert "AROH-CONSOLE-FLAGS not installed" in port2 and "AROH-OPS-END rc=2" in port2
+
+
 def test_flags_answers_without_an_env_file(tmp_path: Path) -> None:
     r = subprocess.run([sys.executable, "-I", str(GCP / "ops_flags.py"), str(tmp_path / "none")],
                        capture_output=True, text=True, timeout=30)

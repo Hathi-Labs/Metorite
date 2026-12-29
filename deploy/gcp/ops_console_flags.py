@@ -16,6 +16,8 @@ service does with the value, so an absent setting prints its real default.
 
 ⚠️ It reads the FILE. A service reads its file when it starts, so an edit by
 hand shows here before the service has it. A release starts each service again.
+It reads one file for each service. A name of the Console list in the app .env
+(litellm loads that file) does not show here, and no template puts one there.
 
 Read-only: it changes no file and flips nothing.
 Fence: tests/unit/test_aroh_console_flags.py.
@@ -62,12 +64,19 @@ SETTINGS = (
 )
 
 
-def read(path: str, names: set[str]) -> dict[str, str]:
-    """The listed names of one env file, as systemd EnvironmentFile reads them."""
+def read(path: str, names: set[str], export: bool = False) -> dict[str, str]:
+    """The listed names of one env file, as systemd EnvironmentFile reads them.
+
+    systemd takes a space round the `=`, and it ignores an `export` line. Next
+    also loads .env.local itself, and it takes that line: export=True.
+    """
     found: dict[str, str] = {}
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             name, eq, value = line.strip().partition("=")
+            name = name.strip()
+            if export and name.startswith("export "):
+                name = name[7:].strip()
             if eq and name in names:
                 value = value.strip()
                 if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
@@ -85,7 +94,7 @@ def main() -> int:
     for part, path in paths.items():
         rows = [(name, reader) for p, name, reader in SETTINGS if p == part]
         try:
-            found = read(path, {name for name, _ in rows})
+            found = read(path, {name for name, _ in rows}, export=part == "operator")
         except OSError:
             # Never "off": a file that nobody can read proves nothing.
             print(f"AROH-CONSOLE-FLAGS {part}: no env file")

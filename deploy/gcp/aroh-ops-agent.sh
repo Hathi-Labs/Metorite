@@ -210,7 +210,8 @@ run_req() {  # ID CMD SHA BACKUP
           rc=$?
           # Then the fixed Console settings (task 7073), also with no value.
           python3 -I "$LIB/ops_console_flags.py" ${CONSOLE_ENV:+"$CONSOLE_ENV" "$OPERATOR_ENV"} >> "$RUN/ops.out" 2>/dev/null
-          rc=$(( rc | $? )) ;;
+          crc=$?; rc=$(( rc | crc ))
+          [ -f "$LIB/ops_console_flags.py" ] || echo "AROH-CONSOLE-FLAGS not installed on this machine" >> "$RUN/ops.out" ;;
       esac
       redact < "$RUN/ops.out" | while IFS= read -r line; do
         printf 'aroh-ops[%s]: %s\n' "$id" "$line" >&4
