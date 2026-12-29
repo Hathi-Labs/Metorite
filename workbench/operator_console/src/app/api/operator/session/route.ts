@@ -6,6 +6,7 @@ import {
   usesSessions,
 } from "@/lib/identity";
 import { json, readJsonBody } from "@/lib/route";
+import { WINDOW_MS, wrongStaffSecret } from "@/lib/staffLimit";
 import {
   ConsoleUnconfigured,
   exchangeSession,
@@ -36,6 +37,14 @@ export const dynamic = "force-dynamic";
 
 type Body = { secret?: string; access_token?: string };
 
+// Anybody can post here, so a value that is not a string is no value. A number
+// in `secret` was a 500 (task 7021).
+async function readBody(request: Request): Promise<Body> {
+  const raw = ((await readJsonBody(request)) ?? {}) as Record<string, unknown>;
+  const words = (v: unknown) => (typeof v === "string" ? v : undefined);
+  return { secret: words(raw.secret), access_token: words(raw.access_token) };
+}
+
 // GET → who am I, per the Console (method, actor, role). Always for the
 // CALLER: the Console reads the operator from the session it was handed.
 export async function GET(): Promise<Response> {
@@ -43,7 +52,7 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const body = (await readJsonBody(request)) as Body;
+  const body = await readBody(request);
   const jar = await cookies();
 
   if (usesSessions()) {
@@ -121,7 +130,17 @@ async function interimSignIn(
     }
     throw e;
   }
-  if (!ok) return json(401, { error: "invalid staff secret" });
+  if (!ok) {
+    // An empty field is not a guess, so it does not count.
+    if (!(body.secret ?? "").trim() || !wrongStaffSecret()) {
+      return json(401, { error: "invalid staff secret" });
+    }
+    const refusal = json(429, {
+      error: "Too many wrong passphrases. Wait one minute.",
+    });
+    refusal.headers.set("Retry-After", String(WINDOW_MS / 1000));
+    return refusal;
+  }
 
   // ⚠️ The gate reads the session cookie FIRST (`lib/route.ts`). So an old one
   // beside a correct secret refused every page (OPC-ID-1, gap M15). A wrong

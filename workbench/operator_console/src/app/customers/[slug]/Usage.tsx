@@ -4,6 +4,7 @@
 // words are "used AI" and never "active": other use is not in these numbers.
 
 import { BarChart } from "../../ui/BarChart";
+import { CountsFrom } from "../../ui/CountsFrom";
 import { Icon } from "../../ui/Icon";
 import { Card, Notice, Stack } from "../../ui/Layout";
 import { Period } from "../../ui/Period";
@@ -23,16 +24,22 @@ export default function Usage({
   use,
   range,
   now,
+  countsFrom = null,
 }: {
   slug: string;
   use: Got<PeopleUse>;
   range: UsageRange;
   now: Date;
+  /** The start date of this customer (OPC-8), so a cut count says so. */
+  countsFrom?: string | null;
 }) {
+  const path = `/customers/${encodeURIComponent(slug)}`;
+  const keep = { tab: "usage" };
   return (
     <>
       <div className={u.bar}>
-        <Period path={`/customers/${encodeURIComponent(slug)}`} range={range} keep={{ tab: "usage" }} />
+        <Period path={path} range={range} keep={keep} />
+        <CountsFrom orgs={[{ counts_from: countsFrom }]} path={path} range={range} now={now} keep={keep} />
         <span className={u.mark} data-tip="Some automatic work and some AI buttons can count wrongly">
           Estimate
         </span>

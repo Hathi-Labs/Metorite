@@ -54,6 +54,8 @@ const PURGE_LABELS: Record<string, string> = {
   team_chat_matches: "WhatsApp group match",
   // SGN-7: the member waited for a seat.
   seat_waiting: "seat waiting record",
+  usage_minutes: "module use record",
+  usage_days: "daily use total",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",
@@ -513,7 +515,10 @@ function PurgeDialog({
             task and project that came from the task workspace.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
-          <li>Their personal settings, and what the assistant remembered about them</li>
+          <li>
+            Their personal settings, their record of module use, and what the
+            assistant remembered about them
+          </li>
         </ul>
 
         <p className="mt-3 text-[11px] font-medium text-success">Kept</p>

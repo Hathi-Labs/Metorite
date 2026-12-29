@@ -28,5 +28,6 @@ describe("the danger acts that a role sees", () => {
     expect(need("/registry/members/remove")).toBe("EDITOR");
     expect(need("/orgs/lifecycle")).toBe("ADMIN");
     expect(need("/orgs/purge")).toBe("ADMIN");
+    expect(need("/orgs/clean-start")).toBe("ADMIN");
   });
 });

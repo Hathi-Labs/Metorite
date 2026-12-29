@@ -719,6 +719,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
     try:
+        # The daily totals of module use, and their retention, register at import
+        # (USG-2, gateway/usage_totals.py). Dark: the seed needs
+        # USAGE_PRESENCE_ORGS. Its own try, as above.
+        from gateway import usage_totals as _usage_totals  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.usage_totals_skipped", error=type(exc).__name__)
+    try:
         # The stub of `align.check` registers at import (WS-ALN ALN-1,
         # gateway/align/check.py). Its own try, for the reason above.
         from gateway.align import check as _align_check  # noqa: F401
@@ -3266,6 +3273,13 @@ except Exception:  # pragma: no cover
 from gateway.routes.maps import router as _maps_router  # noqa: E402
 
 app.include_router(_maps_router)
+
+# USG-2 (task 7035): POST /usage/presence, the module that a member has on the
+# screen. Dark: `{"on": false}` while USAGE_PRESENCE_ORGS does not hold the
+# caller's org. The BFF `/api/usage/presence` is the one caller.
+from gateway.usage_presence import router as _usage_presence_router  # noqa: E402
+
+app.include_router(_usage_presence_router)
 
 # ---------- Health ----------
 

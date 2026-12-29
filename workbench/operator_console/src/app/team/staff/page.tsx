@@ -4,8 +4,10 @@ import { ConsoleUnconfigured, listOperators } from "@/lib/console";
 import { refusalText } from "@/lib/send";
 import { staffSession } from "@/lib/session";
 import { staffRefusal, type StaffRow } from "@/lib/staffList";
+import { readStamps } from "@/lib/stamps";
 import { Notice } from "../../ui/Layout";
 import Page, { Unconfigured } from "../../ui/Page";
+import { Stamps } from "../../ui/Stamp";
 import { SectionTabs } from "../../ui/Tabs";
 import Staff from "../Staff";
 
@@ -37,10 +39,15 @@ export default async function StaffPage() {
     error = "The Customer Console is not configured on this deployment.";
   }
 
+  const stamps = await readStamps(rows.map((r) => ({ kind: "operator", id: r.email })), { authToken: session.authToken });
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team/staff" />
-      {error ? <Notice tone="danger">{error}</Notice> : <Staff rows={rows} />}
+      {error ? <Notice tone="danger">{error}</Notice> : (
+        <Stamps data={stamps}>
+          <Staff rows={rows} />
+        </Stamps>
+      )}
     </Page>
   );
 }

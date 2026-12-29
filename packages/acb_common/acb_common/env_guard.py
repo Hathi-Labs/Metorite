@@ -269,6 +269,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SGN-7 (signin_and_joining.md §7): the orgs whose person with no free seat
     # reads the waiting card. It changes a sign-in, so only the operator writes it.
     "SEAT_WAITING_ORGS",
+    # USG-2 (operator_usage_analytics.md §8): the orgs whose use of the modules is
+    # recorded by person. The privacy notice comes first, so only the operator writes it.
+    "USAGE_PRESENCE_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",

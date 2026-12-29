@@ -403,6 +403,14 @@ def test_a_create_audits_the_op_a_hash_and_a_size_and_no_manifest(world):
     assert detail["op"] == "package.create"
     assert re.fullmatch(r"[0-9a-f]{64}", detail["sha256"]) and detail["bytes"] > 100
     assert "Track install visits" not in str(detail)
+    assert "via" not in detail, "a person made it"
+
+
+async def test_a_create_by_an_outside_agent_names_it_in_the_audit_row(world):
+    """USG-2: ``app_made`` of the usage totals leaves out an app with ``via``."""
+    user = SimpleNamespace(email=ANA, agent=SimpleNamespace(actor_via="mcp:assistant.example"))
+    await packages._audit_create(user, SimpleNamespace(id="p"), "{}")
+    assert world.audits[0]["detail"]["via"] == "mcp:assistant.example"
 
 
 def test_the_same_manifest_id_twice_is_409_with_the_first_id(world):
