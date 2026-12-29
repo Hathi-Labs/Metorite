@@ -8,7 +8,8 @@
  * sign-in first, and `proxy.ts` brings them back here with the same query.
  * `OrgLinkGate` then picks the account of the organization and removes `org`.
  * Only after that does this page ask the server. A member who chose "Stay here"
- * asks as the account that they kept, and the server finds no item. The page then replaces itself with the item, so Back does not return here.
+ * asks as the account that they kept, and the server finds no item. The page
+ * then replaces itself with the item, so Back does not return here.
  *
  * WhatsApp fetches a link for its preview. The page acts from the browser
  * only, so that fetch opens nothing.
@@ -19,10 +20,21 @@ import { Suspense, useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 
+import { markNudgeTab, rememberNudgeVisit, storageOf } from "@/lib/shell/installPrompt";
+
 import { openItem, readLink } from "./lib/openItem";
 
 /** The account can fail to load. After this time the page offers a retry. */
 const STUCK_MS = 20_000;
+
+/** One visit for each load of the page, also when React runs an effect twice. */
+let counted = false;
+
+function countVisit() {
+  if (counted) return;
+  counted = true;
+  rememberNudgeVisit(storageOf("localStorage"));
+}
 
 type View = "opening" | "gone" | "retry";
 
@@ -62,11 +74,14 @@ function OpenItem() {
   const item = link.kind === "item" ? link.item : null;
   const [view, setView] = useState<View>("opening");
 
+  useEffect(() => markNudgeTab(storageOf("sessionStorage")), []);
+
   useEffect(() => {
     if (item === null) return;
     let alive = true;
     void openItem(item).then((got) => {
       if (!alive) return;
+      if (got.kind !== "retry") countVisit();
       if (got.kind === "go") router.replace(got.href);
       else setView(got.kind);
     });

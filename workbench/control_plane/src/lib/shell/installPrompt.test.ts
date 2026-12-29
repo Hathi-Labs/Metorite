@@ -6,6 +6,12 @@ import {
   detectPlatform,
   isStandalone,
   rememberDismissal,
+  rememberNudgeVisit,
+  markNudgeTab,
+  offerIsDue,
+  fromNudge,
+  inAppBrowser,
+  BROWSER_DISMISS_KEY,
   wasDismissedRecently,
 } from "./installPrompt";
 
@@ -65,5 +71,55 @@ describe("dismissal", () => {
     expect(wasDismissedRecently(boom, 1)).toBe(false);
     expect(() => rememberDismissal(boom, 1)).not.toThrow();
     expect(wasDismissedRecently({ getItem: () => "abc" }, 1)).toBe(false);
+  });
+});
+
+describe("visits from a WhatsApp link (WN-9)", () => {
+  const box = () => {
+    const data: Record<string, string> = {};
+    return {
+      getItem: (k: string) => data[k] ?? null,
+      setItem: (k: string, v: string) => void (data[k] = v),
+    };
+  };
+
+  it("offers at the third visit, and not before", () => {
+    const store = box();
+    const seen = [1, 2, 3].map(() => {
+      const tab = box(); // each link opens a new tab
+      markNudgeTab(tab);
+      rememberNudgeVisit(store);
+      return offerIsDue(store, tab);
+    });
+    expect(seen).toEqual([false, false, true]);
+  });
+
+  it("holds the offer in a marked tab before the visit counts", () => {
+    const tab = box();
+    markNudgeTab(tab);
+    expect(offerIsDue(box(), tab)).toBe(false);
+  });
+
+  it("changes nothing for a tab that no link opened", () => {
+    expect(fromNudge(box())).toBe(false);
+    expect(offerIsDue(box(), box())).toBe(true);
+    expect(offerIsDue(undefined, undefined)).toBe(true);
+  });
+
+  it("keeps the rest of the browser hint apart from the rest of the offer", () => {
+    const store = box();
+    rememberDismissal(store, 1000, BROWSER_DISMISS_KEY);
+    expect(wasDismissedRecently(store, 1001, BROWSER_DISMISS_KEY)).toBe(true);
+    expect(wasDismissedRecently(store, 1001)).toBe(false);
+  });
+
+  it("knows the browser inside an app from a real one", () => {
+    const inside = IPHONE.replace(" Version/17.5", "").replace(" Safari/604.1", "");
+    expect(inAppBrowser(inside)).toBe("ios");
+    expect(inAppBrowser(IPHONE + " Instagram 300.0")).toBe("ios");
+    expect(inAppBrowser(ANDROID_WV)).toBe("android");
+    for (const ua of [IPHONE, ANDROID]) expect(inAppBrowser(ua)).toBeNull();
+    expect(inAppBrowser(IPAD_DESKTOP, 5)).toBeNull();
+    expect(inAppBrowser(IPAD_DESKTOP, 0)).toBeNull();
   });
 });

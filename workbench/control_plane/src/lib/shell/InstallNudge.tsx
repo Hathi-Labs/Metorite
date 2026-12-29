@@ -12,7 +12,12 @@
  * **iPhone and iPad.** Safari has no install event. The toast says where the
  * Share button is. It shows once, then stays quiet for 30 days.
  *
- * It says nothing in an installed app, in an in-app browser, or on a desktop.
+ * **From a WhatsApp link (WN-9, `proactive_reach.md` §9.4).** The offer waits for
+ * the third such visit. Inside the browser of WhatsApp nothing can install, so the
+ * toast says how to open the page in Safari or Chrome. It has its own rest.
+ *
+ * It says nothing in an installed app, in the browser of another app, or on a
+ * desktop.
  * Mounted once in `app/layout.tsx` beside `UpdateNotice`, outside `Providers`,
  * so it also reaches a person on the sign-in page. Rules: `installPrompt.ts`.
  */
@@ -22,10 +27,15 @@ import { useEffect, useRef } from "react";
 import { useToast } from "@/components/ui/Toast";
 
 import {
+  BROWSER_DISMISS_KEY,
   COPY,
   detectPlatform,
+  fromNudge,
+  inAppBrowser,
   isStandalone,
+  offerIsDue,
   rememberDismissal,
+  storageOf,
   wasDismissedRecently,
 } from "./installPrompt";
 
@@ -39,14 +49,6 @@ interface InstallEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
-function storage(): Storage | undefined {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 export default function InstallNudge() {
   const toast = useToast();
   const toastRef = useRef(toast);
@@ -55,15 +57,33 @@ export default function InstallNudge() {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_INSTALL_NUDGE === "off") return;
     const platform = detectPlatform(navigator.userAgent, navigator.maxTouchPoints);
-    if (platform !== "android" && platform !== "ios") return;
     if (isStandalone(window as never)) return;
-    if (wasDismissedRecently(storage(), Date.now())) return;
+    const inApp = inAppBrowser(navigator.userAgent, navigator.maxTouchPoints);
+    if (inApp) {
+      const hint = setTimeout(() => {
+        // The page of the link marks the tab after this effect, so ask now.
+        if (!fromNudge(storageOf("sessionStorage"))) return;
+        if (wasDismissedRecently(storageOf("localStorage"), Date.now(), BROWSER_DISMISS_KEY)) return;
+        toastRef.current.show({
+          key: KEY,
+          variant: "success",
+          ...COPY.browser[inApp],
+          timeout: WINDOW_MS,
+          onClose: () => rememberDismissal(storageOf("localStorage"), Date.now(), BROWSER_DISMISS_KEY),
+        });
+      }, SHOW_AFTER_MS);
+      return () => clearTimeout(hint);
+    }
+    if (platform !== "android" && platform !== "ios") return;
+    if (wasDismissedRecently(storageOf("localStorage"), Date.now())) return;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const dismissed = () => rememberDismissal(storage(), Date.now());
+    const dismissed = () => rememberDismissal(storageOf("localStorage"), Date.now());
+    const due = () => offerIsDue(storageOf("localStorage"), storageOf("sessionStorage"));
 
     if (platform === "ios") {
       timer = setTimeout(() => {
+        if (!due()) return;
         toastRef.current.show({
           key: KEY,
           variant: "success",
@@ -81,6 +101,7 @@ export default function InstallNudge() {
       deferred = e as InstallEvent;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        if (!due()) return;
         toastRef.current.show({
           key: KEY,
           variant: "success",
