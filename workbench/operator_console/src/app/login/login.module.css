@@ -11,9 +11,10 @@
   gap: 16px;
   width: min(360px, 100%);
   padding: 24px;
-  border: 1px solid var(--border);
-  border-radius: var(--r);
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
   background: var(--panel);
+  box-shadow: var(--depth);
   overflow-wrap: anywhere;
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
@@ -24,7 +25,7 @@
 /* The two doors are alternatives. */
 .or-rule { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
 .or-rule::before,
-.or-rule::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.or-rule::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 /* The grid gap makes the space here, so a notice brings none of its own. */
 .panel [role="alert"],
 .panel [role="status"] { margin: 0; }

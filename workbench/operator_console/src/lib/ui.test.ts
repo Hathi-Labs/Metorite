@@ -32,10 +32,29 @@ describe("the styles", () => {
   it("🔴 the glass is on the chrome only, and never on a card with content", () => {
     const glass = MODULES.flatMap((f) =>
       [...code(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .filter((m) => /(^|\s)backdrop-filter:(?!\s*none)/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
+        .filter((m) => /(^|\s)(-webkit-)?backdrop-filter:(?!\s*none)/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
         .map((m) => m[1].trim()),
     );
     expect(glass.sort()).toEqual([".dialog", ".drawer", ".menu", ".palette", ".side", ".top"]);
+  });
+
+  it("🔴 forced colours mark the chosen period, tab and page, and draw the edge of a filter", () => {
+    const css = code(files("app", /ui\.module\.css$/)[0]);
+    const rules = [...css.slice(css.indexOf("forced-colors")).matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const styleOf = (selector: string) =>
+      rules.filter((m) => m[1].split(/,\s*(?![^(]*\))/).some((x) => x.trim() === selector)).map((m) => m[2]).join();
+    // The links of the period sit in a <nav>, so a child selector finds none.
+    for (const chosen of [".seg a[aria-current]", ".tabs nav a[aria-current]", ".side nav a[aria-current]"]) {
+      expect(styleOf(chosen), chosen).toContain("background: Highlight");
+    }
+    // A filter has no edge of its own, so this is the only one it gets.
+    expect(styleOf('.bar > :is(select, input[type="date"])')).toContain("border: 1px solid");
+    // 🔴 A descendant rule also takes the edge of the date fields of <Period>.
+    expect(css).not.toMatch(/\.bar (:is\(|select|input)/);
+  });
+
+  it("🔴 a broken model step has no fill, so its red word stays readable in dark", () => {
+    expect(code(files("app", /ai\.module\.css$/)[0])).toMatch(/\.stepBad \{[^}]*background: none/);
   });
 
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
