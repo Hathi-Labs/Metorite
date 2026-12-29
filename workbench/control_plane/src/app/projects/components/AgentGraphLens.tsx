@@ -573,7 +573,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               {node.label}
             </span>
           </span>
-          {down ? <MachineDownWords down={down} nowMs={nowMs} /> : null}
+          {down ? <MachineDownWords down={down} nowMs={nowMs} large={namesOnly} /> : null}
           {namesOnly ? (
             // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.
             node.folded ? (

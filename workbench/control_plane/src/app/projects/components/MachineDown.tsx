@@ -11,16 +11,19 @@ import { useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { type MachineState, NOT_IN_USE, SEE, USE_AGAIN, downLine, machineDownWords, machineStateName, setMachineInUse } from "../lib/machineStates";
+import { type MachineState, SEE, SET_ASIDE, USE_AGAIN, downLine, downWord, machineDownWords, machineStateName, setMachineInUse } from "../lib/machineStates";
 
 /** The one line above the map. It draws nothing when no machine is down. */
 export function MachineDownLine({
   down,
   nowMs,
+  phone = false,
   onSee,
 }: {
   down: readonly MachineState[];
   nowMs: number;
+  /** The row of buttons above it has no border on the phone, so the line keeps a gap. */
+  phone?: boolean;
   onSee?: () => void;
 }) {
   const line = downLine(down, nowMs);
@@ -28,7 +31,7 @@ export function MachineDownLine({
     // The live region stays in the page, so a screen reader says a new outage.
     <div role="status" data-machine-down-line={line ? down.length : undefined} className="shrink-0">
       {line ? (
-        <div className="flex items-center gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-sm text-foreground">
+        <div className={`flex items-center gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-sm text-foreground ${phone ? "mt-2" : ""}`}>
           <Icon name="ServerOff" size={15} className="shrink-0 text-destructive" aria-hidden />
           <span className="min-w-0 [overflow-wrap:anywhere]">{line}</span>
           {onSee ? (
@@ -42,22 +45,22 @@ export function MachineDownLine({
   );
 }
 
-/** The words on a node, a row or a card. Spans only, because a node and a row are buttons. */
+/** The words on a node, a row or a card. Spans only, because a node and a row are buttons. *large*: a node under 60 % zoom, which has room for one word. */
 export function MachineDownWords({ down, nowMs, large = false }: { down: MachineState; nowMs: number; large?: boolean }) {
   const text = machineDownWords(down, nowMs);
   return (
     <span
       data-machine-down={down.source}
       title={text}
-      className={`flex min-w-0 items-start gap-1 text-destructive ${large ? "text-base leading-tight" : "text-xs leading-4"}`}
+      className={`flex min-w-0 items-start gap-1 text-destructive ${large ? "text-lg font-semibold leading-tight" : "text-xs leading-4"}`}
     >
-      <Icon name="ServerOff" size={large ? 16 : 13} className="mt-px shrink-0" aria-hidden />
-      <span className="min-w-0 text-left">{text}</span>
+      <Icon name="ServerOff" size={large ? 18 : 13} className="mt-px shrink-0" aria-hidden />
+      <span className="min-w-0 text-left">{large ? downWord(down) : text}</span>
     </span>
   );
 }
 
-/** "Not in use", or "Use again" for a machine that a person set aside. */
+/** "Mark as not in use", or "Use again" for a machine that a person set aside. */
 export function MachineUseButton({ machine, onChanged }: { machine: MachineState; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +73,7 @@ export function MachineUseButton({ machine, onChanged }: { machine: MachineState
     setError(failed);
     if (failed === null) onChanged();
   };
-  const word = back ? USE_AGAIN : NOT_IN_USE;
+  const word = back ? USE_AGAIN : SET_ASIDE;
   return (
     <span className="flex flex-col items-start gap-1">
       <Button variant="secondary" size="sm" disabled={busy} aria-label={`${word}: ${machineStateName(machine)}`} data-machine-use={back ? "again" : "aside"} onClick={() => void press()}>

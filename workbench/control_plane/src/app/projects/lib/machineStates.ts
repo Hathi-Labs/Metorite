@@ -59,6 +59,8 @@ export const MACHINE_DOWN = "Down";
 export const MACHINE_SEEMS_DOWN = "Seems down";
 export const SEE = "See";
 export const NOT_IN_USE = "Not in use";
+/** The words of the press. "Not in use" alone reads as a state. */
+export const SET_ASIDE = "Mark as not in use";
 export const USE_AGAIN = "Use again";
 export const MOVE_WORK = "Move its work";
 export const MOVE_WORK_COPY =
@@ -71,7 +73,7 @@ export const machineStateName = (m: Pick<MachineState, "host">): string => m.hos
 
 export const stoppedWords = (n: number): string => `${n} ${n === 1 ? "agent" : "agents"} stopped.`;
 
-const downWord = (m: MachineState): string => (m.source === "runs" ? MACHINE_SEEMS_DOWN : MACHINE_DOWN);
+export const downWord = (m: MachineState): string => (m.source === "runs" ? MACHINE_SEEMS_DOWN : MACHINE_DOWN);
 
 /** "Down since 11:30". With no time, "Down". */
 export function downHead(m: MachineState, nowMs: number): string {

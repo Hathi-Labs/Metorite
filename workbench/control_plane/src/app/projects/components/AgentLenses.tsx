@@ -992,7 +992,7 @@ export function AgentLenses({
       setSelection(next);
     } else setMachinesOpen(true);
   };
-  const downLine = <MachineDownLine down={down} nowMs={nowMs} onSee={seeDown} />;
+  const downLine = <MachineDownLine down={down} nowMs={nowMs} phone={phone} onSee={seeDown} />;
 
   const details =
     selection && title !== null ? (
