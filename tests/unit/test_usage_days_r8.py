@@ -1139,6 +1139,55 @@ def test_a_clean_start_counts_from_its_day_and_keeps_the_rows(eng, box):
     assert [f["people"] for f in whole["active"]] == [0, 2, 2] and len(one.held()) == 2
 
 
+def _start(eng, one: Org, back: int) -> None:
+    """The clean start of a customer (migration 052): 00:00 in India of a day."""
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE organization SET counts_from = CAST(CAST(:d AS date) AS timestamp) "
+                          "AT TIME ZONE 'Asia/Kolkata' WHERE id = :o"),
+                     {"d": TODAY - timedelta(days=back), "o": one.id})
+
+
+def test_no_day_before_the_start_date_shows_until_older_is_asked(eng, box, read):
+    """14 days with a report. Before the start: one person, one module, one act."""
+    one = box.org()
+    old, new = one.member(), one.member()
+    box.report(one, range(14))
+    box.push(one, {old: [module("email", 1, 40), act("app_made")]}, TODAY - timedelta(days=9))
+    box.push(one, {old: [module("email", 1, 40)]}, TODAY - timedelta(days=4))
+    box.push(one, {new: [module("crm", 2, 5)]}, TODAY - timedelta(days=3))
+    whole = read(one)
+    assert whole["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 2, "before": 1},
+                               {"days": 30, "people": 2, "before": None}]
+    _start(eng, one, 3)
+    got = read(one)
+    assert (got["since"], got["lastDay"], got["unmeasuredDays"]) == ("2026-12-25", "2026-12-28", 0)
+    # The start is in the middle of the 7 days. The first day counts too.
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 1, "before": None},
+                             {"days": 30, "people": 1, "before": None}]
+    assert [(d["day"], d["people"]) for d in got["days"]] == [
+        ("2026-12-25", 1), ("2026-12-26", 0), ("2026-12-27", 0), ("2026-12-28", 0)]
+    assert got["modules"] == [{"module": "crm", "people": 1, "minutes": 5, "visits": 2, "share": 1.0}]
+    assert (got["minutes"], got["acts"], got["tracking"]) == (5, [], "on")
+    past = read(one, **{"from": "2026-12-15", "to": "2026-12-20"})
+    assert (past["days"], past["modules"], past["acts"], past["minutes"]) == ([], [], [], None)
+    assert read(one, older=True) == whole
+
+
+def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
+    """The operator can choose tomorrow. The box still reports, so ``tracking`` says
+    ``on``. Nothing counts yet, so each figure is unknown. ``never`` would say that
+    this customer has no tracking."""
+    one = box.org()
+    box.push(one, {one.member(): [module(), act()]})
+    whole = read(one)
+    _start(eng, one, -1)
+    assert read(one) == {
+        "windowDays": 30, "tracking": "on", "since": None, "lastDay": None, "unmeasuredDays": None,
+        "minutes": None, "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
+        "days": [], "modules": [], "acts": []}
+    assert read(one, older=True) == whole and whole["active"][0]["people"] == 1
+
+
 def test_the_read_holds_no_person_and_no_other_customer(eng, box, read):
     one, other = box.org(), box.org()
     who = one.member()

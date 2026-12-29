@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { actWords, changeOf, hasRecord, minutesWords, readActiveUse, shareWords, type ActiveUse } from "./activeUse";
+import { activeUsePath, actWords, changeOf, hasRecord, minutesWords, readActiveUse, shareWords, type ActiveUse } from "./activeUse";
+import { rangeFrom } from "./range";
 
 const USE: ActiveUse = {
   windowDays: 30, tracking: "on", since: "2026-11-23", lastDay: "2026-12-28", unmeasuredDays: 1, minutes: 100,
@@ -20,6 +21,15 @@ const NONE: ActiveUse = {
   windowDays: 30, tracking: "never", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
   active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [],
 };
+
+describe("the call", () => {
+  const now = new Date("2026-12-28T06:00:00Z");
+  it("carries the period, and the older records only when the page asked for them", () => {
+    expect(activeUsePath("acme", rangeFrom({}, now))).toBe("/admin/usage/active?days=30&org_slug=acme");
+    expect(activeUsePath("a&b", rangeFrom({ range: "7d", older: "1" }, now)))
+      .toBe("/admin/usage/active?days=7&older=true&org_slug=a%26b");
+  });
+});
 
 describe("the answer", () => {
   it("is taken as it is, also with no record", () => {

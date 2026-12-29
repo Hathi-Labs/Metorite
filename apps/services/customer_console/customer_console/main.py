@@ -16983,8 +16983,10 @@ def admin_usage_active(
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> ActiveUseView:
-    """How the people of one customer used the platform, in counts."""
+    """How the people of one customer used the platform, in counts. With ``older``
+    false it counts from the start date of the customer (migration 052)."""
     _usage_served()
     days, lo, _hi = _usage_window(days, start, end)
     last = usage_days.today()
@@ -16993,8 +16995,11 @@ def admin_usage_active(
         first = lo.date()
         last = first + timedelta(days=days - 1)
     with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
         use = usage_days.active_use(
-            conn, org_id=_org_id(conn, org_slug, staff), first=first, last=last)
+            conn, org_id=org_id, first=first, last=last,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
     return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
                          unmeasuredDays=use.pop("unmeasured"), **use)
 

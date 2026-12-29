@@ -5,6 +5,13 @@
 // Pure functions, and `activeUse.test.ts` is the fence. `moduleWords` and
 // `notServed` of `peopleUse.ts` serve this read too.
 
+import { consoleQuery, type UsageRange } from "./range";
+
+/** The path of the read for a period. `range.older` counts the records from before
+ *  the start date of the customer too. */
+export const activeUsePath = (orgSlug: string, range: UsageRange): string =>
+  `/admin/usage/active?${consoleQuery(range)}&org_slug=${encodeURIComponent(orgSlug)}`;
+
 /** 🔴 Null is "not known", and never 0. */
 export type Known = number | null;
 
@@ -12,7 +19,8 @@ export type ActiveUse = {
   windowDays: number;
   /** "never": no day is measured. "stopped": no report for today or yesterday in 26 hours. */
   tracking: "never" | "on" | "stopped";
-  /** The first and the last day with a report. Null: none yet. */
+  /** The first and the last day with a report. Null: none yet, or none since the
+   *  start date of the customer. `tracking` can be "on" then. */
   since: string | null;
   lastDay: string | null;
   /** The days of the period, from `since` to today, with no report. */

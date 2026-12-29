@@ -466,6 +466,9 @@ missing it stays a number, and `unmeasuredDays` says how many. The window before
 null unless each day of both windows is measured. The people of a module are never fewer than on
 its busiest day, because a forgotten person is in the totals only.
 
+The read counts from the start date of the customer (`organization.counts_from`), and
+`older=true` counts the days before it too.
+
 **The 13 months do not depend on a push.** The Console deletes the older rows of
 `usage_person_day` for all organizations, on its own schedule, once a day. A push
 that stopped or a flag that is off changes nothing. It is one more sweeper
