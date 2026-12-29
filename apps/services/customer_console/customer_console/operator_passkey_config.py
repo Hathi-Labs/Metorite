@@ -46,10 +46,9 @@ __all__ = [
     "signin_word",
 ]
 
-#: ⚠️ Do not turn it on before OPC-PK-2a-i, 2a-ii, 2b, 2c and 2d are live on the
-#: box. The flip ends each session of today, and until 2b no page makes a new one.
-#: Until 2a-ii a deactivation removes no passkey, so the old passkey of a person
-#: who comes back works again.
+#: ⚠️ Do not turn it on before OPC-PK-2a-i, 2a-ii, 2b-i, 2b-ii, 2c and 2d are live on
+#: the box. The flip ends each session of today, and until 2b-i no page makes a new
+#: one. Until 2b-ii no page resets a passkey.
 SETTING = "OPERATOR_PASSKEY_SIGNIN"
 ORIGIN_ENV = "OPERATOR_CONSOLE_ORIGIN"
 BRAND_NAME_ENV = "OPERATOR_SIGNIN_BRAND_NAME"

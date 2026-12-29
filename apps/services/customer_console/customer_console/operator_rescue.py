@@ -1,4 +1,4 @@
-"""The lock-out script: five urgent acts with the shared operator key.
+"""The lock-out script: six urgent acts with the shared operator key.
 
 Spec: ``operator_signin_and_record.md`` §5.4 · §7.1 done-when 14. Task 6969.
 Runbook: ``docs/operator_break_glass.md``. Read it first.
@@ -17,6 +17,8 @@ Operator Console calls, so each guard and each record of those routes holds.
   can make an admin, and one wrong letter would name a stranger.
 * ``add`` cannot START a staff list while ``OPERATOR_PASSKEY_SIGNIN`` is on. The
   Console answers 409, because only ``OPERATOR_BOOTSTRAP_EMAIL`` starts it.
+* ``reset-passkeys`` works only while ``OPERATOR_PASSKEY_SIGNIN`` is on. Else the
+  Console answers 404, and the person signs in as before.
 * It reads the result back. "Add" for a deactivated address answers 200 and
   changes nothing, and a revoke that found no key answers 200 too.
 
@@ -25,6 +27,7 @@ Commands::
     uv run python -m customer_console.operator_rescue add --email a@b.c --role admin --reason "..."
     uv run python -m customer_console.operator_rescue promote --email a@b.c --role admin --reason "..."
     uv run python -m customer_console.operator_rescue reactivate --email a@b.c --reason "..."
+    uv run python -m customer_console.operator_rescue reset-passkeys --email a@b.c --reason "..."
     uv run python -m customer_console.operator_rescue suspend --org acme --reason "..."
     uv run python -m customer_console.operator_rescue revoke-key --org acme --prefix cc_live_... --reason "..."
 
@@ -130,7 +133,9 @@ def _confirm(ask: Callable[[str], str], what: str, target: str) -> None:
         raise RescueRefused("the two do not match. Nothing changed")
 
 
-def _prove(client: httpx.Client, email: str, *, role: str | None = None) -> str:
+def _prove(
+    client: httpx.Client, email: str, *, role: str | None = None, signed_out: bool = False
+) -> str:
     """Read the row back. A 200 is not proof (gap M11 of the spec)."""
     try:
         rows = _staff(client)
@@ -141,6 +146,8 @@ def _prove(client: httpx.Client, email: str, *, role: str | None = None) -> str:
         raise RescueRefused(f"{email} is {row['status']}, and cannot sign in. Use `reactivate`")
     if role is not None and row["role"] != role:
         raise RescueRefused(f"{email} is {row['role']}, not {role}")
+    if signed_out and row.get("live_sessions") != 0:
+        raise RescueRefused(f"{email} still has a session. Read the state before you try again")
     return f"{email} is active, with the role {row['role']}"
 
 
@@ -149,7 +156,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
     if not reason:
         raise RescueRefused("give a reason")
 
-    if args.command in ("add", "promote", "reactivate"):
+    if args.command in ("add", "promote", "reactivate", "reset-passkeys"):
         email = normalise_email(args.email)
         if args.command == "add":
             _confirm(ask, f"Add {email} as {args.role}.", email)
@@ -164,6 +171,15 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
 
         if row["status"] != "active":
             raise RescueRefused(f"{email} is {row['status']}. Use `reactivate` first")
+        if args.command == "reset-passkeys":
+            _confirm(ask, f"Remove each passkey of {email}, and end each session.", email)
+            path = f"/operators/{row['id']}/passkeys/reset"
+            got = _call(client, "POST", path, reason=reason)
+            until, removed = got.get("setup_open_until"), got.get("removed")
+            if not isinstance(until, str) or not isinstance(removed, int):
+                raise ReadBackFailed(f"POST {path}: 200, and the body is not the answer of a reset")
+            proof = _prove(client, email, signed_out=True)
+            return f"{proof}. {removed} passkeys removed. A code by mail works until {until}"
         if rank(args.role) <= rank(row["role"]):
             raise RescueRefused(f"{email} is {row['role']} already. This is not a promotion")
         _confirm(ask, f"Change {email} from {row['role']} to {args.role}.", email)
@@ -199,7 +215,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m customer_console.operator_rescue",
-        description="Five urgent acts with the shared operator key. "
+        description="Six urgent acts with the shared operator key. "
         "Read docs/operator_break_glass.md first.",
     )
     sub = ap.add_subparsers(dest="command", required=True)
@@ -222,6 +238,7 @@ def _parser() -> argparse.ArgumentParser:
         "--role", required=True, choices=roles
     )
     act("reactivate", "open a deactivated person again", email=True)
+    act("reset-passkeys", "a lost device: the next code by mail sets up a new passkey", email=True)
     act("suspend", "suspend a customer", org=True)
     act("revoke-key", "revoke one API key of a customer", org=True).add_argument(
         "--prefix", required=True, help="cc_live_<prefix>, never the whole key"

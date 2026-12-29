@@ -56,7 +56,8 @@ def engine():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
-    return eng
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
