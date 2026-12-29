@@ -90,8 +90,8 @@ async def test_a_day_that_nobody_measured_is_null_and_not_zero(promoted, seeded)
 
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811
     p, now = promoted, datetime.now(UTC)
-    for member in (ME, OTHER):
-        _nudge(p, member, now - timedelta(hours=1), sid="tasks:shared")
+    _nudge(p, ME, now - timedelta(hours=1), sid="tasks:shared")
+    _nudge(p, OTHER, now - timedelta(minutes=1), sid="tasks:shared")  # the newer one
 
     def opened() -> dict:
         with p.admin_engine.begin() as c:
