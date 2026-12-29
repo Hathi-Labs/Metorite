@@ -25,6 +25,7 @@ pytest.importorskip("fastapi")
 from customer_console import auth
 from customer_console.auth import SESSION_ORG_FLAG, session_org_refuses
 from customer_console.main import app
+from customer_console.store import REMOVED_ROW_YIELDS_FLAG
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
@@ -208,6 +209,42 @@ class TestAnOrganizationWhereThePersonHasNoRow:
         assert refusal.value.status_code == 409
         who, r = _add(client, key, a["owner"], b["slug"])
         assert r.status_code == 409 and not _is_in(db, a, who)
+
+
+@needs_db
+class TestAPersonWhoLeft:
+    """Task 7079. *person* left A here, and B has them."""
+
+    @pytest.fixture
+    def left(self, db, two_planes, monkeypatch):
+        monkeypatch.setenv(REMOVED_ROW_YIELDS_FLAG, "1")
+        a, b, person = two_planes
+        with db.begin() as conn:
+            for org, status in ((a, "removed"), (b, "active")):
+                conn.execute(text(
+                    "UPDATE org_membership m SET status = :s, joined_at = now() "
+                    "FROM user_identity u WHERE u.id = m.user_identity_id "
+                    "AND u.email = :e AND m.organization_id = CAST(:o AS UUID)"),
+                    {"s": status, "e": person, "o": org["id"]})
+        return a, b, person
+
+    def test_an_ai_call_goes_to_the_organization_of_the_session(self, key, left):
+        _, b, person = left
+        assert _ai(key, person, b["slug"]).organization_id == b["id"]
+
+    @pytest.mark.parametrize("named", [None, "a", "no-such-org"])
+    def test_an_ai_call_is_refused_when_the_session_does_not_say_so(self, key, left, named):
+        a, _, person = left
+        with pytest.raises(HTTPException) as refusal:
+            _ai(key, person, a["slug"] if named == "a" else named)
+        assert refusal.value.status_code == 409
+
+    def test_the_flag_off_changes_nothing(self, key, left, monkeypatch):
+        _, b, person = left
+        monkeypatch.delenv(REMOVED_ROW_YIELDS_FLAG)
+        with pytest.raises(HTTPException) as refusal:
+            _ai(key, person, b["slug"])
+        assert refusal.value.status_code == 409
 
 
 @needs_db

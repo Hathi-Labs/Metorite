@@ -1284,6 +1284,14 @@ class Settings(FlagRegistry):
     # OWNER-GATE, after the report of §4.8 (`scripts/signin_landing_report.py`).
     signin_landing_enabled: str = ""
 
+    # ── A member who comes back (task 7084) ───────────────────────────────────
+    #
+    # With the exact "true", `PATCH /admin/members/{email}` also sends a person
+    # who was removed or suspended, and is active or invited again, to the
+    # Console, as an invitation does. Turn it on before
+    # CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS of the Console. The flip is OWNER-GATE.
+    member_return_mirror_enabled: str = ""
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every

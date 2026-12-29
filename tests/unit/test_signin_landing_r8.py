@@ -238,6 +238,34 @@ async def test_a_lost_shadow_row_is_not_no_person(world, cutover, status) -> Non
     assert world.status(email) == "active"
 
 
+@_DB_GATE
+@pytest.mark.parametrize("status", ["active", "invited"])
+@pytest.mark.parametrize("alias", [None, "other-name"])
+async def test_the_seat_step_names_the_org_of_the_person_row(
+    world, monkeypatch, status, alias
+) -> None:
+    """Task 7079. The name comes from the person row, and never from the request."""
+    if alias:
+        monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", f"{alias}={world.org_a}")
+    email = world.person(status)
+    world.console.answers(_answer(alias or SLUG_A))
+    assert (await world.land(email))["admit"]
+    [request] = world.console.requests
+    assert request.headers["x-cc-session-org"] == (alias or SLUG_A)
+
+
+@_DB_GATE
+async def test_with_no_slug_the_seat_step_names_nobody(world, monkeypatch) -> None:
+    async def down(org_id: str) -> str | None:
+        raise RuntimeError("the directory is down")
+
+    monkeypatch.setattr(access_mod, "org_slug_of", down)
+    email = world.person("active")
+    world.console.answers(_answer(SLUG_A))
+    assert (await world.land(email))["admit"]
+    assert "x-cc-session-org" not in world.console.requests[0].headers
+
+
 # ── Case 3 and the lifecycle refusals ───────────────────────────────────────
 
 
@@ -886,6 +914,26 @@ def test_the_report_names_a_member_of_another_or_of_two_console_orgs(world, box)
     assert f"OTHER-ORG org={SLUG_A} member={other} console_org={away}" in lines
     many = [x for x in lines if x.startswith("MANY-ORGS") and both in x]
     assert len(many) == 1 and home in many[0] and away in many[0]
+
+
+@_DB_GATE
+@_CC_GATE
+@pytest.mark.parametrize("flag", ["", "1"])
+def test_the_report_asks_with_the_org_of_the_person_row(world, box, monkeypatch, flag) -> None:
+    """Task 7084. The person left another organization, and works in this one."""
+    from customer_console import store
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+    who = world.person("active")
+    home = box.org(world.org_a, seats=5, seated=(who,), members={who: "active"})
+    left = box.org(None, seats=5, members={who: "removed"})
+    with box.db.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership m SET joined_at = now() FROM user_identity u "
+            "WHERE u.id = m.user_identity_id AND u.email = :e"), {"e": who})
+    named = [x for x in box.run() if who in x]
+    assert [x.split()[0] for x in named] == ([] if flag else ["MANY-ORGS"])
+    assert flag or (home in named[0] and left in named[0])
 
 
 @_DB_GATE

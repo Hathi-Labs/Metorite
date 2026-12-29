@@ -39,6 +39,15 @@ describe("actionWords", () => {
     expect(actionWords("operator.first_super_admin")).toBe("Made the first super admin");
   });
 
+  it("says how a person signed in, and names each act of a passkey", () => {
+    expect(actionWords("operator.signin", { method: "passkey" })).toBe("Signed in with a passkey");
+    expect(actionWords("operator.signin", { method: "setup" })).toBe("Signed in with a code, and set up a passkey");
+    expect(actionWords("operator.signin", {})).toBe("Signed in");
+    for (const a of ["code_sent", "code_send_failed", "code_limited", "signin_refused", "passkey_added", "passkey_removed", "passkey_reset"]) {
+      expect(actionWords(`operator.${a}`), a).not.toContain("operator.");
+    }
+  });
+
   it("keeps a new code readable rather than blank", () => {
     expect(actionWords("brand.new_thing")).toBe("brand.new_thing");
   });

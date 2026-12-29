@@ -5,12 +5,15 @@
 #   bash scripts/dev_up.sh                  start. The first run builds and seeds.
 #   bash scripts/dev_up.sh --status         what runs, on which port
 #   bash scripts/dev_up.sh --check          health, then the tenant-isolation check
-#   bash scripts/dev_up.sh --logs [gateway|web|migrate|seed|restore]
+#   bash scripts/dev_up.sh --logs [gateway|web|migrate|seed|restore|console|operator]
 #   bash scripts/dev_up.sh --env            the URLs and DSNs, as export lines
 #   bash scripts/dev_up.sh --psql [args]    open psql on the local database (owner role)
 #   bash scripts/dev_up.sh --stop           stop the gateway and the web app
 #   bash scripts/dev_up.sh --down           stop, then remove the containers and the data
 #   bash scripts/dev_up.sh --reset          --down, then a fresh start (the same data)
+#   bash scripts/dev_up.sh --operator       the operator console ONLY: its database, the
+#                                           Customer Console API, the app and a mail file.
+#                                           DEV_UP_BRAND=aroh gives the Aroh look.
 #   bash scripts/dev_up.sh --refresh-flags  retired with the staging box (D144). Exits 2, unless DEV_UP_FLAGS_HOST names a host.
 #   DEV_UP_ORGS_ON="GUIDE_ORGS" bash scripts/dev_up.sh   a per-org dark switch on, for a preview
 #   DEV_UP_TOOL_PACKS="studio" bash scripts/dev_up.sh    chat tool packs on, for every org of the stack
@@ -653,6 +656,107 @@ start_web() {
   set_state WEB_SIG "$(web_sig)"
 }
 
+# ── The operator console (--operator, OPC-PK-2b, task 7081) ─────────────────
+# Its own three processes and its own database, with none of the customer app. It
+# is opt-in: a plain start never starts it, and a plain start holds MAIL and
+# CUSTOMER_CONSOLE off. It reads no flags file, so no switch of production comes.
+# Fence: tests/unit/test_dev_operator_stack.py.
+
+# A passkey belongs to a host NAME, and a browser takes no IP address for it.
+operator_origin() { printf 'http://localhost:%s' "$OPERATOR_PORT"; }
+operator_mail_file() { printf '%s/mail.jsonl' "$STATE_DIR"; }
+
+console_env() {
+  base_env
+  printf '%s\n' \
+    "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://acb:acb@$DB_HOST:$DB_PORT/console_dev" \
+    "CUSTOMER_CONSOLE_OPERATOR_TOKEN=$TOKEN" \
+    "OPERATOR_ADMISSION_MODE=registry" \
+    "OPERATOR_BOOTSTRAP_EMAIL=admin@example.com" \
+    "OPERATOR_PASSKEY_SIGNIN=on" \
+    "OPERATOR_CONSOLE_ORIGIN=$(operator_origin)" \
+    "OPERATOR_SIGNIN_BRAND_NAME=Local console" \
+    "OPERATOR_CODE_SECRET=local-stack-only-code-secret-$TOKEN" \
+    "OPERATOR_MAIL_TRANSPORT=smtp" \
+    "OPERATOR_MAIL_FROM=signin@example.com" \
+    "OPERATOR_MAIL_SMTP_HOST=127.0.0.1" \
+    "OPERATOR_MAIL_SMTP_PORT=$MAIL_PORT"
+}
+
+operator_env() {
+  base_env
+  printf '%s\n' \
+    "CUSTOMER_CONSOLE_URL=http://127.0.0.1:$CONSOLE_PORT" \
+    "CUSTOMER_CONSOLE_OPERATOR_TOKEN=$TOKEN" \
+    "OPERATOR_IDENTITY_ENABLED=1" \
+    "OPERATOR_PASSKEY_SIGNIN=on" \
+    "OPERATOR_CONSOLE_ORIGIN=$(operator_origin)" \
+    "OPERATOR_CONSOLE_STAFF_SECRET=$TOKEN" \
+    "OPERATOR_PASSPHRASE_FALLBACK=${DEV_UP_PASSPHRASE:-0}" \
+    "NEXT_PUBLIC_BRAND=${DEV_UP_BRAND:-metorite}" \
+    "NEXT_TELEMETRY_DISABLED=1"
+}
+
+build_console_database() {
+  local have
+  have="$(dk exec "$NAME-pg" psql -X -U acb -d acb_dev -tAc "SELECT 1 FROM pg_database WHERE datname = 'console_dev'" | tr -d '[:space:]')"
+  [ "$have" = 1 ] || pg_sql -c "CREATE DATABASE console_dev" >/dev/null
+  # The ladder script of the deploy. Each of its files is safe to run again.
+  dk exec -e CUSTOMER_CONSOLE_DATABASE_URL=postgresql://acb:acb@127.0.0.1:5432/console_dev "$NAME-pg" \
+    bash /app/scripts/apply_customer_console_migrations.sh > "$STATE_DIR/console-migrate.log" 2>&1 \
+    || { tail -20 "$STATE_DIR/console-migrate.log" >&2; fail "the Console ladder failed. Log: $STATE_DIR/console-migrate.log"; }
+}
+
+# Only what --operator started. On Windows, stop_one cannot tell whose process
+# listens on a port, so with no pid file it must not look there.
+stop_operator() {
+  if [ -f "$STATE_DIR/operator.pid" ]; then stop_one operator "$OPERATOR_PORT"; fi
+  if [ -f "$STATE_DIR/console.pid" ]; then stop_one console "$CONSOLE_PORT"; fi
+  if [ -f "$STATE_DIR/mail.pid" ]; then stop_one mail "$MAIL_PORT"; fi
+}
+
+cmd_operator() {
+  local app="$REPO/workbench/operator_console" p i
+  [ "$DATA_ARG" != prod ] || fail "--operator has its own empty database. It takes no --data prod."
+  # A stack that runs can hold the copy of production already.
+  [ ! -f "$STATE" ] || [ "$(val DATA)" != prod ] || fail "this stack holds the prod data. Use --operator in another worktree."
+  refuse_dotenv
+  for p in .env .env.local .env.development .env.development.local; do
+    [ ! -f "$app/$p" ] || fail "$app/$p exists, and Next.js reads it. Move it away first."
+  done
+  case "${DEV_UP_BRAND:-metorite}" in metorite|aroh) ;; *) fail "DEV_UP_BRAND takes metorite or aroh" ;; esac
+  load_state && set_mode
+  need_tools
+  [ -f "$STATE" ] || { DATA="${DATA_ARG:-demo}"; new_state; }
+  start_containers
+  build_console_database
+  stop_operator
+  for p in "$OPERATOR_PORT" "$CONSOLE_PORT" "$MAIL_PORT"; do
+    port_busy "$p" && fail "port $p is in use by another process"
+  done
+  if [ ! -f "$app/node_modules/next/dist/bin/next" ]; then
+    say "  installing the operator app's packages (npm ci)"
+    ( cd "$app" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
+      || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
+  fi
+  : > "$(operator_mail_file)"; chmod 600 "$(operator_mail_file)"
+  launch mail "$REPO" base_env uv run --no-sync python scripts/dev_mail_sink.py "$MAIL_PORT" "$(operator_mail_file)"
+  launch console "$REPO" console_env uv run uvicorn customer_console.main:app --host 127.0.0.1 --port "$CONSOLE_PORT"
+  launch operator "$app" operator_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$OPERATOR_PORT"
+  wait_http "http://127.0.0.1:$CONSOLE_PORT/health" 120 \
+    || { tail -30 "$STATE_DIR/console.log" >&2; fail "the Console did not answer. Log: $STATE_DIR/console.log"; }
+  wait_http "http://localhost:$OPERATOR_PORT/login" 120 \
+    || { tail -30 "$STATE_DIR/operator.log" >&2; fail "the operator app did not answer. Log: $STATE_DIR/operator.log"; }
+  for i in 1 2 3 4 5; do port_busy "$MAIL_PORT" && break; sleep 1; done
+  port_busy "$MAIL_PORT" || fail "the mail file did not start. Log: $STATE_DIR/mail.log"
+  say "Ready. The operator console, with a local database. No mail leaves this machine."
+  say "  App       $(operator_origin)   (use this name. A passkey does not work on 127.0.0.1)"
+  say "  First in  admin@example.com, while the staff list is empty"
+  say "  Mail      $(operator_mail_file)"
+  say "  Logs      bash scripts/dev_up.sh --logs console|operator"
+  say "  Stop      bash scripts/dev_up.sh --stop    (--down also removes the data)"
+}
+
 # cmd_restart <gateway|web|model>: one process down and up again, with the
 # settings of the stack. A Python edit on Windows needs --restart gateway.
 cmd_restart() {
@@ -697,7 +801,7 @@ seed_env() {
 # 8010-8011, 8080). The model router of --model takes 8450 + slot, and the object
 # store of --files takes 6500 + slot.
 
-ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); MODEL_PORT=$((8450 + $1)); FILES_PORT=$((6500 + $1)); }
+ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); MODEL_PORT=$((8450 + $1)); FILES_PORT=$((6500 + $1)); CONSOLE_PORT=$((8500 + $1)); OPERATOR_PORT=$((3450 + $1)); MAIL_PORT=$((8550 + $1)); }
 
 # listener_pid <port>: the PID that listens on it, or nothing. awk reads ALL
 # its input: an early `exit` breaks the pipe, and under pipefail the broken
@@ -1384,6 +1488,7 @@ cmd_stop() {
   stop_one web "$WEB_PORT"
   stop_one gateway "$GW_PORT"
   stop_one model "$MODEL_PORT"
+  stop_operator
   say "stopped the gateway, the web app and the model router (slot $SLOT). The database and Redis keep running."
 }
 
@@ -1392,6 +1497,7 @@ cmd_down() {
   stop_one web "$WEB_PORT"
   stop_one gateway "$GW_PORT"
   stop_one model "$MODEL_PORT"
+  stop_operator
   dk rm -f "$NAME-pg" "$NAME-redis" >/dev/null 2>&1 || true
   # -v: the volume of /data holds the stored files, and --down removes the data.
   dk rm -f -v "$NAME-files" >/dev/null 2>&1 || true
@@ -1417,6 +1523,10 @@ cmd_status() {
   if [ "$(val MODEL)" = 1 ]; then
     wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 0 && s=up || s=down
     say "  model:   $s   http://127.0.0.1:$MODEL_PORT"
+  fi
+  if [ -f "$STATE_DIR/operator.pid" ]; then
+    wait_http "http://localhost:$OPERATOR_PORT/login" 0 && s=up || s=down
+    say "  operator: $s   $(operator_origin)"
   fi
   local prof
   prof="$(val PROFILE)"
@@ -1488,6 +1598,8 @@ cmd_print_env() {
     pick_copy
   fi
   say "[gateway]"; gateway_env | grep -vE '^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|PROGRAMDATA|USERNAME|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|USER|LANG|TMPDIR)='
+  say "[console]";  console_env | grep -E '^(CUSTOMER_CONSOLE_|OPERATOR_)'
+  say "[operator]"; operator_env | grep -E '^(CUSTOMER_CONSOLE_|OPERATOR_|NEXT_)'
   say "[model]";   [ "$MODEL" = 1 ] && model_env | grep -E '^(DEV_MODEL_|LITELLM_)'
   say "[web]";     web_env | grep -vE '^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|PROGRAMDATA|USERNAME|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|USER|LANG|TMPDIR)='
 }
@@ -1578,8 +1690,9 @@ case "${CMD:-up}" in
   --psql|psql)      cmd_psql "${PSQL_ARGS[@]}" ;;
   --logs|logs)      cmd_logs "${LOGS_WHICH:-gateway}" ;;
   --restart|restart) cmd_restart "$RESTART_WHICH" ;;
+  --operator|operator) cmd_operator ;;
   --print-env)      cmd_print_env ;;
   --refresh-flags)  cmd_refresh_flags ;;
-  -h|--help|help)   sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)   sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) fail "unknown option '$CMD'. Try --help." ;;
 esac

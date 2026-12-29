@@ -19,7 +19,7 @@
 import { READ_SCOPE } from "@/app/connect/authorize/consent";
 import { brand, productName, type Brand } from "@/lib/brand";
 
-import { listMine, revoke, type AgentConnection } from "./agents";
+import { listMine, revoke, type AgentConnection, type AgentPlace } from "./agents";
 import {
   BOX_DAYS_DEFAULT,
   BOX_SIGNED_OUT,
@@ -425,14 +425,17 @@ export function machineSeen(row: AgentConnection): boolean {
   return row.place?.offer === true && row.place.starts === "now";
 }
 
+/** What an own machine said of itself. An absent key means "not known". */
+export type PlaceFacts = Pick<AgentPlace, "projects" | "agent_left">;
+
 /** The start needs exactly this project (`agent_run_starts.py`), so a parent project does not count. */
-function hasFolder(row: AgentConnection, projectId: string): boolean {
-  return (row.place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
+function hasFolder(place: PlaceFacts | null | undefined, projectId: string): boolean {
+  return (place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
 }
 
 /** An agent can start for this project: the machine calls, a CLI there is signed in, and the project has a folder. */
 export function machineReady(row: AgentConnection, projectId: string): boolean {
-  return machineSeen(row) && hasFolder(row, projectId) && !row.place?.agent_left;
+  return machineSeen(row) && hasFolder(row.place, projectId) && !row.place?.agent_left;
 }
 
 /** The one step that is left on a machine that calls. */
@@ -440,9 +443,14 @@ export type StepLeft = "folder" | "signed_out" | "agent_missing";
 
 /** The folder comes first, as in the installer. A gateway that names no folders gives no answer, so this says none. */
 export function stepLeft(row: AgentConnection, projectId: string): StepLeft | null {
-  if (!machineSeen(row) || !Array.isArray(row.place?.projects)) return null;
-  if (!hasFolder(row, projectId)) return "folder";
-  const left = row.place.agent_left;
+  return machineSeen(row) && row.place ? placeStepLeft(row.place, projectId) : null;
+}
+
+/** The same rule for a place that starts now. The task card reads it too (FORGE-4c-2). */
+export function placeStepLeft(place: PlaceFacts, projectId: string): StepLeft | null {
+  if (!Array.isArray(place.projects)) return null;
+  if (!hasFolder(place, projectId)) return "folder";
+  const left = place.agent_left;
   if (!left) return null;
   return left === "signed_out" ? "signed_out" : "agent_missing";
 }
@@ -455,7 +463,7 @@ export const MACHINE_SEEN_WORDS: Record<BoxSeenState | "note", string> = {
   stopped: "The check stopped. You can close this dialog. The machine shows in the list when it connects.",
 };
 
-const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
+export const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
   folder: { step: "choose a folder on it", after: "you choose a folder on the machine" },
   signed_out: { step: "sign in to Claude Code on it", after: "you sign in to Claude Code on the machine" },
   agent_missing: { step: "install Claude Code on it and sign in", after: "you install Claude Code on the machine and sign in" },

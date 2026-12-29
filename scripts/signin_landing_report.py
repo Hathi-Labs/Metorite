@@ -221,7 +221,7 @@ def report(console: Engine, tenant: Engine, *, deployment_label: str, out: TextI
 
             unseated: dict[str, list[str]] = {}  # by the tier that the sign-in takes
             for email, _status in members:
-                kind, detail = _member(cc, dep, email, row["id"] if row else None)
+                kind, detail = _member(cc, dep, email, row["id"] if row else None, want)
                 if kind == "UNSEATED":
                     unseated.setdefault(detail, []).append(email)
                 elif kind:
@@ -255,12 +255,16 @@ def _waits(cc: Connection, org_id: str, slug: str, unseated: dict[str, list[str]
     return lines
 
 
-def _member(cc: Connection, dep: str, email: str, console_org: str | None) -> tuple[str, str]:
-    """``(finding, detail)`` for one member. An empty finding opens the company."""
+def _member(cc: Connection, dep: str, email: str, console_org: str | None,
+            works_in: str | None) -> tuple[str, str]:
+    """``(finding, detail)`` for one member. An empty finding opens the company.
+
+    *works_in* is the slug that the landing sends for the person (task 7079)."""
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
 
-    visible = store.deployment_visible_orgs(cc, deployment_id=dep, email=email)
+    visible = store.deployment_visible_orgs(
+        cc, deployment_id=dep, email=email, works_in=works_in)
     if not visible:
         return "NOT-LISTED", ""
     open_orgs = [o for o in visible if capabilities_of(o["status"]).can_sign_in]

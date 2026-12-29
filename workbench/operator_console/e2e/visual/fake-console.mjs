@@ -194,6 +194,15 @@ const byPath = new Map([
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
   ["/activity", { activity: [], next_cursor: null }],
   ["/operators", { operators: [] }],
+  // `--unrouted=off` is the state of a Console that does not record (task 711).
+  ["/signins/unrouted", flag("unrouted") === "off" ? { recording: false, truncated: false, signins: [] } : {
+    recording: true, truncated: false,
+    signins: Array.from({ length: 7 }, (_, n) => ({
+      email: n === 1 ? "a.very.long.first.and.last.name@a-long-company-name.example" : `person${n}@example.com`,
+      box: n % 2 ? "aroh" : "gateway", attempts: n === 0 ? 12 : 1,
+      first_seen_at: "2026-12-20T05:00:00+00:00", last_seen_at: `2026-12-2${8 - n}T09:3${n}:00+00:00`,
+    })),
+  }],
   ["/operators/session", { method: "session", actor: "demo.staff@example.com", role: "admin" }],
   ["/operators/elevate", { elevated: false, can_elevate: false, required: false }],
   ["/providers/spend", { rows: [] }],
