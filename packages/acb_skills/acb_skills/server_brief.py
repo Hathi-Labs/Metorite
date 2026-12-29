@@ -158,17 +158,21 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "comes back, for one date, say for which date no balance came back, and do not call "
          "the total complete."),
         (("bc_gl_entries", "bc_balance_at_date"),
-         "Do NOT subtract two balances of an income or expense account, such as sales, when a "
-         "financial year starts on a day of the period, also on its first day. The closing "
-         "entries of the old year change that balance, so the result is wrong. Read and "
-         "give the old year and the new year apart. For the new year, read bc_gl_entries for "
-         "the account from its first day, in ranges so short that more is false, and add the "
-         "debits minus the credits. For the old year, the two balances are safe up to the day "
-         "BEFORE its last day. Read bc_gl_entries for its last day, and leave out each "
-         "closing entry: it takes the balance of the whole year back to zero, and it is not a "
-         "sale or a cost. Say that you left it out. When you cannot tell which entry closes "
-         "the year, or it needs too many reads, say that you have no safe total. When you do "
-         "not know the first day of the financial year, say which day you took."),
+         "An income or expense account, such as sales, goes back to zero at the end of each "
+         "financial year. So when the period holds the first or the last day of a financial "
+         "year, do NOT take the balance of the day before. Do these steps: "
+         "(1) Cut the period into one part for each financial year. "
+         "(2) In each part, add the entries of its first day from bc_gl_entries, debits minus "
+         "credits. "
+         "(3) Then add the balance of the last day of the part minus the balance of its first "
+         "day. "
+         "(4) When the part ends on the last day of the financial year, stop step 3 one day "
+         "before, and add the entries of that last day. Leave out each closing entry, because "
+         "it is not a sale or a cost, and say that you left it out. "
+         "(5) Give each year apart. "
+         "When more is true for one day, or you cannot tell which entry closes the year, say "
+         "that you have no safe total. When you do not know the first day of the financial "
+         "year, say which day you took."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "Use bc_gl_entries to see single entries. Never add them up when more is true."),
         (("bc_sales_documents", "bc_vendor_documents"),

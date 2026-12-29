@@ -302,7 +302,7 @@ _NO_FIGURE = re.compile(
 #: A month beside a word of time, such as "as on March".
 _IN_MONTH = rf"\b(?:in|for|of|on|at|since|until|till)\s+{_MONTH}\b"
 #: A period that a message names with no digit, in English and in Hinglish.
-_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|past|per|each)\s+(?:financial\s+|fiscal\s+)?"
+_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|past|per|each)\s+(?:(?:financial|fiscal|calendar)\s+)?"
            r"(?:day|week|month|quarter|year)|aaj|kal|(?:is|pichh?le)\s+(?:mahine|hafte|saal))\b"
            rf"|{_IN_MONTH}")
 #: Words that ask for the books on their own.
@@ -311,18 +311,18 @@ _BOOKS_STRONG = re.compile(
     r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|gross\s+margin"
     r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
     r"|payables?|outstandings?(?!\s+(?:tasks?|issues?|items?|work)\b)|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
-    r"|debtors?|creditors?|ow(?:es?|ed)|udha+r|bikri"
+    r"|debtors?|creditors?|ow(?:es?|ed)(?!\s+you\b)|paid\s+us|udhaa+r|bikri"
     r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
     r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)|(?:sales?|purchases?)\s+by"
     rf"|{_MONTH}\s+(?:sales|purchases|expenses)"
-    r"|(?:customer|vendor|supplier|account|order)\s+(?:no\.?\s+|number\s+)?[a-z]{0,3}\d{3,}"
+    r"|(?:customer|vendor|supplier|account)\s+(?:no\.?\s+|number\s+)?[a-z]{0,3}\d{3,}"
     r"|(?:sales|sale|purchase)\s+(?:orders?|bills?|returns?|registers?|reports?)|gst|tds)\b",
     re.IGNORECASE,
 )
 #: Words that ask for the books only beside a measure, a figure or a period,
 #: such as "sales yesterday" or "orders of 28 Dec". "Bill" alone is a name.
 _BOOKS_WEAK = re.compile(
-    r"\b(?:sales?|sell|sold|spen[dt]|earn(?:ed)?|purchases?|orders|payments?|receipts?"
+    r"\b(?:sales?|sell|sold|spen[dt]|earn(?:ed)?|pay|costs?|purchases?|orders|payments?|receipts?"
     r"|expenses?|income|stock|inventory|kharcha|(?-i:bills?|Bills)|bill\s+(?:no|number))\b",
     re.IGNORECASE,
 )
@@ -341,22 +341,23 @@ _BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
 _BOOKS_MEASURE = re.compile(
     r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
     r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+"
-    r"|biggest|largest|highest|most|did)\b",
+    r"|biggest|largest|highest|most|list)\b",
     re.IGNORECASE,
 )
 _BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
-#: Another subject. Only a word of :data:`_BOOKS_STRONG` wins over it.
+#: Another subject. It wins over a party, a sum and a follow-up, but not over a word
+#: of :data:`_BOOKS_STRONG` or :data:`_BOOKS_WEAK`: "sales yesterday, mail it to me".
 _BOOKS_OTHER = re.compile(
     r"\b(?:tasks?|issues?|tickets?|leaves?|holidays?|weather|people|rooms?|meetings?"
-    r"|calendar|schedules?|e?mails?|remind|attention)\b",
+    r"|calendar|schedules?|e?mails?|remind|attention|milte|milenge)\b",
     re.IGNORECASE,
 )
 #: How a short message goes on with the question before it.
 _BOOKS_FOLLOW_UP = re.compile(
     rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|aur|ok(?:ay)?,?\s+(?:do|go)|why"
-    rf"|continue|more|details?|{_MONTH})\b"
+    rf"|continue|more|details?(?!\s+of\b)|{_MONTH})\b"
     r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest)|next\s+page|are\s+you\s+sure"
-    r"|in\s+total|(?:ex|in)cluding|without\s+tax|now\s+for|which\s+(?:one|is)"
+    r"|in\s+total|(?:ex|in)cluding|without\s+tax|now\s+for|which\s+one(?!\s+of\b)"
     r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|(?:show|give)\s+(?:me\s+)?more"
     r"|by\s+(?:day|week|month|party)|(?:day|week|month|party)[\s-]*wise)\b",
     re.IGNORECASE,
@@ -375,11 +376,12 @@ def _names_books(text: str) -> bool:
     text = _WEB.sub(" ", text)
     if _BOOKS_STRONG.search(text):
         return True
-    if _BOOKS_OTHER.search(text):
-        return False
+    other = _BOOKS_OTHER.search(text)
     text = _NO_FIGURE.sub(" ", text)
     if _BOOKS_WEAK.search(text) and (_BOOKS_MEASURE.search(text) or _BOOKS_FIGURE.search(text)):
         return True
+    if other:
+        return False
     if _BOOKS_SUM.search(text) and _BOOKS_SUM_OF.search(text):
         return True
     return bool(_BOOKS_MEASURE.search(text)

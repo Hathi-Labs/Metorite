@@ -280,48 +280,70 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
 
 
 @pytest.mark.parametrize("said", [
-    "Do NOT subtract two balances of an income or expense account", "also on its first day",
-    "the old year and the new year apart", "Say that you left it out",
-    "up to the day BEFORE its last day", "leave out each closing entry",
+    "holds the first or the last day of a financial year, do NOT take the balance of the day before",
+    "(1) Cut the period into one part for each financial year",
+    "(2) In each part, add the entries of its first day from bc_gl_entries, debits minus credits",
+    "(3) Then add the balance of the last day of the part minus the balance of its first day",
+    "(4) When the part ends on the last day of the financial year, stop step 3 one day before, "
+    "and add the entries of that last day. Leave out each closing entry",
+    "(5) Give each year apart", "When more is true for one day",
     "you cannot tell which entry closes the year",
 ])
 def test_the_guide_covers_the_year_start(said: str) -> None:
     assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
 
 
-async def test_the_recipe_for_a_year_start_gives_the_true_total(fake) -> None:  # noqa: F811
-    """15 March to 15 April over a year that starts on 1 April, with the real tools. The
-    sum of all entries of the period is wrong, and ``more`` is false. The recipe is right."""
-    rows = [("2026-03-10", 8000, "sale"), ("2026-03-20", 600, "sale"), ("2026-03-31", 100, "sale"),
-            ("2026-03-31", -8700, "SYNTHETIC close income statement"), ("2026-04-05", 250, "sale")]
+@pytest.mark.parametrize("closing_in_balance", [True, False])
+@pytest.mark.parametrize(("first", "last"), [
+    ("2026-03-15", "2026-04-15"), ("2026-04-01", "2026-04-15"), ("2026-03-01", "2026-03-31"),
+    ("2025-04-01", "2026-04-15"), ("2026-03-31", "2026-04-01"),
+])
+async def test_the_steps_for_a_year_start_give_the_true_total(
+        fake,  # noqa: F811
+        first: str, last: str, closing_in_balance: bool) -> None:
+    """The five steps with the real tools, for years that start on 1 April. It is not known
+    whether Business Central holds the closing entry in the balance of the last day. The
+    steps give the true total for both."""
+    sales = {"2025-04-01": 40, "2025-08-10": 5000, "2026-03-01": 70, "2026-03-15": 600,
+             "2026-03-30": 30, "2026-03-31": 100, "2026-04-01": 90, "2026-04-05": 250, "2026-04-15": 10}
+    before = 7000  # the sales of the year before, which its closing entry took back to zero
+    rows = [(day, net, "SYNTHETIC sale") for day, net in sales.items()]
+    old_year = sum(n for d, n in sales.items() if d <= "2026-03-31")
+    rows.append(("2026-03-31", -old_year, "SYNTHETIC closing entry"))
+    rows += [("2025-03-20", before, "SYNTHETIC sale"), ("2025-03-31", -before, "SYNTHETIC closing entry")]
     fake.api_rows["generalLedgerEntries"]["value"] = [
         {"entryNumber": i, "postingDate": day, "documentType": "", "documentNumber": f"SYN-{i}",
          "accountNumber": ACCOUNT, "description": text,
          "debitAmount": max(-net, 0), "creditAmount": max(net, 0)}
         for i, (day, net, text) in enumerate(rows, 1)]
-    by_date = fake.api_rows["trialBalances"]["by_date"]
-    for on in ("2026-03-14", "2026-03-30"):
-        credit = sum(n for d, n, _ in rows if d <= on)
-        by_date[on] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
-                        "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
     server = _server(fake.url)
-
-    async def entries(first: str, last: str, *, closing: bool) -> Decimal:
-        body = _ok(await _call(server, "bc_gl_entries", {
-            "company": TRADING, "from_date": first, "to_date": last, "account": ACCOUNT}))
-        assert body["more"] is False
-        return sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in body["rows"]
-                    if closing or "close" not in r["description"]), Decimal(0))
+    by_date = fake.api_rows["trialBalances"]["by_date"]
 
     async def balance(on: str) -> Decimal:
+        credit = sum(n for d, n, t in rows
+                     if d < on or (d == on and (closing_in_balance or "closing" not in t)))
+        by_date[on] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
+                        "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
         return _net(_ok(await _call(server, "bc_balance_at_date", {
             "company": TRADING, "date": on, "account": ACCOUNT})))
 
-    assert await entries("2026-03-15", "2026-04-15", closing=True) != Decimal("-950")
-    old = (await balance("2026-03-30") - await balance("2026-03-14")
-           + await entries("2026-03-31", "2026-03-31", closing=False))
-    new = await entries("2026-04-01", "2026-04-15", closing=False)
-    assert (old, new) == (Decimal("-700"), Decimal("-250"))
+    async def entries(on: str) -> Decimal:
+        body = _ok(await _call(server, "bc_gl_entries", {
+            "company": TRADING, "from_date": on, "to_date": on, "account": ACCOUNT}))
+        assert body["more"] is False
+        return sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in body["rows"]
+                    if "closing" not in r["description"]), Decimal(0))
+
+    parts = [(max(first, a), min(last, z)) for a, z in
+             (("2025-04-01", "2026-03-31"), ("2026-04-01", "2027-03-31")) if first <= z and last >= a]
+    for start, end in parts:
+        total = await entries(start)
+        stop = "2026-03-30" if end == "2026-03-31" else end
+        if stop > start:
+            total += await balance(stop) - await balance(start)
+        if end == "2026-03-31" and end > start:
+            total += await entries(end)
+        assert total == -sum(n for d, n in sales.items() if start <= d <= end)
 
 
 @pytest.mark.parametrize(("kind", "said"), [
@@ -331,7 +353,6 @@ async def test_the_recipe_for_a_year_start_gives_the_true_total(fake) -> None:  
     ("business-central", "A result below zero is a net credit"),
     ("business-central", "say for which date no balance came back"),
     ("business-central", "Never add them up when more is true"),
-    ("business-central", "add the debits minus the credits"),
     ("tally", "subtract opening from closing"),
     ("tally", "Do not add the rows then"),
 ])

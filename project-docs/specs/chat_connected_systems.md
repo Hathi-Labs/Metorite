@@ -836,11 +836,16 @@ no tool has. Two texts in the block of §3.2 repair that.
   the sentence names. So an older program never gets the name of a tool that it
   does not have.
 
-**The year start.** Closing entries change the balance of an income or expense
-account. So the guide forbids the subtraction when a financial year starts in the
-period. **Before the flip,** two recorded answers must prove what this guide
-depends on. One is the filter operator of `bc_balance_at_date`
-(`BALANCE_DATE_OPERATOR`). The other is how `bc_gl_entries` shows a closing entry.
+**The year start.** A closing entry takes an income or expense account back to
+zero on the last day of a financial year. It is not known whether
+`bc_balance_at_date` holds that entry on that day. So the guide gives five steps
+for a period with the first or the last day of a year. They take the balances
+inside one year, and the entries of the edge days. They give the true total in
+both cases.
+
+**Before the flip,** two recorded answers must prove what the guide depends on.
+One is the filter operator of `bc_balance_at_date` (`BALANCE_DATE_OPERATOR`). The
+other is the date and the text of a closing entry in `bc_gl_entries`.
 
 **To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
 The fence fails on a name that the connector program does not have.
