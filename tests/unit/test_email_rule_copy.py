@@ -1040,11 +1040,12 @@ class TestAMoveThatGmailRefuses:
             ("File as sent", rule_copy.LEFT_OUT_FOLDER_NOT_IN_TARGET)]
 
 
-def test_a_push_rule_never_goes_to_a_shared_mailbox() -> None:
-    """Task 6997: it could never ring there."""
-    rule = {"name": "Bank", "enabled": True, "actions": [{"type": "NOTIFY_ME", "label": "Push"}]}
+@pytest.mark.parametrize("label", ["Push", "normal", "urgent", None])
+def test_a_notify_rule_never_goes_to_a_shared_mailbox(label) -> None:
+    """Tasks 6997 and 7046: it could never tell anybody there."""
+    rule = {"name": "Bank", "enabled": True, "actions": [{"type": "NOTIFY_ME", "label": label}]}
     reason = rule_copy._left_out_reason
     assert reason(rule, set(), False) is None
     assert reason(rule, set(), False, target_is_own=False) == rule_copy.LEFT_OUT_NOTIFY_NOT_OWN
-    wa = {**rule, "actions": [{"type": "NOTIFY_ME", "label": "normal"}]}
-    assert reason(wa, set(), False, target_is_own=False) is None
+    star = {**rule, "actions": [{"type": "STAR"}]}
+    assert reason(star, set(), False, target_is_own=False) is None

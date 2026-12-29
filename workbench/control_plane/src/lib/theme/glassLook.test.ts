@@ -55,6 +55,23 @@ const GLASS_ONLY_TOKENS = [
   "--field",
   "--segment",
   "--card-shadow",
+  // The jobs of a line, and the ground of the frame (task 7095).
+  "--surface-edge",
+  "--surface-lift",
+  "--frame-line",
+  "--row-line",
+  "--page-panel",
+  "--page-panel-shadow",
+  "--page-solid",
+  "--page-rail",
+  "--side-panel",
+  "--side-panel-shadow",
+  "--choice-line",
+  "--choice-fill",
+  "--control-line",
+  "--side-line",
+  "--peek-edge",
+  "--forced-edge",
   "--glass-bg",
   "--glass-edge",
   "--glass-highlight",
@@ -306,7 +323,7 @@ describe("one surface for each app", () => {
   it("draws the content card in the card colour, and an app root takes it", () => {
     // Owner, 2026-10-31: the title bar and the app are one block.
     const shell = readFileSync(join(SRC, "components", "AppShell.tsx"), "utf8");
-    expect(shell).toMatch(/const FULL_MAIN =\s*"[^"]*glass:rounded-2xl glass:bg-card glass:shadow-card"/);
+    expect(shell).toMatch(/const FULL_MAIN =\s*"[^"]*glass:rounded-2xl glass:bg-\(--page-panel\) glass:\[box-shadow:var\(--page-panel-shadow\)\]"/);
     expect(GLOBALS).toMatch(
       /html\[data-look="glass"\] main \.h-full\.bg-background:not\(aside\):not\(\[class\*="glass:bg-"\]\) \{\s*background-color: transparent;/,
     );
