@@ -145,6 +145,7 @@ def _channels(monkeypatch: Any, whatsapp: tuple[bool, bool], push: tuple[bool, b
         return push
 
     async def llm(prompt: str, **kw: Any) -> list[dict[str, Any]]:
+        assert kw.pop("today")
         asked.append(kw)
         return [{"name": "Bank", "actions": actions}]
 

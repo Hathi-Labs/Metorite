@@ -77,7 +77,8 @@ async def test_every_rule_save_refuses_the_move(monkeypatch) -> None:
         await _rules._insert_specs(
             MagicMock(), "acc-1",
             [{"name": "x",
-              "actions": [{"type": "MOVE_FOLDER", "label": "Sent"}]}])
+              "actions": [{"type": "MOVE_FOLDER", "label": "Sent"}]}],
+            "me@x.test")
     assert b.value.detail == MOVE_REFUSED_SENTENCE
 
 

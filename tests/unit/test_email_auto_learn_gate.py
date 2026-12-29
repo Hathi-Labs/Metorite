@@ -123,7 +123,7 @@ def test_every_caller_reports_whether_the_match_was_sole() -> None:
     matches — so the guard is enforced there, once."""
     src = inspect.getsource(m._apply_matches)
     # Task 6997: a rule that only tells files nothing, so it is not counted.
-    assert "sole_match=len(_filing(matches)) == 1" in src, (
+    assert "sole_match=sum(not runs_beside(m[\"rule\"]) for m in matches) == 1" in src, (
         "the shared apply loop stopped passing sole_match — that silently "
         "re-enables learning from ambiguous multi-rule classifications"
     )

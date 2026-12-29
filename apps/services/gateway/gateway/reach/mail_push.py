@@ -43,7 +43,7 @@ Fences: ``tests/unit/test_mail_push.py`` and ``tests/unit/test_mail_push_r8.py``
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common.db import current_tenant, tenant_session
@@ -81,6 +81,10 @@ _MAIL_SQL = (
 )
 
 
+#: True for a one-time rule (``email_app_master_plan.md`` §27.3).
+_ONCE_SQL = "SELECT one_time FROM email_rules WHERE id = CAST(:r AS uuid)"
+
+
 class CannotNotify(RuntimeError):
     """No push was planned. The text is for the History of the rule."""
 
@@ -97,6 +101,20 @@ def dedupe_key(message_id: Any, rule_id: Any) -> str:
 def is_mail(key: str) -> bool:
     """True for the outbox key of a mail push."""
     return key.startswith(KEY_PREFIX)
+
+
+#: True when a push must not ring: it waited for the morning, and its rule was
+#: deleted or its mail is in the trash now. A rule that moves the mail there
+#: itself still rings. A push that did not wait goes at once.
+_DROPPED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM reach_outbox o JOIN email_messages em "
+    "ON em.id = CAST(:id AS uuid) WHERE o.dedupe_key = :k AND o.not_before IS NOT NULL "
+    "AND (lower(em.folder) IN ('trash', 'deleteditems', 'junk', 'spam') AND NOT EXISTS ("
+    "SELECT 1 FROM email_actions a WHERE a.rule_id = CAST(:r AS uuid) "
+    "AND a.type IN ('TRASH', 'MARK_SPAM', 'MOVE_FOLDER')) "
+    "OR NOT EXISTS (SELECT 1 FROM email_rules r WHERE r.id = CAST(:r AS uuid))) "
+    "AND o.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid))"
+)
 
 
 def parse_key(key: str) -> str | None:
@@ -151,19 +169,23 @@ async def plan(org: str, member: str, *, message_id: str, rule_id: str) -> str |
     at = _now()
     async with tenant_session(org) as db:
         day = await member_day(db, email)
+        waits = None
         if push_channel.quiet_blocks(KIND, day, at):
-            raise CannotNotify(QUIET)
+            if not (await db.execute(text(_ONCE_SQL), {"r": rule_id})).scalar():
+                raise CannotNotify(QUIET)
+            # A one-time rule rings once, so its push waits for the morning.
+            waits = day.at(day.feed_day(at) + timedelta(days=1), day.start_hour)
         mail = (await db.execute(text(_MAIL_SQL), {"id": message_id, "m": email})).first()
         if mail is None:
             raise CannotNotify(NOT_YOURS)
         if _is_old(mail.received_at, at):
             raise CannotNotify(OLD)
-        key, local = dedupe_key(message_id, rule_id), day.feed_day(at)
+        key, local = dedupe_key(message_id, rule_id), day.feed_day(waits or at)
         if await outbox.mail_pushes_taken(db, email, local_date=local, key=key) >= DAILY_CAP:
             raise CannotNotify(CAPPED)
         return await outbox.plan_push(
             db, email, kind=KIND, signal_ids=[f"email:{message_id}"],
-            key=key, body=BODY, local_date=local)
+            key=key, body=BODY, local_date=local, not_before=waits)
 
 
 def _is_old(received: Any, at: datetime) -> bool:
@@ -197,7 +219,8 @@ async def read_facts(db: Any, row: outbox.PushRow) -> Any:
     if not push_channel.push_on():
         return Facts("off")
     mail = (await db.execute(text(_MAIL_SQL), {"id": mid, "m": row.member})).first()
-    if mail is None:
+    if mail is None or (await db.execute(text(_DROPPED_SQL), {
+            "r": row.key.split(":")[2], "id": mid, "k": row.key})).scalar():
         return Facts("gone")
     org_name, hide = await reader_of(db, row.member)
     message = push_message.build_mail(
