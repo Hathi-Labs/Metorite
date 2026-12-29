@@ -63,6 +63,7 @@ import type { ParentFact } from "@/lib/taskCard";
 import type { CascadeChange } from "@/lib/subtaskCascade";
 
 import type { OrganizeBody, ProviderTaskDetail } from "./api";
+import { announceFinishedHome } from "@/lib/finishedProject";
 import { announceJoined } from "./joined";
 import { importanceFor, importantFromImportance } from "./priority";
 import type {
@@ -1154,6 +1155,7 @@ export async function lensMoveTask(
     ...(req.includeSubtasks ? { include_subtasks: true } : {}),
   });
   announceJoined(moved);
+  announceFinishedHome(moved);
   return moved;
 }
 
@@ -1389,6 +1391,7 @@ export async function lensOrganize(
   void _account;
   const raw = await post(at(MY_ROUTES.organize, id), decision);
   announceJoined(raw);
+  announceFinishedHome(raw);
   if (status) {
     const projectId = text(raw.project_id);
     if (!projectId) {
@@ -1422,7 +1425,7 @@ export async function lensAddSubtasks(
   id: string,
   titles: string[],
 ): Promise<MyTask[]> {
-  await post(at(MY_ROUTES.steps, id), { titles });
+  announceFinishedHome(await post(at(MY_ROUTES.steps, id), { titles }));
   return lensListSubtasks(id);
 }
 

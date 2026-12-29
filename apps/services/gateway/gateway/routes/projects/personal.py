@@ -69,6 +69,7 @@ from gateway.routes.projects.core import (
     diff_changes,
     drop_task_roots,
     emit,
+    finished_home,
     from_jsonb,
     grant_personal_owner,
     insert_row,
@@ -79,6 +80,7 @@ from gateway.routes.projects.core import (
     mine_clause,
     next_task_number,
     now,
+    on_lists_clause,
     parent_lane_status,
     record_activity,
     record_field_change,
@@ -1476,7 +1478,12 @@ def waiting_on_for(others: Any, stored: Any) -> dict[str, Any] | None:
 #: project filter rides the same ``:archived`` bind as the task filter, so the
 #: archive view, which asks for archived rows, still sees them.
 #:
-#: Binds: ``:who`` (lower-cased email), ``:vis_org``, ``:archived``, and the
+#: ⚠️ **An OPEN task of a FINISHED project is not in these lists** (§9.8.5,
+#: ``core.on_lists_clause``). ``:finished`` true keeps it. It is a bind of its
+#: own, because the read of one task must answer for a finished project and
+#: must still refuse an archived one (``item_lens.fetch_item``).
+#:
+#: Binds: ``:who`` (lower-cased email), ``:vis_org``, ``:archived``, ``:finished``, and the
 #: closure's ``:vis_email`` and ``:vis_groups``. :func:`my_tasks_binds` is
 #: the one place they are assembled, so a composer cannot forget one — a
 #: missing bind raises at the seam before a row is returned (the R7 fence
@@ -1489,13 +1496,15 @@ LEFT JOIN pm_task_personal p
 LEFT JOIN pm_projects proj ON proj.id = t.project_id
 WHERE (t.archived_at IS NULL OR CAST(:archived AS boolean))
   AND (proj.archived_at IS NULL OR CAST(:archived AS boolean))
+  AND (CAST(:finished AS boolean) OR """ + on_lists_clause("t") + """)
   AND t.organization_id = CAST(:vis_org AS uuid)
   AND """ + mine_clause("t") + """
 """
 
 
 async def my_tasks_binds(
-    db: Any, who: str, *, archived: bool, **extra: Any,
+    db: Any, who: str, *, archived: bool, finished: bool | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Every bind ``MY_TASKS_FROM`` needs, assembled once.
 
@@ -1509,10 +1518,17 @@ async def my_tasks_binds(
     would answer ``unrestricted`` for a ``data:org:read`` holder and drop the
     groups; that permission widens the board, and a member's private list is
     not the board (the fragment's docstring).
+
+    ``finished`` keeps the open tasks of a finished project. With none it
+    takes the value of ``archived``: the archive view and the read-back of one
+    task show them, and each live list does not.
     """
     # WS-64 OP-11: `core.mine_binds` is the one assembler of the binds of
     # `core.mine_clause`, which the arms of the fragment are.
-    return {**await mine_binds(db, who), "archived": archived, **extra}
+    return {
+        **await mine_binds(db, who), "archived": archived,
+        "finished": archived if finished is None else finished, **extra,
+    }
 
 
 #: D-PM-38 — which children the roll-up counts. The same two rules the Projects
@@ -3502,6 +3518,10 @@ async def organize_my_task(
         if members_added:
             # PJM-4 (rule 10): the client says who joined the project.
             result["members_added"] = members_added
+        if (str(result.get("project_id") or "") != before) or created_steps:
+            home = await finished_home(db, vis, [task_id])
+            if home is not None:
+                result["finished_project"] = home
     _log_filing(payload.filed)
     queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
@@ -3574,10 +3594,11 @@ async def add_my_steps(
         # `create_personal_task` emits `pm.task.created` for each step.
         created = await _add_subtasks(db, email, parent, titles,
                                       source=acting_task_source(user, "manual"))
+        home = await finished_home(db, vis, created)
     # WS-57 TR-5 — each step's title. `_add_subtasks` skips a blank title and
     # keeps the order, so the ids pair with the titles that are not blank.
     await link_from_text(user, step_texts(created, titles))
-    return {"created": created}
+    return {"created": created, **({"finished_project": home} if home else {})}
 
 
 class DeferIn(BaseModel):

@@ -110,6 +110,7 @@ STALE_WAITING_DAYS = 5
 #: `pm_projects.status` → the ACTIVE/ON_HOLD/DONE vocabulary the clarify brief
 #: filters on (`ai._active_projects` reads `status == "ACTIVE"`).
 _PROJECT_STATUS = {"active": "ACTIVE", "on_hold": "ON_HOLD", "done": "DONE",
+                   "stopped": "DONE",
                    "archived": "ARCHIVED"}
 
 
@@ -234,6 +235,8 @@ class _PmLens(ItemSource):
     async def _binds(self, db: Any, uid: str, **params: Any) -> dict[str, Any]:
         # The AI never reasons over filed work. Tenant and grant closure come
         # from the one assembler `MY_TASKS_FROM` names (WS-39 S6a).
+        # `finished` (§9.8.5) passes through: a list leaves the open tasks of
+        # a finished project out, and a read of one task keeps them.
         return await my_tasks_binds(db, uid, archived=False, **params)
 
     async def _items(
@@ -248,7 +251,8 @@ class _PmLens(ItemSource):
 
     async def fetch_item(self, db, uid, item_id):
         rows = (await db.execute(
-            text(_ONE_ITEM), await self._binds(db, uid, tid=str(item_id)),
+            text(_ONE_ITEM),
+            await self._binds(db, uid, tid=str(item_id), finished=True),
         )).fetchall()
         if not rows:
             raise HTTPException(status_code=404, detail="Item not found")
@@ -388,15 +392,34 @@ class _PmLens(ItemSource):
             "oldest_inbox_at": oldest.isoformat() if oldest else None,
             "stale_waiting": stale,
             "projects_without_next_action": sum(
-                1 for p in children if p.id not in next_in),
+                1 for p in children
+                if p.status != "DONE" and p.id not in next_in),
         }
 
     async def items_by_origin(
         self, db, uid, key, value, *, commitment=False, exclude_email_id=None,
         limit=None, account_id=None,
     ):
+        return await self._by_origin(
+            db, uid, key, value, commitment=commitment,
+            exclude_email_id=exclude_email_id, limit=limit, account_id=account_id)
+
+    async def find_by_origin(
+        self, db, uid, key, value, *, commitment=False, account_id=None,
+    ):
+        # The idempotency read (§9.8.5). A task of a finished project still
+        # holds its email, so a second capture finds it and makes no copy.
+        rows = await self._by_origin(
+            db, uid, key, value, commitment=commitment, limit=1,
+            account_id=account_id, finished=True)
+        return rows[0] if rows else None
+
+    async def _by_origin(
+        self, db, uid, key, value, *, commitment=False, exclude_email_id=None,
+        limit=None, account_id=None, finished=False,
+    ):
         where = _PM_ALIVE + f" AND t.{origin_key_sql(key)} = :val"
-        params: dict[str, Any] = {"val": str(value)}
+        params: dict[str, Any] = {"val": str(value), "finished": finished}
         if commitment:
             where += " AND t.origin->>'commitment' = 'true'"
         if account_id is not None:
@@ -530,8 +553,10 @@ class _PmLens(ItemSource):
         # a bound call passes it, so each other call keeps its exact arguments.
         # Fence: tests/unit/test_thread_done_mailbox_r8.py.
         extra = {} if account_id is None else {"account_id": account_id}
-        for item in await self.items_by_origin(
-                db, uid, "thread_id", thread_id, **extra):
+        # A thread that is Done closes its task in a finished project too, so
+        # a later reopen does not bring back work that is over (§9.8.5).
+        for item in await self._by_origin(
+                db, uid, "thread_id", thread_id, finished=True, **extra):
             # Task 6520: the caller wrote DONE on the thread before this, so the
             # hop finds nothing and hands back None. A caller that writes DONE
             # after this gets a value here. It starts its own label job for

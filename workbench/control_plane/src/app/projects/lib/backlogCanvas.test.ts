@@ -13,7 +13,6 @@ import type { CycleRow } from "./api";
 import {
   BACKLOG,
   NOW_IN_BACKLOG,
-  OPEN_CATEGORIES,
   type MoveIo,
   type Place,
   applyResults,

@@ -62,6 +62,7 @@ from gateway.routes.projects.authority import (
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
+    FINISHED_STATES,
     LIFECYCLE_FIELDS,
     NODE_KINDS,
     PROJECT_SOURCES,
@@ -89,6 +90,7 @@ from gateway.routes.projects.core import (
     load_visible_project,
     node_kind,
     node_level,
+    open_tasks_leaving,
     org_groups,
     personal_tree_owner,
     reader_day_start,
@@ -1834,6 +1836,13 @@ async def patch_node(
             # Task 3852 — every node echo carries the flag. Additive (R6).
             await attach_parent_hidden(db, vis, [unchanged])
             return unchanged
+        # §9.8.5: the count is read before the write, because the write takes
+        # these tasks off the lists.
+        leaving = (
+            await open_tasks_leaving(db, vis, project_id)
+            if values.get("status") in FINISHED_STATES
+            and values["status"] != before.status else None
+        )
         after = await update_row(db, "pm_projects", project_id, values)
         if "lead" in values and after.lead != before.lead:
             await grant_lead(db, user, after)
@@ -1850,6 +1859,12 @@ async def patch_node(
         result = row_to_dict(after, ProjectModel)
         # Task 3852 — every node echo carries the flag. Additive (R6).
         await attach_parent_hidden(db, vis, [result])
+        if leaving is not None:
+            # Additive (R6). The client says the count, and Undo sends the
+            # previous state back.
+            result["finished"] = {
+                "open_tasks": leaving, "previous_status": before.status,
+            }
 
     await emit("pm.project.updated", {"project_id": project_id})
     return result

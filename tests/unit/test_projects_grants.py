@@ -18,6 +18,8 @@ Hermetic: no Postgres, no network, no TestClient.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi import HTTPException
 from gateway.routes.projects import activities as pm_activities
@@ -324,6 +326,29 @@ async def test_assigned_to_me_hides_closed_work_by_category_not_by_name(
     result = await pm_me.assigned_to_me(user=COLLEAGUE, page=page())
 
     assert [row["id"] for row in result.rows] == [str(open_task.id)]
+
+
+async def test_assigned_to_me_hides_the_open_work_of_a_finished_project(
+    db: FakeProjectsDB,
+) -> None:
+    """Task 7122 (`project_management_app.md` §9.8.5). A parent counts too, and
+    a finished task stays for a caller that asks for the finished ones."""
+    root = db.seed_project(name="Website", status="stopped")
+    child = db.seed_project(name="Launch", parent_project_id=root.id)
+    todo = db.seed_status(root.id, category="todo")
+    shipped = db.seed_status(root.id, name="Shipped", category="done")
+    db.seed_task(child.id, todo.id, title="Open")
+    kept = db.seed_task(child.id, shipped.id, title="Finished")
+    for task in db.rows("pm_tasks"):
+        db.seed("pm_task_assignees", task_id=task["id"],
+                assignee="colleague@fracktal.in", assigned_by="owner@fracktal.in")
+
+    async def seen(**extra: Any) -> list[str]:
+        result = await pm_me.assigned_to_me(user=COLLEAGUE, page=page(), **extra)
+        return [row["id"] for row in result.rows]
+
+    assert await seen() == []
+    assert await seen(include_done=True) == [str(kept.id)]
 
 
 # ── The grant write path ────────────────────────────────────────────────────

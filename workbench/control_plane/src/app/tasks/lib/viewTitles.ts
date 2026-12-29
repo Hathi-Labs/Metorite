@@ -55,6 +55,14 @@ export const TASK_WORDS = {
   change: "Change",
 } as const;
 
+/** A project that is done or stopped, and its open tasks (§9.8.5, task 7122). */
+export const FINISHED_WORDS = {
+  notFinished: "Not finished",
+  seeThem: "See them",
+  undo: "Undo",
+  reopen: "Reopen project",
+} as const;
+
 /**
  * The STATE of a task: one word per stored disposition that §9f.4 renames.
  * NEXT is the list that holds the task, My tasks. A label that says where a task is reads these. `skill_my_tasks`
