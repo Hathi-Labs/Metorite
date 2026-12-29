@@ -66,6 +66,8 @@ describe("the narrow head", () => {
     expect(block(".rf-home-head")).toContain("container: rf-head / inline-size;");
     const narrow = block("@container rf-head (max-width: 37.99rem)");
     expect(block(".rf-tiles", narrow)).toContain("grid-template-columns: repeat(3, minmax(0, 1fr));");
+    // 12px is the floor, also at compact density (UX_RUBRIC.md U15).
+    expect(block(".rf-tile-label", narrow)).toContain("font-size: max(12px, 0.8125rem);");
     expect(block(".rf-tile-note", narrow)).toContain("display: none;");
     expect(block(".rf-tile-act", narrow)).toContain("position: absolute;");
   });

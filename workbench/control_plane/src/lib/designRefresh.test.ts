@@ -107,6 +107,8 @@ describe("the My Day refresh flag (task 7137)", () => {
       const value = (b: string) => b.match(new RegExp(`${n}: ([^;]+);`))?.[1];
       expect(value(block), n).toBe(value(base));
     }
+    // The band and the tiles lift from the pane, as the cards below them do.
+    expect(block).toContain("--rf-card: var(--popover);");
     // The one Metorite picture is a pale sky: dark mode draws the plain card.
     expect(css).toContain("html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero-picture {\n  display: none;");
     // Light mode keeps the picture, so the one-column band is for dark mode only.
