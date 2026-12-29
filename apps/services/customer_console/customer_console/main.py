@@ -189,6 +189,7 @@ from customer_console.credits import (
     sandbox_hold_credits,
     sandbox_step_credits,
 )
+from customer_console.cut_answer import AnswerTally, bill_cut_answers, cached_share
 from customer_console.db import get_engine
 from customer_console.decide import (
     DecideQuestion,
@@ -416,6 +417,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await _wait_for_open_streams()
         if task is not None:
             task.cancel()
         sweeper.cancel()
@@ -12303,6 +12305,7 @@ def _record_completion(
     started_at: datetime | None = None,
     request_id: str | None = None,
     client_left: bool = False,
+    cut: ExtractedUsage | None = None,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -12347,10 +12350,16 @@ def _record_completion(
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
 
-    ⚠️ **``client_left`` names the fault, and it never changes the bill**
-    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
-    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
-    Both bill zero. When the counts did arrive, the call bills as each other.
+    ⚠️ **``client_left`` names the fault** (task 3638, `credit_pricing.md`
+    §3.2a). It is read only when no usage arrived. The row then says
+    ``client_left`` and not ``usage_unreadable``. When the counts did arrive,
+    the call bills as each other.
+
+    ⚠️ **``cut`` is the estimate of a stopped answer** (task 7139,
+    :mod:`customer_console.cut_answer`). The route sends it only with
+    ``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on. Then a ``client_left`` row bills
+    it. Without it, the row bills zero. ``usage_unreadable`` always bills zero,
+    because there the provider broke and the caller did not stop.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -12425,8 +12434,14 @@ def _record_completion(
             },
         )
 
+    estimated = cut is not None and metering_fault == store.FAULT_CLIENT_LEFT
+
     try:
         with get_engine().begin() as conn:
+            if estimated:
+                share = cached_share(conn, org_id=org_id, tier=resolved.tier)
+                usage = replace(cut, cached_tokens=int(cut.prompt_tokens * share))
+
             # CP-6: the draw. `record_usage` negates this into `credit_ledger`
             # in the SAME transaction as the usage row, so a retried write that
             # inserts nothing also charges nothing. Zero while the card is
@@ -12436,7 +12451,7 @@ def _record_completion(
             # already has their completion, so the row is the evidence — and it
             # still COUNTS as a served call, which is why the fault is not a
             # `refusal_reason` (migration 023).
-            if metering_fault:
+            if metering_fault and not estimated:
                 billed, unit = Decimal(0), None
             else:
                 billed, unit = _rate_completion(
@@ -12453,7 +12468,7 @@ def _record_completion(
             # the same in a report.
             cost_source: str | None = None
 
-            if metering_fault:
+            if metering_fault and not estimated:
                 # ⚠️ NULL, not zero. A broken partition breaks OUR cost sum by
                 # the same arithmetic it breaks the charge with, and zero would
                 # read as "this call cost us nothing" in every margin query.
@@ -13079,6 +13094,23 @@ def _stream_unavailable() -> HTTPException:
 #: the WAIT, and not on the close: see :func:`_release_and_close`.
 STREAM_CLOSE_SECONDS = 5.0
 
+#: The streams that are not settled yet. A stop of the app waits for them.
+_OPEN_STREAMS: set[object] = set()
+
+#: How long the stop waits. uvicorn cancels an open answer first, and then the
+#: app stops. The service manager kills the process 10 s after that cancel.
+STREAM_SETTLE_SECONDS = 6.0
+
+
+async def _wait_for_open_streams() -> None:
+    """Let each cancelled answer write its row before the process ends (7069)."""
+    with anyio.move_on_after(STREAM_SETTLE_SECONDS):
+        while _OPEN_STREAMS:
+            await asyncio.sleep(0.05)
+    if _OPEN_STREAMS:
+        _log.error("router.streams_unsettled count=%s", len(_OPEN_STREAMS))
+
+
 #: The closes that run now. The loop holds a task by a weak reference only, so
 #: a close that outlives its wait needs an owner here.
 _STREAM_CLOSES: set[asyncio.Task[None]] = set()
@@ -13104,6 +13136,8 @@ def _meter_stream(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    prompt_estimate: int | None = None,
+    tally: AnswerTally | None = None,
 ) -> None:
     """Write the one row of a stream. A stream with no chunk writes none.
 
@@ -13129,6 +13163,13 @@ def _meter_stream(
         # (`credit_pricing.md` §4.1 clause 6).
         started_at=started_at,
         client_left=client_left,
+        cut=(
+            None
+            if prompt_estimate is None or tally is None
+            else ExtractedUsage(
+                prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
+            )
+        ),
     )
 
 
@@ -13200,15 +13241,20 @@ async def _streamed_completion(
     :class:`_StreamedResponse` settles that call (§8.6).
     """
 
+    tally = AnswerTally()
+
     def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
         _meter_stream(
-            usage, started, client_left, org_id=org_id, request_id=request_id, **call
+            usage, started, client_left,
+            org_id=org_id, request_id=request_id, tally=tally, **call,
         )
 
     async def _replayed() -> AsyncIterator[Any]:
         for chunk in head:
+            tally.add(chunk)
             yield chunk
         async for chunk in source:
+            tally.add(chunk)
             yield chunk
 
     # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
@@ -13256,10 +13302,13 @@ async def _settle_unstarted_stream(
                 usage = one.usage
         # The database call runs off the loop.
         client_left = not any(one.done for one in read)
+        tally = AnswerTally()
+        for chunk in head:
+            tally.add(chunk)
         await asyncio.to_thread(
             lambda: _meter_stream(
                 usage, bool(head), client_left,
-                org_id=org_id, request_id=request_id, **call,
+                org_id=org_id, request_id=request_id, tally=tally, **call,
             )
         )
     finally:
@@ -13300,14 +13349,18 @@ class _StreamedResponse(StreamingResponse):
         self._settle_unstarted = settle_unstarted
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        _OPEN_STREAMS.add(self)
         try:
             await super().__call__(scope, receive, send)
         finally:
-            with anyio.CancelScope(shield=True):
-                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
-                await self._body.aclose()
-                if unstarted:
-                    await self._settle_unstarted()
+            try:
+                with anyio.CancelScope(shield=True):
+                    unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                    await self._body.aclose()
+                    if unstarted:
+                        await self._settle_unstarted()
+            finally:
+                _OPEN_STREAMS.discard(self)
 
 
 def _stream_response(
@@ -13739,6 +13792,12 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             declared_task=req.task,
             started_at=started_at,
             request_id=request_id,
+            # Made here, on a worker thread, and not on the loop at the end.
+            prompt_estimate=(
+                estimate_prompt_tokens(req.messages, req.tools)
+                if bill_cut_answers()
+                else None
+            ),
             # What DSML text may run: offered tools, no echoed input.
             dsml_policy=_dsml_policy(req),
             headers=headers,
