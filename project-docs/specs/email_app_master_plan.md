@@ -62,7 +62,9 @@
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark. PR 4736 (`c80750dfb8`) merged the APR-5 prep. APR-6 (task 6430), the mark for an ask of a colleague, is built dark on branch `aroh-apr6-mt-4a3041a2` on 2026-12-29, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428, and APR-6 is task 6430.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark. PR 4736 (`c80750dfb8`) merged the APR-5 prep, APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
+> **Dated 2026-12-29, an approval ask from a colleague (APR-6, task 6430, §26).** Built dark on branch `aroh-apr6-mt-4a3041a2`, not merged. The same flag keeps it dark.
 
 > **Dated 2026-12-27, a late Approve of a forward card or of a draft card sends its mail once (task 5668 slice C, Rung 0, §18.9.2).** Built on branch `late5668c`, not merged. It adds no migration. It ships dark behind the new per-org flag `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` (default empty, off). It needs `CHAT_DURABLE_ASKS`, and it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. Fences: `tests/unit/test_late_forward_draft_send.py` and `tests/unit/test_late_forward_draft_send_r8.py` (R8).
 
@@ -28007,12 +28009,20 @@ Not in scope:
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
 - No change to a forced AWAITING. `write_thread_status` still forces AWAITING when the owner's side sent last, and that includes a colleague. Its one production caller is `_mark_thread_replied`, which runs for mail that the owner sent.
 
-**The rule for a colleague (APR-6, task 6430, 2026-12-29).** A colleague is a sender of the owner's own organisation who is not the owner. Before APR-6, a colleague's mail counted as the owner's side, so the request asked no mark. With the flag on, an approval ask that a colleague sent last now gets the mark. The request asks no mark only when the owner sent last. The owner sent last when the newest mail is in the Sent folder, or is from a mailbox of the owner, or is a reply that waits for its sync.
+**The rule for a colleague (APR-6, task 6430, 2026-12-29).** A colleague is a sender of the owner's own organisation who is not the owner. Before APR-6, a colleague's mail counted as the owner's side, so the request asked no mark. With the flag on, an approval ask that a colleague sent last now gets the mark. The request asks no mark only when the owner sent last.
 
-Two limits stay, and both are known:
+The owner sent last in each of these cases:
+
+- The newest mail is in the Sent folder.
+- The newest mail is from a mailbox of the owner.
+- The owner just sent a reply, and it waits for its sync. The send path says so (`owner_replied` of `build_thread_context`). A reply with no text, such as HTML only, counts too.
+
+Four limits stay, and all are known:
 
 - An address of the owner that is not a connected mailbox reads as a colleague, when the mail is not in the Sent folder. The question then sees a mail of the owner as a mail of a colleague. An eval case with the owner's own display name tests it.
 - On a shared mailbox the mark is one per thread. So the person who asked can see the mark on the thread of their own ask.
+- A connected shared mailbox is never "self" (D-SM-5, `identity._member_mailboxes_from`). So in the owner's own mailbox, mail from a shared mailbox of the same domain reads as a colleague.
+- `identity.sender_scope` compares the mail domains, and it has no rule for a free-mail domain. So for a mailbox on a domain such as `gmail.com`, each other sender of that domain reads as a colleague.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -28023,7 +28033,7 @@ So one column is the smallest option.
 1. `replyzero._status_question` adds the question `approval`, a `BooleanQuestion`, when the flag lists the tenant.
 2. True means that the mail asks the owner to approve, sanction or sign off a thing. Examples are a payment, an order to buy, a quote, leave and a document.
 3. False means any other ask, a notice that an approval already happened, or no ask.
-4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask." When a colleague sent last, the guidance holds one clause more (APR-6). It is: "When a colleague of the owner sent the newest message, and it asks the owner for an approval, the owner owes the next step."
+4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask." When a colleague sent last, the guidance also holds the colleague clause of item 8.
 5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
 6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
 7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
@@ -28033,6 +28043,7 @@ The details of item 8:
 
 - When the owner sent last, the request reads no name and is the request of before, byte for byte. The NULL of the verdict makes the writer clear an old mark (APR-2 fix round 2).
 - When a colleague sent last, each colleague message holds `to`, `cc` and `owner_cc_only`, as a message of the other party does. With the flag off, or in `shadow`, these three stay empty, as before.
+- The status guidance holds one clause more. "When a colleague of the owner sent the newest message, and it asks the owner for an approval, the owner owes the next step."
 - The colleague clauses of the mark question are two. The first replaces the clause on the newest message: "Weigh the newest message that the owner did not send." The second is: "An ask to another person, with the owner on Cc, is not an ask to the owner."
 - When the other party sent last, the request keeps each byte of APR-2.
 - `read_thread_status` and `_determine_status_of` both apply item 8, so they send the same request.
@@ -28129,15 +28140,23 @@ APR-6 is done when:
 
 1. With the flag off, the request, the state and the write of a colleague-last thread equal main, byte for byte.
 2. With the flag on and a colleague last, one request holds `status` and `approval`. Each colleague message holds its recipients and `owner_cc_only`.
-3. With the flag on and the owner last, the request equals the golden, and the mark is NULL. The owner is last by the Sent folder, by a second mailbox of the owner, or by a reply that waits for its sync.
+3. With the flag on and the owner last, the request equals the golden, and the mark is NULL. The cases are the Sent folder, a second mailbox of the owner, and a reply that waits for its sync. That reply can have no text.
 4. With the flag on and the other party last, no existing line of `bodies_approval.jsonl` changes.
-5. On a real database, the job path stores `NEEDS_REPLY` and `true` for a colleague ask with REPLY and a probability of 0.9. `needs_reply_threads` reads that thread first, and `MARKED_MAIL_SQL` finds its mail.
+5. On a real database, a colleague ask gets REPLY and a probability of 0.9. The job path stores `NEEDS_REPLY` and `true`. `needs_reply_threads` reads that thread first, and `MARKED_MAIL_SQL` finds its mail.
 6. On a real database, the owner's next reply removes the `true`. A colleague's mail that says "approved", with a probability of 0.2, removes it too.
 7. On a real database, AWAITING_REPLY with a probability of 0.9 stores AWAITING, and no reader shows a mark.
 8. `write_thread_status` still forces AWAITING when a colleague sent last, and it writes the mark NULL.
 9. `_determine_status_of` and `read_thread_status` send the same request for a colleague-last thread.
-10. The eval holds new cases with a colleague last, and `score.py` reports them on their own lines. No mark is right for four of them: an ask to a third person with the owner on Cc, a colleague who already approved, a colleague who asks for information, and mail from an address of the owner that is not connected. The mark is right for an ask on Cc that names the owner, and for a vendor quote that a colleague forwards for approval. The rule-match twins are `ap13rm` and `ap14rm`.
-11. The live eval of the new cases on the `tier-decide` model of Aroh is recorded on task 6430. It runs before APR-5, and the build does not run it.
+10. The eval holds the colleague cases `ap13` to `ap22` and the rule-match twins `ap13rm` and `ap14rm`. `score.py` reports them on their own lines. The README of the eval says what each case tests.
+11. The live eval on the `tier-decide` model of Aroh meets the bar below. It runs before APR-5, and the build does not run it.
+
+The bar of item 11. `score.py` prints MET or NOT MET for the first four lines:
+
+- `ap13`, `ap14`, `ap19` and `ap20` get REPLY and a true mark.
+- No case with no ask gets a mark. `th09` is one of them, and it has no approval label.
+- No colleague-last case is right with the flag off and wrong with it on. The flag changes the status request of each such thread, not only of an ask.
+- The old status cases score no lower with the flag on than off.
+- The lane writes the result of the two twins on task 6430.
 
 ### 26.8 Fences (R7)
 
