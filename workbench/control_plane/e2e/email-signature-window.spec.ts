@@ -96,7 +96,7 @@ async function openWindow(page: Page, row: Row, own = "", open = true) {
     await expect(view(page)).toBeVisible({ timeout: 15_000 });
   }
   return {
-    hold, puts, sent, fixes, failUploads: (fails = true) => { uploadFails = fails; },
+    hold, puts, sent, fixes, failUploads: () => { uploadFails = true; },
     failFixes: (fails: boolean) => { fixFails = fails; },
     /** `kind` is the kind of the first upload of the same bytes. */
     darkLogo: (kind: "logo" | "photo" = "logo") => { shares = { dark_share: 0.9, clear_share: 0.4 }; storedKind = kind; },
@@ -301,23 +301,29 @@ test("the warning goes with the logo, and a failed white keeps it", async ({ pag
 });
 
 test("the row of the upload decides the warning, and Remove clears only its own error", async ({ page }) => {
-  const { darkLogo, failUploads } = await openWindow(page, NO_ROW);
-  await layout(page, "photo").click();
-  const photo = page.locator('[data-signature-picture="photo"]');
-  const pickPhoto = () => photo.locator('input[type="file"]')
+  const { darkLogo, failUploads, hold } = await openWindow(page, NO_ROW);
+  const pickPhoto = () => page.locator('[data-signature-picture="photo"] input[type="file"]')
     .setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: DARK_LOGO });
+  await layout(page, "classic").click();
   darkLogo("photo");
   await pickLogo(page);
   await expect(darkWarning(page)).toBeVisible();
+  await button(page, "Change layout").click();
+  await layout(page, "photo").click();
   darkLogo("logo");
   await pickPhoto();
   await expect(button(page, "Change the photo")).toBeEnabled();
-  await expect(photo.locator("[data-signature-dark-logo]")).toHaveCount(0);
+  await expect(darkWarning(page)).toHaveCount(0);
+  const answer = hold("upload");
   failUploads();
   await pickPhoto();
-  const error = photo.getByRole("alert").filter({ hasText: "This image is too large." });
+  await button(page, "Change layout").click();
+  await layout(page, "classic").click();
+  answer();
+  const error = page.getByRole("alert").filter({ hasText: "Your photo did not upload." });
   await expect(error).toBeVisible();
-  await page.locator('[data-signature-picture="logo"]').getByRole("button", { name: "Remove" }).click();
+  await button(page, "Remove").click();
+  await expect(button(page, "Add a logo")).toBeVisible();
   await expect(error).toBeVisible();
 });
 
