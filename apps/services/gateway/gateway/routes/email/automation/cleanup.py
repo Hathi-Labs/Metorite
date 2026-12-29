@@ -259,7 +259,7 @@ async def _rule_label_by_id(db: Any, account_id: str) -> dict[str, str]:
         """SELECT r.id::text AS rid, a.label
              FROM email_rules r
              JOIN email_actions a ON a.rule_id = r.id
-            WHERE r.account_id = :aid AND r.enabled = true
+            WHERE r.account_id = :aid AND r.enabled = true AND NOT r.one_time
               AND a.type = 'LABEL' AND COALESCE(a.label, '') <> ''
               AND COALESCE(a.label_ai, false) = false"""
     ), {"aid": account_id})).fetchall()
