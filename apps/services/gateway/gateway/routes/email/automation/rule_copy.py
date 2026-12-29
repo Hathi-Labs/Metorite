@@ -61,9 +61,9 @@ Five rules change what arrives:
    IMAP provider has no folder create, no move and no label write, so the
    rule could never do what it says there.
 
-7. A rule with a "Notify me" push is left out whole when the target is a shared
-   mailbox, as ``notify_not_own_mailbox`` (task 6997). It could never ring there
-   (``mail_push.own_mailbox``).
+7. A rule with a "Notify me" action is left out whole when the target is a
+   shared mailbox, as ``notify_not_own_mailbox`` (tasks 6997 and 7046). It could
+   never tell anybody there (``mail_push.own_mailbox``).
 
 The answer names each folder or label that Metorite has no record of in the
 target, in ``will_create`` (EM-S10, D-EM-60). The copy still copies the rule.
