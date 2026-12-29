@@ -224,7 +224,7 @@ describe("1. the answer of §14.1a", () => {
       handled: [],
       handled_ok: false,
       reminders_ahead: [],
-      reminder_subjects: {},
+      reminder_subjects: {}, hidden_chats: [],
       needs: null,
       sources: {},
       source_apps: {},
