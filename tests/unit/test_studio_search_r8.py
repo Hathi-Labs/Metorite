@@ -294,6 +294,31 @@ def test_r8_an_installed_viewer_finds_a_record_and_sees_installed_fields_only(wo
     assert ben == []
 
 
+def test_r8_a_hit_carries_the_rules_of_the_version_that_the_member_runs(
+        world, monkeypatch) -> None:
+    """Task 6984. The owner gets the rules of the live version, and a viewer those of the
+    installed one. An org off ``STUDIO_APP_INDEX_ORGS`` gets none.
+    Mutations: drop ``rules=`` in ``search_records``, or in ``sources._studio`` -> red."""
+    def ruled(mid: str, words: str) -> dict[str, Any]:
+        return {**_manifest(mid), "skill": {
+            "description": "Notes.", "instructions": words, "actions": ["find"]}}
+
+    async def go() -> Any:
+        pid = await _live(world.a, OWEN)
+        await _write(world.a, OWEN, pid, "note", {"title": f"Visit {WORD}"})
+        await _publish_doc(world.a, OWEN, pid, ruled(_MIDS[pid], "First rule."))
+        await _install_ops(world.a, OWEN, pid)
+        await _publish_doc(world.a, OWEN, pid, ruled(_MIDS[pid], "Second rule."))
+        off = await _search(world.a, OWEN)
+        monkeypatch.setattr(get_settings(), "studio_app_index_orgs", world.a)
+        return off, await _search(world.a, OWEN), await _search(world.a, ANA)
+
+    [off], [mine], [viewer] = _run(world, go)
+    assert off.rules == "" and "rules" not in off.as_dict()
+    assert mine.as_dict()["rules"] == "Second rule."
+    assert viewer.rules == "First rule."
+
+
 def test_r8_a_row_rule_hides_a_record_from_a_viewer(world) -> None:
     async def go() -> Any:
         pid = await _live(world.a, OWEN)

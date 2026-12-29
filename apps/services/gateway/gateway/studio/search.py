@@ -80,13 +80,14 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.studio_access import SURFACE_SEARCH, Viewer
-from acb_common.studio_manifest import parse_uses
+from acb_common.studio_flags import app_index_on
+from acb_common.studio_manifest import parse_uses, skill_rules
 from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
 
 from gateway.db import tenant_session as _tenant_session
@@ -129,6 +130,15 @@ class Found:
     title: str
     snippet: str
     updated_at: datetime | None
+    #: The rules of the app for the chat, or "" (task 6984). See :func:`chat_rules`.
+    rules: str = ""
+
+
+def chat_rules(org: str | None, manifest: Any) -> str:
+    """The rules that go to the chat with each record of the app of *manifest*, or "" (BRAIN-1
+    point 12, task 6984). ``studio_record_list`` gives them with a read, behind the same flag,
+    ``STUDIO_APP_INDEX_ORGS``. A hit holds text fields of a record, so it carries them too."""
+    return skill_rules(manifest) if app_index_on(org) else ""
 
 
 def search_objects(manifest: Any) -> list[str]:
@@ -347,10 +357,12 @@ async def search_records(user: Any, q: str, k: int, *,
                 break
             try:
                 # SHARE-1a: the roles of a member belong to one install.
-                hits += await _read_package(db, package, is_viewer,
-                                            row_viewer(member, package, org,
-                                                       surface=SURFACE_SEARCH), words, room,
-                                            deadline, default)
+                read = await _read_package(db, package, is_viewer,
+                                           row_viewer(member, package, org,
+                                                      surface=SURFACE_SEARCH), words, room,
+                                           deadline, default)
+                rules = chat_rules(org, package.manifest)
+                hits += [replace(f, rules=rules) for f in read]
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)
                 _log.warning("studio.search.package_failed", package=str(package.id),

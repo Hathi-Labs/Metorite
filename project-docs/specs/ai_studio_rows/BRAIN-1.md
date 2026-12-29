@@ -45,7 +45,14 @@ Rung: 1 of the group. It ends in the demo of the group.
     - The records card of the web chat draws nothing for a call with `rules_read`, because its table shows each field.
     - The index keeps the name of each object. A skill lists what it does, not what is private. A shorter index hides the stock balances of the Operations app.
 
-    ⚠️ The model says `rules_read`, so this is no access rule. The member can open each of these records. The rules also bind when the member asks for the notes: Mira then says that the values are in the app. The company search and the answer of a record write give no rules (task 6984). The records card still shows each field of an object that the skill reads. A value that must reach no model takes a `sensitivity` (SHARE-2).
+    ⚠️ The model says `rules_read`, so this is no access rule. The member can open each of these records. The rules also bind when the member asks for the notes: Mira then says that the values are in the app. The records card still shows each field of an object that the skill reads. A value that must reach no model takes a `sensitivity` (SHARE-2).
+
+13. **The rules in each other answer (task 6984).** The same flag, `STUDIO_APP_INDEX_ORGS`, opens these three parts:
+    - **The company search.** Each hit of an app with rules carries them (`rules`), from the version that the member runs. Mira's answer shows the rules of each app one time, before the records. The line of each such record ends with `[app rules N]`. All rules together hold at most 24,000 characters. A record whose rules find no room shows no title and no passage.
+    - **The answer of a record write.** The answer of an approved create, update or PDF carries `app_rules`, as a read does. When the rules cannot be read, the answer leaves the record out and still says `saved: true`.
+    - **The step details of a chat.** Each reader of a shared chat can open a step. For an app with rules, the step ends after the rules (`acb_skills/ruled_steps.py`), and a marked hit shows no title and no passage. The step of a first read says "Read the rules of the app", and not that it failed.
+
+    Limits. A search hit gives the rules and the values together, so Mira reads both at once. An answer of `search_company` through the MCP carries no rules, because an outside agent has no index. The step still shows the words that a call sent, such as the values of a write. A chat of before this change keeps its old steps. The fence is `tests/unit/test_studio_ruled_answers.py`.
 
 ## Not in scope
 
