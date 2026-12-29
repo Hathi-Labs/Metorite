@@ -26,7 +26,7 @@ Run the command in your own terminal, as an ordinary user.
 3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
 4. It starts `foreman watch`, now and at each sign-in.
 5. On Linux, it offers to keep the agents after you log out.
-6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. It keeps a no, so it asks one time. To add it later, run `foreman app install`. On a server it does not ask.
+6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. It keeps a no, so it asks one time. To add it later, run `foreman app install`. That command also starts the page at each sign-in. On a server it does not ask.
 
 To see your agents and machines, open **Metorite Foreman** from the Start menu or your applications, or run `foreman open`.
 
