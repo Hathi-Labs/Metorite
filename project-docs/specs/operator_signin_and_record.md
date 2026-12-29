@@ -1218,7 +1218,7 @@ A screen that hides a customer is not a control. The server does each check.
 | `GET /activity` | Only rows of an assigned customer, and the own acts that name no customer. **An act on a customer outside the scope is hidden, also when it is an own act.** With a customer outside: the blank page of an unknown customer. `breakglass_uses_7d` is null |
 | `GET /activity/actions` | Only the actions of the rows that the person reads |
 | `GET /activity/last` (task 6973) | The newest change of each target that the person reads in Activity. A target of a customer outside is absent, the same as a target with no record |
-| `GET /admin/usage/active` (task 7036) | It names one customer, so `_org_id` gives the same 404. The two routes of the box beside it refuse each staff person |
+| `GET /admin/usage/active` (task 7036) and `GET /admin/usage/health` (task 7054) | Each names one customer, so `_org_id` gives the same 404. The three routes of the box beside them refuse each staff person |
 | `/admin/usage/orgs`, and `/admin/usage/daily` with or without a customer | The rows, `total`, `silentSlugs` and the `unbilled` totals are over the assigned customers only (`CC/main.py:14456-14506`) |
 | Totals over all customers: `/providers/spend`, `/providers/health`, `POST /providers/health/check`, `/catalog/health`, `/credits/check` | Refused with 403 |
 | `GET /catalog/models` | The list of models. `tier_margins` and `failovers` are empty, because they are numbers of all customers |
