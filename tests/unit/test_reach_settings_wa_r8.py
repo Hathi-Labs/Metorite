@@ -4,9 +4,10 @@ Spec: ``project-docs/specs/proactive_reach.md`` §20.4. The world is the one of
 ``test_reach_consent_r8.py``: a real Postgres, FORCE RLS, two orgs, the real loop,
 adapter and router, and a provider that records.
 
-Mutations (R7), each red here: drop ``organization_id``, ``member_email`` or
-``status`` from ``link._REMOVE_SQL``, keep ``is_current``, or drop
-``settings.of`` from ``loop.member_pass``.
+Mutations (R7), each red here: drop ``member_email`` or ``status`` from
+``link._REMOVE_SQL``, keep ``is_current``, or drop ``settings.of`` from
+``loop.member_pass``. A drop of ``organization_id`` alone stays green, because FORCE
+RLS still holds the row. So the clause is the second lock, and RLS is the first.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """

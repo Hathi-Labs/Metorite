@@ -385,6 +385,13 @@ class TestTheBriefTime:
         assert await self._brief(world, at(9, 30), quiet=quiet) == "nothing"
         assert await self._brief(world, at(10, 0), quiet=quiet) == "brief:sent"
 
+    async def test_quiet_hours_over_the_whole_day_move_the_brief_and_keep_it(
+            self, world):  # noqa: F811
+        """The day is 09:00 to 18:00. "Not while I work" gives the brief at 18:00."""
+        quiet = {"from": "08:00", "to": "18:00"}
+        assert await self._brief(world, at(17, 59), quiet=quiet) == "nothing"
+        assert await self._brief(world, at(18, 0), quiet=quiet) == "brief:sent"
+
     async def test_the_template_hours_start_at_the_end_of_quiet_hours(
             self, world, monkeypatch):  # noqa: F811
         """With a closed window, only the template can carry the brief."""

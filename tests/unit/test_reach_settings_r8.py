@@ -183,15 +183,25 @@ def test_r8_the_own_hours_replace_the_day_hours_at_the_plan(ask, monkeypatch) ->
     assert len(_outbox(ask, ALICE)) == 1
 
 
-def test_r8_no_setting_holds_a_reminder(ask) -> None:  # noqa: F811
-    """The member set the reminder, so no switch of Reach holds it."""
+def test_r8_no_setting_holds_a_reminder(ask, monkeypatch) -> None:  # noqa: F811
+    """The member set the reminder, so no switch of Reach holds it. ``reminder_due``
+    skips quiet hours anyway, so the settings that the check gets are recorded too:
+    a check-back (``reminder_check``) reads the same line."""
+    seen: list[Any] = []
+    real = push_channel._held_back
+
+    async def record(db: Any, row: Any, now: datetime, mine: Any = settings.DEFAULT) -> Any:
+        seen.append(mine)
+        return await real(db, row, now, mine)
+
+    monkeypatch.setattr(push_channel, "_held_back", record)
     _set(ask, ask.p.org_b, ALICE, cap=0, brief=False,
          quiet={"from": "10:00", "to": "11:00"},
          channels={g: "none" for g in settings.GROUPS})
     _seed(ask, ALICE, _utc(10, 10, 30))
     _ticks(ask, _utc(10, 10, 31))
     [got] = _payloads(ask, ALICE)
-    assert "haircut" in str(got)
+    assert "haircut" in str(got) and seen == [settings.DEFAULT]
 
 
 @pytest.mark.parametrize(("patch", "kind", "goes"), [
@@ -266,5 +276,9 @@ def test_r8_the_route_answers_the_session_member_only(ask, monkeypatch) -> None:
     assert set(bob["chosen"].values()) == {None}
     assert bob["effective"]["quiet"] == {"from": "22:00", "to": "07:00"}
     assert bob["effective"]["brief_at"] == "07:00" and bob["effective"]["cap"] == 3
+    # Quiet hours over his morning move the brief, and the answer says the real time.
+    _set(ask, b, BOB, quiet={"from": "06:00", "to": "11:00"})
+    bob = _in_org(ask, b, lambda: routes._settings_body(b, BOB))
+    assert bob["effective"]["brief_at"] == "11:00" and bob["chosen"]["brief_at"] is None
     other = _in_org(ask, a, lambda: routes._settings_body(a, ALICE))
     assert set(other["chosen"].values()) == {None}

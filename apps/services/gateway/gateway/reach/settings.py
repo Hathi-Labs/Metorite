@@ -268,15 +268,12 @@ def brief_span(mine: Settings, day: Any, now: datetime,
                first_hours: int) -> tuple[date, datetime, datetime] | None:
     """The date of the brief, and when it may go. None when the day itself decides.
 
-    An own time gives from that time until the day end, and *first_hours* at least.
-    So a time late in the evening keeps its hours after midnight. Quiet hours that
-    move the morning give from their end until the day end."""
+    It goes from the morning start until the day end, and for *first_hours* at least.
+    So a time late in the evening keeps its hours after midnight, and quiet hours
+    over the whole working day give the brief when they end, never no brief."""
     on = morning_date(mine, day, now)
     start = morning_start(mine, day, on)
     if mine.brief_at is None and start == day.at(on, day.start_hour):
         return None
     end_hour = day.end_hour if day.end_hour > day.start_hour else day.end_hour + 24
-    end = day.at(on, end_hour)
-    if mine.brief_at is not None:
-        end = max(end, start + timedelta(hours=first_hours))
-    return on, start, end
+    return on, start, max(day.at(on, end_hour), start + timedelta(hours=first_hours))
