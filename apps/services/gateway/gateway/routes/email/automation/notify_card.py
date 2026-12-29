@@ -87,8 +87,8 @@ def _notices_sql() -> str:
         f"AND em.notify_answer IN ({', '.join(repr(a) for a in CARD_ANSWERS)}) "
         f"AND {_OPEN_SQL} "
         "ORDER BY em.account_id, COALESCE(em.thread_id, em.id::text), "
-        "em.received_at DESC, em.id DESC) found "
-        "ORDER BY (answer = 'now') DESC, received_at DESC, message_id LIMIT :lim"
+        "em.received_at DESC NULLS LAST, em.id DESC) found "
+        "ORDER BY (answer = 'now') DESC, received_at DESC NULLS LAST, message_id LIMIT :lim"
     )
 
 

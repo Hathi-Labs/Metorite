@@ -793,8 +793,8 @@ def _notice_title(who: Any, subject: str) -> str:
     sender = _quotable(who)
     if len(sender) > NOTICE_WHO_CHARS:
         sender = sender[:NOTICE_WHO_CHARS - 1].rstrip() + "\u2026"
-    return f'Mail from {sender}: "{_quotable(subject)}"' if sender else (
-        f'Mail: "{_quotable(subject)}"')
+    quoted = _quotable(subject).strip() or "(no subject)"
+    return f'Mail from {sender}: "{quoted}"' if sender else f'Mail: "{quoted}"'
 
 
 def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:

@@ -253,6 +253,8 @@ def test_no_invisible_character_can_turn_the_line_around() -> None:
     assert c["title"] == 'Mail from Dana Fox: "Pay now"'
     [c] = _cards(_notice(subject="\u0928\u094d\u200d\u092f", who="Dana"))
     assert "\u200d" in c["title"], "a joiner is part of the word"
+    [c] = _cards(_notice(subject="\u202e\u200b", who="Dana"))
+    assert c["title"] == 'Mail from Dana: "(no subject)"'
 
 
 # ── The fold ────────────────────────────────────────────────────────────────
