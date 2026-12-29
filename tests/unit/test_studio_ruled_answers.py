@@ -1,7 +1,7 @@
 """Task 6984: the rules of an app also come with a search hit and with the answer of a write,
 and the step details of a chat hold no value of such an app.
 
-Spec: ``project-docs/specs/ai_studio_rows/BRAIN-1.md``, point 12. The read is fenced in
+Spec: ``project-docs/specs/ai_studio_rows/BRAIN-1.md``, point 13. The read is fenced in
 ``test_studio_app_rules.py``. On a real database: ``test_studio_search_r8.py`` and
 ``test_kg_studio_records_r8.py``.
 
@@ -17,6 +17,7 @@ Mutations that turn a case red:
 * D1. ``_NO_VALUE_KEYS``: add ``total``.
 * D2. ``step_text``: give *text* back.
 * D3. ``executor``: cut ``result_str`` with no ``step_text``.
+* C1. ``compute_run`` or ``read_tool_result``: leave ``DERIVED`` out.
 * G1. ``search.chat_rules``: drop the test of the flag.
 """
 
@@ -35,8 +36,10 @@ pytest.importorskip("agent_framework")
 from acb_common import get_settings
 from acb_common.studio_manifest import skill_rules
 from acb_skills import company_search_tools as cs
+from acb_skills import compute_run
 from acb_skills import studio_tools as st
-from acb_skills.ruled_steps import HIDDEN_VALUES, step_text
+from acb_skills import tool_result_spill as spill
+from acb_skills.ruled_steps import DERIVED, HIDDEN_VALUES, step_text
 from acb_skills.untrusted import MARKER_LINE_RE
 from gateway.studio import search
 from orchestrator import executor
@@ -307,6 +310,59 @@ async def test_the_first_answer_with_the_rules_keeps_its_text(reader) -> None:
         assert step_text(text) == text and "rules_first" in text[:RESULT_CAP]
 
 
+RULED = json.dumps({"ok": True, "app_rules": "<<<STUDIO APP RULES 0123456789abcdef>>>\nr\n"
+                    "<<<END STUDIO APP RULES 0123456789abcdef>>>", "records": SECRET})
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    """One result in the store of the spill, for a bound chat."""
+    owner = ("org-a", MEMBER, "thread-1")
+    monkeypatch.setattr(spill, "_owner_key", lambda: owner)
+    monkeypatch.setattr(compute_run, "compute_enabled_for", lambda _org: True)
+    spill.clear_store()
+    yield lambda text, untrusted=False: spill._keep(owner, text, untrusted, "studio_record_list")
+    spill.clear_store()
+
+
+@pytest.mark.parametrize("untrusted", [False, True])
+async def test_a_page_of_a_stored_answer_shows_no_value(stored, monkeypatch, untrusted) -> None:
+    """Mutation C1 -> red."""
+    async def held() -> None:
+        return None
+
+    monkeypatch.setattr(spill, "mark_untrusted_answer", held)
+    page = await spill.read_tool_result(stored(RULED, untrusted))
+    assert SECRET in page and "still bind" in page
+    assert SECRET not in capped_result(page) and HIDDEN_VALUES in capped_result(page)
+    plain = await spill.read_tool_result(stored("only words", untrusted))
+    assert DERIVED not in plain and step_text(plain) == plain
+
+
+@pytest.mark.parametrize("code", [0, 1])
+async def test_the_output_of_a_code_run_on_ruled_records_stays_out_of_the_step(
+        stored, monkeypatch, code) -> None:
+    """A failed run prints too. Mutation C1 -> red."""
+    async def run(*_a: Any) -> Any:
+        return SimpleNamespace(stdout=SECRET, stderr=SECRET, exit_code=code, timed_out=False,
+                               files={}, duration_ms=1)
+
+    async def free(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(compute_run, "_gated_run", run)
+    monkeypatch.setattr(compute_run, "_take_slot", free)
+    out = await compute_run.compute_run("print(1)", [stored(RULED)])
+    assert SECRET in out["stdout"] and out["app_rules_note"] == DERIVED
+    for text in _both(out):
+        assert SECRET not in step_text(text) and HIDDEN_VALUES in step_text(text)
+    shown = json.loads(step_text(json.dumps(out)))
+    assert shown["exit_code"] == code and shown["stdout"] == HIDDEN_VALUES
+    plain = await compute_run.compute_run("print(1)", [stored("only words")])
+    assert "app_rules_note" not in plain
+    assert step_text(json.dumps(plain)) == json.dumps(plain)
+
+
 def test_rules_with_no_end_hide_the_rest() -> None:
     cut = '{"ok": true, "app_rules": "<<<STUDIO APP RULES 0123456789abcdef>>>\\nr" ' + SECRET
     assert SECRET not in step_text(cut)
@@ -331,3 +387,4 @@ def test_the_shim_cuts_only_the_text_of_the_step() -> None:
     source = inspect.getsource(executor)
     assert "result_str[:2000]" not in source.replace("step_text(result_str)[:2000]", "")
     assert source.count("step_text(result_str)[:2000]") == 2
+    assert '"content": text[:2000]' not in source

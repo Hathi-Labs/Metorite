@@ -8741,8 +8741,10 @@ async def _resume_prologue(
         # Task 6012: the plan that the member approved goes to the model whole, apart from the result.
         result, plan = _plan_of_result(name, result)
         text = "" if result is None else str(result)
+        from orchestrator.event_translator import capped_result
+
         yield _sse({"type": "TOOL_CALL_RESULT", "toolCallId": call_id,
-                    "content": text[:2000], "success": ok})
+                    "content": capped_result(text, ok), "success": ok})
         # P2-3: a claim that could not tell maps to the neutral note, never
         # to "spent" (which says that the change ran) or "approved".
         outcome = {"changed": RESUMED_CHANGED, "spent": RESUMED_SPENT,
