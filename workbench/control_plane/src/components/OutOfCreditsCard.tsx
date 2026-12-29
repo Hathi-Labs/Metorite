@@ -17,6 +17,7 @@ import { useAccess } from "@/components/AccessProvider";
 import AddCredits from "@/components/AddCredits";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { hasCapability } from "@/lib/access";
 import { CREDITS_CHANGED, limitOn, sendAsk, type CreditState } from "@/lib/creditAsk";
 import { RUN_ERROR_WORDS } from "@/lib/runErrors";
 
@@ -48,11 +49,11 @@ export function OutOfCreditsView({
     >
       <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
         <Icon name="Info" size={14} className="shrink-0 text-muted-foreground" />
-        {some ? "Not enough free AI credits" : RUN_ERROR_WORDS.credits.title}
+        {some ? "Not enough AI credits for this message" : RUN_ERROR_WORDS.credits.title}
       </p>
       <p className="mt-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
         {some
-          ? "There were not enough free AI credits for this message. Your message is saved. Send it again."
+          ? "Your message is saved. Send it again."
           : admin
             ? "Your organization is out of AI credits. Add credits to use AI again. Your message is saved."
             : RUN_ERROR_WORDS.credits.body}
@@ -115,7 +116,7 @@ export default function OutOfCreditsCard({ before }: { before: ReactNode }) {
   if (!limitOn(state)) return <div className={read ? undefined : "invisible"}>{before}</div>;
   return (
     <OutOfCreditsView
-      admin={!loading && access.is_admin}
+      admin={!loading && hasCapability(access, "billing:purchase")}
       state={state}
       step={step}
       onAsk={() => void ask()}

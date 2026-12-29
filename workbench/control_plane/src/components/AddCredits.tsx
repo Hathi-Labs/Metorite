@@ -30,7 +30,14 @@ export function NeedHelp({ contact }: { contact?: string | null }) {
   );
 }
 
-export default function AddCredits({ state }: { state: CreditState }) {
+export default function AddCredits({
+  state,
+  variant = "primary",
+}: {
+  state: CreditState;
+  /** `secondary` in the line above a page, which can hold this button too. */
+  variant?: "primary" | "secondary";
+}) {
   const [open, setOpen] = useState(false);
   const [amount, setAmount] = useState(String(AMOUNTS[1]));
   const [busy, setBusy] = useState(false);
@@ -49,7 +56,7 @@ export default function AddCredits({ state }: { state: CreditState }) {
   };
   return (
     <>
-      <Button size="sm" icon="Plus" onClick={() => setOpen(true)}>
+      <Button size="sm" variant={variant} icon="Plus" onClick={() => setOpen(true)}>
         Add credits
       </Button>
       <Modal open={open} onClose={() => setOpen(false)} title="Add credits" size="sm">

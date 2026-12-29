@@ -200,7 +200,9 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. When 80% is used, it is `low`. A one-time grant has no month, so
   the 80% is of the balance just after the last top-up (`store.last_top_up_by_org`).
-  A clean start counts as a top-up, and a correction does not. The customer's admin sees a line above each page, and staff see "No
+  A clean start counts as a top-up, and a correction does not.
+  So a company that got credits only by a correction gets no `low`. For goodwill
+  credits, staff use "Free". The customer's admin sees a line above each page, and staff see "No
   credits" or "Low credits" in the customer list. A new company that got no free
   credits shows "No credits" too.
 - **Add credits.** Until a customer can pay in the app, the button sends a request.
@@ -209,7 +211,8 @@ credit, we should be able to give them more credits." This is for Aroh.
   With no top-up it ends after 7 days, so staff can also leave it. When a top-up and
   a request come in the same second, the request can stay open. Staff read the
   history before they add credits a second time.
-  When payment comes, the same button opens the payment.
+  When payment comes, the same button opens the payment. So the right to spend
+  (`billing:purchase`) shows it. A Manager without that right sees no button.
 - **Ask an admin.** A member asks at most once a day. The admins see how many
   people asked in the line above each page. The answer names nobody. Both asks are rows of `control_audit`
   (`credits.requested`, `credits.asked`), so they need no table of their own.

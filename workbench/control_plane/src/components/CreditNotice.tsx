@@ -17,6 +17,7 @@ import { useAccess } from "@/components/AccessProvider";
 import AddCredits from "@/components/AddCredits";
 import NoticeBar from "@/components/NoticeBar";
 import { formatCredits } from "@/app/settings/billing/lib/billing";
+import { hasCapability } from "@/lib/access";
 import { asksText, CREDITS_CHANGED, limitOn, type CreditState } from "@/lib/creditAsk";
 
 /** How often an open page asks again. Only while a notice can appear. */
@@ -85,7 +86,7 @@ export default function CreditNotice() {
   if (!content || !body) return null;
   return (
     <NoticeBar {...content} cta={null}>
-      <AddCredits state={body} />
+      {hasCapability(access, "billing:purchase") ? <AddCredits state={body} variant="secondary" /> : null}
     </NoticeBar>
   );
 }

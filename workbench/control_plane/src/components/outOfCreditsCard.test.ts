@@ -47,7 +47,7 @@ describe("the chat at zero credits", () => {
   it("with credits left, never says that AI works, and keeps the button near the end", () => {
     // A top-up came, or the running answers hold the last credits.
     const some = draw(false, { creditNotice: null });
-    expect(some).toContain("Not enough free AI credits");
+    expect(some).toContain("Not enough AI credits for this message");
     expect(some).toContain("Send it again.");
     expect(some).not.toContain("<button");
     expect(draw(false, { creditNotice: "low" })).toContain("Ask an admin</");

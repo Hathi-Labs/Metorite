@@ -307,8 +307,11 @@ async def billing_request_credits(
     request: Request,
     user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
 ) -> Any:
-    """An admin asks for more credits (task 7139). It charges and adds nothing."""
-    if not _is_admin(user):
+    """An admin asks for more credits (task 7139). It charges and adds nothing.
+
+    The right to spend decides, as it will when this button opens the payment.
+    """
+    if not _is_purchaser(user):
         return JSONResponse(status_code=403, content=dict(_NOT_CREDIT_ADMIN))
     body = await _checkout_body(request)
     if isinstance(body, JSONResponse):

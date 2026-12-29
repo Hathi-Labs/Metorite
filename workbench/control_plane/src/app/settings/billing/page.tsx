@@ -199,7 +199,7 @@ export default function BillingPage() {
           </div>
         ) : data ? (
           <div className="flex flex-col gap-6">
-            <CreditPanel data={data} />
+            <CreditPanel data={data} canBuy={canManage} />
             {Array.isArray(seats?.plans) && seats.plans.length > 0 ? (
               <SeatsPanel payload={seats} />
             ) : null}
@@ -224,7 +224,7 @@ export default function BillingPage() {
   );
 }
 
-function CreditPanel({ data }: { data: BillingPayload }) {
+function CreditPanel({ data, canBuy }: { data: BillingPayload; canBuy: boolean }) {
   const { credits } = data;
   const tone = balanceTone(credits);
   const left = runway(credits);
@@ -299,7 +299,7 @@ function CreditPanel({ data }: { data: BillingPayload }) {
           <Checkout />
         ) : limited ? (
           <>
-            <AddCredits state={data} />
+            {canBuy ? <AddCredits state={data} /> : null}
             <NeedHelp contact={data.creditContact} />
           </>
         ) : (
