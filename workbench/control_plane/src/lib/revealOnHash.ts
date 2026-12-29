@@ -19,7 +19,7 @@ import { prefersReducedMotion, scrollBehaviorFor, scrollerOf } from "@/lib/shell
 import { scrollToStart } from "./scrollWithin";
 
 /** How long a later draw of the page may move the anchor back. */
-export const SETTLE_MS = 3000;
+export const SETTLE_MS = 10_000;
 const MEMBER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 
 /** Show `id` if the address asks for it. Returns the remover. */
