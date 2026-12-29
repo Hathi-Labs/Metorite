@@ -1,4 +1,7 @@
 /** MCAP-6b (task 7142): a machine that went down, on the map, the list, the phone, the card and the panel. */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -70,6 +73,24 @@ describe("the node on the map", () => {
   });
 });
 
+describe("a machine that nobody uses", () => {
+  it("leaves the Active map, with no alarm and no live agent", () => {
+    const out = view(mapWith([{ ...DOWN, state: "not_in_use", down_since: null, agents: 0 }], "working"), { initialLayout: "list" } as never);
+    expect(out).not.toContain("data-machine-down-line=");
+    expect(out).not.toContain(">home<");
+    expect(out).toContain(">pc<");
+  });
+});
+
+describe("an agent that went quiet long before the outage", () => {
+  it("stays out of the Active list and of Move its work", () => {
+    const map = mapWith([DOWN]);
+    map.sessions[1].last_at = "2026-11-20T11:00:00Z";
+    const out = view(map, { initialLayout: "list" } as never);
+    expect(out.match(/data-agent-outline-row="(orch|lane|agent|session)"/g) ?? []).toHaveLength(view(mapWith([DOWN]), { initialLayout: "list" } as never).match(/data-agent-outline-row="(orch|lane|agent|session)"/g)!.length - 1);
+  });
+});
+
 describe("the card of the machine", () => {
   const card = (over: Record<string, unknown> = {}) => {
     const map = mapWith([DOWN]);
@@ -97,5 +118,14 @@ describe("the panel", () => {
     expect(out).toContain("Offline since 30 minutes. No work.");
     expect(out).toContain("Not in use");
     expect(out).not.toContain('data-machine-state="not_in_use"');
+  });
+});
+
+describe("the right to change the machine of another person", () => {
+  it("is the capability that the route asks for, and never the wider right to read", () => {
+    const source = readFileSync(fileURLToPath(new URL("./AgentLenses.tsx", import.meta.url)), "utf-8");
+    expect(source).toContain("managesMachines = hasCapability(access, ORG_WRITE_CAPABILITY)");
+    // The card and the two forms of the panel.
+    expect(source.match(/admin=\{managesMachines\}/g)).toHaveLength(3);
   });
 });

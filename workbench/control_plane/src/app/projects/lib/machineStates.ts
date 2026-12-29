@@ -41,14 +41,41 @@ export function downOf(
 export const downMachines = (states: readonly MachineState[] | null | undefined): MachineState[] =>
   (states ?? []).filter((s) => s.state === "down");
 
-/** The sessions on a machine that is down. Their cards draw muted, and they never leave the map. */
-export function downSessionIds(
-  states: readonly MachineState[] | null | undefined,
-  sessions: readonly Pick<LensSession, "id" | "person" | "host" | "state">[],
-): ReadonlySet<string> {
+/** The server counts an agent as stopped when its last event is in this time before the silence (`machine_state.LIVE_WINDOW`). */
+export const STOPPED_WINDOW_MS = 2 * 3_600_000;
+
+type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt">;
+
+/**
+ * True for an agent that stopped with the machine *down*. An agent that went
+ * quiet long before the outage did not, and one that waits on a person or on a
+ * declared wait did not either. The server counts by the same rule.
+ */
+export function stoppedWith(down: MachineState, s: OnMachine): boolean {
+  if (s.state === "done" || s.state === "you" || s.state === "waiting") return false;
+  const since = Date.parse(down.down_since ?? "");
+  if (Number.isNaN(since)) return true;
+  const last = Date.parse(s.lastAt ?? "");
+  return !Number.isNaN(last) && last >= since - STOPPED_WINDOW_MS;
+}
+
+/** The agents that stopped with a machine that is down. Their cards draw muted, and they never leave the map. */
+export function downSessionIds(states: readonly MachineState[] | null | undefined, sessions: readonly OnMachine[]): ReadonlySet<string> {
   const down = downMachines(states);
   if (down.length === 0) return NONE;
-  return new Set(sessions.filter((s) => s.state !== "done" && downOf(down, s.person, s.host)).map((s) => s.id));
+  return new Set(
+    sessions.filter((s) => {
+      const on = downOf(down, s.person, s.host);
+      return on !== null && stoppedWith(on, s);
+    }).map((s) => s.id),
+  );
+}
+
+/** The agents on a machine that nobody uses. They are not live: Active leaves them out, and All draws them muted. A question to a person stays. */
+export function asideSessionIds(states: readonly MachineState[] | null | undefined, sessions: readonly OnMachine[]): ReadonlySet<string> {
+  const aside = (states ?? []).filter((m) => m.state === "not_in_use");
+  if (aside.length === 0) return NONE;
+  return new Set(sessions.filter((s) => s.state !== "you" && stateOf(aside, s.person, s.host)).map((s) => s.id));
 }
 const NONE: ReadonlySet<string> = new Set();
 
@@ -65,7 +92,7 @@ export const USE_AGAIN = "Use again";
 export const MOVE_WORK = "Move its work";
 export const MOVE_WORK_COPY =
   "Open an agent to see its task. There you can release the task. You can also start the agent on another machine if it waits for your answer.";
-export const NOT_IN_USE_COPY = "The machine then leaves the map. It comes back by itself when it works again.";
+export const NOT_IN_USE_COPY = "The machine then leaves the Active map. It comes back by itself when it works again.";
 export const USE_FAILED = "The machine did not change. Try again in a moment.";
 export const WORKS_NOW = "Works now";
 
@@ -145,12 +172,14 @@ export function panelRows(
     if (state) used.add(state);
     return { record, state };
   });
-  for (const state of states ?? []) if (!used.has(state)) rows.push({ record: null, state });
+  // The agents with no machine name are no machine, so they make no row of their own.
+  for (const state of states ?? []) if (!used.has(state) && state.host !== null) rows.push({ record: null, state });
   const rank = (r: PanelRow) => RANK[r.state?.state ?? "active"];
   const sorted = rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r);
   return {
     shown: sorted.filter((r) => r.state?.state !== "not_in_use"),
-    notInUse: sorted.filter((r) => r.state?.state === "not_in_use"),
+    // A box that registered again has two records with one state. The group shows the machine once.
+    notInUse: sorted.filter((r, i) => r.state?.state === "not_in_use" && sorted.findIndex((x) => x.state === r.state) === i),
   };
 }
 
@@ -158,6 +187,27 @@ export function panelRows(
 export function maySetAside(m: MachineState, me: string | null | undefined, admin: boolean): boolean {
   if (m.host === null) return false;
   return admin || (Boolean(me) && samePerson(m.person, me ?? ""));
+}
+
+/**
+ * What "See" opens. `panel`: the Machines panel, for more than one machine, and
+ * only when it holds each of them, because a member reads only their own there.
+ * Else the agents of the first machine that is down with an agent on this map.
+ * `null`: nothing to open, so the line shows no button.
+ */
+export function seeTarget<T extends Pick<LensSession, "person" | "host">>(
+  down: readonly MachineState[],
+  panel: readonly MachineState[] | null | undefined,
+  sessions: readonly T[],
+): "panel" | T[] | null {
+  if (down.length === 0) return null;
+  const inPanel = down.every((m) => stateOf(panel, m.person, m.host) !== null);
+  if (inPanel && down.length > 1) return "panel";
+  for (const m of down) {
+    const on = sessions.filter((s) => downOf([m], s.person, s.host));
+    if (on.length > 0) return on;
+  }
+  return inPanel ? "panel" : null;
 }
 
 /* ── The act ─────────────────────────────────────────────────────────────── */

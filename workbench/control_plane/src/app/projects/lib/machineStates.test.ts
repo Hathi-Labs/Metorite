@@ -6,12 +6,14 @@ import {
   type MachineState,
   downLine,
   downOf,
+  asideSessionIds,
   downSessionIds,
   machineDownWords,
   longAge,
   maySetAside,
   panelRows,
   parseMachineStates,
+  seeTarget,
   stateWords,
 } from "./machineStates";
 
@@ -23,6 +25,8 @@ const st = (host: string | null, over: Partial<MachineState> = {}): MachineState
 });
 const DOWN = st("home", { state: "down", down_since: at(11, 30), silent_since: at(11, 30), agents: 13 });
 const record = (id: string, label: string | null, person = "ana@x.test") => ({ connection_id: id, member_email: person, host_label: label, reported_at: at(11, 30), offline: true });
+
+const s = (id: string, host: string, state = "idle", person = "ana@x.test", lastAt: string | null = at(11, 29)) => ({ id, host, state, person, lastAt }) as never;
 
 describe("the read", () => {
   it("is absent without a list, so an organization with the flag off draws nothing", () => {
@@ -41,8 +45,30 @@ describe("the read", () => {
     expect(downOf([st("home")], "ana@x.test", "home")).toBeNull();
   });
   it("mutes the agents of the machine that is down, and no other", () => {
-    const s = (id: string, host: string, state = "idle", person = "ana@x.test") => ({ id, host, state, person }) as never;
     expect([...downSessionIds([DOWN], [s("a", "home"), s("b", "pc"), s("c", "home", "done"), s("d", "home", "idle", "ben@x.test")])]).toEqual(["a"]);
+  });
+  it("counts no agent that went quiet long before, that asks a person or that waits", () => {
+    const all = [s("a", "home", "idle", "ana@x.test", at(9, 31)), s("b", "home", "idle", "ana@x.test", at(9, 29)), s("c", "home", "you"), s("d", "home", "waiting"), s("e", "home", "idle", "ana@x.test", null)];
+    expect([...downSessionIds([DOWN], all)]).toEqual(["a"]);
+  });
+  it("sets aside the agents of a machine that nobody uses, and keeps a question", () => {
+    const aside = [st("home", { state: "not_in_use" })];
+    expect([...asideSessionIds(aside, [s("a", "home", "working"), s("b", "home", "you"), s("c", "pc", "working")])]).toEqual(["a"]);
+  });
+});
+
+describe("See", () => {
+  const PC = { ...DOWN, host: "pc" };
+  const on = [s("a", "home"), s("b", "pc")];
+  it("opens the one machine, and the panel for more than one", () => {
+    expect(seeTarget([DOWN], [DOWN], on)).toEqual([on[0]]);
+    expect(seeTarget([DOWN, PC], [DOWN, PC], on)).toBe("panel");
+  });
+  it("never opens a panel that is off or that does not hold each machine", () => {
+    expect(seeTarget([DOWN, PC], undefined, on)).toEqual([on[0]]);
+    expect(seeTarget([PC, DOWN], [DOWN], [on[0]])).toEqual([on[0]]);
+    expect(seeTarget([DOWN], undefined, [])).toBeNull();
+    expect(seeTarget([DOWN], [DOWN], [])).toBe("panel");
   });
 });
 
@@ -77,6 +103,13 @@ describe("the rows of the panel", () => {
     const got = panelRows(records, [st("old", { state: "not_in_use" }), DOWN, st("pc", { state: "resting" }), st("cloud", { state: "not_in_use" })]);
     expect(got.shown.map((r) => r.state?.host)).toEqual(["home", "pc"]);
     expect(got.notInUse.map((r) => r.state?.host)).toEqual(["old", "cloud"]);
+  });
+  it("shows a machine once, and the agents with no machine name are no row", () => {
+    const old = st("old", { state: "not_in_use" });
+    const two = parseAgentMachines({ machines: [record("1", "old"), record("2", "old"), record("3", null)] })!.machines;
+    const got = panelRows(two, [old, st(null)]);
+    expect(got.notInUse).toHaveLength(1);
+    expect(got.shown.map((r) => r.record?.connection_id)).toEqual(["3"]);
   });
   it("offers the act to the person and to an admin only", () => {
     expect(maySetAside(DOWN, "Ana@x.test", false)).toBe(true);

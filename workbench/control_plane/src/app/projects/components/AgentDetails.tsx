@@ -90,7 +90,7 @@ import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
 import { MachineRecords, MachineRowsList, PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
-import { type MachineState, MOVE_WORK, MOVE_WORK_COPY, NOT_IN_USE_COPY, downOf, maySetAside } from "../lib/machineStates";
+import { type MachineState, MOVE_WORK, MOVE_WORK_COPY, NOT_IN_USE_COPY, downOf, maySetAside, stateOf, stoppedWith } from "../lib/machineStates";
 import { AgentWorkPath } from "./AgentWorkPath";
 import { MachineDownWords, MachineUseButton } from "./MachineDown";
 
@@ -640,9 +640,10 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
   const record = machineOfSession(records, sessions[0]);
   // AMR-20c: one name is one machine. A known kind and "checked" win.
   const place = machinePlace(sessions);
-  const live = sessions.filter(isActive).sort(compareSessions);
+  const aside = stateOf(props.machines, sessions[0].person, sessions[0].host)?.state === "not_in_use";
+  const live = aside ? [] : sessions.filter(isActive).sort(compareSessions);
   const down = downOf(props.machines, sessions[0].person, sessions[0].host);
-  const stopped = down ? sessions.filter((s) => s.state !== "done").sort(compareSessions) : [];
+  const stopped = down ? sessions.filter((s) => stoppedWith(down, s)).sort(compareSessions) : [];
   return (
     <div className="flex flex-col gap-3" data-agent-details="machine">
       <div className="flex min-w-0 items-center gap-2">
@@ -674,7 +675,7 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
           </section>
           {maySetAside(down, props.me, props.admin === true) ? (
             <div className="flex flex-col items-start gap-1">
-              <MachineUseButton machine={down} onChanged={() => props.onMachineChanged?.()} />
+              <MachineUseButton key={`${down.person} ${down.host}`} machine={down} onChanged={() => props.onMachineChanged?.()} />
               <p className="text-xs text-muted-foreground">{NOT_IN_USE_COPY}</p>
             </div>
           ) : null}
