@@ -726,11 +726,16 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     const css = read(join(CP_SRC, "app/globals.css"));
     const part = edgesBlock(css).replace(/\/\*[\s\S]*?\*\//g, "");
     // `:where` adds no weight, so Aroh draws the same with and without it.
-    const rules = part.match(/^\s*html\b.*$/gm) ?? [];
-    expect(rules.length).toBeGreaterThan(10);
-    for (const rule of rules) expect(rule.trim()).toMatch(/^html\[data-look="glass"\]:where\(\[data-brand="aroh"\]\) /);
-    // No other rule in the block: each selector starts at `html`.
-    for (const [, head] of part.matchAll(/(?:^|[}{;])\s*([^{};]+)\{/g)) expect(head.trim()).toMatch(/^(html\[|@layer components|@media )/);
+    const gate = /^html\[data-look="glass"\]:where\(\[data-brand="aroh"\]\) /;
+    // Each selector of each list, at any depth of an at-rule.
+    const open = (text: string) => leafRules(text).flatMap((r) => selectors(r.head)).filter((sel) => !gate.test(sel));
+    expect(leafRules(part).length).toBeGreaterThan(10);
+    expect(open(part)).toEqual([]);
+    // The check itself sees a selector with no brand in each place where it can hide.
+    const ok = 'html[data-look="glass"]:where([data-brand="aroh"]) .x';
+    for (const bad of [`${ok}, html[data-look="glass"] main .y { a: b }`, `${ok},\nmain .y { a: b }`, "@media (hover: hover) { .y { a: b } }", `@layer components { ${ok} { a: b } .y { a: b } }`]) {
+      expect(open(bad), bad).toHaveLength(1);
+    }
     // A class of a page reads a token of the glass block. There each token is the value that Metorite had before.
     const glass = css.slice(css.indexOf("The jobs of a line (task 7095)"));
     const metorite: Record<string, string> = {
@@ -742,7 +747,20 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       "--page-solid": "var(--card)",
       "--peek-edge": "0 0 0 0 transparent",
     };
-    for (const [t, v] of Object.entries(metorite)) expect(glass.match(new RegExp(`\\n\\s*${t}: ([^;]+);`))?.[1], t).toBe(v);
+    const shared = CP.rest.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [t, v] of Object.entries(metorite)) {
+      expect(glass.match(new RegExp(`\\n\\s*${t}: ([^;]+);`))?.[1], t).toBe(v);
+      // Set one time outside the brand layer, so light mode and a later block do not change it.
+      expect(shared.match(new RegExp(`(?<![\\w-])${t}:`, "g")), t).toHaveLength(1);
+    }
+    // The design refresh, which is off on Metorite, keeps its lines too.
+    expect(CP.rest).toContain("--rf-track: color-mix(in srgb, var(--border) 45%, transparent);");
+    expect(CP.rest).toContain("--rf-divider: color-mix(in srgb, var(--border) 70%, transparent);");
+    expect(CP.rest).toContain("--rf-mail-line: var(--rf-divider);");
+    for (const part of ["[data-rf-cal-day]", "[data-rf-crm-record-head]", "[data-rf-art-agent] > div"]) {
+      const bodies = leafRules(shared).filter((r) => r.head.endsWith(part)).map((r) => r.body);
+      expect(bodies.some((b) => /border(-left|-bottom)?-color: var\(--border\)/.test(b)), part).toBe(true);
+    }
   });
 
   it("sets the depth of §6: a tone and a soft shadow, and no line round a card (decision 25)", () => {
@@ -1166,6 +1184,8 @@ describe("the refresh blocks under the look (AROH-8, task 4947)", () => {
       "--rf-ink-3": "var(--muted-foreground)",
       "--rf-divider": "var(--border)",
       "--rf-band": "color-mix(in srgb, var(--foreground) 4%, transparent)",
+      "--rf-track": "color-mix(in srgb, var(--foreground) 4%, transparent)",
+      "--rf-mail-line": "var(--row-line)",
       "--rf-field-line": "var(--aroh-border-strong)",
     });
     // The shell palette is the shared tokens (`html[data-refresh]`, outside the
