@@ -2625,6 +2625,74 @@ def test_r8_no_right_at_the_spend_writes_nothing(aworld, gone: str) -> None:
     assert _record_data(w, w.slip)["text"] == "a"
 
 
+@pytest.mark.parametrize("how", ["uninstall", "remove", "purge"])
+def test_r8_an_app_or_a_member_that_goes_leaves_the_request_and_writes_nothing(
+        aworld, monkeypatch, how: str) -> None:
+    """Between Approve and the resend, the owner uninstalls the app, or an admin removes or
+    purges Ana. Each runs the real function. Ana does not see the app then, so the answer
+    is the one 404, nothing is written, and the request stays approved until it expires.
+    The role comes from the group ``ops``, so no change of the map ends it."""
+    from acb_common import member_habits
+    from gateway.routes.admin import members
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+
+    w = aworld
+
+    async def nothing(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        body = {"id": w.slip, "data": {"text": "x"}}
+        rids = {"slip_update": await _asked(w, "slip_update", body),
+                "slip_create": await _asked(w, "slip_create", {"data": {"text": "new"}}),
+                "slip_delete": await _asked(w, "slip_delete", {"id": w.slip})}
+        count, rows = _records(w, w.app), len(_audits(w, w.app, ANA))
+        if how == "uninstall":
+            token = bind_tenant(w.a)
+            try:
+                got = await packages.uninstall_package(
+                    w.app, _Request({"scope": OPS}), user=_user(w.a, OWEN, PUBLISHER))
+            finally:
+                release_tenant(token)
+            assert got["removed"] is True
+        elif how == "remove":
+            token = bind_tenant(w.a)
+            try:
+                gone = await members.remove_member(ANA, _user(w.a, OWEN, ("*",)))
+            finally:
+                release_tenant(token)
+            assert gone["status"] == "removed"
+        else:
+            async with tenant_session(w.a) as db:
+                await members.purge_member_rows(
+                    db, w.a, await get_member(db, w.a, ANA), actor_email=OWEN)
+        said = [await _spend(w, action, rid) for action, rid in rids.items()]
+        said.append(await _ask(w, "slip_update", body))
+        return (said, [await _state(w, rid) for rid in rids.values()],
+                _records(w, w.app) - count, _audits(w, w.app, ANA)[rows:])
+
+    # The hops off this database: Redis, the audit log and the Console.
+    monkeypatch.setattr(questions, "forget_member_keys", nothing)
+    monkeypatch.setattr(member_habits, "forget_member", nothing)
+    monkeypatch.setattr(members, "record_admin_change", lambda *a, **k: None)
+    monkeypatch.setattr(members, "mirror_membership_status", nothing)
+    monkeypatch.setattr(members, "_mirror_removal_to_console", nothing)
+    # An org keeps one owner, so a removal needs Owen in the role `owner`.
+    _admin(w, "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) "
+              "VALUES (CAST(:o AS uuid), 'owner', 'Owner', true, 0) ON CONFLICT DO NOTHING", o=w.a)
+    _admin(w, "INSERT INTO user_role (user_id, role_id, organization_id) "
+              "SELECT u.id, r.id, u.organization_id FROM app_user u JOIN org_role r "
+              "ON r.organization_id = u.organization_id AND r.slug = 'owner' "
+              "WHERE u.email = :e", e=OWEN)
+    said, states, made, audits = _run(w, go)
+    assert said == [(404, NOT_FOUND)] * 4, said
+    assert states == ["approved"] * 3, states
+    assert made == 0 and audits == [], audits
+    assert _record_data(w, w.slip) == {"who": ANA_LOW, "salary": 10, "text": "a"}
+
+
 def test_r8_a_role_that_goes_at_the_second_check_closes_the_request(aworld, monkeypatch) -> None:
     """The first check of the resend passes, and the role goes before the second one. The
     locks come before the second check, so a publish after them waits for the write.
