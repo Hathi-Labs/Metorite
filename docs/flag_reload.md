@@ -1924,12 +1924,6 @@ owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 `gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
 The flip stays OWNER-GATE (`enforcement-flip`).
 
-`REACH_LINK_ORGS` puts the link of each item in a Reach message
-(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
-Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
-message, so a reload applies at once. The flip stays OWNER-GATE
-(`enforcement-flip`).
-
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public
@@ -2398,6 +2392,12 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
+
+`REACH_LINK_ORGS` puts the link of each item in a Reach message
+(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
+message, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed

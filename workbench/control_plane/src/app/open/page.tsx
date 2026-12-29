@@ -8,7 +8,7 @@
  * sign-in first, and `proxy.ts` brings them back here with the same query.
  * `OrgLinkGate` then picks the account of the organization and removes `org`.
  * Only after that does this page ask the server. A member who chose "Stay here"
- * asks as the account that they kept, and the server finds no item. It then replaces itself with the item, so Back does not return here.
+ * asks as the account that they kept, and the server finds no item. The page then replaces itself with the item, so Back does not return here.
  *
  * WhatsApp fetches a link for its preview. The page acts from the browser
  * only, so that fetch opens nothing.

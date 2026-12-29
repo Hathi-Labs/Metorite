@@ -14,8 +14,8 @@ here and goes to the ``href`` of the answer.
 5. A task with no card any more opens as a task, when the member may see it.
 
 A wrong key, the key of another member, the key of another company, a lost
-grant and a closed item give the same 404, so the answer tells nobody that an
-item exists. A source that does not answer gives 503. The route sends no
+grant and a closed item that is not a task give the same 404, so the answer
+tells nobody that an item exists. A closed task still opens as a task. A source that does not answer gives 503. The route sends no
 message. With the item chat on, it can make the chat and mark the card as seen,
 as a tap on the card does.
 
