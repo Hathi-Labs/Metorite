@@ -2388,7 +2388,7 @@ def _session_body(token: str, expires_at: datetime, **person: str) -> dict[str, 
     return {"token": token, "expires_at": _iso(expires_at), "operator": person}
 
 
-# ── The sign-in with a code by mail and a passkey (OPC-PK-1b, OPC-PK-2a-i) ──
+# ── The sign-in with a code by mail and a passkey (OPC-PK-1b and 2a) ────────
 #
 # Spec: operator_passkey_signin.md §4. The steps are in `operator_code` and
 # `operator_passkey`, and the settings are in `operator_passkey_config`.
@@ -2418,6 +2418,8 @@ class _PasskeySigninRoute(APIRoute):
     """
 
     body_bytes = SIGNIN_BODY_BYTES
+    #: True for a route with a 400 of its own. Else each 400 is of a parser, below.
+    says_400 = False
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if operator_passkey_config.signin_word() == "off":
@@ -2447,9 +2449,8 @@ class _PasskeySigninRoute(APIRoute):
                 return refusal
             except StarletteHTTPException as exc:
                 # Deep JSON, a very long number and a byte that is not UTF-8.
-                # FastAPI raises the class of Starlette for them. No step of these
-                # routes raises a 400 of its own.
-                if exc.status_code == 400:
+                # FastAPI raises the class of Starlette for them.
+                if exc.status_code == 400 and not self.says_400:
                     return refusal
                 raise
             except SQLAlchemyError as exc:
@@ -2463,6 +2464,26 @@ class _PasskeyAnswerRoute(_PasskeySigninRoute):
     """The same route, for a body with an answer of an authenticator."""
 
     body_bytes = PASSKEY_BODY_BYTES
+
+
+class _PasskeyStaffRoute(_PasskeySigninRoute):
+    """The same, for a route behind the door :data:`Operator` (OPC-PK-2a-ii).
+
+    A setting that is not complete answers 503 before the door, as on the others.
+    """
+
+    #: A reason of 500 characters is at most 6,000 bytes of JSON.
+    body_bytes = PASSKEY_BODY_BYTES
+    says_400 = True
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            _signin_config()
+            return await inner(request)
+
+        return handler
 
 
 async def _small_body(request: Request, limit: int) -> bytes | None:
@@ -2657,6 +2678,13 @@ def _from_where(request: Request) -> dict[str, str | None]:
     }
 
 
+def _passkey_view(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]), "label": row["label"],
+        "created_at": _iso(row["created_at"]), "last_used_at": _iso(row["last_used_at"]),
+    }
+
+
 def _passkey_answer(
     said: operator_passkey.SignedIn | operator_passkey.Added | operator_passkey.Refused,
     step: str,
@@ -2670,11 +2698,7 @@ def _passkey_answer(
             )
         )
     if isinstance(said, operator_passkey.Added):
-        made = said.passkey
-        return JSONResponse({"passkey": {
-            "id": str(made["id"]), "label": made["label"],
-            "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
-        }})
+        return JSONResponse({"passkey": _passkey_view(said.passkey)})
     return JSONResponse(
         {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
         status_code=409 if said.full else 401,
@@ -2730,18 +2754,122 @@ def passkey_signin_verify(
     return _passkey_answer(said, "passkey", call.client)
 
 
-for _path, _endpoint, _route in (
-    ("/operators/signin/code", request_signin_code, _PasskeySigninRoute),
-    ("/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
-    ("/operators/signin/passkey/register/options", passkey_register_options, _PasskeySigninRoute),
-    ("/operators/signin/passkey/register/verify", passkey_register_verify, _PasskeyAnswerRoute),
-    ("/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
-    ("/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
+def _own_person(staff: StaffIdentity) -> tuple[str, str]:
+    """The ids of the person who calls and of the session. **409** for the shared
+    key: it is no person, so it has no passkeys of its own."""
+    if staff.session_id is None or staff.operator_id is None:
+        raise HTTPException(status_code=409, detail="the shared key is no person and has no passkeys")
+    return staff.operator_id, staff.session_id
+
+
+def list_my_passkeys(staff: Operator) -> dict[str, Any]:
+    """Route 7. The live passkeys of the person who calls, the oldest first."""
+    operator_id, _ = _own_person(staff)
+    with get_engine().begin() as conn:
+        rows = store.operator_passkeys_live(conn, operator_id)
+    return {"passkeys": [_passkey_view(r) for r in rows]}
+
+
+def remove_my_passkey(passkey_id: uuid.UUID, staff: Operator) -> dict[str, Any]:
+    """Route 8. Remove one of the own passkeys, while one stays.
+
+    The last one goes only through a reset by another admin. So a person never locks
+    out the own account here, and no mail opens it again.
+    """
+    _, session_id = _own_person(staff)
+    said = operator_passkey.remove(session_id, str(passkey_id))
+    if said == "old session":
+        raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
+    if said == "unknown":
+        raise HTTPException(status_code=404, detail="you have no such passkey")
+    if said == "last":
+        raise HTTPException(
+            status_code=409,
+            detail="this is your last passkey. Add another one first, then remove this one",
+        )
+    return {"removed": True}
+
+
+class PasskeyResetRequest(BaseModel):
+    reason: Reason = None
+
+    @field_validator("reason")
+    @classmethod
+    def _can_be_stored(cls, value: str | None) -> str | None:
+        # The database takes no NUL and no lone surrogate.
+        if value and re.search("[\x00\ud800-\udfff]", value):
+            raise ValueError("this is not text")
+        return value
+
+
+def reset_passkeys(
+    operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator
+) -> dict[str, Any]:
+    """Route 9. Another admin resets a person who lost the device (§3.4).
+
+    One transaction ends each way in of that person, and opens the set-up window.
+    The next code by mail then sets up a new passkey. A person with no passkey gets
+    a new window (§3.1). The shared key may do it too, for a box where each admin
+    lost the device (§4.3).
+
+    ⚠️ Each guard comes before the first write. The guard of the last admin is not
+    here: a reset changes no role and no status, and its caller is another admin.
+    """
+    reason = _typed_reason(req.reason, purge_reaches_it=False)
+    if reason is None:
+        raise HTTPException(status_code=400, detail="give a reason")
+    with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        target = _staff_target(conn, staff, str(operator_id))
+        try:
+            operators.guard_super_admin_row(writer, str(target["role"]))
+        except operators.StaffWriteForbidden as exc:
+            raise _admin_refusal(exc) from None
+        if target["status"] != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=f"this person is {target['status']}. Reactivate the person first",
+            )
+
+        email = str(target["email"])
+        open_until = store.operator_window_open(conn, str(operator_id))
+        ended, removed = store.operator_passkey_stop_all(
+            conn,
+            str(operator_id),
+            address_hash=operator_code.address_hash(email),
+            removed_by=staff.operator_id,
+        )
+        _audit(
+            conn,
+            None,
+            "operator.passkey_reset",
+            {"reason": reason, "count": removed, "sessions_ended": ended},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=email,
+        )
+    return {
+        "removed": removed, "sessions_ended": ended, "setup_open_until": _iso(open_until),
+    }
+
+
+for _method, _path, _endpoint, _route in (
+    ("POST", "/operators/signin/code", request_signin_code, _PasskeySigninRoute),
+    ("POST", "/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/register/options", passkey_register_options,
+     _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/register/verify", passkey_register_verify,
+     _PasskeyAnswerRoute),
+    ("POST", "/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
+    ("GET", "/operators/me/passkeys", list_my_passkeys, _PasskeyStaffRoute),
+    ("DELETE", "/operators/me/passkeys/{passkey_id}", remove_my_passkey, _PasskeyStaffRoute),
+    ("POST", "/operators/{operator_id}/passkeys/reset", reset_passkeys, _PasskeyStaffRoute),
 ):
     app.router.add_api_route(
         _path,
         _endpoint,
-        methods=["POST"],
+        methods=[_method],
         response_model=None,
         route_class_override=_route,
         include_in_schema=False,  # the schema of a box does not change either
@@ -2952,13 +3080,22 @@ def _admin_refusal(exc: Exception) -> HTTPException:
 
 
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
-    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+    """Take the lock of the staff list, and say who writes. **403** when not allowed,
+    and **401** when the session ended while this call waited.
 
-    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
-    again, because the door read the role before the lock. The scope of a person
-    (:func:`patch_operator_scope`) is a staff write too.
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the session and
+    the writer again, because the door read them before the lock. Else two admins who
+    stop each other at the same time both win, and nobody is left. The scope of a
+    person (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
+    if staff.session_id is not None:
+        try:
+            operator_sessions.verify_again(
+                store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
+            )
+        except operator_sessions.SessionRejected:
+            raise HTTPException(status_code=401, detail="Unauthorized") from None
     me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
     writer = operators.StaffWriter(
         role=str(me["role"]) if me and me["status"] == "active" else None,
@@ -2982,6 +3119,9 @@ def list_operators(staff: Operator) -> dict[str, Any]:
     """
     with get_engine().begin() as conn:
         rows = store.operator_list(conn)
+    # OPC-PK-2a-ii. With the setting off, a row has no new key. This is a comment,
+    # because the text above is in the API schema, which stays as it is.
+    passkeys = operator_passkey_config.signin_word() == "on"
     return {
         "operators": [
             {
@@ -2991,6 +3131,14 @@ def list_operators(staff: Operator) -> dict[str, Any]:
                 "status": r["status"],
                 "has_signed_in": bool(r["has_signed_in"]),
                 "live_sessions": int(r["live_sessions"]),
+                **(
+                    {
+                        "passkeys": int(r["passkeys"]),
+                        "setup_open_until": _iso(r["setup_open_until"]),
+                    }
+                    if passkeys
+                    else {}
+                ),
             }
             for r in rows
         ]
@@ -3124,21 +3272,25 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
 
         if req.role is not None:
             store.operator_set_role(conn, operator_id=operator_id, role=req.role)
-        revoked = 0
+        revoked = passkeys_removed = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
-            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
-                # The same transaction. This is the fix for spec §2's F5.
-                # The order of the calls is the lock order of `store`.
                 store.operator_window_close(conn, operator_id)
-                revoked = store.operator_sessions_revoke_all(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id, address_hash=address)
             elif target["status"] != "active":
                 # Only a CHANGE to `active` opens the set-up window. A PATCH
                 # that leaves the status as it was opens nothing.
                 store.operator_window_open(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id, address_hash=address)
+            if not (req.status == target["status"] == "active"):
+                # The same transaction. This is the fix for spec §2's F5. A person
+                # who comes back starts again with a code and a new passkey, so a
+                # reactivation ends what a call in flight made in between.
+                revoked, passkeys_removed = store.operator_passkey_stop_all(
+                    conn,
+                    operator_id,
+                    address_hash=operator_code.address_hash(str(target["email"])),
+                    removed_by=staff.operator_id,
+                )
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
@@ -3152,6 +3304,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
                 "role": req.role,
                 "status": req.status,
                 "sessions_revoked": revoked,
+                **({"passkeys_removed": passkeys_removed} if passkeys_removed else {}),
                 "reason": _typed_reason(req.reason, purge_reaches_it=False),
                 **changes(
                     {f: target[f] for f in ("role", "status")},

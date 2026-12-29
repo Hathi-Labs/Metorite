@@ -103,6 +103,8 @@ __all__ = [
     "record_shape",
     "shape_of",
     "split",
+    "upload_note",
+    "words_before_note",
 ]
 
 _log = get_logger("acb_skills.paste_frame")
@@ -163,12 +165,20 @@ def _note_paths(text: str) -> tuple[str, tuple[str, ...]] | None:
     return words, paths
 
 
-def _upload_note(paths: tuple[str, ...]) -> str:
-    """The note of ``uploadNote``, written again from its proven paths."""
+def upload_note(paths: tuple[str, ...]) -> str:
+    """The note of ``uploadNote`` in ``lib/chatUpload.ts``, from its paths. THE
+    one builder in Python: the paste frame and the WhatsApp bot call it."""
     names = ", ".join(p[p.rfind("/") + 1:] for p in paths)
     ticks = ", ".join(f"`{p}`" for p in paths)
     return (f"{_NOTE_HEAD}{len(paths)} file(s): {names}\n\n"
             f"Paths: {ticks}\n\nRead them with read_attachment.")
+
+
+def words_before_note(text: str, path: str) -> str:
+    """*text* without the note of the one file *path* at its end. Any other text,
+    a note of another path too, comes back as it is."""
+    noted = _note_paths(text)
+    return noted[0] if noted is not None and noted[1] == (path,) else text
 
 
 # -- the lead rules (step 6) ------------------------------------------------------
@@ -363,7 +373,7 @@ def frame_member_text(
         out += [lead, ""]
     out += [frame.paste_note(), frame.wrap(PASTE_LABEL, paste)]
     if parts.paths:
-        out += ["", neutralise(_upload_note(parts.paths), frame.token)]
+        out += ["", neutralise(upload_note(parts.paths), frame.token)]
     return "\n".join(out)
 
 

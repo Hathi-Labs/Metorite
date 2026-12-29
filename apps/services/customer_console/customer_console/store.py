@@ -5652,6 +5652,14 @@ def operator_session_insert(
     return str(row[0])
 
 
+_SESSION_AND_PERSON = """
+            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
+                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
+                   o.email, o.role, o.status
+              FROM operator_session s
+              JOIN operator o ON o.id = s.operator_id"""
+
+
 def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
     """The session AND the operator behind it, in one read.
 
@@ -5660,23 +5668,17 @@ def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] 
     trusted from sign-in time. That is what lets a deactivation take effect
     at once instead of whenever the session happened to expire.
     """
-    row = (
-        conn.execute(
-            text(
-                """
-            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
-                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
-                   o.email, o.role, o.status
-              FROM operator_session s
-              JOIN operator o ON o.id = s.operator_id
-             WHERE s.prefix = :prefix
-            """
-            ),
-            {"prefix": prefix},
-        )
-        .mappings()
-        .first()
-    )
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.prefix = :prefix"), {"prefix": prefix}
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_session_by_id(conn: Connection, session_id: str) -> dict[str, Any] | None:
+    """The same row, for a call that the door let in and that then waited for a lock."""
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.id = CAST(:id AS UUID)"), {"id": session_id}
+    ).mappings().first()
     return dict(row) if row else None
 
 
@@ -5769,7 +5771,8 @@ def operator_by_id(
 
 
 def operator_list(conn: Connection) -> list[dict[str, Any]]:
-    """Every operator, active first, then by email.
+    """Every operator, active first, then by email. ``passkeys`` counts the live
+    ones, and ``setup_open_until`` has a value only while the window is open.
 
     No pagination. This table holds a handful of people by design — the
     moment it does not, DEF-3's directory sync is the answer rather than a
@@ -5783,7 +5786,11 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
                        AND s.revoked_at IS NULL
-                       AND s.expires_at > now()) AS live_sessions
+                       AND s.expires_at > now()) AS live_sessions,
+                   (SELECT count(*) FROM operator_passkey k
+                     WHERE k.operator_id = o.id AND k.removed_at IS NULL) AS passkeys,
+                   CASE WHEN o.setup_open_until > now() THEN o.setup_open_until
+                   END AS setup_open_until
               FROM operator o
              ORDER BY (o.status = 'active') DESC, o.email
             """
@@ -5806,9 +5813,9 @@ def operator_set_role(conn: Connection, *, operator_id: str, role: str) -> None:
 def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> None:
     """Change one operator's status.
 
-    ⚠️ The caller revokes the sessions. Doing it here would hide a security
-    step inside a setter, and a future caller that wanted only the status
-    change would silently get both — or, worse, would write its own status
+    ⚠️ The caller stops the person (:func:`operator_passkey_stop_all`). Doing it
+    here would hide a security step inside a setter, and a future caller that
+    wanted only the status change would silently get both — or, worse, would write its own status
     update and get neither.
     """
     conn.execute(
@@ -5832,6 +5839,11 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 #   3. the `operator` row.
 #   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
 #   8. the challenges.
+#
+# ⚠️ **A second chain starts at the same row** (OPC-ID-9b, task 7018): the
+# `operator` row, the customers by id (`lock_customers`), the links. No route goes
+# down both chains. One that must do so takes 4 to 8 first, and then the customers.
+# The record is the last write of each chain.
 #
 # ⚠️ **The same statements for each address.** A stranger's row takes the same
 # reads and the same writes as a staff row, so the time shows nobody who is
@@ -6063,9 +6075,10 @@ def operator_window_close(
     )
 
 
-def operator_window_open(conn: Connection, operator_id: str) -> None:
-    """Open the set-up window of one person. It starts a new count of tries."""
-    conn.execute(
+def operator_window_open(conn: Connection, operator_id: str) -> datetime:
+    """Open the set-up window of one person. Returns its end. It starts a new count
+    of tries."""
+    return conn.execute(
         text(
             """
             UPDATE operator
@@ -6073,10 +6086,11 @@ def operator_window_open(conn: Connection, operator_id: str) -> None:
                    setup_open_until = statement_timestamp() + make_interval(hours => :hours),
                    updated_at = now()
              WHERE id = CAST(:id AS UUID)
+            RETURNING setup_open_until
             """
         ),
         {"id": operator_id, "hours": SETUP_WINDOW_HOURS},
-    )
+    ).scalar_one()
 
 
 def operator_signin_stop(
@@ -6088,9 +6102,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row. A deactivation has ended the sessions
-    before this call, and a first passkey ends none. Slice
-    OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
+    The caller holds the ``operator`` row. A first passkey ends only these two. A
+    staff write that stops a person calls :func:`operator_passkey_stop_all`.
     """
     conn.execute(
         text(
@@ -6218,7 +6231,8 @@ def operator_passkeys_live(conn: Connection, operator_id: str | None) -> list[di
         dict(row)
         for row in conn.execute(
             text(
-                "SELECT id, credential_id, transports FROM operator_passkey "
+                "SELECT id, credential_id, transports, label, created_at, last_used_at "
+                "FROM operator_passkey "
                 "WHERE operator_id = CAST(:id AS UUID) AND removed_at IS NULL "
                 "ORDER BY created_at, id"
             ),
@@ -6317,6 +6331,53 @@ def operator_passkey_used(
         ),
         {"id": passkey_id, "count": sign_count, "state": backup_state},
     )
+
+
+def operator_passkey_remove(
+    conn: Connection, operator_id: str, *, only: str | None, removed_by: str | None
+) -> int:
+    """Remove the live passkeys of one person, or *only* one of them. Returns how
+    many. The rows stay for the record. *removed_by* is ``None`` for the shared key.
+    """
+    result = conn.execute(
+        text(
+            "UPDATE operator_passkey SET removed_at = clock_timestamp(), "
+            "removed_by = CAST(:by AS UUID) "
+            "WHERE operator_id = CAST(:op AS UUID) AND removed_at IS NULL "
+            "AND (CAST(:only AS UUID) IS NULL OR id = CAST(:only AS UUID))"
+        ),
+        {"op": operator_id, "only": only, "by": removed_by},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_sessions_end(conn: Connection, operator_id: str, passkey_id: str) -> int:
+    """End the live sessions that one passkey made. Returns how many."""
+    result = conn.execute(
+        text(
+            "UPDATE operator_session SET revoked_at = now() "
+            "WHERE operator_id = CAST(:op AS UUID) AND passkey_id = CAST(:passkey AS UUID) "
+            "AND revoked_at IS NULL"
+        ),
+        {"op": operator_id, "passkey": passkey_id},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_stop_all(
+    conn: Connection, operator_id: str, *, address_hash: str | None, removed_by: str | None
+) -> tuple[int, int]:
+    """Take EACH way in from one person: the sessions, the passkeys, the codes, the
+    tickets and the challenges. Returns the sessions ended and the passkeys removed.
+
+    A reset, a deactivation and a reactivation call it, in the transaction that holds
+    the ``operator`` row. ⚠️ The order of these calls is the one lock order.
+    """
+    sessions = operator_sessions_revoke_all(conn, operator_id)
+    passkeys = operator_passkey_remove(conn, operator_id, only=None, removed_by=removed_by)
+    operator_signin_stop(conn, operator_id, address_hash=address_hash)
+    operator_challenges_end(conn, operator_id)
+    return sessions, passkeys
 
 
 def operator_challenge_insert(
@@ -7448,7 +7509,8 @@ def act_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None
     row = conn.execute(
         text(
             "SELECT t.*, o.email AS operator_email, o.role AS operator_role, "
-            "o.status AS operator_status FROM operator_ticket t "
+            "o.status AS operator_status, o.setup_opened_at AS operator_setup_opened_at "
+            "FROM operator_ticket t "
             "LEFT JOIN operator o ON o.id = t.operator_id "
             "WHERE t.prefix = :p FOR UPDATE OF t"
         ),

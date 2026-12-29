@@ -7669,10 +7669,13 @@ async def update_assistant_settings(
         cur = await _get("/email/assistant/settings", {"account_id": account_id})
     body: dict[str, Any] = dict(cur)
     body["account_id"] = account_id
+    # Task 6954: the PUT writes only these, so it keeps each other change.
+    body["changed"] = changed = []
 
     def setif(key: str, val: Any) -> None:
         if val is not None:
             body[key] = val
+            changed.append(key)
 
     setif("about", about)
     setif("signature", signature)
@@ -7826,6 +7829,7 @@ async def apply_settings_to_mailboxes(
         return refusal
     done: list[str] = []
     failed: list[str] = []
+    unconfirmed: list[str] = []
     for a in chosen:
         aid = str(a["id"])
         try:
@@ -7835,14 +7839,23 @@ async def apply_settings_to_mailboxes(
                 await _get("/email/assistant/settings", {"account_id": aid}))
             body.update(wanted)
             body["account_id"] = aid
+            body["changed"] = list(wanted)
             _mark_auto_run_choice(body, wanted.get("auto_run"))
+        except Exception:
+            failed.append(_mailbox_text(a))  # nothing was sent
+            continue
+        try:
             await _patch_settings(body)
             done.append(_mailbox_text(a))
+        except GatewayError as exc:
+            # A 4xx refused the change. A 5xx or a lost answer says nothing.
+            (unconfirmed if exc.status >= 500 else failed).append(_mailbox_text(a))
         except Exception:
-            failed.append(_mailbox_text(a))
+            unconfirmed.append(_mailbox_text(a))
     lines = [f"Settings updated for {len(done)} of {len(chosen)} mailbox(es)."]
     lines += [f"- Changed: {n}" for n in done]
     lines += [f"- Failed, not changed: {n}" for n in failed]
+    lines += [f"- Not confirmed, look at its settings: {n}" for n in unconfirmed]
     return "\n".join(lines)
 
 
@@ -7909,6 +7922,7 @@ async def _held_settings(account_id: str | None, wanted: dict[str, Any]) -> str:
         await _get("/email/assistant/settings", {"account_id": account_id}) or {})
     body["account_id"] = account_id
     body.update(values)
+    body["changed"] = list(values)
     _mark_auto_run_choice(body, values.get("auto_run"))
     await _patch_settings(body)
     return f"Assistant settings updated for {box}: " + "; ".join(
@@ -8539,8 +8553,27 @@ async def rule_guidance(
     return f"Deleted the guidance in {box}."
 
 
+#: Task 6954: a settings save with no clear end. The server can hold it.
+_SETTINGS_UNCONFIRMED = (
+    "The change is not confirmed. It can be stored. Do not say that it failed. "
+    "Tell the member to look at the settings of the mailbox.")
+
+
 async def _patch_settings(body: dict[str, Any]) -> Any:
-    return (await _request("PUT", "/email/assistant/settings", json=body)).json()
+    """The settings PUT. With no answer, or with a 5xx that says nothing, the
+    words never say that nothing changed."""
+    path = "/email/assistant/settings"
+    try:
+        return (await _request("PUT", path, json=body)).json()
+    except httpx.TransportError as exc:  # a timeout is one
+        cause: Exception = exc
+    except GatewayError as exc:
+        if exc.status < 500 or exc.detail:
+            raise
+        cause = exc
+    raise GatewayError(
+        "Email PUT settings gave no clear answer.", 503,
+        detail=_SETTINGS_UNCONFIRMED, route=path) from cause
 
 
 #: Task 2305 (``email_app_master_plan.md`` §12.3.13.7): the write-only marker
