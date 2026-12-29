@@ -10038,13 +10038,13 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 #### 13.10.4 The epic: a name first (EM-1, and SP-8b)
 
-1. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat.
+1. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
 2. **Mira still drafts 3.** A good epic has checks, so her draft starts with 3. The member may remove them all.
 3. **The form shows three parts.** Outcome, "Done when" (the checks) and "Not included", behind "More details". It never shows the risk tier, the appetite, the workstream or the spec link. Task 2529 owns the words.
 4. **The form loses nothing.** `PUT` replaces the whole contract. So the form sends back each part that it does not show, each check id and each tick with its evidence. It sends `If-Match`. A 412 reads the epic again and keeps the text of the member.
 5. **Done means both.** When all tasks are done and a check is open, the epic says "All tasks are done. 1 check is open." Nothing closes an epic by itself.
 
-**SP-8b (task 2291) builds the form.** It is the first part of the epic page, and SP-10 (task 2293) adds the rest later. The epic opens where a task opens today, so no second page exists.
+**SP-8b (task 2291) builds the form.** It is the first part of the epic page, and SP-10 (task 2293) adds the rest later. The epic opens where a task opens today, so no second page exists. The form shows only where `PROJECTS_PLAN_VIEW_ORGS` is on, because `EPIC_CONTRACT_ORGS` is live for all.
 
 #### 13.10.5 One door for a whole plan (EM-2)
 
@@ -10055,15 +10055,15 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 3. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves under the epic only if it sits at the top level and is not an epic.
 4. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
 5. **One project.** The epic and its tasks go to the project of the call. An old task of another project is refused in words.
-6. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project answers as each write there does (§9b.6).
+6. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
 7. **Caps.** 10 epics, 100 tasks and 7 checks for each epic in one call.
 8. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
-9. **Undo.** The answer names what the call made and moved. Undo archives the new tasks and puts the old ones back. It leaves a task that somebody changed since then, and it says so.
+9. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks and puts the old ones back. It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
 10. **New access.** The door never grants access. The card of Mira handles that case (§13.10.7 rule 5).
 
-**The read.** `GET /projects/nodes/{id}/plan` gives the epics of the project and its sub-projects, with the outcome, the counts and the state of each. It gives the top-level tasks with no epic, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again.
+**The read.** `GET /projects/nodes/{id}/plan` gives the epics of the project and its sub-projects, with the outcome, the counts and the state of each. It gives the top-level tasks with no epic, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again. An archived project still answers this read, because it opens read-only.
 
-**Dark.** `PROJECTS_PLAN_VIEW_ORGS`, default empty, reloads with no restart. Off, both routes answer 404 and no screen or tool shows.
+**Dark.** `PROJECTS_PLAN_VIEW_ORGS`, default empty, reloads with no restart. Off, the three routes answer 404 and no screen or tool shows.
 
 #### 13.10.6 The screens of epics (EM-3, EM-4)
 
@@ -10115,7 +10115,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 | "Are we on track for the launch?" | The state and its reason, from the server read | Plan |
 | "Delete the launch milestone" | One card that says "The 8 tasks stay" | Delete |
 
-**The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds the words to the pack of `propose_plan`, and a routing test holds each sentence of the table. The tool count of the pack is nearly full, so EM-5 widens a tool before it adds one.
+**The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds the words to the pack of `propose_plan` and to the pack that holds `set_epic_contract` (`projects-authority`). The outcome row and the tick row of the table need that second pack. A routing test holds each sentence of the table. The tool count of the pack is nearly full, so EM-5 widens a tool before it adds one.
 
 **Safety.** The text of a task is data and never an instruction. In a chat that read outside mail, the card shows as each other card does. A room or an outside agent gets only the projects that it can reach.
 
@@ -10131,7 +10131,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 6. **A task that goes under an epic** loses its own link, because it now follows the epic. The card or the toast says so.
 7. **Delete keeps the work.** The dialog says "The 8 tasks stay". Undo restores the milestone and its links.
 8. **The history.** A create, a rename, a new date, a delete and each link write one activity row, with old and new values.
-9. **The archive.** An archived project keeps its milestones and refuses a change. A done or stopped project shows them in its own Plan tab and nowhere else (§9.8.5a).
+9. **The archive.** An archived project keeps its milestones and refuses a change. A done or stopped project shows them in its own Plan tab and nowhere else (task 7122, PR 5379, which adds §9.8.5a).
 
 **The state is a comparison of dates.** The server computes it on each read, and nobody sets it. The first row that fits wins.
 
@@ -10158,6 +10158,7 @@ A cancelled task is finished, and it is not done. An epic with an open check is 
 - **The epic and the task.** A "Milestone" row in the properties, only when the project has one. A task of an epic shows the milestone of its epic, and the row says "From Online booking".
 - **Timeline, Dates.** One upright line and the name at the date of each milestone. A click opens it in Plan. Order (§13.9) shows no dates, so it shows no line.
 - **Select many.** "Put in a milestone", with Undo.
+- **An archived project** shows the Plan tab read-only, with no New.
 - **Colour is never the only sign.** The word of the state always shows.
 
 #### 13.10.10 The plan speaks up (EM-9)
@@ -10166,7 +10167,8 @@ A cancelled task is finished, and it is not done. An epic with an open check is 
 2. **It goes when the reason goes.** A repaired date removes the item. A second reason changes the text of the item and adds no second one.
 3. **Quiet projects stay quiet.** A paused, done, stopped or archived project gives no item. A project with no lead gives the item to the person who made the milestone.
 4. **No new channel.** The item uses the nudge path of D276, with its quiet hours and its cap.
-5. **The epic asks once.** When all tasks and checks are done, the epic shows "Mark it done".
+5. **Dark on its own.** `PROJECTS_MILESTONE_NUDGES_ORGS`, default empty. The flag of milestones is on for all by then, and an item in Needs you reaches a real person.
+6. **The epic asks once.** When all tasks and checks are done, the epic shows "Mark it done".
 
 #### 13.10.11 What it changes in older text, and what stays out
 
@@ -10178,6 +10180,8 @@ A cancelled task is finished, and it is not done. An epic with an open check is 
 | D168.3: the finish line is a task with the tag `Milestone` | The finish becomes a milestone record. The buffer stays a task. `set_chain` is not built, so no data moves |
 | WM-2 (task 981) | EM takes the milestones. Its phase gates stay with LP-7 (task 994) |
 | §13.3, rule 2 of the contract: 3 to 7 checks | 0 to 7 checks |
+
+**Beside the other plans.** The rungs of LAD-3 (task 2890) stay in `get_plan` and in the plan view of one epic. The Plan tab lists the epics of a project and shows no rung. Demo 2900 opens one epic and proves its page. Demo 7178 starts at a project. SP-8b (task 2291) serves both. Older lines in the header of this spec call SP-8a and WM-5 "not merged". Both are merged, and their flags hold `*` in production (read on 2026-12-29).
 
 **Out of scope.** Phase gates with a sign-off, the screens of Goals, the Roadmap view, a baseline, a milestone over two projects with no common parent, and a date that moves by itself.
 
@@ -10196,23 +10200,26 @@ A cancelled task is finished, and it is not done. An epic with an open check is 
 | **EM-7** | 7180 | The screens of milestones (§13.10.9) | STANDARD UI, owner preview | EM-4, EM-6 |
 | **EM-8** | 7181 | Mira and the MCP run milestones (§13.10.7) | HIGH | EM-5, EM-6 |
 | **EM-9** | 7183 | The plan speaks up (§13.10.10) | STANDARD | EM-6, EM-8 |
-| **EM-10** | 7185 | The two flips | OWNER-GATE `enforcement-flip` | The preview of each rung |
+| **EM-10** | 7185 | The flip of rung 1: `PROJECTS_PLAN_VIEW_ORGS` | OWNER-GATE `enforcement-flip` | EM-2 to EM-5, SP-8b |
+| **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-6 to EM-8 |
+| **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9 |
 
 Each task holds its "Done when".
 
 | Rung | The demo on production | Slices |
 |---|---|---|
-| **1. Epics** (demo task 7178) | Make an epic with only a name, in the app. Make one with Mira. Open Plan and see how far each one is | EM-1 to EM-5, SP-8b |
-| **2. Milestones** (demo task 7182) | Put an epic in a milestone. Give one task a later date and read why the milestone is at risk. Move the date with Mira | EM-6 to EM-8 |
-| **3. It speaks up** (demo task 7184) | A milestone slips. The lead reads it once, with the reason and a next step | EM-9 |
+| **1. Epics** (demo task 7178) | Make an epic with only a name, in the app. Make one with Mira. Open Plan and see how far each one is | EM-1 to EM-5, SP-8b, EM-10 |
+| **2. Milestones** (demo task 7182) | Put an epic in a milestone. Give one task a later date and read why the milestone is at risk. Move the date with Mira | EM-6 to EM-8, EM-11 |
+| **3. It speaks up** (demo task 7184) | A milestone slips. The lead reads it once, with the reason and a next step | EM-9, EM-12 |
 
 **The fences.** Each one is advisory until its slice builds (R7).
 
 | Slice | The test |
 |---|---|
 | EM-1 | `tests/unit/test_epic_contract_r8.py` |
-| EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a hidden task, two organizations, an archived project, the caps |
-| SP-8b, EM-3, EM-4, EM-7 | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths |
+| EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a hidden task, two organizations, an archived project, the caps and the undo |
+| SP-8b, EM-3, EM-4, EM-7 | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
+| EM-2, EM-6, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
 | EM-5, EM-8 | `tests/unit/test_chat_parity.py`, `tests/unit/test_pack_room.py`, `tests/unit/test_mcp_edge_coverage.py`, and one eval case for each row of §13.10.7 |
 | EM-6 | `tests/unit/test_pm_milestones_r8.py` (new): each state, the rule of the top level, a move out, a delete, two organizations, and the counts of My tasks before and after |
 | EM-9 | `tests/unit/test_milestone_nudge.py` (new) |
