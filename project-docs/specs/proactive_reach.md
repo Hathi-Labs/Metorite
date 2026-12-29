@@ -1067,6 +1067,8 @@ chat are two doors to it. One store holds the state: the My Day feed and
 - **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
   offer draws, the list does not draw. While the list draws, the "Try asking"
   pills do not draw, because they repeat its items.
+- **No cut (2026-12-29).** With the flag on, the empty state never cuts its
+  top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.

@@ -90,6 +90,12 @@ describe("the offer, the list and the pills", () => {
     expect(offerState({ ...ask, read: read(undefined, "down") })).toBe("none");
   });
 
+  it("a new chat keeps its top, and does not stick to the bottom", () => {
+    expect(chat()).toContain('newItemsFeedWanted ? "justify-end-safe" : "justify-end"');
+    expect(chat()).toContain("getNearBottom: () => !keepTopRef.current && isNearBottomRef.current");
+    expect(chat()).toContain("if (!keepTopRef.current && isNearBottomRef.current)");
+  });
+
   it("the pills draw only with no list", () => {
     expect(chat()).toMatch(/\{!openItems && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
   });

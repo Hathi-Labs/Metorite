@@ -2249,12 +2249,19 @@ export default function AgentChat({
   // and the pin then pointed at it. A fold by hand keeps its place.
   const contentRef = useRef<HTMLDivElement>(null);
   const lastManualToggleRef = useRef(Number.NEGATIVE_INFINITY);
+  // NDG-1: a new chat with the flag on stays at its top, so nothing is cut.
+  // This effect stays above the two that stick to the bottom.
+  const keepTopRef = useRef(false);
+  useEffect(() => {
+    keepTopRef.current = newItemsFeedWanted;
+    if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;
+  }, [newItemsFeedWanted]);
   useEffect(() => {
     const thread = threadRef.current;
     const content = contentRef.current;
     if (!thread || !content) return;
     return attachStickToBottom(thread, content, {
-      getNearBottom: () => isNearBottomRef.current,
+      getNearBottom: () => !keepTopRef.current && isNearBottomRef.current,
       // The button follows the flag, as `onScroll` keeps it (review round 1):
       // a fold by hand can leave the bottom with no scroll event.
       setNearBottom: (near) => {
@@ -2272,7 +2279,7 @@ export default function AgentChat({
   // box above the thread, and so it could shift the page (owner report,
   // 2026-10-10, `src/lib/scrollWithin.ts`).
   useEffect(() => {
-    if (isNearBottomRef.current) {
+    if (!keepTopRef.current && isNearBottomRef.current) {
       scrollToEnd(threadRef.current, "auto");
     }
   }, [messages]);
@@ -3474,6 +3481,7 @@ export default function AgentChat({
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
   // NDG-1: null until the feed answers with an open item. The empty state
   // changes its layout only while this is not null.
+  // With the flag on, a tall empty state also keeps its top (`justify-end-safe`).
   // While the "Get to know me" card draws, or may still draw, the list waits.
   const interviewOffer = useInterviewOffer({ isOrchestrator, messageCount: messages.length, isRoom });
   const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
@@ -3543,7 +3551,7 @@ export default function AgentChat({
 
       {/* Message thread */}
       {/* CF-8: a 16 px gutter on the phone sheet, the full width between. */}
-      <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${openItems ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
+      <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${newItemsFeedWanted ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
         {/* Scroll-to-bottom floating button */}
         {showScrollBtn && (
           <button onClick={scrollToBottom}
