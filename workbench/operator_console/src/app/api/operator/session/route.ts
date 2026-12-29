@@ -15,6 +15,7 @@ import {
 } from "@/lib/console";
 import { proxyToConsole } from "@/lib/route";
 import { tokenSource } from "@/lib/googleSignin";
+import { dropTicket, isMoved, passkeyWord, WORDS } from "@/lib/passkeySignin";
 import {
   COOKIE_OPTIONS,
   type IssuedSession,
@@ -22,6 +23,10 @@ import {
 } from "@/lib/sessionCookie";
 
 export const dynamic = "force-dynamic";
+
+// A tab of before the flip runs the old script. That script writes its own words
+// over each 403, and it prints the `detail` of each other status. So this is 409.
+const moved = () => json(409, { detail: WORDS.moved });
 
 // ⚠️ **The one route in this app that is deliberately ungated.** It is the
 // door, so it cannot require what it issues. Its own body is the proof:
@@ -69,6 +74,8 @@ export async function POST(request: Request): Promise<Response> {
       return json(400, { error: "access_token is required" });
     }
 
+    if (passkeyWord() !== "off") return moved();
+
     // ⚠️ **AROH-5: on a box that is not on Supabase, the browser never holds
     // a sign-in token** (review finding P3, 2026-11-28). The Google door swaps
     // its code for the ID token on this server (`api/operator/google`). So a
@@ -92,6 +99,7 @@ export async function POST(request: Request): Promise<Response> {
     // does not trust, 403 for somebody who is not an operator, and 503 for an
     // unconfigured box. Flattening those to one status would hide the only
     // signal that tells "sign in again" apart from "you are not staff".
+    if (isMoved(result)) return moved();
     if (result.status !== 200) {
       return new Response(result.body, {
         status: result.status,
@@ -146,6 +154,7 @@ async function interimSignIn(
   // beside a correct secret refused every page (OPC-ID-1, gap M15). A wrong
   // secret returned above, so it clears nothing.
   jar.delete(SESSION_COOKIE);
+  dropTicket(jar);
   jar.set(STAFF_COOKIE, (body.secret ?? "").trim(), COOKIE_OPTIONS);
   return json(200, { ok: true });
 }
@@ -174,5 +183,6 @@ export async function DELETE(): Promise<Response> {
 
   jar.delete(SESSION_COOKIE);
   jar.delete(STAFF_COOKIE);
+  dropTicket(jar);
   return json(200, { ok: true });
 }

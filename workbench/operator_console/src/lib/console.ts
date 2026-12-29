@@ -20,13 +20,18 @@ export type ConsoleEnv = {
 
 export class ConsoleUnconfigured extends Error {}
 
-export type FetchResponse = { status: number; text: () => Promise<string> };
+export type FetchResponse = {
+  status: number;
+  text: () => Promise<string>;
+  headers?: { get: (name: string) => string | null };
+};
 export type FetchLike = (
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string },
 ) => Promise<FetchResponse>;
 
-export type ConsoleResult = { status: number; body: string };
+/** `retryAfter`: the seconds of a 429. Absent when the Console sent none. */
+export type ConsoleResult = { status: number; body: string; retryAfter?: string };
 
 const envTrim = (v: string | undefined): string | undefined => {
   const t = (v ?? "").trim();
@@ -116,6 +121,8 @@ export async function callConsole(
     authToken?: string;
     /** The sign-in exchange only: no credential of ours at all. */
     bare?: boolean;
+    /** More headers. They never replace the credential. */
+    headers?: Record<string, string>;
   } = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readConsoleEnv();
@@ -127,10 +134,11 @@ export async function callConsole(
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const res = await fetchImpl(`${env.url}${path}`, {
     method: init.method,
-    headers,
+    headers: { ...deps.headers, ...headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
-  return { status: res.status, body: await res.text() };
+  const wait = res.status === 429 ? res.headers?.get("retry-after") : null;
+  return { status: res.status, body: await res.text(), ...(wait ? { retryAfter: wait } : {}) };
 }
 
 // A multipart call: the body is a `FormData`, and `fetch` writes the
