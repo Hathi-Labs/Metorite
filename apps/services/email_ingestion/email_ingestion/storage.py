@@ -149,7 +149,8 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
     # SG-5b (migration 801): the kind of a local draft. Other mail holds NULL.
     "draft_kind",
 )
-#: The columns of variable length that the meter does NOT count. Each one is
+#: The columns of variable length that the meter does NOT count. The notice keys
+#: at the end are the answer of a job. Each other one is
 #: derived search data, like an index, and the meter counts no index. KG-3a
 #: (migration 314) added ``fts``, the stored copy of the search vector. A
 #: count of it would grow each mailbox after the backfill, and a mailbox near
@@ -160,7 +161,7 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: Task 5648 (migration 786) added ``thread_refs``, a copy of the ids of the
 #: References header. The re-thread job fills it for stored mail, so a count
 #: of it would grow a mailbox with no choice by the member.
-#: Task 7156 (migration 874) added ``notify_answer`` and ``notify_reason``, two
+#: Task 7156 (migration 887) added ``notify_answer`` and ``notify_reason``, two
 #: short keys that the rules job writes. The member does not choose them.
 MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = (
     "fts", "attachment_names", "thread_refs", "notify_answer", "notify_reason",

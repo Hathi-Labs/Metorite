@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 874. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
+> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 887. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
 
 > **Dated 2026-12-27, two texts that now tell the truth (tasks 6913 and 6920).** BUILT, NOT MERGED, on branch `miq-6913-honest-text`. No flag and no migration.
 >
@@ -28392,7 +28392,7 @@ So "mark me urgent" changes no word of the question. A test sends two mails that
 
 ### 28.5 The columns
 
-Migration `874_email_notify_answer.sql` adds three nullable columns to `email_messages`: `notify_answer`, `notify_reason` and `notify_asked_at`. It adds no default, index, CHECK or backfill (R6). The table has FORCE RLS (R5).
+Migration `887_email_notify_answer.sql` adds three nullable columns to `email_messages`: `notify_answer`, `notify_reason` and `notify_asked_at`. It adds no default, index, CHECK or backfill (R6). The table has FORCE RLS (R5).
 
 The one writer is the UPDATE of `runner._stamp_processed_watermark`. With no answer, that statement is the old one, byte for byte. When an IMAP server gives the row to another mail, `persist._EMPTY_OTHER_MAIL` clears the three columns.
 
