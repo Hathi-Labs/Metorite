@@ -621,8 +621,8 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
         finally:
             release_tenant(token)
         if new is None and reply is not None and reply.text == REPLY_START_OFF:
-            # Meta sent an old START again, maybe after a STOP. The member has
-            # the answer to it, so "not on, send START" would only confuse.
+            # Meta sent an old START again, maybe after a STOP. The member most
+            # likely has the answer to it, so "not on, send START" would only confuse.
             return None
     return reply
 
