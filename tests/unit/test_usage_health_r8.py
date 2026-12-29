@@ -278,6 +278,21 @@ def test_the_people_of_a_voice_day_are_those_of_an_india_day(client, eng, box): 
     assert (row["count"], row["partial"]) == (5, False)
 
 
+@pytest.mark.parametrize("back, at, measured", [(2, "01:00", 3), (89, "00:00", 90)])
+def test_the_voice_days_start_at_the_first_clip_of_90_days(client, eng, box, back, at, measured):  # noqa: F811
+    """01:00 in India is the day before in UTC."""
+    one = box.org()
+    clips(eng, one, *(f"p{i}@customer.example" for i in range(5)), back=back, at=at)
+    voice = read(client, one, 90)["voice"]
+    assert (voice["measured"], voice["rows"][0]["count"]) == (measured, 5)
+
+
+def test_a_customer_with_no_clip_has_no_voice_and_no_zero(client, eng, box):  # noqa: F811
+    one = box.org()
+    clips(eng, one, *(f"p{i}@customer.example" for i in range(5)), agent="chat.direct")
+    assert read(client, one)["voice"] == {"kind": "voice", "measured": 0, "rows": None}
+
+
 def test_voice_starts_at_the_first_day_with_a_proof(client, eng, box):  # noqa: F811
     one, people = box.org(), [f"p{i}@customer.example" for i in range(5)]
     clips(eng, one, "p@customer.example", proven=None, back=3)

@@ -269,8 +269,7 @@ is the one writer on the Console (migration 057).
   are there, the count is null, and the page says "too few people". So a small
   customer has no such total. The box sends the number of people with each row, as
   `makers`. No answer holds that number, and nobody adds up the makers of days.
-- **A window ends yesterday,** so a total holds full days only. Task 7054 records what
-  this rule covers and what we accept.
+- **A window ends yesterday,** so a total holds full days only.
 - **A department cell with fewer than 5 makers never leaves the box.** The box adds
   it to the row with no department. Until USG-4, `department` is null in each row.
 - **Answers and errors show for each customer.** They measure the product.
