@@ -534,6 +534,7 @@ _HISTORY_COLUMN_OWNERS = {
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "sweep_floor"),
     ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_ACCOUNT_ROW"),
     ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_sync_cycle"),
+    ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_waits_for_folders"),
     ("apps/services/gateway/gateway/routes/email/transport/import_history.py",
      "_EXTEND_SQL"),
 }
@@ -595,6 +596,8 @@ def test_history_predicate_has_one_owner() -> None:
     ``history_set_at``, except the predicate, ``sweep_floor``, the row read
     and the sweep call of the scheduler, the write of the extend, and the Hard
     resync, which marks the mail that it reads again as history (EM-T6h).
+    ``scheduler._waits_for_folders`` reads the mark to know the open import of
+    a Hard resync. It is no predicate of a mail.
     Each consumer calls ``history_sql``."""
     sites = _all_history_column_sites()
     assert sites == _HISTORY_COLUMN_OWNERS, sorted(sites ^ _HISTORY_COLUMN_OWNERS)
