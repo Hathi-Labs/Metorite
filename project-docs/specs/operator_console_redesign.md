@@ -405,7 +405,7 @@ change of a sign-in answer.
    new try after that makes a new row.
 8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first, and
    says when more exist. A box key and a caller with no key get a refusal.
-9. After OPC-ID-9b, a person with a scope of assigned customers gets 403,
+9. While the scope binds, a person with assigned customers gets 403,
    because a row names no customer.
 10. Activity hides the block while the Console does not record and holds no row,
     and on a Console that does not have the route. Any other failed read shows an
@@ -413,8 +413,8 @@ change of a sign-in answer.
 11. No log line of this slice holds the address.
 
 **Fences.** 1 to 8 and 11: `tests/unit/test_unrouted_signin_r8.py` (R8). 10:
-`workbench/operator_console/src/lib/unrouted.test.ts`. 9 is advisory until
-OPC-ID-9b is on `main`.
+`workbench/operator_console/src/lib/unrouted.test.ts`. 9:
+`tests/unit/test_operator_scope_r8.py` (R8).
 
 ## 7. How we check it
 
