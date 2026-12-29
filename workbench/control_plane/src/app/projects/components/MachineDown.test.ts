@@ -82,6 +82,15 @@ describe("a machine that nobody uses", () => {
   });
 });
 
+describe("a machine that nobody uses, on the phone", () => {
+  it("counts none of its agents as working", () => {
+    const working = view(mapWith([REST], "working"), { phone: true });
+    const aside = view(mapWith([{ ...DOWN, state: "not_in_use", down_since: null, agents: 0 }], "working"), { phone: true });
+    const count = (out: string) => out.match(/(\d+) working/)?.[1];
+    expect(Number(count(working))).toBeGreaterThan(Number(count(aside) ?? 0));
+  });
+});
+
 describe("an agent that went quiet long before the outage", () => {
   it("stays out of the Active list and of Move its work", () => {
     const map = mapWith([DOWN]);

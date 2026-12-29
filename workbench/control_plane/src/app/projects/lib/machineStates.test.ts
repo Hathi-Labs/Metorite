@@ -47,9 +47,9 @@ describe("the read", () => {
   it("mutes the agents of the machine that is down, and no other", () => {
     expect([...downSessionIds([DOWN], [s("a", "home"), s("b", "pc"), s("c", "home", "done"), s("d", "home", "idle", "ben@x.test")])]).toEqual(["a"]);
   });
-  it("counts no agent that went quiet long before, that asks a person or that waits", () => {
-    const all = [s("a", "home", "idle", "ana@x.test", at(9, 31)), s("b", "home", "idle", "ana@x.test", at(9, 29)), s("c", "home", "you"), s("d", "home", "waiting"), s("e", "home", "idle", "ana@x.test", null)];
-    expect([...downSessionIds([DOWN], all)]).toEqual(["a"]);
+  it("counts no agent that went quiet long before, that asks a person or that failed, and counts a wait on CI", () => {
+    const all = [s("a", "home", "idle", "ana@x.test", at(9, 31)), s("b", "home", "idle", "ana@x.test", at(9, 29)), s("c", "home", "you"), s("d", "home", "waiting"), s("f", "home", "failed"), s("e", "home", "idle", "ana@x.test", null)];
+    expect([...downSessionIds([DOWN], all)]).toEqual(["a", "d"]);
   });
   it("sets aside the agents of a machine that nobody uses, and keeps a question", () => {
     const aside = [st("home", { state: "not_in_use" })];

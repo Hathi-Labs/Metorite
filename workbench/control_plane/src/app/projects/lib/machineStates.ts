@@ -9,7 +9,7 @@
  * with no `states` or `machines` key means that `AGENT_MACHINE_STATE_ORGS`
  * leaves the organization out. Each part of this file then draws nothing.
  */
-import type { LensSession } from "./agentLenses";
+import type { LensModel, LensSession } from "./agentLenses";
 import type { AgentMachine } from "./agentMachines";
 import { NO_MACHINE_WORD, hostLabelMatches } from "./agentTree";
 import { type MachineState, type MachineStateWord, words } from "./machineStateRows";
@@ -44,15 +44,16 @@ export const downMachines = (states: readonly MachineState[] | null | undefined)
 /** The server counts an agent as stopped when its last event is in this time before the silence (`machine_state.LIVE_WINDOW`). */
 export const STOPPED_WINDOW_MS = 2 * 3_600_000;
 
-type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt">;
+type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt" | "pausedLimit">;
 
 /**
  * True for an agent that stopped with the machine *down*. An agent that went
- * quiet long before the outage did not, and one that waits on a person or on a
- * declared wait did not either. The server counts by the same rule.
+ * quiet long before the outage did not. One that asks a person, that failed or
+ * that a Claude limit paused did not either. A declared wait, such as a wait on
+ * CI, still counts as work, as on the server (`machine_state._stopped`).
  */
 export function stoppedWith(down: MachineState, s: OnMachine): boolean {
-  if (s.state === "done" || s.state === "you" || s.state === "waiting") return false;
+  if (s.state === "done" || s.state === "failed" || s.state === "you" || s.pausedLimit) return false;
   const since = Date.parse(down.down_since ?? "");
   if (Number.isNaN(since)) return true;
   const last = Date.parse(s.lastAt ?? "");
@@ -78,6 +79,22 @@ export function asideSessionIds(states: readonly MachineState[] | null | undefin
   return new Set(sessions.filter((s) => s.state !== "you" && stateOf(aside, s.person, s.host)).map((s) => s.id));
 }
 const NONE: ReadonlySet<string> = new Set();
+
+/** The same map with no agent of *ids*. The phone and the strip read it, so they call no such agent live. */
+export function withoutSessions(model: LensModel, ids: ReadonlySet<string>): LensModel {
+  if (ids.size === 0) return model;
+  const stays = (s: LensSession) => !ids.has(s.id);
+  const people = model.people
+    .map((p) => ({
+      ...p,
+      groups: p.groups
+        .map((g) => ({ ...g, orch: g.orch && stays(g.orch) ? g.orch : null, sessions: g.sessions.filter(stays) }))
+        .filter((g) => g.orch !== null || g.sessions.length > 0),
+    }))
+    .filter((p) => p.groups.length > 0);
+  const sessions = model.sessions.filter(stays);
+  return { ...model, people, sessions, byId: new Map(sessions.map((s) => [s.id, s])) };
+}
 
 /* ── The words ───────────────────────────────────────────────────────────── */
 

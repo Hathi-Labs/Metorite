@@ -124,7 +124,7 @@ import {
   STATION_WORDS,
   type Topology,
 } from "../lib/agentMap";
-import { asideSessionIds, downMachines, downOf, downSessionIds, panelRows, seeTarget } from "../lib/machineStates";
+import { asideSessionIds, downMachines, downOf, downSessionIds, panelRows, seeTarget, withoutSessions } from "../lib/machineStates";
 import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
 import {
   type LensSession,
@@ -493,6 +493,8 @@ export function AgentLenses({
   const downIds = useMemo(() => downSessionIds(machineStates, model?.sessions ?? []), [machineStates, model]);
   const asideIds = useMemo(() => asideSessionIds(machineStates, model?.sessions ?? []), [machineStates, model]);
   const mutedIds = useMemo(() => new Set([...downIds, ...asideIds]), [downIds, asideIds]);
+  /** The map with no agent of a machine that nobody uses: the phone and the counts of the strip read it. */
+  const inUse = useMemo(() => (model ? withoutSessions(model, asideIds) : null), [model, asideIds]);
   /** The route asks for this right for the machine of another person. `map.viewer` is wider: it only reads. */
   const managesMachines = hasCapability(access, ORG_WRITE_CAPABILITY);
   /**
@@ -603,8 +605,8 @@ export function AgentLenses({
   // AMR-9: the batons of the sessions in scope. A station that holds no card
   // filters nothing, so a read that empties it clears the filter.
   const board = useMemo(
-    () => (model ? batonBoard(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : null),
-    [model, scope, nowMs],
+    () => (inUse ? batonBoard(scope ? inUse.sessions.filter((s) => s.person === scope) : inUse.sessions, nowMs) : null),
+    [inUse, scope, nowMs],
   );
   // A read that empties the station, or a new People choice, ends the filter
   // for good: the state stores the null, so the filter never comes back.
@@ -922,8 +924,8 @@ export function AgentLenses({
   }, [endedOpen, endedSet, dropSelection]);
   const program = useMemo(
     () => {
-      if (!model || !board) return [];
-      const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+      if (!inUse || !board) return [];
+      const inScope = scope ? inUse.sessions.filter((s) => s.person === scope) : inUse.sessions;
       // AMR-20c: on the whole map, the Health line names the machines of the sessions the map shows.
       // AMR-16: the wait share counts everyone the viewer sees, so a People choice hides it.
       return programStrip(inScope, board, {
@@ -935,7 +937,7 @@ export function AgentLenses({
         admin: map?.viewer === "admin",
       });
     },
-    [model, board, scope, nowMs, shown, shape, map?.waitShare, map?.viewer],
+    [inUse, board, scope, nowMs, shown, shape, map?.waitShare, map?.viewer],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -1189,7 +1191,7 @@ export function AgentLenses({
         {notes}
         {downLine}
         <AgentsPhone
-          model={model}
+          model={inUse ?? model}
           truncated={sessionsCut(map)}
           nowMs={nowMs}
           nameOf={nameOf}
