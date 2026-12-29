@@ -20,6 +20,8 @@
 # CONN-11b task 6373): the publish job below, with publish=true. It makes the
 # release connector-<version>-<brand> and never overwrites an asset. Both
 # brands share one version number.
+# A new release build needs a new __version__. dist-json and pin refuse a
+# version that a pin file holds as published with another SHA-256.
 #
 # It runs on GitHub-hosted runners only. It never runs on the box
 # (test_box_runner_routing.py). Fence: tests/unit/test_tally_bridge_installer.py.
@@ -35,7 +37,7 @@ on:
         options: [metorite, aroh]
         default: metorite
       version:
-        description: "The installer version. Empty reads apps/connectors/tally_bridge/pyproject.toml"
+        description: "Leave empty. The version is in apps/connectors/tally_bridge/tally_bridge/__init__.py"
         type: string
         default: ""
       publish:
@@ -78,12 +80,10 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $v = $env:INPUT_VERSION
-          if (-not $v) {
-            $m = Select-String -Path apps/connectors/tally_bridge/pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
-            if (-not $m) { throw "No version line in pyproject.toml" }
-            $v = $m.Matches[0].Groups[1].Value
-          }
+          $m = Select-String -Path apps/connectors/tally_bridge/tally_bridge/__init__.py -Pattern '^__version__ = "([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "No __version__ line in __init__.py" }
+          $v = $m.Matches[0].Groups[1].Value
+          if ($env:INPUT_VERSION -and $env:INPUT_VERSION -ne $v) { throw "The input version '$env:INPUT_VERSION' is not the source version '$v'" }
           if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "The version '$v' is not X.Y.Z" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
@@ -173,9 +173,9 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          v="$INPUT_VERSION"
-          if [ -z "$v" ]; then
-            v="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' apps/connectors/tally_bridge/pyproject.toml | head -n 1)"
+          v="$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' apps/connectors/tally_bridge/tally_bridge/__init__.py | head -n 1)"
+          if [ -n "$INPUT_VERSION" ] && [ "$INPUT_VERSION" != "$v" ]; then
+            echo "The input version '$INPUT_VERSION' is not the source version '$v'"; exit 1
           fi
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "The version '$v' is not X.Y.Z"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"

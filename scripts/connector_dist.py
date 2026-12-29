@@ -24,6 +24,9 @@ BRAND_PY = (
 )
 
 
+PIN_DIR = Path(__file__).resolve().parents[1] / "deploy"
+
+
 def _brands() -> dict:
     spec = importlib.util.spec_from_file_location("_connector_dist_brand", BRAND_PY)
     assert spec and spec.loader
@@ -41,6 +44,22 @@ def link_url(brand: str) -> str:
     return "https://" + brands[brand].mcp_host
 
 
+def refuse_reused_version(brand: str, version: str, sha256: str, pin_file: Path) -> None:
+    """A published version names one file. Refuse the version of *pin_file*
+    when the SHA-256 is another one (task 6758)."""
+    pinned = json.loads(pin_file.read_text(encoding="utf-8"))
+    if (
+        pinned.get("brand") == brand
+        and pinned.get("state") == "published"
+        and pinned.get("version") == version
+        and str(pinned.get("sha256")).lower() != sha256.lower()
+    ):
+        raise SystemExit(
+            f"Version {version} of brand {brand} is published with another SHA-256. "
+            "Raise __version__ in tally_bridge/__init__.py."
+        )
+
+
 def pin(record_path: str, asset_url: str, pin_file: str) -> None:
     """Write the pin file of a box from a dist record. It never guesses."""
     record = json.loads(Path(record_path).read_text(encoding="utf-8"))
@@ -55,6 +74,7 @@ def pin(record_path: str, asset_url: str, pin_file: str) -> None:
         raise SystemExit(f"The link URL is not {want} for brand {pinned['brand']}")
     if not asset_url.startswith("https://"):
         raise SystemExit("The asset URL must start with https://")
+    refuse_reused_version(pinned["brand"], record["version"], record["sha256"], path)
     pinned["state"] = "published"
     pinned["version"] = record["version"]
     pinned["asset_url"] = asset_url
@@ -92,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     want = link_url(args.brand)
     if args.link_url != want:
         raise SystemExit(f"The link URL {args.link_url} is not {want} for brand {args.brand}")
+    for pin_file in sorted(PIN_DIR.glob("*/connector_dist.json")):
+        refuse_reused_version(args.brand, args.version, args.sha256, pin_file)
     record = {
         "brand": args.brand,
         "link_url": args.link_url,
