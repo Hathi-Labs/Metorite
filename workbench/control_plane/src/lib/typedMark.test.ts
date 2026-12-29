@@ -113,7 +113,6 @@ describe("each send path of the chat", () => {
       "autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept }",
       // CO-19a: a moved message with files carries the mark of the box it left.
       "composeMessage(moved.text, att.items), moved.typed ? { typed: true } : undefined",
-      "withFiles ? composeMessage(input, att.items) : input, typed ? { typed: true } : undefined",
     ]);
     // Every other call names its words only. HRD-17c: it may add the hold
     // mark, which is no typed mark (`historyHold.fence.test.ts`).
@@ -121,7 +120,8 @@ describe("each send path of the chat", () => {
       expect(call, call).not.toMatch(/,\s*\{(?!\s*hold:)/);
     }
     // The composer reads the mark of the box, never a fixed `true`.
-    expect(chat).toContain("const typed = composerTyped(boxMarkRef.current);");
+    expect(chat).toContain("const mark = composerMark(boxMarkRef.current);");
+    expect(calls).toContain("withFiles ? composeMessage(input, att.items) : input, mark");
     expect(chat).toContain("const askTyped = autoSend.typed === true;");
     // CO-19a: the move reads the same two sources, and never a fixed `true`.
     expect(chat).toContain("typed: composerTyped(boxMarkRef.current), via });");
@@ -138,8 +138,8 @@ describe("each send path of the chat", () => {
     expect(chat).toContain("submitText(question, HOLD_EXAMPLE);");
     // Task 4419: the gray suggestion is filled text. Tab and its chip go through
     // `suggestToComposer`, which marks the box as filled, and send nothing.
-    expect(chat).toMatch(/suggestToComposer\(ghost\.text\)/);
-    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false\)/);
+    expect(chat).toMatch(/suggestToComposer\(ghost\.text, ghostIsExample\)/);
+    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string, example = false\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false, example\)/);
     // The choices and the card actions in a bubble (`MessageBubble.renderGenUi`).
     expect(chat).toMatch(/onChoice=\{isHelloRow\(msg\.id\) \? handleExample : handleChoice\}/);
     const bubble = read("components/MessageBubble.tsx");
@@ -150,11 +150,13 @@ describe("each send path of the chat", () => {
     const sends = callsOf(chat, "sendMessage");
     const steers = callsOf(chat, "steerMessage");
     // Only submitText passes the mark on, and only when it was asked to.
-    expect(sends.filter((c) => c.includes("typed"))).toEqual(["trimmed, { typed: true }"]);
-    expect(steers.filter((c) => c.includes("typed"))).toEqual(["trimmed, { typed: true }"]);
+    // `sendMark` (`lib/exampleAsk.ts`) picks the one mark, and typed wins.
+    expect(chat).toContain("const mark = sendMark(opts);");
+    expect(sends.filter((c) => /mark/.test(c))).toEqual(["trimmed, mark"]);
+    expect(steers.filter((c) => /mark/.test(c))).toEqual(["trimmed, mark"]);
     // Continue, the integration help line, an edit and a card answer.
     for (const call of [...sends, ...callsOf(chat, "sendMessageRef.current")]) {
-      if (!call.startsWith("trimmed, { typed")) expect(call, call).not.toContain("typed");
+      expect(call, call).not.toContain("typed");
     }
   });
 

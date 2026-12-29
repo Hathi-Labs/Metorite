@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25. The card repairs of task 7135 are built, 2026-12-29.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as
@@ -138,8 +138,8 @@ the open setup items" of `personalization.md` §12.5. It is not a second card.
 - "Choose" brings "Connect your work" into view and gives it the focus.
 - After a clean invite send, one toast says "Added to your team."
 - **An example question counts.** A tap on a pill of the empty chat, a first
-  ask of My Day, a start pill of the Ask field or the question of the hello
-  finishes `ask_assistant`. The row carries the mark `example_ask` in
+  ask of My Day, a start pill of the Ask field, the question of the hello or the
+  gray example in the empty box finishes `ask_assistant`. The row carries the mark `example_ask` in
   `custom_events`, and `member_typed` stays false.
 - **What does not count:** the interview, a card answer, a choice in a reply,
   Continue, a brief, a turn of another member and a forwarded message.

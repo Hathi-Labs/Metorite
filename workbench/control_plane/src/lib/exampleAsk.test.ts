@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { exampleAskField, exampleAskMarker } from "@/lib/exampleAsk";
+import { exampleAskField, exampleAskMarker, HOLD_EXAMPLE, sendMark } from "@/lib/exampleAsk";
+import { composerMark, edited, EMPTY_BOX, filled } from "@/lib/typedMark";
 import { __resetAssistantForTests, assistantState, openAssistant } from "@/lib/shell/assistant";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
@@ -38,6 +39,31 @@ describe("the mark", () => {
   });
 });
 
+describe("the one mark of a send", () => {
+  it("a tap keeps its mark in the hold and in the send, and typed wins", () => {
+    expect(sendMark(HOLD_EXAMPLE)).toEqual({ example: true });
+    expect(HOLD_EXAMPLE.hold).toEqual({});
+    expect(sendMark({ typed: true, example: true })).toEqual({ typed: true });
+    expect(sendMark({ typed: false })).toBeUndefined();
+    expect(sendMark(undefined)).toBeUndefined();
+  });
+
+  it("the gray example that the member sends from the box carries it, also after an edit", () => {
+    const box = filled(EMPTY_BOX, false, true);
+    expect(composerMark(box)).toEqual({ example: true });
+    expect(composerMark(edited(box, "Plan my week"))).toEqual({ example: true });
+    // An empty box starts clean, so the next words are typed.
+    expect(composerMark(edited(box, ""))).toEqual({ typed: true });
+  });
+
+  it("another untyped part takes the mark from the box", () => {
+    expect(composerMark(filled(EMPTY_BOX, false))).toBeUndefined();
+    expect(composerMark(filled(filled(EMPTY_BOX, false, true), false))).toBeUndefined();
+    expect(composerMark(filled(filled(EMPTY_BOX, false), false, true))).toBeUndefined();
+    expect(composerMark(filled(filled(EMPTY_BOX, false, true), true))).toEqual({ example: true });
+  });
+});
+
 describe("who sends the mark", () => {
   const chat = read("components/AgentChat.tsx");
 
@@ -53,6 +79,17 @@ describe("who sends the mark", () => {
     expect(choice).toContain("submitText(choice, HOLD_WORDS)");
     expect(choice).not.toMatch(/example/i);
     expect(read("lib/shell/interviewMessage.ts")).not.toContain("example:");
+  });
+
+  it("the chat holds, sends, steers and gives back with the mark", () => {
+    expect(chat).toContain("submitText(question, HOLD_EXAMPLE);");
+    expect(chat).toContain("opts: { typed: opts.typed, example: opts.example, onKept: opts.onKept },");
+    expect(chat).toContain("const withRun = { ...h.opts, assumeRun:");
+    expect(chat).toContain("void (mark ? sendMessage(trimmed, mark) : sendMessage(trimmed));");
+    expect(chat).toContain("void (mark ? steerMessage(trimmed, mark) : steerMessage(trimmed)).then");
+    expect(chat).toContain("filled(boxMarkRef.current, h.opts.typed === true, h.opts.example === true);");
+    expect(chat).toContain("filled(boxMarkRef.current, askTyped, autoSend.example === true);");
+    expect(chat).toContain("const ghostIsExample = messages.length === 0 || (briefOnly && starterFeedWanted);");
   });
 
   it("the send reads the mark from the bubble, and the route passes only true", () => {

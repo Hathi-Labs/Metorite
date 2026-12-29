@@ -8,8 +8,8 @@
  * the "edited" mark does, and `gateway/setup_status.py` reads it.
  *
  * What sends it: the pills of an empty chat, the first asks of My Day, the
- * start pills of the Ask field, and the question chip of the hello. The
- * interview, a card answer, a choice in a reply, Continue and a brief do not.
+ * start pills of the Ask field, the question chip of the hello, and the gray
+ * example of an empty box that the member sends. The interview, a card answer, a choice in a reply, Continue and a brief do not.
  *
  * Fence: `exampleAsk.test.ts`.
  */
@@ -27,3 +27,14 @@ export function exampleAskMarker(): { name: string; value: unknown } {
 export function exampleAskField(turn: Pick<ChatMessage, "customEvents">): { exampleAsk: true } | Record<string, never> {
   return (turn.customEvents ?? []).some((e) => e.name === EXAMPLE_ASK_EVENT) ? { exampleAsk: true } : {};
 }
+
+/** The one mark of a send: typed, or a tapped example, or none. Typed wins. */
+export type SendMark = { typed: true } | { example: true };
+
+export function sendMark(opts: { typed?: boolean; example?: boolean } | undefined): SendMark | undefined {
+  if (opts?.typed === true) return { typed: true };
+  return opts?.example === true ? { example: true } : undefined;
+}
+
+/** The options of a tap on an example: hold it while the history loads, and keep its mark. */
+export const HOLD_EXAMPLE = { hold: {}, example: true };

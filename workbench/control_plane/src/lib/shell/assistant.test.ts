@@ -778,7 +778,7 @@ describe("the source keeps the flag's two sides apart", () => {
       "const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept });",
     );
     expect(chat).toMatch(
-      /if \(!sent\) \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, askTyped\);\s*setInput\(\(prev\) => mergeCappedText\(prev, autoSend\.text\)\);\s*\}/,
+      /if \(!sent\) \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, askTyped, autoSend\.example === true\);\s*setInput\(\(prev\) => mergeCappedText\(prev, autoSend\.text\)\);\s*\}/,
     );
   });
 
@@ -1205,7 +1205,8 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
     // Task 4419: the "Follow up" pills are gone. The suggestion request skips the brief-only chat,
     // and the gray line shows the first starter there (`starting`).
     expect(src).toContain("if (isHelloRow(last.id) || (briefOnly && starterFeedWanted)) return;");
-    expect(src).toContain("starting: messages.length === 0 || (briefOnly && starterFeedWanted),");
+    expect(src).toContain("const ghostIsExample = messages.length === 0 || (briefOnly && starterFeedWanted);");
+    expect(src).toContain("starting: ghostIsExample,");
     // Only the brief's own row counts (id `brief-<date>`), never a reminder's first row.
     expect(src).toContain('import { holdsOnlyBrief } from "@/lib/shell/briefTurn";');
     // The icon is the one My Day draws for the card's app. No second icon map.
