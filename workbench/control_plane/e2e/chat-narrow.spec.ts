@@ -4,8 +4,9 @@ import { useModeAndBrand } from "./accentPaint";
 /**
  * The chat at its narrowest (task 7088, a report from the live app).
  *
- * - A link wraps between words, as the text around it does. A long web
- *   address, which has no space, still breaks and stays inside the panel.
+ * - A link wraps between words, as the text around it does, also in a table.
+ *   A long web address, which has no space, still breaks and stays inside the
+ *   panel. A wide table scrolls in its own box.
  * - In the head row, no control covers another one, and nothing of a control
  *   paints outside its box. The title keeps room to be read.
  *
@@ -23,6 +24,11 @@ const ANSWER = [
   "- [Confirm the walnut veneer sample with Mehta Interiors](/projects?task=1) is late.",
   "- [Send the second outreach message to every architect in Bengaluru](/projects?task=2) is due today.",
   "- [Review the quotation for the reception furniture](/projects?task=3) waits for you.",
+  "",
+  "| Task | Owner | Due date | Status | Priority | Project |",
+  "|---|---|---|---|---|---|",
+  "| [Send the second outreach message](/projects?task=4) | Asha | 30 Dec | In progress | High | Veneer supply |",
+  "| [Confirm the installation date](/projects?task=5) | Ravi | 31 Dec | Waiting | Normal | Reception |",
   "",
   `The form is at ${ADDRESS}`,
 ].join("\n");
@@ -168,9 +174,10 @@ async function linkFaults(page: Page) {
       }
     }
     const right = root.getBoundingClientRect().right;
-    const past = [...root.querySelectorAll("a")].filter((a) => a.getBoundingClientRect().right > right).length;
+    const past = [...root.querySelectorAll("a")].filter((a) => !a.closest("table") && a.getBoundingClientRect().right > right).length;
     const address = root.querySelector("a[href^='https://example.com/']");
-    return { broken, past, addressLines: address ? address.getClientRects().length : 0 };
+    const cells = root.querySelectorAll("table a").length;
+    return { broken, past, cells, addressLines: address ? address.getClientRects().length : 0 };
   });
 }
 
@@ -180,6 +187,7 @@ async function check(page: Page) {
   await expect(panel(page).getByRole("button", { name: "New chat" })).toBeVisible();
   const links = await linkFaults(page);
   expect(links.broken, "words of a link on two lines").toEqual([]);
+  expect(links.cells, "links in the table").toBe(2);
   expect(links.past, "links past the panel").toBe(0);
   expect(links.addressLines, "the long address breaks").toBeGreaterThan(1);
 }
@@ -214,6 +222,7 @@ test.describe("the chat at its narrowest", () => {
     for (const width of [400, 384, 368, 352, 336, 320]) {
       await narrow(page, width);
       expect(await headFaults(page), `at ${width} px`).toEqual([]);
+      expect((await linkFaults(page)).broken, `words of a link at ${width} px`).toEqual([]);
     }
     await expect(files).toBeHidden();
     await expect(panel(page).getByRole("button", { name: "Open this chat's files in Artifacts" })).toBeVisible();

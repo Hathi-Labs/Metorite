@@ -20,11 +20,12 @@ import { externalHost } from "@/lib/inAppLink";
 
 /**
  * A link wraps between words, as plain text does. Only a word that is longer
- * than the line breaks, such as a web address (task 7088). `anywhere` and not
- * `break-words`: it also keeps a table cell from growing to the address.
+ * than the line breaks, such as a web address (task 7088). `break-words` and not
+ * `anywhere`, as for a table cell below: `anywhere` lets a table squeeze the
+ * column of a link until its words break. A wide table scrolls in its own box.
  */
 export const LINK_CLASS =
-  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity [overflow-wrap:anywhere]";
+  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity break-words";
 
 export const INLINE_CODE_CLASS =
   "bg-secondary text-foreground rounded px-1.5 py-0.5 font-mono text-[0.82em] border border-border/50";
