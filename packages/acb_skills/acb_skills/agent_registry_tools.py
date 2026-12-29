@@ -332,6 +332,12 @@ _SKILLS_NOTE = "The block holds the skill switches of the agent. An admin wrote 
 _MACHINES_NOTE = ("The block holds the agent machines that you may see. Each machine sent "
                   "its own values and its label. room_for is the count of more agents that "
                   "the machine has room for, and room_limit names the limit that binds.")
+_STATES_NOTE = ("The states block says how each machine is, the machines that are down first. It "
+                "also holds a machine that sends no report. down: agents stopped with open work, "
+                "and agents counts them. The source runs means that it only seems down, because "
+                "each agent went quiet. resting: no agent needs it now, so it is not an outage. "
+                "not_in_use: a person set it aside, or nobody used it for 14 days. To answer which "
+                "machines are down, use state, and never offline.")
 _MACHINES_OFF = ("The agent machines are not on for your organization, so nothing was read. "
                  "Ask an admin of your organization.")
 _NO_FEATURE = ("You do not have the {page} page in your organization, so nothing was done. "
@@ -1092,6 +1098,12 @@ _MACHINE_FIELDS = ("host_label", "member_email", "offline", "reported_at", "room
                    "disk_busy_pct", "sign_in_state", "account_state", "quota_state", "os")
 
 
+#: MCAP-6c. The fields of the state of a machine. The gateway decides the
+#: state (``machine_state.py``), and this tool never works one out.
+_STATE_FIELDS = ("host", "person", "state", "source", "down_since", "agents", "last_run_at",
+                 "marked")
+
+
 def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
     """One machine. ``room_for`` stays when it is null, because null means
     "not reported" and never 0."""
@@ -1102,7 +1114,7 @@ def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any]:
-    """List the agent machines that you may see, with the room of each for more agents and the limit that binds.
+    """List the agent machines that you may see, with the room of each for more agents and the limit that binds. It also tells which machines are down.
 
     Args:
         offset: the first row of the page.
@@ -1123,9 +1135,19 @@ async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) ->
         return _refusal(_SHAPE)
     page = paged([r for r in rows if isinstance(r, dict)], offset, limit, default=DEFAULT_ROWS,
                  maximum=MAX_ROWS, noun="machines")
-    return await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
-                         _MACHINES_NOTE, total=page.total, shown=len(page.items),
-                         page=page.line, truncated=body.get("truncated") is True)
+    out = await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
+                        _MACHINES_NOTE, total=page.total, shown=len(page.items),
+                        page=page.line, truncated=body.get("truncated") is True)
+    # The key comes only while AGENT_MACHINE_STATE_ORGS holds the org. The
+    # name of a machine is text of its user, so the states stay in a frame.
+    states = body.get("states")
+    if isinstance(states, list):
+        rows = [_pick(r, _STATE_FIELDS) for r in states if isinstance(r, dict)]
+        framed = await _framed("MACHINE STATES", rows[:MAX_ROWS], "states", _STATES_NOTE,
+                               states_total=len(rows))
+        out |= {"states": framed["states"], "states_total": len(rows),
+                "states_note": framed["note"]}
+    return out
 
 
 # ── agent_registry_set_avatar ───────────────────────────────────────────────

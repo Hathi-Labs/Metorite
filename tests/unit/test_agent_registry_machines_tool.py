@@ -22,6 +22,9 @@ The fences (R7), each with its mutation:
 * the label of a box is untrusted text inside ONE frame block, and the read
   marks the chat.
 * a shared room and a run with no verified member send nothing.
+* MCAP-6c: the states of the route reach the chat inside a frame, and an org
+  with no states gets the answer of before. Mutations: drop the block, put a
+  row outside the frame, or send an empty block with the flag off -> red.
 * the parity row is COVERED by this tool.
 
 Run: ``uv run pytest tests/unit/test_agent_registry_machines_tool.py -q``.
@@ -167,6 +170,36 @@ async def test_the_rows_carry_the_room_and_keep_null(gw: Gateway, marks: list[in
                     "connection_id"} & set(row)
     assert out["total"] == 3 and out["shown"] == 3 and out["truncated"] is False
     assert marks, "a read with rows marks the chat"
+
+
+def _state(host: str, state: str, **over: Any) -> dict[str, Any]:
+    return {"person": "bo@mcap4.test", "host": host, "host_kind": "server", "state": state,
+            "source": None, "down_since": None, "silent_since": None, "agents": 0,
+            "last_run_at": "2026-12-28T05:49:00+00:00", "marked": False, **over}
+
+
+async def test_the_states_say_which_machines_are_down(gw: Gateway, marks: list[int]) -> None:
+    """MCAP-6c. A machine that never sent a report is in the states only."""
+    gw.body = {**gw.body, "machines": [], "states": [
+        _state(f"metorite-home {PLANTED}", "down", source="runs", agents=13,
+               down_since="2026-12-28T05:49:00+00:00"),
+        _state("VJ PC", "not_in_use", marked=True)]}
+    with _run():
+        out = await ar.agent_registry_machines()
+    rows = _rows({"machines": out["states"]})
+    assert [(r["state"], r.get("agents")) for r in rows] == [("down", 13), ("not_in_use", 0)]
+    assert rows[0]["down_since"] == "2026-12-28T05:49:00+00:00" and rows[0]["source"] == "runs"
+    assert not {"silent_since", "host_kind"} & set(rows[0])
+    assert out["states_total"] == 2 and "never offline" in out["states_note"]
+    assert PLANTED not in json.dumps({k: v for k, v in out.items() if k != "states"})
+    assert marks, "a read with states marks the chat"
+
+
+async def test_with_no_states_the_answer_is_as_before(gw: Gateway) -> None:
+    """``AGENT_MACHINE_STATE_ORGS`` off: the route sends no such key."""
+    with _run():
+        out = await ar.agent_registry_machines()
+    assert set(out) == {"ok", "machines", "total", "shown", "page", "truncated", "note"}
 
 
 async def test_the_label_of_a_box_stays_inside_the_frame(gw: Gateway) -> None:

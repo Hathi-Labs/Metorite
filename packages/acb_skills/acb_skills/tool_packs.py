@@ -3182,7 +3182,7 @@ yourself. No registry agent exists to hand a task to.
 - agent_registry_office reads the office roster, the AI cost, the recent activity or the
   avatars. agent_registry_runs reads the run history.
 - agent_registry_machines reads the agent machines, and the room of each for more agents
-  with the limit that binds. It starts nothing.
+  with the limit that binds. Its states say which machines are down. It starts nothing.
 - agent_registry_set_avatar gives one agent a character of the avatar library. Each member
   of the organization sees the change.
 - agent_registry_set_skills turns skill families of one agent off or back on.
