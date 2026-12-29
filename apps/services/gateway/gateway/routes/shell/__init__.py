@@ -5,7 +5,8 @@ it, `needs` adds the needs feed (§7.2), `feed` adds My Day's feed
 (`my_day_feed.md` §14.1a), `prefs` adds My Day's feed preferences
 (`my_day_feed.md` §13.3), `state` adds the card state write (§6.8), and
 `feed_measure` adds the measure read of `decide` (§10.9 item 10). `manifest`
-adds the resolved shell manifest (`package_host.md` §5.2). `setup` adds the setup steps of the member (`onboarding.md` §7.1). `waiting` adds the
+adds the resolved shell manifest (`package_host.md` §5.2). `setup` adds the setup steps of the member (`onboarding.md` §7.1)
+and the setup list of the company (`personalization.md` §18.15). `waiting` adds the
 read seam of "Waiting" (`waiting_on_me.md` §7.3). `package_host.shell_layout`
 adds the org default of the layout (`package_host.md` §9.1). Importing `intent`,
 `manifest`, `needs`, `feed`, `prefs`, `state`, `feed_measure` and `waiting` is

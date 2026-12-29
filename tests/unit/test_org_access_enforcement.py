@@ -397,6 +397,21 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "route takes no member and no org from the request "
             "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
         ),
+        "/shell/setup/company": (
+            "SH-12. `SETUP_HEALTH_ORGS` off gives 404, and so does a signed agent. "
+            "Then it needs `admin:members:read`, or 403. Each row checks the access "
+            "rule of its own app (`Step.app_rule`): `user.can_use_feature`, and for "
+            "the CRM also `require_crm_access`. It answers states, dates and counts "
+            "of the bound org, never content and never an address of a connection "
+            "(`test_setup_company.py`, `test_setup_company_r8.py`)."
+        ),
+        "/shell/setup/company/{item_id}": (
+            "SH-12. The gates of `/shell/setup/company`, then the permission of the "
+            "act of the item, or `admin:settings:manage` for an item with none. A "
+            "row that the admin may not see is 404. It writes only the one key "
+            "`setup` of `org_settings`, in the bound org, and the body names no "
+            "member and no org (`test_setup_company.py`, `test_setup_company_r8.py`)."
+        ),
         "/shell/connect": (
             "OB-15a. `CONNECT_SURFACES_ORGS` off gives 404, and so does a signed "
             "agent. Each surface checks its own features through "

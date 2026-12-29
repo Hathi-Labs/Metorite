@@ -2503,6 +2503,15 @@ The owner approves the flip (D218). The link `/?do=connect-work` of the view nee
 a web build with `NEXT_PUBLIC_MY_DAY` and `NEXT_PUBLIC_GET_STARTED_CARD`. Without
 them it opens a Home with no panel.
 
+`SETUP_HEALTH_ORGS` opens the setup list of the company to the admins of each
+listed org (`personalization.md` §18.15, SH-12, task 7114). `GET
+/shell/setup/company` gives the items, and `PUT /shell/setup/company/{item_id}`
+saves a snooze or "We do not use this" for the company. `*` lists every org, and
+the default is empty. Off, both routes answer 404. The caller needs
+`admin:members:read`. Its one reader is `gateway.setup_company.setup_health_on`,
+and a reload applies at the next call. No screen reads the routes before SH-13.
+The owner approves the flip (D218).
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed
