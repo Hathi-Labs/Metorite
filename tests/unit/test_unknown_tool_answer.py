@@ -97,12 +97,21 @@ def _assert_no_retry(text: str, *names: str) -> None:
 def test_no_answer_text_orders_a_retry() -> None:
     """Every text of the module. Mutation: put back 'then call "{name}"
     again' in ``SUGGEST_LOAD``, or 'Call "{tool}" again' in ``LOADED_NOW`` → red."""
-    # HRD-1b NOT_IN_STEP, HRD-1d WITHHELD_MAIL, and three of task 6983
-    assert len(ut.TEXTS) == 14
+    assert len(ut.TEXTS) == 11  # HRD-1b NOT_IN_STEP, HRD-1d WITHHELD_MAIL
     for template in ut.TEXTS:
         text = template.format(name="create_task", near="create_tasks", tool="create_task",
-                               slug="projects", keys="thread_id", params="chat_id")
+                               slug="projects")
         _assert_no_retry(text, "create_task", "create_tasks")
+
+
+def test_no_note_orders_a_retry() -> None:
+    """Task 6983. A note stays in the history too. Mutation: write "Call it
+    again" in ``ARGS_NOT_DECLARED`` → red."""
+    assert len(ut.NOTE_TEXTS) == 3
+    for template in ut.NOTE_TEXTS:
+        text = template.format(name="create_task", slug="projects", keys="thread_id",
+                               params="chat_id")
+        assert not _RETRY.search(text), text
 
 
 @pytest.mark.parametrize("slug", PACK_SLUGS)

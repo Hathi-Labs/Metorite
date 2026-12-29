@@ -212,8 +212,9 @@ ARGS_NOT_DECLARED = "{name} has no argument {keys}. Its arguments are: {params}.
 TEXTS = (
     SUGGEST_LOAD, SUGGEST_LOAD_NEAR, LOADED_NOW, LOADED_NOW_NEAR, LOAD_FAILED,
     LIVE_NOW, SUGGEST_LIVE, NEEDS_PACK, NOT_HERE, NOT_IN_STEP, WITHHELD_MAIL,
-    LOADED_FOR_CALL, LOADED_WITHOUT, ARGS_NOT_DECLARED,
 )
+#: Each first line of a note (task 6983), for the fence. A note follows a result.
+NOTE_TEXTS = (LOADED_FOR_CALL, LOADED_WITHOUT, ARGS_NOT_DECLARED)
 #: What the member reads on the step of the trail in place of MAF's text
 #: (task 3599). It names no tool, no pack and no framework. The model never
 #: reads it: the stream event and the saved step carry it, and no request does.
