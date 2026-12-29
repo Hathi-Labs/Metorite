@@ -318,6 +318,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/custom_app_tools.py",
     # PAR-8b: the Home tools send the shell routes, the brief and the test push.
     "packages/acb_skills/acb_skills/home_tools.py",
+    # NDG-6 (task 7008): the pause of the nudges sends the Reach pause routes.
+    "packages/acb_skills/acb_skills/reach_tools.py",
     # SEM-8: ``org_facts`` sends the verified-question routes of the CRM.
     "packages/acb_skills/acb_skills/org_facts_tools.py",
     # PAR-2a: the org-admin pack sends the admin routes of the Members tab.
@@ -614,6 +616,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # P-5b-5 (task 3946, OD7 A): send my brief now, on one card each time. The
     # tool sends the route as the verified member of the run, with no body.
     "POST /api/me/reach/brief": "reach_send_brief",
+    # NDG-6 (task 7008): the pause, a core tool of the orchestrator behind REACH_PAUSE_ORGS.
+    "GET /api/me/reach/pause": "pause_nudges",
+    "PUT /api/me/reach/pause": "pause_nudges",
     # ACC-3c (task 5235): may I use each integration, and why (My access). The
     # tool sends the gateway route as the member of the run, with no parameter.
     "GET /api/me/integrations": ("people_my_integrations", "GET /auth/me/integrations"),

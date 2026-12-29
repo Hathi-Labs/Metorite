@@ -165,18 +165,24 @@ _MAIL_TAKEN_SQL = (
 #: A row before its ``not_before`` waits, so it takes no place in a batch.
 _DUE = "(not_before IS NULL OR not_before <= now())"
 
+#: The reason of a planned row that a pause holds (NDG-6, ``reach/pause.py``).
+#: Its ``not_before`` is the end of the pause. No send step ever claims one:
+#: the batch closes it.
+PAUSED = "paused"
+
 #: The planned push rows that no send step holds, one member after another,
-#: the oldest first. Each tick reads it for each org, so the partial index
+#: the oldest first. A row that a pause held gives the kind :data:`PAUSED`. Each tick reads it for each org, so the partial index
 #: ``reach_outbox_push_planned_idx`` of migration 318 serves it.
 #: The two summary kinds go last, and the counts of the groups after each due
 #: summary (TC-9d), because their read is the heavier one. A morning of
 #: summaries is a long queue, and a reminder that fires at an exact time must
 #: never wait behind it (RX-5).
 _PLANNED_PUSHES_SQL = (
-    "SELECT id::text, kind FROM reach_outbox "
+    "SELECT id::text, CASE WHEN reason = 'paused' THEN 'paused' ELSE kind END AS kind "
+    "FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
     f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
-    "ORDER BY CASE kind WHEN 'due_summary' THEN 1 WHEN 'groups_summary' THEN 2 ELSE 0 END, "
+    "ORDER BY CASE reach_outbox.kind WHEN 'due_summary' THEN 1 WHEN 'groups_summary' THEN 2 ELSE 0 END, "
     "member_email, created_at, id LIMIT :n"
 )
 
@@ -186,6 +192,7 @@ _CLAIM_PUSH_SQL = (
     "UPDATE reach_outbox SET reason = 'sending', sent_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
     f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
+    "AND reason IS DISTINCT FROM 'paused' "
     "RETURNING id::text, member_email, kind, dedupe_key, local_date, "
     "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s"
 )
@@ -194,7 +201,41 @@ _CLAIM_PUSH_SQL = (
 #: the cap sees the claim of a second worker (``pushes_counted``).
 _MEMBER_LOCK_SQL = (
     "SELECT pg_advisory_xact_lock(hashtextextended("
-    "'reach_push:' || current_setting('app.tenant_id', true) || ':' || :m, 0))"
+    "'reach_push:' || current_setting('app.tenant_id', true) || ':' || lower(:m), 0))"
+)
+
+# ── The rows that a pause holds (NDG-6) ─────────────────────────────────────
+
+_HOLD_SQL = (
+    "UPDATE reach_outbox SET reason = 'paused', sent_at = NULL, not_before = :until "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
+    "AND channel = 'web_push' AND state = 'planned'"
+)
+
+_HELD_ROWS = (
+    f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
+    "AND state = 'planned' AND reason = 'paused' "
+)
+
+_MOVE_HELD_SQL = (
+    f"UPDATE reach_outbox SET not_before = COALESCE(CAST(:until AS timestamptz), now()) {_HELD_ROWS}"
+    "AND lower(member_email) = lower(:m)"
+)
+
+_HELD_MEMBER_SQL = (
+    f"SELECT member_email FROM reach_outbox {_HELD_ROWS}AND id = CAST(:id AS uuid)"
+)
+
+_HELD_LIST_SQL = (
+    "SELECT id::text, member_email, kind, dedupe_key, local_date, signal_ids, "
+    "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s "
+    f"FROM reach_outbox {_HELD_ROWS}"
+    "AND lower(member_email) = lower(:m) ORDER BY created_at, id"
+)
+
+_CLOSE_HELD_SQL = (
+    f"UPDATE reach_outbox SET state = 'skipped', reason = 'batched' {_HELD_ROWS}"
+    "AND id = ANY(CAST(:ids AS uuid[]))"
 )
 
 _RELEASE_PUSH_SQL = (
@@ -445,6 +486,7 @@ class PushRow:
     local_date: date | None
     #: Seconds since the row was planned, on the database clock.
     age_s: float
+    signal_ids: tuple[str, ...] = ()
 
 
 async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], key: str,
@@ -506,9 +548,46 @@ async def claim_push[T](org: str, outbox_id: str,
             return None
         row = PushRow(id=str(got[0]), member=str(got[1]), kind=str(got[2]),
                       key=str(got[3]), local_date=got[4], age_s=float(got[5] or 0))
-        await db.execute(text(_MEMBER_LOCK_SQL), {"m": row.member})
+        await lock_member(db, row.member)
         facts = await read(db, row)
     return row, facts
+
+
+async def lock_member(db: Any, member: str) -> None:
+    """Hold the push lock of *member* until the transaction of *db* ends."""
+    await db.execute(text(_MEMBER_LOCK_SQL), {"m": member})
+
+
+async def hold_push(db: Any, outbox_id: str, until: datetime) -> None:
+    """Hold a claimed row until *until*, the end of a pause. It runs in the
+    transaction of the claim, under the lock of the member."""
+    await db.execute(text(_HOLD_SQL), {"id": outbox_id, "until": until})
+
+
+async def move_held(db: Any, member: str, until: datetime | None) -> None:
+    """Give each held row of *member* the new end of the pause. None is a
+    resume: the rows are due now, on the clock of the database."""
+    await db.execute(text(_MOVE_HELD_SQL), {"m": member, "until": until})
+
+
+async def held_member(db: Any, outbox_id: str) -> str | None:
+    """The member of a held row, or None when the row is no longer held."""
+    got = (await db.execute(text(_HELD_MEMBER_SQL), {"id": outbox_id})).scalar()
+    return None if got is None else str(got)
+
+
+async def held_pushes(db: Any, member: str) -> list[PushRow]:
+    """The rows that a pause holds for *member*, the oldest first. The age of
+    each one starts at the end of the pause."""
+    rows = (await db.execute(text(_HELD_LIST_SQL), {"m": member})).all()
+    return [PushRow(id=str(r[0]), member=str(r[1]), kind=str(r[2]), key=str(r[3]),
+                    local_date=r[4], age_s=float(r[6] or 0), signal_ids=tuple(str(s) for s in r[5] or ()))
+            for r in rows]
+
+
+async def close_held(db: Any, ids: list[str]) -> None:
+    """End the held rows *ids*: their one batch takes their place."""
+    await db.execute(text(_CLOSE_HELD_SQL), {"ids": ids})
 
 
 async def release_push(org: str, outbox_id: str, *, reason: str) -> bool:

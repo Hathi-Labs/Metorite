@@ -1452,6 +1452,10 @@ def registered_tools() -> set[str]:
     from acb_skills import home_tools
 
     names |= {fn.__name__ for fn in home_tools.HOME_TOOLS}
+    # NDG-6 (task 7008): the pause of the nudges, a core tool of the orchestrator.
+    from acb_skills import reach_tools
+
+    names |= {fn.__name__ for fn in reach_tools.REACH_TOOLS}
     return names
 
 
