@@ -126,8 +126,8 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
-    vertex_identity,
     usage_days,
+    vertex_identity,
 )
 from customer_console import router as router_mod
 from customer_console.audit import Actor, changes, without_addresses
