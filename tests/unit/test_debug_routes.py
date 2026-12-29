@@ -1,123 +1,177 @@
-"""Unit tests for the /debug diagnostics API (E2 Phase 3).
+"""R8: the run trace pages ``/debug/runs`` (E2 Phase 3, repaired in task 7280).
 
-Uses the real gateway app via TestClient against the local Postgres (the same
-DB the integration stack uses). Seeds two agent_run rows (one errored, one ok)
-and asserts: list filters, the lean-vs-full trace split, the retention policy is
-honored through the API, the EXECUTIVE auth gate, and 404s.
+The real router of ``gateway/routes/debug.py`` runs behind FastAPI on a real
+Postgres, as the NOSUPERUSER NOBYPASSRLS role of the phase-4 rehearsal. The
+runs go in through ``record_run_trace``, the door that the run boundary uses,
+with the organization of the run. Only the signed-in person is a stand-in. The
+role gate is the real one.
 
-Marked `integration` because it needs the acb-postgres container; skipped in the
-default unit run (`-m 'not integration'`) and run explicitly in CI/on the VPS.
+``test_h201_readers_under_rls.py`` owns the tenant rule of the three handlers.
+This file owns the rest: the filters, the lean list, the refusal of a status
+that does not exist, which run keeps its trace, the flag, the 404 and the role
+gate. One case reads the pages as a person of another organization.
+
+Until task 7280 this file had the mark ``integration``. The default run leaves
+that mark out, so no job ran the file, and its setup was out of date unseen.
+
+Mutations, each red here (R7): drop one filter from ``list_runs``; select
+``trace`` into the list; drop the status check; keep the trace of each run in
+``build_run_trace_row``, or of none; open ``_ADMIN`` to an employee.
+
+Run::
+
+    TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:5550/acb_tenant \\
+        uv run pytest tests/unit/test_debug_routes.py -v -rs
 """
 from __future__ import annotations
 
+import asyncio
+import uuid
+from types import SimpleNamespace
+
 import pytest
 
-pytestmark = pytest.mark.integration
+pytest.importorskip("sqlalchemy")
 
-_EXEC = {"X-User-Email": "vjv@fracktal.in", "X-User-Role": "executive"}
-_EMP = {"X-User-Email": "emp@fracktal.in", "X-User-Role": "employee"}
-_THREAD = "utest-debug-thread"
+# Resolved by name as fixtures, so ruff sees them as unused (F401) and the
+# test signatures as redefinitions (F811). The imports are load-bearing.
+from tests.unit.test_chat_write_under_rls import (  # noqa: F401
+    _ALICE,
+    _BOB,
+    _CAROL,
+    graph_as_app,
+    members,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+_HOUR_MS = 3_600_000
+
+
+def _client(email: str, org: str | None, role: str = "EXECUTIVE"):
+    """The real /debug router, with its real role gate, for one signed-in person."""
+    from acb_auth import UserContext, get_current_user
+    from acb_auth.roles import UserRole
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes import debug
+
+    app = FastAPI()
+    app.include_router(debug.router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        email=email, role=UserRole[role], organization_id=org)
+    return TestClient(app)
 
 
 @pytest.fixture
-def client_with_rows():
-    from fastapi.testclient import TestClient
-    from gateway import main
-    from gateway.run_trace import _persist_row, build_run_trace_row
+def world(graph_as_app):  # noqa: F811
+    """Two runs of org A in one thread: Alice's failed, and Bob's was clean and
+    started five hours ago. The names are new for each test."""
+    import time
 
-    _persist_row(build_run_trace_row(
-        run_id="ut-err", thread_id=_THREAD, agent_name="utest-agent",
-        user_id="vjv@fracktal.in", model="tier3",
-        events=[{"type": "RUN_ERROR", "message": "kaboom"}],
-        folded={"content": "partial", "tool_events": [{"name": "search",
-                "status": "error"}], "reasoning": None, "custom_events": [],
-                "timestamp": 500},
-        started_ms=100, ended_ms=500,
-    ))
-    _persist_row(build_run_trace_row(
-        run_id="ut-ok", thread_id=_THREAD, agent_name="utest-agent",
-        user_id="vjv@fracktal.in", model="tier3",
-        events=[{"type": "RUN_FINISHED"}],
-        folded={"content": "done", "tool_events": [], "reasoning": None,
-                "custom_events": [], "timestamp": 900},
-        started_ms=800, ended_ms=900,
-    ))
-    client = TestClient(main.app)
-    yield client
-    # Cleanup.
-    from acb_graph import get_session
+    from gateway.run_trace import record_run_trace
+
+    tag, now = uuid.uuid4().hex[:10], int(time.time() * 1000)
+    w = SimpleNamespace(org_a=graph_as_app.org_a, org_b=graph_as_app.org_b,
+                        agent=f"dbg-agent-{tag}", other_agent=f"dbg-other-{tag}",
+                        thread=f"dbg-thread-{tag}", err=f"dbg-err-{tag}", ok=f"dbg-ok-{tag}")
+
+    def _record(run_id, agent, user, event, folded, started):
+        asyncio.run(record_run_trace(
+            run_id=run_id, thread_id=w.thread, agent_name=agent, user_id=user,
+            model="tier3", events=[event], folded=folded, started_ms=started,
+            ended_ms=started + 400, organization_id=w.org_a))
+
+    _record(w.err, w.agent, _ALICE, {"type": "RUN_ERROR", "message": "kaboom"},
+            {"content": "partial", "tool_events": [{"name": "search", "status": "error"}],
+             "reasoning": None, "custom_events": []}, now - 1000)
+    _record(w.ok, w.other_agent, _BOB, {"type": "RUN_FINISHED"},
+            {"content": "done", "tool_events": [], "reasoning": None,
+             "custom_events": []}, now - 5 * _HOUR_MS)
+    # record_run_trace never raises, so a write that failed shows here.
     from sqlalchemy import text
-    with get_session() as s:
-        s.execute(text("DELETE FROM agent_run WHERE thread_id = :t"),
-                  {"t": _THREAD})
+
+    with graph_as_app.admin_engine.connect() as c:
+        stored = c.execute(text("SELECT run_id FROM agent_run WHERE thread_id = :t "
+                                "AND organization_id = CAST(:o AS uuid)"),
+                           {"t": w.thread, "o": w.org_a}).scalars().all()
+    assert set(stored) == {w.err, w.ok}
+    w.staff = _client(_ALICE, w.org_a)
+    return w
 
 
-def test_list_filters_by_agent_and_status(client_with_rows):
-    r = client_with_rows.get(
-        "/debug/runs?agent=utest-agent&status=error&limit=10", headers=_EXEC,
-    )
-    assert r.status_code == 200
-    data = r.json()
-    assert data["count"] == 1
-    run = data["runs"][0]
-    assert run["run_id"] == "ut-err"
+def _ids(client, **params) -> list[str]:
+    r = client.get("/debug/runs", params=params)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == len(body["runs"])
+    return [run["run_id"] for run in body["runs"]]
+
+
+def test_the_list_filters_and_is_newest_first(world):
+    w, t = world, world.thread
+    assert _ids(w.staff, thread_id=t) == [w.err, w.ok]
+    assert _ids(w.staff, thread_id=t, limit=1) == [w.err]
+    assert _ids(w.staff, thread_id=t, agent=w.other_agent) == [w.ok]
+    assert _ids(w.staff, thread_id=t, status="error") == [w.err]
+    assert _ids(w.staff, thread_id=t, status="completed") == [w.ok]
+    assert _ids(w.staff, thread_id=t, user=_BOB) == [w.ok]
+    assert _ids(w.staff, thread_id=t, since_hours=2) == [w.err]
+    assert _ids(w.staff, agent=w.agent) == [w.err]
+    assert _ids(w.staff, thread_id=f"{t}-none") == []
+
+
+def test_a_row_of_the_list_is_lean(world):
+    run = world.staff.get("/debug/runs", params={"agent": world.agent}).json()["runs"][0]
     assert run["status"] == "error"
     assert run["error_message"] == "kaboom"
-    # List rows are LEAN — no heavy trace blob.
+    assert run["duration_ms"] == 400
+    assert run["tool_count"] == 1
     assert "trace" not in run
+    assert "error_traceback" not in run
 
 
-def test_list_filters_by_thread(client_with_rows):
-    r = client_with_rows.get(
-        f"/debug/runs?thread_id={_THREAD}&limit=10", headers=_EXEC,
-    )
-    assert r.status_code == 200
-    assert r.json()["count"] == 2  # both seeded runs
+def test_a_status_that_does_not_exist_is_400(world):
+    assert world.staff.get("/debug/runs", params={"status": "bogus"}).status_code == 400
 
 
-def test_invalid_status_is_400(client_with_rows):
-    r = client_with_rows.get("/debug/runs?status=bogus", headers=_EXEC)
-    assert r.status_code == 400
+def test_a_failed_run_keeps_its_trace_and_a_clean_run_does_not(world):
+    failed = world.staff.get(f"/debug/runs/{world.err}")
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["status"] == "error"
+    assert failed.json()["trace"]["content"] == "partial"
+    clean = world.staff.get(f"/debug/runs/{world.ok}")
+    assert clean.status_code == 200, clean.text
+    assert clean.json()["status"] == "completed"
+    assert clean.json()["trace"] is None
 
 
-def test_detail_errored_run_has_full_trace(client_with_rows):
-    r = client_with_rows.get("/debug/runs/ut-err", headers=_EXEC)
-    assert r.status_code == 200
-    body = r.json()
-    assert body["status"] == "error"
-    assert body["trace"] is not None  # retention: errored → trace kept
-    assert body["trace"]["content"] == "partial"
+def test_the_flag_stays_and_an_unknown_run_is_404(world):
+    r = world.staff.post(f"/debug/runs/{world.ok}/flag")
+    assert (r.status_code, r.json()) == (200, {"run_id": world.ok, "flagged": True})
+    assert world.staff.get(f"/debug/runs/{world.ok}").json()["flagged"] is True
+    assert world.staff.get(f"/debug/runs/{world.err}").json()["flagged"] is False
+    unknown = f"{world.ok}-none"
+    assert world.staff.get(f"/debug/runs/{unknown}").status_code == 404
+    assert world.staff.post(f"/debug/runs/{unknown}/flag").status_code == 404
 
 
-def test_detail_successful_run_has_no_trace(client_with_rows):
-    r = client_with_rows.get("/debug/runs/ut-ok", headers=_EXEC)
-    assert r.status_code == 200
-    # Retention policy honored end-to-end through the API.
-    assert r.json()["trace"] is None
+def test_a_person_of_another_organization_sees_none_of_it(world):
+    carol = _client(_CAROL, world.org_b)
+    assert _ids(carol, thread_id=world.thread) == []
+    assert carol.get(f"/debug/runs/{world.err}").status_code == 404
+    assert carol.post(f"/debug/runs/{world.ok}/flag").status_code == 404
+    assert world.staff.get(f"/debug/runs/{world.ok}").json()["flagged"] is False
 
 
-def test_detail_404(client_with_rows):
-    r = client_with_rows.get("/debug/runs/does-not-exist", headers=_EXEC)
-    assert r.status_code == 404
-
-
-def test_flag_run_sets_flagged(client_with_rows):
-    r = client_with_rows.post("/debug/runs/ut-ok/flag", headers=_EXEC)
-    assert r.status_code == 200
-    assert r.json()["flagged"] is True
-    # Reflected on the next read.
-    assert client_with_rows.get(
-        "/debug/runs/ut-ok", headers=_EXEC,
-    ).json()["flagged"] is True
-
-
-def test_flag_404(client_with_rows):
-    r = client_with_rows.post("/debug/runs/nope/flag", headers=_EXEC)
-    assert r.status_code == 404
-
-
-def test_employee_is_forbidden(client_with_rows):
-    assert client_with_rows.get("/debug/runs", headers=_EMP).status_code == 403
-    assert client_with_rows.get(
-        "/debug/runs/ut-err", headers=_EMP,
-    ).status_code == 403
+def test_an_employee_is_refused_on_each_page(world):
+    bob = _client(_BOB, world.org_a, role="EMPLOYEE")
+    assert bob.get("/debug/runs").status_code == 403
+    assert bob.get(f"/debug/runs/{world.err}").status_code == 403
+    assert bob.post(f"/debug/runs/{world.ok}/flag").status_code == 403
+    assert world.staff.get(f"/debug/runs/{world.ok}").json()["flagged"] is False
