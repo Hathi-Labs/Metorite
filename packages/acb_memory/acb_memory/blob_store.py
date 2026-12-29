@@ -78,6 +78,19 @@ def folder_of(path: str) -> str | None:
     return first if first in STORE_FOLDERS else None
 
 
+def log_fields(path: str, exc: BaseException) -> dict[str, str]:
+    """The path and the error of a failed write, for a log line.
+
+    A file under ``inputs/`` is a member's own. Its name can tell what it holds,
+    and the text of a database error holds the name too. So such a line gets the
+    folder and the class of the error.
+    """
+    clean = path.replace("\\", "/")
+    if clean.split("/", 1)[0] != "inputs":
+        return {"path": path, "error": str(exc)[:200]}
+    return {"folder": clean.rpartition("/")[0], "error": type(exc).__name__}
+
+
 def is_stored_path(path: str) -> bool:
     """True when *path* lives under one of the three backed folders."""
     return folder_of(path) is not None
@@ -504,7 +517,7 @@ async def put_file(
             provenance=provenance,
         )
     except Exception as exc:  # noqa: BLE001
-        _log.warning("blob_store.put_failed", agent=agent_name, path=path, error=str(exc)[:200])
+        _log.warning("blob_store.put_failed", agent=agent_name, **log_fields(path, exc))
         return None
 
 

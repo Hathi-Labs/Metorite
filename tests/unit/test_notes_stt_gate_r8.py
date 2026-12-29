@@ -1,4 +1,4 @@
-"""Task 6836 slice 2a: a closed organization does not spend on its meetings (R8).
+"""Task 6836 slices 2a and 3: a closed organization does not spend on its meetings (R8).
 
 Spec: ``project-docs/specs/customer_console.md`` §6A.10d. The real job and the
 real route run on the two-org scratch database, as the app role. Only the answer
@@ -11,6 +11,8 @@ of the Console, the vendor and the model are fakes.
 * ``notes-stt-payer``: the owner of the meeting pays for the question. A payer who
   left the org asks nothing. The scope ends with the question.
 * ``notes-stt-captions``: 403 only on a clear "closed", after the owner check.
+* ``notes-stt-bot``: the bot gets ``wanted: false`` only on a clear "closed" for an
+  active owner. Each other answer, and each failure, keeps the answer of the setting.
 
 R8, on ``TENANT_LADDER_DATABASE_URL``. The imported ``pytestmark`` skips without it.
 ⚠️ Keep the name here: ``affected_tests.py --r8`` reads the text of this file, and it
@@ -228,6 +230,133 @@ async def test_the_owner_check_comes_before_the_question(world, gate, monkeypatc
     gate.answers = [CLOSED]
     got, minted = await _token(world, monkeypatch, "mallory@acme-4778.test", world.b["meeting"])
     assert (got[0], minted, gate.asked) == (404, 0, [])
+
+
+# ── The captions of the meeting bot (slice 3) ──────────────────────────────
+
+WANTED = {"wanted": True, "reason": "wanted"}
+NO_CAPTIONS = {"wanted": False, "reason": stt_gate.WORDS_NO_CAPTIONS}
+
+
+async def _wanted(world: Any, monkeypatch: Any, mode: str = "always") -> dict:  # noqa: F811
+    """What the real app answers to the worker for the meeting of org B. No tenant
+    and no member is bound, as for the worker."""
+    import httpx
+    from gateway.main import app
+
+    monkeypatch.setenv("MEETING_BOT_TOKEN", "bot-token-6836")
+    _admin(world, "UPDATE copilot_config SET live_transcription = :mode "
+           "WHERE owner_email = :e", mode=mode, e=OWNER_B)
+    async with _app_role(world), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test") as c:
+        r = await c.get(f"/notes/meetings/{world.b['meeting']}/live/wanted",
+                        headers={"Authorization": "Bearer bot-token-6836"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_the_bot_gets_no_captions_for_a_closed_org(world, gate, monkeypatch):  # noqa: F811
+    open_sessions: list[int] = []
+    real = live._tenant_session
+
+    def counted(org: str) -> Any:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def session() -> Any:
+            open_sessions.append(1)
+            try:
+                async with real(org) as db:
+                    yield db
+            finally:
+                open_sessions.pop()
+        return session()
+
+    during: list[int] = []
+    fake = acb_stt.stt_access
+
+    async def access() -> SttAccess:
+        during.append(len(open_sessions))
+        return await fake()
+
+    monkeypatch.setattr(live, "_tenant_session", counted)
+    monkeypatch.setattr(acb_stt, "stt_access", access)
+    gate.answers = [CLOSED]
+    assert await _wanted(world, monkeypatch) == NO_CAPTIONS
+    # One question, for the proven owner, and no session of the route is open.
+    assert [a[:3] for a in gate.asked] == [(OWNER_B, "1", "notes")]
+    assert during == [0]
+
+
+@pytest.mark.parametrize("answer", [OPEN, UNKNOWN])
+async def test_the_bot_streams_on_each_other_answer(world, gate, monkeypatch, answer):  # noqa: F811
+    gate.answers = [answer]
+    assert await _wanted(world, monkeypatch) == WANTED
+    assert len(gate.asked) == 1
+
+
+@pytest.mark.parametrize("flag", ["", "org_a"])
+async def test_the_bot_route_asks_nothing_with_the_flag_off(world, gate, monkeypatch, flag):  # noqa: F811
+    monkeypatch.setattr(get_settings(), "stt_lifecycle_orgs", getattr(world, flag) if flag else "")
+    gate.answers = [CLOSED]
+    assert await _wanted(world, monkeypatch) == WANTED and gate.asked == []
+
+
+async def test_the_setting_answers_first(world, gate, monkeypatch):  # noqa: F811
+    gate.answers = [CLOSED]
+    got = await _wanted(world, monkeypatch, mode="never")
+    assert got["wanted"] is False and "switched off" in got["reason"]
+    assert gate.asked == []
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+    "UPDATE meeting SET owner_email = :other WHERE id = CAST(:m AS uuid)",
+    "WITH gone AS (DELETE FROM meeting_bot WHERE meeting_id = CAST(:m AS uuid)) "
+    "UPDATE meeting SET owner_email = NULL WHERE id = CAST(:m AS uuid)",
+    "WITH other AS (UPDATE meeting_bot SET requested_by = :other "
+    "WHERE meeting_id = CAST(:m AS uuid)) "
+    "UPDATE meeting SET owner_email = NULL WHERE id = CAST(:m AS uuid)",
+], ids=["left", "other-org", "no-owner-no-bot", "sender-of-other-org"])
+async def test_no_payer_asks_nothing_and_streams(world, gate, monkeypatch, change):  # noqa: F811
+    # The setting belongs to the owner, so each other owner gets it here too.
+    async def on(*_a: Any) -> tuple[bool, str]:
+        return True, "wanted"
+
+    monkeypatch.setattr(live, "live_wanted", on)
+    params = {"e": OWNER_B, "other": OWNER_A, "m": world.b["meeting"]}
+    _admin(world, change, **{k: v for k, v in params.items() if f":{k}" in change})
+    gate.answers = [CLOSED]
+    assert await _wanted(world, monkeypatch) == WANTED and gate.asked == []
+
+
+@pytest.mark.parametrize("owner", ["NULL", "''", "' '"])
+async def test_an_old_meeting_takes_who_sent_the_bot(world, gate, monkeypatch, owner):  # noqa: F811
+    async def on(*_a: Any) -> tuple[bool, str]:
+        return True, "wanted"
+
+    monkeypatch.setattr(live, "live_wanted", on)
+    m = world.b["meeting"]
+    _admin(world, f"UPDATE meeting SET owner_email = {owner} WHERE id = CAST(:m AS uuid)", m=m)
+    _admin(world, "INSERT INTO meeting_bot (meeting_id, organization_id, provider, meeting_url, "
+           "status, requested_by, created_at) SELECT id, organization_id, 'selfhosted', "
+           "'https://meet.google.com/abc-defg-hij', 'done', :a, now() - interval '1 day' "
+           "FROM meeting WHERE id = CAST(:m AS uuid)", m=m, a=OWNER_A)
+    gate.answers = [CLOSED]
+    assert await _wanted(world, monkeypatch) == NO_CAPTIONS
+    assert [a[0] for a in gate.asked] == [OWNER_B]
+
+
+async def test_a_failure_in_the_check_streams(world, gate, monkeypatch):  # noqa: F811
+    async def down(*_a: Any) -> None:
+        raise RuntimeError("the pool is full")
+
+    gate.answers = [CLOSED]
+    with monkeypatch.context() as m:
+        m.setattr("gateway.my_day_loop.departed", down)
+        assert await _wanted(world, m) == WANTED and gate.asked == []
+    monkeypatch.setattr(stt_gate, "_ask", down)
+    assert (await _wanted(world, monkeypatch))["wanted"] is True
 
 
 def test_the_flag_holds_ids_or_a_star(monkeypatch):

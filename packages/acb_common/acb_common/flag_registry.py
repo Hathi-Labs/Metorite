@@ -3373,7 +3373,8 @@ class FlagRegistry(BaseSettings):
     # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
     # Console before they spend on speech-to-text. `*` lists every org. Empty,
     # the default, asks nothing. On, a recording needs a clear yes, and the
-    # browser captions stop only on a clear "closed". Reader:
+    # live captions of the browser and of the meeting bot stop only on a clear
+    # "closed". Reader:
     # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
@@ -4190,6 +4191,22 @@ class FlagRegistry(BaseSettings):
 
     whatsapp_assistant_writes_orgs: str = ""
 
+    # ── WhatsApp: a photo or a document from a member (FILES-5a, task 6803,
+    # whatsapp_assistant_channel.md §20.2) ──
+    #
+    # WHATSAPP_BOT_FILES_ORGS: a comma list of organization ids, or `*`. Empty
+    # is off, the default. On, a linked member of the org sends a photo or a
+    # document to the bot number, the gateway keeps it in the folder of that
+    # chat, and the run gets `read_attachment` and `analyze_image`. Off, the
+    # member gets one plain line and nothing is stored. It needs the org on
+    # WHATSAPP_ASSISTANT_ORGS, and WHATSAPP_ASSISTANT_NATIVE_UI. The one reader
+    # is `gateway.routes.whatsapp_channel.flags.files_enabled`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is owner-only, and
+    # only the owner flips it: it stores the files of real people and sends
+    # them to a model (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    whatsapp_bot_files_orgs: str = ""
+
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
     #
     # WHATSAPP_BOTS_ORGS: a comma list of organization ids, or `*` for each
@@ -4437,6 +4454,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
+    whatsapp_bot_files_orgs
     whatsapp_bots_orgs
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
