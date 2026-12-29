@@ -920,7 +920,7 @@ def test_a_customer_with_no_push_has_no_figure_and_never_0(box, read):
     assert read(box.org()) == {
         "windowDays": 30, "tracking": "never", "since": None, "lastDay": None,
         "unmeasuredDays": None, "minutes": None,
-        "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
+        "active": [{"days": n, "people": None, "before": None, "unmeasured": None} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": []}
 
 
@@ -950,7 +950,7 @@ def test_a_push_marks_only_its_own_day(eng, box, read):
     box.push(one, {who: [module("email")]}, TODAY - timedelta(days=9))
     got = read(one)
     assert (got["tracking"], got["lastDay"]) == ("stopped", "2026-12-25")
-    assert got["active"][0] == {"days": 1, "people": None, "before": None}
+    assert got["active"][0] == {"days": 1, "people": None, "before": None, "unmeasured": 1}
 
 
 @pytest.mark.parametrize("back, word", [(0, "on"), (1, "on"), (2, "stopped")])
@@ -1018,8 +1018,8 @@ def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch
     by_day = {(TODAY - date.fromisoformat(d["day"])).days: d["people"] for d in got["days"]}
     assert by_day == {n: None if 4 < n < 15 else int(n in (18, 3)) for n in range(21)}
     assert (got["tracking"], got["unmeasuredDays"]) == ("on", 10)
-    assert got["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 1, "before": None},
-                             {"days": 30, "people": 1, "before": None}]
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 1, "before": None, "unmeasured": 2},
+                             {"days": 30, "people": 1, "before": None, "unmeasured": 10}]
     assert read(one, days=5)["unmeasuredDays"] == 0
 
 
@@ -1050,8 +1050,8 @@ def test_the_active_people_and_the_period_before(box, read):
     got = read(one)
     assert (got["tracking"], got["unmeasuredDays"]) == ("on", 0)
     # The 30 days before start before the first report, so they are not known.
-    assert got["active"] == [{"days": 1, "people": 1, "before": 2}, {"days": 7, "people": 2, "before": 1},
-                             {"days": 30, "people": 3, "before": None}]
+    assert got["active"] == [{"days": 1, "people": 1, "before": 2, "unmeasured": 0}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0},
+                             {"days": 30, "people": 3, "before": None, "unmeasured": 0}]
     assert (got["since"], got["lastDay"]) == ("2026-11-23", "2026-12-28")
     assert len(got["days"]) == 30 and got["days"][-1] == {"day": "2026-12-28", "people": 1}
     assert {d["day"]: d["people"] for d in got["days"] if d["people"]} == {
@@ -1067,7 +1067,7 @@ def test_the_30_days_before_are_known_when_the_record_is_old_enough(eng, box, re
         conn.execute(text("INSERT INTO usage_report SELECT :o, CAST(:d AS date) - i, now() "
                           "FROM generate_series(0, 59) i ON CONFLICT DO NOTHING"),
                      {"o": one.id, "d": TODAY})
-    assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1}
+    assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1, "unmeasured": 0}
 
 
 def test_the_modules_and_the_acts_of_a_period(box, read):
@@ -1156,14 +1156,14 @@ def test_no_day_before_the_start_date_shows_until_older_is_asked(eng, box, read)
     box.push(one, {old: [module("email", 1, 40)]}, TODAY - timedelta(days=4))
     box.push(one, {new: [module("crm", 2, 5)]}, TODAY - timedelta(days=3))
     whole = read(one)
-    assert whole["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 2, "before": 1},
-                               {"days": 30, "people": 2, "before": None}]
+    assert whole["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 2, "before": 1, "unmeasured": 0},
+                               {"days": 30, "people": 2, "before": None, "unmeasured": 0}]
     _start(eng, one, 3)
     got = read(one)
     assert (got["since"], got["lastDay"], got["unmeasuredDays"]) == ("2026-12-25", "2026-12-28", 0)
     # The start is in the middle of the 7 days. The first day counts too.
-    assert got["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 1, "before": None},
-                             {"days": 30, "people": 1, "before": None}]
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0, "unmeasured": 0}, {"days": 7, "people": 1, "before": None, "unmeasured": 0},
+                             {"days": 30, "people": 1, "before": None, "unmeasured": 0}]
     assert [(d["day"], d["people"]) for d in got["days"]] == [
         ("2026-12-25", 1), ("2026-12-26", 0), ("2026-12-27", 0), ("2026-12-28", 0)]
     assert got["modules"] == [{"module": "crm", "people": 1, "minutes": 5, "visits": 2, "share": 1.0}]
@@ -1171,6 +1171,34 @@ def test_no_day_before_the_start_date_shows_until_older_is_asked(eng, box, read)
     past = read(one, **{"from": "2026-12-15", "to": "2026-12-20"})
     assert (past["days"], past["modules"], past["acts"], past["minutes"]) == ([], [], [], None)
     assert read(one, older=True) == whole
+
+
+def test_each_window_says_how_many_of_its_days_have_no_report(eng, box, read):
+    """A report for long ago, none for 20 days, and then one each day again."""
+    one = box.org()
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO usage_report SELECT :o, CAST(:d AS date) - i, now() "
+                          "FROM generate_series(0, 45) i WHERE i NOT BETWEEN 8 AND 27"),
+                     {"o": one.id, "d": TODAY})
+
+    def missing(**params) -> list:
+        return [f["unmeasured"] for f in read(one, **params)["active"]]
+
+    assert missing() == [0, 0, 20]
+    # The windows end today for each period, and the period changes nothing.
+    assert missing(days=7) == [0, 0, 20]
+    # The start date is in the gap. The first day with a report after it counts.
+    _start(eng, one, 10)
+    assert missing() == [0, 0, 0] and missing(older=True) == [0, 0, 20]
+    # The start date is before the gap, and inside the 30 days.
+    _start(eng, one, 28)
+    assert missing() == [0, 0, 20]
+    # Today has no report yet.
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM usage_report WHERE organization_id = :o AND day = :d"),
+                     {"o": one.id, "d": TODAY})
+    got = read(one)["active"]
+    assert [f["unmeasured"] for f in got] == [1, 1, 21] and got[0]["people"] is None
 
 
 def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
@@ -1183,7 +1211,7 @@ def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
     _start(eng, one, -1)
     assert read(one) == {
         "windowDays": 30, "tracking": "on", "since": None, "lastDay": None, "unmeasuredDays": None,
-        "minutes": None, "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
+        "minutes": None, "active": [{"days": n, "people": None, "before": None, "unmeasured": None} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": []}
     assert read(one, older=True) == whole and whole["active"][0]["people"] == 1
 

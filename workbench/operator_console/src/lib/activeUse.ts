@@ -27,7 +27,8 @@ export type ActiveUse = {
   unmeasuredDays: Known;
   /** The windows of 1, 7 and 30 days, in this order. Each ends today, for each
    *  period. `before` is the window before it, or null when a day of one of
-   *  the two windows has no report. */
+   *  the two windows has no report. `unmeasured` is the days of the window from
+   *  `since` to today with no report, also today before its first one. */
   active: { days: number; people: Known; before: Known; unmeasured: Known }[];
   /** Each day of the period from `since`. 0 is a day with nobody, and null is a day
    *  with no report. 🔴 Never draw null as 0. */

@@ -16930,6 +16930,9 @@ class ActivePeople(BaseModel):
     #: The same count for the window before. None unless each day of both windows
     #: is measured.
     before: int | None
+    #: The days of this window from ``since`` to today with no report. None: no
+    #: day is measured.
+    unmeasured: int | None
 
 
 class ActiveDay(BaseModel):

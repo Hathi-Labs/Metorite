@@ -241,6 +241,43 @@ One row for each customer, person, day, kind and key.
 | `department` | text or null, 60 characters | From USG-4. Null before it |
 | `role` | `owner`, `head`, `manager`, `member`, `unknown` | From USG-4. `unknown` before it |
 
+### 4.4 The health totals (USG-6)
+
+One row for each customer, India day, kind, key and department. No row holds a
+person. The box counts, and only the count leaves it.
+
+| Kind | Closed keys | Source on the box | Split |
+|---|---|---|---|
+| `answer` | `ok`, `failed`, `slow` | `agent_run.status`, and `duration_ms` over 30,000 | Module |
+| `error` | The values of `failure_events.surface` | `failure_events` | None |
+| `vote` | `up`, `down` | `audit_event`, action `message_feedback`, `payload.vote`. The last vote on a message counts | None: chat only |
+| `input` | `typed`, `voice`, `whatsapp` | `chat_message.member_typed`, `usage_event` with the agent `chat.voice`, `whatsapp_bot_messages.direction` = `in` | None |
+| `record` | `task`, `crm_activity`, `app_record` | `created_by` and `created_at` of each table | Department |
+| `record` | `crm_lead`, `crm_deal`, `crm_contact`, `crm_company` | `created_at`. No column names the maker, and an owner is not the maker | None |
+| `fill` | The same four CRM kinds | `crm_field_fill.filled` and `total`, as the two sums | None |
+
+**The rules.**
+
+- **The module of an answer.** `agent_run` has no module. A closed list maps each
+  built-in agent to a key of §4.1. Each other agent is Unknown, and its name
+  never leaves the box.
+- **A cell with fewer than 5 makers has no number.** The box sends the number of
+  makers with each `record` cell of a department. The Console folds a small cell
+  as §7.1 does. One busy person can be the whole total of a day.
+- **No code selects** `chat_message.content`, `error_message`, `trace`,
+  `tool_name`, `crm_field_fill.key` or the name of an app object.
+- **`fill` is a state of today and not of a day.** It counts imported records too.
+  The page says so. It is a mean of all records, and not "6 of 6" for one record.
+- **Two sources are behind a flag:** `failure_events` (`TOOL_FAILURE_LOG_ORGS`)
+  and `crm_field_fill` (`CRM_FILL_RANK_ORGS`). With the flag off, the answer is
+  "not measured" and never 0.
+- **`voice` is counted on the Console,** because `usage_event` is there.
+- **Mobile is left out.** No table says if a person works on a phone.
+- **The slow limit of 30 seconds is a default.** Ishaan can change it (task 7037).
+- **The cost.** The builder runs `EXPLAIN` on a real Postgres with one large
+  customer. A count that reads the whole of `audit_event` or `agent_run` needs an
+  index first, in its own migration.
+
 ## 5. The path
 
 ```text
@@ -469,6 +506,9 @@ its busiest day, because a forgotten person is in the totals only.
 The read counts from the start date of the customer (`organization.counts_from`), and
 `older=true` counts the days before it too.
 
+Each entry of `active` has `unmeasured`: the days of that window from `since` to today
+with no report. Today counts as one until its first report.
+
 **The 13 months do not depend on a push.** The Console deletes the older rows of
 `usage_person_day` for all organizations, on its own schedule, once a day. A push
 that stopped or a flag that is off changes nothing. It is one more sweeper
@@ -537,12 +577,12 @@ is a count of a closed list. None of it needs a chat, a search or a field value.
 | Apps made | Company total, the act `app_made` | USG-3 |
 | Apps that somebody opened in the 30 days after | Not built. See the text under this table | None |
 | Habit: people with 20 or more active days in the last 30 | Count and share, by department | USG-4 |
-| Adoption: people who used the platform, of people with a seat | Count and share, by department and role | USG-4 |
-| Days from the invitation to the first use | Median of the company | USG-4 |
+| Adoption: people who used the platform, of people with a seat | Count and share, company only. The Console knows no department of a person who never used it | USG-4 |
+| Days from the invitation to the first use | Median of the company, of people invited after the first measured day. Under 5 people shows nothing | USG-4 |
 | People who stopped: active in the 30 days before, and not in the last 30 | Count, by department | USG-4 |
 | Errors, failed answers and slow answers | Company total, by module | USG-6 |
 | Thumbs up and thumbs down | Company total, by module | USG-6 |
-| How people give input: typing, voice, WhatsApp, mobile | Company total. The list is closed | USG-6 |
+| How people give input: typing, voice, WhatsApp | Company total. The list is closed | USG-6 |
 | Records made through the platform, by kind of record | Department total for each day | USG-6 |
 | Fields filled, such as 6 of 6 | Company mean, by kind of record. Never a value | USG-6 |
 | AI credits and tokens | By department and app. `ai_metering_and_analytics.md` owns the numbers | USG-6 |
@@ -559,6 +599,14 @@ a date, and an estimate of saved time. Ishaan can put one back.
 **A small department.** A department with fewer than 5 people shows in the row
 "Small departments". If not, its total is the record of one person. A reader with
 the right `named_usage` sees each department.
+
+**The row "Small departments" has 5 people too.** When it has fewer, the next
+smallest department folds in, until it has 5. The same holds for Unknown and for
+the roles. A customer with fewer than 5 people has no split at all.
+
+**Fixed windows only.** A split and a named read take 7, 30 or 90 days, and no
+free dates. Two free ranges give one person by subtraction. No page shows a
+department by module.
 
 ## 8. Flags
 
@@ -650,31 +698,47 @@ the tab equals a count by SQL of the tenant rows.
 
 ### USG-4
 
-**Files.** `gw/usage_roles.py` (the title map), one migration in each ladder if
-needed, `cc/usage_days.py`, `cc/operator_roles.py`, `Usage.tsx`, a new
-`PersonDrawer.tsx`.
+**Two parts, and the Console part deploys first.** Its door refuses a department
+and a role until then, and each batch of the box would fail.
+
+- **4a, Console:** a migration for the staff correction of a role,
+  `cc/usage_days.py`, `cc/operator_roles.py`, `cc/main.py`, and a new
+  `oc/lib/departmentUse.ts`.
+- **4b, box:** a new `gw/usage_roles.py`, `gw/usage_totals.py` and
+  `gw/usage_push.py`. The department is `people.department`. The role comes from
+  `people.title` by a closed word list, and an empty title is `unknown`.
+
+**A named read is a POST,** so a prefetch by the browser writes no record. In one
+transaction it checks the flag, the scope and the right, writes the record, and
+then reads the names. With no record, it gives no names.
 
 **Done when.** The named fences of §11 pass. A staff correction of a role stays
-after the next push. The job title is in no request to the Console.
+after the next push. The job title is in no request to the Console. Departments of
+4 and 6, of 1 and 9, and of 1, 1 and 8 people never show one person.
 
 ### USG-5
 
-**Files.** `oc/lib/roster.ts`, `oc/lib/nav.ts`, a new page `oc/app/customers/usage/`,
-`cc/usage_days.py`, one migration for the notes.
+**Files.** One read in `cc/usage_days.py` and `cc/main.py`, and a new
+`oc/lib/usageAlerts.ts`. No migration: a note is a row of the audit with the act
+`usage.followup` and a reason from a closed list. The page takes the path
+`/usage`, because a customer can have the slug `usage`. It starts after 4a.
 
 **Done when.** Each alert has a test at its limit, one row under and one row
-over. A person with 1 customer reads 1 row.
+over. A person with 1 customer reads 1 row. A day that was not measured gives no
+alert.
 
-**Before the first edit,** tell the lane opconsole. It owns `roster.ts`.
+**Before the first edit,** tell the lane opconsole. It owns `roster.ts` and
+`nav.ts`.
 
 ### USG-6
 
-**Scope.** The rows of §7.1 with the mark USG-6. The audit of this slice names the
-source table of each row first. A row with no source that exists is left out, and
-this file says so.
+**Two parts.** 6a is the AI credits and tokens by department and app, on the
+Console only, after USG-5. 6b is §4.4: one door and one table on the Console
+first, then the counts on the box.
 
 **Done when.** Each number equals a count by SQL on a real Postgres. A test shows
-that no answer holds a person, a field value or a text.
+that no answer holds a person, a field value or a text. Two votes on one message
+count once.
 
 ### The look
 
