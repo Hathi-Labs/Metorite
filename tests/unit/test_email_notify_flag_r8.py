@@ -239,7 +239,8 @@ async def test_code_excludes_the_mail_before_the_question(world, monkeypatch, ca
     assert box.stored() == {mid: (None, None, False, case != "history")}
 
 
-@pytest.mark.parametrize("case", ["kept-sender", "preferences-link", "reply-to-the-owner"])
+@pytest.mark.parametrize("case", [
+    "kept-sender", "preferences-link", "reply-to-the-owner", "reply-to-a-mail-service"])
 async def test_a_link_alone_does_not_hide_a_mail_that_matters(world, monkeypatch, case) -> None:
     """The ingestion also takes the link from the HTML of the mail, with the
     quoted text. So a customer who answers our own campaign carries our link."""
@@ -253,7 +254,11 @@ async def test_a_link_alone_does_not_hide_a_mail_that_matters(world, monkeypatch
         own = box.sql("SELECT email_address FROM email_accounts "
                       "WHERE id = CAST(:a AS uuid)").scalar()
         box.mail(folder="sent", thread_id="t-x", sender=own, ago=timedelta(hours=1))
+    # A mail service sent the campaign, so the thread holds no mail of the owner.
     mid = box.mail(thread_id="t-x", unsubscribe=link)
+    if case == "reply-to-a-mail-service":
+        box.sql("UPDATE email_messages SET subject = 'Re: Our news' WHERE id = CAST(:m AS uuid)",
+                m=mid)
     fake = _say(monkeypatch, f"{HOSTS},email.notify=on")
     await box.run()
     assert [a & NOTIFY for a in _asks(fake)].count(NOTIFY) == 1

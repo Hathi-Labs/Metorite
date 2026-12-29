@@ -28300,9 +28300,9 @@ The question rides on the `decide` request that the mail sends anyway. `decide_f
 1. The login code test is narrow. A failed payment, a sign-in alert, a password change notice and a reset link are not login codes. The test must not use `actions._SENSITIVE_RE` or `_is_reply_candidate`. Those two also match the notices that matter most.
 2. A FIRST cold mail has no test before the match, because the cold check runs after it. So that mail costs the question. When the cold check of the same run labels it, code does not store the answer.
 3. The mail of a colleague is asked. An approval that a colleague needs is one of the reasons. On a thread that a colleague wrote last, the question does not ride on path a. It takes path b or c.
-4. The unsubscribe link alone does not prove a newsletter, because the ingestion also takes it from the HTML and from the quoted text. So the link itself must say "unsubscribe" or "opt out", or be a `mailto:` link. A sender that the owner keeps (`APPROVED`) is asked. A mail in a thread that the owner wrote in is asked too.
-5. The passcode of a meeting, the code of a booking and the code of a signature request are no login codes. A name such as "security code" counts only when the mail also speaks of a sign-in.
-6. A path c request that fails on a timeout, a refusal or an outage stops path c for the rest of the run. The question then only rides. So an outage costs one timeout for each run. Path c runs before the mail gets its rule, so that one timeout delays the mail by 10 seconds at most (`decide_features.ON_BOUND_S`).
+4. The unsubscribe link alone does not prove a newsletter, because the ingestion also takes it from the HTML and from the quoted text. So the link itself must say "unsubscribe" or "opt out", or be a `mailto:` link. A newsletter whose link says none of these costs one question. A sender that the owner keeps (`APPROVED`) is asked. A mail in a thread that the owner wrote in is asked too. So is a mail whose subject starts with "Re:" or "Fwd:", because its link or its login code can be quoted.
+5. The passcode of a meeting, the code of a booking and the code of a signature request are no login codes. A mail that speaks of a booking or a signature is asked, whatever the name of its code. A name such as "security code" counts only when the mail also speaks of a sign-in. Some true codes then reach the question, and its text says that such a code is `none`.
+6. A path c request that fails on a timeout, a refusal or an outage stops path c for the rest of the run. HTTP 502 does not, because the Console also gives it for one bad answer. The question then only rides. So an outage costs one timeout for each run. Path c runs before the mail gets its rule, so that one timeout delays the mail by 10 seconds at most (`decide_features.ON_BOUND_S`).
 7. ⚠️ Path c and each retry count in the daily `decide` budget of email. When that budget is enforced, they can use up the calls that the triage needs. Check the use of the budget in `shadow` before the flip to `on`.
 
 ### 28.4 The mail is data
@@ -28325,10 +28325,10 @@ Measured on 2026-12-29 from the JSON of the real requests, with the `cl100k_base
 
 | Path | Added input for each mail | Cost of 1,000 mails |
 |---|---|---|
-| a, on the status request | 494 tokens | USD 0.021 |
-| b, on the rule match | 492 tokens | USD 0.021 |
-| c, alone, with a short mail (the labelled set) | 648 tokens | USD 0.027 |
-| c, alone, with a mail at the clip of 1,500 characters | 983 tokens | USD 0.041 |
+| a, on the status request | 503 tokens | USD 0.021 |
+| b, on the rule match | 501 tokens | USD 0.021 |
+| c, alone, with a short mail (the labelled set) | 657 tokens | USD 0.028 |
+| c, alone, with a mail at the clip of 1,500 characters | 992 tokens | USD 0.042 |
 
 An excluded mail costs nothing. The one retry costs the host request a second time. On the usage report, a question that rides counts under the name of its host, and path c counts as `email.notify`.
 
