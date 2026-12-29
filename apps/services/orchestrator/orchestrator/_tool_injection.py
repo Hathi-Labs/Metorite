@@ -1268,6 +1268,12 @@ _CALL_APPROVED_AT_GATE: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 
+#: The tools whose gate card only the run's own member may approve (task 6820).
+#: Each one takes the yes of the gate as the yes of its own card, and that card
+#: names its member. So another member of a shared chat approves neither card.
+MEMBER_BOUND_TOOLS = frozenset({"run_workflow"})
+
+
 def call_approved_at_gate(tool_name: str) -> bool:
     """True when the member approved THIS call of *tool_name* at the gate, on
     the untrusted-answer card or its WhatsApp Confirm (task 6820).
@@ -1900,10 +1906,18 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
         if reach:
             # The reach comes first, and the warning of the mark stays whole.
             detail = f"{reach} {detail}"
+        responder = None
+        if tool_name in MEMBER_BOUND_TOOLS:
+            from orchestrator.executor import _verified_run_member
+
+            responder = _verified_run_member() or None
+            if responder is None:  # nobody can say yes, so nobody is asked
+                return False
         answer = await request_confirmation(
             f"Run {tool_name}? It reaches outside {product_name()}",
             detail,
             view,
+            responder=responder,
         )
         return answer is True
     except asyncio.CancelledError:

@@ -24,6 +24,7 @@ Mutations (R7), each red, then restored:
 * M9. ``answer_egress`` leaves the facts out of the stored card text.
 * M10. ``_input_rows`` writes a list of mappings as one JSON row (the contact list).
 * M11. ``answer_egress`` compares the repeat without the facts (task 6852).
+* M12. ``MEMBER_BOUND_TOOLS`` is empty (another member approves the gate card).
 
 Run::
 
@@ -390,6 +391,21 @@ def test_a_marked_chat_shows_one_card_and_one_yes_starts_one_run(live: _Live) ->
 def test_a_no_in_a_marked_chat_starts_nothing(live: _Live) -> None:
     out, cards = _chat(marked=True, answer="REJECT")
     assert len(cards) == 1 and live.started == [] and "did not run" in out
+
+
+@pytest.mark.parametrize("responder", [OTHER, None], ids=["another-member", "nobody-named"])
+def test_only_the_member_of_the_run_approves_in_a_marked_chat(
+    live: _Live, responder: str | None,
+) -> None:
+    """The card of the gate stands for the card of the tool, so it is bound to
+    the same member. Another person of a shared chat starts nothing with it."""
+    out, cards = _chat(marked=True, responder=responder)
+    assert len(cards) == 1 and live.started == [] and "did not run" in out
+
+
+def test_a_marked_chat_with_no_verified_member_starts_nothing(live: _Live) -> None:
+    out, cards = _chat(marked=True, verified=False)
+    assert cards == [] and live.started == [] and "did not run" in out
 
 
 def test_the_yes_of_the_gate_ends_with_its_call(live: _Live) -> None:

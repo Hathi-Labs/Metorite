@@ -788,7 +788,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 9a. **One yes before each run of a chat (task 6820, HIGH, BUILT 2026-12-25). Gate: AGENT-SAFE.** The tool `run_workflow` runs the live version for real. It now asks the member of the run first.
    - **The order.** The tool checks the workflow first (`service.check_published_workflow`), so a refusal shows no card. Then the verified member says yes to one card. Then the run starts by id, in the version of the card.
    - **The card.** It names the workflow, the version and the whole input, one line for each field. A list of contacts shows each field of each contact, as `contacts[1].email`. An input that does not fit shows no card and starts nothing.
-   - **A chat that read outside text.** The card of the permission gate is the one card, and the tool does not ask again. That card shows the raw call and no version.
+   - **A chat that read outside text.** The card of the permission gate is the one card, and the tool does not ask again. That card shows the raw call and no version. Only the member of the run can approve it, as on the card of the tool.
    - **WhatsApp.** The call waits for the Confirm button. With writes off, it starts nothing. One Confirm starts one run. The same call a second time waits for a new Confirm.
    - **No person.** A run that no chat started has nobody to ask, so it starts as before and writes the log line `workflow_tools.run_no_person`. Such a run is a step of a workflow run, or a run with the no-person mark. It is also a batch run, and each run that a batch run delegates to. A state that is not known counts as a chat of a member.
 
