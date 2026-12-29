@@ -9,6 +9,7 @@
 
 import { useState, type ReactNode } from "react";
 
+import type { SectionView } from "@/app/people/lib/whatsappLink";
 import { WhatsAppLinkSection, useWhatsAppLinks } from "@/app/people/components/WhatsAppLinkSection";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -88,7 +89,7 @@ function TimeInput({ label, value, onChange }: { label: string; value: string; o
 }
 
 /** Why the switch of the messages is not here. Each sentence names what the member can do. */
-function noSwitch(links: ReturnType<typeof useWhatsAppLinks>): string {
+function noSwitch(links: SectionView): string {
   if (links.kind === "hidden") return `Chat with ${productName()} on WhatsApp is not on for your company.`;
   return links.links.some((l) => l.tone === "success")
     ? "Messages go to your current phone, and none of your phones is the current one. Link one again."
@@ -99,8 +100,13 @@ export default function NotificationsPane({ settings }: { settings: Notification
   const links = useWhatsAppLinks();
   // The read cache wakes the page a moment after a save. Until then the saved answer
   // binds, so a second switch of one row never starts from the old value.
-  const [saved, setSaved] = useState<{ over: NotificationSettings; now: NotificationSettings } | null>(null);
-  const { effective: now, chosen, whatsapp } = saved?.over === settings ? saved.now : settings;
+  const [saved, setSaved] = useState<NotificationSettings | null>(null);
+  const [seen, setSeen] = useState(settings);
+  if (seen !== settings) {
+    setSeen(settings);
+    setSaved(null);
+  }
+  const { effective: now, chosen, whatsapp } = saved ?? settings;
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ at: string; text: string } | null>(null);
   const [from, setFrom] = useDraft(now.quiet.from);
@@ -114,7 +120,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
     if (text) setFailed({ at, text });
     setBusy(null);
   };
-  const save = (at: string, patch: SettingsPatch) => void run(at, () => saveSettings(patch, (got) => setSaved({ over: settings, now: got })));
+  const save = (at: string, patch: SettingsPatch) => void run(at, () => saveSettings(patch, setSaved));
   const errorOf = (at: string) => (failed?.at === at ? failed.text : null);
   const reset = (at: string, patch: SettingsPatch) => (
     <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => save(at, patch)}>
@@ -149,8 +155,15 @@ export default function NotificationsPane({ settings }: { settings: Notification
               />
             </Row>
           </div>
+        ) : links.view ? (
+          <p className="text-xs text-muted-foreground">{noSwitch(links.view)}</p>
+        ) : links.error ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-xs text-destructive">Your linked phones did not load.</p>
+            <Button size="sm" variant="secondary" onClick={() => void links.refresh()}>Try again</Button>
+          </div>
         ) : (
-          <p className="text-xs text-muted-foreground">{noSwitch(links)}</p>
+          <p className="text-xs text-muted-foreground">Loading your linked phones…</p>
         )}
         <WhatsAppLinkSection manage />
       </Section>

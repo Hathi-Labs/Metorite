@@ -1,5 +1,6 @@
 /**
- * WN-3 (task 7154): two quick switches of one row, on the real page and the small DOM.
+ * WN-3 (task 7154): quick switches of one row, and the words while the phones load, on
+ * the real page and the small DOM.
  *
  * The read cache wakes the page a moment after a save. Mutation, seen red: take
  * `saved` out of `NotificationsPane`, and the second switch sends `whatsapp`, so it
@@ -19,6 +20,7 @@ vi.mock("@/components/ui/Switch", () => ({
   },
 }));
 
+import { clearAll } from "@/lib/dataCache";
 import type { Channel } from "@/lib/notificationSettings";
 import NotificationSettingsPage from "./page";
 
@@ -26,27 +28,35 @@ const switches = new Map<string, { checked: boolean; disabled?: boolean; onChang
 let root: Root;
 
 afterEach(async () => {
+  switches.clear();
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+  clearAll();
 });
 
-it("starts the second switch of a row from the saved answer", async () => {
-  let email: Channel = "both";
-  const sent: unknown[] = [];
+interface World {
+  email: Channel;
+  sent: unknown[];
+  /** The answer of the link route. */
+  links: () => Promise<Response>;
+}
+
+async function openPage(world: World) {
   const answer = () => ({
     available: true,
     whatsapp: { linked: false, nudges: false },
     chosen: { cap: null, quiet: null, brief_at: null },
     effective: {
-      channels: { email }, cap: 3, quiet: { from: "22:00", to: "07:00" }, brief: true, brief_at: "07:00", hide: false,
+      channels: { email: world.email }, cap: 3, quiet: { from: "22:00", to: "07:00" }, brief: true, brief_at: "07:00",
+      hide: false,
     },
   });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    if (!url.endsWith("/reach/settings")) return Response.json({}, { status: 404 });
+    if (!url.endsWith("/reach/settings")) return world.links();
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { channels: { email: Channel } };
-      sent.push(body);
-      email = body.channels.email;
+      world.sent.push(body);
+      world.email = body.channels.email;
     }
     return Response.json(answer());
   });
@@ -54,11 +64,35 @@ it("starts the second switch of a row from the saved answer", async () => {
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
   await act(async () => root.render(createElement(NotificationSettingsPage)));
-  await vi.waitFor(() => expect(switches.get("Email on WhatsApp")?.checked).toBe(true));
-  expect(box.textContent).toContain("is not on for your company");
+  await vi.waitFor(() => expect(box.textContent).toContain("Email on WhatsApp"));
+  return box;
+}
 
-  await act(async () => switches.get("Email on WhatsApp")!.onChange(false));
-  await vi.waitFor(() => expect(switches.get("Email in the app")?.disabled).toBe(false));
-  await act(async () => switches.get("Email in the app")!.onChange(false));
-  await vi.waitFor(() => expect(sent).toEqual([{ channels: { email: "app" } }, { channels: { email: "none" } }]));
+const closed = async () => Response.json({}, { status: 404 });
+
+it("starts each quick switch of a row from the saved answer", async () => {
+  const world: World = { email: "both", sent: [], links: closed };
+  const box = await openPage(world);
+  await vi.waitFor(() => expect(box.textContent).toContain("is not on for your company"));
+  const flip = async (label: string, on: boolean) => {
+    await vi.waitFor(() => expect(switches.get(label)?.disabled).toBe(false));
+    await act(async () => switches.get(label)!.onChange(on));
+  };
+  await flip("Email on WhatsApp", false);
+  await flip("Email in the app", false);
+  await flip("Email on WhatsApp", true);
+  await vi.waitFor(() =>
+    expect(world.sent.map((b) => (b as { channels: { email: Channel } }).channels.email)).toEqual(["app", "none", "whatsapp"]),
+  );
+});
+
+it("says that WhatsApp is not on only after an answer", async () => {
+  let land: (answer: Response) => void = () => {};
+  const world: World = { email: "both", sent: [], links: () => new Promise((done) => { land = done; }) };
+  const box = await openPage(world);
+  expect(box.textContent).toContain("Loading your linked phones");
+  expect(box.textContent).not.toContain("is not on for your company");
+  await act(async () => land(Response.json({}, { status: 503 })));
+  await vi.waitFor(() => expect(box.textContent).toContain("Your linked phones did not load."));
+  expect(box.textContent).not.toContain("is not on for your company");
 });

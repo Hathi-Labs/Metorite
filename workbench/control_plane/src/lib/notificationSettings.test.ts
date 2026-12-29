@@ -86,7 +86,7 @@ describe("the save", () => {
   });
 
   it("wins over a read that left before it and lands after it", async () => {
-    let land = (_: unknown) => {};
+    let land: (answer: unknown) => void = () => {};
     const late = read(SETTINGS_PATH, () => new Promise((done) => { land = done; }));
     await saveSettings({ cap: 1 });
     const saved = peek(SETTINGS_PATH)?.data;
