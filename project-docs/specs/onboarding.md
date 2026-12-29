@@ -541,6 +541,8 @@ joiner gets no company interview, and never sees `company_context`,
 - **Join before create (OB-22).** A person who proved an address at a domain of
   an opted-in org sees "Ask to join" before the org form. The request goes to the
   queue of `colleague_onboarding.md` §6. The joiner gets the member role.
+  *Amended by the owner on 2026-12-27 (D-OB-7):* the person joins at once, and
+  the queue is only for a join past the limit of the day (WS-SGN).
   Its row joins the one signup screen of `seat_plans.md` §8a.2, below the orgs
   and the invites of the person's own address.
 - **Their other assistant (OB-23).** A pasted memory export arrives as proposals.
@@ -574,6 +576,11 @@ The owner accepted each default on 2026-11-02, recorded as **D153**.
    the first value. This is a commercial call.
 3. **D-OB-7. Join before create is OFF until an org admin turns it on.** *Why:*
    it reveals that an org exists, and only the org should choose that.
+   *Amended by the owner on 2026-12-27 (task 6610, answer 1A).* The join is ON
+   for a new company, and its founder can turn it off. It stays OFF for a company
+   that exists, until its owner turns it on. The person must first prove an
+   address at the domain. That person then joins at once, with the role `member`
+   and no approval. `signin_and_joining.md` §3.2 and §4.4 own the rule.
 4. **D-OB-8. The AI layer ships behind `SETUP_ASSISTANT_ORGS`, and we read the
    first 20 orgs by hand.** *Why:* it is a bet with no outside evidence.
 

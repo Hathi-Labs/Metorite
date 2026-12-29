@@ -323,6 +323,25 @@ async def _decide(
         )
 
 
+#: Who decided a request that a join by the mail domain answered (SGN-4c).
+JOINED_BY_DOMAIN_ACTOR = "system:domain-join"
+
+
+async def close_request_of_joiner(db: Any, email: str) -> None:
+    """Answer the pending request of a person who just joined by the domain.
+
+    A sign-in with no company files a knock before the person presses Join. The
+    knock is then answered, so it leaves the queue of this company in the
+    transaction of the join. No admin decided it, and ``decided_by`` says so.
+    With no pending row it changes nothing.
+    """
+    await db.execute(
+        text(_DECIDE_SQL),
+        {"status": "approved", "by": JOINED_BY_DOMAIN_ACTOR, "email": email.lower(),
+         "allowed": ["pending"]},
+    )
+
+
 def _disposition_for(existing: dict[str, Any] | None) -> str:
     """Read :data:`APPROVE_MATRIX` for one address, or raise the refusal.
 
