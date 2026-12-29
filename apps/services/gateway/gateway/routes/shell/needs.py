@@ -1741,22 +1741,35 @@ async def _integrations(user: UserContext) -> Found:
     """The `integrations` source: the asks (WS-STU I8b-1b), the link rows
     (LCJ-5) and the API connections (FLOW-6). Each part keeps its own flags.
     The source reads ``absent`` only when every part is dark, so a holder on
-    no flag sees no change."""
-    try:
-        asks: Found | None = await _connection_asks(user)
-    except SourceAbsent:
-        asks = None
-    links = await _link_attention(user)
-    apis = await _api_attention(user)
-    if asks is None and links is None and apis is None:
+    no flag sees no change.
+
+    FLOW-6b (task 7255): a part that raises leaves the rows of the others. The
+    count is then a floor (``capped``). With no row left, the error goes on and
+    the source reads ``failed``, because an empty ``ok`` says "nothing waits"."""
+    parts: list[Found] = []
+    broke: Exception | None = None
+    for name, read in (("asks", _connection_asks), ("links", _link_attention),
+                       ("apis", _api_attention)):
+        try:
+            got = await read(user)
+        except SourceAbsent:
+            continue
+        except Exception as exc:
+            # The TYPE only, as in `_attempt`: the text can hold the parameters.
+            logger.warning("shell.needs integrations part failed part=%s error=%s",
+                           name, type(exc).__name__)
+            broke = broke or exc
+            continue
+        if got is not None:
+            parts.append(got if isinstance(got, Found) else Found(got, len(got), capped=False))
+    items = [row for part in parts for row in part.rows]
+    if broke is not None and not items:
+        raise broke
+    if not parts:
         raise SourceAbsent("no part of the integrations source is on for the org")
-    down = [*(links or []), *(apis or [])]
-    if not down:
-        return asks if asks is not None else Found([], 0, capped=False)
-    items = list(asks.rows if asks is not None else []) + down
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, (asks.total if asks is not None else 0) + len(down),
-                 capped=(asks is not None and asks.capped) or len(items) > PER_APP)
+    return Found(_sort(items)[:PER_APP], sum(part.total for part in parts),
+                 capped=broke is not None or len(items) > PER_APP
+                 or any(part.capped for part in parts))
 
 
 # ── Studio: an org connection that an app needs broke (WS-STU I10a-2b) ─────
