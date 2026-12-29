@@ -13,6 +13,7 @@ this module holds no list of field types.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -54,6 +55,13 @@ MAX_NAME_CHARS = 80
 MAX_MODEL_TEXT_CHARS = 500
 MAX_ITEMS = 200
 MAX_STATES = 40
+#: The most problems of one body. One more entry then says that more exist.
+MAX_PROBLEMS = 100
+MORE_PROBLEMS = "There are more problems. Correct these first."
+#: A key of the body that a path repeats is cut at this length.
+MAX_PATH_KEY_CHARS = 40
+#: The categories that a name cannot hold: a control and an invisible format character.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
 
 #: The parts of a field spec that are a concern of a store, and not of a model.
 _STORE_KEYS: tuple[str, ...] = ("hot", "lines", "fill", "sensitivity")
@@ -87,13 +95,33 @@ class _Check:
     links: set[tuple[str, str, str]]
 
     def add(self, path: str, message: str) -> None:
-        self.out.append(PartProblem(path, message))
+        if len(self.out) < MAX_PROBLEMS:
+            self.out.append(PartProblem(path, message))
+        elif len(self.out) == MAX_PROBLEMS:
+            self.out.append(PartProblem("", MORE_PROBLEMS))
 
 
 def _join(path: str, part: str) -> str:
     if not part:
         return path
     return f"{path}.{part}" if path else part
+
+
+def _path_key(key: Any) -> str:
+    """A key of the body as a path holds it: text that UTF-8 takes, and not long."""
+    if not isinstance(key, str):
+        return "?"
+    text = key.encode("utf-8", "backslashreplace").decode("utf-8")
+    if len(text) <= MAX_PATH_KEY_CHARS:
+        return text
+    return f"{text[:MAX_PATH_KEY_CHARS]}..."
+
+
+def _same(text: str) -> str:
+    """The form that two names share when they look the same: NFKC, no case, and
+    one space for each run of white space."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(unicodedata.normalize("NFKC", folded).split())
 
 
 def _list(check: _Check, raw: Any, path: str, cap: int = MAX_ITEMS) -> list[Any]:
@@ -115,11 +143,20 @@ def _text(check: _Check, raw: Any, path: str, cap: int) -> str | None:
     return None
 
 
+def _name(check: _Check, raw: Any, path: str) -> str | None:
+    """*raw* when it is a name with no hidden character, or None with a problem."""
+    name = _text(check, raw, path, MAX_NAME_CHARS)
+    if name is None or not any(unicodedata.category(c) in _HIDDEN_CATEGORIES for c in name):
+        return name
+    check.add(path, "A name holds no control character and no invisible character.")
+    return None
+
+
 def _once(check: _Check, raw: str | None, path: str, seen: set[str]) -> None:
-    """A problem when *seen* holds the text of *raw* already, in any case."""
+    """A problem when *seen* holds a text that looks the same as *raw*."""
     if raw is None:
         return
-    folded = raw.strip().casefold()
+    folded = _same(raw)
     if folded in seen:
         check.add(path, "This is in the list two times.")
     seen.add(folded)
@@ -167,7 +204,9 @@ def _attribute(check: _Check, raw: Any, path: str) -> None:
         check.add(f"{path}.to", "A relation names a type of the model by its id.")
         problems = [p for p in problems if p.path != "to"]
     for problem in problems:
-        check.add(_join(path, problem.path), problem.message)
+        # The path of an unknown key is the key itself.
+        at = _path_key(problem.path)
+        check.add(_join(path, at), problem.message)
 
 
 def _attributes(check: _Check, item: Mapping[str, Any], path: str) -> None:
@@ -182,7 +221,7 @@ def _attributes(check: _Check, item: Mapping[str, Any], path: str) -> None:
 
 
 def _area(check: _Check, item: Mapping[str, Any], path: str) -> None:
-    _text(check, item.get("name"), f"{path}.name", MAX_NAME_CHARS)
+    _name(check, item.get("name"), f"{path}.name")
     if "core_types" not in item:
         return
     at = f"{path}.core_types"
@@ -204,12 +243,12 @@ def _type(check: _Check, item: Mapping[str, Any], path: str) -> None:
     at = f"{path}.states"
     seen: set[str] = set()
     for i, one in enumerate(_list(check, item["states"], at, MAX_STATES)):
-        state = _text(check, one, f"{at}[{i}]", MAX_NAME_CHARS)
+        state = _name(check, one, f"{at}[{i}]")
         _once(check, state, f"{at}[{i}]", seen)
 
 
 def _link(check: _Check, item: Mapping[str, Any], path: str) -> None:
-    name = _text(check, item.get("name"), f"{path}.name", MAX_NAME_CHARS)
+    name = _name(check, item.get("name"), f"{path}.name")
     start, end, count = item.get("from"), item.get("to"), item.get("count")
     _ref(check, start, f"{path}.from", check.types, "type")
     _ref(check, end, f"{path}.to", check.types, "type")
@@ -217,7 +256,7 @@ def _link(check: _Check, item: Mapping[str, Any], path: str) -> None:
         check.add(f"{path}.count", f"A count is one of {', '.join(LINK_COUNTS)}.")
     _attributes(check, item, path)
     if name is not None and isinstance(start, str) and isinstance(end, str):
-        three = (start, name.strip().casefold(), end)
+        three = (start, _same(name), end)
         if three in check.links:
             check.add(path, "This link is in the list two times.")
         check.links.add(three)
@@ -230,7 +269,7 @@ def _rule(check: _Check, item: Mapping[str, Any], path: str) -> None:
 
 
 def _measure(check: _Check, item: Mapping[str, Any], path: str) -> None:
-    _text(check, item.get("name"), f"{path}.name", MAX_NAME_CHARS)
+    _name(check, item.get("name"), f"{path}.name")
     _text(check, item.get("meaning"), f"{path}.meaning", MAX_MODEL_TEXT_CHARS)
     _ref(check, item.get("area"), f"{path}.area", check.areas, "area")
     _type_refs(check, item, path)
@@ -263,10 +302,10 @@ def _part(check: _Check, part: str, raw: Any) -> None:
             continue
         for key in item:
             if key not in _PART_KEYS[part] and key not in PROVENANCE_KEYS:
-                check.add(f"{path}.{key}", "This key is not known. Remove it.")
+                check.add(f"{path}.{_path_key(key)}", "This key is not known. Remove it.")
         _part_id(check, item, path, ids)
         if part == "types":
-            name = _text(check, item.get("name"), f"{path}.name", MAX_NAME_CHARS)
+            name = _name(check, item.get("name"), f"{path}.name")
             _once(check, name, f"{path}.name", names)
         _PARTS[part](check, item, path)
 
@@ -289,7 +328,8 @@ def validate_model(body: Any, *, layer: str, known_types: Collection[str] = (),
     one of :data:`LAYERS`. *known_types* and *known_areas* are the ids of the
     layers below, and the core types are always known. A company type with the
     id of a pack type passes, because the company type wins (§3.8). It never
-    raises on a bad body, and it does not change the body.
+    raises on a bad body, and it does not change the body. It gives at most
+    :data:`MAX_PROBLEMS` problems, and then one that says that more exist.
     """
     out: list[PartProblem] = []
     if layer not in LAYERS:
@@ -302,7 +342,7 @@ def validate_model(body: Any, *, layer: str, known_types: Collection[str] = (),
     check = _Check(out, frozenset(types), frozenset(areas), set())
     for key in body:
         if key not in _PART_KEYS:
-            check.add(str(key), "This key is not known. Remove it.")
+            check.add(_path_key(key), "This key is not known. Remove it.")
     for part in _PART_KEYS:
         if part in body:
             _part(check, part, body[part])

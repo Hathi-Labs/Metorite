@@ -125,6 +125,27 @@ Each part carries its basis (pack, website, data, or a named member), a confiden
 - Each part can hold `basis`, `confidence` and `version`. ONT-1a does not check their values (ONT-1b).
 - The caller gives the type ids and area ids of the lower layers. A company type can take the id of a pack type, and it wins (§3.8).
 
+**Duplicates and names (ONT-1a).**
+
+- The validator refuses a second use of a type name, or of a part id in one list.
+- It refuses a second use of a state in one type, or of an attribute key in one part.
+- It also refuses a second link with the same `from`, name and `to`.
+- Two area names can be equal. Two measure names can be equal.
+- Before it compares two names, the validator applies NFKC and casefold. It also reads each run of white space as one space.
+- A name or a state holds no control character and no invisible format character (Unicode Cc and Cf). The zero-width joiners are Cf characters, so a name cannot hold them.
+- The validator gives at most 100 problems, and then one entry that says that more exist. A problem path cuts a long key.
+
+**Not in the body yet.** The validator refuses each of these until a slice extends the check.
+
+| Part of §3.2 | The slice in §9.1 that extends the check |
+|---|---|
+| The `holder` of an area | ONT-1g (areas and holders) |
+| `bindings` | §9.1 names none |
+| `synonyms` | §9.1 names none |
+| The checkable form of a rule | §9.1 names none |
+
+`layer` changes no check today. The validator only refuses a layer that is not `pack` or `company`.
+
 ### 3.3 Types in three layers (O-1)
 
 1. **Core types, in code.** The 10 object types of `knowledge_graph.md` §3.1a: person, company, deal, invoice, thread, task, page, project, event and document. ONT-1a writes them into `company_types.py`. That module is their one home in code. Code, detectors and fences rely only on core and pack types.

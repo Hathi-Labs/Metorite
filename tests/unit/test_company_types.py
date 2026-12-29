@@ -208,6 +208,113 @@ def test_provenance_keys_pass_and_the_body_round_trips() -> None:
     assert body == before == again
 
 
+# --- a name, a path and the length of the answer -------------------------------
+
+
+def _no(part: dict[str, Any], key: str) -> dict[str, Any]:
+    return {k: v for k, v in part.items() if k != key}
+
+
+def _link_attr(**spec: Any) -> dict[str, Any]:
+    return _body(links=[_link(attributes=[{"key": "a", "type": "text", **spec}])])
+
+
+MISSING: list[tuple[str, dict[str, Any], str]] = [
+    ("type_name", _body(types=[_no(_type("item"), "name")]), "types[0].name"),
+    ("type_meaning", _body(types=[_no(_type("item"), "meaning")]), "types[0].meaning"),
+    ("state_number", _body(types=[_type("item", states=[7])]), "types[0].states[0]"),
+    ("state_long", _body(types=[_type("item", states=["s" * 81])]), "types[0].states[0]"),
+    ("attribute_text", _body(types=[_type("item", attributes=["x"])]), "types[0].attributes[0]"),
+    ("area_name", {"areas": [{"id": "sales"}]}, "areas[0].name"),
+    ("link_name", _body(links=[_no(_link(), "name")]), "links[0].name"),
+    ("link_attribute_hot", _link_attr(hot=True), "links[0].attributes[0].hot"),
+    ("link_attribute_type", _link_attr(type="colour"), "links[0].attributes[0].type"),
+    ("measure_name", _body(measures=[_no(_measure(), "name")]), "measures[0].name"),
+    ("measure_area", _body(measures=[_measure(area="ops")]), "measures[0].area"),
+    ("question_text", _body(questions=[{"id": "q1"}]), "questions[0].text"),
+]
+
+
+@pytest.mark.parametrize(("body", "path"), [r[1:] for r in MISSING],
+                         ids=[r[0] for r in MISSING])
+def test_each_part_needs_its_values(body: dict[str, Any], path: str) -> None:
+    assert _paths(body) == [path]
+
+
+def test_a_list_of_exactly_the_cap_passes() -> None:
+    body = _body(
+        types=[_type("item", states=[f"s{i}" for i in range(40)], attributes=[
+            {"key": f"a{i}", "type": "text"} for i in range(MAX_FIELDS_PER_OBJECT)])],
+        questions=[{"id": f"q{i}", "text": "Why?"} for i in range(200)])
+    assert ct.validate_model(body, layer="pack") == []
+
+
+def test_a_text_of_exactly_the_cap_passes() -> None:
+    body = _body(types=[_type("item", name="n" * 80, meaning="m" * 500, states=["s" * 80])],
+                 rules=[_rule(text="t" * 500)])
+    assert ct.validate_model(body, layer="pack") == []
+
+
+_FULL_WIDTH = "\uff30\uff41\uff52\uff54"  # "Part" in full-width letters
+
+SAME_NAME: list[tuple[str, dict[str, Any], str]] = [
+    ("full_width", _body(types=[_type("item", name="Part"), _type("part", name=_FULL_WIDTH)]),
+     "types[1].name"),
+    ("two_spaces", _body(types=[_type("item", name="Spare part"),
+                                _type("part", name="Spare  part")]), "types[1].name"),
+    ("no_break_space", _body(types=[_type("item", name="Spare part"),
+                                    _type("part", name="Spare\u00a0part")]), "types[1].name"),
+    ("state", _body(types=[_type("item", states=["Part received", "part   RECEIVED"])]),
+     "types[0].states[1]"),
+    ("link", _body(links=[_link(name="is in"), _link(id="l2", name="Is  in")]), "links[1]"),
+]
+
+
+@pytest.mark.parametrize(("body", "path"), [r[1:] for r in SAME_NAME],
+                         ids=[r[0] for r in SAME_NAME])
+def test_two_names_that_look_the_same_are_one_name(body: dict[str, Any], path: str) -> None:
+    assert _paths(body) == [path]
+
+
+@pytest.mark.parametrize("mark", ["\t", "\n", "\x07", "\u200b", "\u200d", "\u202e", "\ufeff"])
+def test_a_name_holds_no_hidden_character(mark: str) -> None:
+    name = f"Pa{mark}rt"
+    assert _paths(_body(types=[_type("item", name=name)])) == ["types[0].name"]
+    assert _paths(_body(types=[_type("item", states=[name])])) == ["types[0].states[0]"]
+    assert _paths({"areas": [{"id": "sales", "name": name}]}) == ["areas[0].name"]
+    assert _paths(_body(links=[_link(name=name)])) == ["links[0].name"]
+    assert _paths(_body(measures=[_measure(name=name)])) == ["measures[0].name"]
+
+
+def test_two_area_names_and_two_measure_names_may_be_equal() -> None:
+    body = {"areas": [{"id": "sales", "name": "Sales"}, {"id": "ops", "name": "Sales"}],
+            "measures": [_measure(), _measure(id="m2")]}
+    assert ct.validate_model(body, layer="pack") == []
+
+
+@pytest.mark.parametrize(("body", "path"), [
+    ({"a\ud800": []}, "a\\ud800"),
+    (_body(types=[_type("item", **{"a\ud800": 1})]), "types[0].a\\ud800"),
+    (_attr(**{"a\ud800": 1}), f"{_P}.a\\ud800"),
+    ({"k" * 5000: []}, "k" * 40 + "..."),
+    (_body(types=[_type("item", **{"k" * 5000: 1})]), "types[0]." + "k" * 40 + "..."),
+    (_attr(**{"k" * 5000: 1}), f"{_P}." + "k" * 40 + "..."),
+])
+def test_a_path_holds_no_raw_key(body: dict[str, Any], path: str) -> None:
+    assert _paths(body) == [path]
+    path.encode("utf-8")
+
+
+def test_the_problem_list_stops_at_its_cap() -> None:
+    problems = ct.validate_model({f"k{i}": [] for i in range(500)}, layer="pack")
+    assert len(problems) == ct.MAX_PROBLEMS + 1
+    assert problems[-1] == ct.PartProblem("", ct.MORE_PROBLEMS)
+    assert problems[-2].path == f"k{ct.MAX_PROBLEMS - 1}"
+    full = ct.validate_model({f"k{i}": [] for i in range(ct.MAX_PROBLEMS)}, layer="pack")
+    assert len(full) == ct.MAX_PROBLEMS
+    assert full[-1].message != ct.MORE_PROBLEMS
+
+
 # --- it never raises ---------------------------------------------------------
 
 
@@ -247,5 +354,5 @@ def test_the_module_imports_no_gateway_sql_or_io_module() -> None:
             names |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             names.add(node.module or "")
-    assert names <= {"__future__", "re", "collections.abc", "dataclasses", "types", "typing",
-                     "acb_common.studio_fields"}, names
+    assert names <= {"__future__", "re", "unicodedata", "collections.abc", "dataclasses",
+                     "types", "typing", "acb_common.studio_fields"}, names
