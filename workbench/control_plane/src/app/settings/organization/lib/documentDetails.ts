@@ -153,7 +153,7 @@ export interface DetailsState {
 }
 
 export const LOAD_FAILED = "We cannot read the company details now. Nothing is lost. Try again in a few seconds.";
-export const SAVE_FAILED = "Could not save the details. What you typed is still here. Try again.";
+export const SAVE_FAILED = "Could not save the details. What you typed is still here, so try again.";
 export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again.";
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";

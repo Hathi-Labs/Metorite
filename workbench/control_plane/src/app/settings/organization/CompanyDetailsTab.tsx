@@ -38,6 +38,15 @@ import { UsageLoadError } from "./UsageTab";
 const CARD = "rounded-xl border border-border p-4 sm:p-5";
 /** Room for the save bar, so a field that takes the focus is not under it. */
 const CLEAR_OF_BAR = "scroll-mb-28 scroll-mt-4";
+/**
+ * The save bar stays in view, so Save is never a long scroll away. It takes the
+ * fill of the pane under it. The solid shadow covers the room that the scroller
+ * keeps for the Ask bar and the phone's bar, so no field shows below the bar.
+ */
+const BAR =
+  "sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col gap-3 border-t border-border px-4 py-3 sm:-mx-6 sm:px-6 " +
+  "[--bar:var(--background)] glass:[--bar:var(--background-grouped,var(--background))] sm:glass:[--bar:var(--card)] " +
+  "bg-[var(--bar)] shadow-[0_4rem_0_0_var(--bar)]";
 
 function when(iso: string): string {
   const d = new Date(iso);
@@ -360,8 +369,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
         store={store}
       />
 
-      {/* The bar stays in view, so Save is never a long scroll away. */}
-      <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col gap-3 border-t border-border bg-background px-4 py-3 sm:-mx-6 sm:px-6">
+      <div className={BAR}>
         {conflict ? (
           <div
             ref={conflictBox}
@@ -391,33 +399,34 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
               </Button>
             </div>
           </div>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Button type="submit" disabled={!dirty || state.saving || conflict !== null}>
-            Save details
-          </Button>
-          {dirty && !conflict ? (
-            <Button type="button" variant="ghost" disabled={state.saving} onClick={store.discard}>
-              Discard changes
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Button type="submit" disabled={!dirty || state.saving}>
+              Save details
             </Button>
-          ) : null}
-          {/* A failure that the admin mended or answered leaves with its cause. */}
-          {action.phase !== "failed" || (state.refusal && !conflict) ? (
-            <SaveMark
-              action={{ ...action, retry: state.refusal === "fault" ? action.retry : null }}
-              className="w-auto min-w-0"
-            />
-          ) : null}
-          <span className="ml-auto text-right text-xs text-muted-foreground">
             {dirty ? (
-              <UnsavedMark label />
-            ) : saved.updatedAt ? (
-              `Last saved ${saved.updatedBy ? `by ${saved.updatedBy} ` : ""}on ${when(saved.updatedAt)}`
-            ) : (
-              "Nothing saved yet"
-            )}
-          </span>
-        </div>
+              <Button type="button" variant="ghost" disabled={state.saving} onClick={store.discard}>
+                Discard changes
+              </Button>
+            ) : null}
+            {/* A failure that the admin mended or answered leaves with its cause. */}
+            {action.phase !== "failed" || state.refusal ? (
+              <SaveMark
+                action={{ ...action, retry: state.refusal === "fault" ? action.retry : null }}
+                className="w-auto min-w-0"
+              />
+            ) : null}
+            <span className="ml-auto text-right text-xs text-muted-foreground">
+              {dirty ? (
+                <UnsavedMark label />
+              ) : saved.updatedAt ? (
+                `Last saved ${saved.updatedBy ? `by ${saved.updatedBy} ` : ""}on ${when(saved.updatedAt)}`
+              ) : (
+                "Nothing saved yet"
+              )}
+            </span>
+          </div>
+        )}
       </div>
     </form>
   );

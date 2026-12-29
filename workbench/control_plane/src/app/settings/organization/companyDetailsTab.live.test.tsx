@@ -49,8 +49,8 @@ const empty = (group: Group) => Object.fromEntries(FIELDS[group].map((f) => [f.n
 const DOC: DetailsDoc = {
   company: { ...empty("company"), legal_name: "Kite & Co. Private Limited" },
   premises: [
-    { name: "Pune factory", address: "1 Mill Road", state: "IN-MH", gstin: "27AAPFU0939F1ZV" },
-    { name: "Bengaluru office", address: "2 Lake Road", state: "IN-KA", gstin: "29AAPFU0939F1ZR" },
+    { name: "Pune factory", address: "1 Mill Road", state: "MH", gstin: "27AAPFU0939F1ZV" },
+    { name: "Bengaluru office", address: "2 Lake Road", state: "KA", gstin: "29AAPFU0939F1ZR" },
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
@@ -63,8 +63,8 @@ const reply = (details: DetailsDoc, at = T1) => ({
   updated_at: at,
   choices: {
     states: [
-      { code: "IN-MH", name: "Maharashtra", gstin: ["27"] },
-      { code: "IN-KA", name: "Karnataka", gstin: ["29"] },
+      { code: "MH", name: "Maharashtra", gstin: ["27"] },
+      { code: "KA", name: "Karnataka", gstin: ["29"] },
     ],
     currencies: ["INR", "USD"],
     max_premises: 30,
@@ -207,7 +207,7 @@ it("a 412 says that someone else saved, keeps the typed text, and saves it on re
   expect(text()).toContain("Someone else changed these details");
   expect(text()).toContain("They changed: Phone.");
   expect(field("details-company-phone").value).toBe("12");
-  expect(button("Save details")!.disabled).toBe(true);
+  expect(button("Save details")).toBeUndefined();
   // A second press of Enter sends nothing while the question is open.
   await submit();
   expect(sent).toHaveLength(1);

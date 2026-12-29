@@ -24,8 +24,8 @@ const empty = (group: Group) => Object.fromEntries(FIELDS[group].map((f) => [f.n
 export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
   company: { ...empty("company"), legal_name: "Kite & Co. Private Limited" },
   premises: [
-    { name: "Pune factory", address: "1 Mill Road", state: "IN-MH", gstin: "27AAPFU0939F1ZV" },
-    { name: "Bengaluru office", address: "2 Lake Road", state: "IN-KA", gstin: "29AAPFU0939F1ZR" },
+    { name: "Pune factory", address: "1 Mill Road", state: "MH", gstin: "27AAPFU0939F1ZV" },
+    { name: "Bengaluru office", address: "2 Lake Road", state: "KA", gstin: "29AAPFU0939F1ZR" },
   ],
   payment: empty("payment"),
   defaults: { ...empty("defaults"), currency: "INR", validity_days: 30 },
@@ -34,8 +34,8 @@ export const doc = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
 
 const CHOICES = {
   states: [
-    { code: "IN-MH", name: "Maharashtra", gstin: ["27"] },
-    { code: "IN-KA", name: "Karnataka", gstin: ["29"] },
+    { code: "MH", name: "Maharashtra", gstin: ["27"] },
+    { code: "KA", name: "Karnataka", gstin: ["29"] },
   ],
   currencies: ["INR", "USD"],
   max_premises: 30,
@@ -256,12 +256,12 @@ describe("the state of a premises", () => {
     store.setPremises(key, "gstin", "2");
     expect(state()).toBe("");
     store.setPremises(key, "gstin", "27AAPFU");
-    expect(state()).toBe("IN-MH");
+    expect(state()).toBe("MH");
     store.setPremises(key, "gstin", "29AAPFU");
-    expect(state()).toBe("IN-KA");
-    store.setPremises(key, "state", "IN-MH");
+    expect(state()).toBe("KA");
+    store.setPremises(key, "state", "MH");
     store.setPremises(key, "gstin", "29AAPFU0");
-    expect(state()).toBe("IN-MH");
+    expect(state()).toBe("MH");
   });
 });
 

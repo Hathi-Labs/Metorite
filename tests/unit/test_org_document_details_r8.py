@@ -241,15 +241,15 @@ def test_r8_a_stale_token_is_412_and_writes_nothing(world: Any) -> None:
 def test_r8_of_two_saves_at_once_one_writes_and_one_is_412(world: Any) -> None:
     """The first save of an org, then an edit of one token. Without the row lock
     and the insert that yields, both would answer 200."""
-    async def race(token: str | None) -> list[Any]:
+    async def race(token: str | None, turn: str) -> list[Any]:
         return await asyncio.gather(
-            _put(world.a, _with_account(ACCOUNT_A + str(token is None)[0], ), token),
-            _put(world.a, _with_account(ACCOUNT_B + str(token is None)[0], ), token),
+            _put(world.a, _with_account(ACCOUNT_A + turn), token),
+            _put(world.a, _with_account(ACCOUNT_B + turn), token),
             return_exceptions=True)
 
-    for _ in range(2):
-        token = (_run(world, lambda: _get(world.a)))["updated_at"]
-        got = _run(world, lambda t=token: race(t))
+    for turn in ("1", "2"):
+        token = _run(world, lambda: _get(world.a))["updated_at"]
+        got = _run(world, lambda t=token, n=turn: race(t, n))
         won = [g for g in got if isinstance(g, dict)]
         lost = [g for g in got if isinstance(g, HTTPException)]
         assert len(won) == 1 and [e.status_code for e in lost] == [412], got
