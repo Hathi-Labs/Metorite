@@ -12,6 +12,7 @@ Without the database every test here SKIPS, and the run reads green. A skip is n
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -21,6 +22,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from gateway.package_host import viewer
+from gateway.routes.studio import packages
 from gateway.studio import objects_store
 
 from tests.unit import test_studio_data_backup_r8 as backup
@@ -30,9 +32,15 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     app_engine,
     promoted,
 )
-from tests.unit.test_studio_data_backup_r8 import _export
+from tests.unit.test_studio_data_backup_r8 import _call, _export
 from tests.unit.test_studio_data_backup_r8 import world as _backup_world  # noqa: F401
-from tests.unit.test_studio_data_import_r8 import _draft, _import, _object, world  # noqa: F401
+from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
+    _draft,
+    _import,
+    _level,
+    _object,
+    world,
+)
 from tests.unit.test_studio_data_migrate_r8 import (  # noqa: F401
     _data,
     _no,
@@ -177,6 +185,33 @@ def test_r8_a_sync_that_asks_for_no_edit_refuses(world) -> None:  # noqa: F811
     _run(world, go)
 
 
+def test_r8_two_writers_lose_no_option(world) -> None:  # noqa: F811
+    """The second writer waits for the first, and it compares with what the first one wrote.
+    Mutation: drop the two locks of ``edit_field``. The label then takes the new option away."""
+    async def go() -> None:
+        _ok(await _go(world, _case))
+        cur = (await _stored(world))["status"]
+        more = objects_store.replace(cur, options=("new", "done", "open"))
+        label = objects_store.replace(cur, label="Stage")
+        async with tenant_session(world.a) as db:
+            oid = (await objects_store.get_object_by_name(db, "case", package_id=world.pid)).id
+
+        async def second() -> None:
+            async with tenant_session(world.a) as db:
+                await objects_store.edit_field(db, oid, label)
+        async with tenant_session(world.a) as db:
+            assert await objects_store.edit_field(db, oid, more)
+            late = asyncio.create_task(second())
+            await asyncio.sleep(0.5)
+            assert not late.done()
+        with pytest.raises(objects_store.ObjectStoreError):
+            await late
+        now = (await _stored(world))["status"]
+        assert (now.label, now.options) == ("Status", ("new", "done", "open"))
+
+    _run(world, go)
+
+
 def test_r8_a_new_rule_reads_the_edited_field(world) -> None:  # noqa: F811
     """A formula on a field that turns optional, and a state move to a new option."""
     def change(d: Any) -> None:
@@ -218,14 +253,17 @@ def test_r8_a_ledger_with_a_safe_change_restores_an_older_backup(world) -> None:
     _run(world, go)
 
 
-def test_r8_an_older_install_keeps_its_label(world, monkeypatch) -> None:  # noqa: F811
-    # The owner approves their own version for the org, and holds ``studio:publish``.
+@pytest.fixture
+def publisher(world, monkeypatch) -> None:  # noqa: F811
+    """The owner approves their own version for the org, and holds ``studio:publish``."""
     monkeypatch.setattr(get_settings(), "studio_self_install_orgs", world.a)
     real = upload._user
     for module in (upload, backup):
         monkeypatch.setattr(module, "_user", lambda org, email, grants=None: real(
             org, email, upload.PUBLISHER))
 
+
+def test_r8_an_older_install_keeps_its_label(world, publisher) -> None:  # noqa: F811
     async def go() -> None:
         _ok(await _go(world, _case))
         await _install(world, "org")
@@ -245,22 +283,80 @@ def test_r8_an_older_install_keeps_its_label(world, monkeypatch) -> None:  # noq
     _run(world, go)
 
 
-def test_r8_a_migration_names_its_safe_changes(world) -> None:  # noqa: F811
-    """`reshape` writes the whole field before the sync, so the list comes from before it."""
+@pytest.mark.parametrize("installed", [False, True])
+def test_r8_a_migration_names_its_safe_changes(world, publisher, installed) -> None:  # noqa: F811
+    """`reshape` writes the whole field before the sync, so the list comes from before it. With
+    an install the version waits, and the prepared answer names the same changes."""
     def change(d: Any) -> None:
         _set("title", name="invoice", label="Name")(d)
         _object(d, "case")["fields"].pop()
 
     async def go() -> Any:
         _ok(await _go(world, _case))
+        if installed:
+            await _install(world, "org")
         bid = (await _export(world))["backup_id"]
         return await _publish(world, await _draft(world, change), bid)
 
     got = _run(world, go)
-    assert got["state"] == "done" and _edits(got) == [["invoice", "title", "label"]]
+    assert _ok(got)["state"] == ("prepared" if installed else "done") and _edits(got) == [["invoice", "title", "label"]]
 
 
-def test_r8_the_folder_check_names_each_edit_and_writes_nothing(world) -> None:  # noqa: F811
+def test_r8_an_edit_keeps_the_level_and_the_index(world) -> None:  # noqa: F811
+    """The manifest declares no level, and the store holds a personal one. Mutation: write
+    ``spec`` and not ``kept`` in ``_write_edit``. The field then opens without a word."""
+    async def go() -> Any:
+        _ok(await _go(world, _case))
+        _ok(await _go(world, _set("code", hot=True)))
+        _level(world, "status", "personal", "case")
+        was = await _stored(world)
+        got = await _go(world, lambda d: (
+            _set("status", label="Stage", options=["new", "done", "open"])(d),
+            _set("code", label="Marks")(d)))
+        _ok(got)
+        return was, got, await _stored(world)
+
+    was, got, now = _run(world, go)
+    assert was["status"].level == now["status"].level == "personal"
+    assert was["code"].hot and now["code"].hot and now["code"].label == "Marks"
+    assert _edits(got) == [
+        ["case", "status", "options"], ["case", "status", "label"], ["case", "code", "label"]]
+    assert not got["sync"].get("lowered") and not got["sync"].get("revealed")
+
+
+def test_r8_a_type_change_goes_live_and_comes_back(world) -> None:  # noqa: F811
+    """What is not safe takes the chain of S3b and S3c: backup, migrate, publish, restore."""
+    async def go() -> None:
+        _ok(await _go(world, _case))
+        rid = await _record(world.a, OWEN, world.pid, "case", {"status": "new", "code": "x", "note": "7"})
+        was = _state(world)
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, _set("note", type="number"))
+        _ok(await _import(world, bid, sha, [{"id": rid, "data": {"status": "new", "code": "x", "note": 7}}], "case"))
+        _ok(await _publish(world, sha, bid))
+        assert _data(world, "case")[rid]["note"] == 7
+        assert (await _stored(world))["note"].type == "number"
+        _ok(await _restore(world, bid))
+        now = _state(world)
+        assert (await _stored(world))["note"].type == "text"
+        assert {k: now[k] for k in ("records", "fields", "hot")} == {k: was[k] for k in ("records", "fields", "hot")}
+
+    _run(world, go)
+
+
+def test_r8_the_page_learns_what_a_publish_takes(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        on = _ok(await _call(world.a, OWEN, packages.get_package, package_id=world.pid))
+        monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", world.b)
+        return on, _ok(await _call(world.a, OWEN, packages.get_package, package_id=world.pid))
+
+    on, off = _run(world, go)
+    assert on.pop("can_edit_live_fields") is True
+    # With the flag off the answer has the keys of before.
+    assert on == off and set(off) == {"package", "objects"}
+
+
+def test_r8_the_folder_check_names_each_edit_and_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         _ok(await _go(world, _case))
         _, folder = await _tree(world)
@@ -270,8 +366,13 @@ def test_r8_the_folder_check_names_each_edit_and_writes_nothing(world) -> None: 
         was = _state(world)
         got = _ok(await _check(world, _edited(folder, label, "case")))
         assert _state(world) == was
-        return got["changes"]["data"]
+        monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", world.b)
+        off = _ok(await _check(world, _edited(folder, label, "case")))
+        return got["changes"]["data"], off["changes"]["data"]
 
-    data = _run(world, go)
+    data, off = _run(world, go)
+    # With the flag off the check names the change as before, and has no new key.
+    assert "edited" not in off
+    assert [(p["object"], p["field"]) for p in off["shape"] + off["refused"]] == [("case", "status")]
     assert data["edited"] == [{"object": "case", "field": "status", "part": "label"}]
     assert data["shape"] == [] == data["refused"]

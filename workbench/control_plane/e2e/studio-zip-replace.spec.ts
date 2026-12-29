@@ -195,6 +195,13 @@ test.describe("a zip replaces an app", () => {
       await expect(page.getByText("A change is a draft until you press Save.")).toContainText(
         liveEdits ? "Publish takes a new label, added options" : "publish is refused until you press Revert", { timeout: 60_000 });
       if (SHOTS) await captureContexts(page, liveEdits ? "live-field" : "live-field-off", { out: SHOTS });
+      if (SHOTS && liveEdits) {
+        // The chat covers a phone, so close it first.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByRole("button", { name: /close/i }).first().click();
+        await captureContexts(page, "live-field-phone", { out: SHOTS, only: ["mobile-390"] });
+        await page.setViewportSize({ width: 1440, height: 900 });
+      }
     }
   });
 
