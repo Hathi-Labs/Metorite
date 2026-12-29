@@ -90,6 +90,9 @@ export function allowCommand(projectId: string | null): string {
 }
 
 export const REMOVE_COMMAND = "foreman uninstall";
+/** The screen of the program, and its state on a server with no display. */
+export const OPEN_COMMAND = "foreman open";
+export const STATUS_COMMAND = "foreman watch --status";
 
 /** The tabs of the first step (FORGE-8f). A server is a Linux with other notes. */
 export type SetupSystem = "windows" | "macos" | "linux" | "server";

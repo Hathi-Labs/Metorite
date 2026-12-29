@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 
 import pytest
@@ -728,10 +730,11 @@ class TestTheWriteIsCreateOnly:
         assert r.json() == {"created": False, "status": "suspended"}
         assert _status(db, org_id=org["id"], email=who) == "suspended"
 
-    def test_a_reinstated_owner_keeps_the_registry_role(
-        self, client, db, member_key
+    def test_a_reinstated_owner_keeps_the_registry_role_with_the_switch_off(
+        self, client, db, member_key, monkeypatch
     ):
-        """The conflict arm sets `status` only. A role is never rewritten."""
+        """Task 7134 off, and unset is off: the return sets `status` only."""
+        monkeypatch.delenv(store.RETURN_AS_MEMBER_FLAG, raising=False)
         org = _new_org(client)
         admin = f"adm-{uuid.uuid4().hex[:6]}@x.example"
         _active_member(db, org_id=org["id"], email=admin, role="admin")
@@ -741,10 +744,73 @@ class TestTheWriteIsCreateOnly:
                  actor_email=admin)
         assert r.status_code == 200, r.text
         assert r.json() == {"created": False, "status": "invited"}
+        assert _role(db, org_id=org["id"], email=org["owner"]) == "owner"
+
+    @pytest.mark.parametrize("role", ["owner", "admin", "member"])
+    def test_a_removed_person_comes_back_as_a_plain_member(
+        self, client, db, member_key, monkeypatch, role
+    ):
+        """Task 7134 on: the return gives the role `member`, as a new invitation does.
+
+        The seats door reads the role of the row, so it proves the answer after
+        the first sign-in too. The audit row holds the old role.
+        """
+        monkeypatch.setenv(store.RETURN_AS_MEMBER_FLAG, "1")
+        org = _new_org(client, core_seats=3)
+        who = f"back-{uuid.uuid4().hex[:6]}@x.example"
+        _active_member(db, org_id=org["id"], email=who, role=role)
+        _set_status(db, org_id=org["id"], email=who, status="removed")
+        r = _add(client, member_key, member_email=who, actor_email=org["owner"])
+        assert r.status_code == 200, r.text
+        assert r.json() == {"created": False, "status": "invited"}
+        assert _role(db, org_id=org["id"], email=who) == "member"
+        [(_, record)] = _audit_rows(db, org_id=org["id"], action="member.add")
+        assert record["status"] == "invited"
+        assert record.get("old") == (None if role == "member" else {"role": role})
+        assert record.get("new") == (None if role == "member" else {"role": "member"})
+
         with db.begin() as c:
-            roster = store.org_members(c, org_id=org["id"])
-        row = next(m for m in roster if m["email"].lower() == org["owner"])
-        assert row["role"] == "owner"
+            identity = store.ensure_identity(c, email=who)
+            assert store.activate_invited_member(
+                c, org_id=org["id"], identity_id=identity)
+        assert _overview(client, db, actor=org["owner"]).status_code == 200
+        assert _overview(client, db, actor=who).status_code == 403
+
+    def test_an_invitation_waits_for_a_removal(
+        self, client, db, member_key, monkeypatch
+    ):
+        """Task 7134: the invitation reads the row after an open write of it ends."""
+        monkeypatch.setenv(store.RETURN_AS_MEMBER_FLAG, "1")
+        org = _new_org(client)
+        who = f"wait-{uuid.uuid4().hex[:6]}@x.example"
+        _active_member(db, org_id=org["id"], email=who, role="admin")
+        with db.begin() as c:
+            identity = store.ensure_identity(c, email=who)
+        with ThreadPoolExecutor(1) as pool:
+            with db.begin() as c:
+                store.remove_member(c, org_id=org["id"], identity_id=identity)
+                waits = pool.submit(_add, client, member_key, member_email=who,
+                                    actor_email=org["owner"])
+                with pytest.raises(FutureTimeout):
+                    waits.result(timeout=2)
+            r = waits.result(timeout=20)
+        assert r.json() == {"created": False, "status": "invited"}
+        assert _role(db, org_id=org["id"], email=who) == "member"
+
+    @pytest.mark.parametrize("status", ["active", "suspended", "invited"])
+    def test_a_person_who_was_not_removed_keeps_the_role(
+        self, client, db, member_key, monkeypatch, status
+    ):
+        monkeypatch.setenv(store.RETURN_AS_MEMBER_FLAG, "1")
+        org = _new_org(client)
+        who = f"keep-{uuid.uuid4().hex[:6]}@x.example"
+        _active_member(db, org_id=org["id"], email=who, role="owner")
+        _set_status(db, org_id=org["id"], email=who, status=status)
+        r = _add(client, member_key, member_email=who, actor_email=org["owner"])
+        assert r.json() == {"created": False, "status": status}
+        assert _role(db, org_id=org["id"], email=who) == "owner"
+        [(_, record)] = _audit_rows(db, org_id=org["id"], action="member.add")
+        assert "old" not in record
 
     def test_the_identity_is_case_insensitive_and_not_duplicated(
         self, client, db, member_key

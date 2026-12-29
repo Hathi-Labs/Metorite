@@ -10,9 +10,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
+import { setupSteps } from '../src/screen/steps.mjs';
 import { startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
-import { appStatus, hasScreen, installApp, plan, uninstallApp } from '../src/screen/desktop.mjs';
+import { appStatus, hasScreen, installApp, plan, uninstallApp, widePath } from '../src/screen/desktop.mjs';
 
 const P = 47821;
 const req = (h, method = 'GET') => ({ method, headers: h, socket: { remoteAddress: '127.0.0.1' } });
@@ -66,6 +67,69 @@ test('the page and the state: account from the status command, a folder, no toke
   assert.equal(st.metorite.connected, false);
   assert.doesNotMatch(JSON.stringify(st), /mbt_/);
 }));
+
+test('G2 the set-up list names the one next thing for each state, and done steps say no more', () => {
+  const all = { claude: { found: true, signedIn: 'yes' }, connected: true, runner: true, folder: true, on: true, watching: true, agentsUrl: 'https://app.example/x' };
+  const next = (x) => setupSteps({ ...all, ...x }).find((s) => !s.done);
+  assert.equal(next({}), undefined);
+  assert.equal(next({ claude: { found: true, signedIn: 'unknown' } }), undefined, 'not known is no fault to repair');
+  assert.match(next({ claude: { found: false, signedIn: 'unknown' } }).note, /did not find Claude Code/);
+  assert.equal(next({ claude: { found: true, signedIn: 'no' } }).command, 'claude');
+  assert.deepEqual([next({ connected: false }).id, next({ connected: false }).link.url], ['metorite', all.agentsUrl]);
+  assert.match(next({ folder: false }).command, /--project <project id> --label/);
+  assert.equal(next({ folder: false, runner: false }).command, 'foreman allow "<folder>"');
+  assert.equal(next({ watching: false }).command, 'foreman service install');
+  assert.equal(next({ watching: false, runner: false }).command, 'foreman watch');
+  assert.equal(next({ watching: false, on: false }).command, 'foreman watch --on');
+  const refused = setupSteps({ ...all, refused: 'revoked' });
+  assert.deepEqual(refused.filter((s) => !s.done).map((s) => s.id), ['metorite', 'watch'], 'a revoked machine is not ready');
+  assert.equal(next({ refused: 'revoked' }).command, 'foreman connect --code');
+  assert.equal(next({ refused: 'later' }).command, undefined, 'a refusal that can pass asks for no new code');
+  assert.equal(next({ watching: false, command: '& "C:\\x\\foreman.cmd"' }).command, '& "C:\\x\\foreman.cmd" service install', 'the command that runs here');
+  assert.match(next({ watching: false, platform: 'win32' }).note, /^Open PowerShell/);
+  for (const s of setupSteps(all)) assert.deepEqual(Object.keys(s), ['id', 'title', 'done']);
+});
+
+test('G2 the state holds the list, the program and its commands, and the icon has the same guard', { timeout: 60000 }, () => withScreen(async ({ s, call, raw }) => {
+  const st = JSON.parse((await call('/api/state')).text);
+  assert.deepEqual(st.setup.map((s) => [s.id, s.done]), [['claude', true], ['metorite', false], ['folder', true], ['watch', false]]);
+  assert.equal(st.program.installed, false);
+  assert.match(st.program.update, /\/foreman\/install\.(sh|ps1)/);
+  assert.equal(st.program.remove, 'foreman uninstall');
+  const icon = await call('/icon.svg');
+  assert.deepEqual([icon.status, icon.headers['content-type']], [200, 'image/svg+xml']);
+  assert.equal((await raw('/icon.svg')).status, 403);
+  // The screen reads and never changes this machine: a POST with every right header still finds no such route.
+  const headers = { origin: `http://127.0.0.1:${s.port}`, 'content-type': 'application/json' };
+  for (const p of ['/api/state', '/api/allow', '/api/setup']) assert.equal((await call(p, { method: 'POST', headers, body: '{}' })).status, 404, p);
+}));
+
+test('G2 the page: a press on a tab reads the newest state, and a part that failed to draw is drawn again', () => {
+  const js = fs.readFileSync(fileURLToPath(new URL('../src/screen/web/screen.js', import.meta.url)), 'utf8');
+  assert.match(js, /b\.onclick = \(\) => show\(id\);/, 'the state of the first draw is old');
+  assert.match(js, /\{ draw\(\); drawn\[name\] = sig; \}/);
+});
+
+test('G2 the entry: a name outside ASCII, a desktop in OneDrive, and the PATH of a start with no terminal', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-entry-'));
+  try {
+    const foreman = path.join(home, 'José', 'foreman.mjs');
+    const c = /** @type {any} */ ({ platform: 'win32', home, env: { USERPROFILE: home, OneDrive: path.join(home, 'OneDrive') }, node: 'node', foreman, run: () => ({ status: 0 }) });
+    const vbs = /** @type {Buffer} */ (plan(c).entry.files[0].text);
+    assert.deepEqual([...vbs.subarray(0, 2)], [0xff, 0xfe], 'Windows reads UTF-16 on each code page');
+    assert.ok(vbs.toString('utf16le').includes(foreman));
+    const desk = () => plan(c).entry.check[1];
+    assert.ok(desk().startsWith(path.join(home, 'Desktop')));
+    fs.mkdirSync(path.join(home, 'OneDrive', 'Desktop'), { recursive: true });
+    assert.ok(desk().startsWith(path.join(home, 'OneDrive', 'Desktop')));
+    assert.ok(plan(c).remove.some((f) => f.startsWith(path.join(home, 'Desktop'))), 'the old place is removed too');
+    c.env.OneDrive = path.join(os.tmpdir(), 'other', 'OneDrive');
+    assert.ok(desk().startsWith(path.join(home, 'Desktop')), 'a folder outside the home does not count');
+    const j = (/** @type {string[]} */ ...d) => d.join(path.delimiter);
+    const local = path.join('/h', '.local', 'bin');
+    assert.equal(widePath(j('/usr/bin', local), '/h', '/n/node'), j('/usr/bin', local, '/n', '/opt/homebrew/bin', '/usr/local/bin'));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
 
 test('another user of the machine has no cookie: no data, and a code works one time', { timeout: 60000 }, () => withScreen(async ({ s, raw }) => {
   for (const p of ['/', '/api/state', '/screen.js']) assert.equal((await raw(p)).status, 403, p);
@@ -145,14 +209,14 @@ for (const platform of ['linux', 'darwin', 'win32']) {
       const r = installApp(o);
       assert.ok(r.files.length >= 1);
       assert.equal(appStatus(o).installed, true);
-      const all = r.files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+      const all = r.files.map((f) => fs.readFileSync(f, f.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n');
       if (platform === 'win32') {
         assert.match(all, /sh\.Run .* 0, False/, 'window style 0 hides the console');
         assert.equal(calls.length, 3, 'start menu, desktop, startup');
         assert.deepEqual(calls.map((c) => c.env.FM_ARG).sort(), ['open --app', 'open --app', 'screen']);
         assert.match(calls[0].args.join(' '), /-WindowStyle Hidden/);
       } else if (platform === 'linux') {
-        assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\"x\\"\/foreman\.mjs" screen/);
+        assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\\\"x\\\\"\/foreman\.mjs" screen/);
       } else assert.match(all, /RunAtLoad/);
       // Start at sign-in runs the server with no page. The menu entry opens the page.
       assert.match(all, /screen/); assert.match(all, /open/);
@@ -195,6 +259,19 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
+});
+
+test('foreman screen --stop leaves a program alone that got the process id of an old screen', { timeout: 60000 }, async () => {
+  const env = { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(28600 + (process.pid % 500)) };
+  const [other, sb] = [sandbox({ extraEnv: env }), sandbox({ extraEnv: env })];
+  const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    assert.equal(other.run(['open', '--json']).code, 0); // the screen of another person holds the port
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: stranger.pid, port: Number(env.FOREMAN_SCREEN_PORT), secret: 'old' }));
+    assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(stranger.signalCode, null, 'the other program still runs');
+  } finally { stranger.kill(); other.run(['screen', '--stop']); other.cleanup(); sb.cleanup(); }
 });
 
 test('a screen that ends at once is reported without the long wait', { timeout: 60000 }, async () => {

@@ -676,6 +676,7 @@ def _diagnostics(args: argparse.Namespace) -> int:
             proxy_set=diagnostics.proxy_in_use(os.environ),
             log_lines=lines,
             company_names=list(settings.allowed_companies),
+            link_url=settings.link_url,
         ),
         end="",
     )
