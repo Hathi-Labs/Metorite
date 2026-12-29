@@ -4193,6 +4193,9 @@ class FlagRegistry(BaseSettings):
     # only the owner flips it: it stores the files of real people and sends
     # them to a model (`work_plan.md` §6 D4). Fences:
     # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    # FILES-5b (task 6804, §20.3): the same flag turns a voice note into text.
+    # A speech service gets the audio, and the org pays. No audio stays. Fences:
+    # tests/unit/test_wac_voice.py and tests/unit/test_wac_voice_r8.py.
     whatsapp_bot_files_orgs: str = ""
 
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
