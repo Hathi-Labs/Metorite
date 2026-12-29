@@ -39,7 +39,7 @@ Task: 6846
 6. An append-only record keeps its data, the merge passes, and the compare read says it.
 7. With the flag off, the merge runs no statement on a Studio table.
 8. A merge while a Studio write holds the org lock gives 409, and nothing changes. The Undo gives 409 too.
-9. With 200,000 records in 5 objects and 2,500 links, the count and the move each stay under 5 seconds. This holds with old table statistics too, for example after a large import. Measured on a busy box: 0.4 to 0.9 seconds, and 1.8 to 2.5. With 20,000 links, the move took 4.2 to 5.2 seconds, so a merge at that limit can be refused.
+9. With 200,000 records in 5 objects and 2,500 links, the count and the move each stay under 5 seconds. This holds with old table statistics too, for example after a large import. Measured on a busy box: 0.4 to 0.6 seconds, and 1.1 to 1.2. With 20,000 links, the move took 3.3 to 3.4 seconds and the Undo 3.3. Other objects of the organization add almost no time.
 
 There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out of scope.
 
@@ -54,7 +54,7 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 - A screen, or an approval card, that was open before the merge still holds the old id. A later save of it writes that id again, with no message (12d).
 - A member changes a link after a merge, and the new record then merges into the same kept record. The Undo of the first merge gives that link its first record (12d). The columns of the CRM have the same limit.
 - The count on the compare screen covers each app of the organization, also a private one and a sensitive field. It names no app and no field.
-- Past the time limit, two records cannot merge. The compare screen still shows them, and it says why. 100,000 records of 2 KB took 2.3 seconds on a busy box, so the limit is near 200,000 such records.
+- Past the time limit, two records cannot merge. The compare screen still shows them, and it says why. 100,000 records of 2 KB took 2.3 seconds on a busy box, so the limit is near 200,000 such records. Only the records of objects with a CRM link count.
 - When a member removed one of two equal items, the Undo changes the item that is left.
 - An Undo that makes a record larger than 64 KiB leaves that link, and counts it as "stayed".
 - A backup of an app holds the ids of its day. A restore brings an old link back.

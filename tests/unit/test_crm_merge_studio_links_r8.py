@@ -26,7 +26,7 @@ from gateway.studio import objects_store, packages_store
 from gateway.studio.objects_store import Write
 from sqlalchemy import event, text
 
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 from tests.unit.test_crm_merge_r8 import _compare, _merge, _undo, ms  # noqa: F401
 from tests.unit.test_crm_product_r8 import _admin, _app_dsn, _call
 from tests.unit.test_crm_recycle_r8 import _bin, _make, _run, ns  # noqa: F401
@@ -378,12 +378,12 @@ async def test_r8_two_hundred_thousand_records_fit_the_budget(
                 "CASE WHEN n % :every = 0 THEN :g ELSE gen_random_uuid()::text END)), "
                 "'a@x.test', 'a@x.test' FROM generate_series(1, 40000) n"), args)
         # No foreign key check here. With old statistics, each check reads the table.
-        c.execute(text("SET LOCAL session_replication_role = replica"))
-        c.execute(text(
-            "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, "
-            "v_text) SELECT organization_id, object_id, id, 'customer', data -> 'customer' ->> "
-            "'id' FROM studio_records WHERE organization_id = CAST(:o AS uuid) "
-            "AND data -> 'customer' ->> 'id' = :g"), args)
+        with triggers_off(c, "studio_record_hot"):
+            c.execute(text(
+                "INSERT INTO studio_record_hot (organization_id, object_id, record_id, "
+                "field_key, v_text) SELECT organization_id, object_id, id, 'customer', "
+                "data -> 'customer' ->> 'id' FROM studio_records WHERE organization_id = "
+                "CAST(:o AS uuid) AND data -> 'customer' ->> 'id' = :g"), args)
     if not old_statistics:
         analyze()
     n, spans = 200_000 // every, []
@@ -393,7 +393,10 @@ async def test_r8_two_hundred_thousand_records_fit_the_budget(
         spans.append(time.monotonic() - t)
         done = await objects_store.move_core_links(db, ANA, "crm.company", gone, kept)
         spans.append(time.monotonic() - t)
-        assert (await db.execute(text("SHOW enable_nestloop"))).scalar_one() == "on"
+        for name in ("enable_nestloop", "jit"):
+            now, usual = (await db.execute(text(
+                "SELECT setting, reset_val FROM pg_settings WHERE name = :n"), {"n": name})).one()
+            assert now == usual, name
     assert sum(len(m["ids"]) for m in done) == n
     async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
         back = await objects_store.move_core_links(db, ANA, "crm.company", kept, gone, only=done)

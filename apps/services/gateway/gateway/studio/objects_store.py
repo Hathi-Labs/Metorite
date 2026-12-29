@@ -4415,6 +4415,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 #: The time of the count, and of the move, over all apps of the org. The Undo has twice
 #: this time, so a merge that fits can go back on a slower box too.
 CORE_LINK_BUDGET_S = 5.0
+_NO_ROW_BY_ROW_SQL = (
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
 _CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
 
 
@@ -4432,11 +4434,16 @@ def _core_link_fields(target: str) -> str:
     )
 
 
+#: The objects of the fields ``f``. Each step names them, so its time follows these objects
+#: and not all the apps of the org. ⚠️ Keep such an array short. Where Postgres uses no
+#: index, it tests each row against each item. So no array of the records is here.
+_CORE_LINK_OBJECTS = "ANY(ARRAY(SELECT f.object_id FROM f WHERE NOT f.append_only))"
 #: The records of the fields ``f`` whose value holds the id ``:hex`` somewhere. It is a
 #: quick first test on the text. The next step reads each item.
 _CORE_LINK_ROWS = (
     "FROM f JOIN studio_records r "
     f"ON r.organization_id = {_BOUND_ORG} AND r.object_id = f.object_id "
+    "AND r.object_id = ANY(ARRAY(SELECT f.object_id FROM f)) "
     "AND replace(lower((r.data -> f.key)::text), '-', '') LIKE '%' || :hex || '%' "
 )
 #: The items of one value, and whether each one names ``:hex``. The fold of the id is
@@ -4489,12 +4496,15 @@ def _move_core_links_sql(target: str) -> str:
         "FROM hit GROUP BY object_id, id), "
         "rec AS (UPDATE studio_records r SET data = r.data || one.now, updated_by = :actor, "
         f"updated_at = now() FROM one WHERE r.organization_id = {_BOUND_ORG} "
+        f"AND r.object_id = {_CORE_LINK_OBJECTS} "
         "AND r.object_id = one.object_id AND r.id = one.id "
         f"AND octet_length((r.data || one.now)::text) <= {MAX_RECORD_BYTES} "
         "RETURNING r.object_id, r.id, one.moved, one.hot, one.changes), "
         "warm AS (UPDATE studio_record_hot t SET v_text = :new "
         "FROM rec CROSS JOIN LATERAL unnest(rec.hot) AS k(key) "
-        f"WHERE t.organization_id = {_BOUND_ORG} AND t.record_id = rec.id "
+        f"WHERE t.organization_id = {_BOUND_ORG} AND t.object_id = {_CORE_LINK_OBJECTS} "
+        "AND t.field_key = ANY(ARRAY(SELECT f.key FROM f WHERE f.hot)) "
+        "AND t.object_id = rec.object_id AND t.record_id = rec.id "
         "AND t.field_key = k.key RETURNING 1), "
         "told AS (INSERT INTO studio_record_changes (object_id, record_id, op, actor, changes) "
         "SELECT object_id, id, 'update', :actor, changes FROM rec RETURNING 1) "
@@ -4506,16 +4516,20 @@ def _move_core_links_sql(target: str) -> str:
 
 @asynccontextmanager
 async def _core_link_time(db: Any, budget: float) -> AsyncIterator[_Timed]:
-    """The time limit, with nested loops off for the statements inside.
+    """The time limit, with nested loops and the compiler off for the statements inside.
 
     ⚠️ After a large import, the statistics of ``studio_records`` are old. Postgres then
     expects one record and takes a nested loop over thousands of them, so 2,500 links ran
     past 15 seconds. A hash join or a merge join reads each table once, with any
-    statistics. A failure rolls the SAVEPOINT back, and the setting with it."""
+    statistics. A step that only a nested loop can do then has a fine of 1e10 in its price,
+    and Postgres would compile the statement for that, so ``jit`` is off too. A failure
+    rolls the SAVEPOINT back, and the settings with it. ⚠️ See :data:`_LATE_PLAN_SQL` for
+    the binds."""
     async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
-        await timed.execute(text("SET LOCAL enable_nestloop = off"), {})
+        await timed.execute(text(_NO_ROW_BY_ROW_SQL), {})
         yield timed
         await timed.execute(text("SET LOCAL enable_nestloop TO DEFAULT"), {})
+        await timed.execute(text(_LATE_PLAN_END_SQL), {})
 
 
 def _crm_target(target: str) -> str:
