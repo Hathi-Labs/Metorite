@@ -612,6 +612,8 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 **Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". Nothing is built yet. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
+**Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
+
 #### 3.8a.1 The owner's ask
 
 ```text
@@ -778,14 +780,14 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 
 | Slice | Task | Scope | Risk | Depends on | Fence |
 |---|---|---|---|---|---|
-| **LOG-1** | @LOG-1@ | Step 1. The history route, the line, the dialog and `project_history`. No migration. Dark behind `PROJECTS_HISTORY_ORGS` | STANDARD UI | None | `tests/unit/test_project_history_r8.py` (new), `projects/lib/projectHistory.test.ts` (new) |
-| **LOG-2** | @LOG-2@ | Step 2. §3.8a.4: the actor and the channel on each transaction, and the name of each job that writes a logged table. No migration | HIGH | None | `tests/unit/test_session_actor_r8.py` (new) |
-| **LOG-3** | @LOG-3@ | Step 2. The table, its two policies, the guard, the write function, and the triggers of `pm_projects` and `pm_project_grants`. Also `minimise.sql`, `_PURGE_KEEPS` and the coverage fence | HIGH, migration | LOG-2 live in an earlier release | `tests/unit/test_pm_change_log_r8.py` (new), `tests/unit/test_pm_change_log_coverage_r8.py` (new) |
-| **LOG-4** | @LOG-4@ | Step 2. The triggers of `pm_tasks` and `pm_task_assignees`, the privacy rules on a move and on a cascade, and the script | HIGH, migration | LOG-3 | `tests/unit/test_pm_change_log_privacy_r8.py` (new) |
-| **LOG-5** | @LOG-5@ | Step 3. The triggers of `pm_task_statuses`, `pm_task_types`, `pm_custom_fields`, `pm_tags`, `pm_task_links`, `pm_recurrences` and `pm_epic_contracts` | HIGH, migration | LOG-4 | The fences of LOG-3 and LOG-4, extended |
-| **LOG-6** | @LOG-6@ | Step 4. The two lookup routes and `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS` | HIGH | LOG-4 | `tests/unit/test_deleted_work_r8.py` (new) |
-| **LOG-7** | @LOG-7@ | Step 4. The Deleted work section | STANDARD UI | LOG-6 | `projects/lib/deletedWork.test.ts` (new) |
-| **LOG-8** | @LOG-8@ | Step 4. The retention hook | HIGH | LOG-3 | `tests/unit/test_pm_change_log_prune_r8.py` (new) |
+| **LOG-1** | 7213 | Step 1. The history route, the line, the dialog and `project_history`. No migration. Dark behind `PROJECTS_HISTORY_ORGS` | STANDARD UI | None | `tests/unit/test_project_history_r8.py` (new), `projects/lib/projectHistory.test.ts` (new) |
+| **LOG-2** | 7214 | Step 2. §3.8a.4: the actor and the channel on each transaction, and the name of each job that writes a logged table. No migration | HIGH | None | `tests/unit/test_session_actor_r8.py` (new) |
+| **LOG-3** | 7215 | Step 2. The table, its two policies, the guard, the write function, and the triggers of `pm_projects` and `pm_project_grants`. Also `minimise.sql`, `_PURGE_KEEPS` and the coverage fence | HIGH, migration | LOG-2 live in an earlier release | `tests/unit/test_pm_change_log_r8.py` (new), `tests/unit/test_pm_change_log_coverage_r8.py` (new) |
+| **LOG-4** | 7216 | Step 2. The triggers of `pm_tasks` and `pm_task_assignees`, the privacy rules on a move and on a cascade, and the script | HIGH, migration | LOG-3 | `tests/unit/test_pm_change_log_privacy_r8.py` (new) |
+| **LOG-5** | 7217 | Step 3. The triggers of `pm_task_statuses`, `pm_task_types`, `pm_custom_fields`, `pm_tags`, `pm_task_links`, `pm_recurrences` and `pm_epic_contracts` | HIGH, migration | LOG-4 | The fences of LOG-3 and LOG-4, extended |
+| **LOG-6** | 7218 | Step 4. The two lookup routes and `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS` | HIGH | LOG-4 | `tests/unit/test_deleted_work_r8.py` (new) |
+| **LOG-7** | 7219 | Step 4. The Deleted work section | STANDARD UI | LOG-6 | `projects/lib/deletedWork.test.ts` (new) |
+| **LOG-8** | 7220 | Step 4. The retention hook | HIGH | LOG-3 | `tests/unit/test_pm_change_log_prune_r8.py` (new) |
 
 **Done when.**
 
@@ -824,10 +826,10 @@ LOG-3 adds the table to `infra/postgres/generated/`. Each fence is advisory unti
 
 | Rung | The demo on production | Slices |
 |---|---|---|
-| **1. See who changed a project** (demo task @LOG-D1@) | Open a project. Read who made it, who leads it and what changed | LOG-1 |
-| **2. Nothing gets lost** (demo task @LOG-D2@) | Delete a test project with two tasks. The script then shows who deleted it, when, through what, and the text of both tasks | LOG-2, LOG-3, LOG-4 |
-| **3. Everything else** (demo task @LOG-D3@) | Rename a tag and delete a status on a test project. The script shows each task that changed | LOG-5 |
-| **4. An admin finds deleted work** (demo task @LOG-D4@) | Open Projects settings, then Deleted work. Find the test task by name and read who deleted it. Ask Mira the same question | LOG-6, LOG-7, LOG-8 |
+| **1. See who changed a project** (demo task 7221) | Open a project. Read who made it, who leads it and what changed | LOG-1 |
+| **2. Nothing gets lost** (demo task 7222) | Delete a test project with two tasks. The script then shows who deleted it, when, through what, and the text of both tasks | LOG-2, LOG-3, LOG-4 |
+| **3. Everything else** (demo task 7223) | Rename a tag and delete a status on a test project. The script shows each task that changed | LOG-5 |
+| **4. An admin finds deleted work** (demo task 7224) | Open Projects settings, then Deleted work. Find the test task by name and read who deleted it. Ask Mira the same question | LOG-6, LOG-7, LOG-8 |
 
 The first year of rows ends one year after LOG-3. So the demo of rung 4 shows the log line of the retention job, and the R8 test proves the delete.
 
