@@ -380,11 +380,11 @@ def test_the_copies_equal_the_routes_and_the_library() -> None:
     assert keys and keys == ar.CHARACTERS
 
 
-def test_the_module_sends_get_two_puts_one_patch_four_posts_and_three_deletes() -> None:
+def test_the_module_sends_get_two_puts_one_patch_five_posts_and_three_deletes() -> None:
     """The avatar PUT, the skills PUT, the rename PATCH, the register POST, the
     pull POST and the remove DELETE. PAR-10b-2b (task 4835) adds the reject POST,
-    the re-mutate POST, the delete DELETE and the dismiss DELETE. Mutation: add a
-    send -> red."""
+    the re-mutate POST, the delete DELETE and the dismiss DELETE. MCAP-6c (task 7143)
+    adds the set aside POST. Mutation: add a send -> red."""
     tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
                      .read_text(encoding="utf-8"))
     verbs = [a.value for n in ast.walk(tree) if isinstance(n, ast.Call)
@@ -392,7 +392,7 @@ def test_the_module_sends_get_two_puts_one_patch_four_posts_and_three_deletes() 
              for a in n.args[:1] if isinstance(a, ast.Constant)]
     assert verbs and set(verbs) == {"GET", "PUT", "PATCH", "POST", "DELETE"}
     assert verbs.count("PUT") == 2 and verbs.count("PATCH") == 1
-    assert verbs.count("POST") == 4 and verbs.count("DELETE") == 3
+    assert verbs.count("POST") == 5 and verbs.count("DELETE") == 3
 
 
 # ── each tool sends its route ────────────────────────────────────────────────

@@ -3227,6 +3227,7 @@ _AGENT_REGISTRY_WORDS = (
     "pending commit", "agent office", "office view", "agent roster", "ai cost",
     "llm cost", "agent runs", "agent run history", "avatar of the agent", "agent avatar",
     "agent activity", "agent config.json", "agent machines", "room for more agents",
+    "agent machine", "machines are down", "machine is down",
 )
 
 #: The answer to a hand-off to the owner of the ``agent-registry`` pack. It is
