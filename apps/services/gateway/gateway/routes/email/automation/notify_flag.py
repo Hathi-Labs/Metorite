@@ -215,16 +215,22 @@ _CODE_LINE_RE = re.compile(rf"^[ \t]*{_CODE}[ \t]*$", re.MULTILINE)
 _CODE_SCAN = 2000
 
 
-#: The prefix of an answer or a forward, in the languages of the big mail apps.
+#: The prefix of an answer or a forward, in the languages of the big mail apps. A
+#: mail gateway can put one tag before it, such as "[External]".
 _ANSWER_RE = re.compile(
-    r"^\s*(?:re|fwd?|aw|wg|sv|vs|antw|tr|rv|res|enc)\s*(?:\[\d+\])?\s*:", re.IGNORECASE)
+    r"^\s*(?:\[[^\]]{1,40}\]\s*)?"
+    r"(?:re|fwd?|aw|wg|sv|vs|antw|tr|rv|res|enc|回复|答复|转发)\s*(?:\[\d+\])?\s*[:：]",  # noqa: RUF001
+    re.IGNORECASE)
+#: The part of a subject that holds a prefix. ⚠️ The pattern is quadratic on a long
+#: run of spaces, so it must never see the whole subject of a stranger.
+_PREFIX_SCAN = 200
 
 
 def is_answer(subject: Any) -> bool:
     """True when the subject says that a person answers or forwards a mail. The
     quoted text then holds the link or the code of ANOTHER mail. A bulk mail
     that fakes the prefix costs one question."""
-    return bool(_ANSWER_RE.match(str(subject or "")))
+    return bool(_ANSWER_RE.match(str(subject or "")[:_PREFIX_SCAN]))
 
 
 def is_login_code(subject: Any, body: Any) -> bool:

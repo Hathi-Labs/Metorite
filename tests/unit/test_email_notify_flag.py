@@ -25,6 +25,7 @@ Run: ``uv run pytest tests/unit/test_email_notify_flag.py -q``
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -418,11 +419,19 @@ async def test_a_plain_new_mail_is_asked():
 
 @pytest.mark.parametrize("subject", [
     "Re: Your verification code", "RE[2]: Your verification code", "Fwd: Your verification code",
-    "AW: Your verification code"])
+    "AW: Your verification code", "[External] Re: Your verification code",
+    "回复：Your verification code"])  # noqa: RUF001
 async def test_a_person_who_quotes_a_login_code_is_asked(subject):
     got, why = await _plan(
         subject=subject, body="I am locked out.\n> Your verification code is 123456")
     assert why is None and got
+
+
+@pytest.mark.parametrize("subject", ["re" + " " * 200_000 + "x", "[" * 200_000, " " * 200_000])
+def test_a_hostile_subject_costs_no_time(subject):
+    started = time.perf_counter()
+    assert not nf.is_answer(subject)
+    assert time.perf_counter() - started < 0.5
 
 
 def test_a_common_word_is_no_reply_prefix():
