@@ -196,12 +196,19 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 - A session counts as a lane only when its name starts with a prefix of
   `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
   process beats a stopped session of the same name.
-- **After an account change, a lane starts fresh** (task 7141). A session continues
-  only under the account that started it. A resume and a fork both open on a
-  dialog that nobody sees, and still exit 0. So the keeper reads the last
-  `session-owner` row and starts the lane from its start note, or from
-  `~/lanes/<lane>.txt`. It keeps the model and passes `--permission-mode auto`.
-  A lane with no note stays down, and one NOTE goes to `merge-queue.log`.
+- **After an account change, a lane continues in a copy** (task 7141, owner
+  2026-12-29). A session continues only under the account that started it. A resume
+  opens on a dialog that nobody sees, and still exits 0. So the keeper reads the
+  last `session-owner` row. It copies the session with `--fork-session` and
+  `--allow-account-switch`, which are options of Claude Code. The copy keeps the
+  name, the model and the history, and the live account owns it.
+  - The history goes through the new account. The admins of its organization may
+    be able to read it.
+  - The old transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
+  - When the copy fails, the lane starts fresh from its start note, or from
+    `~/lanes/<lane>.txt`. A lane with no note stays down, and one NOTE goes to
+    `merge-queue.log`.
+  - A lane with `#` in `keeper-lanes.txt` stays paused. No copy is made.
 - Each start and each resume of the keeper passes
   `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes

@@ -268,6 +268,8 @@ TAIL_BYTES = 262144
 OWNER_TAIL_BYTES = 4_000_000
 # The exit code of a wake that did not run: a session of another account, no start note.
 NO_START_NOTE = 78
+# A copy of a long session reads the whole transcript. Measured: 3 to 7 s.
+COPY_S = 90
 FRESH_NOTE = (
     "The earlier session of this lane ({sid}) belongs to another Claude account, so you start "
     "fresh. Its files are still in {cwd}. Before new work, read the task of the lane in Metorite, "
@@ -1252,7 +1254,7 @@ def of_another_account(sid: str) -> bool:
 
     Claude Code 2.1.347 and later then opens a resume, and also a fork, on the
     dialog "This session belongs to another account", with exit 0. The note is
-    never sent. An owner that nobody can read counts as the live one."""
+    never sent. :func:`_copy_session` is the way on. An owner that nobody can read counts as the live one."""
     owner = session_owner(_session_tail(sid))
     if owner is None:
         return False
@@ -1261,6 +1263,69 @@ def of_another_account(sid: str) -> bool:
         log(f"session {sid[:8]}: the live account cannot be read, so its owner is not checked")
         return False
     return owner != live
+
+
+def _copy_session(name: str, sid: str, where: str | None) -> tuple[str | None, str]:
+    """Copy a session of another account for the live account (task 7141, owner
+    2026-12-29). Returns (the id of the copy or None, why not). Never raises.
+
+    Both options are of Claude Code itself. ``/context`` is a local command, so no
+    model turn runs. The copy counts only when its own transcript names the live
+    account. A copy that another account owns would stop on the same dialog."""
+    live = live_owner()
+    try:
+        r = subprocess.run(
+            [
+                "claude",
+                "-p",
+                "/context",
+                "--resume",
+                sid,
+                "--fork-session",
+                "--allow-account-switch",
+                "-n",
+                name,
+                "--output-format",
+                "json",
+                "--strict-mcp-config",
+                "--settings",
+                '{"disableAllHooks":true}',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=COPY_S,
+            cwd=where,
+            stdin=subprocess.DEVNULL,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return None, f"{type(exc).__name__}"
+    if r.returncode:
+        return None, f"exit {r.returncode}: {(r.stderr or r.stdout or '').strip()[:100]!r}"
+    try:
+        doc = json.loads(r.stdout)
+        copy = doc.get("session_id") if isinstance(doc, dict) else None
+    except ValueError:
+        copy = None
+    if not isinstance(copy, str) or not SESSION_ID_RE.fullmatch(copy) or copy == sid:
+        return None, "no session id in the answer"
+    if live is None or session_owner(_session_tail(copy)) != live:
+        _retire(copy)
+        return None, f"the live account does not own the copy {copy[:8]}"
+    return copy, ""
+
+
+def _retire(sid: str) -> None:
+    """Move the transcript of a copied session out of the list. Nothing is deleted:
+    a person can move it back from ``~/.claude/switched-sessions/<project>/``."""
+    try:
+        path = next((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl"), None)
+        if path is None:
+            return
+        to = HOME / ".claude" / "switched-sessions" / path.parent.name
+        to.mkdir(parents=True, exist_ok=True)
+        path.rename(to / path.name)
+    except OSError as exc:
+        log(f"session {sid[:8]}: the old transcript stays in the list ({type(exc).__name__})")
 
 
 def log(line: str) -> None:
@@ -1274,28 +1339,38 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
     """Stop the ended session when it still has a process, then resume it under the
     lane's name. Returns (exit code, a short reason). Never raises.
 
-    A session of another account starts fresh from the start note of the lane
-    (task 7141). No text of the old session goes to the live account."""
+    A session of another account continues in a copy with the same name (task 7141,
+    owner 2026-12-29). When the copy fails, the lane starts fresh from its start note."""
     other = of_another_account(sid)
-    fresh = fresh_note(name) if other else None
-    if other and not fresh:
-        why = " the session belongs to another account, and the lane has no start note"
-        return NO_START_NOTE, why
     # Claude refuses to resume from an untrusted directory such as the home
     # directory ("Workspace not trusted", exit 1). Resume from the cwd of the lane.
     cwd = agent.get("cwd")
     where = cwd if cwd and Path(cwd).is_dir() else None
+    # The copy comes before the stop, so a lane that cannot continue stays as it is.
+    old, copied, fresh = sid, None, None
+    if other:
+        copied, reason = _copy_session(name, sid, where)
+        if copied:
+            sid = copied
+        else:
+            log(f"copy {name} session={sid[:8]} failed: {reason}")
+            fresh = fresh_note(name)
+            if not fresh:
+                why = " the session belongs to another account, and the lane has no start note"
+                return NO_START_NOTE, why
     try:
         if agent.get("pid"):
             # A resume of a session that still runs starts a copy, and then the lane
             # has two live sessions. So no resume until the stop worked.
             short = agent.get("id")
             if not short:
+                _drop_copy(copied)
                 return 1, " the session runs and has no short id to stop"
             r = subprocess.run(
                 ["claude", "stop", short], capture_output=True, text=True, timeout=60, cwd=where
             )
             if r.returncode:
+                _drop_copy(copied)
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         if fresh:
             # Both options, always: a start with neither can wait on a permission
@@ -1317,6 +1392,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
                     "-n",
                     name,
                     f"--remote-control={name}",
+                    # A copy has no options of its own yet. Without a mode it can wait on
+                    # a permission prompt that nobody sees.
+                    *(_copy_args(old) if copied else ()),
                     *LANE_ARGS,
                     note,
                 ]
@@ -1328,7 +1406,24 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return 1, f" {type(exc).__name__}"
+    if copied and r.returncode:
+        _drop_copy(copied)
+    elif copied:
+        _retire(old)
+        return 0, f" continues in the copy {copied[:8]}, the old session belongs to another account"
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
+
+
+def _drop_copy(copied: str | None) -> None:
+    """A wake that failed leaves no second session in the list."""
+    if copied:
+        _retire(copied)
+
+
+def _copy_args(sid: str) -> list[str]:
+    """The model of the old session and the permission mode of a lane."""
+    model = session_model(_session_tail(sid)) or "sonnet"
+    return ["--model", model, "--permission-mode", PERMISSION_MODE]
 
 
 def _count_lines(path: Path) -> int:

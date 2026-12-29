@@ -2361,7 +2361,72 @@ def _start_note(home, lane, text):
     (home / "lanes" / "start" / f"{lane}.txt").write_text(text, encoding="utf-8")
 
 
-def test_task_7141_a_lane_of_another_account_starts_fresh_from_its_note(keeper, monkeypatch):
+COPY = "c0c0c0c0-0000-4000-8000-000000000000"
+
+
+def _copying(home, calls, owner=("acc-b", "org-1"), fail=""):
+    """A claude whose copy writes a transcript of ``owner``. ``fail`` names a verb that exits 1."""
+
+    def run(argv, **kw):
+        calls.append(argv)
+        out = ""
+        if "--fork-session" in argv:
+            _owned(home, COPY, ("acc-a", "org-1"), owner)
+            out = json.dumps({"type": "result", "session_id": COPY})
+        return subprocess.CompletedProcess(argv, int(bool(fail) and fail in argv), out, "")
+
+    return run
+
+
+def _where(home, sid):
+    return [p.parent.parent.name for p in (home / ".claude").glob(f"*/*/{sid}.jsonl")]
+
+
+def test_task_7141_a_lane_of_another_account_continues_in_a_copy(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
+    copy, stop, resume = calls
+    assert copy == [
+        *("claude", "-p", "/context", "--resume", "s-ci", "--fork-session"),
+        *("--allow-account-switch", "-n", "lane-ci", "--output-format", "json"),
+        *("--strict-mcp-config", "--settings", '{"disableAllHooks":true}'),
+    ]
+    assert stop == ["claude", "stop", "abcd1234"]
+    assert resume[:6] == ["claude", "--bg", "--resume", COPY, "-n", "lane-ci"]
+    # With no mode, the copy can wait on a prompt that nobody sees.
+    assert resume[7:11] == ["--model", "sonnet", "--permission-mode", "auto"]
+    assert resume[-1] == mod.NOTE
+    assert (_where(home, COPY), _where(home, "s-ci")) == (["projects"], ["switched-sessions"])
+
+
+@pytest.mark.parametrize("fail", ["stop", "--bg"])
+def test_task_7141_a_wake_that_fails_keeps_the_old_session_and_no_copy(keeper, monkeypatch, fail):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, [], fail=fail))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+
+
+def test_task_7141_a_copy_that_the_live_account_does_not_own_never_resumes(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, owner=("acc-a", "org-1")))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
+    assert len(calls) == 1, "no stop and no start"
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+    assert "does not own the copy" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+def test_task_7141_when_the_copy_fails_the_lane_starts_fresh_from_its_note(keeper, monkeypatch):
     mod, home = keeper
     _login(home, "acc-b")
     _owned(home, "s-ci", ("acc-a", "org-1"))
@@ -2370,6 +2435,7 @@ def test_task_7141_a_lane_of_another_account_starts_fresh_from_its_note(keeper, 
     monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
     agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
     assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
+    assert "--fork-session" in calls.pop(0)
     assert calls[0] == ["claude", "stop", "abcd1234"]
     assert calls[1][:4] == ["claude", "--bg", "-n", "lane-ci"]
     assert not {"--resume", "--fork-session"} & set(calls[1])
@@ -2416,7 +2482,7 @@ def test_task_7141_with_no_start_note_nothing_starts_and_no_other_lane_wakes_aga
     calls: list = []
     monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
     mod.run_pass(agents, now=NOW + 60)
-    assert [c[3] for c in calls if "--resume" in c] == ["s-a"]
+    assert [c[3] for c in calls if "--bg" in c] == ["s-a"]
     assert "no start note" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
     assert mod.run_pass(agents, now=NOW + 120) == []
     mod.run_pass(agents, now=NOW + 4000)
@@ -2440,8 +2506,8 @@ def test_task_7141_a_fresh_start_keeps_the_model_and_takes_the_note_of_box_sh(ke
     calls: list = []
     monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
     mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
-    assert calls[0][5:7] == ["--model", "claude-opus-5-6"]
-    assert calls[0][-1].endswith("From box.sh.")
+    assert calls[1][5:7] == ["--model", "claude-opus-5-6"]
+    assert calls[1][-1].endswith("From box.sh.")
 
 
 def test_task_7141_an_unreadable_live_login_is_logged(keeper):
