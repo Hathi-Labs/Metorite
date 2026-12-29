@@ -1969,6 +1969,8 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 
 **The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 10 such questions against invented books before the walk.
 
+**The daily count of answers (task 7239).** The box counts each call of a local connector by one word: whole, cut, a failure kind, or other. It is off unless `CONNECTOR_HEALTH_ORGS` names the org. It keeps no text. A day with no count reads "not measured", never zero. The sender and the console block come after the usage work of task 7054. Fence: `tests/unit/test_connector_health.py`.
+
 **The verification commands of each slice.** Each slice runs its named files, at `-n 2` at most, and pr-check runs the rest.
 
 The commands of BC-OP-2.

@@ -595,6 +595,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connector_link_transport.py.
     bc_connector_orgs: str = ""
 
+    # CONNECTOR_HEALTH_ORGS (task 7239, integrations_console.md §3.8.15.9): a
+    # comma list of organization ids, or `*`. Empty means off, the default. On,
+    # the box counts each answer of a local connector by one closed word, for
+    # each India day, in Redis. It keeps no text, name or argument. The one
+    # reader is `acb_common.connector_health.enabled`, on each call, so a
+    # SIGHUP reload applies a change. Fence:
+    # tests/unit/test_connector_health.py.
+    connector_health_orgs: str = ""
+
     brief_orgs: str = ""
 
     # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
@@ -4337,6 +4346,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    connector_health_orgs
     calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs

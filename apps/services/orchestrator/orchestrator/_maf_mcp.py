@@ -252,7 +252,13 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
-from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator.mcp_op_class import (
+    CONNECTION_ID_KEY,
+    DESCRIBE_TOOL,
+    GENERIC_TOOL,
+    OpClass,
+    OpClassifier,
+)
 from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
@@ -4118,6 +4124,32 @@ async def count_mcp_call(server: str, kind: str = "mcp") -> None:
         _log.warning("mcp_use.counter_fault", op="count_mcp_call", error=type(exc).__name__)
 
 
+async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
+    """Task 7239: count one call of a local connector, when the org has the
+    counter on (``acb_common.connector_health``). Counts only. It never raises."""
+    try:
+        from acb_common import connector_health
+        from acb_common.tenant_redis import current_organization, organization_bound
+
+        if not organization_bound():
+            return
+        org = current_organization()
+        if not connector_health.enabled(org):
+            return
+        parts = result if isinstance(result, list) else [result]
+        texts = [p if isinstance(p, str) else str(getattr(p, "text", "") or "") for p in parts]
+        key = connector_health.classify(str(rec.get("outcome") or ""),
+                                        str(rec.get("failure") or ""),
+                                        connector_health.is_cut(texts))
+        if key:
+            await connector_health.count(org, key)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="count_connector_call",
+                     error=type(exc).__name__)
+
+
 #: API-4: the kinds of a call that the gate logs. ``api`` is a call of an API
 #: connection through ``api_read`` (``api_connections.md`` §2.4).
 MCP_CALL_KINDS = ("mcp", "api")
@@ -4218,6 +4250,8 @@ def _make_gate_class() -> type:
                                  status=rec.get("status"))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
+                    if rec.get("link"):
+                        await count_connector_call(rec, getattr(context, "result", None))
                     if rec["outcome"] == "ok" and kind == "mcp":
                         # CSY-12: a good call says that the server answers.
                         await note_server_answer(str(rec.get("server", "")))
@@ -4285,6 +4319,8 @@ def _make_gate_class() -> type:
                 # revoke, and ``decide()`` reads it on its own.
                 granted = owner is not None
             rec.update(server=server, tool=remote or name)
+            # Task 7239: only a local connector is counted.
+            rec["link"] = api is None and server_is_link(owner)
             # WS-17 EM-G11d round 3: a chat session that read an untrusted
             # agent's answer asks a card for each MCP call. The read of the
             # mark fails closed. Task 6023: a run that holds the email pack
@@ -4407,7 +4443,7 @@ def _make_gate_class() -> type:
                     described.hints if described is not None else None)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return None
 
         @staticmethod
