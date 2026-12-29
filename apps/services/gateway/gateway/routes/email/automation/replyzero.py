@@ -741,6 +741,18 @@ _APPROVAL_GUIDANCE = (
     "- A request for information, a meeting or a reply, with no approval in "
     "it, is not an approval ask.",
 )
+#: APR-6 (task 6430, §26.2 item 8): the clauses for a thread whose newest
+#: message is from a colleague of the owner. The state then holds the
+#: recipients of each colleague message (`build_thread_context`). A thread
+#: with the other party last keeps the clauses above, byte for byte.
+_COLLEAGUE_STATUS_CLAUSE = (
+    "- When a colleague of the owner sent the newest message, and it asks the "
+    "owner for an approval, the owner owes the next step.")
+_COLLEAGUE_APPROVAL_GUIDANCE = (
+    "- Weigh the newest message that the owner did not send.",
+    *_APPROVAL_GUIDANCE[1:],
+    "- An ask to another person, with the owner on Cc, is not an ask to the owner.",
+)
 _APPROVAL_CRITERIA = {
     "true": ("The mail asks the owner to approve, sanction or sign off a "
              "thing, such as a payment, an order to buy, a quote, leave or a "
@@ -849,7 +861,11 @@ def _status_question(
     boolean ``approval``. The status guidance gets
     :data:`_APPROVAL_STATUS_CLAUSE`, and the state gets
     ``mailbox_owner.name``. With None, or :data:`approval_ask.CLEAR` (the
-    owner's side sent last), the request is the old one.
+    owner sent last), the request is the old one.
+
+    APR-6 (§26.2 item 8): ``read_ask`` asks the mark with our side last only
+    when a colleague sent last. So ``user_sent_last`` with an ask means that,
+    and the request then holds the colleague clauses.
     """
     if not messages:
         return None
@@ -861,8 +877,12 @@ def _status_question(
         criteria["FYI"] = _STATUS_FYI
     guidance = _STATUS_GUIDANCE
     asks = isinstance(approval, approval_ask.ApprovalAsk)
+    approval_guidance = _APPROVAL_GUIDANCE
     if asks:
         guidance = (*_STATUS_GUIDANCE, _APPROVAL_STATUS_CLAUSE)
+        if user_sent_last:  # a colleague, never the owner (`read_ask`)
+            guidance = (*guidance, _COLLEAGUE_STATUS_CLAUSE)
+            approval_guidance = _COLLEAGUE_APPROVAL_GUIDANCE
         state["mailbox_owner"]["name"] = decide_features.clip_fact(
             approval.owner_name, approval_ask.NAME_CLIP)
     questions: dict[str, Any] = {
@@ -875,7 +895,7 @@ def _status_question(
     if asks:
         questions["approval"] = BooleanQuestion(
             instructions=decide_features.instructions(
-                _APPROVAL_QUESTION, _APPROVAL_GUIDANCE),
+                _APPROVAL_QUESTION, approval_guidance),
             criteria=_APPROVAL_CRITERIA,
         )
     return state, questions
@@ -1227,20 +1247,24 @@ def _thread_message(
     extra_domains: frozenset[str] | set[str] = frozenset(),
     attach_line: str = "",
     self_addresses: frozenset[str] | set[str] = frozenset(),
+    *, colleague_recipients: bool = False,
 ) -> dict[str, Any]:
     """One message of the thread as FACTS, for the ``decide`` state.
 
     The same facts as :func:`_fmt_thread_msg`: the sender, its side, the
     recipients and the Cc-only flag of an inbound message, the date, the
     subject, the attachment line and the body. No persona and no command.
+
+    APR-6: with ``colleague_recipients``, a message of a colleague holds its
+    recipients and the Cc-only flag too, so the question can see who is
+    asked. :func:`build_thread_context` alone sets it.
     """
     frm = r.from_address if isinstance(r.from_address, dict) \
         else json.loads(r.from_address or "{}")
     scope = _msg_scope(r, self_email, extra_domains, self_addresses)
-    external = scope == "external"
     to = cc = ""
     cc_only = False
-    if external:
+    if scope == "external" or (colleague_recipients and scope == "internal"):
         to = _fmt_addr_list(getattr(r, "to_addresses", None))
         cc = _fmt_addr_list(getattr(r, "cc_addresses", None))
         # Lazy, as in `_fmt_thread_msg`: the engine imports from this module.
@@ -1633,8 +1657,8 @@ async def _determine_status_of(
 
     APR-2: ``approval_ask.read_ask`` decides whether the ask also asks the
     approval mark. With the flag off it reads nothing and adds no argument.
-    When the owner's side sent last it gives ``CLEAR``, as in
-    :func:`read_thread_status`, so both paths agree.
+    When the owner sent last it gives ``CLEAR``, and a colleague ask is
+    asked (APR-6), as in :func:`read_thread_status`, so both paths agree.
     """
     # Lazy: the engine imports this module.
     from gateway.routes.email.automation.engine import _decide_member
@@ -1666,7 +1690,8 @@ async def _determine_status_of(
         member=await _decide_member(db, account_id, "email.thread_status"),
         move_keys=move_keys,
         **approval_ask.carry(await approval_ask.read_ask(
-            db, account_id, our_side_last=ctx.our_side_last)))
+            db, account_id, our_side_last=ctx.our_side_last,
+            colleague_last=getattr(ctx, "colleague_last", False))))
 
 
 async def _determined_matches(
@@ -2176,7 +2201,12 @@ class ThreadContext:
     ``newest_received_at`` (EM-T4a-2) is the newest non-NULL ``received_at``
     of the STORED rows, or None when no row has one. The guard of the
     status write compares with it. ``last_message_at`` is not the same
-    value: it is ``now()`` when a pending reply is folded in."""
+    value: it is ``now()`` when a pending reply is folded in.
+
+    ``colleague_last`` (APR-6, §26.2 item 8) is True when a colleague of the
+    owner sent the last message, and no reply of the owner is pending.
+    ``our_side_last`` is then True too, and nothing that reads it changes.
+    Only the approval mark reads this field."""
     thread_id: str
     last_message_id: Any
     last_message_at: Any
@@ -2185,6 +2215,7 @@ class ThreadContext:
     thread_text: str
     messages: list[dict[str, Any]] = field(default_factory=list)
     newest_received_at: Any = None
+    colleague_last: bool = False
 
 
 async def build_thread_context(
@@ -2240,6 +2271,8 @@ async def build_thread_context(
             f"From: {self_email} (you sent)\n"
             f"Subject: {subject or latest.subject or ''}\n{body[:1500]}")
         our_side_last = True
+    # APR-6: a pending reply is newer than the colleague's mail.
+    colleague_last = scopes[-1] == "internal" and not reply_pending
 
     # The thread as facts serves `decide`, in `shadow` and `on` (EM-T5b-1 and
     # EM-T5b-2). In `off` it is not built, so the live path does exactly what
@@ -2248,9 +2281,15 @@ async def build_thread_context(
     messages: list[dict[str, Any]] = []
     if decide_features.mode_for("email.thread_status") != "off":
         try:
+            # The recipients of a colleague go only into a request that asks
+            # the mark of a colleague ask (APR-6). `shadow`, the flag off and
+            # each other newest sender keep the facts of before.
+            with_recipients = colleague_last and approval_ask.mark_is_asked()
             messages = [_thread_message(r, self_email, extra_domains,
                                         attach.get(str(r.id), ""),
-                                        self_addresses) for r in rows]
+                                        self_addresses,
+                                        colleague_recipients=with_recipients)
+                        for r in rows]
             if reply_pending:
                 fact = decide_features.clip_fact
                 messages.append({
@@ -2276,7 +2315,7 @@ async def build_thread_context(
         thread_id=thread_id, last_message_id=latest.id, last_message_at=last_at,
         our_side_last=our_side_last, has_external=has_external,
         thread_text="\n\n---\n\n".join(parts), messages=messages,
-        newest_received_at=newest)
+        newest_received_at=newest, colleague_last=colleague_last)
 
 
 @dataclass(frozen=True)
@@ -2300,10 +2339,11 @@ class StatusRead:
 
     APR-2: ``approval`` is ``approval_ask.read_ask`` of the read step. It is
     None while the flag is off or the mode is not ``on``, and then the ask
-    is the old one. When the owner's side sent last it is
-    ``approval_ask.CLEAR``: the request asks no mark, and the writer clears
-    the column. ``write_thread_status`` forces AWAITING then, but the job path
+    is the old one. When the owner sent last it is ``approval_ask.CLEAR``:
+    the request asks no mark, and the writer clears the column.
+    ``write_thread_status`` forces AWAITING then, but the job path
     (``_resolve_on``) can write NEEDS_REPLY, so an old mark must not stay.
+    When a colleague sent last, it is an ask of the mark (APR-6).
     """
 
     account_id: str
@@ -2366,11 +2406,13 @@ async def read_thread_status(
         **facts, self_only=False,
         corrections=await _status_corrections_block(db, account_id),
         member=await _decide_member(db, account_id, "email.thread_status"),
-        # APR-2 fix round 2: when the owner's side sent last, ask no mark and
-        # read no name, but CLEAR the column. The job path can still write
-        # NEEDS_REPLY on a REPLY answer, and an old TRUE must not stay.
+        # APR-2 fix round 2: when the owner sent last, ask no mark and read
+        # no name, but CLEAR the column. The job path can still write
+        # NEEDS_REPLY on a REPLY answer, and an old TRUE must not stay. APR-6:
+        # a colleague can ask the owner for an approval, so ask the mark.
         approval=await approval_ask.read_ask(
-            db, account_id, our_side_last=ctx.our_side_last))
+            db, account_id, our_side_last=ctx.our_side_last,
+            colleague_last=getattr(ctx, "colleague_last", False)))
 
 
 async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
@@ -2425,8 +2467,10 @@ async def write_thread_status(
     :class:`approval_ask.Verdict`) takes its mark to the writer. With the
     flag on, a plain verdict and a self-only thread write the mark None, so
     the column is NULL (``approval_ask.write_mark``). With the flag off they
-    write no mark, as before."""
+    write no mark, as before. APR-6: a forced AWAITING is not the decided
+    status, so it writes the mark None too, also when the mark is True."""
     ctx = read.ctx
+    coerced = False
     if read.self_only:
         # D-EM-27: mail between the member's own mailboxes is never open. It
         # is FYI, with no model call (review round 1).
@@ -2460,7 +2504,7 @@ async def write_thread_status(
         preserve_done=(read.trigger in ("inbound", "backfill")),
         guard=True, seen_at=read.seen_at, **member,
         **approval_ask.write_mark(
-            {} if read.self_only else approval_ask.carry(verdict)))
+            {} if read.self_only or coerced else approval_ask.carry(verdict)))
     if not written:
         _log.info("email.thread_status_write_voided",
                   account_id=read.account_id, thread_id=read.thread_id)
