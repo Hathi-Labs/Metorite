@@ -763,7 +763,9 @@ async def test_the_waiting_read_sends_one_get_and_frames_each_row(gw: Gateway,
                                                                   cards: Cards) -> None:
     """Items 1 and 5. Mutation: read ``/shell/waiting/count`` too -> red. Mutation:
     sort the rows again -> red. Mutation: drop ``_decision_id`` -> red."""
-    gw.waiting = _waits(_wait("person_ask", DECISION_ID), _wait("chat_ask", "th-1"),
+    # Row 2 is older than row 1 on purpose: the order is the one that the route sent.
+    gw.waiting = _waits(_wait("person_ask", DECISION_ID),
+                        _wait("chat_ask", "th-1", since="2026-11-01T10:00:00+00:00"),
                         _wait("decision", "d-2", since=None))
     with _run():
         got = await ht.home_read("waiting")
