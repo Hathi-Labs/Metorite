@@ -62,6 +62,9 @@ MORE_PROBLEMS = "There are more problems. Correct these first."
 MAX_PATH_KEY_CHARS = 40
 #: The categories that a name cannot hold: a control and an invisible format character.
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
+#: The two joiners, ZWNJ and ZWJ. A name in Hindi, Malayalam or Persian can need
+#: one between two letters. They are Cf, so ``_hidden`` makes the exception.
+_JOINERS = "\u200c\u200d"
 
 #: The parts of a field spec that are a concern of a store, and not of a model.
 _STORE_KEYS: tuple[str, ...] = ("hot", "lines", "fill", "sensitivity")
@@ -117,9 +120,26 @@ def _path_key(key: Any) -> str:
     return f"{text[:MAX_PATH_KEY_CHARS]}..."
 
 
+def _hidden(text: str) -> bool:
+    """True when *text* holds a character that a reader cannot see. A joiner
+    between two letters or marks is legal when the one before it is not ASCII."""
+    for i, char in enumerate(text):
+        if unicodedata.category(char) not in _HIDDEN_CATEGORIES:
+            continue
+        before, after = text[i - 1:i], text[i + 1:i + 2]
+        joins = (char in _JOINERS and before and after and not before.isascii()
+                 and unicodedata.category(before)[0] in "LM"
+                 and unicodedata.category(after)[0] in "LM")
+        if not joins:
+            return True
+    return False
+
+
 def _same(text: str) -> str:
-    """The form that two names share when they look the same: NFKC, no case, and
-    one space for each run of white space."""
+    """The form that two names share when they look the same: NFKC, no case, no
+    joiner, and one space for each run of white space."""
+    for joiner in _JOINERS:
+        text = text.replace(joiner, "")
     folded = unicodedata.normalize("NFKC", text).casefold()
     return " ".join(unicodedata.normalize("NFKC", folded).split())
 
@@ -146,7 +166,7 @@ def _text(check: _Check, raw: Any, path: str, cap: int) -> str | None:
 def _name(check: _Check, raw: Any, path: str) -> str | None:
     """*raw* when it is a name with no hidden character, or None with a problem."""
     name = _text(check, raw, path, MAX_NAME_CHARS)
-    if name is None or not any(unicodedata.category(c) in _HIDDEN_CATEGORIES for c in name):
+    if name is None or not _hidden(name):
         return name
     check.add(path, "A name holds no control character and no invisible character.")
     return None

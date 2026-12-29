@@ -132,7 +132,7 @@ Each part carries its basis (pack, website, data, or a named member), a confiden
 - It also refuses a second link with the same `from`, name and `to`.
 - Two area names can be equal. Two measure names can be equal.
 - Before it compares two names, the validator applies NFKC and casefold. It also reads each run of white space as one space.
-- A name or a state holds no control character and no invisible format character (Unicode Cc and Cf). The zero-width joiners are Cf characters, so a name cannot hold them.
+- A name or a state holds no control character and no invisible format character (Unicode Cc and Cf). The two zero-width joiners are legal between two letters of a script that is not Latin, because names in Hindi or Persian can need them. The name comparison ignores them.
 - The validator gives at most 100 problems, and then one entry that says that more exist. A problem path cuts a long key.
 
 **Not in the body yet.** The validator refuses each of these until a slice extends the check.

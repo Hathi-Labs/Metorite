@@ -286,6 +286,27 @@ def test_a_name_holds_no_hidden_character(mark: str) -> None:
     assert _paths(_body(measures=[_measure(name=name)])) == ["measures[0].name"]
 
 
+#: "Kshatriya" with a ZWJ after the virama, and a Persian word with a ZWNJ.
+JOINED = ["\u0915\u094d\u200d\u0937\u0924\u094d\u0930\u093f\u092f",
+          "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]
+
+
+@pytest.mark.parametrize("name", JOINED, ids=["devanagari", "persian"])
+def test_a_name_of_an_indic_or_persian_script_keeps_its_joiner(name: str) -> None:
+    """Mutation: refuse each Cf character -> red. Mutation: compare with the joiner -> red."""
+    assert _paths(_body(types=[_type("item", name=name)])) == []
+    plain = name.replace("\u200c", "").replace("\u200d", "")
+    assert _paths(_body(types=[_type("item", name=name), _type("part", name=plain)])) == [
+        "types[1].name"]
+
+
+@pytest.mark.parametrize("name", ["\u200d\u0915", "\u0915\u200d", "\u0915\u200d\u200d\u0937",
+                                  "\u0915\u200d \u0937"],
+                         ids=["first", "last", "two", "before_a_space"])
+def test_a_joiner_that_joins_nothing_is_hidden(name: str) -> None:
+    assert _paths(_body(types=[_type("item", name=name)])) == ["types[0].name"]
+
+
 def test_two_area_names_and_two_measure_names_may_be_equal() -> None:
     body = {"areas": [{"id": "sales", "name": "Sales"}, {"id": "ops", "name": "Sales"}],
             "measures": [_measure(), _measure(id="m2")]}
