@@ -63,6 +63,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_team_channel_unmatched_r8 import (  # noqa: F401 - the fixture too
     ASHA,
+    ASHA_LID,
     BINA,
     _in_group,
     _link,
@@ -447,7 +448,7 @@ async def test_the_list_says_when_mira_waits(ans) -> None:
     """An unknown person or an unknown list means silence, and the admin sees it."""
     cid = await _link(ans)
     assert (await _save(ans, cid)).status_code == 200
-    _in_group(ans, {"phone": ASHA}, {"phone": BINA})
+    _in_group(ans, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA})
     assert (await _post(ans, "refresh", chat_id=cid)).status_code == 200
     assert await _state(ans, cid) == "waiting"
     bina = next(p for p in (await _seen(ans, cid))["people"] if p["phone"] == BINA)
@@ -459,7 +460,7 @@ async def test_the_list_says_when_mira_waits(ans) -> None:
                          "'revoked', now() + interval '1 second') RETURNING id",
            m=_email("ben"), w=BINA)
     assert await _state(ans, cid) == "waiting"
-    _in_group(ans, {"phone": ASHA}, whole=False)
+    _in_group(ans, {"phone": ASHA, "lid": ASHA_LID}, whole=False)
     await _post(ans, "refresh", chat_id=cid)
     assert await _state(ans, cid) == "waiting"
 
