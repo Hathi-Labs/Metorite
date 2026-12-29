@@ -14,7 +14,9 @@
  *
  * **From a WhatsApp link (WN-9, `proactive_reach.md` §9.4).** The offer waits for
  * the third such visit. Inside the browser of WhatsApp nothing can install, so the
- * toast says how to open the page in Safari or Chrome. It has its own rest.
+ * toast says how to open the page in Safari or Chrome. It has its own rest. In
+ * such a tab the rest starts when the toast shows, because the tab often closes
+ * before the toast does.
  *
  * It says nothing in an installed app, in the browser of another app, or on a
  * desktop.
@@ -32,7 +34,9 @@ import {
   detectPlatform,
   fromNudge,
   inAppBrowser,
+  isNudgeAddress,
   isStandalone,
+  markNudgeTab,
   offerIsDue,
   rememberDismissal,
   storageOf,
@@ -58,10 +62,12 @@ export default function InstallNudge() {
     if (process.env.NEXT_PUBLIC_INSTALL_NUDGE === "off") return;
     const platform = detectPlatform(navigator.userAgent, navigator.maxTouchPoints);
     if (isStandalone(window as never)) return;
+    if (isNudgeAddress(window.location.pathname, window.location.search)) {
+      markNudgeTab(storageOf("sessionStorage"));
+    }
     const inApp = inAppBrowser(navigator.userAgent, navigator.maxTouchPoints);
     if (inApp) {
       const hint = setTimeout(() => {
-        // The page of the link marks the tab after this effect, so ask now.
         if (!fromNudge(storageOf("sessionStorage"))) return;
         if (wasDismissedRecently(storageOf("localStorage"), Date.now(), BROWSER_DISMISS_KEY)) return;
         toastRef.current.show({
@@ -69,8 +75,10 @@ export default function InstallNudge() {
           variant: "success",
           ...COPY.browser[inApp],
           timeout: WINDOW_MS,
-          onClose: () => rememberDismissal(storageOf("localStorage"), Date.now(), BROWSER_DISMISS_KEY),
         });
+        // The member follows the hint and leaves, so nobody closes the toast.
+        // The rest starts when it shows.
+        rememberDismissal(storageOf("localStorage"), Date.now(), BROWSER_DISMISS_KEY);
       }, SHOW_AFTER_MS);
       return () => clearTimeout(hint);
     }
@@ -80,6 +88,10 @@ export default function InstallNudge() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const dismissed = () => rememberDismissal(storageOf("localStorage"), Date.now());
     const due = () => offerIsDue(storageOf("localStorage"), storageOf("sessionStorage"));
+    // A tab from a link often closes with the toast open. "Once" must hold there.
+    const shown = () => {
+      if (fromNudge(storageOf("sessionStorage"))) dismissed();
+    };
 
     if (platform === "ios") {
       timer = setTimeout(() => {
@@ -91,6 +103,7 @@ export default function InstallNudge() {
           timeout: WINDOW_MS,
           onClose: dismissed,
         });
+        shown();
       }, SHOW_AFTER_MS);
       return () => clearTimeout(timer);
     }
@@ -128,6 +141,7 @@ export default function InstallNudge() {
             if (deferred) dismissed();
           },
         });
+        shown();
       }, SHOW_AFTER_MS);
     };
     const onInstalled = () => {

@@ -112,7 +112,7 @@ test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
   test.describe("in Safari", () => {
     test.use({ userAgent: `${IPHONE} Version/18.5 Mobile/15E148 Safari/604.1` });
 
-    test("the third visit shows the install offer, and a close holds it", async ({ page, context }) => {
+    test("the third visit shows the install offer, and it shows once", async ({ page, context }) => {
       test.setTimeout(90_000); // four visits, and each one waits out the 4 s
       const offer = "Tap the Share button, then Add to Home Screen.";
       for (const visit of [1, 2, 3, 4]) {
@@ -124,7 +124,7 @@ test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
         if (visit === 3) {
           await expect(tab.getByText(offer)).toBeVisible({ timeout: 10_000 });
           if (process.env.UX_OUT) await tab.screenshot({ path: `${process.env.UX_OUT}/offer-390.png` });
-          await tab.getByRole("button", { name: /dismiss|close/i }).last().click();
+          // Nobody closes the toast. The tab just closes.
         } else {
           await tab.waitForTimeout(6_000); // the offer waits 4 s
           await expect(tab.getByText(offer)).toHaveCount(0);
@@ -136,6 +136,12 @@ test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
 
   test.describe("inside WhatsApp", () => {
     test.use({ userAgent: `${IPHONE} Mobile/15E148` });
+
+    test("the sign-in says it too, because a member can stop there", async ({ page }) => {
+      await stub(page, []);
+      await page.goto(`/signin?callbackUrl=${encodeURIComponent(`/open?item=${KEY}&org=${ACTIVE_ORG}`)}`);
+      await expect(page.getByText("Tap the menu of this window, then Open in Safari.")).toBeVisible({ timeout: 10_000 });
+    });
 
     test("the first visit says how to open Safari", async ({ page }) => {
       await stub(page, []);

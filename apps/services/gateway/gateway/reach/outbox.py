@@ -68,15 +68,16 @@ _SIGNAL_OF_KEY_SQL = (
     "AND left(encode(sha256(convert_to(s.id, 'UTF8')), 'hex'), 32) = :key LIMIT 1"
 )
 
-#: The first open of a link marks the newest message that holds the item (WN-9).
+#: The first open of a link marks the newest message that holds the link (WN-9).
+#: A brief names more items than it shows, and a template message has no link.
 _MARK_OPENED_SQL = (
     f"UPDATE reach_outbox SET opened_at = now() WHERE organization_id = {_BOUND_ORG} "
     "AND opened_at IS NULL AND id = ("
     f"SELECT o.id FROM reach_outbox o WHERE o.organization_id = {_BOUND_ORG} "
     "AND o.member_email = :m AND o.channel = 'whatsapp' AND o.state = 'sent' "
     "AND o.created_at >= now() - interval '30 days' "
-    "AND EXISTS (SELECT 1 FROM unnest(o.signal_ids) AS s(id) "
-    "WHERE left(encode(sha256(convert_to(s.id, 'UTF8')), 'hex'), 32) = :key) "
+    "AND o.regime IS DISTINCT FROM 'template' "
+    "AND position('item=' || :key IN o.body) > 0 "
     "ORDER BY o.created_at DESC LIMIT 1)"
 )
 

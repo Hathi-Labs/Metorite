@@ -20,7 +20,7 @@ import { Suspense, useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 
-import { markNudgeTab, rememberNudgeVisit, storageOf } from "@/lib/shell/installPrompt";
+import { rememberNudgeVisit, storageOf } from "@/lib/shell/installPrompt";
 
 import { openItem, readLink } from "./lib/openItem";
 
@@ -73,8 +73,6 @@ function OpenItem() {
   const link = readLink(params ?? new URLSearchParams());
   const item = link.kind === "item" ? link.item : null;
   const [view, setView] = useState<View>("opening");
-
-  useEffect(() => markNudgeTab(storageOf("sessionStorage")), []);
 
   useEffect(() => {
     if (item === null) return;

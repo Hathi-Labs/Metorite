@@ -45,22 +45,25 @@ QUIET = NOON - timedelta(days=60)
 
 
 def _nudge(p, member: str, at: datetime, *, org=None, state="sent", channel="whatsapp",
-           opened: bool = False, sid: str = "tasks:x") -> None:
+           opened: bool = False, sid: str = "tasks:x", regime="free_text",
+           body: str = "secret words") -> None:
     with p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, signal_ids, "
-            "dedupe_key, body, state, created_at, sent_at, opened_at) VALUES "
-            "(CAST(:o AS uuid), :m, :ch, 'interrupt', ARRAY[:s], :k, 'secret words', :st, :t, :t, "
+            "dedupe_key, regime, body, state, created_at, sent_at, opened_at) VALUES "
+            "(CAST(:o AS uuid), :m, :ch, 'interrupt', ARRAY[:s], :k, :rg, :b, :st, :t, :t, "
             "CASE WHEN :op THEN CAST(:t AS timestamptz) END)"),
             {"o": org or p.org_b, "m": member, "ch": channel, "s": sid, "k": uuid.uuid4().hex,
-             "st": state, "t": at, "op": opened})
+             "st": state, "t": at, "op": opened, "rg": regime, "b": body})
 
 
 def _used(p, member: str, at: datetime) -> None:
+    """One use at the second *at*. The table keeps the whole minute beside it."""
     with p.admin_engine.begin() as c:
         c.execute(text(
-            "INSERT INTO usage_minute (organization_id, user_id, minute, module) "
-            "SELECT organization_id, id, :t, 'tasks' FROM app_user "
+            "INSERT INTO usage_minute (organization_id, user_id, minute, at, module) "
+            "SELECT organization_id, id, date_trunc('minute', CAST(:t AS timestamptz)), "
+            "CAST(:t AS timestamptz), 'tasks' FROM app_user "
             "WHERE lower(email) = :m AND organization_id = CAST(:o AS uuid)"),
             {"o": p.org_b, "m": member, "t": at})
 
@@ -73,7 +76,7 @@ async def test_the_counts_of_a_day(promoted, seeded):  # noqa: F811
     _nudge(p, ME, NOON, state="failed")
     _nudge(p, ME, NOON, channel="web_push")
     _nudge(p, ME, NOON, org=p.org_a)  # the other company
-    _used(p, ME, NOON + timedelta(minutes=20))
+    _used(p, ME, NOON + timedelta(seconds=40))  # in the minute of the message
     _used(p, OTHER, NOON + timedelta(hours=1))  # before its message
     async with _as_member(p, p.org_b):
         got = await report.nudge_days(p.org_b, 7, now=NOON + timedelta(hours=5))
@@ -88,22 +91,35 @@ async def test_a_day_that_nobody_measured_is_null_and_not_zero(promoted, seeded)
         assert await report.nudge_days(promoted.org_b, 2, now=QUIET) == []
 
 
+async def test_a_measured_day_with_no_use_is_zero(promoted, seeded):  # noqa: F811
+    p, day = promoted, NOON - timedelta(days=20)
+    _used(p, ME, day - timedelta(days=1))
+    _nudge(p, ME, day)
+    async with _as_member(p, p.org_b):
+        got = await report.nudge_days(p.org_b, 1, now=day)
+    assert [r["returned"] for r in got] == [0]
+
+
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811
     p, now = promoted, datetime.now(UTC)
-    _nudge(p, ME, now - timedelta(hours=1), sid="tasks:shared")
-    _nudge(p, OTHER, now - timedelta(minutes=1), sid="tasks:shared")  # the newer one
+    link = f"x\nhttps://a.test/open?item={item_key('tasks:shared')}&org=o"
+    _nudge(p, ME, now - timedelta(hours=1), sid="tasks:shared", body=link)
+    _nudge(p, OTHER, now - timedelta(minutes=1), sid="tasks:shared", body=link)  # the newer one
+    # Two newer messages of the same member that show no link of the item.
+    _nudge(p, ME, now - timedelta(minutes=2), sid="tasks:shared")
+    _nudge(p, ME, now - timedelta(minutes=1), sid="tasks:shared", body=link, regime="template")
 
     def opened() -> dict:
         with p.admin_engine.begin() as c:
-            return dict(c.execute(text(
-                "SELECT member_email, opened_at FROM reach_outbox "
-                "WHERE 'tasks:shared' = ANY(signal_ids)")).all())
+            return {(r[0], r[1] == link, r[2]): r[3] for r in c.execute(text(
+                "SELECT member_email, body, regime, opened_at FROM reach_outbox "
+                "WHERE 'tasks:shared' = ANY(signal_ids)")).all()}
 
     async with _as_member(p, p.org_b):
         await outbox.mark_opened(p.org_b, ME, item_key("tasks:shared"))
         first = opened()
         await outbox.mark_opened(p.org_b, ME, item_key("tasks:shared"))
-    assert first[ME] is not None and first[OTHER] is None
+    assert [k for k, at in first.items() if at] == [(ME, True, "free_text")]
     assert opened() == first
 
 

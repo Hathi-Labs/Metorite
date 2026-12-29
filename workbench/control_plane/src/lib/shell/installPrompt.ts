@@ -72,6 +72,16 @@ export function storageOf(name: "localStorage" | "sessionStorage"): Storage | un
   }
 }
 
+/**
+ * True when the address is the link of a WhatsApp message, or the sign-in that
+ * it led to (`proxy.ts` keeps the link in `callbackUrl`). In the browser of
+ * WhatsApp a member can stop at the sign-in, so the hint must show there too.
+ */
+export function isNudgeAddress(pathname: string, search: string): boolean {
+  if (pathname === "/open") return true;
+  return pathname === "/signin" && (new URLSearchParams(search).get("callbackUrl") ?? "").startsWith("/open?");
+}
+
 /** Mark the tab that a WhatsApp link opened (WN-9), before the item opens. */
 export function markNudgeTab(tab: Pick<Storage, "setItem"> | undefined): void {
   try {

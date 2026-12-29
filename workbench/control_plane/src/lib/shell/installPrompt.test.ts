@@ -11,6 +11,7 @@ import {
   offerIsDue,
   fromNudge,
   inAppBrowser,
+  isNudgeAddress,
   BROWSER_DISMISS_KEY,
   wasDismissedRecently,
 } from "./installPrompt";
@@ -98,6 +99,15 @@ describe("visits from a WhatsApp link (WN-9)", () => {
     const tab = box();
     markNudgeTab(tab);
     expect(offerIsDue(box(), tab)).toBe(false);
+  });
+
+  it("knows the link, and the sign-in that the link led to", () => {
+    const back = `?callbackUrl=${encodeURIComponent("/open?item=a&org=b")}`;
+    expect(isNudgeAddress("/open", "?item=a")).toBe(true);
+    expect(isNudgeAddress("/signin", back)).toBe(true);
+    for (const [path, query] of [["/signin", ""], ["/signin", "?callbackUrl=%2Ftasks"], ["/tasks", back]]) {
+      expect(isNudgeAddress(path, query)).toBe(false);
+    }
   });
 
   it("changes nothing for a tab that no link opened", () => {

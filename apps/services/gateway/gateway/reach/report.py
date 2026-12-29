@@ -9,8 +9,9 @@ module. A day is a calendar day in India, as in the usage totals.
 * ``sent``: the messages that went. ``members``: the members who got one.
 * ``opened``: the messages of that day with a link that the member opened.
 * ``returned``: the members who used Metorite after a message, on the same day.
-  It reads ``usage_minute``, so it is null on a day with no presence row of the
-  company (``USAGE_PRESENCE_ORGS``). Null says "not measured", and never 0.
+  It reads ``usage_minute`` (``USAGE_PRESENCE_ORGS``). It is null when the
+  company has no row on that day and in the 7 days before it. Null says "not
+  measured", and never 0.
 
 Fence: ``tests/unit/test_reach_report_r8.py`` (R8, two organizations).
 """
@@ -27,6 +28,9 @@ from gateway.usage_totals import USAGE_TZ
 
 #: The most days of one report. ``usage_minute`` keeps 30.
 DAYS_MAX = 30
+#: A day counts as measured when somebody of the company used Metorite on it or
+#: in this many days before it. So a day with nudges and no use at all shows 0.
+MEASURED_DAYS = 7
 
 _ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -38,7 +42,7 @@ WITH nudge AS (
      WHERE organization_id = {_ORG} AND channel = 'whatsapp' AND state = 'sent'
        AND sent_at >= CAST(:lo AS timestamptz) AND sent_at < CAST(:hi AS timestamptz)
 ), used AS (
-    SELECT lower(u.email) AS who, max(m.minute) AS last,
+    SELECT lower(u.email) AS who, max(m.at) AS last,
            CAST(m.minute AT TIME ZONE '{USAGE_TZ}' AS date) AS day
       FROM usage_minute m
       JOIN app_user u ON u.id = m.user_id AND u.organization_id = {_ORG}
@@ -48,7 +52,12 @@ WITH nudge AS (
 )
 SELECT n.day, count(*) AS sent, count(DISTINCT n.who) AS members,
        count(n.opened_at) AS opened,
-       CASE WHEN EXISTS (SELECT 1 FROM used x WHERE x.day = n.day)
+       CASE WHEN EXISTS (
+                SELECT 1 FROM usage_minute x
+                 WHERE x.organization_id = {_ORG}
+                   AND x.minute < CAST(n.day + 1 AS timestamp) AT TIME ZONE '{USAGE_TZ}'
+                   AND x.minute >= CAST(n.day - {MEASURED_DAYS} AS timestamp)
+                                   AT TIME ZONE '{USAGE_TZ}')
             THEN count(DISTINCT n.who) FILTER (WHERE used.last > n.sent_at) END AS returned
   FROM nudge n
   LEFT JOIN used ON used.who = n.who AND used.day = n.day
