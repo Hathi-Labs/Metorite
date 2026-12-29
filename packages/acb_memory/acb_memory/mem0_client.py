@@ -104,7 +104,7 @@ _NO_KEY = "replaced-by-acb-memory"
 class _RouterEmbedder:
     """The embedder that Mem0 calls. It takes the place of Mem0's OpenAI one.
 
-    Mem0 calls it on the ``asyncio.to_thread`` thread of ``MemoryClient``, which
+    Mem0 calls it on the thread of ``MemoryClient`` (``routed.in_thread``), which
     holds the run context. ``config`` is the config of the embedder that it
     replaces, because the telemetry of Mem0 reads its size.
 
@@ -150,7 +150,7 @@ class MemoryClient:
     """Thin wrapper around the mem0ai MemoryClient with lazy initialisation.
 
     Thread-safe: the underlying MemoryClient is synchronous and the public
-    API is fully async (wrapped in asyncio.to_thread).
+    API is fully async (wrapped in a thread).
     """
 
     def __init__(self) -> None:
@@ -262,9 +262,11 @@ class MemoryClient:
                     return results.get("results", [])
                 return list(results) if results else []
 
-            # `to_thread` copies the context, so the short limit reaches the embedder.
+            from acb_llm.routed import in_thread
+
+            # The thread copies the context, so the short limit reaches the embedder.
             with search_scope():
-                return await asyncio.to_thread(_sync)
+                return await in_thread(_sync)
         except Exception as exc:  # noqa: BLE001
             note_read_fault("mem0.search", exc)
             _log.warning("mem0.search_error", error=type(exc).__name__)
@@ -299,7 +301,9 @@ class MemoryClient:
             def _sync() -> None:
                 client.add(messages, user_id=user_id, agent_id=agent_id)
 
-            await asyncio.to_thread(_sync)
+            from acb_llm.routed import in_thread
+
+            await in_thread(_sync)
             _log.info("mem0.facts_added", user_id=user_id[:20], msg_count=len(messages))
         except Exception as exc:  # noqa: BLE001
             _log.warning("mem0.add_failed", user_id=user_id[:20], error=str(exc)[:200])
@@ -359,7 +363,10 @@ class MemoryClient:
         if client is None:
             return
         try:
-            await asyncio.to_thread(client.delete, memory_id=memory_id)
+            from acb_llm.routed import in_thread
+
+            # Mem0 embeds in a delete too, to find the rows that name the memory.
+            await in_thread(lambda: client.delete(memory_id=memory_id))
         except Exception as exc:  # noqa: BLE001
             _log.debug("mem0.delete_error", error=str(exc)[:100])
 
@@ -431,7 +438,9 @@ class MemoryClient:
                 f"mem0 delete_scope read {DELETE_SCOPE_MAX_PAGES} pages and the scope "
                 "is not empty")
 
-        return await asyncio.to_thread(_sync)
+        from acb_llm.routed import in_thread
+
+        return await in_thread(_sync)
 
 
 @lru_cache(maxsize=1)

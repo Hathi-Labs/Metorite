@@ -1053,7 +1053,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "second engine.",
     ),
     "packages/acb_auth/acb_auth/access.py": (
-        12,
+        13,
         "reviewed access-resolution sites: `mirror_identity_membership` / "
         "`mirror_membership_status` / `purge_identity_shadow` (write only the "
         "RLS-EXEMPT shadow tables user_identity/org_membership — unbound by "
@@ -1078,7 +1078,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "exists to prevent — measured by WS-36's verifier. Raised 11→12 for "
         "SGN-1's `read_person_row`: it reads the EXEMPT `org_membership` shadow "
         "to find WHICH org holds an address, so it cannot bind one. The "
-        "`app_user` read then runs in `tenant_session(org)`.",
+        "`app_user` read then runs in `tenant_session(org)`. Raised 12→13 for "
+        "task 7058's `active_org_of`: it reads the EXEMPT identity tables to "
+        "find WHICH org the person works in, for the Console to compare. The "
+        "caller can be the LLM-key door, which binds no tenant.",
     ),
     "packages/acb_auth/acb_auth/offboard.py": (
         1,
