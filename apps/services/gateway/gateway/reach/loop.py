@@ -247,14 +247,13 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
             logs = [c for c in cards if not plan.is_request(c)]
-        elif got.reason == "no_consent":
-            # A STOP came between the plan and the send. The member's own
-            # request stays open, and the next pass decides on it alone (WN-1).
+        elif got.reason in ("no_consent", "read_failed"):
+            # A STOP came between the plan and the send, or the read of the yes
+            # failed. The member's own request stays open, and the next pass
+            # decides on it alone (WN-1). The other items close, and My Day
+            # still shows them. An interrupt cannot try again: its outbox key
+            # has no time in it, so the same cards would be a duplicate.
             logs = [c for c in cards if not plan.is_self_request(c)]
-        elif got.reason == "read_failed":
-            # A fault of the database says nothing about the member, so the
-            # next pass tries again (WN-1).
-            logs = []
         await outbox.log(org, member, map(plan.entry, logs), outcome, outbox_id)
     _log.info("reach.message", kind=kind, state=got.state, reason=got.reason,
               items=len(cards))

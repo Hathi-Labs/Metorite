@@ -593,14 +593,16 @@ class TestNoYes:
         rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
         assert rows[mine.signal_id] == ("sent" if sent else "skipped")
 
-    async def test_a_read_that_failed_at_the_send_closes_nothing(self, world):
+    async def test_a_read_that_failed_at_the_send_ends_the_item(self, world):
         await loop.member_pass(ORG, ME)
         world.cards = [approval("approvals:1", "Refund")]
         world.sent.state, world.sent.reason = "failed", "read_failed"
         assert await loop.member_pass(ORG, ME) == "interrupt:failed:read_failed"
-        assert set(world.outbox.log_rows.values()) == {"baseline"}
+        world.sent.state, world.sent.reason = "sent", None
+        assert await loop.member_pass(ORG, ME) == "nothing", "never a stuck duplicate"
+        assert len(world.sent.calls) == 1
 
-    @pytest.mark.parametrize("reason", ["no_consent"])
+    @pytest.mark.parametrize("reason", ["no_consent", "read_failed"])
     async def test_a_stop_after_the_plan_keeps_the_own_request_open(self, world, reason):
         await loop.member_pass(ORG, ME)
         mine, rule = wish("r1", own=True), wish("r2", own=False)

@@ -833,8 +833,9 @@ def said(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Said:
     async def insert(**kw: Any) -> str:
         from gateway.db import current_tenant
 
+        again = any(r["wamid"] == kw["wamid"] for r in s.rows)
         s.rows.append({**kw, "bound": current_tenant()})
-        return "row"
+        return None if again else "row"
 
     async def turn(links: Any, wa_id: str, wamid: str, body: str, **kw: Any) -> None:
         s.turns.append(body)
@@ -919,6 +920,16 @@ def test_a_start_that_turned_nothing_on_says_so(world, said, why) -> None:
         said.phone = "919990000009"
     _post(_message("START"))
     assert world.sent == [(PHONE, START_OFF_TEXT)]
+
+
+def test_an_old_start_that_comes_again_after_a_stop_is_silent(world, said) -> None:
+    _post(_message("START", wamid="wamid.old"))
+    _post(_message("STOP"))
+    said.start_yes = False
+    inbound._CONSENT_SENT.clear()  # a restart of the gateway
+    inbound._HANDLED.clear()
+    _post(_message("START", wamid="wamid.old"))
+    assert world.sent == [(PHONE, START_TEXT), (PHONE, STOP_TEXT)]
 
 
 def test_a_person_who_left_can_stop_and_cannot_start(world, said) -> None:

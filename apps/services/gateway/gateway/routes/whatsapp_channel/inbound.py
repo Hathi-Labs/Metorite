@@ -615,11 +615,15 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
         org = str(current["organization_id"])
         token = bind_tenant(org)
         try:
-            await bot_run._insert(
+            new = await bot_run._insert(
                 org=org, email=str(current["member_email"]).strip().lower(), wa_id=wa_id,
                 wamid=wamid, direction="in", state="replied", session_id=None)
         finally:
             release_tenant(token)
+        if new is None and reply is not None and reply.text == REPLY_START_OFF:
+            # Meta sent an old START again, maybe after a STOP. The member has
+            # the answer to it, so "not on, send START" would only confuse.
+            return None
     return reply
 
 
