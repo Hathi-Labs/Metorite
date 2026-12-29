@@ -3788,7 +3788,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - A member who saves a NEW draft again after that error can get a second draft at the provider. Before, a full pool refused the save ahead of the provider call. Now the store takes its own connection after that call, so this error can come after the write.
 - When the access of the member ends during the provider call, the row is stored, because the write happened. When the mailbox goes away, no row stays.
 
-**What changed in the order.** A 404 of the draft and a 422 of its text or its files now come before the sign-in. So they win over a 401. A 404 of the draft also comes before a 422 of its files. A failed save now stores a rotated token.
+**What changed in the order.** A 404 of the draft and a 422 of its text or its files now come before the sign-in. So they win over a 401. A 404 of the draft, or of the mail that a reply answers, also comes before a 422 of the files. A failed save now stores a rotated token.
 
 **Slice 4b accepts when.** The tests are in `tests/unit/test_email_draft_save_no_session_r8.py`.
 

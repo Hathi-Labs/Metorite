@@ -225,11 +225,17 @@ async def test_a_failed_read_falls_back_to_the_rule_of_task_4965() -> None:
 
 
 async def test_the_draft_send_names_the_parent_not_the_key() -> None:
+    from gateway.routes.email.automation import drafting
+
     src = (ROOT / "apps/services/gateway/gateway/routes/email/automation/"
            "drafting.py").read_text(encoding="utf-8")
     assert 'drow.thread_refs[-1] if getattr(drow, "thread_refs", None)' in src
     # Verify D3: the IMAP draft update names the parent of the old draft.
-    assert "reply_to_message_id=(refs[-1] if refs else None)" in src
+    # EM-T4a-4 slice 4b: both update paths name it through ``_last_ref``.
+    assert "return refs[-1] if isinstance(refs, list) and refs else None" in src
+    assert "reply_to_message_id=await parent()," in src
+    assert drafting._last_ref(["<root@x>", "<P@x>"]) == "<P@x>"
+    assert drafting._last_ref(None) is None and drafting._last_ref([]) is None
 
 
 def test_thread_refs_is_not_counted_by_the_storage_meter() -> None:

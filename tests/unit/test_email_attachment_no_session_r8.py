@@ -46,8 +46,8 @@ from gateway.routes.email.transport import imap_files, messages
 from gateway.routes.email.transport import send as snd
 from sqlalchemy import text
 
-from tests.unit._attachment_provider import put_saver
 from tests.unit import _miq_mail_files as h
+from tests.unit._attachment_provider import put_saver
 from tests.unit.test_email_attachment_cache_tenancy import _BytesRedis
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
