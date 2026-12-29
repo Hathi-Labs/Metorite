@@ -751,15 +751,16 @@ register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP
 #: The kinds of the source.
 MAIL_NOTICE_KINDS = frozenset({"email_notify"})
 #: What each reason says to the member, by the key of ``notify_flag.REASONS``.
-#: Fixed words: no text of the mail and no text of a model goes in.
+#: Fixed words: no text of the mail and no text of a model goes in. Short,
+#: because a folded reason comes last in a row of one line.
 NOTICE_REASON_WORDS: dict[str, str] = {
-    "someone_waits": "Somebody waits for you.",
-    "deadline": "A time limit ends soon.",
+    "someone_waits": "Someone waits.",
+    "deadline": "A deadline is near.",
     "money": "Money is at risk.",
-    "unhappy_customer": "A customer is not happy.",
-    "approval": "It asks for your approval.",
+    "unhappy_customer": "A customer is unhappy.",
+    "approval": "It needs your approval.",
     "meeting_changed": "A meeting changed.",
-    "account_security": "An account may be at risk.",
+    "account_security": "An account is at risk.",
 }
 
 

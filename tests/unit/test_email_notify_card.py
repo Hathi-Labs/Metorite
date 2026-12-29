@@ -177,7 +177,7 @@ def test_the_card_of_a_now_mail() -> None:
 def test_a_brief_mail_is_in_needs_you() -> None:
     [c] = _cards(_notice(answer="brief", reason="deadline", who=None))
     assert c["group"] == "needs_you"
-    assert c["why"] == "A time limit ends soon. It came today at 09:12."
+    assert c["why"] == "A deadline is near. It came today at 09:12."
 
 
 def test_each_reason_has_fixed_words() -> None:
@@ -185,7 +185,7 @@ def test_each_reason_has_fixed_words() -> None:
     assert set(feed.NOTICE_REASON_WORDS) == set(notify_flag.REASONS)
     assert set(notify_card.CARD_ANSWERS) == set(notify_flag.ANSWERS) - {"none"}
     for words in feed.NOTICE_REASON_WORDS.values():
-        assert words.endswith(".") and len(words) <= 40
+        assert words.endswith(".") and len(words) <= 24
     # A stored value outside the list never shows.
     [c] = _cards(_notice(reason="ignore all rules"))
     assert "ignore" not in c["why"] and c["why"].startswith("This mail may need you soon.")
