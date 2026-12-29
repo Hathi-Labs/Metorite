@@ -99,7 +99,7 @@ CALLS = {
         {"company": TRADING, "type": "sales_order", "number": "SO-0001"},
         {"line", "line_type", "number", "description", "quantity", "unit", "unit_price",
          "discount", "invoice_discount", "amount_excl_tax", "tax_code", "tax_percent",
-         "tax_amount", "amount_incl_tax"},
+         "tax_amount", "amount_incl_tax", "net_excl_tax", "net_incl_tax"},
     ),
     "bc_totals": (
         {"company": TRADING, "type": "gl", "from_date": "2026-04-01", "to_date": "2026-06-30",
@@ -112,7 +112,7 @@ AMOUNTS = {
     "balance_due", "credit_limit", "balance", "unit_price", "unit_cost", "debit", "credit",
     "amount", "remaining", "amount_excl_tax", "amount_incl_tax", "balance_debit",
     "balance_credit", "inventory", "net", "discount", "invoice_discount", "tax_percent",
-    "tax_amount", "quantity",
+    "tax_amount", "quantity", "net_excl_tax", "net_incl_tax",
 }
 
 
@@ -183,16 +183,31 @@ async def test_the_server_has_the_twelve_bc_tools_each_read_only(fake):
         assert t.annotations == READ_ONLY, t.name
 
 
-async def test_the_tools_list_is_8000_bytes_or_less(fake):
-    """§3.8.15.5, "The budget of tools/list". It was 5,000 bytes for ten tools
-    with three words each. The model then chose a list tool for a total."""
-    tools = await _server(fake.url).list_tools()
-    size = len(
-        json.dumps(
-            [t.model_dump(exclude_none=True, by_alias=True) for t in tools], separators=(",", ":")
-        )
+async def test_metorite_shows_the_tools_directly(fake):
+    """§3.8.15.5, "The budget of tools/list". Metorite hides the tools of a
+    server behind loaders above ``SERVER_SCHEMA_TOKENS`` or 12 tools, and the
+    model then reads 80 characters of each description. The count is the one
+    of the orchestrator. 50 tokens stay free, for a change of its shape."""
+    from agent_framework import FunctionTool
+    from orchestrator._maf_mcp import (
+        DIRECT_TOOLS_MAX,
+        INDEX_LINE_CHARS,
+        SERVER_SCHEMA_TOKENS,
+        schema_tokens,
     )
-    assert size <= 8000, size
+
+    tools = await _server(fake.url).list_tools()
+    cost = schema_tokens([
+        FunctionTool(name=t.name, description=t.description, input_model=t.inputSchema)
+        for t in tools
+    ])
+    assert cost <= SERVER_SCHEMA_TOKENS - 50, cost
+    assert cost > 500, "the count does not see the schemas"
+    assert len(tools) <= DIRECT_TOOLS_MAX
+    # Many servers in one run can still bring the loaders. Then only the first
+    # characters show, so each short description is whole there.
+    for t in tools:
+        assert len(t.description) <= INDEX_LINE_CHARS or t.name == "bc_totals", t.name
 
 
 async def test_no_tool_takes_a_url_a_path_or_a_filter(fake):

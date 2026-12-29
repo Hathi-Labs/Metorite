@@ -248,12 +248,14 @@ def _row_count(result: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def compact_schemas(mcp: FastMCP) -> None:
+def compact_schemas(mcp: FastMCP, null_defaults: bool = True) -> None:
     """Keep the tools/list answer small (brief section 6.4 rule 8).
 
     Pydantic adds a ``title`` to each input and wraps an optional input in
     ``anyOf`` with null. Neither tells the agent anything. An optional input
-    keeps its default of null and stays out of ``required``.
+    keeps its default of null and stays out of ``required``. With
+    *null_defaults* false that default goes too, because ``required`` already
+    says that the input is optional.
     """
     for tool in mcp._tool_manager.list_tools():
         schema = tool.parameters
@@ -264,3 +266,5 @@ def compact_schemas(mcp: FastMCP) -> None:
             if kinds:
                 # A list input keeps its ``items`` too.
                 prop.update(next(k for k in kinds if k.get("type") != "null"))
+            if not null_defaults and prop.get("default", 0) is None:
+                del prop["default"]

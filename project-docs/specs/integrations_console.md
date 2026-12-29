@@ -1868,7 +1868,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A `query` is 100 characters at most and matches a name or a number.
 - Each answer is compact JSON with `company`, `rows`, `count` and `more`.
 - An amount is a decimal as text with its currency code, never a float.
-- One answer is 20,000 bytes at most (`MAX_ANSWER_BYTES`). `tools/list` for all tools is 8,000 bytes at most (see "The budget of tools/list").
+- One answer is 20,000 bytes at most (`MAX_ANSWER_BYTES`). `tools/list` for all tools is 1,450 tokens at most (see "The budget of tools/list").
 
 | Tool | Inputs | Reads | Filter | Rows | Output of each row |
 |---|---|---|---|---|---|
@@ -1882,7 +1882,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | `bc_sales_documents` | `company`, `type` (`order`, `invoice` or `credit_memo`), and `from_date` with `to_date`, or `number`. Optional: `customer`, `after` | API `salesOrders`, `salesInvoices` or `salesCreditMemos` | The document date in the range, `number eq '<n>'`, and `customerNumber` | 200 | `number`, `date`, `customer_number`, `customer_name`, `status`, `amount_excl_tax`, `amount_incl_tax`, `currency`. An invoice adds `due_date` and `remaining` |
 | `bc_vendor_documents` | `company`, `type` (`order`, `invoice` or `credit_memo`), and `from_date` with `to_date`, or `number`. Optional: `vendor`, `after` | API `purchaseOrders`, `purchaseInvoices` or `purchaseCreditMemos` | The document date in the range, `number eq '<n>'`, and `vendorNumber` | 200 | `number`, `date`, `vendor_number`, `vendor_name`, `status`, `amount_excl_tax`, `amount_incl_tax`, `currency` |
 | `bc_balance_at_date` | `company`, `date`, `account` (optional) | API `trialBalances` | `dateFilter` at `<date>`, and `number eq '<a>'`. The operator, `eq` or `le`, is to confirm with the recorder | 200 | `account`, `name`, `account_type`, `balance_debit`, `balance_credit`. With no `account`, the rows are the trial balance at that date |
-| `bc_document_lines` | `company`, `type` (`sales_order`, `sales_invoice`, `sales_credit_memo`, `purchase_order`, `purchase_invoice` or `purchase_credit_memo`), `number`, `after` | API: the document, then `<documents>(<id>)/<document>Lines` | `number eq '<n>'` | All lines | `line`, `line_type`, `number`, `description`, `quantity`, `unit`, `unit_price`, `discount`, `invoice_discount`, `amount_excl_tax`, `tax_code`, `tax_percent`, `tax_amount`, `amount_incl_tax`. The answer also has `status` and `currency` |
+| `bc_document_lines` | `company`, `type` (`sales_order`, `sales_invoice`, `sales_credit_memo`, `purchase_order`, `purchase_invoice` or `purchase_credit_memo`), `number`, `after` | API: the document, then `<documents>(<id>)/<document>Lines` | `number eq '<n>'` | All lines | `line`, `line_type`, `number`, `description`, `quantity`, `unit`, `unit_price`, `discount`, `invoice_discount`, `amount_excl_tax`, `tax_code`, `tax_percent`, `tax_amount`, `amount_incl_tax`, `net_excl_tax`, `net_incl_tax`. The answer also has `status` and `currency` |
 | `bc_totals` | `company`, `type` (the six types above, or `gl`), `from_date`, `to_date`, `party` (optional), `accounts` (only with `gl`) | The API entity of the type | The date in the range, the party, or the accounts | All rows, see "The totals" | Documents: `currency`, `documents`, `amount_excl_tax`, `amount_incl_tax`, `by_status`. G/L: `account`, `entries`, `debit`, `credit`, `net` |
 
 - **Read in the API v2.0 list (2026-12-08), to confirm with the recorder.** The list of resource types holds `company`, `customer`, `vendor`, `item`, `generalLedgerEntry`, `itemLedgerEntry`, `trialBalance`, the sales and the vendor documents, and `agedAccountsReceivable`. It has no resource type for customer or vendor ledger entries. So those two tools read OData V4 pages. The entity set names, such as `trialBalances` and `agedAccountsReceivables`, come from a recorded `$metadata`.
@@ -1902,7 +1902,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | `cut_by` | `size`: the rows did not fit in 20,000 bytes. `pages`: the reader stopped at 200 rows or at its page limit. `limit`: a list tool stopped at its own `limit`. `time`: a total passed the deadline |
 | `kept` | The number of rows in this answer |
 | `next_after` | The `after` of the next call, with the same other inputs. Only the tools with `after` give it |
-| `hint` | One sentence with the next step, for a tool with no `after` |
+| `hint` | One sentence with the next step |
 
 **The cursor (BC-FIX R1).** Each range tool sorts by one key and continues with `gt` on that key.
 
@@ -1911,7 +1911,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - Two documents can have one number, such as a draft and a posted invoice. A cut never stands between two rows with one key.
 - A row at the cursor in the next answer means that BC did not apply it. The call then fails with `bc_unreadable`, and the list never repeats in silence.
 - Rows out of order mean that BC did not sort. The call then also fails with `bc_unreadable`, because a cut would lose rows in silence. Two entry numbers compare as numbers.
-- Two document numbers compare only when they differ in digits alone, such as `SO-0009` and `SO-0010`. For other pairs the collation of the database decides, and the program cannot check them.
+- Document numbers compare inside one series: the numbers that differ in digits alone, such as `SO-0009` and `SO-0010`. The collation of the database decides the order of two series, and the program cannot check it.
 - One number on more rows than one answer holds has no cursor. The answer then has `next_after: null` and a `hint`.
 - `$orderby` and `gt` on `number` are to confirm with the recorder. Microsoft shows `gt` on a number field only.
 
@@ -1922,7 +1922,15 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A row with no amount, a row with no `id` or a row that comes twice gives `bc_unreadable`.
 - Each document currency has its own row. A blank currency code is the local currency. When BC does not give that code, a `note` says that two rows can be one currency.
 - The main amounts count each status, drafts and canceled documents too. `by_status` splits each row. The chat can then say which documents it counted.
-- `net` of a G/L account is debit minus credit. An account with no entry in the range has `entries: 0`.
+- `net` of a G/L account is debit minus credit. An account with no entry in the range has `entries: 0`, and a `note` names it. BC posts nothing to a heading or total account, so its zero is not an answer.
+- A `party` with no document gives a `note`: the input is a number, not a name.
+- `date_field` names the BC date of the range. An invoice counts by `invoiceDate`, and a G/L entry by `postingDate`. So the two can differ at the end of a month.
+- A total of invoices does not subtract the credit memos. They are a type of their own.
+- One call sends 100 requests at most, one after the other. The limit of 60 calls a minute does not limit scans that run at the same time.
+
+**The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
+
+**A blank input (BC-FIX R1).** An input with only spaces is refused. It never means all accounts or all customers.
 
 **GST and TDS (BC-FIX R1).** The API v2.0 pages of Microsoft for the six line types, read on 2026-12-29, hold `taxCode`, `taxPercent`, `totalTaxAmount` and `amountIncludingTax`. They hold no field for GST (CGST, SGST, IGST), TDS or TCS. The document pages hold none either.
 
@@ -1931,7 +1939,14 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A posted document posts its GST and its TDS to G/L accounts. `bc_gl_entries` with `document_no` shows those entries, and `bc_totals` with `gl` adds the tax accounts for a range.
 - OData V4 pages 25 and 29 hold no GST or TDS field that this plan knows. A tax page needs a web service that the BC admin publishes, and that is a later slice.
 
-**The budget of tools/list (BC-FIX R1).** It was 5,000 bytes for ten tools with descriptions of three to six words. It is 8,000 bytes for twelve tools. The reason: the short words did not say which question a tool answers, so the chat used a list tool for a total. Fence: `test_bc_tools.py`.
+**The budget of tools/list (BC-FIX R1).** All schemas of the twelve tools cost 1,450 tokens at most, with the count of the orchestrator. The old limit was 5,000 bytes.
+
+- The reason: Metorite shows the tools of a server directly only with 12 tools or fewer and 1,500 tokens or fewer (`agent_architecture.md` items 23 and 24). Above that, the model sees loaders and 80 characters of each description.
+- 50 tokens stay free, for a change of the shape that Metorite counts.
+- Each description says in its first 80 characters which question the tool answers. A list tool names `bc_totals` there.
+- An input with a clear name has no description. A wrong date gets a sentence with the right form, and a cut answer says how to go on.
+- A thirteenth tool ends the direct view. So a new question goes into a tool that exists.
+- Fence: `test_metorite_shows_the_tools_directly` in `test_bc_tools.py`.
 
 ##### 3.8.15.6 The Connectors type (BC-OP-4a and BC-OP-4b)
 
@@ -2008,7 +2023,7 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 |---|---|---|---|---|---|---|---|
 | BC-OP-1 | 5604 | LOW | This section | `integrations_console.md`, `INDEX.md` | The spec audit passes the seven points of `work_plan.md` §1 | `ste-lint.mjs` | None |
 | BC-OP-2 | 5605 | HIGH | The reader: URLs, paging, timeouts, retries, errors, the mode detect, the sign-in modes, TLS and the credential stores. The `bc_enabled` rule of `validate`. The fake BC server and the SYNTHETIC fixtures | `tally_bridge/bc/reader/`, `tally_bridge/bc/credentials.py`, `tests/unit/bc_fake_server.py`, `apps/connectors/tally_bridge/fixtures/bc/`, the BC-OP-2 rows of the shared files | Each rule of §3.8.15.2 to §3.8.15.4 has a passing case against the fake. A pin that does not match sends no `Authorization` header. No log line, body or file outside `bc.bin` holds the key. A filter for the customer `O'Brien & Co` reaches the fake as `'O''Brien & Co'`, URL-encoded, and finds that row. `validate` refuses the BC kind while `bc_enabled` is off | `test_bc_fake_server.py`, `test_bc_reader.py`, `test_bc_reader_auth.py`, `test_bc_credentials.py`, `test_bc_settings.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
-| BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/bc/tools/guard.py`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less (8,000 since BC-FIX R1). Each Tally tool test still passes. The fence of BC-D8 fails on a `pick_company`, `day_range` or `CALL_CODE` in `bc/tools/` | `test_bc_tools.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
+| BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/bc/tools/guard.py`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less (a token budget since BC-FIX R1). Each Tally tool test still passes. The fence of BC-D8 fails on a `pick_company`, `day_range` or `CALL_CODE` in `bc/tools/` | `test_bc_tools.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-4a | 5607 | HIGH | The Metorite side: the migration, `CONNECTOR_KINDS`, the flag, the four gate sites and the console words | The BC-OP-4a rows of the shared files | The approve writes a `business-central` row for an org on `BC_CONNECTOR_ORGS`. An org off it, with a stored BC row, gets no BC row in the run read, none in the meta read, and `OutboundRefused` at `client_for`. An `McpServer` that `_maf_servers` builds from a BC `StoredServer` also gets `OutboundRefused` at `client_for` for such an org. A refused lookup or approve answers 404, calls no `record_miss` and keeps the record. The R8 suite proves that each value of `CONNECTOR_KINDS` passes the CHECK, and that an unknown kind fails. The console shows "Business Central (on-premises)". Captures in light and dark mode | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_list.py`, `test_flag_registry.py`, the three vitest files | `BC_CONNECTOR_ORGS` |
 | BC-OP-4b | 5609 | HIGH | The program side: the BC entry of the plug-in registry of CONN-2 (task 5628, §3.8.16), the setup kind step with Test connection, and `setup/bc_routes.py`. `_serve`, the pair kind and the tray words read the registry, which CONN-2 builds first. It starts after CONN-2 (task 5628) merges. The kind step hides each kind that `catalog.offered` does not hold on this system, so macOS shows no Tally (CONN-D4) | `tally_bridge/setup/bc_routes.py`, the BC-OP-4b rows of the shared files | A program with `kind = business-central` pairs against the fake link and sends that kind. Its poll sends the BC state in `tally`. The setup steps of §3.8.15.6 pass against the fake BC. No setup answer holds the key | `test_bc_setup.py`, `test_tally_bridge_link.py`, `test_tally_bridge_tray.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-5 | 5608 | STANDARD | The recorder, its scrub and its replay, and the recorded suite. It captures each fact of §3.8.15.8 | `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/recorded/` | The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file through the fake. Each BC tool answers its shape against each recorded fixture, and the suite skips with a reason while none exists | `test_bc_fixtures.py`, `test_bc_recorded.py` | None |
@@ -2303,7 +2318,7 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 - **Limit of the warning.** A build with no packed default checks the label only. So it does NOT warn for a host such as `aroh.attacker.com`. A release build from the installer workflow packs a default, and it warns there when the shown brand is the build brand. When the `BRAND` setting differs from the build brand, the program checks the label only. The person must read the host on the screen.
 - A long host wraps on the code card, so its end stays visible. A dot at the end of a host changes nothing.
 - The warning never blocks. A test box uses another host.
-- The version has one source, `tally_bridge/__init__.py`. It is now 0.1.1.
+- The version has one source, `tally_bridge/__init__.py`. It was 0.1.1 in this slice. BC-FIX R1 makes it 0.2.0.
 - A pin names the published asset of one version. `dist-json` and `pin` refuse that version with another SHA-256. They compare one kind of file only. The pins hold the Windows `.exe`, so a macOS `.pkg` of that version still builds.
 - The pins stay at 0.1.0. A later publish run makes the 0.1.1 asset and the new pin.
 

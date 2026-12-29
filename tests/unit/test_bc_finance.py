@@ -59,7 +59,7 @@ async def _read_on(server, tool: str, args: dict, key: str) -> tuple[list, list[
             assert not {"cut_by", "kept", "next_after", "hint"} & set(body)
             return keys, answers
         assert body["kept"] == body["count"] == len(body["rows"]) > 0
-        assert body["next_after"] == body["rows"][-1][key]
+        assert body["next_after"] == body["rows"][-1][key] and body["hint"] == bc_server.GO_ON
         after = body["next_after"]
     raise AssertionError("the list did not end")
 
@@ -134,11 +134,16 @@ async def test_more_than_20_accounts_are_refused(fake):
     assert fake.seen == []
 
 
-async def test_a_blank_account_is_not_all_accounts(fake):
-    args = {**SPRING, "accounts": [" "]}
-    assert _err(await _call(_server(fake.url), "bc_gl_entries", args)) == (
-        "Write each account number, or leave accounts out."
-    )
+@pytest.mark.parametrize("tool,args", [
+    ("bc_gl_entries", {"accounts": [" "]}),
+    ("bc_gl_entries", {"accounts": [""]}),
+    ("bc_gl_entries", {"account": " "}),
+    ("bc_totals", {"type": "sales_order", "party": " "}),
+    ("bc_sales_documents", {"type": "order", "customer": " "}),
+    ("bc_sales_documents", {"type": "order", "number": " "}),
+])
+async def test_a_blank_input_never_means_all(fake, tool, args):
+    assert _err(await _call(_server(fake.url), tool, {**SPRING, **args})) == bc_server.BLANK
     assert fake.seen == []
 
 
@@ -238,14 +243,31 @@ async def test_a_server_that_does_not_sort_is_an_error_and_loses_no_row(busy, to
     assert text == "Business Central sent an answer that the program cannot read."
 
 
-@pytest.mark.parametrize("first,then,wrong", [
-    (10, 9, True), (9, 10, False), (9, 9, False),
-    ("SO-0010", "SO-0009", True), ("SO-0009", "so-0010", False), ("A-1", "A-1", False),
+@pytest.mark.parametrize("keys,good", [
+    ([10, 9], False), ([9, 10], True), ([9, 9], True), ([None, 9, None], True),
+    (["SO-0010", "SO-0009"], False), (["SO-0009", "so-0010"], True), (["A-1", "A-1"], True),
+    # A number of another series between the two hides nothing.
+    (["SO-0010", "PO-0001", "SO-0009"], False),
     # The collation of the database decides these, so they are never an error.
-    ("SO-9", "SO-10", False), ("SO-10", "SO-9", False), ("B-1", "A-1", False), (5, "A", False),
+    (["SO-9", "SO-10"], True), (["SO-10", "SO-9"], True), (["B-1", "A-1"], True), ([5, "A"], True),
 ])
-def test_only_an_order_that_no_server_can_have_is_wrong(first, then, wrong):
-    assert bc_server._out_of_order(first, then) is wrong
+def test_only_an_order_that_no_server_can_have_is_wrong(keys, good):
+    assert bc_server._in_order(keys) is good
+
+
+async def test_the_first_row_past_the_cap_is_in_the_order_check(fake):
+    row = fake.api_rows["salesOrders"]["value"][0]
+    fake.api_rows["salesOrders"]["value"] = [
+        {**row, "id": f"00000000-0000-4000-8000-{i:012d}", "number": n}
+        for i, n in enumerate(["A-2", "A-3", "A-1"])
+    ]
+    real = fake._list
+    fake._list = lambda request, rows, query, *more: real(
+        request, rows, {k: v for k, v in query.items() if k != "$orderby"}, *more
+    )
+    args = {**SPRING, "type": "order"}
+    text = _err(await _call(_server(fake.url, max_rows=2), "bc_sales_documents", args))
+    assert text == "Business Central sent an answer that the program cannot read."
 
 
 async def test_one_number_that_fills_the_answer_says_what_to_do(busy):
@@ -279,6 +301,7 @@ async def test_the_total_of_500_orders_is_exact(busy):
     body = _ok(result)
     count, excl, incl = day.order_total()
     assert body["complete"] is True and body["more"] is False and body["rows_read"] == 500
+    assert body["date_field"] == "orderDate" and "note" not in body
     (row,) = body["rows"]  # a blank currency code and INR are one currency
     assert (row["currency"], row["documents"]) == ("INR", count)
     assert (row["amount_excl_tax"], row["amount_incl_tax"]) == (excl, incl)
@@ -353,6 +376,15 @@ async def test_the_totals_of_gl_accounts(busy):
         "13100": day.account_total("13100"),
         "99999": (0, "0.00", "0.00", "0.00"),
     }
+    # A heading account or a wrong number must not read as an exact zero.
+    assert "No entry was posted to: 99999." in body["note"]
+    assert body["date_field"] == "postingDate"
+
+
+async def test_a_party_with_no_document_says_that_it_is_a_number(busy):
+    args = {**ON_DAY, "type": "sales_order", "party": "SYNTHETIC Customer 3"}
+    body = _ok(await _call(_server(busy.url), "bc_totals", args))
+    assert body["rows"] == [] and "not a name" in body["note"]
 
 
 async def test_no_document_in_the_range_is_a_complete_answer_with_no_row(fake):
@@ -471,6 +503,24 @@ async def test_a_draft_and_a_posted_invoice_with_one_number_give_the_posted_line
     held[0]["status"] = "Paid"
     text = _err(await _call(_server(fake.url), "bc_document_lines", args))
     assert text.startswith("More than one sales invoice has the number")
+
+
+async def test_a_line_that_comes_twice_is_an_error(fake):
+    held = fake.api_rows["salesOrderLines"]["value"]
+    held.append(dict(held[0]))
+    args = {"company": TRADING, "type": "sales_order", "number": "SO-0001"}
+    text = _err(await _call(_server(fake.url), "bc_document_lines", args))
+    assert text == "Business Central sent an answer that the program cannot read."
+
+
+async def test_the_net_amounts_of_the_lines_are_after_the_invoice_discount(fake):
+    held = fake.api_rows["salesOrderLines"]["value"]
+    held[0] = {**held[0], "invoiceDiscountAllocation": 4, "netAmount": 36,
+               "netAmountIncludingTax": 42.48}
+    args = {"company": TRADING, "type": "sales_order", "number": "SO-0001"}
+    row = _ok(await _call(_server(fake.url), "bc_document_lines", args))["rows"][1]
+    assert (row["amount_excl_tax"], row["invoice_discount"]) == ("40.00", "4.00")
+    assert (row["net_excl_tax"], row["net_incl_tax"]) == ("36.00", "42.48")
 
 
 async def test_the_lines_of_a_long_document_go_on(fake):

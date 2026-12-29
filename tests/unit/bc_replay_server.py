@@ -111,7 +111,7 @@ async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, An
 
     The scrub gives each number other digits, so the order of the rows is gone.
     The order check ran in the recording itself, and the replay leaves it out."""
-    in_order, bc_server._out_of_order = bc_server._out_of_order, lambda first, then: False
+    in_order, bc_server._in_order = bc_server._in_order, lambda keys: True
     fake = ReplayBc().use(folder, label)
     fake.start()
     try:
@@ -132,5 +132,5 @@ async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, An
             out.append((call, code, answer))
         return out
     finally:
-        bc_server._out_of_order = in_order
+        bc_server._in_order = in_order
         fake.stop()
