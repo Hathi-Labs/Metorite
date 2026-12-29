@@ -1,0 +1,1039 @@
+{
+ "shareNew": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "priya@kiteandco.example",
+     "name": "Priya Nair",
+     "has_studio": true,
+     "guest": false,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "shared": false,
+     "opens": null,
+     "gets": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "921df9686b0c9156991e70cbc7a2a51dee588c08889467ed1f1a9e27ab8ac814",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "priya@kiteandco.example",
+       "name": "Priya Nair",
+       "has_studio": true,
+       "guest": false,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "shared": false,
+       "opens": null,
+       "gets": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "nobody": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [],
+   "share_hash": null,
+   "asked": [
+    {
+     "position": 1,
+     "result": "none",
+     "people": [],
+     "people_more": 0,
+     "message": "No active member of your organization matches."
+    }
+   ]
+  }
+ },
+ "noStudio": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "vikram@kiteandco.example",
+     "name": "Vikram Das",
+     "has_studio": false,
+     "guest": false,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "shared": false,
+     "opens": null,
+     "gets": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "815bbfa5410e5229eb8b5343ac35117a13f4bcfa1e351574637291275f643503",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "vikram@kiteandco.example",
+       "name": "Vikram Das",
+       "has_studio": false,
+       "guest": false,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "shared": false,
+       "opens": null,
+       "gets": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "guest": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "neha@kiteandco.example",
+     "name": "Neha Kulkarni",
+     "has_studio": false,
+     "guest": true,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "shared": false,
+     "opens": null,
+     "gets": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "7158ea27d22b64e5fcc2c266c0e58fa72dc27d2f939a8b386dfcee4b3e3854a6",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "neha@kiteandco.example",
+       "name": "Neha Kulkarni",
+       "has_studio": false,
+       "guest": true,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "shared": false,
+       "opens": null,
+       "gets": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "shared": {
+  "status": 200,
+  "body": {
+   "people": [
+    "rohan@kiteandco.example"
+   ]
+  }
+ },
+ "moved": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "consent_changed",
+    "message": "The app or a person changed after you checked this share, so nothing was shared. Check it again, then share it."
+   }
+  }
+ },
+ "versionMoved": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "version_changed",
+    "message": "The app or a person changed after you checked this share, so nothing was shared. Check it again, then share it.",
+    "live_version": 1
+   }
+  }
+ },
+ "already": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "has_studio": true,
+     "guest": false,
+     "roles": [
+      "accountant",
+      "manager"
+     ],
+     "can_save": true,
+     "can_delete": true,
+     "shared": true,
+     "opens": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     },
+     "gets": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "ab24b3f47318511cff960b4505d88bd6c128636163ea2290f426345488950098",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "rohan@kiteandco.example",
+       "name": "Rohan Mehta",
+       "has_studio": true,
+       "guest": false,
+       "roles": [
+        "accountant",
+        "manager"
+       ],
+       "can_save": true,
+       "can_delete": true,
+       "shared": true,
+       "opens": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       },
+       "gets": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "shareRole": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "share",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "meera@kiteandco.example",
+     "name": "Meera Shah",
+     "has_studio": true,
+     "guest": false,
+     "roles": [
+      "accountant"
+     ],
+     "can_save": false,
+     "can_delete": false,
+     "shared": false,
+     "opens": null,
+     "gets": {
+      "through": "share",
+      "team": null,
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "62e204004ad68ff790dd6c950daa309d634484b4420c945060cfd5f612ee6a41",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "meera@kiteandco.example",
+       "name": "Meera Shah",
+       "has_studio": true,
+       "guest": false,
+       "roles": [
+        "accountant"
+       ],
+       "can_save": false,
+       "can_delete": false,
+       "shared": false,
+       "opens": null,
+       "gets": {
+        "through": "share",
+        "team": null,
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "unshareRole": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "unshare",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "has_studio": true,
+     "guest": false,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+     "active": true,
+     "keeps": null,
+     "named_role": true,
+     "roles_lost": [
+      "accountant",
+      "manager"
+     ],
+     "roles_back": [
+      "accountant"
+     ]
+    }
+   ],
+   "share_hash": "0dcec3ad8fac8a741042b94e537d7c96990425bf57d22bb6fbdd845c57726a3b",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "rohan@kiteandco.example",
+       "name": "Rohan Mehta",
+       "has_studio": true,
+       "guest": false,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+       "active": true,
+       "keeps": null,
+       "named_role": true,
+       "roles_lost": [
+        "accountant",
+        "manager"
+       ],
+       "roles_back": [
+        "accountant"
+       ]
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "people": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "live_version": 1,
+   "paused": false,
+   "words": [
+    "Karthik Iyer and Rohan Mehta can use this app.",
+    "Vikram Das has a share, but cannot open it without AI Studio."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    }
+   ],
+   "installs_more": 0,
+   "people": [
+    {
+     "user_id": "b98679bb-097e-4bb3-9f84-915b732ab807",
+     "email": "karthik@kiteandco.example",
+     "name": "Karthik Iyer",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    },
+    {
+     "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    },
+    {
+     "user_id": "e931faa4-d292-42e3-bcc8-984989ff359f",
+     "email": "vikram@kiteandco.example",
+     "name": "Vikram Das",
+     "shared_by_you": true,
+     "can_use": false,
+     "version": null,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": "no_studio"
+    }
+   ],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "badCursor": {
+  "status": 422,
+  "body": {
+   "detail": {
+    "message": "after is the next_after value of the page before. Send it as it is, or leave it out for the first page.",
+    "errors": [
+     {
+      "path": "after",
+      "message": "after is the next_after value of the page before. Send it as it is, or leave it out for the first page."
+     }
+    ]
+   }
+  }
+ },
+ "teamFront": {
+  "status": 200,
+  "body": {
+   "package_id": "8d8a4099-b1b7-4911-aa8d-4ec1cfc9de5d",
+   "act": "share",
+   "app_name": "Team visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "arjun@kiteandco.example",
+     "name": "Arjun Pillai",
+     "has_studio": true,
+     "guest": false,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "shared": false,
+     "opens": {
+      "through": "group",
+      "team": "Operations",
+      "version": 1
+     },
+     "gets": {
+      "through": "group",
+      "team": "Operations",
+      "version": 1
+     }
+    }
+   ],
+   "share_hash": "f8c62a72e349e2baf0e9e5449ac054f9472acb1b1a550f0a2ecd7baefa3b6a88",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "arjun@kiteandco.example",
+       "name": "Arjun Pillai",
+       "has_studio": true,
+       "guest": false,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "shared": false,
+       "opens": {
+        "through": "group",
+        "team": "Operations",
+        "version": 1
+       },
+       "gets": {
+        "through": "group",
+        "team": "Operations",
+        "version": 1
+       }
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "teamKeeps": {
+  "status": 200,
+  "body": {
+   "package_id": "8d8a4099-b1b7-4911-aa8d-4ec1cfc9de5d",
+   "act": "unshare",
+   "app_name": "Team visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [
+    {
+     "email": "arjun@kiteandco.example",
+     "name": "Arjun Pillai",
+     "has_studio": true,
+     "guest": false,
+     "roles": [],
+     "can_save": false,
+     "can_delete": false,
+     "user_id": "71870631-98e3-4c88-b10b-c0b491bf4b84",
+     "active": true,
+     "keeps": {
+      "through": "group",
+      "team": "Operations",
+      "version": 1
+     },
+     "named_role": false,
+     "roles_lost": [],
+     "roles_back": []
+    }
+   ],
+   "share_hash": "23a5e08c37dd4d15d46ec22cfc3798f96cf03fd28517ccd7502155ae32e23e39",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "arjun@kiteandco.example",
+       "name": "Arjun Pillai",
+       "has_studio": true,
+       "guest": false,
+       "roles": [],
+       "can_save": false,
+       "can_delete": false,
+       "user_id": "71870631-98e3-4c88-b10b-c0b491bf4b84",
+       "active": true,
+       "keeps": {
+        "through": "group",
+        "team": "Operations",
+        "version": 1
+       },
+       "named_role": false,
+       "roles_lost": [],
+       "roles_back": []
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "teamPeople": {
+  "status": 200,
+  "body": {
+   "package_id": "8d8a4099-b1b7-4911-aa8d-4ec1cfc9de5d",
+   "live_version": 1,
+   "paused": false,
+   "words": [
+    "Members of the team Operations who have AI Studio can use this app.",
+    "Karthik Iyer can use this app.",
+    "Arjun Pillai gets this app through a team, at the version of that team."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    },
+    {
+     "scope_kind": "group",
+     "scope": "group:operations",
+     "name": "Operations",
+     "yours": false,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    }
+   ],
+   "installs_more": 0,
+   "people": [
+    {
+     "user_id": "71870631-98e3-4c88-b10b-c0b491bf4b84",
+     "email": "arjun@kiteandco.example",
+     "name": "Arjun Pillai",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": "group",
+     "through_team": "Operations",
+     "hidden_reason": null
+    },
+    {
+     "user_id": "b98679bb-097e-4bb3-9f84-915b732ab807",
+     "email": "karthik@kiteandco.example",
+     "name": "Karthik Iyer",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    }
+   ],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "notKept": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "not_kept",
+    "message": "Keep the install first. It still has an end date."
+   }
+  }
+ },
+ "notKeptAudience": {
+  "status": 200,
+  "body": {
+   "package_id": "023c0406-5979-40f9-859d-6bf38479dc51",
+   "live_version": 1,
+   "paused": false,
+   "words": [
+    "Nobody else can use this app."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": "2027-01-25T03:06:02.530093+00:00",
+     "shows_now": true,
+     "hidden_reason": null
+    }
+   ],
+   "installs_more": 0,
+   "people": [],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "paused": {
+  "status": 200,
+  "body": {
+   "package_id": "b972c614-631c-47d3-a2ae-2e54687d95a2",
+   "act": "share",
+   "app_name": "Paused visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": true,
+   "people": [
+    {
+     "email": "priya@kiteandco.example",
+     "name": "Priya Nair",
+     "has_studio": true,
+     "guest": false,
+     "roles": null,
+     "can_save": null,
+     "can_delete": null,
+     "shared": false,
+     "opens": null,
+     "gets": null
+    }
+   ],
+   "share_hash": "1f45201bf79d04d1db661891cc6f5438e994ed2aadea0c6eabf8a801a15462d9",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "priya@kiteandco.example",
+       "name": "Priya Nair",
+       "has_studio": true,
+       "guest": false,
+       "roles": null,
+       "can_save": null,
+       "can_delete": null,
+       "shared": false,
+       "opens": null,
+       "gets": null
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "pausedShared": {
+  "status": 200,
+  "body": {
+   "package_id": "b972c614-631c-47d3-a2ae-2e54687d95a2",
+   "act": "share",
+   "app_name": "Paused visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": true,
+   "people": [
+    {
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "has_studio": true,
+     "guest": false,
+     "roles": null,
+     "can_save": null,
+     "can_delete": null,
+     "shared": true,
+     "opens": null,
+     "gets": null
+    }
+   ],
+   "share_hash": "dcba828179ba77036660cd3750f12765c8e693add32a8f5934f50193803e1992",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "rohan@kiteandco.example",
+       "name": "Rohan Mehta",
+       "has_studio": true,
+       "guest": false,
+       "roles": null,
+       "can_save": null,
+       "can_delete": null,
+       "shared": true,
+       "opens": null,
+       "gets": null
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "pausedUnshare": {
+  "status": 200,
+  "body": {
+   "package_id": "b972c614-631c-47d3-a2ae-2e54687d95a2",
+   "act": "unshare",
+   "app_name": "Paused visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": true,
+   "people": [
+    {
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "has_studio": true,
+     "guest": false,
+     "roles": null,
+     "can_save": null,
+     "can_delete": null,
+     "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+     "active": true,
+     "keeps": null,
+     "named_role": false,
+     "roles_lost": null,
+     "roles_back": null
+    }
+   ],
+   "share_hash": "a4d60025e74d31cae3c14b133795c2ed17bc7aa5482405b77f5c619fde0578be",
+   "asked": [
+    {
+     "position": 1,
+     "result": "one",
+     "people": [
+      {
+       "email": "rohan@kiteandco.example",
+       "name": "Rohan Mehta",
+       "has_studio": true,
+       "guest": false,
+       "roles": null,
+       "can_save": null,
+       "can_delete": null,
+       "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+       "active": true,
+       "keeps": null,
+       "named_role": false,
+       "roles_lost": null,
+       "roles_back": null
+      }
+     ],
+     "people_more": 0,
+     "message": null
+    }
+   ]
+  }
+ },
+ "pausedAudience": {
+  "status": 200,
+  "body": {
+   "package_id": "b972c614-631c-47d3-a2ae-2e54687d95a2",
+   "live_version": 1,
+   "paused": true,
+   "words": [
+    "This app is paused, so nobody can use it now.",
+    "It is shared with Rohan Mehta."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": false,
+     "hidden_reason": "app_paused"
+    }
+   ],
+   "installs_more": 0,
+   "people": [
+    {
+     "user_id": "bb850e5c-6af7-47c6-b70a-b0dd7c72fb05",
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "shared_by_you": true,
+     "can_use": false,
+     "version": null,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": "app_paused"
+    }
+   ],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "archived": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "not_active",
+    "message": "An install that is archived cannot move or be shared."
+   }
+  }
+ },
+ "archivedAudience": {
+  "status": 200,
+  "body": {
+   "package_id": "f0838d5f-9366-4545-9752-c679e0800558",
+   "live_version": 1,
+   "paused": false,
+   "words": [
+    "Nobody else can use this app."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [],
+   "installs_more": 0,
+   "people": [],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "archivedLife": {
+  "status": 200,
+  "body": {
+   "install": {
+    "state": "archived",
+    "ends_at": "2026-12-26T03:06:02.992325+00:00",
+    "archived_at": "2026-12-26T03:06:02.992325+00:00",
+    "restore_until": "2027-01-25T03:06:02.992325+00:00",
+    "now": "2026-12-26T03:06:03.037944+00:00"
+   }
+  }
+ },
+ "codeWaits": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "approval_required",
+    "message": "This version holds code files, so it needs an approval before other people get it. A version of modules needs Studio code approval on for your organization. A version with screens or AGENTS.md needs Studio code approval and Studio code screens on. Each file must be a module file in modules/<name>/, AGENTS.md, or a .ts or .tsx file outside modules/. Ask for the approval, or move the other files and publish again. Nothing was written.",
+    "version": 1,
+    "review_status": "auto"
+   }
+  }
+ },
+ "unshareNobody": {
+  "status": 200,
+  "body": {
+   "package_id": "f10512bd-d36d-4846-b3cf-deeca9b081fc",
+   "act": "unshare",
+   "app_name": "Site visits",
+   "version": 1,
+   "installed_version": 1,
+   "kept": true,
+   "ends_at": null,
+   "paused": false,
+   "people": [],
+   "share_hash": null,
+   "asked": [
+    {
+     "position": 1,
+     "result": "none",
+     "people": [],
+     "people_more": 0,
+     "message": "Nobody who has a share of this app from you matches."
+    }
+   ]
+  }
+ }
+}

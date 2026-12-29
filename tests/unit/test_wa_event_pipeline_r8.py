@@ -649,8 +649,8 @@ def _seed_group_chat(admin_engine, *, org: str, account_id: str) -> str:
 
 
 def test_the_enrichment_sweep_skips_an_org_number(granted):
-    """T11: the sweep reads unbound, which sees no row under FORCE RLS. So
-    this runs its SQL BOUND to the org, where both rows are visible."""
+    """T11: the SQL of the sweep, bound to the org, where both rows are visible.
+    ``test_wa_enrichment_bound_r8.py`` runs the whole sweep."""
     from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
 
     p = granted
@@ -682,10 +682,17 @@ def test_the_group_job_skips_an_org_number(granted):
                           user="alice@wb1a-a.test")
     org_number = _seed_org_number(p.admin_engine, org=p.org_a, pnid=_pnid())
     member_chat = _seed_group_chat(p.admin_engine, org=p.org_a, account_id=member)
-    _seed_group_chat(p.admin_engine, org=p.org_a, account_id=org_number)
+    org_chat = _seed_group_chat(p.admin_engine, org=p.org_a, account_id=org_number)
+    for acct, chat in ((member, member_chat), (org_number, org_chat)):
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO wa_messages (account_id, chat_id, wa_message_id, direction, "
+                "kind, body_text, sent_at, organization_id) VALUES (CAST(:a AS uuid), "
+                "CAST(:c AS uuid), :w, 'in', 'text', 'hello', now(), CAST(:o AS uuid))"),
+                {"a": acct, "c": chat, "w": _wamid(), "o": p.org_a})
     for acct, want in ((member, [member_chat]), (org_number, [])):
         got = [str(r.id) for r in _rows_as(p.app_url, p.org_a, STALE_GROUPS_SQL,
-                                           aid=acct, lim=10)]
+                                           aid=acct, lim=10, skip=[])]
         assert got == want, acct
 
 

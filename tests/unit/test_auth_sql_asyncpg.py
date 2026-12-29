@@ -166,6 +166,8 @@ def _cases() -> list[tuple[str, str, dict]]:
         ("access._ACCESS_PARTS_SQL", A._ACCESS_PARTS_SQL, {}),
         ("access._ROLES_HELD_SQL", A._ROLES_HELD_SQL, {}),
         ("access._IDENTITY_LEG_SQL", A._IDENTITY_LEG_SQL, {"email": WHO}),
+        # Task 7058: `active_org_of`, before a call to the Console.
+        ("access._SESSION_ORG_SQL", A._SESSION_ORG_SQL, {"email": WHO}),
         (
             "access._ACCESS_REQUEST_UPSERT_SQL",
             A._ACCESS_REQUEST_UPSERT_SQL,
@@ -180,7 +182,7 @@ def _cases() -> list[tuple[str, str, dict]]:
         (
             "access._ORG_FOR_DOMAIN_SQL",
             A._ORG_FOR_DOMAIN_SQL,
-            {"domain": "no-such-domain.invalid"},
+            {"domain": "no-such-domain.invalid", "claims": True},
         ),
         # SGN-3: the claims of a company domain. `companies_open_to_domain`
         # binds a bool and a list of text, so asyncpg must know both types.
@@ -189,7 +191,9 @@ def _cases() -> list[tuple[str, str, dict]]:
             A._JOIN_ORGS_FOR_DOMAIN_SQL,
             {"domain": "no-such-domain.invalid", "every": False, "orgs": [NOWHERE]},
         ),
-        ("access._OPEN_DOMAINS_SQL", A._OPEN_DOMAINS_SQL, {"org": ORG}),
+        ("access._DOMAIN_CLAIMS_SQL", A._DOMAIN_CLAIMS_SQL, {"org": ORG}),
+        ("access._WITHDRAW_DOMAINS_SQL", A._WITHDRAW_DOMAINS_SQL, {"org": ORG}),
+        ("access._ACTIVE_OWNER_SQL", A._ACTIVE_OWNER_SQL, {"org": ORG}),
         (
             "access._OPEN_DOMAIN_SQL",
             A._OPEN_DOMAIN_SQL,

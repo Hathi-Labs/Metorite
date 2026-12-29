@@ -3,6 +3,7 @@ import {
   provisionOrg,
   readOperatorSession,
   type ConsoleResult,
+  type Deps,
 } from "@/lib/console";
 import { OWN_REFUSAL } from "@/lib/memberRemove";
 import {
@@ -14,6 +15,7 @@ import {
   type ProvisionForm,
   type TenantOutcome,
 } from "@/lib/provision";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { gate, json, proxyToConsole, readJsonBody, relay } from "@/lib/route";
 import {
   checkTenantProvision,
@@ -106,7 +108,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const registry = await provisionOrg(create, d);
     if (registry.status !== 200) return relay(registry);
-    return withTenant(registry, await makeCompany(form));
+    return withTenant(registry, await makeCompany(form, d));
   } catch (e) {
     if (e instanceof ConsoleUnconfigured) {
       return own(503, "customer console is not configured");
@@ -171,10 +173,17 @@ async function answer(call: () => Promise<ConsoleResult>): Promise<ConsoleResult
 }
 
 /** Step 5. It never throws, because the caller holds the minted key. */
-async function makeCompany(form: ProvisionForm): Promise<TenantOutcome> {
+async function makeCompany(form: ProvisionForm, d: Deps): Promise<TenantOutcome> {
+  // The ask is inside the deadline of its try. It comes after the create,
+  // because before that the Console has no such customer.
+  const once = async (): Promise<ConsoleResult> => {
+    const asked = await askTicket({ org_slug: form.slug, act: "organization_provision" }, d);
+    if (!asked.ok) return { status: asked.status, body: JSON.stringify({ detail: asked.error }) };
+    return withTicket(asked.ticket, (...door) => provisionTenantOrg(form.slug, ...door));
+  };
   try {
-    let door = await answer(() => provisionTenantOrg(form.slug));
-    if (door.status >= 500) door = await answer(() => provisionTenantOrg(form.slug));
+    let door = await answer(once);
+    if (door.status >= 500) door = await answer(once);
     if (said(door, (b) => typeof b.created === "boolean")) return { state: "made" };
     return { state: "pending", reason: sentence(refusalWordsOf(door.body)) };
   } catch {

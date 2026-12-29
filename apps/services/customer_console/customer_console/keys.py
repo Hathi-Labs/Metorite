@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -28,14 +29,22 @@ __all__ = [
     "ENV_DEPLOYMENT",
     "ENV_DISCOUNT",
     "ENV_SESSION",
+    "ENV_SETUP",
+    "ENV_TICKET",
+    "KEY_REMOVED",
     "MintedKey",
     "hash_secret",
     "is_deployment_key",
     "is_discount_code",
     "is_operator_session",
+    "is_org_key_prefix",
+    "is_setup_ticket",
     "mint_key",
+    "names_another_scheme",
     "split_key",
     "verify_secret",
+    "without_keys",
+    "without_whole_keys",
 ]
 
 _ENV_LIVE = "live"
@@ -68,6 +77,14 @@ ENV_DISCOUNT = "disc"
 #: a disclosed cookie used to be a disclosed passphrase for the whole team,
 #: with nothing to revoke. This one names one person, expires, and has a row.
 ENV_SESSION = "sess"
+#: The set-up ticket's env segment, ``cc_setup_<prefix>_<secret>`` (OPC-PK-1b).
+#: A correct sign-in code gives one. ⚠️ It is NOT a session and it opens no route
+#: of the console. Only the two routes that set up a passkey take it.
+ENV_SETUP = "setup"
+#: The ticket of one act at the gateway door — ``cc_tick_<prefix>_<secret>``
+#: (OPC-ID-6). It opens no route: a box presents it inside a request that its
+#: own deployment key authenticated.
+ENV_TICKET = "tick"
 _PREFIX_BYTES = 6   # 12 hex chars — enough to be unique, short enough to show
 _SECRET_BYTES = 32  # 256 bits
 
@@ -113,6 +130,56 @@ def _names_env(stored_prefix: str, env: str) -> bool:
     return stored_prefix.startswith(_canonical_prefix(env, ""))
 
 
+#: The exact shape of the stored prefix of an organization key.
+_ORG_KEY_PREFIX = re.compile(
+    re.escape(_canonical_prefix(_ENV_LIVE, "")) + rf"[0-9a-f]{{{2 * _PREFIX_BYTES}}}"
+)
+#: How long :func:`mint_key` makes a secret half: base64url with no padding.
+_SECRET_CHARS = -(-_SECRET_BYTES * 8 // 6)
+#: The word that stands where a key stood.
+KEY_REMOVED = "[key]"
+#: One of our keys in a text, in any case: each scheme, and each length of the
+#: secret. A prefix with nothing after it stays, because it is no secret.
+_KEY_IN_TEXT = re.compile(
+    rf"cc_[a-z]{{1,12}}_[0-9a-f]{{{2 * _PREFIX_BYTES}}}_[A-Za-z0-9_-]++", re.IGNORECASE
+)
+#: The secret half alone, or a key with a part of its start cut off. A minted
+#: secret holds both cases, in practice always. A hash, a UUID and a long name
+#: with hyphens hold one case only, so they stay.
+_SECRET_IN_TEXT = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[A-Z0-9_-]*[a-z])(?=[a-z0-9_-]*[A-Z])"
+    rf"[A-Za-z0-9_-]{{{_SECRET_CHARS},}}+"
+)
+
+
+def is_org_key_prefix(value: str) -> bool:
+    """True when *value* is the stored prefix of an organization key, exactly.
+
+    ⚠️ It strips nothing and it parses nothing. A door that records what a
+    person typed asks this first, because a person can paste the whole key, with
+    a space or a quote on it, or the secret half alone.
+    """
+    return _ORG_KEY_PREFIX.fullmatch(value) is not None
+
+
+def without_whole_keys(value: str) -> str:
+    """*value* with :data:`KEY_REMOVED` in place of each key that shows its start.
+
+    :func:`customer_console.audit.write_audit` runs this on each record. It
+    leaves the secret half alone, because a long model name has the same shape.
+    """
+    return _KEY_IN_TEXT.sub(KEY_REMOVED, value)
+
+
+def without_keys(value: str) -> str:
+    """*value* with :data:`KEY_REMOVED` in place of each key of ours.
+
+    It does not know the key of a vendor, a part of a secret, or a key that a
+    space or a line break cuts in two.
+    """
+    return _SECRET_IN_TEXT.sub(KEY_REMOVED, without_whole_keys(value))
+
+
 def is_deployment_key(stored_prefix: str) -> bool:
     """True when a canonical prefix names the **deployment** scheme (CP-2b)."""
     return _names_env(stored_prefix, ENV_DEPLOYMENT)
@@ -123,6 +190,11 @@ def is_operator_session(stored_prefix: str) -> bool:
     return _names_env(stored_prefix, ENV_SESSION)
 
 
+def is_setup_ticket(stored_prefix: str) -> bool:
+    """True when a canonical prefix names a **set-up ticket** (OPC-PK-1b)."""
+    return _names_env(stored_prefix, ENV_SETUP)
+
+
 def is_discount_code(stored_prefix: str) -> bool:
     """True when a canonical prefix names a **discount code** (SC-4g (i)).
 
@@ -131,6 +203,22 @@ def is_discount_code(stored_prefix: str) -> bool:
     readers, and the shared half is :func:`_names_env`.
     """
     return _names_env(stored_prefix, ENV_DISCOUNT)
+
+
+def names_another_scheme(token: str, *, than: str = "") -> bool:
+    """True when *token* starts as one of the ``cc_<env>_`` credentials above.
+
+    It reads the START only, so a malformed key counts too: a box that sends
+    half a deployment key made an error, and it did not guess the operator key.
+
+    *than* is the key that the door expects. If a person set that key to a value
+    with such a start, a token with the SAME start can be a guess of it, so the
+    answer is False (task 7021).
+    """
+    return any(
+        _names_env(token, env) and not _names_env(than, env)
+        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_SETUP, ENV_TICKET)
+    )
 
 
 def hash_secret(secret: str) -> str:

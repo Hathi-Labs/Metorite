@@ -845,6 +845,7 @@ class _Gw:
     def __init__(self, record: Any = None) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.record = record if record is not None else {"card_id": "ab" * 16}
+        self.files: list[dict[str, Any]] = []
 
     async def post(self, path: str, body: dict[str, Any] | None = None, **_k: Any) -> Any:
         self.calls.append(("POST", path, dict(body or {})))
@@ -854,6 +855,8 @@ class _Gw:
             return self.record
         if path == "/email/send":
             return {"id": "sent-1"}
+        if path == "/email/metorite-files/resolve":
+            return {"files": self.files}
         raise AssertionError(f"unexpected POST {path}")
 
     async def request(self, method: str, path: str, **kw: Any) -> Any:
@@ -1039,6 +1042,54 @@ async def test_each_card_that_cannot_send_late_records_nothing(monkeypatch, case
     await agents.send_email(F.BOX, **kw)
     assert [(v, p) for v, p, _ in gw.calls] == [("CARD", ""), ("POST", "/email/send")]
     assert "request_id" not in cards[0]
+
+
+CREW = [f"person{i}@contoso.test" for i in range(12)]
+
+
+@pytest.mark.parametrize(("case", "recorded"), [
+    ("ten_people", True), ("count_in_text", True), ("hidden_named_in_text", False), ("hidden_line_in_text", False),
+    ("hidden_is_the_sender", False), ("hidden_bcc_in_cc", False), ("plain_file", True),
+    ("blank_file", False), ("long_file", False), ("many_files", False)])
+async def test_only_the_lines_of_the_card_show_a_person_or_a_file(
+    monkeypatch, case: str, recorded: bool,
+) -> None:
+    """Task 6941. The text of the mail, the From line and another list do not
+    show a person that "+2 more" hides. A file needs its whole name on the
+    card. A "+3 more" line of the text hides nobody. Mutation: read ``context``
+    and not ``head``, or drop *files*."""
+    gw = _Gw()
+    agents, cards = _agent(monkeypatch, gw)
+    kw: dict[str, Any] = {"body": TEXT, "to": TO, "subject": SUBJECT}
+    names: list[str] = []
+    if case == "ten_people":
+        kw["to"] = CREW[:10]
+    elif case == "count_in_text":
+        kw["body"] = "The parts:\n- +3 more"
+    elif case == "hidden_named_in_text":
+        kw |= {"to": CREW, "body": f"Hello {CREW[10]} and {CREW[11]}"}
+    elif case == "hidden_line_in_text":
+        kw |= {"to": CREW, "body": "\n".join(f"- To: {p}" for p in CREW)}
+    elif case == "hidden_is_the_sender":
+        kw["cc"] = [*CREW[:10], F.MEMBER]
+    elif case == "hidden_bcc_in_cc":
+        kw |= {"cc": CREW[10:], "bcc": CREW}
+    else:
+        names = {"plain_file": ["Agenda.pdf"], "blank_file": ["Agenda.pdf", " "],
+                 "long_file": ["a" * 70 + ".pdf"],
+                 "many_files": [f"plan-{i}.pdf" for i in range(21)]}[case]
+        gw.files = [{"ref": f"knowledge:page-{i}", "digest": DIGEST, "name": n, "size": 9}
+                    for i, n in enumerate(names)]
+        kw["attachments"] = [f["ref"] for f in gw.files]
+    await agents.send_email(F.BOX, **kw)
+    calls = [(v, p) for v, p, _ in gw.calls if p != "/email/metorite-files/resolve"]
+    plain = [("POST", "/email/new-card/plain")] if recorded else []
+    spent = [("DELETE", f"/email/new-card/plain/{'ab' * 16}")] if recorded else []
+    assert calls == [*plain, ("CARD", ""), *spent, ("POST", "/email/send")]
+    assert ("request_id" in cards[0]) is recorded
+    # The live Approve sends to each person and with each file, as before.
+    send = gw.calls[-1][2]
+    assert send["to"] == kw["to"] and len(send.get("metorite_files") or []) == len(names)
 
 
 async def test_a_reply_records_nothing(monkeypatch) -> None:

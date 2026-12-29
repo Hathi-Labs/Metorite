@@ -14,6 +14,13 @@ const WIN = process.platform === 'win32';
 /** @param {string} p */
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
+/** The file names that a program can have in a folder. Windows adds the ends of PATHEXT. @param {string} base @param {NodeJS.ProcessEnv} env @param {boolean} [win] */
+export function programNames(base, env, win = WIN) {
+  if (!win) return [base];
+  const exts = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  return [...(exts.some((e) => base.toLowerCase().endsWith(e.toLowerCase())) ? [base] : []), ...exts.map((e) => base + e)];
+}
+
 /**
  * Find a program. Returns the full path or null.
  * @param {string} name a bare name, or a path
@@ -23,8 +30,7 @@ export function findProgram(name, env = process.env) {
   const hasPath = name.includes('/') || name.includes('\\');
   const dirs = hasPath ? [path.dirname(path.resolve(name))] : (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   const base = hasPath ? path.basename(name) : name;
-  const exts = WIN ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [];
-  const names = WIN ? [...(exts.some((e) => base.toLowerCase().endsWith(e.toLowerCase())) ? [base] : []), ...exts.map((e) => base + e)] : [base];
+  const names = programNames(base, env);
   for (const dir of dirs) {
     for (const n of names) {
       const full = path.join(dir, n);

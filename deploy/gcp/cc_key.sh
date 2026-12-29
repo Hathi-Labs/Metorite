@@ -90,6 +90,17 @@ case "${signup:-off}" in
   off) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS}" ;;
   *) fail "aroh-self-signup must be on or off" ;;
 esac
+# `door_redeem` (OPC-ID-6, task 6975) lets the gateway use the ticket of an
+# operator act. The key has it ONLY while aroh-operator-ticket is not off, so a
+# release never widens the key by itself. check-key counts a key with an unasked
+# door_redeem as absent, as it does for provision.
+ticket="$(md_key instance/attributes/aroh-operator-ticket)" || exit 1
+case "${ticket:-off}" in
+  report|require) CC_KEY_CAPS="$CC_KEY_CAPS,door_redeem" ;;
+  # Any other word gives nothing. A stop here would drop the AI arm of the box,
+  # and render_env.sh already stops the release for a wrong word.
+  *) ;;
+esac
 label="$(deployment_label)" || exit 1
 key_org="$(md_key instance/attributes/aroh-cc-key-org)" || exit 1
 case "${key_org:-none}" in

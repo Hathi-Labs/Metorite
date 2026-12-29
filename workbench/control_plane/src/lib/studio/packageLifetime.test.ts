@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearAll, peek, put } from "@/lib/dataCache";
 import {
-  type LifetimeInstall, archivedText, barState, barText, createLifetimeFlow, daysLeft, endsText, getLifetime,
+  type LifetimeInstall, archivedText, barState, barText, createLifetimeFlow, dayText, daysLeft, endsText, getLifetime,
   keepPackage, lifetimeKey, restorePackage,
 } from "@/lib/studio/packageLifetime";
 
@@ -57,6 +57,8 @@ describe("the texts", () => {
     expect(t.startsWith("Archived. You can restore it until ")).toBe(true);
     expect(t.endsWith("2026.")).toBe(true);
     expect(archivedText(null)).toBe("Archived.");
+    expect([dayText(null), dayText("x")]).toEqual([null, null]);
+    expect(t).toContain(dayText("2026-12-05T10:00:00Z"));
   });
   it("draws the text of the state", () => {
     expect(barText(install())).toBe("Ends in 30 days");

@@ -1,68 +1,42 @@
-// The jump palette's judgements (Ctrl-K) — mockup adoption, 2026-08-30.
+// The quick search (⌘K): which rows it shows, and in which order.
 //
-// ⚠️ Pure functions only; `CommandJump.tsx` renders what these decide and
+// ⚠️ Pure functions only. `app/ui/Find.tsx` draws what these decide, and
 // `palette.test.ts` is the fence.
 //
-// 🔴 **The page list is DERIVED from the sidebar's own NAV, never retyped.**
-// A hand-maintained copy is the mirror that goes stale — the palette would
-// keep offering a page the sidebar dropped. The one addition is the covers
-// list: a tab keeps its own URL without a sidebar entry of its own, and the
-// palette should still jump to it.
+// 🔴 **The pages come from `lib/nav.ts`, never from a second list.** A copy
+// would keep a page that the menu dropped.
+
+import type { NavEntry } from "./nav";
 
 export type JumpItem = {
   label: string;
-  /** Small grey text on the row — "page", or the org's slug. */
+  /** Small text on the row: the entry of a tab, or the slug of a customer. */
   hint: string;
   href: string;
-  /** Lowercase haystack the query also searches. */
+  /** Lowercase words that the query also searches. */
   keywords: string;
 };
 
-type NavLike = {
-  title: string;
-  items: { href: string; label: string; covers?: string[] }[];
-}[];
-
-/** Search words a label alone does not carry, keyed by href. */
-const EXTRA_KEYWORDS: Record<string, string> = {
-  "/": "customers organizations orgs home roster",
-  "/money": "revenue profit margin cost spend usage calls vendor bill",
-  "/models": "catalog declare feed vendor browse",
-  "/providers": "vendor keys credentials byok anthropic openai",
-  "/tiers": "chains bindings backups failover outage",
-  "/pricing": "rates margins credit price charge",
-  "/operators": "staff roles admin",
-  "/activity": "audit log trail",
-  "/setup": "go live checklist steps setup onboarding",
-};
-
-/** Labels for covered tab URLs, which have no nav entry of their own. */
-const COVER_LABELS: Record<string, string> = {
-  "/providers": "Providers",
-};
-
-export function pageItems(nav: NavLike): JumpItem[] {
+/** One row for each page. A tab at the address of its entry adds its words to
+ *  the entry, so one address never makes two rows. */
+export function pageItems(nav: NavEntry[]): JumpItem[] {
   const out: JumpItem[] = [];
-  for (const group of nav) {
-    for (const item of group.items) {
+  for (const e of nav) {
+    const own = e.tabs.find((t) => t.href === e.href);
+    out.push({
+      label: e.label,
+      hint: own?.label ?? "",
+      href: e.href,
+      keywords: `${e.label} ${own?.label ?? ""} ${e.keywords} ${own?.keywords ?? ""}`.toLowerCase(),
+    });
+    for (const t of e.tabs) {
+      if (t.href === e.href) continue;
       out.push({
-        label: item.label,
-        hint: "page",
-        href: item.href,
-        keywords: `${item.label} ${group.title} ${
-          EXTRA_KEYWORDS[item.href] ?? ""
-        }`.toLowerCase(),
+        label: t.label,
+        hint: e.label,
+        href: t.href,
+        keywords: `${t.label} ${e.label} ${t.keywords}`.toLowerCase(),
       });
-      for (const href of item.covers ?? []) {
-        out.push({
-          label: COVER_LABELS[href] ?? href,
-          hint: "page",
-          href,
-          keywords: `${COVER_LABELS[href] ?? href} ${group.title} ${
-            EXTRA_KEYWORDS[href] ?? ""
-          }`.toLowerCase(),
-        });
-      }
     }
   }
   return out;

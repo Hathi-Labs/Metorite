@@ -1143,12 +1143,14 @@ async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], 
 
 
 async def _audit_create(user: UserContext, package: store.Package, encoded: str) -> None:
-    """The audit row of a package that :func:`_create_checked` made."""
+    """The audit row of a package that :func:`_create_checked` made. ``via`` names
+    the outside agent that made it, as the publish row does (USG-2)."""
+    via = _agent_via(user)
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
                 "sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
-                "bytes": len(encoded.encode("utf-8"))})
+                "bytes": len(encoded.encode("utf-8")), **({"via": via} if via else {})})
 
 
 async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
@@ -2365,7 +2367,7 @@ async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
     history = await store.copy_history(db, pid, skip=version.version)
-    return await asyncio.to_thread(app_exports.newly_open, [was, *await _manifests_of(db, user, pid, moved)], manifest, history, levels)
+    return await asyncio.to_thread(app_exports.newly_open, was, await _manifests_of(db, user, pid, moved), manifest, history, levels)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,

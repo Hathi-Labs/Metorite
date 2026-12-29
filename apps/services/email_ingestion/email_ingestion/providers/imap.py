@@ -942,21 +942,33 @@ class IMAPProvider(BaseEmailProvider):
         up to ``SWEEP_MAX_MAILS``. The cursor then stops at the last UID that
         it read, so the next sweep reads the rest. With no cursor, or after a
         change of UIDVALIDITY, it reads the newest ``max_results`` mails, and
-        the mail since ``catch_up`` (D-EM-13) down to ``since``.
+        the mail since ``catch_up`` (D-EM-13) down to ``since``. When that is
+        more than ``SWEEP_MAX_MAILS``, it reads the lowest UIDs first, and the
+        cursor stops there too.
+
+        A sweep that left mail for the next one sets ``rate_limited``, so the
+        scheduler keeps its watermark (EM-T6i). It trusts ``since``
+        (``import_window.sweep_floor``) and clamps no floor of its own. A
+        sweep that could not open INBOX read nothing, so it sets
+        ``catch_up_incomplete``. The scheduler never reads ``errors``.
 
         ``deep=True`` reads the import of ``import_batches`` back to
         ``since``. ``delta_shadow`` is for interface parity and unused.
         """
         imap = await self._get_imap()
 
+        def _unread(error: str) -> SyncResult:
+            return SyncResult(errors=[error], catch_up_incomplete=True,
+                              catch_up_folders=["inbox"])
+
         def _sync(read_mail: bool) -> SyncResult:
             s, _ = imap.select("INBOX", readonly=True)
             if s != "OK":
-                return SyncResult(errors=["Cannot select INBOX"])
+                return _unread("Cannot select INBOX")
             try:
                 uidnext, uidvalidity = _mailbox_status(imap, "INBOX")
             except RuntimeError:
-                return SyncResult(errors=["Cannot get mailbox status"])
+                return _unread("Cannot get mailbox status")
 
             last_uid = 0
             stored_validity = None
@@ -971,31 +983,34 @@ class IMAPProvider(BaseEmailProvider):
             if not read_mail:
                 return SyncResult(new_history_id=new_history_id)
 
+            limit = max(max_results, SWEEP_MAX_MAILS)
+            more = False
             if last_uid > 0:
                 # ``UID <set>`` searches by UID. A bare set names message
                 # sequence numbers. ``n:*`` also gives the highest UID when it
                 # is below n, so the filter drops it.
                 new = [u for u in _search_uids(imap, "UID", f"{last_uid + 1}:*")
                        if u > last_uid]
-                limit = max(max_results, SWEEP_MAX_MAILS)
-                uids = new[:limit]
-                if len(new) > limit:
-                    new_history_id = f"{uids[-1]}:{uidvalidity}"
+                uids, more = new[:limit], len(new) > limit
             else:
                 uids = _search_uids(imap, "ALL")[-max(max_results, 1):]
                 if catch_up is not None:
-                    floor = import_window.sync_floor(
-                        since=since, import_since=None,
-                        max_days=self.window_max_days)
-                    back = _search_uids(
-                        imap, *_date_criteria(max(_aware(catch_up), floor), None))
-                    uids = sorted(set(uids) | set(back[-SWEEP_MAX_MAILS:]))
+                    start = _aware(catch_up)
+                    if since is not None:
+                        start = max(start, _aware(since))
+                    back = _search_uids(imap, *_date_criteria(start, None))
+                    more = len(back) > limit
+                    uids = (back[:limit] if more
+                            else sorted(set(uids) | set(back)))
+            if more:
+                new_history_id = f"{uids[-1]}:{uidvalidity}"
 
             messages = _fetch_full(imap, uids) if uids else []
             return SyncResult(
                 messages_synced=len(messages),
                 messages=messages,
                 new_history_id=new_history_id,
+                rate_limited=more,
             )
 
         # NOTE: the sweep reads INBOX only, because its cursor holds one

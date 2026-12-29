@@ -12,7 +12,8 @@
 // the one question. It is false too for a Console that is older than this page
 // and sends neither list.
 
-import { formatDate, readMembers, type CatalogPlan, type MemberRow, type SeatRow } from "./format";
+import { formatDay, readMembers, type CatalogPlan, type MemberRow, type SeatRow } from "./format";
+import { brand, productName } from "./brand";
 import { CORE_PLAN, planLabel, refusalReason, seatAnswer, type SeatAnswer } from "./seatAssign";
 
 export type SeatTier = { plan_slug: string; display_name: string; rank: number };
@@ -83,6 +84,56 @@ export const STALE = "Could not refresh. This list can be out of date.";
 
 // ── Names ──────────────────────────────────────────────────────────────────
 
+/** "Standard 8 / 9" for each plan, or "21 / 25 seats" for one. The counts are
+ *  the Console's own, and nothing is added up here. */
+export function seatLines(
+  seats: readonly SeatRow[],
+  tiers: readonly SeatTier[],
+): { text: string; over: boolean }[] {
+  const count = (s: SeatRow) => `${s.assigned} / ${s.purchased}`;
+  if (seats.length === 1) return [{ text: `${count(seats[0])} seats`, over: seats[0].oversubscribed }];
+  const named = isTiered(tiers) ? tiers : [];
+  return seats.map((s) => ({ text: `${seatName(s.plan_slug, named)} ${count(s)}`, over: s.oversubscribed }));
+}
+
+/** Live seats of a plan that no row of the list holds. */
+export type LostSeats = { plan_slug: string; count: number };
+
+/**
+ * The seats that are in use and belong to nobody on the list.
+ *
+ * 🔴 The roster comes from the memberships, and the count from the seats. A live
+ * seat with no membership is on no row, but it is used and paid. Compare only
+ * two halves of ONE read, or a new seat between two reads looks lost.
+ */
+export function lostSeats(seats: readonly SeatRow[], members: readonly MemberRow[]): LostSeats[] {
+  return seats.flatMap((s) => {
+    const count = s.assigned - members.filter((m) => m.seats.includes(s.plan_slug)).length;
+    return count > 0 ? [{ plan_slug: s.plan_slug, count }] : [];
+  });
+}
+
+/** "1 seat has no person", or null when each seat has one. */
+export function lostWords(lost: readonly LostSeats[]): string | null {
+  const n = lost.reduce((sum, l) => sum + l.count, 0);
+  return n === 0 ? null : n === 1 ? "1 seat has no person" : `${n} seats have no person`;
+}
+
+/** The plans of "Release a seat": first each one with a lost seat, then the
+ *  plans of the org. A lost seat can be on a plan that nobody sells now. */
+export function releasePlans(
+  plans: readonly CatalogPlan[],
+  lost: readonly LostSeats[],
+  tiers: readonly SeatTier[],
+  product: string,
+): { slug: string; name: string }[] {
+  const known = plans.map((p) => ({ slug: p.slug, name: planText(p, tiers, product) }));
+  const first = lost.map(
+    (l) => known.find((k) => k.slug === l.plan_slug) ?? { slug: l.plan_slug, name: seatName(l.plan_slug, tiers) },
+  );
+  return [...first, ...known.filter((k) => !first.some((f) => f.slug === k.slug))];
+}
+
 /** Whether the page talks about tiers at all. */
 export function isTiered(tiers: readonly SeatTier[]): boolean {
   return tiers.length > 1;
@@ -101,6 +152,14 @@ export function brandTiers(
     brandKey !== "metorite" && t.plan_slug === CORE_PLAN ? { ...t, display_name: product } : t,
   );
 }
+
+/** The tiers of a read, named for the brand of this console. */
+export const namedTiers = (picture: SeatPicture | null): SeatTier[] =>
+  brandTiers(picture?.tiers ?? [], brand().key, productName());
+
+/** The plans of the "Seat count" list, named for the brand of this console. */
+export const seatCountPlans = (plans: readonly CatalogPlan[], picture: SeatPicture | null): CountPlan[] =>
+  countPlans(plans, picture?.offers ?? [], isTiered(picture?.tiers ?? []) ? namedTiers(picture) : [], productName());
 
 /** The name of a plan for a person: "Standard", not `core`. A slug when it is no tier. */
 export function tierName(slug: string, tiers: readonly SeatTier[]): string {
@@ -197,20 +256,20 @@ export function changeFor(m: MemberRow, changes: readonly TierChange[]): TierCha
 
 /** What a move to a higher tier says before the click. */
 export const APPLIES_NOW =
-  "Applies now. A move back down waits for the end of the paid period, if paid time is left.";
+  "Now. A move back waits for the paid period.";
 
 /** What a move to a lower tier says before the click. The answer then says which case it was. */
 export const APPLIES_LATER =
-  "Applies at the end of the paid period, or now if no paid time is left.";
+  "At the end of the paid period.";
 
 /**
  * A higher tier with no free seat on the page. The count can be old, so the
  * pick stays possible and the Console has the final word.
  */
-export const FULL_NOW = "No free seat now. The move works only when a seat is free.";
+export const FULL_NOW = "No free seat now.";
 
 /** A lower tier with no free seat. It needs one only when the move applies. */
-export const FULL_LATER = `${APPLIES_LATER} It needs a free seat then, and none is free now.`;
+export const FULL_LATER = `${APPLIES_LATER} No free seat now.`;
 
 export type TierOption = { value: string; label: string; description: string };
 
@@ -244,9 +303,9 @@ export function tierOptions(
     }));
 }
 
-/** The UTC day with its year, as the page writes "Paid period ends", or null. */
+/** The day with its year, in India as each day of the page, or null. */
 function dayOf(iso: string | null | undefined): string | null {
-  return iso && !Number.isNaN(Date.parse(iso)) ? formatDate(new Date(iso).toISOString()) : null;
+  return iso && !Number.isNaN(Date.parse(iso)) ? formatDay(iso, new Date(), true) : null;
 }
 
 /**
@@ -268,19 +327,6 @@ export function waitingLine(
   return Date.parse(change.effective_at) <= nowMs
     ? `Due to move to ${name} since ${at}.`
     : `Moves to ${name} on ${at}.`;
-}
-
-/** What the focus rule needs to know of one seat control of a row. */
-export type RowControl = { act: string | undefined; disabled: boolean };
-
-/**
- * The seat control that takes the focus after a write: "Change tier", else the
- * first one that works, else -1 for the row itself. It never names a Remove or a
- * Delete, because those carry no `data-seat-act`.
- */
-export function controlAfterWrite(controls: readonly RowControl[]): number {
-  const move = controls.findIndex((c) => c.act === "move" && !c.disabled);
-  return move >= 0 ? move : controls.findIndex((c) => !c.disabled);
 }
 
 // ── The four writes of a row ───────────────────────────────────────────────
@@ -318,7 +364,7 @@ export function seatRequest(
     case "release":
       return {
         path: "/api/operator/seats/release",
-        body: { org_slug: slug, plan_slug: releaseSlug(m, tiers), email: m.email },
+        body: { org_slug: slug, plan_slug: tiers.length ? releaseSlug(m, tiers) : offered, email: m.email },
       };
     case "assign":
       return {
@@ -418,17 +464,24 @@ function releaseWords(
   tiers: readonly SeatTier[],
   before: TierChange | null,
 ): SeatAnswer {
-  const name = tierName(releaseSlug(m, tiers), tiers);
+  // With one tier the page names none.
+  const seat = tiers.length ? `${tierName(releaseSlug(m, tiers), tiers)} seat` : "seat";
   if (said.released === true) {
     return {
       ok: true,
       text:
-        `${m.email} holds no ${name} seat now. They stay on the list.` +
+        `${m.email} holds no ${seat} now. They stay on the list.` +
         dropped(before, null, tiers),
     };
   }
+  // An older Console sends no tiers, so the act released Core. A person on
+  // another plan keeps that seat, and "held no seat" would be false.
+  if (said.released === false && !tiers.length && m.seats.length > 0 && !m.seats.includes(CORE_PLAN)) {
+    const holds = m.seats.map((x) => seatName(x, tiers)).join(", ");
+    return { ok: false, text: `Nothing changed. ${m.email} still holds: ${holds}.` };
+  }
   return said.released === false
-    ? { ok: true, text: `${m.email} held no ${name} seat any more.` }
+    ? { ok: true, text: `${m.email} held no ${seat} any more.` }
     : { ok: false, text: notConfirmed(m.email, status) };
 }
 

@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { pressProvider } from "../signin/seatWaiting";
 import { arohLook, productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
@@ -88,6 +89,19 @@ const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
  * OWNER-RULED 2026-09-15: ten.
  */
 const MAX_TEAM_SIZE = 10;
+
+/**
+ * The team size that both forms start with: the seats of a new company.
+ *
+ * ⚠️ Each form that shows the field SENDS its value, so the gateway default
+ * applies only to the one-field form of Aroh.
+ * It must equal the gateway's `signup_default_core_seats` (5). Five is Q3 of
+ * `signin_and_joining.md` §6.2, which Vijay approved on 2026-12-27 (task 6610).
+ * One was a dead end: the founder took the only seat, and the first colleague
+ * they invited was refused at the cap. Fence: `signup.test.ts`, which reads the
+ * number of the gateway.
+ */
+const START_TEAM_SIZE = "5";
 
 /**
  * The slug vocabulary — **both halves imported, neither mirrored** (repair round
@@ -213,13 +227,8 @@ function ClassicSignUpForm({
   const [state, setState] = useState("");
   const [gstin, setGstin] = useState("");
   // How many people will use Metorite — the Core seats the new organization is
-  // born with. It exists because the answer used to be ONE, silently: the
-  // Console's default, which this flow never overrode. The founder took that
-  // seat, the WelcomeDialog told them to invite their team, and the first
-  // colleague's sign-in was refused at the cap with "ask your admin for an
-  // invite" — to the admin who had just invited them. Defaults to 1, so a solo
-  // founder is charged for nothing they did not ask for.
-  const [teamSize, setTeamSize] = useState("1");
+  // born with. They are trial seats, so a founder who works alone pays nothing.
+  const [teamSize, setTeamSize] = useState(START_TEAM_SIZE);
   // THEME-1 (task 4966): the answer to "Light or dark?". Light is preselected.
   // It saves only when the organization is made, so a refusal saves nothing.
   const [mode, setMode] = useState<ThemeMode>("light");
@@ -423,7 +432,7 @@ function ClassicSignUpForm({
                 disabled={providerPending !== null}
                 onClick={() => {
                   setProviderPending(p.id);
-                  signIn(p.id, { callbackUrl: "/signup" });
+                  signIn(p.id, { callbackUrl: "/signup" }, pressProvider(p.id));
                 }}
               >
                 {p.label}
@@ -656,14 +665,14 @@ function ClassicSignUpForm({
  * True when the Aroh form asks ONE thing, the company name (task 6341). This
  * is Aroh's setting (Ishaan, 2026-12-16): `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1` in
  * `deploy/gcp/env/workbench.env.local.template`. The gateway half sets
- * `SIGNUP_STATE_OPTIONAL=true`, `SIGNUP_MAX_TEAM_SIZE=250` and
- * `SIGNUP_DEFAULT_CORE_SEATS=25`, so a body with only the name provisions
- * with 25 seats.
+ * `SIGNUP_STATE_OPTIONAL=true` and `SIGNUP_MAX_TEAM_SIZE=250`. A body with
+ * only the name gets the gateway's `signup_default_core_seats`, which is 5 on
+ * both products (SGN-6).
  *
  * Unset, the Aroh form asks the registered state, the GSTIN and the team
  * size too. The default brand never reads it: `ClassicSignUpForm` asks all
  * three, and keeps D33.4a (a required state, a checked GSTIN) and D123.3 (a
- * cap of ten, one seat by default).
+ * cap of ten). Both forms start the team size at `START_TEAM_SIZE`.
  *
  * ⚠️ Read the literal `process.env.NEXT_PUBLIC_SIGNUP_ONE_FIELD`. Next inlines
  * only that form into the browser bundle (`publicFlags.test.ts`). It is read
@@ -759,13 +768,9 @@ function ArohSignUpForm({
   const [state, setState] = useState("");
   const [gstin, setGstin] = useState("");
   // How many people will use the product — the Core seats the new
-  // organization is born with. It exists because the answer used to be ONE,
-  // silently: the Console's default, which this flow never overrode. The
-  // founder took that seat, the WelcomeDialog told them to invite their team,
-  // and the first colleague's sign-in was refused at the cap with "ask your
-  // admin for an invite" — to the admin who had just invited them. Defaults to
-  // 1, so a solo founder is charged for nothing they did not ask for.
-  const [teamSize, setTeamSize] = useState("1");
+  // organization is born with. They are trial seats, so a founder who works
+  // alone pays nothing.
+  const [teamSize, setTeamSize] = useState(START_TEAM_SIZE);
   // A submit with a blank state shows its error under the field.
   const [stateMissing, setStateMissing] = useState(false);
   const stateRef = useRef<HTMLSelectElement>(null);
@@ -996,7 +1001,7 @@ function ArohSignUpForm({
           pending={providerPending}
           onPick={(id) => {
             setProviderPending(id);
-            signIn(id, { callbackUrl: "/signup" });
+            signIn(id, { callbackUrl: "/signup" }, pressProvider(id));
           }}
         />
       ) : (

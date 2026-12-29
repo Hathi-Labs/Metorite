@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import SignIn from "../SignIn";
+
 // Where Supabase lands the operator after the directory has answered.
 //
 // ⚠️ **The copy here NAMES NO PROVIDER, and that is deliberate** (D70). This is
@@ -87,10 +89,8 @@ export default function CallbackPage() {
   }, []);
 
   return (
-    <main className="login-center">
-      <div className="panel login-card">
-        <p className="muted">{message}</p>
-      </div>
-    </main>
+    <SignIn>
+      <p role="status">{message}</p>
+    </SignIn>
   );
 }

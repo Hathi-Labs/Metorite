@@ -258,11 +258,13 @@ until the owner approves the walk of S6 (D218).
 `API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
 (`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
 the connection with no pick sheet, and the save keeps the grant of the
-connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+connection. The chat says what a connection needs, and it gives an admin the
+link that opens the connect dialog (FLOW-5, `integrations_console.md`
+§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
-A reload applies a change at the next consent. ⚠️ The flip needs the console
+A reload applies a change at the next consent and the next chat message. ⚠️ The flip needs the console
 half of FLOW-4 first, because the pick sheet must name the old organization.
 The owner approves the flip after the preview (D218).
 
@@ -1776,7 +1778,9 @@ a start of a coding agent at one of their own seats through
 `POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
 through the GET of the same path. A member also starts the lost jobs of an own
 machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
-(FORGE-10a). `*` lists every org, and the default is empty. Empty means each of
+(FORGE-10a). When a machine is silent and an answer waits, the member starts
+that agent again through `/projects/agent-seats/silent-jobs` and
+`/projects/agent-runs/{run_id}/restart-silent` (FORGE-4c). `*` lists every org, and the default is empty. Empty means each of
 these routes answers 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
@@ -2442,6 +2446,21 @@ gives a pack. `*` lists every org, and the default is empty. Its one reader is
 the start of each run, so a reload applies to the next run. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`SEAT_WAITING_ORGS` gives a person with no free seat the waiting card at sign-in
+(`signin_and_joining.md` §3.2, SGN-7). For each listed org, the landing answers
+`seat-waiting` when the Console says `seat_cap_exceeded`, and it writes one row
+that the admins of the org read. No session starts. `*` lists every org, and the
+default is empty. Empty means that the person reads `AccessDenied` as before, and
+no row is written. Write the id of the tenant org, never a slug.
+
+Turn it on together with `SIGNIN_LANDING_ENABLED`, or before it. Without the
+landing, `SEAT_WAITING_ORGS` changes nothing for a person, because the old
+sign-in path knows no org. With the landing alone, a member with no seat,
+in a full company, reads "Ask your admin for an invite". The one reader is
+`acb_auth.seat_waiting.seat_waiting_allowed`. A reload applies a change. The flip
+is owner-only (`work_plan.md` §6 D4): Ishaan for Aroh, the owner for Metorite.
+Read the report of `signin_and_joining.md` §4.8 first.
+
 `SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
 it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
 is the default, and `enforce` refuses the start. It is not a `*_ORGS` or
@@ -2503,6 +2522,9 @@ asks it at the start of each run, so a reload applies to the next run. The route
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
+hand-off in a shared chat, a delegated run or a batch run does the same for the CRM and
+Projects, and it runs no other retired assistant. A WhatsApp run of an org off
+`CHAT_PACKS_BATCH_ORGS` keeps its hand-off. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
 tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
 pack is off, its module does not load, a covered org, or the member has an MCP server or an API
@@ -2842,8 +2864,8 @@ an open object of a published app.
 
 For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
 
-⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
-agent then names what the publish opened. Until then, that agent does not see it.
+⚠️ **SHARE-2c-2d must be on each box too.** It is built (task 6729). The answer of `studio_publish`
+to an outside agent names what the publish opened. An older box leaves the lists out.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
@@ -3312,6 +3334,25 @@ Its one reader is
 change. The job also needs `JOB_QUEUE`, and the model mode comes from
 `projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
 job spends credits.
+
+`USAGE_PRESENCE_ORGS` records which modules each member uses
+(`operator_usage_analytics.md` §5.1 and §5.2, USG-2). For a listed org, the app
+shell sends the module on the screen once a minute. One job for each hour
+writes the daily totals. The rows hold ids, counts and keys of a closed list.
+They hold no URL, no title and no name.
+
+`*` lists every org for this flag, and the default is empty. Empty means that no
+statement runs, and that `POST /usage/presence` answers `{"on": false}`. Write
+the id of the tenant org, never a slug. The retention does not read the flag, so
+old rows go when it is off too.
+
+The capture itself needs `JOB_QUEUE`, and so do the totals and the retention.
+With the queue off, the route answers `{"on": false}` for each org, because no
+job would delete the old rows.
+
+The one reader is `gateway.usage_presence.presence_allowed`. A reload applies a
+change. A tab that read "off" records again after its next page load. The flip is
+OWNER-ONLY, because the rows name people. The privacy notice of §9 comes first.
 
 `USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
 sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it

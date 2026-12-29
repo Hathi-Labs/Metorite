@@ -40,6 +40,7 @@ from acb_auth.console_resolve import (
 )
 from acb_auth.integration_access import RULE_SOURCE, USE_ALL, USE_PREFIX
 from acb_auth.permissions import matched_by
+from acb_auth.seat_waiting import drop_waiting, people_waiting
 from acb_common.assistant_profile import CLEAR_FOR_MEMBER_SQL_TEMPLATE, mark_changed
 from fastapi import Depends, HTTPException
 from gateway.assistant_summaries import clear_for_member
@@ -157,6 +158,18 @@ class MemberEntry(BaseModel):
     last_login_at: str = ""
 
 
+class WaitingPerson(BaseModel):
+    email: str
+    waiting_since: str = ""
+
+
+class WaitingForSeat(BaseModel):
+    """Who waits for a seat. ``count`` is the length of ``people``."""
+
+    count: int = 0
+    people: list[WaitingPerson] = Field(default_factory=list)
+
+
 class InviteRequest(BaseModel):
     email: str
     display_name: str = ""
@@ -227,6 +240,27 @@ async def list_members(
         )
         for r in rows
     ]
+
+
+@router.get("/members/waiting", summary="Members who wait for a seat")
+async def list_waiting_members(
+    admin: UserContext = Depends(require_admin_user),
+) -> WaitingForSeat:
+    """Who signed in when no seat was free for them (SGN-7,
+    ``signin_and_joining.md`` §3.2 and §4.5).
+
+    It reads the tenant plane, because the Console seat overview refuses most
+    admins. The floor is the floor of the roster, and each address here is on
+    that roster. Off ``SEAT_WAITING_ORGS`` it answers zero.
+    """
+    async with _tenant_session() as db:
+        org_id = await get_org_id(db, admin)
+        rows = await people_waiting(db, org_id=org_id)
+    people = [
+        WaitingPerson(email=r["email"], waiting_since=_iso(r["waiting_since"]))
+        for r in rows
+    ]
+    return WaitingForSeat(count=len(people), people=people)
 
 
 @router.post("/members", summary="Invite a member",
@@ -431,6 +465,9 @@ async def update_member(
             # naming for a team chat. An active member who stays active keeps it.
             if patch.status != "active" or member["status"] != "active":
                 await drop_team_chat_reads(db, member["id"])
+            # SGN-7: a paused or a removed member waits for no seat.
+            if patch.status in ("suspended", "removed"):
+                await drop_waiting(db, org_id=org_id, user_id=member["id"])
             # SHARE-4: the run-as consent ends when the access ends.
             await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
             # WS-63 PZ-9: a removal by PATCH forgets the profile, as the
@@ -602,6 +639,8 @@ async def remove_member_rows(
     # D271: the member reads no team chat any more, and a new invitation gives
     # none back.
     await drop_team_chat_reads(db, member["id"])
+    # SGN-7: a removed member waits for no seat.
+    await drop_waiting(db, org_id=org_id, user_id=member["id"])
     # H-375: a send that they scheduled would go out in their name after they
     # left. The job also refuses a member who is not active, so this is the
     # second of two locks (review of #1209, P1).
@@ -831,6 +870,14 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # member that an admin matched. Mira then knows the person no more.
     _PersonRows("team_chat_matches", "team_chat_member_matches",
                 "user_id = CAST(:uid AS uuid)"),
+    # SGN-7 (signin_and_joining.md §4.5): the member waits for a seat. The
+    # table cascades from `app_user` too.
+    _PersonRows("seat_waiting", "seat_waiting", "user_id = CAST(:uid AS uuid)"),
+    # USG-2 (operator_usage_analytics.md §5.2): the modules that the member had
+    # on the screen, by the minute, and the daily totals. Both tables cascade
+    # from `app_user` too.
+    _PersonRows("usage_minutes", "usage_minute", "user_id = CAST(:uid AS uuid)"),
+    _PersonRows("usage_days", "usage_day", "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
     # so an address matches exactly the person's own rows.
