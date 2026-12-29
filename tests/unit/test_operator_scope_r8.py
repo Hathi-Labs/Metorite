@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1136,6 +1137,26 @@ def test_a_map_of_all_customers_holds_the_own_ones_only(eng, person, org, name):
     with eng.connect() as conn:
         assert set(getattr(store, name)(conn, held_by=who.id)) == {mine.slug}
         assert {mine.slug, other.slug} <= set(getattr(store, name)(conn))
+
+
+def test_the_burn_and_the_open_holds_are_of_the_own_customers(eng, person, org):
+    """The two reads of the credit limit (task 7139) that the customer list takes."""
+    from customer_console import store
+
+    mine, other = org(), org()
+    who = person("viewer", mine)
+    with eng.begin() as conn:
+        for one in (mine, other):
+            conn.execute(text("INSERT INTO usage_event (organization_id, model, tier, billed_credits, metering_fault, "
+                              "request_id) VALUES (:o, 'm', 'tier-fast', 7, 'usage_partition', gen_random_uuid()::text)"),
+                         {"o": one.id})
+            conn.execute(text("INSERT INTO credit_ledger (organization_id, delta, reason, ref) "
+                              "VALUES (:o, -5, 'hold', gen_random_uuid()::text)"), {"o": one.id})
+    with eng.connect() as conn:
+        for read, want in ((partial(store.recent_burn_by_org, conn, days=7), 7),
+                           (partial(store.open_holds_by_org, conn), 5)):
+            assert read(held_by=who.id) == {str(mine.id): want}
+            assert {str(mine.id), str(other.id)} <= set(read())
 
 
 def test_the_last_change_is_the_newest_one_that_the_person_can_read(client, eng, person, org, enforce):

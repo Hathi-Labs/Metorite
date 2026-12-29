@@ -1220,7 +1220,7 @@ A screen that hides a customer is not a control. The server does each check.
 | `GET /activity/last` (task 6973) | The newest change of each target that the person reads in Activity. A target of a customer outside is absent, the same as a target with no record |
 | `GET /admin/usage/active` (task 7036) | It names one customer, so `_org_id` gives the same 404. The two routes of the box beside it refuse each staff person |
 | `/admin/usage/orgs`, and `/admin/usage/daily` with or without a customer | The rows, `total`, `silentSlugs` and the `unbilled` totals are over the assigned customers only (`CC/main.py:14456-14506`) |
-| Totals over all customers: `/providers/spend`, `/providers/health`, `POST /providers/health/check`, `/catalog/health` | Refused with 403 |
+| Totals over all customers: `/providers/spend`, `/providers/health`, `POST /providers/health/check`, `/catalog/health`, `/credits/check` | Refused with 403 |
 | `GET /catalog/models` | The list of models. `tier_margins` and `failovers` are empty, because they are numbers of all customers |
 | The 3 `/catalog/*/try` routes, and `GET /apps/connection` | Refused with 403. They use the accounts of the product |
 | `GET /operators` | The staff list, with no filter. A row of our staff is no row of a customer. OPC-ID-9c leaves out the customers of another person |

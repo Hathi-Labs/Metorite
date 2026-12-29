@@ -112,7 +112,8 @@ def crm_org(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
-async def _assemble(channel: str, *, writes: bool = False) -> tuple[set[str], str]:
+async def _assemble(channel: str, *, writes: bool = False,
+                    files: bool = False) -> tuple[set[str], str]:
     """The orchestrator of one run on *channel*, as the executor assembles
     it: the injection, then the CRM facts block. The holder of the run's CRM
     questions is the one each channel opens (the stream path's card holder,
@@ -125,7 +126,7 @@ async def _assemble(channel: str, *, writes: bool = False) -> tuple[set[str], st
     else:
         token = crm_tools.open_text_asks("whatsapp")
         release = crm_tools.release_text_asks
-        ctx = wui.whatsapp_run("orchestrator", writes=writes)
+        ctx = wui.whatsapp_run("orchestrator", writes=writes, files=files)
     try:
         with ctx:
             held = ti._inject_agent_tools(
@@ -218,6 +219,22 @@ async def test_the_delivery_tools_stay_withheld_on_whatsapp(
 ) -> None:
     wa, _ = await _assemble("whatsapp")
     assert not wa & wui.WITHHELD_TOOLS, sorted(wa & wui.WITHHELD_TOOLS)
+
+
+async def test_a_run_with_files_holds_the_two_readers_and_their_rule(
+    crm_org: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FILES-5a (§20.2). The flag of the org gives back the two readers, and no
+    other web tool. Each reader keeps its own gate, ``IMAGE_ANALYSIS_ORGS`` too."""
+    from acb_skills.addendum import ATTACHMENT_FAILURE_RULE
+
+    off, _ = await _assemble("whatsapp", writes=True)
+    on, text = await _assemble("whatsapp", writes=True, files=True)
+    assert on - off == {"read_attachment"} and not off - on
+    assert ATTACHMENT_FAILURE_RULE in text
+    monkeypatch.setattr(ti, "_image_withheld", lambda: frozenset())
+    both, _ = await _assemble("whatsapp", writes=True, files=True)
+    assert both - off == set(wui.FILE_READER_TOOLS)
 
 
 async def test_the_answer_check_covers_both_channels(crm_org: list[dict[str, Any]]) -> None:

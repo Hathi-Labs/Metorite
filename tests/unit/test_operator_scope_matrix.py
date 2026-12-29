@@ -398,7 +398,7 @@ def test_the_scan_sees_each_read_that_loses_the_filter():
             seen += 1
             lost = text_[:at.start()] + "held_by=None" + text_[at.end():]
             assert _reads_past_the_scope(ast.parse(lost).body[0]), f"{fn.name}, read {at.start()}"
-    assert seen == 13
+    assert seen == 15
 
 
 @pytest.mark.parametrize("body", [

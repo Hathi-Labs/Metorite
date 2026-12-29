@@ -112,4 +112,6 @@ async def test_the_backfill_script_does_not_call_such_a_mailbox_done(monkeypatch
     await bf._run_mailbox("a1", batch=10, pause_s=0, budget=100, got=got)
     assert (batches, got["faulted"], got["capped"]) == (["a1"], 1, 0)
     bf._last_lines({**got, "no_text": 0, "waiting_text": 0})
-    assert "1 mailbox(es) stopped on a database fault" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "1 mailbox(es) stopped on a database fault" in out
+    assert "email.insights.choice_unread" in out
