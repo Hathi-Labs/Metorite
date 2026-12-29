@@ -95,7 +95,7 @@ describe.each(ROUTES)("%s", (_name, load, url, params) => {
 
 // ── The fence: every route.ts ──────────────────────────────────────────────
 
-const APP = join(process.cwd(), "src/app");
+const SRC = join(process.cwd(), "src");
 
 /** The arguments of each `new Response(` or `new NextResponse(` in *source*. */
 function answers(source: string): string[] {
@@ -123,14 +123,25 @@ function guarded(args: string): boolean {
 }
 
 describe("each route.ts", () => {
-  const files = (readdirSync(APP, { recursive: true }) as string[])
-    .filter((f) => /(^|[\\/])route\.ts$/.test(f)).map((f) => join(APP, f));
+  const files = (readdirSync(SRC, { recursive: true }) as string[])
+    .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f)).map((f) => join(SRC, f))
+    // A helper that asks the gateway can build the answer of a route too.
+    .filter((f) => /[\\/]route\.ts$/.test(f) || /\bgatewayFetch\(/.test(readFileSync(f, "utf8")));
 
   it("passes a body on only through fileHeaders", () => {
     expect(files.length).toBeGreaterThan(100);
     const bad = files.flatMap((f) => answers(readFileSync(f, "utf8")).filter((a) => !guarded(a))
-      .map((a) => `${relative(APP, f)}: ${a.slice(0, 90)}`));
+      .map((a) => `${relative(SRC, f)}: ${a.slice(0, 90)}`));
     expect(bad).toEqual([]);
+  });
+  it("returns no answer of the gateway as it is", () => {
+    const bad = files.filter((f) => relative(SRC, f).startsWith("app")
+      && /[\\/](?:route|relay)\.ts$/.test(f) && /return (?:await )?gatewayFetch\(/.test(readFileSync(f, "utf8")));
+    expect(bad.map((f) => relative(SRC, f))).toEqual([]);
+  });
+  it("draws an SVG of the viewer from its own address, and never from a blob", () => {
+    const viewer = readFileSync(join(SRC, "components/ArtifactViewerModal.tsx"), "utf8");
+    expect(viewer).toContain("mayRun(blob.type) ? fileUrl : URL.createObjectURL(blob)");
   });
   it("sees a route that forgets the guard", () => {
     const [args] = answers("return new NextResponse(res.body, { status: 200, headers });");

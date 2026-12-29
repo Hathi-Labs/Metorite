@@ -107,10 +107,10 @@ def _proxy(monkeypatch: pytest.MonkeyPatch, kind: str) -> object:
     return asyncio.run(mail.image_proxy(url="https://pictures.example/x", user=_USER))
 
 
-@pytest.mark.parametrize("kind", ["image/svg+xml", "image/png", "IMAGE/PNG; charset=utf-8"])
+@pytest.mark.parametrize("kind", ["image/svg+xml", "image/png", "IMAGE/PNG; charset=utf-8", "image/png, image/png"])
 def test_a_foreign_picture_runs_nothing(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     got = _proxy(monkeypatch, kind)
-    assert got.headers["content-type"] == kind.split(";")[0].lower()  # type: ignore[attr-defined]
+    assert got.headers["content-type"] == re.split("[;,]", kind)[0].lower()  # type: ignore[attr-defined]
     policy = got.headers["content-security-policy"]  # type: ignore[attr-defined]
     assert "default-src 'none'" in policy and policy.endswith("sandbox")
     assert "allow-" not in policy

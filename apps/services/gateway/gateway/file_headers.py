@@ -23,7 +23,7 @@ from gateway.pdf_render import attachment_disposition
 FILE_SANDBOX = "sandbox allow-scripts allow-forms"
 
 _TOKEN = r"[a-z0-9!#$&^_.+-]+"
-_ONE_TYPE = re.compile(rf"\s*({_TOKEN}/{_TOKEN})\s*(?:;[^,]*)?", re.IGNORECASE)
+_ONE_TYPE = re.compile(rf"\s*({_TOKEN}/{_TOKEN})\s*(?:;[^,]*)?", re.IGNORECASE | re.ASCII)
 _RUNS = re.compile(
     r"text/(?:html|xml|xsl)|application/(?:xml|xslt|xhtml)|multipart/.*"
     r"|.*\+xml|.*svg.*|.*html.*")

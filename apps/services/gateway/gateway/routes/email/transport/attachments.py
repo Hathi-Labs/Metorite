@@ -160,7 +160,9 @@ async def image_proxy(
             # Task 7262. The sender of the mail picks this server and its header.
             # "image/png, text/html" is HTML to a browser, so only ONE clean
             # image type passes, and an SVG runs nothing when a tab opens it.
-            content_type = one_type(resp.headers.get("content-type")) or ""
+            # A server that sends the same type twice still passes.
+            sent = {one_type(part) for part in resp.headers.get("content-type", "").split(",")}
+            content_type = (sent.pop() if len(sent) == 1 else None) or ""
             if not content_type.startswith("image/"):
                 raise HTTPException(status_code=415, detail="Not an image")
             content = resp.content

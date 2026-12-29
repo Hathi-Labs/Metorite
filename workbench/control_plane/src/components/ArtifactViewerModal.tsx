@@ -44,6 +44,7 @@ import {
 } from "@/lib/artifactKind";
 import type { FileEntry } from "./ArtifactSidebar";
 import ImageStage, { neighbours } from "@/components/ImageStage";
+import { mayRun } from "@/lib/fileHeaders";
 import { ReportView } from "@/components/genUITemplates";
 import { type Report, parseReportFile, siblingFileUrl } from "@/lib/report";
 
@@ -421,8 +422,11 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
 
         if (kind === "image") {
           const blob = await res.blob();
-          const url = URL.createObjectURL(blob);
-          blobUrlRef.current = url;
+          // Task 7262: a blob address has our origin and no policy, so an SVG
+          // that a member opens in a new tab would run its script. The file
+          // address keeps the policy of the proxy, and it draws the same.
+          const url = mayRun(blob.type) ? fileUrl : URL.createObjectURL(blob);
+          if (url !== fileUrl) blobUrlRef.current = url;
           if (!cancelled) setState({ status: "image", url });
           return;
         }
