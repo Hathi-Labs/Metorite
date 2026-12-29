@@ -16,6 +16,7 @@ lines and a handle. ``read_tool_result`` reads the rest.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from typing import Any
@@ -27,10 +28,12 @@ pytest.importorskip("agent_framework", reason="agent_framework not installed")
 from acb_common import get_settings
 from acb_skills import egress
 from acb_skills import tool_result_spill as spill
-from acb_skills import write_artifact as wa
 from acb_skills.untrusted import UntrustedFrame
 from agent_framework import AgentSession, Content, Message
 from orchestrator import native_session_store as nss
+
+#: The package gives the function of the same name, so take the module by its path.
+wa = importlib.import_module("acb_skills.write_artifact")
 
 OWNER = ("org-1", "ana@example.test", "chat-1")
 REF = re.compile(r"\[Stored result (tr_[0-9a-f]{8}):")

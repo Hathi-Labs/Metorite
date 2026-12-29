@@ -48,7 +48,6 @@ from tests.unit.test_connector_link_transport import (  # noqa: F401 - fixtures
     OTHER_ORG,
     TOOL,
     Program,
-    _server,
     lnk,
     mcp_answer,
     redis,
@@ -116,11 +115,18 @@ def _quiet(monkeypatch, lnk):  # noqa: F811
     monkeypatch.setattr(get_settings(), "mcp_link_lazy_orgs", "*", raising=False)
 
 
+def _row(conn: str = CONN, **over: Any) -> _maf_mcp.McpServer:
+    """The ``link`` row of the run, as the injection reads it."""
+    base: dict[str, Any] = {"name": "tally", "url": "", "transport": "link",
+                            "connection_id": conn, "organization_id": ORG}
+    return _maf_mcp.McpServer(**{**base, **over})
+
+
 class Turn:
     """One run: the attach, the calls through the middleware, and the close."""
 
     def __init__(self, server: Any = None, org: str = ORG, **kw: Any) -> None:
-        self.server, self.org, self.kw = server or _server(), org, kw
+        self.server, self.org, self.kw = server or _row(), org, kw
         self.opened: list[Any] = []
         self.agent = native_agent()
 
@@ -347,9 +353,9 @@ async def test_the_kept_answers_never_cross_a_key(monkeypatch):
         [key] = lazy._KEPT
         assert key[:2] == (ORG, CONN)
         others = [
-            _maf_mcp._list_cache_key(OTHER_ORG, _server()),
-            _maf_mcp._list_cache_key(ORG, _server(OTHER_CONN)),
-            _maf_mcp._list_cache_key(ORG, _server(headers={"x-key": "2"})),
+            _maf_mcp._list_cache_key(OTHER_ORG, _row()),
+            _maf_mcp._list_cache_key(ORG, _row(OTHER_CONN)),
+            _maf_mcp._list_cache_key(ORG, _row(headers={"x-key": "2"})),
         ]
         for other in others:
             assert other is not None
