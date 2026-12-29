@@ -4,6 +4,7 @@ import {
   formatDay,
   formatWhen,
   ledgerAdds,
+  liveKeys,
   LEDGER_REASON_WORDS,
   LOT_SOURCE_LABEL,
   seatsOnOnePlan,
@@ -19,11 +20,13 @@ import { rangeFrom } from "@/lib/range";
 import { isDeleted } from "@/lib/roster";
 import { seatCountPlans } from "@/lib/seatTiers";
 import { staffSession } from "@/lib/session";
+import { readStamps } from "@/lib/stamps";
 import { lifecycleTone } from "@/lib/tone";
 import { runwayTone } from "@/lib/usage";
 import styles from "../../customers.module.css";
 import { Card, Fact, Facts, Notice, PageHead, Stack } from "../../ui/Layout";
 import Page from "../../ui/Page";
+import { Stamp, Stamps } from "../../ui/Stamp";
 import { Status } from "../../ui/Status";
 import { Cell, Row, Table } from "../../ui/Table";
 import { Tabs } from "../../ui/Tabs";
@@ -91,7 +94,12 @@ export default async function CustomerPage({
   // The list colours the credits by the same rule.
   const runway = money ? runwayTone(money.daysLeft.days) : null;
 
-  return (
+  const stamps = await readStamps(
+    [{ kind: "org", id: org.id ?? "" }, ...liveKeys(customer.keys.value ?? []).map((k) => ({ kind: "org_key", id: k.prefix }))],
+    { authToken: gate.authToken },
+  );
+
+  const page = (
     <Page back={BACK} origin="live">
       <PageHead title={org.name}>
         {/* The tenant half of a deleted customer is gone, or it goes next. */}
@@ -100,6 +108,7 @@ export default async function CustomerPage({
           <Status tone={isDeleted(org) ? "off" : lifecycleTone(org.status)}>{statusWords(org)}</Status>
         </span>
         <span className={styles.slug}>{org.slug}</span>
+        {org.id && <Stamp kind="org" id={org.id} />}
         <HeadActs
           org={account}
           canMove={sight.account}
@@ -190,9 +199,10 @@ export default async function CustomerPage({
           sight={sight}
         />
       )}
-      {tab === "usage" && peopleUse && <Usage slug={org.slug} use={peopleUse} range={range} now={now} />}
+      {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} range={range} now={now} />}
     </Page>
   );
+  return <Stamps data={stamps}>{page}</Stamps>;
 }
 
 /** Where the credits came from, and each change of the balance. */

@@ -944,6 +944,15 @@ async def get_many(
     return {r.provider: _connection(r) for r in rows}
 
 
+def connected_acts_sql(bound_org: str) -> str:
+    """Who connected a tool, and when, for the usage totals (USG-2). No name of a tool.
+
+    ``bound_org`` is the SQL of the bound organization, never a value.
+    """
+    return ("SELECT CAST(NULL AS uuid), connected_by, created_at FROM integration_connections "
+            f"WHERE organization_id = {bound_org}")
+
+
 async def list_all(db: Any, org: str) -> list[Connection]:
     """Every connection row of *org*, with no blob (the Integrations console)."""
     org = str(uuid.UUID(str(org)))
