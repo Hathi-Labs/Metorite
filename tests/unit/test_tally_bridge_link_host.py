@@ -13,6 +13,7 @@ Mutation notes. Each change turns a test red:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import re
 import shutil
@@ -22,7 +23,6 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from acb_common.brand import BRANDS
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
@@ -36,6 +36,21 @@ from tally_bridge.transport.link.store import MemoryLinkStore  # noqa: E402
 from test_tally_bridge_link import FakeLink  # noqa: E402
 
 SCRIPT = REPO / "scripts" / "connector_dist.py"
+
+
+def _brands() -> dict:
+    """The master brand table, loaded by path. The Windows job installs the
+    bridge only, so ``acb_common`` is not installed there."""
+    path = REPO / "packages" / "acb_common" / "acb_common" / "brand.py"
+    spec = importlib.util.spec_from_file_location("_link_host_brand", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # A dataclass module must be there before it runs.
+    spec.loader.exec_module(mod)
+    return mod.BRANDS
+
+
+BRANDS = _brands()
 HOSTS = {key: b.mcp_host for key, b in BRANDS.items()}
 
 
