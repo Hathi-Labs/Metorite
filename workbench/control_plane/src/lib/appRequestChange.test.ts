@@ -505,6 +505,11 @@ describe("what the server says of the fields", () => {
       "Tax: 500", ["Items, line 1 <Adds a line>", "Tax: 5%"], ["Items, line 2 <Changes a line>", "Tax: 12.5%"]]);
   });
 
+  it("gives a field of a line no type of the record", () => {
+    const call = update({ tax: 500, items: [{ data: { tax: 500 } }] });
+    expect(readWith(call, { types: [{ field: "tax", type: "percent" }] })).toEqual(["Tax: 5%", ["Items, line 1 <Adds a line>", "Tax: 500"]]);
+  });
+
   it("names the linked records, and the fold keeps the ids", () => {
     const call = update({ opening: { id: OPENING }, others: [{ id: LINE_1 }, { id: LINE_2 }], items: [{ data: { maker: { id: CLAIM } } }] });
     const fields = { types: [], names: [

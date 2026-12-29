@@ -14,6 +14,9 @@ Mutations, each one red here:
 * drop the ``lock_package`` of ``_types_unmoved``: the type moves under the wait, and it writes;
 * drop the sort of ``clean_fields``: a field that only moves refuses the spend;
 * drop the ``MAX_CARD_LINKS`` test: 51 links give 51 names;
+* read the names as the owner: a member who may not read the customer gets its name;
+* call ``_relation_names`` once for all targets: a vendor shows the name of a customer;
+* leave the lines, or the bounds of a rating, out of the comparison: the spend writes;
 * give each title in ``_link_name``: the id of the record with no title shows.
 
 The sensitive name stays out in ``objects_store.record_titles``, for each viewer. That
@@ -37,7 +40,7 @@ from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
 from gateway import app_requests
 from gateway.routes.studio import invoke
-from gateway.studio import objects_store
+from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -46,6 +49,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 from tests.unit.test_studio_file_upload_r8 import (  # noqa: F401
+    ANA,
     OWEN,
     TAG,
     _admin,
@@ -201,7 +205,8 @@ def test_r8_a_blank_that_the_store_drops_is_named_and_stays_unwritten(world, car
         lid = await _record(world.a, OWEN, pid, "quote_line", {
             "quote": {"id": rid}, "email": "b@example.in"})
         ask, card = await _ask(world, "change", {"id": rid, "data": {
-            "email": "", "note": "", "items": [{"id": lid, "data": {"email": " "}}]}})
+            "email": "", "note": "", "items": [
+                {"id": lid, "data": {"email": " "}}, {"data": {"email": "", "what": "New"}}]}})
         await _approve(world, OWEN, ask)
         spent = await _delegated(world, OWEN, "change", None, ask)
         _, made = await _ask(world, "add", {"data": {"email": "", "title": "New"}})
@@ -236,6 +241,8 @@ def test_r8_a_type_that_moved_after_the_ask_writes_nothing_and_a_new_ask_gives_a
         old, _ = await _ask(world, "change", {"id": rid, "data": {"discount": 20}})
         _admin(world, "UPDATE pm_agent_run_activities SET content_metadata = "
                       "content_metadata #- '{request,card,fields}' WHERE id = CAST(:r AS uuid)", r=old)
+        found, _ = await _ask(world, "change", {"id": rid, "data": {"discount": 20}})
+        assert found == old  # an open card with no types still answers
         _retype(world, "discount", "percent")
         await _approve(world, OWEN, old)
         old_ran = await _delegated(world, OWEN, "change", None, old)
@@ -291,6 +298,69 @@ def test_r8_a_field_that_only_moves_keeps_the_card_and_the_spend(world, cards) -
     first, again, (status, answer) = _run(world, go)
     assert first == again
     assert status == 200, answer
+
+
+def test_r8_a_link_to_a_record_of_another_object_gets_no_name(world, cards) -> None:  # noqa: F811
+    """The same id in a customer field and in a quote field names the customer only."""
+    manifest = copy.deepcopy(MANIFEST)
+    manifest["objects"][1]["fields"].append({"key": "before", "type": "relation", "to": "quote"})
+    manifest["actions"].append({"id": "quotes", "uses": "object:quote.list"})
+
+    async def go() -> Any:
+        pid = await _quotes(world, manifest)
+        one = {"id": await _record(world.a, OWEN, pid, "customer", {"name": "Lotus"})}
+        old = {"id": await _record(world.a, OWEN, pid, "quote", {"title": "Oven line"})}
+        _, wrong = await _ask(world, "add", {"data": {"customer": one, "before": one}})
+        _, right = await _ask(world, "add", {"data": {"customer": one, "before": old}})
+        return wrong, right
+
+    wrong, right = _run(world, go)
+    assert wrong["fields"]["names"] == [{"field": "customer", "names": ["Lotus"]}]
+    assert right["fields"]["names"] == [{"field": "customer", "names": ["Lotus"]},
+                                        {"field": "before", "names": ["Oven line"]}]
+
+
+def test_r8_the_names_are_read_as_the_member_and_not_as_the_owner(world, cards) -> None:  # noqa: F811
+    """Only HR reads a customer here, and the owner. ANA has no role, so she gets no name."""
+    manifest = copy.deepcopy(MANIFEST)
+    manifest["roles"] = ["hr"]
+    manifest["objects"][0]["access"] = [{"role": "hr", "read": "all"}]
+
+    async def go() -> Any:
+        pid = await _quotes(world, manifest)
+        data = {"customer": {"id": await _record(world.a, OWEN, pid, "customer", {"name": "Lotus"})}}
+        got = {}
+        async with tenant_session(world.a) as db:
+            package = await packages_store.get_package(db, OWEN, pid)
+            obj = await objects_store.get_object_by_name(db, "quote", package_id=pid)
+            for who in (OWEN, ANA):
+                got[who] = (await invoke._ask_fields(
+                    db, world.a, who, package, obj, {"data": data}, (data, [])))["names"]
+        return got
+
+    got = _run(world, go)
+    assert got == {OWEN: [{"field": "customer", "names": ["Lotus"]}], ANA: []}
+
+
+@pytest.mark.parametrize(("data", "sql"), [
+    ({"items": [{"data": {"tax": 500}}]},
+     "UPDATE studio_object_fields SET type = 'number' WHERE key = 'tax'"),
+    ({"score": 7},
+     "UPDATE studio_object_fields SET spec = jsonb_set(spec, '{max}', '100') WHERE key = 'score'"),
+])
+def test_r8_a_line_type_or_a_rating_bound_that_moved_writes_nothing(
+        world, cards, data, sql) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _quotes(world)
+        rid = await _record(world.a, OWEN, pid, "quote", {"title": "One"})
+        ask, _ = await _ask(world, "change", {"id": rid, "data": data})
+        await _approve(world, OWEN, ask)
+        _admin(world, sql + " AND object_id IN (SELECT id FROM studio_objects "
+                            "WHERE package_id = CAST(:p AS uuid))", p=pid)
+        return await _delegated(world, OWEN, "change", None, ask)
+
+    status, answer = _run(world, go)
+    assert status == 409 and answer["message"] == invoke.FIELDS_MOVED_TEXT, answer
 
 
 def test_r8_a_long_list_of_links_gets_no_names(world, cards) -> None:  # noqa: F811

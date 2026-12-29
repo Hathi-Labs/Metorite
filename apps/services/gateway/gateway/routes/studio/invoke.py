@@ -3742,18 +3742,37 @@ async def _ask_fields(db: Any, org: str, member: str, package: packages_store.Pa
             blanks += [{"field": k, **where} for k in place.data
                        if k not in kept and app_requests.is_field_key(k)]
     for place_obj, group in _by_object(places):
-        titles = await _relation_names(
-            db, package, place_obj, [SimpleNamespace(data=p.data) for p in group], viewer)
+        titles = await _titles_by_target(db, package, place_obj, group, viewer)
         for place in group if titles else ():
             for f in place_obj.fields:
                 ids = _link_ids(place.data.get(f.key)) if f.type == "relation" else []
                 if len(ids) > min(left, MAX_CARD_LINKS):
                     continue  # the card then says how many records it links
-                shown = [_link_name(rid, titles) for rid in ids]
+                shown = [_link_name(rid, titles.get(str(f.to), {})) for rid in ids]
                 if any(shown):
                     left -= len(ids)
                     names.append({"field": f.key, **_place_of(place), "names": shown})
     return {"types": _place_types(places), "names": names, "blanks": blanks}
+
+
+async def _titles_by_target(db: Any, package: packages_store.Package, obj: Any,
+                            group: list[_FilePlace],
+                            viewer: Viewer) -> dict[str, dict[str, str | None]]:
+    """Task 6775. The names of the linked records of *group*, for each target object.
+    :func:`_relation_names` keys a name by the id only. So a vendor field that holds
+    the id of a customer would show the name of the customer, and the card would say
+    what is not true. One call for each target, with the cells of its fields only."""
+    keys: dict[str, set[str]] = {}
+    for f in obj.fields:
+        if f.type == "relation" and f.lines is None:
+            keys.setdefault(str(f.to), set()).add(f.key)
+    out: dict[str, dict[str, str | None]] = {}
+    for target, held in keys.items():
+        cells = [SimpleNamespace(data={k: v for k, v in p.data.items() if k in held})
+                 for p in group]
+        if any(c.data for c in cells):
+            out[target] = await _relation_names(db, package, obj, cells, viewer) or {}
+    return out
 
 
 def _place_of(place: _FilePlace) -> dict[str, Any]:
