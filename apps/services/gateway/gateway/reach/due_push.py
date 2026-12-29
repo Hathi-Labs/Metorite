@@ -135,7 +135,11 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 _MEMBERS_SQL = (
     "SELECT DISTINCT ON (lower(u.email)) lower(u.email) AS member, s.timezone, "
     "NULLIF(s.day_start_hour, 0) AS day_start_hour, s.user_id IS NOT NULL AS has_row, "
-    "s.reach_prefs "
+    # The row of ``prefs._READ_SQL``: a later row of another spelling can hold null.
+    "(SELECT p.reach_prefs FROM user_settings p "
+    "WHERE p.organization_id = u.organization_id AND lower(p.user_id) = lower(u.email) "
+    "AND p.reach_prefs IS NOT NULL ORDER BY (p.user_id = lower(u.email)) DESC, "
+    "p.updated_at DESC NULLS LAST LIMIT 1) AS reach_prefs "
     "FROM app_user u LEFT JOIN user_settings s "
     "ON s.organization_id = u.organization_id AND lower(s.user_id) = lower(u.email) "
     f"WHERE u.organization_id = {_BOUND_ORG} AND u.status = 'active' "

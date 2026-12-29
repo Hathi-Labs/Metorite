@@ -66,7 +66,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "approvals": ("approval", "decision"),
     "agents": ("agent_asks", "agent_questions", "idle_work"),
     "crm": ("crm_followup_due", "deal_quiet", "deals_waiting", "lead_replied",
-            "deal_stage_changed", "deal_close_passed", "form_record"),
+            "deal_stage_changed", "deal_close_passed", "form_record",
+            "crm_open_questions"),
     "knowledge": ("kb_gap", "doc_needs_review", "doc_shared_with_me",
                   "source_sync_failed"),
     # An admin or an owner gets these. None interrupts, and the brief names them.

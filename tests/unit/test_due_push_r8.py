@@ -435,6 +435,22 @@ def test_r8_the_own_brief_time_moves_the_push(world) -> None:
     assert len(_pushes(world, world.asha)) == 1
 
 
+def test_r8_the_plan_reads_the_settings_of_another_spelling(world) -> None:
+    """The settings sit in the row of a mixed-case spelling, and a later row with the
+    lower spelling holds none. The plan and the claim must read the same object."""
+    _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO user_settings (organization_id, user_id, timezone, reach_prefs) "
+            "VALUES (CAST(:o AS uuid), :u, 'Asia/Kolkata', CAST(:v AS jsonb))"),
+            {"o": world.p.org_b, "u": world.asha.capitalize(),
+             "v": json.dumps({"brief_at": "10:00"})})
+    _ticks(world, _ist(10, 8, 0))
+    assert _rows(world, world.asha) == []
+    _ticks(world, _ist(10, 10, 0))
+    assert len(_pushes(world, world.asha)) == 1
+
+
 def test_r8_no_brief_plans_no_push(world) -> None:
     _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
     _reach_prefs(world, world.asha, {"brief": False})

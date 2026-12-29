@@ -58,7 +58,8 @@ def test_each_kind_that_can_reach_has_exactly_one_group() -> None:
     # The WhatsApp brief takes its cards by the group of the feed, not by the class.
     def in_brief(kind: str) -> bool:
         try:
-            return feed_rank.group(kind, {}, NOW, NOW.date()) in plan.BRIEF_GROUPS
+            return any(feed_rank.group(kind, facts, NOW, NOW.date()) in plan.BRIEF_GROUPS
+                       for facts in ({}, {"money": True}))
         except KeyError:  # planned: no provider gives a card of this kind yet
             return False
 
