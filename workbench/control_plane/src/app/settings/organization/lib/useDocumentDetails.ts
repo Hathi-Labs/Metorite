@@ -5,9 +5,10 @@
  *
  * The page holds it, not the tab, so a look at another tab keeps what the admin
  * typed. So the leave guard is here too: a reload or a link asks first on each
- * tab, for as long as the form holds an unsaved edit. It reads once, for a holder
- * of `admin:settings:manage` only. The tab draws only when `shown` is true
- * (`documentDetails.ts`, rule 1).
+ * tab, for as long as the form holds an unsaved edit. ⚠️ It does not look at the
+ * right: when the session ends, the page hides the form, and the text is still at
+ * risk. It reads once, for a holder of `admin:settings:manage` only. The tab draws
+ * only when `shown` is true (`documentDetails.ts`, rule 1).
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -35,7 +36,7 @@ export function useDocumentDetails(enabled: boolean): DocumentDetails {
     if (enabled && store.get().phase === "checking") void store.load();
   }, [enabled, store]);
   const neverSkip = useRef(false);
-  useLeaveGuard(enabled && isDirty(state), neverSkip);
+  useLeaveGuard(isDirty(state), neverSkip);
   return {
     store,
     state,

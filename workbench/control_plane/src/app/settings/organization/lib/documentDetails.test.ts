@@ -1,7 +1,7 @@
 /**
  * OI-6a (task 7092): the store of the company details form.
  *
- * The five rules of `documentDetails.ts`. All the values here are invented.
+ * The six rules of `documentDetails.ts`. All the values here are invented.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,12 +10,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   CHANGED_BY_OTHER,
+  DISCARD_UNREAD,
   FIELDS,
   FIX_FIELDS,
   FORM_CLOSED,
   NOT_A_NUMBER,
   NO_RIGHT,
   SAVE_FAILED,
+  SAVE_UNSURE,
   SIGNED_OUT,
   changedLabels,
   cleanDoc,
@@ -23,6 +25,7 @@ import {
   isDirty,
   readSaved,
   type DetailsDoc,
+  type DetailsStore,
   type Group,
 } from "./documentDetails";
 
@@ -116,6 +119,20 @@ describe("the first read", () => {
     expect(store.get().saved).toBeNull();
   });
 
+  it("a second Try again while the first one runs does nothing, so it wipes no typed text", async () => {
+    const { store, calls } = make(refusal(503, "details_unreadable"), ok(), ok());
+    await store.load();
+    const first = store.load();
+    const second = store.load();
+    expect(store.get().reading).toBe(true);
+    await first;
+    store.setField("company", "phone", "12");
+    await second;
+    expect(calls).toHaveLength(2);
+    expect(store.get()).toMatchObject({ reading: false, phase: "ready" });
+    expect(store.get().draft.company.phone).toBe("12");
+  });
+
   it("a retry with no answer keeps the error and its button", async () => {
     const { store } = make(refusal(503, "details_unreadable"), new TypeError("fetch failed"), refusal(502, "x"));
     await store.load();
@@ -201,19 +218,22 @@ describe("a save", () => {
   });
 
   it.each([
-    ["a 503", refusal(503, "details_not_saved")],
-    ["a lost connection", new TypeError("fetch failed") as Reply],
-    ["a 200 that is not the details", { status: 200, body: {} } as Reply],
-  ])("%s keeps what the admin typed", async (_name, reply) => {
+    ["a write that the gateway names as failed", refusal(503, "details_not_saved"), SAVE_FAILED],
+    ["a gateway that does not answer", refusal(503, "gateway_unreachable"), SAVE_UNSURE],
+    ["a lost connection", new TypeError("fetch failed") as Reply, SAVE_UNSURE],
+    ["a 200 that is not the details", { status: 200, body: {} } as Reply, SAVE_UNSURE],
+  ])("%s keeps what the admin typed", async (_name, reply, words) => {
     const { store, replies } = make(ok());
     await store.load();
     store.setField("company", "phone", "12");
     replies.push(reply);
-    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await expect(store.save()).rejects.toThrow(words);
     expect(store.get().draft.company.phone).toBe("12");
     expect(store.get().saved?.updatedAt).toBe(T1);
-    expect(store.get().refusal).toBe("fault");
-    expect(store.get().refusalText).toBe(SAVE_FAILED);
+    expect(store.get()).toMatchObject({ refusal: "fault", refusalText: words, unsure: true });
+    // The page does not know what is saved, so the old text is not "saved" too.
+    store.setField("company", "phone", "");
+    expect(isDirty(store.get())).toBe(true);
   });
 
   it.each([
@@ -261,7 +281,7 @@ describe("a 412 on the own save of this page", () => {
     const keys = store.get().draft.premises.map((p) => p.key);
     store.setField("company", "phone", "  12 ");
     replies.push(new TypeError("fetch failed"), stale(typed));
-    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
     await store.save();
     expect(calls).toHaveLength(3);
     expect(store.get()).toMatchObject({ refusal: null, conflict: null, saving: false });
@@ -276,7 +296,7 @@ describe("a 412 on the own save of this page", () => {
     await store.load();
     store.setField("company", "phone", "12");
     replies.push(new TypeError("fetch failed"));
-    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
     store.setField("company", "phone", "123");
     replies.push(stale(typed), ok(doc({ company: { ...doc().company, phone: "123" } }), "T3"));
     await store.save();
@@ -290,7 +310,7 @@ describe("a 412 on the own save of this page", () => {
     await store.load();
     store.setField("company", "phone", "12");
     replies.push(new TypeError("fetch failed"), stale(doc({ company: { ...doc().company, phone: "99" } })));
-    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await expect(store.save()).rejects.toThrow(SAVE_UNSURE);
     await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
     expect(calls).toHaveLength(3);
     expect(store.get().conflict?.changed).toEqual(["Phone"]);
@@ -320,6 +340,9 @@ describe("a 412 on the own save of this page", () => {
   });
 });
 
+/** A discard that dropped something: its way back. */
+const discard = async (store: DetailsStore) => (await store.discard())!.step;
+
 describe("the way back from an act that dropped text", () => {
   it("puts a removed premises back in its place, and touches nothing else", async () => {
     const { store } = make(ok());
@@ -339,6 +362,21 @@ describe("the way back from an act that dropped text", () => {
     expect(store.get().draft.premises.map((p) => p.key)).toEqual([second.key, third]);
   });
 
+  it("does not drop a premises again that the admin changed after Undo", async () => {
+    const { store } = make(ok());
+    await store.load();
+    const [first] = store.get().draft.premises;
+    const step = store.removePremises(first.key);
+    step.undo();
+    store.setPremises(first.key, "address", "9 New Road");
+    expect(step.redo()).toBe(false);
+    expect(store.get().draft.premises[0].address).toBe("9 New Road");
+    // With the old text back in the row, there is nothing to lose.
+    store.setPremises(first.key, "address", first.address);
+    expect(step.redo()).toBe(true);
+    expect(store.get().draft.premises).toHaveLength(1);
+  });
+
   it("puts a removed premises back after a save, as an edit to save", async () => {
     const { store, replies } = make(ok());
     await store.load();
@@ -356,7 +394,7 @@ describe("the way back from an act that dropped text", () => {
     const { store } = make(ok());
     await store.load();
     const removed = store.removePremises(store.get().draft.premises[0].key);
-    const discarded = store.discard();
+    const discarded = await discard(store);
     expect(removed.undo()).toBe(false);
     expect(store.get().draft.premises).toHaveLength(2);
     // The steps go back in order.
@@ -371,7 +409,7 @@ describe("the way back from an act that dropped text", () => {
     await store.load();
     store.setField("company", "phone", "12");
     const typed = store.get().draft;
-    const step = store.discard();
+    const step = await discard(store);
     expect(isDirty(store.get())).toBe(false);
     expect(step.undo()).toBe(true);
     expect(store.get().draft).toBe(typed);
@@ -383,17 +421,34 @@ describe("the way back from an act that dropped text", () => {
     const { store } = make(ok());
     await store.load();
     store.setField("company", "phone", "12");
-    const step = store.discard();
+    const step = await discard(store);
     store.setField("company", "email", "new@example.com");
     expect(step.undo()).toBe(false);
     expect(store.get().draft.company).toMatchObject({ phone: "", email: "new@example.com" });
+  });
+
+  it("never puts discarded text on a newer save of the same values", async () => {
+    const { store, replies } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    const step = await discard(store);
+    // The admin saves another text, and then the first text again. So the form reads
+    // as it did after the discard, and only the version of the save is newer.
+    for (const [phone, at] of [["34", T2], ["", "T3"]]) {
+      store.setField("company", "phone", phone);
+      replies.push(ok(doc({ company: { ...doc().company, phone } }), at));
+      await store.save();
+    }
+    expect(step.undo()).toBe(false);
+    expect(store.get().draft.company.phone).toBe("");
+    expect(store.get().saved?.updatedAt).toBe("T3");
   });
 
   it("never puts discarded text on a newer save", async () => {
     const { store, replies } = make(ok());
     await store.load();
     store.setField("company", "phone", "12");
-    const step = store.discard();
+    const step = await discard(store);
     store.setField("company", "phone", "34");
     const newer = doc({ company: { ...doc().company, phone: "34" } });
     replies.push(ok(newer, T2));
@@ -401,6 +456,90 @@ describe("the way back from an act that dropped text", () => {
     expect(step.undo()).toBe(false);
     expect(store.get().draft.company.phone).toBe("34");
     expect(isDirty(store.get())).toBe(false);
+  });
+});
+
+describe("a discard after a save with no clear answer", () => {
+  const typed = doc({ payment: { ...empty("payment"), account_number: "000111222333" } });
+  const account = (store: DetailsStore) => store.get().draft.payment.account_number;
+
+  /** The admin typed a bank account, and the answer of the save was lost. */
+  async function unsure() {
+    const made = make(ok());
+    await made.store.load();
+    made.store.setField("payment", "account_number", "000111222333");
+    made.replies.push(new TypeError("fetch failed"));
+    await expect(made.store.save()).rejects.toThrow(SAVE_UNSURE);
+    return made;
+  }
+
+  it("shows the save that landed, and never the old details", async () => {
+    const { store, calls, replies } = await unsure();
+    replies.push(ok(typed, T2));
+    const done = await store.discard();
+    expect(calls.map((c) => c.method)).toEqual(["GET", "PUT", "GET"]);
+    expect(done?.reread).toBe(true);
+    expect(account(store)).toBe("000111222333");
+    expect(store.get()).toMatchObject({ unsure: false, refusal: null, saved: { updatedAt: T2 } });
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("goes back to the old details when nothing landed, and Undo gives the typed text", async () => {
+    const { store, replies } = await unsure();
+    replies.push(ok());
+    const step = await discard(store);
+    expect(account(store)).toBe("");
+    expect(isDirty(store.get())).toBe(false);
+    expect(step.undo()).toBe(true);
+    expect(account(store)).toBe("000111222333");
+    expect(store.get().refusal).toBeNull();
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("Undo asks the question, when someone else saved in between", async () => {
+    const { store, calls, replies } = await unsure();
+    replies.push(ok(doc({ company: { ...doc().company, phone: "99" } }), T2));
+    const step = await discard(store);
+    expect(store.get().draft.company.phone).toBe("99");
+    expect(step.undo()).toBe(true);
+    expect(account(store)).toBe("000111222333");
+    expect(store.get()).toMatchObject({ refusal: "conflict", conflict: { changed: ["Phone"] } });
+    replies.push(ok(typed, "T3"));
+    await store.keepMine();
+    expect(calls.at(-1)?.headers["If-Match"]).toBe(T2);
+  });
+
+  it.each([
+    ["no answer", new TypeError("fetch failed") as Reply, DISCARD_UNREAD, "unread"],
+    ["a read fault", refusal(503, "details_unreadable"), DISCARD_UNREAD, "unread"],
+    ["a 401", refusal(401, "x"), "Nothing was discarded. You are signed out.", "unread"],
+    ["a 403", refusal(403, "forbidden"), "Nothing was discarded. Your account cannot", "blocked"],
+  ])("drops nothing after %s, and says so", async (_name, reply, words, kind) => {
+    const { store, replies } = await unsure();
+    replies.push(reply);
+    await expect(store.discard()).rejects.toThrow(words);
+    expect(account(store)).toBe("000111222333");
+    expect(store.get()).toMatchObject({ refusal: kind, unsure: true, reading: false });
+    expect(store.get().refusalText).toContain(words);
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("drops nothing when the admin typed during the read", async () => {
+    const { store, replies } = await unsure();
+    replies.push(ok(typed, T2));
+    const discarding = store.discard();
+    store.setField("company", "phone", "12");
+    expect(await discarding).toBeNull();
+    expect(store.get().draft.company.phone).toBe("12");
+    expect(store.get()).toMatchObject({ unsure: false, conflict: null, saved: { updatedAt: T2 } });
+  });
+
+  it("a plain discard reads nothing", async () => {
+    const { store, calls } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    expect((await store.discard())?.reread).toBe(false);
+    expect(calls).toHaveLength(1);
   });
 });
 

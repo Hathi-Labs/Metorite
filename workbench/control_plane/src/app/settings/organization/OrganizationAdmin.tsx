@@ -141,6 +141,8 @@ export default function OrganizationAdmin() {
   const [seatWaiting, setSeatWaiting] = useState<SeatWaiting>(NOBODY_WAITS);
   /** True after the first waiting read settled, or after its limit. */
   const [waitingSettled, setWaitingSettled] = useState(false);
+  /** The page is open for `WAITING_HOLD_MS`, so nothing waits on a slow read now. */
+  const [holdOver, setHoldOver] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -195,7 +197,8 @@ export default function OrganizationAdmin() {
   // ORG-USAGE-4b: `?start=&end=` names the range that the tab reads.
   const usage = useUsageReport(canReadUsage, tab === "usage", search);
   // OI-6a: the same rule for the company details. The page holds the form, so a
-  // look at another tab keeps what the admin typed.
+  // look at another tab keeps what the admin typed. Its tab waits for the usage
+  // check, so no tab moves, and never longer than the hold below.
   const details = useDocumentDetails(hasCapability(access, DETAILS_CAPABILITY));
   const shownTab =
     tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members")
@@ -217,7 +220,7 @@ export default function OrganizationAdmin() {
   // also when a count or a tab arrives late and moves it.
   const tabStrip = useRef<HTMLDivElement>(null);
   const stripShape = [
-    shownTab, usage.shown, details.shown, members.length, seatWaiting.count, queueError ? 0 : requests.length,
+    shownTab, usage.shown, details.shown, holdOver, members.length, seatWaiting.count, queueError ? 0 : requests.length,
   ].join();
   useEffect(() => {
     tabStrip.current
@@ -266,7 +269,10 @@ export default function OrganizationAdmin() {
   // The notice stands above the seat rows, and a row there can release a seat at
   // once. So those rows wait for the first answer, and never longer than this.
   useEffect(() => {
-    const t = setTimeout(() => setWaitingSettled(true), WAITING_HOLD_MS);
+    const t = setTimeout(() => {
+      setWaitingSettled(true);
+      setHoldOver(true);
+    }, WAITING_HOLD_MS);
     return () => clearTimeout(t);
   }, []);
 
@@ -548,7 +554,7 @@ export default function OrganizationAdmin() {
                 ]
               : []),
             // OI-6a: last, and after the usage check, so no tab moves when it arrives.
-            ...(details.shown && !usage.pending
+            ...(details.shown && (!usage.pending || holdOver)
               ? [
                   {
                     id: "company-details",

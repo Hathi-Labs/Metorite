@@ -6,8 +6,10 @@
  */
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
+import { compile } from "tailwindcss";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 let search = "";
@@ -41,9 +43,12 @@ const toastApi = {
 vi.mock("@/components/ui/Toast", async (real) => ({ ...(await real<object>()), useToast: () => toastApi }));
 
 import { UndoProvider } from "@/components/UndoProvider";
+import { Input } from "@/components/ui/Input";
+import { SelectButton } from "@/components/ui/SelectButton";
 import OrganizationAdmin from "./OrganizationAdmin";
-import { MOVED_ON } from "./CompanyDetailsTab";
-import { FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, type DetailsDoc, type Group } from "./lib/documentDetails";
+import { WAITING_HOLD_MS } from "./lib/seatWaiting";
+import { MOVED_ON, REFUSED } from "./CompanyDetailsTab";
+import { FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, type DetailsDoc, type Group } from "./lib/documentDetails";
 
 const RIGHTS = ["admin:members:read", "admin:settings:manage"];
 let access: { email: string; is_admin: boolean; capabilities: string[] };
@@ -76,6 +81,8 @@ const reply = (details: DetailsDoc, at = T1) => ({
 
 let root: Root;
 let script: { status: number; body: unknown }[];
+/** An answer waits for it, so a test can look at a read that runs. */
+let hold: Promise<void> | undefined;
 /** The answer of the usage check, which draws the Usage tab. */
 let usage: () => Promise<Response>;
 let sent: { method: string; ifMatch: string | undefined; body: DetailsDoc }[];
@@ -134,6 +141,7 @@ const reloadAsks = () => onWindow(new MiniEvent("beforeunload")).defaultPrevente
 beforeEach(() => {
   access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS };
   sent = [];
+  hold = undefined;
   toasts = new Map();
   usage = async () => new Response("[]", { status: 200 });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -145,6 +153,7 @@ beforeEach(() => {
     }
     const next = script.shift();
     if (!next) throw new Error("no reply is scripted");
+    await hold;
     return new Response(JSON.stringify(next.body), { status: next.status });
   });
 });
@@ -409,4 +418,97 @@ it("brings the open tab into view", async () => {
   await press("Email");
   expect(seen.at(-1)).toBe("Email");
   spy.mockRestore();
+});
+
+it("still asks before a reload when the session ends, and the page hides the form", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  access = { email: "", is_admin: false, capabilities: [] };
+  await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
+  await settle();
+  expect(text()).toContain("Organisation is admin-only");
+  expect(miniDocument.querySelector("form")).toBeNull();
+  expect(reloadAsks()).toBe(true);
+});
+
+it("a discard after a lost answer shows what is saved now", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-payment-account_number", "000111222333");
+  script.push({ status: 503, body: { detail: { code: "gateway_unreachable" } } });
+  await submit();
+  expect(text()).toContain(SAVE_UNSURE);
+  script.push({ status: 502, body: null });
+  await press("Discard changes");
+  expect(text()).toContain("Nothing was discarded.");
+  expect(text()).not.toContain("Last saved");
+  expect(toasts.size).toBe(0);
+  script.push({ status: 200, body: reply({ ...DOC, payment: { ...DOC.payment, account_number: "000111222333" } }, T2) });
+  await press("Try again");
+  expect(field("details-payment-account_number").value).toBe("000111222333");
+  expect(toast()).toMatchObject({ title: "The form shows what is saved now", action: { label: "Undo" } });
+  expect(text()).toContain("Last saved");
+  expect(sent).toHaveLength(1);
+});
+
+it("Try again after a read fault is busy while it runs", async () => {
+  await open({ status: 503, body: { detail: { code: "details_unreadable" } } });
+  script.push({ status: 200, body: reply(DOC) });
+  let answer = () => {};
+  hold = new Promise((r) => (answer = r));
+  await press("Try again");
+  expect(button("Try again")!.disabled).toBe(true);
+  answer();
+  await settle();
+  expect(miniDocument.querySelector("form")).not.toBeNull();
+});
+
+it("the tab does not wait for ever on a usage check with no answer", async () => {
+  access = { ...access, capabilities: [...RIGHTS, "admin:audit:read"] };
+  usage = () => new Promise<Response>(() => {});
+  await open({ status: 200, body: reply(DOC) });
+  expect(tabs()).not.toContain("Company details");
+  await act(() => new Promise((r) => setTimeout(r, WAITING_HOLD_MS + 50)));
+  expect(tabs().at(-1)).toBe("Company details");
+});
+
+it("a usage check that fails holds the tab back no longer", async () => {
+  access = { ...access, capabilities: [...RIGHTS, "admin:audit:read"] };
+  usage = async () => { throw new TypeError("fetch failed"); };
+  await open({ status: 200, body: reply(DOC) });
+  expect(tabs().at(-1)).toBe("Company details");
+});
+
+it("the border of a refused field wins over each border that the control sets", async () => {
+  const glass = '@custom-variant glass (&:where([data-look="glass"], [data-look="glass"] *));';
+  const css = `@theme { --color-destructive: red; --color-border: grey; --color-input: grey; --color-primary: blue; }\n${glass}\n@tailwind utilities;`;
+  const markup =
+    renderToStaticMarkup(createElement(Input, { className: REFUSED })) +
+    renderToStaticMarkup(createElement(SelectButton, { label: "State", value: "", options: [], onChange: () => {}, className: REFUSED }));
+  const classes = [...markup.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].replace(/&amp;/g, "&").split(/\s+/));
+  const borders = [...new Set(classes)].filter((c) => /(^|:)border-(border|input|primary|destructive)/.test(c));
+  const out = (await compile(css)).build(borders);
+  // The specificity of each selector (`:where` counts nothing), then its place in the sheet.
+  const rank = (name: string) => {
+    const at = out.indexOf(`.${name.replace(/[:/]/g, "\\$&")} {`);
+    expect(at, name).toBeGreaterThan(-1);
+    return [/(^|:)(focus|aria-invalid):/.test(name) ? 1 : 0, at];
+  };
+  const mine = borders.filter((c) => c.endsWith("border-destructive")).map(rank).sort((a, b) => a[0] - b[0] || a[1] - b[1]).at(-1)!;
+  const theirs = borders.filter((c) => !c.endsWith("border-destructive"));
+  expect(theirs).toEqual(expect.arrayContaining(["border-border", "glass:border-input", "glass:focus:border-primary/60"]));
+  for (const name of theirs) {
+    const [weight, at] = rank(name);
+    expect(weight < mine[0] || (weight === mine[0] && at < mine[1]), name).toBe(true);
+  }
+});
+
+it("each field wears the border of a refusal, and the bar covers the room of the Ask bar", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  for (const id of ["details-company-gstin", "details-company-registered_address", "details-defaults-currency"]) {
+    expect(field(id).getAttribute("class"), id).toContain(REFUSED);
+  }
+  // That room is in px, so a shadow in rem alone is too short in compact density.
+  const bar = miniDocument.querySelectorAll("div").find((d) => /(^| )sticky /.test(d.getAttribute("class") ?? ""))!;
+  expect(bar.getAttribute("class")).toContain("[--below:max(4rem,calc(var(--askbar-extra,0px)+0.5rem))]");
+  expect(bar.getAttribute("class")).toContain("0_var(--below)_0_0_var(--bar)");
 });

@@ -28,6 +28,8 @@
  * 5. **An act that drops text gives its way back** (`Step`). A step that comes
  *    late changes nothing when the form moved on, so it never writes over newer
  *    typing or puts old text on a newer save.
+ * 6. **A save with no clear answer may have landed** (`unsure`). Until the page
+ *    knows, the form counts as not saved, and a discard reads the details again.
  *
  * Fence: `documentDetails.test.ts`.
  */
@@ -153,25 +155,48 @@ export interface DetailsState {
   /**
    * Why the last save did not land, until the admin acts on it. `blocked` is a
    * refusal that the same save would get again, so it offers no Try again.
+   * `unread` is a discard that could not read what is saved.
    */
-  refusal: "invalid" | "conflict" | "fault" | "blocked" | null;
+  refusal: "invalid" | "conflict" | "fault" | "blocked" | "unread" | null;
   /** The words of the refusal, or "". */
   refusalText: string;
   /** It goes up at each 422, so the form moves the focus to the first bad field. */
   invalidCount: number;
   conflict: Conflict | null;
   saving: boolean;
+  /** A read is in flight: the first one, a Try again, or the one of a discard. */
+  reading: boolean;
+  /** A save got no clear answer, so `saved` may be older than what the gateway holds. */
+  unsure: boolean;
 }
 
 export const LOAD_FAILED = "We cannot read the company details now. Nothing is lost. Try again in a few seconds.";
 export const SAVE_FAILED = "Could not save the details. What you typed is still here, so try again.";
-/** A refusal that a second save alone does not repair, by its status. */
-export const SIGNED_OUT =
-  "Not saved. You are signed out. Sign in again in a new tab, then come back here and save. What you typed is still here.";
-export const NO_RIGHT =
-  "Not saved. Your account cannot change these details now. Ask another admin for the right. What you typed is still here.";
-export const FORM_CLOSED =
-  "Not saved. This form is not open for your organization now. Copy what you typed before you leave this page.";
+/** No clear answer came. It never says that the save did not land. */
+export const SAVE_UNSURE =
+  "The server did not answer, so the save may have landed. What you typed is still here. Try again to make sure.";
+const NOT_SAVED = "Not saved.";
+const NOT_DISCARDED = "Nothing was discarded.";
+/** What to do about a refusal that a second try alone does not repair, by its status. */
+const GATES: Record<number, { refusal: "fault" | "blocked"; words: string }> = {
+  401: {
+    refusal: "fault",
+    words: "You are signed out. Sign in again in a new tab, then come back here. What you typed is still here.",
+  },
+  403: {
+    refusal: "blocked",
+    words: "Your account cannot change these details now. Ask another admin for the right. What you typed is still here.",
+  },
+  404: {
+    refusal: "blocked",
+    words: "This form is not open for your organization now. Copy what you typed before you leave this page.",
+  },
+};
+export const SIGNED_OUT = `${NOT_SAVED} ${GATES[401].words}`;
+export const NO_RIGHT = `${NOT_SAVED} ${GATES[403].words}`;
+export const FORM_CLOSED = `${NOT_SAVED} ${GATES[404].words}`;
+export const DISCARD_UNREAD =
+  `${NOT_DISCARDED} Your last save may have landed, and we cannot read what is saved now. Try again in a few seconds.`;
 export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again.";
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";
@@ -238,8 +263,9 @@ const plain = (from: Draft | DetailsDoc) =>
     from.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
   ]);
 
+/** The form holds something that is not known to be saved. */
 export function isDirty(state: DetailsState): boolean {
-  return state.saved !== null && plain(state.draft) !== plain(state.saved.doc);
+  return state.saved !== null && (state.unsure || plain(state.draft) !== plain(state.saved.doc));
 }
 
 // The words of a text as the gateway keeps it (`_clean` of `document_details.py`).
@@ -356,6 +382,8 @@ export const FIRST_STATE: DetailsState = {
   invalidCount: 0,
   conflict: null,
   saving: false,
+  reading: false,
+  unsure: false,
 };
 
 /**
@@ -368,17 +396,29 @@ export interface Step {
   redo: () => boolean;
 }
 
+/** What a discard did. */
+export interface Discarded {
+  step: Step;
+  /** It read the details again, so the form can show a save that landed with no answer. */
+  reread: boolean;
+}
+
 export interface DetailsStore {
   get: () => DetailsState;
   subscribe: (listener: () => void) => () => void;
-  /** Read the details. Try again calls it too. */
+  /** Read the details. Try again calls it too. A call while a read runs does nothing. */
   load: () => Promise<void>;
   setField: (group: Group, name: string, value: string) => void;
   setPremises: (key: string, name: keyof Premises, value: string) => void;
   addPremises: () => string;
   removePremises: (key: string) => Step;
-  /** Put back what is saved. */
-  discard: () => Step;
+  /**
+   * Put back what is saved. After a save with no clear answer, it reads the
+   * details again first, so it never shows an old value as saved. It throws an
+   * `Error` with plain words when that read fails, and then it drops nothing. It
+   * gives null, and drops nothing, when the admin typed during the read.
+   */
+  discard: () => Promise<Discarded | null>;
   /** Save the form. It throws an `Error` with plain words when it did not land. */
   save: () => Promise<void>;
   /** After a 412: take the other save, and drop what the admin typed. */
@@ -415,13 +455,17 @@ export function createDetailsStore(
     set({ draft, errors, ...(mended ? { refusal: null, refusalText: "" } : {}) });
   };
 
-  /** Put another form on the screen, and give the way back to this one. */
-  const replace = (patch: Partial<DetailsState>): Step => {
+  /**
+   * Put another form on the screen, and give the way back to this one. *back*
+   * is what the way back does not restore as it was.
+   */
+  const replace = (patch: Partial<DetailsState>, back: Partial<DetailsState> = {}): Step => {
     const shot = () => {
       const { saved, draft, errors, refusal, refusalText, conflict } = state;
       return { form, at: { saved, draft, errors, refusal, refusalText, conflict } };
     };
     const before = shot();
+    before.at = { ...before.at, ...back };
     newForm();
     set(patch);
     const after = shot();
@@ -430,6 +474,7 @@ export function createDetailsStore(
       const moved =
         form !== from.form ||
         state.saving ||
+        state.reading ||
         state.saved !== from.at.saved ||
         state.conflict !== from.at.conflict ||
         plain(state.draft) !== plain(from.at.draft);
@@ -441,25 +486,38 @@ export function createDetailsStore(
     return { undo: go(after, before), redo: go(before, after) };
   };
 
-  const load = async () => {
-    let res: Response;
+  /** One read, or null when no answer came. One runs at a time: see `reading`. */
+  const read = async () => {
+    set({ reading: true });
     try {
-      res = await fetch("/api/settings/document-details", { cache: "no-store" });
+      const res = await fetch("/api/settings/document-details", { cache: "no-store" });
+      const body = await res.json().catch(() => null);
+      const saved = res.status === 200 ? readSaved(body) : null;
+      return { status: res.status, body, saved, choices: res.status === 200 ? readChoices(body) : null };
     } catch {
+      return null;
+    } finally {
+      set({ reading: false });
+    }
+  };
+
+  const load = async () => {
+    // A second answer would put a new form over what the admin typed after the first.
+    if (state.reading) return;
+    const got = await read();
+    if (got === null) {
       // No answer at all. The tab stays where it was: closed, or with its error.
       if (state.phase === "checking") set({ phase: "hidden" });
       return;
     }
-    const body = await res.json().catch(() => null);
-    const saved = res.status === 200 ? readSaved(body) : null;
-    const choices = res.status === 200 ? readChoices(body) : null;
+    const { status, body, saved, choices } = got;
     if (saved && choices) {
       newForm();
       unanswered = [];
       set({ ...FIRST_STATE, phase: "ready", choices, saved, draft: toDraft(saved.doc, choices.states) });
-    } else if (codeOf(body) === "details_unreadable" || res.status === 200) {
+    } else if (codeOf(body) === "details_unreadable" || status === 200) {
       set({ ...FIRST_STATE, phase: "failed" });
-    } else if (state.phase !== "failed" || [401, 403, 404].includes(res.status)) {
+    } else if (state.phase !== "failed" || status in GATES) {
       set({ ...FIRST_STATE, phase: "hidden" });
     }
   };
@@ -470,9 +528,47 @@ export function createDetailsStore(
     return new Error(words);
   };
 
+  /** *current* is a save of this page, whose answer was lost. */
+  const isOurs = (current: Saved) => {
+    const holds = plain(current.doc);
+    return unanswered.some((sent) => holds === plain(cleanDoc(sent)));
+  };
+  /** The refusal that asks the admin which version stays. */
+  const question = (current: Saved, base: Saved) => ({
+    refusal: "conflict" as const,
+    refusalText: CHANGED_BY_OTHER,
+    conflict: { current, changed: changedLabels(base.doc, current.doc) },
+  });
+
+  const discard = async (): Promise<Discarded | null> => {
+    const { draft, saved } = state;
+    if (saved === null || state.saving || state.reading) return null;
+    const clean = { errors: {}, refusal: null, refusalText: "", conflict: null, unsure: false };
+    const { states } = state.choices;
+    if (!state.unsure) {
+      return { step: replace({ ...clean, draft: toDraft(saved.doc, states) }), reread: false };
+    }
+    const got = await read();
+    const current = got?.saved;
+    if (!current) {
+      const gate = got && GATES[got.status];
+      throw refuse(gate?.refusal === "blocked" ? "blocked" : "unread", gate ? `${NOT_DISCARDED} ${gate.words}` : DISCARD_UNREAD);
+    }
+    // The typed text goes on top of what is saved now. When someone else saved it,
+    // the admin picks which one stays, as after a 412.
+    const mine = plain(current.doc) === plain(saved.doc) || isOurs(current);
+    const typed = mine ? { ...clean, saved: current } : { ...clean, saved, ...question(current, saved) };
+    if (current.updatedAt !== saved.updatedAt) unanswered = [];
+    if (state.draft !== draft) {
+      set(typed);
+      return null;
+    }
+    return { step: replace({ ...clean, saved: current, draft: toDraft(current.doc, states) }, typed), reread: true };
+  };
+
   const save = async () => {
     const { draft, saved } = state;
-    if (saved === null || state.saving) return;
+    if (saved === null || state.saving || state.reading) return;
     const doc = toDoc(draft);
     if (doc === null) {
       throw refuse("invalid", FIX_FIELDS, {
@@ -489,12 +585,12 @@ export function createDetailsStore(
       // The gateway drops a premises with no text, so its row has no key to keep.
       const rows = draft.premises.filter((p) => hasText(cleanPremises(p)));
       const next = untouched ? { draft: toDraft(stored.doc, state.choices.states, rows) } : {};
-      set({ saving: false, saved: stored, errors: {}, ...next });
+      set({ saving: false, saved: stored, errors: {}, unsure: false, ...next });
     };
     /** No clear answer, so the write may have landed. */
-    const lost = () => {
+    const lost = (words = SAVE_UNSURE) => {
       unanswered.push(doc);
-      return refuse("fault", SAVE_FAILED);
+      return refuse("fault", words, { unsure: true });
     };
 
     let base = saved;
@@ -516,20 +612,17 @@ export function createDetailsStore(
         const detail = isRecord(body) && isRecord(body.detail) ? body.detail : {};
         const current = readSaved(detail.current);
         if (!current) throw lost();
-        const holds = plain(current.doc);
-        if (holds === plain(cleanDoc(doc))) return landed(current);
-        if (unanswered.some((sent) => holds === plain(cleanDoc(sent)))) {
+        if (plain(current.doc) === plain(cleanDoc(doc))) return landed(current);
+        if (isOurs(current)) {
           // An earlier save of this page landed with no answer, and the admin typed
           // more after it. Nobody else saved, so this save goes on top of that one.
           unanswered = [];
           base = current;
-          set({ saved: current });
+          set({ saved: current, unsure: false });
           continue;
         }
         unanswered = [];
-        throw refuse("conflict", CHANGED_BY_OTHER, {
-          conflict: { current, changed: changedLabels(base.doc, current.doc) },
-        });
+        throw refuse("conflict", CHANGED_BY_OTHER, { ...question(current, base), unsure: false });
       }
       if (res.status === 422) {
         const errors = errorsOf(body, draft.premises);
@@ -537,12 +630,13 @@ export function createDetailsStore(
           throw refuse("invalid", FIX_FIELDS, { errors, invalidCount: state.invalidCount + 1 });
         }
       }
-      if (res.status === 401) throw refuse("fault", SIGNED_OUT);
-      if (res.status === 403) throw refuse("blocked", NO_RIGHT);
-      if (res.status === 404) throw refuse("blocked", FORM_CLOSED);
+      const gate = GATES[res.status];
+      if (gate) throw refuse(gate.refusal, `${NOT_SAVED} ${gate.words}`);
       // The words of the gateway fit a refusal of this form. A fault gets ours.
       if ((res.status === 413 || res.status === 422) && messageOf(body)) throw refuse("blocked", messageOf(body));
-      throw lost();
+      // The gateway names a write that failed. Its words are plain, but it can fail after
+      // the write went out, so the form still counts as not known.
+      throw lost(codeOf(body) === "details_not_saved" ? SAVE_FAILED : SAVE_UNSURE);
     }
   };
 
@@ -591,36 +685,28 @@ export function createDetailsStore(
           { ...state.draft, premises: state.draft.premises.filter((p) => p.key !== key) },
           (path) => path.startsWith(`premises.${key}.`) || path === "premises",
         );
-      const step = (act: () => void) => () => {
-        if (form !== own) return false;
-        act();
-        return true;
-      };
+      const step = (act: () => boolean) => () => form === own && act();
       drop();
       return {
         // Only this row comes back, over the row that was under it. The rest stays as it is now.
         undo: step(() => {
-          if (at < 0 || has()) return;
+          if (at < 0 || has()) return true;
           const now = state.draft.premises;
           const under = now.findIndex((p) => below.has(p.key));
           const to = under < 0 ? now.length : under;
           edit({ ...state.draft, premises: [...now.slice(0, to), rows[at], ...now.slice(to)] }, () => false);
+          return true;
         }),
-        redo: step(drop),
+        // A row that the admin changed after Undo stays: the next Undo could not give that text back.
+        redo: step(() => {
+          const now = state.draft.premises.find((p) => p.key === key);
+          if (now && PREMISES_FIELDS.some((k) => now[k] !== rows[at][k])) return false;
+          drop();
+          return true;
+        }),
       };
     },
-    discard: () =>
-      replace(
-        state.saved
-          ? {
-              draft: toDraft(state.saved.doc, state.choices.states),
-              errors: {},
-              refusal: null,
-              refusalText: "",
-              conflict: null,
-            }
-          : {},
-      ),
+    discard,
     save,
     takeTheirs: () => {
       const current = state.conflict?.current;

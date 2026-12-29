@@ -6,7 +6,7 @@
  *
  * Owning spec: `project-docs/specs/organization_identity.md` §4a.
  *
- * It draws the store of `lib/documentDetails.ts`, whose five rules apply here.
+ * It draws the store of `lib/documentDetails.ts`, whose six rules apply here.
  * The page holds the store (`useDocumentDetails`), so a look at another tab
  * keeps what the admin typed, and why a save did not land. The gateway checks
  * each field, and each message draws beside its own field.
@@ -48,17 +48,23 @@ const CLEAR_OF_BAR = "scroll-mb-28 scroll-mt-4";
 /**
  * The save bar stays in view, so Save is never a long scroll away. It takes the
  * fill of the pane under it. The solid shadow covers the room that the scroller
- * keeps for the Ask bar and the phone's bar, so no field shows below the bar. It
- * has two steps, since one step of 4rem starts below the end of a bar of one line.
+ * keeps for the Ask bar, so no field shows below the bar. That room is in px
+ * (`--askbar-extra`), so a rem alone is too short in compact density. The shadow
+ * has two steps, since one whole step starts below the end of a bar of one line.
  */
 const BAR =
   "sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col gap-3 border-t border-border px-4 py-3 sm:-mx-6 sm:px-6 " +
   "[--bar:var(--background)] glass:[--bar:var(--background-grouped,var(--background))] sm:glass:[--bar:var(--card)] " +
-  "bg-[var(--bar)] shadow-[0_2rem_0_0_var(--bar),0_4rem_0_0_var(--bar)]";
+  "[--below:max(4rem,calc(var(--askbar-extra,0px)+0.5rem))] bg-[var(--bar)] " +
+  "shadow-[0_calc(var(--below)/2)_0_0_var(--bar),0_var(--below)_0_0_var(--bar)]";
+/** The border of a refused field. The variant wins over the border that `Input` and `SelectButton` set. */
+export const REFUSED = "aria-invalid:border-destructive glass:aria-invalid:border-destructive";
 
 /** How long an Undo stays on the screen. It gives back typed text, so it is longer than a plain toast. */
 export const UNDO_MS = 10_000;
 export const MOVED_ON = "Nothing was put back, because the form changed after that.";
+export const NOT_AGAIN = "Nothing was dropped again, because the form changed after that.";
+export const TYPED_ON = "Nothing was discarded, because you changed the form in the meantime.";
 
 /**
  * One offer of Undo for each act that dropped text. The toast and Ctrl+Z run the
@@ -82,11 +88,11 @@ function useOfferUndo(): (name: string, title: string, label: string, step: Step
     (name, title, label, step) => {
       const key = `company-details:${name}`;
       offered.current.add(key);
-      const run = (go: () => boolean) => () => {
+      const run = (go: () => boolean, late: string) => () => {
         if (go()) toast.dismiss(key);
-        else toast.show({ key, variant: "error", title: MOVED_ON });
+        else toast.show({ key, variant: "error", title: late });
       };
-      const entry: UndoEntry = { label, undo: run(step.undo), redo: run(step.redo) };
+      const entry: UndoEntry = { label, undo: run(step.undo, MOVED_ON), redo: run(step.redo, NOT_AGAIN) };
       record(entry);
       toast.show({
         key,
@@ -103,13 +109,18 @@ function useOfferUndo(): (name: string, title: string, label: string, step: Step
  * What the mark beside Save shows. A refusal comes from the store and not from
  * `useAction`, so it is still there after a look at another tab.
  */
-function markOf(state: DetailsState, action: UseAction, save: () => void): SaveMarkProps["action"] {
+function markOf(
+  state: DetailsState,
+  action: UseAction,
+  save: () => void,
+  discard: () => void,
+): SaveMarkProps["action"] {
   if (state.refusal && !state.saving) {
     return {
       ...IDLE_ACTION,
       phase: "failed",
       error: state.refusalText,
-      retry: state.refusal === "fault" ? save : null,
+      retry: state.reading ? null : state.refusal === "fault" ? save : state.refusal === "unread" ? discard : null,
     };
   }
   // The save started before a look at another tab, so this `useAction` does not know it.
@@ -190,7 +201,7 @@ function Field({
       </label>
       {children({
         id,
-        className: `${CLEAR_OF_BAR} ${error ? "border-destructive glass:border-destructive" : ""}`,
+        className: `${CLEAR_OF_BAR} ${REFUSED}`,
         "aria-invalid": error ? true : undefined,
         "aria-describedby": note ? `${id}-note` : undefined,
       })}
@@ -356,6 +367,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
   const conflictBox = useRef<HTMLDivElement>(null);
   const dirty = isDirty(state);
   const offerUndo = useOfferUndo();
+  const toast = useToast();
 
   // A refused save moves the focus to the first field that needs a correction.
   const seen = useRef(state.invalidCount);
@@ -373,7 +385,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
   if (state.phase === "failed" || !state.saved) {
     return (
       <div className="max-w-3xl">
-        <UsageLoadError message={LOAD_FAILED} onRetry={() => void store.load()} />
+        <UsageLoadError message={LOAD_FAILED} busy={state.reading} onRetry={() => void store.load()} />
       </div>
     );
   }
@@ -384,6 +396,18 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
   const save = () => void action.run({ write: store.save });
   /** The pressed button leaves with its act, so the form itself takes the focus. */
   const holdFocus = () => form.current?.focus({ preventScroll: true });
+  const discard = async () => {
+    try {
+      const got = await store.discard();
+      if (got === null) toast.show({ key: "company-details:discard", variant: "error", title: TYPED_ON });
+      else {
+        const title = got.reread ? "The form shows what is saved now" : "Discarded your changes";
+        offerUndo("discard", title, "discarded your changes", got.step);
+      }
+    } catch {
+      // The store holds the reason, and the mark beside Save draws it.
+    }
+  };
 
   return (
     <form
@@ -393,7 +417,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
       className="flex max-w-3xl flex-col gap-4 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty && !conflict && !state.saving) save();
+        if (dirty && !conflict && !state.saving && !state.reading) save();
       }}
     >
       <p className="text-xs text-muted-foreground">
@@ -517,7 +541,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button type="submit" disabled={!dirty || state.saving}>
+            <Button type="submit" disabled={!dirty || state.saving || state.reading}>
               Save details
             </Button>
             {dirty ? (
@@ -525,15 +549,16 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
                 type="button"
                 variant="ghost"
                 disabled={state.saving}
+                loading={state.reading}
                 onClick={() => {
-                  offerUndo("discard", "Discarded your changes", "discarded your changes", store.discard());
+                  void discard();
                   holdFocus();
                 }}
               >
                 Discard changes
               </Button>
             ) : null}
-            <SaveMark action={markOf(state, action, save)} className="w-auto min-w-0" />
+            <SaveMark action={markOf(state, action, save, () => void discard())} className="w-auto min-w-0" />
             <span className="ml-auto text-right text-xs text-muted-foreground">
               {dirty ? (
                 <UnsavedMark label />

@@ -239,9 +239,10 @@ logo contains that logo and not the fallback caption.
 4. A wrong GSTIN, PAN or IFSC gives a message beside its field, and nothing saves.
 5. A save over the newer save of another admin is refused. The first admin then picks which version stays. The own save of the page, after a lost answer, is not refused.
 6. A read fault never draws an empty form.
-7. No typed text goes away in silence. A reload or a link asks first. Remove, "Discard changes" and "Use their version" each offer Undo.
-8. No log line and no audit line holds a value.
-9. The reduced copy of production holds no company details (`infra/staging/minimise.sql`).
+7. A reload, a close of the page or a click on a link asks before typed text goes away. Remove, "Discard changes" and "Use their version" each offer Undo. Limit: the Back button of the browser does not ask, because the shared `useLeaveGuard` does not guard it.
+8. A save with no clear answer says that it may have landed. "Discard changes" then reads the details again, and it never shows an old value as saved.
+9. No log line and no audit line holds a value.
+10. The reduced copy of production holds no company details (`infra/staging/minimise.sql`).
 
 **Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. The owner preview gates the flip.
 
