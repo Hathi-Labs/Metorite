@@ -156,12 +156,13 @@ def _wait(kind: str, ref: str, **over: Any) -> dict[str, Any]:
 
 
 def _waits(*rows: dict[str, Any], capped: tuple[str, ...] = (), extra: int = 0,
-           **sources: str) -> dict[str, Any]:
-    """The answer of ``waiting.waiting_run``. *extra* rows exist past the ones sent."""
+           extra_kind: str = "app_request", **sources: str) -> dict[str, Any]:
+    """The answer of ``waiting.waiting_run``. *extra* rows of *extra_kind* exist
+    past the ones sent."""
     state = {k: sources.get(k, "ok") for k in WAIT_KINDS}
     totals = {k: sum(1 for r in rows if r["kind"] == k) for k, v in state.items() if v == "ok"}
     if extra:
-        totals["app_request"] += extra
+        totals[extra_kind] += extra
     return {"items": list(rows), "sources": state, "totals": totals, "capped": list(capped)}
 
 
@@ -814,9 +815,29 @@ async def test_a_capped_source_and_a_total_past_the_rows_say_so(gw: Gateway) -> 
         none = await ht.home_read("waiting")
     assert got["state"] == ht.WAITS_CAPPED.format(kinds="app requests, questions from members")
     assert got["total"] == 5 and got["more"] is True and "5 waits exist in all" in got["page"]
-    assert got["page"].endswith(ht.WAITS_REACH)
+    assert ht.WAITS_REACH["app_request"] in got["page"]
     # A cut can hide each row, so zero rows with a cut is not "nothing waits".
     assert none["count"] == 0 and ht.WAITS_NONE not in none["state"]
+
+
+@pytest.mark.parametrize("kind", ["decision", "person_ask", "app_request", "held_write"])
+async def test_a_cut_kind_points_to_its_own_place(gw: Gateway, kind: str) -> None:
+    """Mutation: give each cut kind the pointer of the app requests -> red."""
+    # A total can show the cut with no ``capped``.
+    for capped in ((kind,), ()):
+        gw.waiting = _waits(_wait(kind, "x-1"), capped=capped, extra=2, extra_kind=kind)
+        with _run():
+            got = await ht.home_read("waiting")
+        assert got["total"] == 3 and ht.WAITS_REACH[kind] in got["page"]
+        assert not [k for k, text in ht.WAITS_REACH.items()
+                    if k != kind and text in got["page"]]
+
+
+async def test_a_cut_chat_question_has_no_pointer(gw: Gateway) -> None:
+    gw.waiting = _waits(_wait("chat_ask", "x-1"), capped=("chat_ask",))
+    with _run():
+        got = await ht.home_read("waiting")
+    assert got["page"] == "" and "chat" in got["state"]
 
 
 @pytest.mark.parametrize("status", [0, 403, 500, 503])
