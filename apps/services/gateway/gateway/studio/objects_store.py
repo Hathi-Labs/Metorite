@@ -7726,8 +7726,9 @@ async def apply_writes(db: Any, actor: str, *, package_id: str,
 
 def _held_for_access(batch: _Batch, row: StudioObject, sources: Mapping[str, Scope]) -> _Held:
     """The object *row* as :func:`_lock_objects` holds it, with no lock, for the
-    rules of the roles. ``no_right`` gives the hidden keys, so a value that only the
-    surface withholds blocks no write. A changed access raises ``AccessChanged``."""
+    rules of the roles. ``no_right`` gives the hidden keys, and the object takes no
+    ``withheld`` key, so a value that only the surface withholds blocks no write. A
+    changed access raises ``AccessChanged``."""
     scope, rules = object_scope(batch.viewer, row), tuple(row.constraints)
     held = _Held(row.name, list(row.fields), rules, scope=scope,
                  tainted=rollup_hidden(rules, sources))

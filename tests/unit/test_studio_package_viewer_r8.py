@@ -2784,9 +2784,9 @@ def test_r8_an_ask_with_a_key_of_a_newer_version_opens_no_card(aworld) -> None:
 def test_r8_an_ask_answers_the_same_for_each_value_of_a_rule_over_unread_data(
         cworld, monkeypatch) -> None:
     """A clerk does not see ``rate``, and a formula reads it with ``qty``. ``base`` of
-    ``wage`` is sensitive. The stored value and another value give one answer. A key that
-    only the chat withholds is not blocked: a carder has the right to ``card``. Mutation:
-    take ``maybe_hidden`` for ``no_right`` in ``_held_for_access`` -> red."""
+    ``wage`` is sensitive. The stored value and another value give one answer. A carder has
+    the right to ``base``, so that ask opens. Mutation: drop the test of ``held.blocked`` in
+    ``_check_step_access`` -> red."""
     w = cworld
     monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
 
@@ -2803,7 +2803,6 @@ def test_r8_an_ask_answers_the_same_for_each_value_of_a_rule_over_unread_data(
         none = _cards(w)
         free = await _ask(w, "quote_update", {"id": quote, "data": {"text": "b"}})
         await _map(w, pid, {"carder": [ANA]})
-        # `twice` reads `base`, and the chat withholds both. The right decides, so it opens.
         rid = await _asked(w, "wage_update", {"id": wage, "data": {"base": 7}})
         return none, free, await _spend(w, "wage_update", rid), _record_data(w, wage)
 
@@ -2815,6 +2814,39 @@ def test_r8_an_ask_answers_the_same_for_each_value_of_a_rule_over_unread_data(
     assert ran[0] == 200 and (data["base"], data["twice"]) == (7, 14)
     # The answer goes to a chat, so it holds the mark and not the value.
     assert ran[1]["record"]["data"]["base"] == MARK, ran
+
+
+def test_r8_a_rule_over_a_value_that_only_the_chat_withholds_blocks_no_ask(
+        aworld, monkeypatch) -> None:
+    """The clerk has the right to the restricted ``fee``, and the chat reads its mark. A
+    range rule reads the key. The right decides a write, and never the surface. The rule
+    itself still refuses a bad value at the spend. Mutation: add the keys with a level to
+    ``hidden`` in ``_held_for_access``, as ``maybe_hidden`` of a read does -> red."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", w.a)
+
+    def change(doc: dict[str, Any]) -> None:
+        job = doc["objects"][2]
+        job["fields"].append({"key": "fee", "type": "number", "sensitivity": "restricted"})
+        job["rules"] = [{"name": "fee_ok", "kind": "range", "field": "fee", "min": 0}]
+        job["access"][0] = {**job["access"][0], "reveal": ["fee"]}
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"clerk": [ANA]})
+        good, bad = [await _asked(w, "job_update", {"id": w.job, "data": {"fee": v}})
+                     for v in (5, -5)]
+        ran = await _spend(w, "job_update", good), await _spend(w, "job_update", bad)
+        # A lead writes the job and has no right to the fee.
+        await _map(w, w.app, {"lead": [ANA]})
+        _denied(w, [await _ask(w, "job_update", {"id": w.job, "data": {"fee": v}})
+                    for v in (5, 9)])
+        return *ran, await _state(w, bad)
+
+    good, bad, state = _run(w, go)
+    assert good[0] == 200 and good[1]["record"]["data"]["fee"] == MARK, good
+    assert bad[0] == 422 and bad[1]["code"] != "access_denied" and state == "refused", bad
+    assert _record_data(w, w.job)["fee"] == 5
 
 
 def _bossed(doc: dict[str, Any]) -> None:
