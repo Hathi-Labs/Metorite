@@ -675,6 +675,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
+    # sends to the bot number, and a model reads them. Only the owner writes it.
+    "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads
@@ -893,6 +896,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "PUBLISH_CARD_SHOTS",
+    # The captures of the zip replace (STU-MCP S2b): e2e/studio-zip-replace.spec.ts.
+    "ZIP_REPLACE_SHOTS",
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",

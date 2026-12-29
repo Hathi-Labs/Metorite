@@ -185,6 +185,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/data_restore.py", "follow_ledgers"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
+    ("routes/studio/invoke.py", "_ask_fields"): ["SURFACE_CHAT"],
     ("routes/studio/invoke.py", "_check"): ["none"],
     ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
     ("routes/studio/invoke.py", "_plan_title"): ["none"],
