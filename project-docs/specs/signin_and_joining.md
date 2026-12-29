@@ -388,6 +388,7 @@ and the gateway checks its signature.
 | `sign-in-again` | The sign-in holds no proof of the address |
 
 - **Two landings hold one press.** The first one lets a person through only with a proof, with no row, and with no company on the Console. So a person with an invite in any company, and a person whom the Console still lists, never reaches the write. The second one is the seat step of a sign-in, so the join copies neither the seat rule nor the promotion.
+- **The seat step compares the company.** The Console hides an open invitation of a person who is active in another company (task 7052). So its answer can name the other company. The landing passes the company of the member row, and an answer for another one refuses the sign-in (reading A4 of §4.1).
 - **The write is new or nothing.** `provision_member` takes `joined_by`, and its INSERT then does nothing when a row exists. So an admin invite of the same moment keeps its role. For a join it accepts the status `invited` and the role `member` only.
 - **One column**, `app_user.joined_by`, with the value `domain` (migration 871). `invited_by` stays empty, because nobody invited the person.
 - **An address that can join** is in visible ASCII, with no dot at the end. The Console refuses an unseen character. This rule is stricter, so a letter of another script never passes as a removed person. Another address reads `ask-admin`.
