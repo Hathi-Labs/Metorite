@@ -323,6 +323,11 @@ class TestTheOrgIsDerived:
 class TestAnUnacceptedInvitationIsNotASecondOrganization:
     """Task 7052. An invitation that nobody accepted changes no answer of a door."""
 
+    @pytest.fixture(autouse=True)
+    def the_default(self, monkeypatch):
+        """The answers of today. Task 7079 has its own test with its flag."""
+        monkeypatch.delenv(store.REMOVED_ROW_YIELDS_FLAG, raising=False)
+
     @pytest.fixture
     def invited_elsewhere(self, client, db, member_key):
         """``(a, b)``: B invited A's owner through the real door."""
@@ -417,6 +422,64 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
         r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
         assert {o["organization_id"] for o in r.json()["organizations"]} == {a["id"], b["id"]}
         assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
+    @pytest.mark.parametrize(("flag", "named", "goes"), [
+        ("1", "b", True),
+        # The app names nobody, or the organization that the person left.
+        ("1", None, False),
+        ("1", "a", False),
+        ("1", "no-such-org", False),
+        ("", "b", False),
+    ])
+    def test_a_person_who_left_a_can_start_in_b(
+        self, client, db, member_key, monkeypatch, flag, named, goes
+    ):
+        """Task 7079, through the real doors: join A, leave A, then B invites."""
+        monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+        a, b = _new_org(client), _new_org(client)
+        box = _key(db, deployment_id=_deployment_id(db))
+        who = f"moved-{uuid.uuid4().hex[:6]}@x.example"
+        said = {"a": a["slug"], "b": b["slug"]}.get(named, named)
+
+        def post(path: str, key: str, **body):
+            headers = {"Authorization": f"Bearer {key}"}
+            return client.post(path, headers=headers | ({"X-CC-Session-Org": said} if said else {}),
+                               json=body)
+
+        def orgs() -> set[str]:
+            r = post("/registry/resolve", box, email=who)
+            assert r.status_code == 200, r.text
+            return {o["organization_id"] for o in r.json()["organizations"]}
+
+        assert _add(client, member_key, member_email=who, actor_email=a["owner"]).status_code == 200
+        assert orgs() == {a["id"]}  # the first sign-in joins A
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=a["owner"]).status_code == 200
+        assert _add(client, member_key, member_email=who, actor_email=b["owner"]).status_code == 200
+
+        assert orgs() == ({b["id"]} if goes else {a["id"], b["id"]})
+        assert _status(db, org_id=a["id"], email=who) == "removed"
+        # 🔴 With no clear answer the sign-in writes nothing: no member and no seat.
+        assert _status(db, org_id=b["id"], email=who) == ("active" if goes else "invited")
+        with db.begin() as c:
+            held = {org["id"]: store.live_seats_by_email(c, org_id=org["id"]).get(who, [])
+                    for org in (a, b)}
+        assert held == {a["id"]: [], b["id"]: ["core"] if goes else []}
+
+        # A door for a member acts on B or refuses, and never acts on A.
+        _set_status(db, org_id=b["id"], email=who, status="active")
+        new = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        r = post("/registry/members", member_key, member_email=new, actor_email=who)
+        assert r.status_code == (200 if goes else 409), r.text
+        assert _status(db, org_id=a["id"], email=new) is None
+        assert _status(db, org_id=b["id"], email=new) == ("invited" if goes else None)
+
+        # B removes them too. No row is better now, so both rows count again.
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=b["owner"]).status_code == 200
+        assert orgs() == {a["id"], b["id"]}
+        assert post("/registry/members", member_key, member_email=new,
+                    actor_email=who).status_code == 409
 
     def test_a_deleted_own_org_does_not_hide_the_invitation(
         self, client, db, member_key, invited_elsewhere

@@ -3367,6 +3367,29 @@ Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
 `TestAnUnacceptedInvitationOnBothBoxes` (`test_customer_console_aroh_app.py`).
 
+**Dated 2026-12-29 (task 7079). A person who left one organization can start in
+another.** `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS` is off by default. With it on:
+
+- A `removed` row goes beside an `active` or an `invited` row in an organization
+  that can sign in, when `X-CC-Session-Org` names that better row and the row
+  stays. With no name, or with another name, nothing changes and the doors
+  answer 409.
+- **The name still chooses nothing.** Two better rows stay two.
+- At a sign-in, the gateway sends the slug of the person row
+  (`console_resolve._person_org_headers`). Only the landing reads that row, so a
+  box with `SIGNIN_LANDING_ENABLED` off sends no name. The gateway sends the name also
+  with this flag off, and the Console then does not use it.
+- A `suspended` row of a joined person still counts, because a pause is no end.
+- Two `active` rows still answer 409. So do two open invitations.
+- The app read does not change. It never returned a `removed` row.
+
+Fences: `test_a_person_who_left_a_can_start_in_b`
+(`test_customer_console_member_write.py`) and
+`test_the_rule_when_the_box_names_the_better_row`
+(`test_customer_console_unaccepted.py`), `TestAPersonWhoLeft`
+(`test_customer_console_session_org.py`) and
+`test_the_seat_step_names_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
+
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**
 
