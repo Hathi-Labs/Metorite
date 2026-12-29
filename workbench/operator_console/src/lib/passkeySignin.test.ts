@@ -33,6 +33,7 @@ import { GET as googleStart } from "@/app/api/operator/google/start/route";
 import { DELETE as signOut, POST as oldSignin } from "@/app/api/operator/session/route";
 import LoginPage from "@/app/login/page";
 import { proxy } from "@/proxy";
+import { callConsole } from "./console";
 import { gate } from "./route";
 import { staffSession } from "./session";
 import { answerOf } from "./signinPost";
@@ -155,6 +156,12 @@ describe("what goes to the Console", () => {
     }
   });
 
+  it("🔴 an added header never replaces the credential", async () => {
+    say(200, {});
+    await callConsole("/x", { method: "GET" }, { authToken: SESSION, headers: { Authorization: "Bearer other", "X-More": "1" } });
+    expect(calls[0].headers).toMatchObject({ Authorization: `Bearer ${SESSION}`, "X-More": "1" });
+  });
+
   it("a false address is no address", () => {
     const of = (ip: string) => clientHeaders(new Request(ORIGIN, { headers: { "x-real-ip": ip } }));
     expect(of("2001:db8::1")).toEqual({ "X-Operator-Client-IP": "2001:db8::1" });
@@ -224,7 +231,7 @@ describe("the cookies", () => {
   it("🔴 test_the_ticket_and_the_flow_live_in_httponly_cookies, and no answer holds one", async () => {
     const read: string[] = [];
     const run = async (go: () => Promise<Response>) => read.push(await (await go()).text());
-    say(202, { ok: true });
+    say(202, { ok: true, more: "never passes" });
     await run(ROUTES["/operators/signin/code"]);
     say(200, { setup_token: TICKET, expires_at: LATER });
     await run(ROUTES["/operators/signin/code/verify"]);

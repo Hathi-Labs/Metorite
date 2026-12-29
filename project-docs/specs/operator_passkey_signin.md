@@ -1167,12 +1167,13 @@ answer. Test T27 reads the imports.
 | Side | Library | Why |
 |---|---|---|
 | Python, the Console | `webauthn` on PyPI (the project `py_webauthn` of Duo Labs) | It makes the options and checks both answers. Its 5 needs are small, and the Console has `cryptography` |
-| Browser, the console app | `@simplewebauthn/browser` on npm | It turns the JSON options into the browser call and back. It has no needs of its own. It reads the JSON of `py_webauthn` |
+| Browser, the console app | None. `OC/lib/webauthn.ts` | It turns the JSON options into the browser call and back: base64url and nothing more. It does no cryptography, and the Console checks each answer |
 
 **What a search found on 2026-12-28.**
 
 - The PyPI record of `webauthn` gives version 3.1.0, of 2026-12-18. It needs Python 3.10 or newer. Its home is `github.com/duo-labs/py_webauthn`.
 - Three releases came in 2026: 3.0.0 in June, 3.0.1 in September, 3.1.0 in December.
+- OPC-PK-2b-i took no npm package (Ishaan's limit for the lane: no new dependency). The next line stays as a record.
 - The npm record of `@simplewebauthn/browser` gives version 14.2.0, with the MIT licence and no needs. Its home is `github.com/MasterKale/SimpleWebAuthn`.
 
 **What the search did not confirm.**
