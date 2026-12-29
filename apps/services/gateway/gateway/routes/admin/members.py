@@ -1068,6 +1068,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # writes a new report. The clause names the bound org, as `reminders` does.
     _PersonRows("box_health", "agent_box_health",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # MCAP-6a: the machines that the member set to "Not in use". A row holds
+    # the address, the name of the machine and a time. The org clause keeps the
+    # row of the same address in another org.
+    _PersonRows("machine_marks", "agent_machine_marks",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # CLD-3a: the member's cloud places. A row holds the address and the kind,
     # and no other person reads it. No run points at it. The org clause keeps
     # the row of the same address in another org.

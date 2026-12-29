@@ -89,6 +89,8 @@ const PURGE_LABELS: Record<string, string> = {
   focus_sessions: "focus session",
   // SW-77a: the last health report of a box that the member connected.
   box_health: "machine health report",
+  // MCAP-6a: a machine that the member set to "Not in use".
+  machine_marks: "machine set to Not in use",
   // CLD-3a: a cloud place that the member added, such as Claude cloud.
   cloud_places: "cloud place",
   member_actions: "act record",

@@ -174,6 +174,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
         {"app_id": "app-mine", "scope_kind": "group", "scope_subject": "group:ops",
          "installed_by": PRIYA},
     )
+    # ── her machine "Not in use" (MCAP-6a), and the one of Ravi ──
+    fake.seed_rows("agent_machine_marks", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her Claude cloud place (CLD-3a), and the one of Ravi ──
     fake.seed_rows("agent_cloud_places", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her one private goal record (WS-WEB WEB-10) ──
@@ -578,6 +580,7 @@ async def test_the_response_says_what_happened_table_by_table(
         # SW-77a: the fake holds no machine health report of the member.
         "box_health": 0,
         # CLD-3a: her one Claude cloud place. The place of Ravi stays.
+        "machine_marks": 1,
         "cloud_places": 1,
         # WS-BRIEF BR-4: the fake holds no brief of the member.
         "brief_runs": 0,

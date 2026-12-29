@@ -227,5 +227,6 @@ def test_the_parity_row_is_covered() -> None:
     assert cp.COVERED[row] == "agent_registry_machines"
     assert row not in cp.DEBT and row not in cp.EXEMPT
     # PAR-10b-2b (task 4835) then took the ceiling from 5 to 1.
-    assert cp.DEBT_CEILING["agents"] == 1
+    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 pays it.
+    assert cp.DEBT_CEILING["agents"] == 2
     assert 4491 in cp.WAVES["P-6"][2]

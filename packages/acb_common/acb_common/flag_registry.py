@@ -223,6 +223,20 @@ class FlagRegistry(BaseSettings):
     # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
+    # ── Agents: the state of a machine (WS-MCP MCAP-6a, task 7136,
+    #    agent_coordination.md §3.12.19) ────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the map read gets `machines` and `GET /agent-machines`
+    # gets `states`: which machine is down, resting or not in use. A person
+    # may then set a machine to "Not in use". Off, both answers are as before,
+    # and the write answers 404. The two machines routes still need
+    # AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_machine_state_r8.py.
+    agent_machine_state_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
