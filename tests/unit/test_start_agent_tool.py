@@ -72,6 +72,23 @@ this file holds one test for each way past the card.
   ``test_a_restart_with_two_machines_gives_a_question``.
 * M30. ``restart_agents``: drop the reads after the press.
   ``test_a_change_while_the_restart_card_is_open_starts_nothing``.
+* M31. ``restart_silent_agent``: drop ``_silent_facts``, or a read after the press.
+  ``test_a_change_while_the_silent_card_is_open_starts_nothing``.
+* M32. ``_silent_target``: let a machine that does not start now through.
+  ``test_a_silent_job_never_goes_to_a_machine_that_does_not_start_now``.
+* M33. ``_silent_target``: take the first machine, ready or not. Or ``_with_twins``
+  drops the facts. ``test_a_silent_job_goes_to_a_ready_machine_first``.
+* M35. ``_rank``: an unknown machine reads as ready.
+  ``test_an_unknown_machine_comes_last_and_never_beside_a_ready_one``.
+* M36. ``_silent_starts``: give the words of the server for each machine.
+  ``test_the_silent_card_says_what_is_missing``.
+* M37. ``_left_words``: drop the limit. The same test.
+* M38. ``restart_silent_agent``: drop the answer for a machine with no folder.
+  ``test_a_silent_job_never_asks_for_a_machine_with_no_folder``.
+* M39. ``restart_silent_agent``: keep the text of the server in its list.
+  ``test_the_list_of_a_silent_job_never_promises_an_unready_machine``.
+* M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
+  ``test_each_text_names_the_limit_of_the_server``.
 """
 
 from __future__ import annotations
@@ -79,6 +96,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -127,8 +145,8 @@ HOME = str(uuid.uuid4())
 LAPTOP = str(uuid.uuid4())
 _WAIT = 30
 NAMES = ("agent_places", "start_agent", "agent_sessions", "stop_agent", "stopped_agents",
-         "restart_agents")
-ACTS = ("start_agent", "stop_agent", "restart_agents")
+         "restart_agents", "restart_silent_agent")
+ACTS = ("start_agent", "stop_agent", "restart_agents", "restart_silent_agent")
 
 
 def _conn(cid: str, name: str, starts: str = "now", *, offer: bool = True, order: int = 0,
@@ -223,13 +241,21 @@ def _lost(number: int, title: str = "Fix the extruder") -> dict[str, Any]:
             "task_number": number}
 
 
+def _silent_job(**over: Any) -> dict[str, Any]:
+    """One agent of a silent machine, as ``GET …/silent-jobs`` gives it (FORGE-4c-1)."""
+    return {"run_id": RUN, "task_id": TASK, "title": "Fix the extruder", "task_number": 41,
+            "seat_connection_id": OFF, "agent": "claude", "last_seen_at": _ago(45),
+            "answered_at": "2026-12-28T08:05:00+00:00", **over}
+
+
 class Gateway:
     """The fake gateway, and the calls that reached it."""
 
     def __init__(self, monkeypatch: Any, *, places: Any = None, hits: Any = None,
                  runs: Any = None, held: Any = None, run: Any = None, start: Any = None,
                  tree: Any = None, next_cursor: Any = None, task: Any = None,
-                 node: Any = None, stopped: Any = None, again: Any = None) -> None:
+                 node: Any = None, stopped: Any = None, again: Any = None,
+                 silent: Any = None, silent_again: Any = None) -> None:
         self.places = [list(TWO if places is None else places)]
         #: What the task row and the project say, over the defaults. A list gives
         #: one answer for each read, and the last one stays. A dict that holds
@@ -250,6 +276,9 @@ class Gateway:
         #: FORGE-10b: the stopped agents of each machine, by its id, or a status.
         self.stopped = {HOME: [_lost(1)]} if stopped is None else stopped
         self.again = again
+        #: FORGE-4c-2: the agents of the silent machines, or a status.
+        self.silent = [_silent_job()] if silent is None else silent
+        self.silent_again = silent_again
 
         async def get(path: str, params: Any = None) -> Any:
             assert path == "/agent-access/connections"
@@ -289,6 +318,9 @@ class Gateway:
             rows = self.stopped.get(path.split("/")[3], 403)
             return (FakeResponse({"detail": "No."}, rows) if isinstance(rows, int)
                     else {"jobs": rows})
+        if path == "/projects/agent-seats/silent-jobs":
+            return (FakeResponse({"detail": "No."}, self.silent) if isinstance(self.silent, int)
+                    else {"jobs": self.silent})
         if path == "/projects/tree":
             return self._tree
         if path.endswith("/audience"):
@@ -315,6 +347,8 @@ class Gateway:
             return self.again or {
                 "starts": [{"run_id": str(uuid.uuid4())} for _ in call["json"]["run_ids"]],
                 "left": 0}
+        if path.endswith("/restart-silent"):
+            return self.silent_again or {"id": MADE, "run_id": MADE, "state": "waiting"}
         if path.endswith("/activities"):
             return {"created": True, "activity": {"id": "a"},
                     "run": _session(status="stopping", state="stopping")}
@@ -366,6 +400,7 @@ CALLS: dict[str, Any] = {
     "stop_agent": lambda: skill_projects.stop_agent(RUN),
     "stopped_agents": lambda: skill_projects.stopped_agents(),
     "restart_agents": lambda: skill_projects.restart_agents(),
+    "restart_silent_agent": lambda: skill_projects.restart_silent_agent(RUN),
 }
 
 
@@ -384,11 +419,11 @@ def _posts(gw: Gateway) -> list[tuple[str, dict[str, Any]]]:
 # ── The registers ───────────────────────────────────────────────────────────
 
 
-def test_the_six_tools_are_registered_and_classed() -> None:
+def test_the_seven_tools_are_registered_and_classed() -> None:
     assert set(NAMES) <= set(skill_projects.__all__)
     assert {n: manifest.tool_class(n) for n in NAMES} == {
         "agent_places": "A", "start_agent": "B", "agent_sessions": "A", "stop_agent": "B",
-        "stopped_agents": "A", "restart_agents": "B"}
+        "stopped_agents": "A", "restart_agents": "B", "restart_silent_agent": "B"}
     row = manifest.route_for("POST", f"/projects/tasks/{TASK}/agent-runs")
     assert row is not None and row.tool == "start_agent"
     assert not set(NAMES) & set(manifest.PLANNED)
@@ -1215,7 +1250,7 @@ def test_the_stopped_agents_name_each_machine_and_each_task(monkeypatch) -> None
     ({}, st.NONE_STOPPED), ({HOME: []}, st.NONE_STOPPED), ({HOME: 404}, st.RESTART_OFF)])
 def test_no_stopped_agent_gives_one_sentence_and_no_card(monkeypatch, tool, stopped, said) -> None:
     """403 is a machine that takes no start. 404 is ``FORGE_ORGS`` off."""
-    gw = Gateway(monkeypatch, stopped=stopped)
+    gw = Gateway(monkeypatch, stopped=stopped, silent=404 if stopped == {HOME: 404} else [])
     asked = approve(monkeypatch)
     assert _run(CALLS[tool]()) == said
     assert asked == [] and writes(gw.calls) == []
@@ -1324,6 +1359,262 @@ def test_a_restart_says_when_no_agent_started_and_when_the_server_refused(monkey
     Gateway(monkeypatch, again=FakeResponse({"detail": "Not your machine."}, 403))
     said = _run(skill_projects.restart_agents())
     assert "Not your machine. Nothing was started." in said
+
+
+# ── The agent of a silent machine (FORGE-4c-2, §14.2 K12) ──────────────────
+
+#: The silent machine is ``OFF``, with the name VJ PC. An editor and a third
+#: machine that is off are there too.
+SILENT_PLACES = [_conn(HOME, "metorite-home"), _conn(OFF, "VJ PC", "offline", order=1),
+                 _conn(LAPTOP, "Claude Code on Ingenuity", "when_open", order=2),
+                 _conn(VPS, "aroh-vj", "offline", order=3)]
+SILENT_PLACES[0]["place"]["projects"] = [PROJ]  # a machine with the folder of the task
+
+
+def _restart_silent(**kw: Any) -> Any:
+    return skill_projects.restart_silent_agent(RUN, **kw)
+
+
+def test_the_stopped_agents_also_list_the_silent_machines(monkeypatch) -> None:
+    """The model reads the run_id here, and it never hears that the machine is off."""
+    Gateway(monkeypatch, places=SILENT_PLACES, stopped={HOME: [_lost(1, "Pay")]},
+            silent=[_silent_job(), _silent_job(run_id=MADE, seat_connection_id=NEVER)])
+    said = _run(skill_projects.stopped_agents())
+    assert "«metorite-home»: 1 agent stopped" in said
+    assert "- #41 «Fix the extruder» · «VJ PC», last call 45 minutes ago" in said
+    assert f"run_id: {RUN}" in said and f"/projects?task={TASK}" in said
+    assert "· The machine, last call" in said, "a machine with no row has no name"
+    assert "is off" not in said
+
+
+def test_the_stopped_agents_list_a_silent_machine_with_no_other_one(monkeypatch) -> None:
+    Gateway(monkeypatch, places=SILENT_PLACES, stopped={})
+    assert "«VJ PC», last call" in _run(skill_projects.stopped_agents())
+
+
+def test_restart_agents_never_starts_the_agent_of_a_silent_machine(monkeypatch) -> None:
+    """The restart of the stopped agents has proof that they ended. This one has not."""
+    gw = Gateway(monkeypatch, places=SILENT_PLACES, stopped={})
+    asked = approve(monkeypatch)
+    assert _run(skill_projects.restart_agents()) == st.NONE_STOPPED
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_silent_job_shows_one_card_and_then_sends_the_machine(monkeypatch) -> None:
+    """K12. The card names the task and both machines before the press."""
+    gw = Gateway(monkeypatch, places=SILENT_PLACES)
+    asked = approve(monkeypatch)
+    said = _run(_restart_silent())
+    assert len(asked) == 1 and asked[0]["title"] == "Start this agent again?"
+    card = asked[0]["context"].split("\n")
+    assert "on task: #41 «Fix the extruder»" in card
+    assert "silent machine: «VJ PC», last call 45 minutes ago" in card
+    assert "machine: «metorite-home» («Starts right away»)" in card
+    assert "may still work" in asked[0]["context"] and "is off" not in asked[0]["context"]
+    assert "If the next machine goes silent too" in asked[0]["context"]
+    assert _posts(gw) == [(f"/projects/agent-runs/{RUN}/restart-silent",
+                           {"connection_id": HOME})]
+    assert said.startswith("Asked «metorite-home» to go on with #41 «Fix the extruder»")
+
+
+def test_a_declined_silent_card_starts_nothing(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, places=SILENT_PLACES)
+    asked = deny(monkeypatch)
+    assert _run(_restart_silent()).startswith("Declined:")
+    assert len(asked) == 1 and writes(gw.calls) == []
+
+
+@pytest.mark.parametrize("silent", [[], 404, 403, [_silent_job(run_id=MADE)]])
+def test_a_run_that_waits_on_no_silent_machine_gets_no_card(monkeypatch, silent) -> None:
+    """A run id opens nothing: the server must list it."""
+    gw = Gateway(monkeypatch, places=SILENT_PLACES, silent=silent)
+    asked = approve(monkeypatch)
+    assert _run(_restart_silent()) == st.NOT_SILENT
+    assert asked == [] and writes(gw.calls) == []
+
+
+@pytest.mark.parametrize(("place", "words"), [
+    ("VJ PC", "is the silent machine"), ("aroh-vj", "is off, so nothing was started"),
+    ("ingenuity", "No connected machine is called"), ("mars", "No connected machine is called")])
+def test_a_silent_job_never_goes_to_a_machine_that_does_not_start_now(
+        monkeypatch, place, words) -> None:
+    """M32. The member picks the silent machine on the task only."""
+    gw = Gateway(monkeypatch, places=SILENT_PLACES)
+    asked = approve(monkeypatch)
+    assert words in _run(_restart_silent(place=place))
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_silent_job_with_no_machine_on_gives_the_question(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, places=SILENT_PLACES[1:])
+    asked = approve(monkeypatch)
+    assert "starts an agent right now" in _run(_restart_silent())
+    assert asked == [] and writes(gw.calls) == []
+
+
+def _machine(cid: str, name: str, order: int = 0, **facts: Any) -> list[dict[str, Any]]:
+    """A machine as the server sends it: its seat with the facts, and the hidden sign-in."""
+    seat = _conn(cid, name, order=order, scopes=["box:runner"])
+    twin = _conn(str(uuid.uuid4()), name, offer=False, order=9)
+    seat["place"].update(facts)
+    twin["place"]["same_as"] = cid
+    return [seat, twin]
+
+
+STEPS = [({"projects": []}, "choose a folder on it"),
+         ({"projects": [PROJ], "agent_left": "signed_out"}, "sign in to Claude Code on it"),
+         ({"projects": [PROJ], "agent_left": "agent_missing"},
+          "install Claude Code on it and sign in")]
+
+
+@pytest.mark.parametrize("facts", [facts for facts, _step in STEPS])
+def test_a_silent_job_goes_to_a_ready_machine_first(monkeypatch, facts) -> None:
+    """M33. The member named no machine, so one that can do the job wins."""
+    gw = Gateway(monkeypatch, places=[
+        *_machine(HOME, "metorite-home", **facts), *SILENT_PLACES[1:],
+        *_machine(NEVER, "new-box", order=5, projects=[PROJ.upper()])])
+    asked = approve(monkeypatch)
+    _run(_restart_silent())
+    assert _posts(gw)[0][1] == {"connection_id": NEVER}
+    assert "is not ready" not in asked[0]["context"]
+
+
+@pytest.mark.parametrize("place", ["", "metorite-home"])
+def test_a_silent_job_never_asks_for_a_machine_with_no_folder(monkeypatch, place) -> None:
+    """M38. The server must refuse that press, so there is no card and no write. The
+    answer has the command of the app."""
+    gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", projects=[]),
+                                      *SILENT_PLACES[1:]])
+    asked = approve(monkeypatch)
+    said = _run(_restart_silent(place=place))
+    assert asked == [] and writes(gw.calls) == []
+    app = (REPO_ROOT / "workbench/control_plane/src/app/integrations/lib/runAgents.ts"
+           ).read_text(encoding="utf-8")
+    command = re.search(r"return `(foreman allow .+)`;", app)
+    assert command and command[1].replace("${id}", PROJ) in said
+    assert "One step is left: choose a folder on it." in said and "nothing was started" in said
+
+
+def test_the_list_of_a_silent_job_never_promises_an_unready_machine(monkeypatch) -> None:
+    """M39. The question of this tool. ``agent_places`` keeps the text of the server."""
+    Gateway(monkeypatch, places=[
+        *_machine(HOME, "box one", projects=[]), *_machine(NEVER, "box two", projects=[PROJ]),
+        *SILENT_PLACES[1:]])
+    said = _run(_restart_silent(place="box")).split("\n")
+    assert any("box one" in x and "Not ready" in x for x in said)
+    assert any("box two" in x and "Starts right away" in x for x in said)
+    assert _run(skill_projects.agent_places()).count("Starts right away") == 2
+
+
+@pytest.mark.parametrize(("facts", "step"), STEPS[1:])
+@pytest.mark.parametrize("place", ["", "metorite-home"])
+def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -> None:
+    """A step of the CLI never blocks. The server takes the press, and the order waits."""
+    gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", **facts),
+                                      *SILENT_PLACES[1:]])
+    asked = approve(monkeypatch)
+    said = _run(_restart_silent(place=place))
+    assert f"That machine is not ready. One step is left: {step}." in asked[0]["context"]
+    # M36. One text: the row of the machine and the answer do not say the opposite.
+    assert "Not ready" in asked[0]["context"] and f"Not ready. One step is left: {step}." in said
+    assert "Starts right away" not in asked[0]["context"] + said
+    # M37. An order that waits for the CLI has a limit.
+    waits = "The agent starts after that step. If that takes more than 24 hours, it does not start."
+    assert waits in asked[0]["context"] and waits in said
+    assert _posts(gw)[0][1] == {"connection_id": HOME}
+
+
+def test_an_unknown_machine_comes_last_and_never_beside_a_ready_one(monkeypatch) -> None:
+    """M35. ``_rank``, as the card orders them. A machine that names no folders has no
+    program that starts an agent, or its read failed."""
+    steps = [facts for facts, _step in STEPS]
+    rows = [_machine(NEVER, "new-box", projects=[PROJ]), _machine(READ, "cli", **steps[1]),
+            _machine(LAPTOP, "dir", **steps[0]), [_conn(HOME, "metorite-home")]]
+    approve(monkeypatch)
+    for best in range(len(rows)):
+        # The server sends the best one last here, so the order of the list decides nothing.
+        places = [p for row in reversed(rows[best:]) for p in row]
+        gw = Gateway(monkeypatch, places=[*places, SILENT_PLACES[1]])
+        said = _run(_restart_silent())
+        if best == 2:  # no folder: the answer names the machine, and nothing starts
+            assert "«dir» is not ready" in said and writes(gw.calls) == []
+            continue
+        assert _posts(gw)[0][1] == {"connection_id": rows[best][0]["id"]}
+        assert ("Starts right away" in said) is (best == 0)
+        assert ("Might not be able to start an agent" in said) is (best == 3)
+    asked = approve(monkeypatch)
+    gw = Gateway(monkeypatch, places=[*rows[0], *rows[3], SILENT_PLACES[1]])
+    assert _run(_restart_silent(place="metorite-home")) == st.CANNOT_START
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_the_steps_of_the_chat_are_those_of_the_app() -> None:
+    app = (REPO_ROOT / "workbench/control_plane/src/app/integrations/lib/runAgents.ts"
+           ).read_text(encoding="utf-8")
+    for _facts, step in STEPS:
+        assert f'step: "{step}"' in app
+
+
+def test_each_text_names_the_limit_of_the_server(monkeypatch) -> None:
+    """M34. The card, the chat and the clock of the block say the TTL of the server."""
+    def read(path: str) -> str:
+        return (REPO_ROOT / path).read_text(encoding="utf-8")
+
+    server = read("apps/services/gateway/gateway/routes/projects/agent_run_starts.py")
+    hours = re.search(r"^ORDER_TTL_HOURS = (\d+)$", server, re.M)
+    marker = re.search(r'^HANDOFF_MARKER = (".+")$', server, re.M)
+    assert hours and marker
+    lib = "workbench/control_plane/src/app/projects/lib/"
+    assert f"OFFLINE_LIMIT_MS = {hours[1]} * 3_600_000;" in read(lib + "agentBlock.ts")
+    assert f"more than {hours[1]} hours, the agent does not" in read(lib + "agentBlockCopy.ts")
+    assert f"more than {hours[1]} hours, it does not start" in read(lib + "stoppedAgents.ts")
+    assert f"more than {hours[1]} hours, it does not start" in read(
+        "apps/skills/skill-projects/skill_projects/agent_starts.py")
+    assert f"HANDOFF_MARKER = {marker[1]};" in read(lib + "agentRuns.ts")
+    Gateway(monkeypatch, places=SILENT_PLACES)
+    assert f"within {hours[1]} hours" in _run(_restart_silent(place="VJ PC"))
+
+
+@pytest.mark.parametrize("what", [
+    "flag", "machine", "gone", "back", "answer", "seat", "title"])
+def test_a_change_while_the_silent_card_is_open_starts_nothing(monkeypatch, what) -> None:
+    """M31. K12: nothing starts when the job or the target changed. ``back`` is a
+    machine that called again, so the server lists the job no more."""
+    gw = Gateway(monkeypatch, places=SILENT_PLACES)
+
+    async def stub(**_kw: Any) -> bool:
+        if what == "flag":
+            monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "")
+        elif what == "machine":
+            gw.places = [[_conn(HOME, "metorite-home", "offline"), *SILENT_PLACES[1:]]]
+        elif what == "gone":
+            gw.places = [SILENT_PLACES[1:]]
+        elif what == "back":
+            gw.silent = []
+        else:
+            gw.silent = [_silent_job(**{
+                "answer": {"answered_at": "2026-12-28T09:00:00+00:00"},
+                "seat": {"seat_connection_id": VPS}, "title": {"title": "Other"}}[what])]
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", stub)
+    said = _run(_restart_silent())
+    assert said == st.AGENT_START_OFF or "changed while the card was open" in said
+    assert writes(gw.calls) == []
+
+
+@pytest.mark.parametrize(("detail", "words"), [
+    ({"error": "no_folder", "message": "This machine has no folder for the project."},
+     "This machine has no folder for the project. Nothing was started."),
+    ({"error": "no_foreman", "message": "No Foreman runs on this machine yet."},
+     st.CANNOT_START)])
+def test_a_refusal_of_a_silent_restart_comes_back_as_one_sentence(
+        monkeypatch, detail, words) -> None:
+    Gateway(monkeypatch, places=SILENT_PLACES,
+            silent_again=FakeResponse({"detail": detail}, 409))
+    approve(monkeypatch)
+    said = _run(_restart_silent())
+    assert words in said and "Foreman" not in said
 
 
 # ── The flag ────────────────────────────────────────────────────────────────
@@ -1526,6 +1817,7 @@ def test_no_card_shows_when_no_member_asks(monkeypatch, tool: str) -> None:
 @pytest.mark.parametrize(("tool", "args"), [
     ("start_agent", {"instruction": "x", "task": TASK}), ("stop_agent", {"run_id": RUN}),
     ("restart_agents", {"place": "metorite-home"}),
+    ("restart_silent_agent", {"run_id": RUN, "place": "metorite-home"}),
     # Non-vacuity: a write that may skip its card reads as an act.
     ("comment", {"task_id": TASK, "body": "x"})])
 def test_no_remembered_yes_covers_a_start(tool: str, args: dict[str, Any]) -> None:
@@ -1596,7 +1888,7 @@ def test_a_held_chat_keeps_the_tools_and_their_cards() -> None:
 
 
 def test_a_sub_agent_does_not_hold_the_tools(monkeypatch) -> None:
-    """M14. Each run but the member's own chat loses the six names. The flag is
+    """M14. Each run but the member's own chat loses the seven names. The flag is
     on here. ``test_agents_pack_off.py`` holds the flag off."""
     from acb_skills import subagent_contract as sc
     from orchestrator import _tool_injection as ti
@@ -1630,13 +1922,14 @@ def test_only_the_top_chat_run_says_that_it_is_the_members_chat() -> None:
     assert "member_chat=not _delegated_run" in src
 
 
-def test_the_writes_of_the_module_are_the_three_it_needs() -> None:
+def test_the_writes_of_the_module_are_the_four_it_needs() -> None:
     """A new write in the module is a reviewed change."""
     text = (SKILL_DIR / "agent_starts.py").read_text(encoding="utf-8")
-    assert text.count("await post(") == 3
+    assert text.count("await post(") == 4
     assert 'post(f"/projects/agent-seats/{at.id}/lost-jobs"' in text
     assert 'post(f"/projects/tasks/{tid}/agent-runs"' in text
     assert 'post(f"/projects/agent-runs/{rid}/activities"' in text
+    assert 'post(f"/projects/agent-runs/{rid}/restart-silent"' in text
     for word in ("archive-approval", "outside-decision", "/resume", "/release", "await put(",
                  "await patch(", "await delete("):
         assert word not in text, word
