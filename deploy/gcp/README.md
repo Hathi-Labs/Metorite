@@ -815,7 +815,8 @@ gcloud secrets add-iam-policy-binding aroh-test-maps-ors-api-key --project=metor
 3. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags` must show
    `MAPS_ROUTE_ORGS all` and `MAPS_ORGS all`.
 4. Sign in to the app, open a map screen that asks for a route, and read the
-   distance. Then ask the chat for a road route between two places.
+   distance. Then give the chat two coordinate pairs, and
+   ask for the road route. Place names do not work: `MAPS_PLACE_ORGS` is not set.
 
 ### What the plan limits mean
 
@@ -830,7 +831,7 @@ day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
   not keep a share for each customer. A few busy orgs can use the day of all.
   Task 7247 repairs that. Read it before step 4 of
   "Turn the routes on", and choose the plan with it.
-- When the service refuses for the plan, each member reads "not available right
+- When the service refuses for the limit of the day, each member reads "not available right
   now" until the next UTC midnight.
 - The same route again within 24 hours in the same org comes from the cache. It
   spends nothing.
@@ -838,15 +839,23 @@ day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
 
 ### Change the key
 
-Add the new version (step 4 with no `create`), and release a NEW commit. Delete the
-old key at openrouteservice only after that release works. Do not roll back across
+Do steps 3 and 4 again with the new key, and leave out the `create` command. Then
+release a NEW commit. Delete the old key at openrouteservice only after that
+release works. Do not roll back across
 the change: the older folder holds the old key, and each route then fails.
 
 ### Turn the routes off
 
-**Fast, right after the first release with the key:** run `infra.sh rollback` ONCE.
-The folder from before has no key, and there is no outage. Do step 1 below at once
-too, because the next boot or release turns the routes on again.
+**Fast, with no outage.** This works only right after the first release with the
+key, and only when no boot came between step 4 and that release. A boot puts the
+key in the older folder too.
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` ONCE. It takes
+   back the whole release, not only the routes.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It must show
+   `MAPS_ROUTE_ORGS off`. If not, use the steps below.
+3. Disable the secret at once (step 1 below). Without that, the next boot or
+   release turns the routes on again.
 
 **At any other time:**
 
@@ -858,8 +867,9 @@ too, because the next boot or release turns the routes on again.
 
 2. Release a NEW commit. Until that render, the gateway keeps the old key and the
    routes stay on. For the live commit, only a boot renders again, such as
-   `infra.sh redeploy <commit SHA>`. The app is down until the boot ends.
-3. Read `MAPS_ROUTE_ORGS off` in the output of `infra.sh flags`.
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <commit SHA>`. The app is down until the boot ends.
+3. Read `MAPS_ROUTE_ORGS off` in the output of
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`.
 4. **Ishaan:** delete the key in the openrouteservice account too.
 
 ⚠️ **A rollback can turn the routes on again.** `infra.sh rollback` renders
