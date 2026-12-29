@@ -84,7 +84,8 @@ _NOTIFY_CRITERIA = {
     "brief": ("The owner must know today, and the daily summary is soon enough. "
               "No harm comes from a wait of some hours."),
     "none": ("The owner needs no notice. Routine news, a receipt, a thank-you, "
-             "an advertisement or a notice with no effect on the owner."),
+             "an advertisement, a one-time code to sign in, or a notice with no "
+             "effect on the owner."),
 }
 _REASON_CRITERIA = {
     **REASONS,
@@ -186,6 +187,11 @@ _SIGN_IN_NAME_RE = re.compile(
 _SIGN_IN_RE = re.compile(
     r"\b(?:sign(?:ing)?[\s-]?in|log(?:ging)?[\s-]?in|log[\s-]?on|two[\s-]?factor|2fa|"
     r"verify\s+(?:your|that|it))\b", re.IGNORECASE)
+#: These words win also over the name of a sign-in code: a signature service and
+#: a booking send a "verification code" too.
+_DEAL_RE = re.compile(
+    r"\b(?:booking|booked|reservation|flight|hotel|stay|itinerary|docusign|envelope|"
+    r"contract|agreement|signature|sign:)", re.IGNORECASE)
 _OTHER_CODE_RE = re.compile(
     r"\b(?:meetings?|webinar|conference|zoom|webex|dial|join|call|booking|booked|"
     r"reservation|flight|hotel|itinerary|trip|ticket|appointment|docusign|envelope|"
@@ -209,6 +215,18 @@ _CODE_LINE_RE = re.compile(rf"^[ \t]*{_CODE}[ \t]*$", re.MULTILINE)
 _CODE_SCAN = 2000
 
 
+#: The prefix of an answer or a forward, in the languages of the big mail apps.
+_ANSWER_RE = re.compile(
+    r"^\s*(?:re|fwd?|aw|wg|sv|vs|antw|tr|rv|res|enc)\s*(?:\[\d+\])?\s*:", re.IGNORECASE)
+
+
+def is_answer(subject: Any) -> bool:
+    """True when the subject says that a person answers or forwards a mail. The
+    quoted text then holds the link or the code of ANOTHER mail. A bulk mail
+    that fakes the prefix costs one question."""
+    return bool(_ANSWER_RE.match(str(subject or "")))
+
+
 def is_login_code(subject: Any, body: Any) -> bool:
     """True when the mail carries a one-time code to sign in.
 
@@ -221,6 +239,8 @@ def is_login_code(subject: Any, body: Any) -> bool:
     head = str(subject or "")[:500]
     words = str(body or "")[:_CODE_SCAN]
     whole = f"{head}\n{words}"
+    if _DEAL_RE.search(whole):
+        return False
     if not _SIGN_IN_NAME_RE.search(whole) and (
             _OTHER_CODE_RE.search(whole) or not _SIGN_IN_RE.search(whole)):
         return False
@@ -267,7 +287,8 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
         return "own_mail"
     if _bulk_address(str(email.get("from") or "")):
         return "newsletter"
-    if is_login_code(email.get("subject"), email.get("body")):
+    if not is_answer(email.get("subject")) and is_login_code(
+            email.get("subject"), email.get("body")):
         return "login_code"
     return None
 
@@ -278,7 +299,7 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
 #: ``replyzero.build_thread_context``.
 #:
 #: ``newsletter``: the owner put the sender on the unsubscribed or the archived
-#: list. Or the mail has a link to unsubscribe, with three limits. ⚠️ The
+#: list. Or the mail has a link to unsubscribe, with four limits. ⚠️ The
 #: ingestion also takes that link from the HTML, with the quoted text
 #: (``providers/base.find_unsubscribe_link_in_html``).
 #: 1. The link itself must say so. "Email preferences" under a failed payment is
@@ -286,10 +307,13 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
 #: 2. A sender that the owner keeps (``APPROVED``) is asked.
 #: 3. A mail in a thread that the owner wrote in is an answer to the owner. Its
 #:    link can come from the quoted mail of the owner.
+#: 4. A mail whose subject says "Re:" or "Fwd:" is asked (:func:`is_answer`).
+#:    A mail service can send the campaign, and then the thread holds no mail of
+#:    the owner.
 _STORED_SQL = (
     "SELECT EXISTS (SELECT 1 FROM email_newsletters n WHERE n.account_id = em.account_id "
     "AND LOWER(n.email) = :sender AND n.status IN ('UNSUBSCRIBED', 'AUTO_ARCHIVED')) "
-    "OR (COALESCE(em.unsubscribe_link, '') ~* '(unsub|opt[-_]?out|^mailto:)' "
+    "OR (NOT CAST(:answer AS boolean) AND COALESCE(em.unsubscribe_link, '') ~* '(unsub|opt[-_]?out|^mailto:)' "
     "AND NOT EXISTS (SELECT 1 FROM email_newsletters k WHERE k.account_id = em.account_id "
     "AND LOWER(k.email) = :sender AND k.status = 'APPROVED') "
     "AND NOT EXISTS (SELECT 1 FROM email_messages own WHERE own.account_id = em.account_id "
@@ -304,10 +328,13 @@ _STORED_SQL = (
 )
 
 
-async def _stored_reason(db: Any, account_id: str, row: Any, sender: str) -> str | None:
+async def _stored_reason(
+    db: Any, account_id: str, row: Any, sender: str, *, answer: bool,
+) -> str | None:
     """Why code excludes the mail, from ONE statement in the caller's block."""
     seen = (await db.execute(text(_STORED_SQL), {
         "mid": str(row.id), "aid": account_id, "sender": sender.strip().lower(),
+        "answer": answer,
     })).fetchone()
     if seen is None:
         return "gone"
@@ -408,7 +435,8 @@ async def plan(
         if why is None:
             async with _savepoint(db):
                 why = await _stored_reason(
-                    db, job.account_id, row, str(email.get("from") or ""))
+                    db, job.account_id, row, str(email.get("from") or ""),
+                    answer=is_answer(email.get("subject")))
     except Exception as exc:  # no read, no question
         why = f"unread:{type(exc).__name__}"
     if why is not None:
@@ -445,8 +473,11 @@ def on_match(mail: MailNotify | None, read: Any) -> Any:
     return replace(read, rider=mail.rider("email"))
 
 
-#: The causes that belong to one mail. The next mail can still get its answer.
-_ONE_MAIL_CAUSES = ("request_invalid", "unreadable", "build_failed", "no_question")
+#: The causes that belong to one mail. The next mail can still get its answer. The
+#: Console also gives HTTP 502 for one answer that it cannot read
+#: (``decide_features._rider_may_be_the_cause``).
+_ONE_MAIL_CAUSES = (
+    "request_invalid", "unreadable", "build_failed", "no_question", "HTTP 502")
 
 
 async def ask_alone(mail: MailNotify | None) -> None:

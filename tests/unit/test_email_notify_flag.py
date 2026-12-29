@@ -416,6 +416,20 @@ async def test_a_plain_new_mail_is_asked():
     assert why is None and got.message_id == MID and not got.asked
 
 
+@pytest.mark.parametrize("subject", [
+    "Re: Your verification code", "RE[2]: Your verification code", "Fwd: Your verification code",
+    "AW: Your verification code"])
+async def test_a_person_who_quotes_a_login_code_is_asked(subject):
+    got, why = await _plan(
+        subject=subject, body="I am locked out.\n> Your verification code is 123456")
+    assert why is None and got
+
+
+def test_a_common_word_is_no_reply_prefix():
+    for subject in ("Release: 2.0", "Regarding: x", "Refund", "", None):
+        assert not nf.is_answer(subject)
+
+
 @pytest.mark.parametrize("sender", [
     "account-update@bank.example", "security-news@bank.example", "billing.updates@x.example"])
 async def test_an_account_address_is_no_newsletter(sender):
@@ -427,7 +441,8 @@ async def test_an_account_address_is_no_newsletter(sender):
     (TimeoutError(), True), (decide_mod.DecideUnavailable("HTTP 503"), True),
     (decide_mod.DecideUnavailable("insufficient_credits", status=402), True),
     (decide_mod.DecideRequestInvalid(400, "bad"), False),
-], ids=["timeout", "503", "402", "bad-request"])
+    (decide_mod.DecideUnavailable("HTTP 502"), False),
+], ids=["timeout", "503", "402", "bad-request", "502"])
 async def test_an_outage_costs_one_request_alone_in_a_run(
         monkeypatch, decide_env, raises, stops):  # noqa: F811
     """A bad request belongs to one mail, so the next mail still asks."""
@@ -511,6 +526,9 @@ def test_a_login_code_is_a_login_code(subject, body):
      "Log in to rebook."),
     ("Please sign: Contract", "To sign in person, enter the security code:\n8412AD2C40F1"),
     ("Please sign: Contract", "Enter the security code:\n84123377"),
+    ("Please sign: Contract", "Your verification code is 482913. Review the contract today."),
+    ("Your booking", "Your booking is cancelled today. Verification code: 482913"),
+    ("Your room", "Your confirmation code is 482913. Sign in to manage your stay today."),
     ("Acme", "Enter this security code: 1934"),
 ])
 def test_a_notice_that_matters_is_not_a_login_code(subject, body):
