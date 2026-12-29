@@ -4372,7 +4372,10 @@ html[data-refresh] {
 html:not([data-refresh]) div[data-design-refresh] {
   --rf-canvas: var(--background);
   --rf-card: var(--card);
-  --rf-card-line: var(--border);
+  --rf-card-line: var(--surface-edge, var(--border));
+  --rf-divider: color-mix(in srgb, var(--border) 70%, transparent);
+  --rf-band: color-mix(in srgb, var(--border) 30%, transparent);
+  --rf-field-line: var(--border);
   --rf-card-shadow: var(--card-shadow);
   --rf-ink: var(--foreground);
   --rf-ink-2: var(--foreground);
@@ -4488,6 +4491,15 @@ html[data-refresh][data-look="glass"] [data-glow="waiting"] + .glass\:glass-spec
   font-size: 0.8125rem;
 }
 
+/* The head and each feed group measure the width of the page area (task 7137).
+   The dock and the sidebar change that width while the window stays. */
+.rf-home-head {
+  container: rf-head / inline-size;
+}
+.rf-home [data-feed-group] {
+  container: rf-feed / inline-size;
+}
+
 /* The head: one calm band. The text sits on the card, and the brand picture
    sits beside it and fades into the card, so it has no hard edge. The text
    is never on the picture, so it keeps its contrast. On a phone the picture
@@ -4525,7 +4537,9 @@ html.light .rf-pic-dark,
 html:not(.light) .rf-pic-light {
   display: none;
 }
-@media (min-width: 768px) {
+/* 38rem is three tiles of 12rem and two gaps. Under it, the picture is the
+   strip above the text, so the greeting has the full width. */
+@container rf-head (min-width: 38rem) {
   .rf-hero {
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
     min-height: 12rem;
@@ -4650,9 +4664,6 @@ html[data-refresh] [data-drawer-row="active"] {
   color: var(--primary);
 }
 
-/* On a phone the three tiles are one compact row, so the list shows on the
-   first screen. The whole tile is the link: the act covers the card, and its
-   text stays the link's name for a screen reader. */
 @media (max-width: 639px) {
   .rf-hero-text {
     padding: 1rem 1.125rem 1.125rem;
@@ -4663,6 +4674,13 @@ html[data-refresh] [data-drawer-row="active"] {
   .rf-hero-picture {
     min-height: 5rem;
   }
+}
+
+/* In a narrow page area, such as a phone or a page beside the dock, the three
+   tiles are one compact row, so the list shows on the first screen. The whole
+   tile is the link: the act covers the card, and its text stays the link's
+   name for a screen reader. */
+@container rf-head (max-width: 37.99rem) {
   .rf-tiles {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.5rem;
@@ -4748,6 +4766,46 @@ div[data-design-refresh] #my-day-capture-hint {
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]),
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > span:has(> [data-feed-menu]) {
     opacity: 1;
+  }
+}
+/* A narrow feed beside the sidebar or the dock (task 7137). The acts go under
+   the title and always show, the title takes two lines, and the time joins the
+   source line. Under 640px of window the phone row of `FeedCard` draws. */
+@media (min-width: 640px) {
+  @container rf-feed (max-width: 39.99rem) {
+    .rf-home [data-feed-group] [data-feed-row] > div:has(> [data-feed-act]) {
+      order: 1;
+      flex-basis: 100%;
+      flex-wrap: wrap;
+      width: auto;
+      margin-left: 0;
+      padding-left: 2.875rem;
+      overflow: visible;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .rf-home [data-feed-group] [data-feed-row] > span:has(> [data-feed-menu]) {
+      opacity: 1;
+    }
+    /* A draft, the answers and "why" stay below the acts. */
+    .rf-home [data-feed-group] [data-feed-row] > .basis-full {
+      order: 2;
+    }
+    .rf-home [data-feed-group] [data-feed-row] > span.tabular-nums {
+      display: none;
+    }
+    .rf-home [data-feed-group] [data-feed-row] [data-feed-phone-time] {
+      display: inline;
+    }
+    .rf-home [data-feed-group] [data-feed-row] h2 > :first-child {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      --button-radius: 0px;
+    }
   }
 }
 .rf-anchor {

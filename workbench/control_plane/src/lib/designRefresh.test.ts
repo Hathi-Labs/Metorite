@@ -101,7 +101,12 @@ describe("the My Day refresh flag (task 7137)", () => {
     const names = (b: string) => [...b.matchAll(/(--rf-[a-z0-9-]+):/g)].map((m) => m[1]);
     // The sidebar tone is not here: the rail keeps the Metorite look.
     expect(names(block)).toEqual(names(base).filter((n) => n !== "--rf-sidebar"));
-    expect(block).not.toMatch(/#|rgb|hsl/);
+    expect(block).not.toMatch(/#[0-9a-f]{3,8}\b|\brgb|\bhsl/i);
+    // The four lines of task 7095 take the values of the shared block.
+    for (const n of ["--rf-card-line", "--rf-divider", "--rf-band", "--rf-field-line"]) {
+      const value = (b: string) => b.match(new RegExp(`${n}: ([^;]+);`))?.[1];
+      expect(value(block), n).toBe(value(base));
+    }
     // The one Metorite picture is a pale sky: dark mode draws the plain card.
     expect(css).toContain("html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero-picture {\n  display: none;");
   });

@@ -341,6 +341,13 @@ Metorite.
 - **The picture.** Light mode draws the Metorite onboarding picture. Dark mode
   draws the plain card, because the pale sky is a white block there.
 - **The setup card** of task 7116 draws in this layout on both brands.
+- **A narrow feed**, on both brands. The window is 640px or more, and a feed
+  group is under 40rem. The acts of a row go under the title and always show.
+  The title takes two lines, and the time joins the source line.
+- **A narrow head**, on both brands. The head is under 38rem. The three tiles
+  stay in one row, in the phone form. The picture is a strip above the text.
+- **The page area decides**, not the window. CSS container queries measure it,
+  because the dock and the sidebar change it. Fence: `myDayNarrow.test.ts`.
 - Fences: `designRefresh.test.ts` and `myDayRefresh.test.tsx`.
 
 ### 8.3 Onboarding (decision 11, replaced 2026-12-12)
