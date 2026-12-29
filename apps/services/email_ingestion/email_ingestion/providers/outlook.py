@@ -1539,7 +1539,8 @@ class OutlookProvider(BaseEmailProvider):
         the send never starts after the Next proxy gave up, and a member who
         tries again does not send the mail twice."""
         try:
-            async with asyncio.timeout(_PREPARE_SEND_MAX_S):
+            async with asyncio.timeout(
+                    max(0.0, self.send_time_left(_PREPARE_SEND_MAX_S + 30) - 30)):
                 draft_id = await self.create_draft(
                     to=to, subject=subject, body_text=body_text, body_html=body_html,
                     reply_to_message_id=reply_to_message_id, attachments=attachments,

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -248,6 +251,23 @@ class ProviderMailTooLarge(Exception):
             f"The mail has {size} bytes, and the limit is {limit} bytes."
             if limit is not None else
             f"The provider refused a mail of {size} bytes as too large.")
+
+
+class ProviderTooSlow(Exception):
+    """The time of a send ended before the mail left, so nothing was sent
+    (task 7265). See :attr:`BaseEmailProvider.send_by`."""
+
+
+#: The threads that build and read a mail with files. Two at once in the
+#: process, because one mail with 18 MB of files takes up to 275 MB of memory
+#: and two seconds of CPU for it (task 7265).
+_MAIL_WORK = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mail-build")
+
+
+async def mail_work[T](fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run *fn* in :data:`_MAIL_WORK`, off the event loop that serves everyone."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _MAIL_WORK, functools.partial(fn, *args, **kwargs))
 
 
 class ProviderFileRefused(Exception):
@@ -965,6 +985,18 @@ def received_key(msg: EmailMessage) -> datetime:
 
 class BaseEmailProvider(ABC):
     """Abstract email provider interface."""
+
+    #: The moment of ``time.monotonic()`` when the caller of a send stops to
+    #: wait, or None for no such moment (task 7265). The send route sets it. A
+    #: send that starts later goes out after the member read a failure, and the
+    #: member then sends it again.
+    send_by: float | None = None
+
+    def send_time_left(self, most: float) -> float:
+        """The seconds that this send may still take, *most* at most."""
+        if self.send_by is None:
+            return most
+        return min(most, self.send_by - time.monotonic())
 
     #: True when ``import_batches`` reads every folder of the sweep, so its
     #: messages are a full snapshot of each folder back to the floor. The

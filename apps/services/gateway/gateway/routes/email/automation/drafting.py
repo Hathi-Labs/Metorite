@@ -3663,19 +3663,32 @@ def _file_not_attached() -> Iterator[None]:
 #: The most seconds that a draft send may take to write the signed draft (task
 #: 7265). Gmail reads the files back and takes them again there. A send that
 #: starts after the Next proxy gave up would go twice when the member tries again.
-SIGN_MAX_S = 75.0
+#: The sign-in, the read of the HTML and the send itself take the rest of the 120 s.
+SIGN_MAX_S = 60.0
+#: The most seconds that a draft save may take at the provider. The request
+#: holds a database connection for that time.
+SAVE_MAX_S = 100.0
+#: "Refresh", because the provider can take the write and then answer late. The
+#: draft then has a new id, and the next sync finds it.
 SIGN_TOO_SLOW_DETAIL = (
-    "The mail provider was too slow, so the mail was not sent. Try again.")
+    "The mail provider was too slow, so the mail was not sent. "
+    "Refresh the page, then try again.")
+SAVE_TOO_SLOW_DETAIL = (
+    "The mail provider was too slow to save this draft. Nothing was sent. "
+    "Refresh the page, then try again.")
 
 
 @asynccontextmanager
-async def _signed_in_time() -> AsyncIterator[None]:
-    """Answer 504 when the signed draft takes longer than :data:`SIGN_MAX_S`."""
+async def _in_time(seconds: float, detail: str) -> AsyncIterator[None]:
+    """Answer 504 with *detail* when the block takes longer than *seconds*."""
+    limit = asyncio.timeout(seconds)
     try:
-        async with asyncio.timeout(SIGN_MAX_S):
+        async with limit:
             yield
     except TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=SIGN_TOO_SLOW_DETAIL) from exc
+        if not limit.expired():
+            raise
+        raise HTTPException(status_code=504, detail=detail) from exc
 
 
 #: The answer when the provider cannot take a mail of its size (EM-G3c-1).
@@ -4382,7 +4395,9 @@ async def _pasted_files(
             db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:
             await _refuse_changed_draft(db, req)
-    return await owned_attachment_files(user, mail_ids)
+    return await owned_attachment_files(
+        user, mail_ids,
+        held=sum(len(a.content_b64) * 3 // 4 for a in req.attachments or []))
 
 
 @router.put("/drafts")
@@ -4475,12 +4490,13 @@ async def upsert_draft(
                         db, provider, req.account_id, req.draft_id,
                         drow.provider_message_id)
                     html_kw = {"body_html": kept} if kept else {}
-                provider_id = await _update_provider_draft(
-                    db, provider, req.account_id, req.draft_id,
-                    drow.provider_message_id, to=to, subject=subject,
-                    body=body, thread_id=thread_id, cc=cc, bcc=bcc,
-                    attachments=atts, keep_body=keep_body, html_kw=html_kw,
-                )
+                async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                    provider_id = await _update_provider_draft(
+                        db, provider, req.account_id, req.draft_id,
+                        drow.provider_message_id, to=to, subject=subject,
+                        body=body, thread_id=thread_id, cc=cc, bcc=bcc,
+                        attachments=atts, keep_body=keep_body, html_kw=html_kw,
+                    )
             elif req.reply_to_message_id:
                 # Accept either the local message id (inline reply) or the
                 # provider message id (full composer pop-out passes
@@ -4508,19 +4524,21 @@ async def upsert_draft(
                 # Outlook's createReply sets only the sender (EM-T10 item 6).
                 with (_file_not_attached(), _mail_too_large(),
                       _gmail_refused(provider, route="draft_create", updating=False)):
-                    provider_id = await provider.create_draft(
-                        to=to, subject=subject, body_text=body,
-                        reply_to_message_id=rrow.provider_message_id,
-                        thread_id=thread_id or None, cc=cc, bcc=bcc,
-                        attachments=atts or None, exact_to=True,
-                    )
+                    async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                        provider_id = await provider.create_draft(
+                            to=to, subject=subject, body_text=body,
+                            reply_to_message_id=rrow.provider_message_id,
+                            thread_id=thread_id or None, cc=cc, bcc=bcc,
+                            attachments=atts or None, exact_to=True,
+                        )
             else:
                 with (_file_not_attached(), _mail_too_large(),
                       _gmail_refused(provider, route="draft_create", updating=False)):
-                    provider_id = await provider.create_draft(
-                        to=to, subject=subject, body_text=body, cc=cc, bcc=bcc,
-                        attachments=atts or None, exact_to=True,
-                    )
+                    async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                        provider_id = await provider.create_draft(
+                            to=to, subject=subject, body_text=body, cc=cc, bcc=bcc,
+                            attachments=atts or None, exact_to=True,
+                        )
 
             # Each To address goes into the row, because the signed send reads
             # them back (EM-G3a review round 1, F2). A Gmail save with no
@@ -5130,7 +5148,7 @@ async def send_draft_endpoint(
                     with _draft_changed_upstream(), _mail_too_large():
                         # No ``attachments``: Outlook keeps the files of its
                         # draft, and Gmail reads them back from its draft.
-                        async with _signed_in_time():
+                        async with _in_time(SIGN_MAX_S, SIGN_TOO_SLOW_DETAIL):
                             with _gmail_refused(
                                     provider, route="draft_sign", updating=True):
                                 signed_id = await provider.update_draft(

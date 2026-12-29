@@ -1661,7 +1661,7 @@ def _parsed_answer(
 MAX_REFERENCED_FILES = 20
 MAX_REFERENCED_BYTES = 18_000_000
 REFERENCED_TOO_LARGE = (
-    f"The pasted files are too large. Files can be {MAX_REFERENCED_BYTES // 1_000_000} MB "
+    f"The files are too large. Files can be {MAX_REFERENCED_BYTES // 1_000_000} MB "
     "in all, at most."
 )
 
@@ -1686,7 +1686,7 @@ def split_email_attachment_refs(artifacts: Any) -> tuple[list[str], list[Any]]:
 
 
 async def owned_attachment_files(
-    user: UserContext, attachment_ids: list[str] | None,
+    user: UserContext, attachment_ids: list[str] | None, *, held: int = 0,
 ) -> list[dict[str, Any]]:
     """The files of mail attachments that the member named by id, as the
     ``[{filename, mime_type, content}]`` of a send (task 5785, copy and paste).
@@ -1697,7 +1697,8 @@ async def owned_attachment_files(
     :func:`mailbox_predicate` at read level (the member's mailboxes, and the
     grants of a shared one), and the organization of the session. An id that the
     member may not read, or that does not exist, is 404 with one sentence, and
-    nothing is sent. The caps of the Attach button apply to the whole set.
+    nothing is sent. The caps of the Attach button apply to the whole set, and
+    ``held`` is the bytes of the files that the member picked for this mail.
 
     ⚠️ Call it with NO session open (EM-T4a-4). Each file gets one short session
     of its own, and that session closes before the provider call.
@@ -1710,7 +1711,7 @@ async def owned_attachment_files(
     if len(ids) > MAX_REFERENCED_FILES:
         raise HTTPException(status_code=422, detail="Too many files are named in one mail.")
     out: list[dict[str, Any]] = []
-    total = 0
+    total = held
     for aid in ids:
         if _canonical_uuid(aid) is None:
             # Not an id at all. Answer like a missing one, not with a 500.

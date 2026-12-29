@@ -91,6 +91,7 @@ from .base import (
     canonical_folder,
     find_unsubscribe_link_in_html,
     inline_document,
+    mail_work,
     received_key,
     sign_in_fault,
 )
@@ -734,32 +735,38 @@ class IMAPProvider(BaseEmailProvider):
         if not smtp_host:
             raise ValueError("Missing SMTP configuration: smtp_host")
 
-        msg: Any
-        if attachments:
-            from email import encoders  # noqa: PLC0415
-            from email.mime.base import MIMEBase  # noqa: PLC0415
-            from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
+        def _build() -> Any:
+            msg: Any
+            if attachments:
+                from email import encoders  # noqa: PLC0415
+                from email.mime.base import MIMEBase  # noqa: PLC0415
+                from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
 
-            from .gmail import _attachment_part
-            msg = MIMEMultipart()
-            msg.attach(_body_part(body_text, body_html))
-            for att in attachments:
-                if att.get("calendar_method"):
-                    # CE-19b: an iTIP part names its type and method.
-                    part = MIMEBase("text", "calendar",
-                                    method=str(att["calendar_method"]), charset="utf-8")
-                    part.set_payload(att.get("content") or b"")
-                    encoders.encode_base64(part)
-                    part.add_header(
-                        "Content-Disposition", "attachment",
-                        filename=str(att.get("filename") or "attachment"))
-                else:
-                    # Task 4965: the one builder of an attachment part, so the
-                    # type stays and a name outside ASCII survives.
-                    part = _attachment_part(att)
-                msg.attach(part)
-        else:
-            msg = _body_part(body_text, body_html)
+                from .gmail import _attachment_part
+                msg = MIMEMultipart()
+                msg.attach(_body_part(body_text, body_html))
+                for att in attachments:
+                    if att.get("calendar_method"):
+                        # CE-19b: an iTIP part names its type and method.
+                        part = MIMEBase("text", "calendar",
+                                        method=str(att["calendar_method"]), charset="utf-8")
+                        part.set_payload(att.get("content") or b"")
+                        encoders.encode_base64(part)
+                        part.add_header(
+                            "Content-Disposition", "attachment",
+                            filename=str(att.get("filename") or "attachment"))
+                    else:
+                        # Task 4965: the one builder of an attachment part, so the
+                        # type stays and a name outside ASCII survives.
+                        part = _attachment_part(att)
+                    msg.attach(part)
+            else:
+                msg = _body_part(body_text, body_html)
+            return msg
+
+        # A thread, because 18 MB of files take a third of a second to encode
+        # and the event loop serves every member (task 7265).
+        msg = await mail_work(_build) if attachments else _build()
         msg["From"] = smtp_username
         msg["To"] = ", ".join(to)
         msg["Subject"] = subject
@@ -782,7 +789,8 @@ class IMAPProvider(BaseEmailProvider):
                 ) from None
             file_bytes = sum(len(a.get("content") or b"") for a in attachments or [])
             large = file_bytes > SMTP_LARGE_FILES
-            deadline = _Deadline(SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)
+            deadline = _Deadline(max(1.0, self.send_time_left(
+                SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)))
             try:
                 if use_starttls and smtp_port == 587:
                     server: smtplib.SMTP = _PinnedSMTP(

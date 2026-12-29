@@ -55,6 +55,7 @@ from .base import (
     ProviderRateLimited,
     ProviderSignInThrottled,
     ProviderSignInUnchecked,
+    ProviderTooSlow,
     RefreshingBearer,
     SyncResult,
     base64_field,
@@ -62,6 +63,7 @@ from .base import (
     find_unsubscribe_link_in_html,
     guard_client,
     inline_document,
+    mail_work,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -1245,7 +1247,7 @@ async def _build_gmail_mail_off_loop(**kw: Any) -> bytes:
     A mail with 18 MB of files takes about a second to build, and the event
     loop serves every member (task 7265)."""
     if kw.get("attachments"):
-        return await asyncio.to_thread(_build_gmail_mail, **kw)
+        return await mail_work(_build_gmail_mail, **kw)
     return _build_gmail_mail(**kw)
 
 
@@ -1317,6 +1319,8 @@ GMAIL_FILES_TIMEOUT_S = 90.0
 #: The send of a draft moves no file from here. With ``SIGN_MAX_S`` of the
 #: draft send route, it stays under the 120 s of the Next proxy (task 7265).
 GMAIL_DRAFT_SEND_TIMEOUT_S = 40.0
+#: A send with files does not start with less time than this.
+SEND_MIN_S = 10.0
 
 #: The most bytes of one body part that ``get_message`` fetches by
 #: ``attachmentId`` (WS-17 EM-G2-f1, §12.3.12.3). It is two times the larger
@@ -2024,13 +2028,17 @@ class GmailProvider(BaseEmailProvider):
         client = await self._get_client()
         write = client.post if method == "POST" else client.put
         if has_files or size > GMAIL_PLAIN_MAX_BYTES:
+            wait = (GMAIL_FILES_TIMEOUT_S if draft
+                    else self.send_time_left(GMAIL_FILES_TIMEOUT_S))
+            if wait < SEND_MIN_S:
+                raise ProviderTooSlow
             body, content_type = _upload_body(
                 {"message": meta} if draft else meta, mail)
             resp = await write(
                 f"{GMAIL_UPLOAD_BASE}/users/me{path}",
                 params={"uploadType": "multipart"}, content=body,
                 headers={"Content-Type": content_type},
-                timeout=GMAIL_FILES_TIMEOUT_S)
+                timeout=wait)
         else:
             message = {"raw": _gmail_raw(mail), **meta}
             resp = await write(f"/users/me{path}",
@@ -2073,7 +2081,7 @@ class GmailProvider(BaseEmailProvider):
         resp.raise_for_status()
         # A thread, because a draft of 25 MB takes about a second to parse
         # and the event loop serves every member (task 7265).
-        return await asyncio.to_thread(self._files_of_raw, resp)
+        return await mail_work(self._files_of_raw, resp)
 
     @staticmethod
     def _files_of_raw(

@@ -26,10 +26,12 @@ import re
 import smtplib
 import socket
 import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from email import message_from_bytes
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import email_ingestion.providers.gmail as gmail_mod
@@ -41,12 +43,14 @@ from email_ingestion.providers.base import (
     ProviderAttachmentFailed,
     ProviderDidNotAnswer,
     ProviderMailTooLarge,
+    ProviderTooSlow,
 )
 from email_ingestion.providers.imap import IMAPProvider
 from email_ingestion.providers.outlook import OutlookMailTooLarge
 from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.transport import attachments as att_mod
+from gateway.routes.email.transport import imap_files
 from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendAttachment, SendEmailRequest
 
@@ -147,7 +151,9 @@ async def test_gmail_waits_longer_than_30_s_for_a_mail_with_files(
 
 def test_the_steps_of_a_send_end_before_the_proxy_gives_up() -> None:
     """Else the member reads a failure, tries again, and the mail goes twice."""
-    assert drafting.SIGN_MAX_S + gmail_mod.GMAIL_DRAFT_SEND_TIMEOUT_S < 120
+    assert drafting.SIGN_MAX_S + gmail_mod.GMAIL_DRAFT_SEND_TIMEOUT_S <= 100
+    assert drafting.SAVE_MAX_S < 120
+    assert send_mod.SEND_MAX_S < 120
     assert outlook_mod._PREPARE_SEND_MAX_S + 30 < 120
 
 
@@ -480,16 +486,144 @@ def test_a_pasted_file_has_the_limit_of_the_attach_button() -> None:
     assert "18 MB" in att_mod.REFERENCED_TOO_LARGE
 
 
+class _Slow:
+    """A provider whose draft write takes 30 s."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def update_draft(self, *_a: Any, **_kw: Any) -> str:
+        await asyncio.sleep(30)
+        return "draft-2"
+
+    async def create_draft(self, **_kw: Any) -> str:
+        await asyncio.sleep(30)
+        return "draft-2"
+
+    async def send_draft(self, draft_id: str) -> None:
+        self.sent.append(draft_id)
+
+
 async def test_a_signed_draft_that_takes_too_long_is_not_sent(
         monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route itself has the limit. Nothing goes, and the row stays."""
+    db, provider = _Rows(_draft_row("draft-1"), "Asha"), _Slow()
+    _route_patches(monkeypatch, db, provider)
     monkeypatch.setattr(drafting, "SIGN_MAX_S", 0.05)
 
     with pytest.raises(HTTPException) as caught:
-        async with drafting._signed_in_time():
-            await asyncio.sleep(30)
+        await drafting.send_draft_endpoint(
+            drafting.DraftSendRequest(account_id="acc-1", draft_id=LOCAL_DRAFT_ID),
+            BackgroundTasks(), user=_ME)
 
     assert (caught.value.status_code, caught.value.detail) == (
         504, drafting.SIGN_TOO_SLOW_DETAIL)
+    assert provider.sent == []
+    assert not any(s.lstrip().upper().startswith("DELETE") for s in db.statements)
+
+
+async def test_a_draft_save_that_takes_too_long_ends(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The save holds a database connection, so it has one limit in all."""
+    _route_patches(monkeypatch, _Rows(_draft_row("draft-1"), ""), _Slow())
+    monkeypatch.setattr(drafting, "SAVE_MAX_S", 0.05)
+
+    with pytest.raises(HTTPException) as caught:
+        await drafting.upsert_draft(
+            drafting.DraftUpsertRequest(account_id="acc-1", to=[RAVI], body="b"),
+            user=_ME)
+
+    assert (caught.value.status_code, caught.value.detail) == (
+        504, drafting.SAVE_TOO_SLOW_DETAIL)
+
+
+def _direct_send(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
+    @asynccontextmanager
+    async def _session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
+        yield _Rows(None, "")
+
+    monkeypatch.setattr(send_mod, "_tenant_session", _session)
+    put_sender(monkeypatch, send_mod, provider)
+
+
+async def test_a_send_does_not_start_after_a_slow_read_of_the_files(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy gave up during the read, so a mail now would go twice."""
+    sent: list[Any] = []
+
+    class _Sends:
+        async def send_message(self, **kw: Any) -> str:
+            sent.append(kw)
+            return "m-1"
+
+    async def _slow_files(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(0.2)
+        return [_file()]
+
+    _direct_send(monkeypatch, _Sends())
+    monkeypatch.setattr(att_mod, "owned_attachment_files", _slow_files)
+    monkeypatch.setattr(send_mod, "SEND_MAX_S", send_mod.SEND_START_MIN_S + 0.1)
+    req = _send_request().model_copy(update={"artifacts": [
+        send_mod.ArtifactAttachment(path="email-attachment:x")]})
+
+    with pytest.raises(HTTPException) as caught:
+        await send_mod.send_email(req, BackgroundTasks(), user=_ME)
+
+    assert (caught.value.status_code, caught.value.detail) == (
+        504, send_mod.SEND_TOO_SLOW)
+    assert sent == []
+
+
+async def test_the_provider_gets_only_the_time_that_is_left(
+        fake: _Gmail, smtp, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """SMTP takes the shorter limit, and Gmail does not start with no time."""
+    totals: list[float] = []
+    deadline = imap_mod._Deadline
+
+    def _deadline(seconds: float) -> Any:
+        totals.append(seconds)
+        return deadline(seconds)
+
+    monkeypatch.setattr(imap_mod, "_Deadline", _deadline)
+    _server, p = smtp()
+    p.send_by = time.monotonic() + 20
+    await p.send_message(to=[RAVI], subject="s", body_text="b",
+                         attachments=[_file(content=BIG)])
+    assert 1 <= totals[0] <= 20
+
+    gmail = _provider()
+    gmail.send_by = time.monotonic() + 1
+    with pytest.raises(ProviderTooSlow):
+        await gmail.send_message(to=[RAVI], subject="s", body_text="b",
+                                 attachments=[_file()])
+    assert fake.uploads == []
+
+
+async def test_picked_and_pasted_files_share_one_limit(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def _session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
+        yield None
+
+    async def _fetch(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(
+            content=b"x" * 10,
+            row=SimpleNamespace(filename="a.pdf", mime_type="application/pdf"))
+
+    async def _same(got: Any) -> Any:
+        return got
+
+    monkeypatch.setattr(att_mod, "_tenant_session", _session)
+    monkeypatch.setattr(att_mod, "_fetch_owned_attachment", _fetch)
+    monkeypatch.setattr(imap_files, "read_pending", _same)
+    limit = att_mod.MAX_REFERENCED_BYTES
+
+    assert len(await att_mod.owned_attachment_files(
+        _ME, [LOCAL_DRAFT_ID], held=limit - 10)) == 1
+    with pytest.raises(HTTPException) as caught:
+        await att_mod.owned_attachment_files(_ME, [LOCAL_DRAFT_ID], held=limit - 9)
+    assert (caught.value.status_code, caught.value.detail) == (
+        413, att_mod.REFERENCED_TOO_LARGE)
 
 
 def _send_request() -> SendEmailRequest:
