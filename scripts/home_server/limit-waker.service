@@ -1,0 +1,12 @@
+# The limit waker (task 7208). A user unit of the user of the lanes (`dev`).
+# NOT installed by the repo. Install: docs/home_box.md section 3.7, "Limit waker".
+# Log: ~/lanes/limit_waker.log. Journal: journalctl --user -u limit-waker.service
+[Unit]
+Description=Wake lanes after a Claude usage-limit reset (task 7208)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+ExecStart=/usr/bin/python3 %h/.local/lib/metorite/limit_waker.py
+TimeoutStartSec=1200

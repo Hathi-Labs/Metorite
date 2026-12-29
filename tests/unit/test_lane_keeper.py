@@ -745,6 +745,36 @@ def test_civ_live_the_reset_time_comes_from_the_text_when_no_field_has_it(keeper
     assert mod.stop_cause(_tail(bare)) == mod.Stop("usage", None)
 
 
+@pytest.mark.parametrize(
+    ("said", "want"),
+    [
+        ("Jan 1, 2027, 2am (UTC)", (2027, 1, 1, 2, 0)),
+        ("Jan 1, 2am (UTC)", (2027, 1, 1, 2, 0)),
+        ("Dec 27, 12:30am (Asia/Kolkata)", (2026, 12, 26, 19, 0)),
+        ("Dec 27, 2026, 12:30am (Asia/Kolkata)", (2026, 12, 26, 19, 0)),
+        # 12:34 UTC is 18:04 in Kolkata, so 6pm there is tomorrow.
+        ("6pm (Asia/Kolkata)", (2026, 12, 26, 12, 30)),
+        ("7:30pm (Asia/Kolkata)", (2026, 12, 25, 14, 0)),
+        # A time or a zone that nobody can read is no reset, and never a guess.
+        ("Jan 1, 2027, 2am (Mars/Olympus)", None),
+        ("Jan 1, 2027, 2am (America)", None),
+        ("Jan 1, 2027, 2am (../../etc/passwd)", None),
+        ("Feb 30, 2027, 2am (UTC)", None),
+        ("Dec 1, 2026, 2am (UTC)", None),
+        ("Jan 1, 2028, 2am (UTC)", None),
+    ],
+)
+def test_maint_1_the_reset_text_may_hold_a_year_and_a_time_zone(keeper, said, want):
+    """Task 7208: three lanes stayed down for 4 days after such a message."""
+    mod, _ = keeper
+    import datetime as dt
+
+    at = dt.datetime(2026, 12, 25, 12, 34, tzinfo=dt.UTC).timestamp()
+    rec = _api_error(f"You've hit your weekly limit · resets {said}", "rate_limit", at=at)
+    reset = dt.datetime(*want, tzinfo=dt.UTC).timestamp() if want else None
+    assert mod.stop_cause(_tail(rec)) == mod.Stop("usage", reset)
+
+
 def _write(home, sid, recs, age_s):
     d = home / ".claude" / "projects" / "-p"
     d.mkdir(parents=True, exist_ok=True)
