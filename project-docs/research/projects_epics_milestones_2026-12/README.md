@@ -32,4 +32,6 @@ also be orchestrated and set up via the Mira Chat.
 - **The buttons above the screen.** They move the reader between the five parts of the mock. The product has no such row.
 - **The answers of Mira.** The mock plays one written talk. The product answers from the real project of the member.
 - **The dates.** The mock compares dates in the browser. In the product, the server computes each state and each count.
+- **The Milestone field in New epic.** It comes with the milestones (EM-7), not with the first step.
+- **The Suggest buttons.** They are not in a slice. Mira does that work.
 - **The errors.** The mock shows few of them. §13.10 states the refusals and their words.

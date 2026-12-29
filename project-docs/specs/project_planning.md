@@ -279,7 +279,7 @@ Production's list names `projects-plan` and `projects`, so both following packs 
 
 **PJP-7 the critical chain.**
 1. `plan_chain(project_id)`, a read: start from PJP-6. When one person owns two tasks that overlap, serialize them in chain order and run the passes again. That gives the critical chain. The project buffer is 50% of the chain's length, Goldratt's simple rule. A feeding buffer is 50% of each path that joins the chain. The target date is the chain's end plus the project buffer.
-2. `set_chain(project_id)` is a write on ONE card. It creates the "Project buffer" task and the "Finish" milestone (D168.3). It links the chain's last task to the buffer, and the buffer to the finish. It moves the dates that the chain changed. The buffer task has the tag `Buffer`. The finish task has the tag `Milestone`, an estimate of 0 and the target date as its due date. The tool finds them again by tag.
+2. `set_chain(project_id)` is a write on ONE card. It creates the "Project buffer" task and the "Finish" milestone (D168.3, D285). It links the chain's last task to the buffer with `blocks`. The buffer is a piece of the milestone, so no `blocks` link points at the finish. It moves the dates that the chain changed. The buffer task has the tag `Buffer`. The finish is a milestone record with the target date (`project_management_app.md` §13.10.8, EM-6). The tool finds the buffer by its tag, and the finish by the milestone of the buffer.
 3. `buffer_status(project_id)` is a read. It gives the share of chain work done, by estimate. It gives the share of the buffer used: the chain's projected end past its planned end, against the buffer. The zone uses the burn ratio, used share ÷ done share. Green is up to 1.0, yellow up to 1.5, and red above 1.5. Under 10% done, the zone uses the used share: green to 15%, yellow to 33%, red above. These thresholds are named constants and working defaults.
 4. Estimates are likely values, so the tool never cuts the member's estimates. The rules tell the model to ask for the likely time, and to put the safety time in the buffer.
 
@@ -356,7 +356,7 @@ The builder sets the category and the hue of each stage, with these limits:
 
 The rules of `projects-plan` and W1 of the agent instructions hold these ten steps. [T] is a tool, [M] is the model, and [M+T] means that the model proposes and a tool checks.
 
-1. **Intake [M].** Read the project. Ask at most three things that the store does not hold. These are the goal, the date and who works on it.
+1. **Intake [M].** Read the project. Ask at most three things that the store does not hold. For an epic or a milestone, ask two at most (D285). These are the goal, the date and who works on it.
 2. **Outcome [M].** Write one sentence for the outcome and three to five done criteria.
 3. **Stages [M+T].** `suggest_stages`, then one `change_statuses` card when the project has no fitting set.
 4. **Breakdown [M+T].** Deliverables, not activities. Each leaf has one owner, one outcome, 1 to 10 working days and a done line. Detail the next six weeks only.
@@ -375,9 +375,7 @@ The rules of `projects-plan` and W1 of the agent instructions hold these ten ste
 
 No migration. No new table. Each read uses an existing gateway route. A slice may need a new read route, for example the links of a whole tree in one call. That route runs against a real database first (R8).
 
-⚠️ *D285 (2026-12-29): the finish becomes a milestone record (`project_management_app.md` §13.10.8). The buffer stays a task.*
-
-The buffer and the finish are ordinary tasks with the tags `Buffer` and `Milestone` (D168.3). The member can see them, move them and delete them. `set_chain` finds them again by tag. When the member deletes one, the next `set_chain` proposes it again on its card.
+The buffer is an ordinary task with the tag `Buffer`. The finish is a milestone record (D285). The member can see them, move them and delete them. When the member deletes one, the next `set_chain` proposes it again on its card.
 
 ---
 

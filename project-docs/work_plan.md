@@ -7598,7 +7598,7 @@ The owner approved a clickable mock. It sets five rules.
 2. **Milestones are for each project.** They no longer stay inside the Plan-driven preset (D199.3). The roadmap still adds no object.
 3. **A milestone is a record beside the tasks, not a task.** It has a name and a date. Its state comes from the dates of its work, and nobody sets it. The finish line of D168.3 becomes a milestone. The project buffer stays a task.
 4. **A name is enough.** An epic saves with 0 to 7 checks. No task needs an epic or a milestone, and capture never asks for one (D274).
-5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access.
+5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access. So the plan card is the consent, and the second confirm card goes. An epic may hold the tasks of a plan, and a phase still makes no parent task.
 
 **What does not change.** One task store (D52). An epic sits inside no epic. Phase gates stay with LP-7 (D197). A typed "yes" never approves (D168.1).
 
