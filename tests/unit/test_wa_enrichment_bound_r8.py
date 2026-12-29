@@ -312,14 +312,32 @@ _SHUT = (403, {"detail": "organization is suspended"})
 @pytest.fixture
 def console(world, monkeypatch):
     """A box with a Console. ``answers`` holds the next answers for each owner, and
-    the last one stays. ``asked`` holds each question and the paid calls before it."""
+    the last one stays. ``asked`` holds each question and the paid calls before it.
+    ``held`` holds the database sessions of the pass that were open at each question."""
+    from contextlib import asynccontextmanager
+
     from acb_auth import console_resolve
 
-    c = SimpleNamespace(answers={a.owner: [_OPEN] for a in world.acc.values()}, asked=[])
+    c = SimpleNamespace(answers={a.owner: [_OPEN] for a in world.acc.values()}, asked=[],
+                        held=[], open=0, sessions=0)
+    real = transcription._tenant_session
+
+    @asynccontextmanager
+    async def _counted() -> Any:
+        async with real() as db:
+            c.open += 1
+            c.sessions += 1
+            try:
+                yield db
+            finally:
+                c.open -= 1
+
+    monkeypatch.setattr(transcription, "_tenant_session", _counted)
 
     async def _allowed(**kw: Any) -> Any:
         c.asked.append((kw["member"], kw["member_proven"], kw["agent"], kw["module_slug"],
                         sum(k in ("media", "stt") for k, _t in world.calls)))
+        c.held.append(c.open)
         queue = c.answers[kw["member"]]
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(answer, Exception):
@@ -368,6 +386,8 @@ async def test_the_question_names_the_owner_of_the_number_before_any_download(
         (a.owner, True, "whatsapp.automation", "whatsapp") for a in world.acc.values()}
     # The first org paid for one download and one transcript before the second question.
     assert [q[4] for q in console.asked] == [0, 2]
+    # A slow Console must not hold a connection of the pool.
+    assert console.sessions > 0 and console.held == [0, 0]
 
 
 async def test_an_organization_that_closes_in_the_middle_stops_at_the_next_note(

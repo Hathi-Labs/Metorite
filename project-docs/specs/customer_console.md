@@ -9851,6 +9851,8 @@ number, with no open database session.
 - For `closed` and for `unknown`, the pass of that account stops. It makes no download
   and no speech-to-text call for that note and the notes after it. They stay `pending`.
 - A later cycle that gets `open` takes them. The other accounts of the cycle do not change.
+  Meta deletes the media after some time. A note that waited longer fails its download and
+  becomes `failed`, with no cost.
 - An account with no pending note asks nothing.
 - An organization that closes during a pass can still spend on the one note that runs.
 
