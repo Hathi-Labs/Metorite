@@ -52,6 +52,9 @@ JOURNALCTL="${AROH_AGENT_JOURNALCTL:-journalctl}"
 SYSTEMCTL="${AROH_AGENT_SYSTEMCTL:-systemctl}"
 # flags: ops_flags.py owns the path of the app file; a test sets another.
 APP_ENV="${AROH_AGENT_APP_ENV:-}"
+# The same for ops_console_flags.py: the Console file, and the operator app file.
+CONSOLE_ENV="${AROH_AGENT_CONSOLE_ENV:-}"
+OPERATOR_ENV="${AROH_AGENT_OPERATOR_ENV:-}"
 # The longest that one logs or sql request may hold the agent (task 6366).
 OPS_TIMEOUT="${AROH_AGENT_OPS_TIMEOUT:-300}"
 # restart waits up to TRIES x 2 s for the unit and its health URL.
@@ -204,7 +207,11 @@ run_req() {  # ID CMD SHA BACKUP
         flags)
           # Names and on/off only: ops_flags.py never prints a value.
           python3 -I "$LIB/ops_flags.py" ${APP_ENV:+"$APP_ENV"} > "$RUN/ops.out" 2>/dev/null
-          rc=$? ;;
+          rc=$?
+          # Then the fixed Console settings (task 7073), also with no value.
+          python3 -I "$LIB/ops_console_flags.py" ${CONSOLE_ENV:+"$CONSOLE_ENV" "$OPERATOR_ENV"} >> "$RUN/ops.out" 2>/dev/null
+          crc=$?; rc=$(( rc | crc ))
+          [ -f "$LIB/ops_console_flags.py" ] || echo "AROH-CONSOLE-FLAGS not installed on this machine" >> "$RUN/ops.out" ;;
       esac
       redact < "$RUN/ops.out" | while IFS= read -r line; do
         printf 'aroh-ops[%s]: %s\n' "$id" "$line" >&4
