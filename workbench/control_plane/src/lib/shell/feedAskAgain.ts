@@ -27,7 +27,7 @@ import { MENU_PENDING, type MenuDeps, menuAdd, menuDrop, postState, rereadFeed, 
 
 /** The message, in the voice of the member. Fixed words: no text of a model and no name. */
 export const ASK_AGAIN_MESSAGE =
-  "I did not answer your last question in time. Please ask me again on a new card, and wait for my answer.";
+  "I did not answer a question that you asked me in this chat, and it is now too old. If it still matters, please ask me again and wait for my answer.";
 
 /** The toast when the message could not go. */
 export const ASK_AGAIN_FAILED = "Could not ask again. Open the chat and write there.";

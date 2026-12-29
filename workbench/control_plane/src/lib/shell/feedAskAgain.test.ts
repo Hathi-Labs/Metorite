@@ -5,6 +5,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./chatFlag", () => ({ shellChatOn: () => flag.on, chatFirstOn: () => false }));
@@ -15,6 +17,7 @@ import type { ChatSession } from "@/lib/sessions";
 import { __resetAssistantForTests, assistantState, closeAssistant, consumeAsk } from "./assistant";
 import { drawnActs, type FeedCard, readFeedAnswer, sourceLine, tapIcon } from "./feed";
 import { ASK_AGAIN_FAILED, ASK_AGAIN_MESSAGE, type AskAgainDeps, resetAskedForTests, runAskAgain } from "./feedAskAgain";
+import { FeedCard as Row } from "./FeedCard";
 import { MENU_PENDING, type MenuOverlay, type StateItem } from "./feedState";
 
 const raw = (fp = "00c0ffee", over: object = {}) => ({
@@ -129,6 +132,24 @@ describe("what the card says and draws", () => {
     expect(drawnActs(card).map((a) => a.label)).toEqual(["Ask again"]);
     expect(tapIcon(card.acts[0])).toBe("RefreshCw");
     expect(sourceLine(card)).toBe("Chat · No answer in time");
+  });
+
+  it("a phone row draws the words of Ask again on a line of its own, and of no other act", () => {
+    const draw = (card: FeedCard) => {
+      const html = renderToStaticMarkup(createElement(Row, { card, nowMs: null, onAct: () => {}, onMenu: () => {}, layout: "row" }));
+      const button = /<button(?=[^>]*data-feed-quick-act="")[^>]*>(.*?)<\/button>/.exec(html)?.[1] ?? "";
+      return { button, line: /<div class="([^"]*)" data-feed-phone-acts="">/.exec(html)?.[1] ?? "" };
+    };
+    const again = draw(cardOf());
+    expect(again.button).toContain("Ask again");
+    expect(again.line).toMatch(/sm:hidden.*basis-full/);
+    const done = draw(cardOf("00c0ffee", {
+      signal_id: "tasks:p1", app: "tasks", kind: "overdue", source: "tasks",
+      acts: [{ id: "done", label: "Done", class: "A", way: "tap", act: "done", act_ref: "p1" }],
+    }));
+    expect(done.button).toContain("<svg");
+    expect(done.button).not.toContain("Done");
+    expect(done.line).not.toContain("basis-full");
   });
 
   it("no act without the one assistant, or with no chat named", () => {

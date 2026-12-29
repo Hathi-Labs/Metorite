@@ -1099,11 +1099,20 @@ chat are two doors to it. One store holds the state: the My Day feed and
   the org of the session.
 - **One chat, one item.** A live question of the chat always wins. The item
   leaves for good when the member writes in the chat after the expiry, or when a
-  newer question comes. That message started a run that knows the chat.
+  question comes after it. It also leaves when the member answers or declines
+  another card there after the expiry.
+- **A later card that is settled ends it, at any time.** The member can change an
+  approval in words, and Mira then shows a new card. After the yes on that card,
+  "Ask again" could run the act twice. A `closed` row does not say who closed it:
+  a decline, a Stop or a timeout. So each `closed` counts. The item can leave too
+  soon, and it never offers a finished act again. A message before the expiry,
+  with no later card settled, keeps the item.
 - **"Ask again" sends one fixed message** into the same chat, through
   `openAssistant` with `joinOnly`. No route takes the act, so the stored call
   cannot run. It needs a press, and it never runs on a load. After the send, the
   client dismisses the item.
+- **The member's own chat** has one participant, as `joinOnlyTakes` says. So a
+  chat that the organization can see, with one member, counts as their own.
 - **A room and an archived chat** get "Open chat" and no "Ask again". The shell
   never sends for the member there. A chat where the member cannot send gives no
   item.

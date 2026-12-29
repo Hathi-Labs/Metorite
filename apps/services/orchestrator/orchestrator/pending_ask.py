@@ -636,9 +636,19 @@ _EXPIRED_COLUMNS = "p.request_id, p.thread_id, p.actor_email, p.asked_at, p.expi
 #:   the prune is late;
 #: * its chat has no row, as in ``GET /chat/active-sessions``;
 #: * the member came back to the chat after the expiry. That is a message of
-#:   the member, a newer question of the member's own run, or an answer to
-#:   another card. The run of that act has the conversation, so the item ends
-#:   for good, as a message closes a parked question (ASK-1).
+#:   the member, a newer question of the member's own run, or another card that
+#:   the member settled. The run of that act has the conversation, so the item
+#:   ends for good, as a message closes a parked question (ASK-1);
+#: * a card that the chat asked the member LATER is settled, at any time. ⚠️ The
+#:   later card can hold the same act, changed by the member's words. After its
+#:   yes the act is done, so "Ask again" could run it twice.
+#:
+#: Settled is :data:`SETTLED`. ``answered`` is always the member. ``closed`` is
+#: a decline, an edit or a typed message of the member. It is ALSO a Stop, a
+#: timeout, the end of a run, and a card that a newer one spent, and the row
+#: does not say which. So each ``closed`` counts: the item can go too soon, and
+#: it never offers a finished act again. A message before the expiry, with no
+#: later card settled, keeps the item.
 #:
 #: The org and the member predicates stand beside RLS, as in ``move_ask``.
 _EXPIRED_SQL = (
@@ -654,7 +664,8 @@ _EXPIRED_SQL = (
     "    WHERE n.organization_id = p.organization_id AND n.thread_id = p.thread_id "
     "      AND n.actor_email = p.actor_email "
     "      AND (n.asked_at > p.expires_at "
-    "           OR (n.state = 'answered' AND n.answered_at > p.expires_at))) "
+    "           OR (n.state = ANY(:settled) "
+    "               AND (n.asked_at > p.asked_at OR n.answered_at > p.expires_at)))) "
     "ORDER BY p.asked_at DESC LIMIT 200"
 )
 
@@ -676,7 +687,7 @@ def expired_asks(organization_id: str, *, actor_email: str) -> list[dict[str, An
     with tenant_session(organization_id) as s:
         rows = s.execute(text(_EXPIRED_SQL), {
             "org": organization_id, "actor": who, "waiting": list(WAITING),
-            "keep": PENDING_ASK_KEEP_DAYS,
+            "settled": list(SETTLED), "keep": PENDING_ASK_KEEP_DAYS,
         }).fetchall()
     out = []
     for r in rows:

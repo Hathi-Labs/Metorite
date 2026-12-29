@@ -94,21 +94,23 @@ class World:
         return tid
 
     def ask(self, tid: str, *, actor: str = ME, org: str | None = None, days_past: float = 1,
-            state: str = "parked", kind: str = "confirmation") -> str:
+            state: str = "parked", kind: str = "confirmation", settled_ago: float = 0) -> str:
         """A question that expired ``days_past`` days ago, with a stored call.
-        A negative number is a question that still waits."""
+        A negative number is a question that still waits. ``settled_ago`` is the
+        age in days of the answer or the close."""
         rid = uuid.uuid4().hex
         self.run(
             "INSERT INTO chat_pending_ask (organization_id, request_id, thread_id, actor_email, "
             "agent_name, kind, question, payload, stored_call, state, answered_at, asked_at, "
             "expires_at) VALUES (CAST(:o AS uuid), :r, :t, :a, 'orchestrator', :k, :q, "
-            "CAST(:p AS jsonb), CAST(:s AS jsonb), :st, CASE WHEN :st = 'answered' THEN now() END, "
+            "CAST(:p AS jsonb), CAST(:s AS jsonb), :st, "
+            "CASE WHEN :st IN ('answered', 'closed') THEN now() - make_interval(secs => :ago) END, "
             "now() - make_interval(secs => :past) - interval '7 days', "
             "now() - make_interval(secs => :past))",
             o=org or self.p.org_b, r=rid, t=tid, a=actor, k=kind, q=SENTINEL,
             p=json.dumps({"request_id": rid, "title": SENTINEL}),
             s=json.dumps({"tool": "set_reminder", "args": {"title": SENTINEL}}),
-            st=state, past=days_past * 86400)
+            st=state, past=days_past * 86400, ago=settled_ago * 86400)
         return rid
 
     def says(self, tid: str, *, who: str = ME, days_ago: float = 0, role: str = "user") -> None:
@@ -192,7 +194,8 @@ class TestWhoSeesIt:
         with world.p.admin_engine.begin() as c:
             rows = c.execute(text(pending_ask._EXPIRED_SQL), {
                 "org": world.p.org_b, "actor": ME, "keep": 7,
-                "waiting": list(pending_ask.WAITING)}).fetchall()
+                "waiting": list(pending_ask.WAITING),
+                "settled": list(pending_ask.SETTLED)}).fetchall()
         assert [r.thread_id for r in rows] == [tid]
 
     async def test_an_org_off_the_list_sees_no_item(self, world, monkeypatch):
@@ -313,8 +316,68 @@ class TestWhenItEnds:
         tid = world.chat()
         world.ask(tid, days_past=1)
         new = world.ask(tid, days_past=-7)
+        assert pending_ask.expired_asks(world.p.org_b, actor_email=ME) == []
         assert pending_ask.move_ask(world.p.org_b, new, to="closed", from_states=("parked",))
         assert await _threads(world, monkeypatch) == set()
+
+    @pytest.mark.parametrize("settled", ["answered", "closed"])
+    async def test_a_later_card_settled_before_the_expiry_ends_it(
+        self, world, monkeypatch, settled,
+    ):
+        """The member changed the approval in words, and settled the new card.
+        After a yes the act is done, so nothing may offer it again. The control
+        chat has the same words and no later card."""
+        tid, words_only = world.chat(), world.chat()
+        world.ask(tid, days_past=1)
+        world.ask(words_only, days_past=1)
+        for t in (tid, words_only):
+            world.says(t, days_ago=7.8)
+        world.ask(tid, days_past=0.7, state=settled, settled_ago=7.6)
+        assert await _threads(world, monkeypatch) == {words_only}
+
+    async def test_a_decline_after_the_expiry_ends_it(self, world, monkeypatch):
+        """The declined card can be the later one, or an older one of the chat."""
+        later, older = world.chat(), world.chat()
+        for tid in (later, older):
+            world.ask(tid, days_past=1)
+        assert await _threads(world, monkeypatch) == {later, older}
+        world.ask(later, days_past=0.7, state="closed", settled_ago=0.8)
+        world.ask(older, days_past=1.2, state="closed", settled_ago=0.8)
+        assert await _threads(world, monkeypatch) == set()
+
+    async def test_an_older_card_settled_before_the_expiry_keeps_it(self, world, monkeypatch):
+        tid = world.chat()
+        world.ask(tid, days_past=1.2, state="answered", settled_ago=8.1)
+        world.ask(tid, days_past=1)
+        assert await _threads(world, monkeypatch) == {tid}
+
+    async def test_a_later_card_that_nobody_settled_keeps_it(self, world, monkeypatch):
+        """While the later card waits it shows. When it expires too, one item
+        names both questions."""
+        tid = world.chat()
+        old = world.ask(tid, days_past=1)
+        later = world.ask(tid, days_past=-1)
+        assert [r["request_id"] for r in pending_ask.expired_asks(
+            world.p.org_b, actor_email=ME)] == [old]
+        answer = await _mine(world, monkeypatch)
+        assert _by_kind(answer, KIND) == {} and f"chat:{tid}" in _by_kind(answer, "agent_asks")
+        world.run("UPDATE chat_pending_ask SET expires_at = now() - interval '1 hour' "
+                  "WHERE request_id = :r", r=later)
+        got = _by_kind(await _mine(world, monkeypatch), KIND)
+        assert got[f"chat:{tid}"]["facts"]["request_ids"] == sorted([old, later])
+
+    async def test_the_cards_of_another_member_in_the_room_never_end_mine(
+        self, world, monkeypatch,
+    ):
+        room = world.chat()
+        for who, role in ((ME, "owner"), (OTHER, "member")):
+            world.run("INSERT INTO chat_session_participant (session_id, subject, role, "
+                      "organization_id) VALUES (:s, :w, :r, CAST(:o AS uuid))",
+                      s=room, w=who, r=role, o=world.p.org_b)
+        world.ask(room, days_past=1)
+        world.ask(room, actor=OTHER, days_past=0.7, state="answered")
+        world.ask(room, actor=OTHER, days_past=-7)
+        assert await _threads(world, monkeypatch) == {room}
 
     async def test_a_settled_question_gives_no_item(self, world, monkeypatch):
         for state_ in ("answered", "closed"):
