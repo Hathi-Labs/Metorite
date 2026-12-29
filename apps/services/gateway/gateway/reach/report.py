@@ -11,7 +11,9 @@ module. A day is a calendar day in India, as in the usage totals.
 * ``returned``: the members who used Metorite after a message, on the same day.
   It reads ``usage_minute`` (``USAGE_PRESENCE_ORGS``). It is null when the
   company has no row on that day and in the 7 days before it. Null says "not
-  measured", and never 0.
+  measured". ⚠️ That rule is an estimate. For 7 days after somebody turns the
+  presence off, the count can show 0. The table keeps about 30 days, so the
+  oldest days of a long report can show null in place of 0.
 
 Fence: ``tests/unit/test_reach_report_r8.py`` (R8, two organizations).
 """

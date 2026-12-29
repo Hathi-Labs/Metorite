@@ -927,6 +927,8 @@ the messages with an opened link, and the members who came back that day.
 - **`returned` is null when nobody measured the day.** It reads the module use
   (`USAGE_PRESENCE_ORGS`). A day is measured when the company has a use row on it
   or in the 7 days before it. So a day with nudges and no use shows 0.
+  ⚠️ The rule is an estimate. For 7 days after somebody turns the presence off,
+  the count can show 0. The oldest days of a 30-day report can show null.
 - **`reach_outbox.opened_at` holds the first tap** on a link of the message.
 - **It is no act of the usage totals.** The operator console counts each person
   with a row as active. So a member who only got a nudge would count as active.

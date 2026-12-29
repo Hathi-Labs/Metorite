@@ -28,7 +28,7 @@ export const DISMISS_KEY = "metorite:install-nudge-dismissed-at";
  * Which platform the page runs on. An iPad asks for the desktop site and says
  * "Macintosh", so a Mac that has a touch screen is an iPad. An in-app browser
  * (Facebook, Instagram, LinkedIn…) has no Share → Add to Home Screen, so it
- * gets no hint at all.
+ * gets no install offer. `inAppBrowser` gives it the hint to open Safari or Chrome.
  */
 export function detectPlatform(ua: string, maxTouchPoints = 0): InstallPlatform {
   const iosUa = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1);
