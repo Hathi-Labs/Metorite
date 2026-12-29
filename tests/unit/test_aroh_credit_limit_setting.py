@@ -41,6 +41,22 @@ def test_the_contact_is_one_address_or_none(key: str, want: str) -> None:
 
 @needs_bash
 @pytest.mark.parametrize(("limit", "contact", "want"), [
+    ("1", "", "FAIL"), ("1", "a@example.com", "ok"), ("", "", "ok")])
+def test_the_box_refuses_a_limit_with_nobody_to_ask(limit: str, contact: str, want: str) -> None:
+    line = _block(_read(GCP / "render_env.sh"), '[ -z "$credit_limit" ]', "needs aroh-credit-contact")
+    assert _run(f"credit_limit='{limit}'\ncredit_contact='{contact}'\n{line}\necho ok\n") == want
+
+
+def test_uvicorn_reads_the_stop_limit_from_the_env() -> None:
+    from uvicorn.main import main
+
+    assert _env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"] == "20"
+    assert main.context_settings["auto_envvar_prefix"] == "UVICORN"
+    assert "timeout_graceful_shutdown" in {p.name for p in main.params}
+
+
+@needs_bash
+@pytest.mark.parametrize(("limit", "contact", "want"), [
     ("", "", "ok"), ("off", "none", "ok"), ("on", "credits@example.com", "ok"),
     ("on", "", "FAIL"), ("on", "none", "FAIL"), ("1", "credits@example.com", "FAIL"),
     ("off", "a@b.com,x=1", "FAIL")])

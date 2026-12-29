@@ -414,6 +414,7 @@ case "${credit_limit:-off}" in on) credit_limit=1 ;; off) credit_limit="" ;; *) 
 credit_contact="$(md_key instance/attributes/aroh-credit-contact)" || exit 1
 case "${credit_contact:-none}" in none) credit_contact="" ;; esac
 [[ "$credit_contact" =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?$ ]] || fail "aroh-credit-contact must be one email address, or none"
+[ -z "$credit_limit" ] || [ -n "$credit_contact" ] || fail "aroh-credit-limit=on needs aroh-credit-contact"
 
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
