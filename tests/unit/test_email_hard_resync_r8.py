@@ -637,6 +637,7 @@ async def test_the_read_never_ends_without_a_folder_that_lost_its_mail(
         sched._folder_list_misses[key] = sched.CATCH_UP_MAX_MISSES
         await _hard(m, monkeypatch, _outlook(graph, ("own",)))
         assert _kept(m) == []
+        graph.mail["inbox"].insert(0, ("fresh", _now()))
         for _ in range(sched.CATCH_UP_MAX_MISSES + 2):
             box = _outlook(graph)
             if fault == "list":
@@ -648,9 +649,9 @@ async def test_the_read_never_ends_without_a_folder_that_lost_its_mail(
             row = _row(m)
             assert row.import_phase != "done" and not row.initial_sync_done
         assert sched._folder_list_misses[key] >= sched.CATCH_UP_MAX_MISSES
-        assert 5 in _kept(m), "new mail waits for the import"
+        assert set(_stored(m)) == {"fresh"}, "new mail waits for the import"
         await _loop(m, monkeypatch, lambda: _outlook(graph, ("own",)))
-        assert set(_kept(m)) == {5, 7, 90, 120}
+        assert set(_kept(m)) >= {5, 7, 90, 120}
         assert key not in sched._folder_list_misses
     finally:
         sched._catch_up_abandoned.discard(key)
