@@ -228,6 +228,8 @@ async def _first_mail(provider: Any, plan: Plan, row: Any) -> str | None:
     or a folder that does not open, stops the act here. No mail in the range
     is a refusal, and never "delete all"."""
     provider.window_max_days = plan.max_days
+    # A folder that the later reads must have, and cannot open now, refuses.
+    provider.import_waits_for_all = True
     provider.import_anchor = import_window.choice_anchor(SimpleNamespace(
         import_since=plan.floor, window_chosen_at=row.window_chosen_at,
         created_at=row.created_at))

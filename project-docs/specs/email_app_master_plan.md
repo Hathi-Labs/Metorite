@@ -5344,12 +5344,15 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **F3. A slow act.** The proxy and the chat wait 120 s. After a 5xx or a lost answer, the act can still run. So both say "It can still run. Look at the mailbox before you try again.", and the page reads the accounts and the list again. A refusal says "This request deleted nothing.", because an earlier act can have deleted.
   - **G. The import does not end with a folder missing.** A failed folder list of Outlook now fails the import, and the next cycle goes on. Before, the import read the system folders only and wrote `done`. A Sent folder of IMAP that answers `[UNAVAILABLE]` or `[INUSE]` fails it too.
     - The give-up of EM-T6j does not hold here. After 6 short cycles, another import goes on without the missing folders. The import after a Hard resync waits for the full list (`scheduler._waits_for_folders`), because its mail is deleted. New mail still comes in. The row tells it: the first import is open and `history_before` is set. A restart keeps that.
+    - The same rule holds for IMAP and Gmail (`import_waits_for_all`). Another import of IMAP skips a Sent folder that refuses with a lasting code, or with no code. The import after a Hard resync fails on each refusal of a listed folder. It fails before its first mail, so the next cycle goes on from the same point, and it reads the Sent mail above that point. The first batch of the act follows the rule too, so the act refuses and deletes nothing. For Gmail, each failed read of a mail fails that import, except a 404. A sign-in that ends part way through a page then loses no mail.
   - **A crash.** Before the commit, nothing changed. After it, the row says `initial_sync_done = false`, and the loop goes on from the point that it reached, also after a restart or a long lost sign-in.
   - **Named limits.**
     - An old thread gets no follow-up reminder (HIST-2c). A mail that waited for a rule becomes history, and no rule runs on it.
     - A folder that refuses with 403 or 404 after the delete stays out of the read. Its mail is at the provider only.
-    - The first share of a read has no cap for Outlook and IMAP, so new mail waits for it.
-    - An Outlook folder list that never answers again holds the read back for good. The import shows its error, and it goes on when the list answers. The same holds for two other imports on a row with `history_before`: one that the storage limit stopped, and one with a new range.
+    - The first share of a read has no cap for Outlook, so new mail waits for it. IMAP reads 500 mails in a share, and Gmail 400 (`IMPORT_CYCLE_MAILS`).
+    - A mailbox whose IMAP server never opens its Sent folder cannot have a Hard resync. The act refuses.
+    - A mail that Gmail gives and that the parser cannot read stays out.
+    - An Outlook folder list, or an IMAP Sent folder, that never answers again holds the read back for good. The import shows its error, and it goes on when the server answers. The same holds for two other imports on a row with `history_before`: one that the storage limit stopped, and one with a new range.
     - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
     - The new cursor of Gmail starts at the act. It does not replay the changes since the last sync to mail that stays. So a draft that a member deleted in Gmail in that time can stay.
     - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
@@ -5362,12 +5365,13 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     4. After a pause of 40 and of 240 days, all mail of the pause comes in.
     5. Mail before the start stays, with a chosen start and with no start.
     6. Drafts, a scheduled mail, undated mail, and the mail of a folder that is not read again stay.
-    7. Each refusal of A deletes nothing.
+    7. Each refusal of A deletes nothing. A Sent folder of IMAP that does not open, whatever its answer, deletes nothing.
     8. A mail that comes back runs no rule and no auto-lead. A new mail of the pause runs the rules.
     9. A rule run that waits closes as `SKIPPED` when its mail goes.
     10. The meter falls in the same transaction.
     11. New mail lands between two shares. A second organization keeps its rows.
     12. The confirm and the chat card name the date, the drafts and the credits. A declined card sends nothing.
+    13. After the delete, Sent of IMAP answers `[SERVERBUG]`, `[LIMIT]` or a plain `NO` for a share, or Gmail answers a 401 for a mail. All mail comes back.
   - **Verify with:** `uv run pytest tests/unit/test_email_hard_resync_r8.py tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py -v -rs`, and `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email`.
 
 - **EM-T6j, a Resync that does not end loses no mail (backend, task 6952).** STANDARD, R8, no flag, no migration, AGENT-SAFE. After EM-T6i.

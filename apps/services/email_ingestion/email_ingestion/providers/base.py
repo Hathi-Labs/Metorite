@@ -1039,6 +1039,13 @@ class BaseEmailProvider(ABC):
     #: a mail only when its id names the mailbox that is read now.
     import_mailboxes: dict[str, str] | None = None
 
+    #: True for the import of a Hard resync (WS-17 EM-T6h). That act deleted
+    #: the mail, so :meth:`import_batches` raises where another import skips a
+    #: folder or a mail that a later cycle can still read. The scheduler sets
+    #: it from ``_waits_for_folders``, and ``hard_resync`` sets it for the
+    #: first batch, before the delete.
+    import_waits_for_all: bool = False
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.

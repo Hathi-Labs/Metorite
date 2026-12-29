@@ -753,6 +753,16 @@ def _transient(exc: BaseException) -> bool:
     return isinstance(status, int) and status >= 500
 
 
+def _http_but_not_gone(exc: BaseException) -> bool:
+    """True for a failed request, except a 404 of the message: it is gone. A
+    404 of the token endpoint is a failed sign-in. A parse error is no failed
+    request."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (exc.response.status_code != 404
+                or "/messages/" not in exc.request.url.path)
+    return isinstance(exc, httpx.HTTPError)
+
+
 def _page_end(records: list[dict[str, Any]], position: str) -> str:
     """The position at the end of one finished page (WS-17 EM-G4b-f1,
     D-G4b-f1-4).
@@ -3455,14 +3465,18 @@ class GmailProvider(BaseEmailProvider):
         failure leaves its record (EM-G4a item 10). A failure that a later
         cycle can fix, a 5xx or a transport error, then raises too, so the
         import fails and the resume reads the message again. A failure that
-        stays, such as a 404 or a parse error, gives None."""
+        stays, such as a 404 or a parse error, gives None. After a Hard resync
+        (``import_waits_for_all``), each HTTP failure except a 404 raises. A
+        sign-in that ends part way through a page answers 401 or 400, and the
+        mail of that page would not come back."""
         async with gate:
             try:
                 return await self.get_message(message_id)
             except Exception as exc:
                 _raise_rate_limit(exc)
                 self._record_fetch_failure(message_id, exc)
-                if _transient(exc):
+                if _transient(exc) or (
+                        self.import_waits_for_all and _http_but_not_gone(exc)):
                     raise
                 return None
 

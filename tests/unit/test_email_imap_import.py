@@ -348,6 +348,24 @@ async def test_a_folder_that_refuses_for_now_fails_the_import(answer) -> None:
     assert box.import_folders == {"inbox", "sent"}
 
 
+async def test_each_refusal_fails_the_import_of_a_hard_resync() -> None:
+    """EM-T6h. Its Sent mail is deleted here, so a skip would lose it. A plan
+    that a new UIDVALIDITY starts again obeys the rule too."""
+    server = DatedImap(_daily(4), Sent=[_ago(2)])
+    box = _provider(server)
+    box.import_waits_for_all = True
+    server.refused = {"Sent"}
+    with pytest.raises(RuntimeError, match="Cannot select the sent folder"):
+        await _collect(box.import_batches(None))
+    server.refused = set()
+    gen = box.import_batches(None, size=1)
+    await anext(gen)
+    server.renumber()
+    server.refused = {"Sent"}
+    with pytest.raises(RuntimeError, match="Cannot select the sent folder"):
+        await _collect(gen)
+
+
 async def test_a_uidvalidity_change_of_sent_alone_loses_no_mail() -> None:
     server = DatedImap(_daily(30), Sent=_daily(30))
     gen = _provider(server).import_batches(None, size=10)

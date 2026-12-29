@@ -22,7 +22,7 @@ Run (real Postgres)::
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +34,7 @@ import email_ingestion.scheduler as sched
 from email_ingestion import hard_resync, storage
 from email_ingestion.import_window import history_sql
 from email_ingestion.providers.gmail import GmailProvider
+from email_ingestion.providers.imap import IMAPProvider
 from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.email import core
 from gateway.routes.email.automation import runner
@@ -67,7 +68,7 @@ from tests.unit.test_email_long_pause_r8 import (
 )
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _Store
 from tests.unit.test_gmail_import import _provider as _gmail_provider
-from tests.unit.test_gmail_import import gmail  # noqa: F401
+from tests.unit.test_gmail_import import _refuse, gmail  # noqa: F401
 from tests.unit.test_gmail_send_and_drafts import _as_member
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -504,24 +505,19 @@ async def test_drafts_undated_mail_and_the_last_hour_stay(
         _drop(m)
 
 
-@pytest.mark.parametrize("sent", ["opens", "refused"])
 async def test_imap_mail_of_a_folder_that_is_not_read_stays(
-        promoted, app_engine, monkeypatch, sent):  # noqa: F811
+        promoted, app_engine, monkeypatch):  # noqa: F811
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
     server = DatedImap(_dates(5), Sent=_dates(6), Projects=_dates(7))
     server.flags["Sent"] = "\\Sent"
-    if sent == "refused":
-        server.refused = {"Sent"}
     try:
         _set(m, provider="imap")
         for pid, folder in (("901", "inbox"), ("Sent:902", "sent"),
                             ("Projects:903", "Projects"), ("Trash:904", "trash")):
             _put(m, pid, _ago(8), folder)
         await _hard(m, monkeypatch, _imap_box(server))
-        stay = {"Projects:903", "Trash:904"} | (
-            {"Sent:902"} if sent == "refused" else set())
-        assert set(_stored(m)) == stay
+        assert set(_stored(m)) == {"Projects:903", "Trash:904"}
     finally:
         _drop(m)
 
@@ -553,15 +549,23 @@ async def test_imap_mail_of_another_sent_folder_stays(
         _drop(m)
 
 
-async def test_a_busy_sent_folder_deletes_nothing(
-        promoted, app_engine, monkeypatch):  # noqa: F811
-    """The server says "not now" for Sent. The act must not go on with the
-    Inbox alone, because the import would end with no Sent mail."""
+#: The answers of a refused SELECT. Another import skips the folder on each
+#: one after the first.
+_REFUSED_SENT = pytest.mark.parametrize("answer", [
+    b"[INUSE] Mailbox is busy", b"[SERVERBUG] Internal error", b"[LIMIT] Too many",
+    b"Mailbox did not open"], ids=["inuse", "serverbug", "limit", "no-code"])
+
+
+@_REFUSED_SENT
+async def test_a_sent_folder_that_does_not_open_deletes_nothing(
+        promoted, app_engine, monkeypatch, answer):  # noqa: F811
+    """The server refuses Sent. The act must not go on with the Inbox alone,
+    because the import would end with no Sent mail."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
     server = DatedImap(_dates(5), Sent=_dates(6))
     server.flags["Sent"] = "\\Sent"
-    server.refused, server.refusal = {"Sent"}, b"[INUSE] Mailbox is busy"
+    server.refused, server.refusal = {"Sent"}, answer
     try:
         _set(m, provider="imap")
         _put(m, "1", _ago(5))
@@ -569,6 +573,65 @@ async def test_a_busy_sent_folder_deletes_nothing(
         before = _row(m)
         assert await _refused(m, monkeypatch, _imap_box(server)) == hard_resync.NO_ANSWER
         assert set(_stored(m)) == {"1", "Sent:1"} and _row(m) == before
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("before", [0, 1])
+@_REFUSED_SENT
+async def test_sent_mail_comes_back_after_a_refusal(
+        promoted, app_engine, monkeypatch, answer, before):  # noqa: F811
+    """The act deleted the Sent mail. Then Sent does not open in one share, the
+    first or the second one. The share fails, the point stays, and the next
+    share reads the Sent mail above it too."""
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 2)
+    monkeypatch.setattr(IMAPProvider, "IMPORT_CYCLE_MAILS", 2)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    server = DatedImap(_dates(4, 9, 30), Sent=_dates(3, 8, 12, 40))
+    server.flags["Sent"] = "\\Sent"
+    held = {f"{box}{uid}": at for name, box in (("INBOX", ""), ("Sent", "Sent:"))
+            for uid, at in server.boxes[name].items()}
+    try:
+        _set(m, provider="imap")
+        for pid, at in held.items():
+            _put(m, pid, at, "sent" if pid.startswith("Sent") else "inbox")
+        await _hard(m, monkeypatch, _imap_box(server))
+        assert _stored(m) == {}
+        for _ in range(before):
+            await _sync(m, monkeypatch, _imap_box(server), from_loop=True)
+        point = _row(m).import_reached_at
+        server.refused, server.refusal = {"Sent"}, answer
+        res = await _resync(m, monkeypatch, _imap_box(server), from_loop=True)
+        assert "Cannot select the sent folder" in res.get("error", ""), res
+        row = _row(m)
+        assert row.import_reached_at == point and not row.initial_sync_done
+        server.refused = set()
+        await _loop(m, monkeypatch, lambda: _imap_box(server))
+        assert set(_stored(m)) == set(held)
+    finally:
+        _drop(m)
+
+
+async def test_gmail_mail_comes_back_after_a_lost_sign_in_in_a_page(
+        promoted, app_engine, monkeypatch, gmail):  # noqa: F811
+    """The act deleted the mail. In the next share, one mail of a page answers
+    401, and the others answer. The page fails, and all its mail comes back."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    try:
+        make = _mailbox_at(m, "gmail", gmail, _dates(5, 9, 20))
+        for pid, raw in gmail.mail.items():
+            _put(m, pid, datetime.fromtimestamp(int(raw["internalDate"]) / 1000, UTC))
+        await _hard(m, monkeypatch, make())
+        gmail.stale_history = False
+        assert _stored(m) == {}
+        gmail.answers["g-0001"] = [_refuse(401)]
+        res = await _resync(m, monkeypatch, make(), from_loop=True)
+        assert "error" in res and not _row(m).initial_sync_done, res
+        del gmail.answers["g-0001"]
+        await _loop(m, monkeypatch, make)
+        assert set(_stored(m)) == set(gmail.mail)
     finally:
         _drop(m)
 

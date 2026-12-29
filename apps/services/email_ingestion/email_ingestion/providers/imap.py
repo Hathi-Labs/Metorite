@@ -1065,7 +1065,8 @@ class IMAPProvider(BaseEmailProvider):
 
         self.import_folders = frozenset()
         self.import_mailboxes = {}
-        pending = await self._in_imap(_plan_import, floor, top)
+        pending = await self._in_imap(
+            _plan_import, floor, top, self.import_waits_for_all)
         self.import_folders = frozenset(p.canon.lower() for p in pending)
         self.import_mailboxes = {p.canon.lower(): p.mailbox for p in pending}
         if on_estimate is not None:
@@ -1080,7 +1081,8 @@ class IMAPProvider(BaseEmailProvider):
                 if replans > IMPORT_REPLANS:
                     raise RuntimeError("IMAP UIDVALIDITY keeps changing")
                 _log.warning("imap.import_uidvalidity_changed replans=%d", replans)
-                pending = await self._in_imap(_plan_import, floor, reached)
+                pending = await self._in_imap(
+                    _plan_import, floor, reached, self.import_waits_for_all)
                 continue
             pending = pending[size:]
             messages = [m for m in messages
@@ -1341,11 +1343,15 @@ class _Planned(NamedTuple):
     when: datetime | None
 
 
-def _select_for_import(imap: Any, mailbox: str, canon: str) -> bool:
+def _select_for_import(
+    imap: Any, mailbox: str, canon: str, *, waits: bool = False,
+) -> bool:
     """Select ``mailbox`` for a read. False when the server refuses a folder
     other than INBOX. A refusal of INBOX raises. So does a refusal that means
     "not now" (``_TRANSIENT_SELECT``, WS-17 EM-T6h), or the import ends as
-    ``done`` with no mail of that folder."""
+    ``done`` with no mail of that folder. With ``waits``
+    (``import_waits_for_all``), each refusal raises, because the mail of the
+    folder is deleted here."""
     inbox = canon == "inbox"
     status, answer = imap.select(
         "INBOX" if inbox else _imap_quote(mailbox), readonly=True)
@@ -1353,21 +1359,22 @@ def _select_for_import(imap: Any, mailbox: str, canon: str) -> bool:
         return True
     if inbox:
         raise RuntimeError("Cannot select INBOX")
-    if _refused_for_now(answer):
+    if waits or _refused_for_now(answer):
         raise RuntimeError(f"Cannot select the {canon} folder now")
     return False
 
 
 def _plan_import(
-    imap: Any, floor: datetime, top: datetime | None,
+    imap: Any, floor: datetime, top: datetime | None, waits: bool = False,
 ) -> list[_Planned]:
     """The mails of INBOX and Sent from ``floor`` to ``top``, newest
     first by internal date. A folder that the server will not open is skipped,
-    with a warning, so INBOX still imports. A mail of Sent that a
+    with a warning, so INBOX still imports. With ``waits`` it raises instead,
+    before the first mail, so the resume point stays. A mail of Sent that a
     client flagged ``\\Deleted`` stays out."""
     planned: list[_Planned] = []
     for mailbox, canon in _import_folders(imap):
-        if not _select_for_import(imap, mailbox, canon):
+        if not _select_for_import(imap, mailbox, canon, waits=waits):
             _log.warning("imap.import_folder_skipped folder=%s", canon)
             continue
         _next, validity = _mailbox_status(imap, mailbox)
@@ -1440,7 +1447,8 @@ _THREAD_ITEMS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES
 
 #: SELECT response codes that mean "not now" (RFC 5530). Any other refusal,
 #: such as [LIMIT] or [CONTACTADMIN], can last, so the folder is skipped as
-#: before, and one folder never stops its mailbox for good (re-review P2).
+#: before, and one folder never stops its mailbox for good (re-review P2). The
+#: import of a Hard resync skips none (``import_waits_for_all``).
 _TRANSIENT_SELECT = ("[UNAVAILABLE]", "[INUSE]")
 
 

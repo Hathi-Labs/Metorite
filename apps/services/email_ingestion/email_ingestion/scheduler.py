@@ -1312,7 +1312,7 @@ def _waits_for_folders(row: Any) -> bool:
 
     That act deleted the mail of each folder that it could read. An import
     that ends without one of them loses its mail for good, so it waits for
-    the full folder list, however long. The row tells it: a first import is
+    each folder, however long (``import_waits_for_all``). The row tells it: a first import is
     open, and ``history_before`` is set. So a restart keeps the answer. Two
     other rows look the same, when an extend or a Hard resync came before: an
     import that goes on after the storage limit, and a new import range. They
@@ -2591,6 +2591,8 @@ async def _sync_cycle(
         # window keeps 180 days. The IMAP import reads the same value.
         max_days = window_policy.window_max_days(row)
         provider.window_max_days = max_days
+        # After a Hard resync, no provider skips a folder or a mail (EM-T6h).
+        provider.import_waits_for_all = _waits_for_folders(row)
         # Outlook only (task 6952): a folder that never answers does not stop
         # the import for good.
         provider.take_short_folder_list = (
