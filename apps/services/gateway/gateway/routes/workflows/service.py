@@ -2609,12 +2609,19 @@ async def run_published_workflow(
     }
 
 
+#: What :func:`run_summary` says in place of the result of a safe test.
+SAFE_TEST_NOTE = ("This run was a safe test, so its output and its error are not given here. "
+                  "Its result shows in the workflow editor.")
+
+
 async def run_summary(
     run_id: str, *, organization_id: str, reader: str = "",
 ) -> dict[str, Any]:
     """Status + outputs for one run of *organization_id* (the polling half).
 
-    A run of another org reads as ``no run``: RLS hides the row.
+    A run of another org reads as ``no run``: RLS hides the row. A model reads
+    this answer. A safe test can hold the sample data of a step (FO-61b), so
+    its answer holds the status and a ``note``, and no output and no error.
 
     SHARE-1e: *reader* is the member that the caller verified, never input. The
     output of a Studio event run takes the cut of ``runs._cut_for`` when that
@@ -2642,17 +2649,20 @@ async def run_summary(
     status = row.status
     if status == "running" and hub_for(run_id) is None:
         status = "failed"
-    from gateway.routes.workflows.runs import _cut_for  # late: runs imports service
+    if row.run_mode == RUN_MODE_SAFE:
+        shown: dict[str, Any] = {"error": None, "output": None, "note": SAFE_TEST_NOTE}
+    else:
+        from gateway.routes.workflows.runs import _cut_for  # late: runs imports service
 
-    output = parse_jsonb(row.output, None)
-    cut = await _cut_for(row, reader.strip().lower())
-    shown = output if cut is None else cut.copies(output)
+        output = parse_jsonb(row.output, None)
+        cut = await _cut_for(row, reader.strip().lower())
+        seen = output if cut is None else cut.copies(output)
+        shown = {"error": row.error, "output": seen,
+                 **({"hidden": True} if seen != output else {})}
     return {
         "run_id": run_id,
         "workflow_name": row.workflow_name,
         "status": status,
-        "error": row.error,
-        "output": shown,
-        **({"hidden": True} if shown != output else {}),
+        **shown,
         **({"waits_for": row.waits_for} if status == "paused" else {}),
     }
