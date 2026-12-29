@@ -507,7 +507,7 @@ evidence for a forget.
   With people it gets 422.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request. An org whose own slug is the alias of another org sends
-  nothing (`console_slug_of`).
+  nothing (`console_slug_for_org`).
 - **No text of an address gives 422.** An address that names nobody goes in
   `dropped`, also an empty one and one that Postgres cannot hold. A forget of it
   answers 200. If not, one bad address stops the pushes of that customer. A second
@@ -777,6 +777,11 @@ report of a day has no box in it. So the second box replaces the rows of the fir
 one, and it can turn a day that is not measured into 0. Look for such a customer
 before each switch, and before a customer with the switch on gets a second box. A switch there needs
 a box in the four tables of 051 and the two of 057 first.
+
+⚠️ **The two planes must mean one company** (advisory, task 7039). The box trusts equal
+slugs. Before `USAGE_PUSH_ORGS` takes an org, it must have a `console_mirrored_at` or an
+alias in `GATEWAY_OPERATOR_ORG_ALIASES`. With neither, a person compares the company on
+the box with the customer of that slug on the Console.
 
 | Flag | Where | What it opens |
 |---|---|---|

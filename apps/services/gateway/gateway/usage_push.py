@@ -585,11 +585,12 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
 
 
 async def _console_slug(org: str) -> str:
-    from acb_auth.org_aliases import console_slug_of
+    from acb_auth.org_aliases import console_slug_for_org
 
+    # ⚠️ Equal slugs are trusted here. Spec §8 names the proof before each switch.
     async with tenant_session(org) as db:
         own = (await db.execute(text(_SLUG_SQL))).scalar()
-    slug = console_slug_of(org, str(own or ""))
+    slug = console_slug_for_org(organization_id=org, tenant_slug=str(own or ""))
     if not slug:
         raise UsagePushFailed("no Console slug")
     return slug

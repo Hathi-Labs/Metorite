@@ -13,7 +13,7 @@ from itertools import pairwise
 import httpx
 import pytest
 from acb_auth import console_resolve
-from acb_auth.org_aliases import console_slug_of
+from acb_auth.org_aliases import console_slug_for_org
 from acb_common.settings import get_settings
 from gateway import usage_push
 from gateway.jobs import worker
@@ -57,7 +57,7 @@ async def _push(*emails: str, slug: str = "acme") -> list[int]:
 ])
 def test_the_console_slug_of_an_org(monkeypatch, aliases, own, slug) -> None:
     monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", aliases)
-    assert console_slug_of(ORG.upper(), own) == slug
+    assert console_slug_for_org(organization_id=ORG.upper(), tenant_slug=own) == slug
 
 
 # ── The client ──────────────────────────────────────────────────────────────
