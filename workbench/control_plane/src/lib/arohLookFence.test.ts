@@ -139,7 +139,7 @@ function directCounts(): Record<string, number> {
  * converges to the Metorite code for both brands (task 6217).
  */
 const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; why: string }> = {
-  "lib/brand.ts": { uses: 15, kind: "skin", why: "the definition, and the legal links of the sign-in card (task 6341)" },
+  "lib/brand.ts": { uses: 16, kind: "skin", why: "the definition, and the legal links of the sign-in card (task 6341)" },
   "lib/brandIcons.ts": { uses: 1, kind: "skin", why: "the favicon files of the brand; the default brand gets no rewrite" },
   "app/layout.tsx": { uses: 4, kind: "skin", why: "the product name, the description and `data-brand` on <html>" },
   "app/manifest.ts": { uses: 3, kind: "skin", why: "the product name and the description of the web manifest" },

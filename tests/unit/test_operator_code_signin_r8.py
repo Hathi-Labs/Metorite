@@ -296,7 +296,7 @@ def _all_kinds(eng) -> dict[str, str]:
         "staff": _add(eng).email,
         "closed window": closed.email,
         "a passkey": has_passkey.email,
-        "a passkey and an open window": both.email,  # a reactivation makes this one
+        "a passkey and an open window": both.email,  # no route makes this one
         "suspended": _add(eng, status="suspended").email,
         "deactivated": _add(eng, status="deactivated").email,
         "stranger": _stranger(),
