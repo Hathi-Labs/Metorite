@@ -509,7 +509,8 @@ def named_by_a_live_session(path: str, sessions: list[dict] | None) -> str:
         except OSError:
             return f"the transcript of the live session {_session_label(s)} cannot be read (--mine)"
         running, read = running or bool(s.get("pid")), read or bool(files)
-    # One session with no transcript did no work yet. When NONE has one, this looks in the wrong folder.
+    # One session with no transcript is new, or it runs on another machine. It protects no tree here.
+    # When NONE has one, this looks in the wrong folder.
     return "no transcript of a live session was found (--mine)" if running and not read else ""
 
 
