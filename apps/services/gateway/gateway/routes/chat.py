@@ -3170,6 +3170,35 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
     return out
 
 
+async def _my_expired_asks(org: str, me: str) -> dict[str, dict] | None:
+    """The caller's questions that are too old to answer, by thread (NDG-2,
+    ``proactive_reach.md`` §19.2). ``{}`` when ``CHAT_DURABLE_ASKS`` is off.
+
+    The twin of :func:`_my_waiting_asks`: the same tenant, the same member, and
+    ``None`` on a database error. Its one reader is My Day (``feed._chat``),
+    which asks ``NEW_CHAT_ITEMS_ORGS`` first. Each entry is the NEWEST expired
+    row of the thread, with ``request_ids`` (sorted) and ``latest_gone_at``,
+    the time when the last of the rows goes.
+    """
+    from orchestrator import pending_ask
+
+    if not me or not pending_ask.durable_asks_enabled():
+        return {}
+    try:
+        rows = await asyncio.to_thread(pending_ask.expired_asks, org, actor_email=me)
+    except Exception:
+        _log.warning("chat.expired_asks_read_failed", exc_info=True)
+        return None
+    out: dict[str, dict] = {}
+    for row in rows:  # the newest first
+        entry = out.setdefault(str(row["thread_id"]),
+                               {**row, "request_ids": [], "latest_gone_at": None})
+        entry["request_ids"] = sorted({*entry["request_ids"], str(row.get("request_id") or "")})
+        if _later(row.get("gone_at"), entry["latest_gone_at"]):
+            entry["latest_gone_at"] = row.get("gone_at")
+    return out
+
+
 def _later(value: Any, than: Any) -> bool:
     """Whether the ISO time ``value`` is later than ``than``. None is never
     later, and anything is later than None."""

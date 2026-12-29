@@ -149,7 +149,9 @@ def features_hash(user: Any) -> str:
     ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
     While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
     member's org joins it too (ORG-USAGE-4a). While ``chat`` is listed, the
-    ``MY_DAY_CHAT_ORGS`` gate of the member's org joins it too (WAIT-1a)."""
+    ``MY_DAY_CHAT_ORGS`` gate of the member's org joins it too (WAIT-1a). While
+    ``NEW_CHAT_ITEMS_ORGS`` lists the org as well, ``ask_again=1`` joins it
+    (NDG-2)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -174,10 +176,14 @@ def features_hash(user: Any) -> str:
     if "chat" in listed:
         # WAIT-1a: the per-org gate of `chat` is read here too, so a flip of
         # MY_DAY_CHAT_ORGS misses at once. Only while `chat` is listed.
-        from acb_common.chat_continue_flag import my_day_chat_allowed
+        from acb_common.chat_continue_flag import my_day_chat_allowed, new_chat_items_allowed
 
         allowed = my_day_chat_allowed(getattr(user, "organization_id", None))
         held.append(f"chat_org={int(allowed)}")
+        if allowed and new_chat_items_allowed(getattr(user, "organization_id", None)):
+            # NDG-2: the flag adds the questions that got too old. Only for a
+            # listed org, so the key of every other org keeps its bytes.
+            held.append("ask_again=1")
     if "knowledge" in listed:
         # KB-9b: the Knowledge kill switch gates the `knowledge` source per
         # org, as the CRM one does. Only while `knowledge` is listed.

@@ -64,6 +64,9 @@ REACH_CLASS: dict[str, str] = {
     "unblocked": "brief",
     "colleague_out": "brief",
     "agent_asks": "interrupt",
+    # NDG-2 (§19.2): a question that got too old. Nobody can answer it, so it
+    # never leaves My Day. ``OFF_BRIEF`` below keeps it out of each brief.
+    "agent_ask_expired": "none",
     "agent_questions": "interrupt",
     # IDLE-6d (agent_coordination.md §3.12.21 decision 7): the idle work of
     # the machines waits for a person and needs no answer now. So it goes in
@@ -153,12 +156,17 @@ REACH_CLASS: dict[str, str] = {
 #: ``tests/unit/test_reach_loop.py`` holds it.
 NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfirmed"})
 
+#: The kinds that no brief names, on WhatsApp or in the chat (NDG-2). The class
+#: ``none`` alone does not do it, because a brief takes a card by its group.
+#: ``plan.brief_items`` applies it. Fence: ``tests/unit/test_feed_ask_again.py``.
+OFF_BRIEF = frozenset({"agent_ask_expired"})
+
 #: Each kind that ``plan.on_whatsapp`` drops: the reminders, and a late Studio
 #: record (BRAIN-11), whose title is text of an app of the company. The class
 #: ``none`` alone does not do it, because the brief takes a card by its group.
 #: The Reconnect card of an own account (OB-16a) stays in the app too: its title
 #: holds the address of the account.
-OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention"}
+OFF_WHATSAPP = NOT_ON_WHATSAPP | OFF_BRIEF | {"record_late", "connection_attention"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})

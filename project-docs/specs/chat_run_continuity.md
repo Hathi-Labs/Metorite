@@ -1808,8 +1808,10 @@ The fourth is a member who left. Now these rules hold:
 - **An expired row loses its stored call** at the next prune, in each state.
   The arguments of a call never outlive the card.
 - **A row 7 days past `expires_at` goes** (`PENDING_ASK_KEEP_DAYS`), with its
-  payload and its answer, in each state. No reader takes an expired row, so
-  the 7 days only let a person who looks into a fault read the card.
+  payload and its answer, in each state. One reader takes an expired row in
+  those 7 days: `pending_ask.expired_asks` (NDG-2, `proactive_reach.md` §19.2,
+  dark). It gives the ids and the times to the asked member only, so My Day can
+  offer "Ask again". It never reads the payload or the stored call.
 - **A row that has not expired never changes**, in each state. So a card that
   waits, and a call that a claim can still take, stay as they are. A move to
   `answered` or `closed` already sets the stored call to NULL.
@@ -3025,6 +3027,8 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 | WAIT-1a | 1550 | The code that WAIT-1 needs before its flip. **BUILT, dark** | The list "WAIT-1a, as built" below | STANDARD |
 | WAIT-2 | 7254 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
 | WAIT-3 | — | The proactive agent (WS-AUTO) and decisions (ALN-2a) use the same group | A proposal of the proactive agent shows in "Needs you" beside the chat cards. WS-AUTO and WS-ALN build it on their own boards | — |
+
+**NDG-2 (task 7004, BUILT, dark, 2026-12-29)** keeps an expired question in My Day for 7 more days (`proactive_reach.md` §19.2). `NEW_CHAT_ITEMS_ORGS` gates it beside the three gates above. `hidden_chats` never names such a chat, because no run waits there.
 
 **WAIT-1a, as built (2026-12-29).** No migration. With `MY_DAY_CHAT_ORGS` empty, production does not change.
 

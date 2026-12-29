@@ -23,7 +23,7 @@ from typing import Any
 from acb_common.brand import product_name
 
 from gateway.reach import exceptions
-from gateway.reach.classes import OFF_WHATSAPP, REACHING, reach_class, reach_kind
+from gateway.reach.classes import OFF_BRIEF, OFF_WHATSAPP, REACHING, reach_class, reach_kind
 from gateway.routes.shell import feed_rank
 from gateway.routes.shell.needs import _instant
 
@@ -362,8 +362,10 @@ def _date_words(day: date) -> str:
 
 
 def brief_items(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The open cards of Now and Needs you, in the feed's order."""
-    top = [c for c in cards if c.get("group") in BRIEF_GROUPS and is_open(c)]
+    """The open cards of Now and Needs you, in the feed's order. A kind of
+    ``classes.OFF_BRIEF`` is never one of them."""
+    top = [c for c in cards if c.get("group") in BRIEF_GROUPS and is_open(c)
+           and c.get("kind") not in OFF_BRIEF]
     return feed_rank.order(top, len(top)) if top else []
 
 

@@ -776,6 +776,24 @@ function subscribeOutcomes(listener: () => void): () => void {
   };
 }
 
+/**
+ * Tell `on` each outcome of the ask `seq`, for code that is no component
+ * (NDG-2). A `sent` can turn into `kept` later (`consumeAsk`), so it runs again
+ * then. Returns the stop.
+ */
+export function watchAskOutcome(seq: number, on: (outcome: AskOutcome) => void): () => void {
+  let last: AskOutcome | null = null;
+  const look = () => {
+    const now = askOutcome(seq);
+    if (now === null || now === last) return;
+    last = now;
+    on(now);
+  };
+  const stop = subscribeOutcomes(look);
+  look();
+  return stop;
+}
+
 /** What became of the ask `seq`, live. */
 export function useAskOutcome(seq: number | null): AskOutcome | null {
   return useSyncExternalStore(subscribeOutcomes, () => askOutcome(seq), () => null);

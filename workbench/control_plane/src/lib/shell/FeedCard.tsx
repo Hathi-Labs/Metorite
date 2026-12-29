@@ -76,6 +76,7 @@ import {
   type FeedAnswer,
   type FeedCard as Card,
   isAgentQuestionsCard,
+  isAskAgainAct,
   isExpandAct,
   isOfferAct,
   isOfferCard,
@@ -125,6 +126,7 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { runAskAgain } from "./feedAskAgain";
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
@@ -337,8 +339,13 @@ export function useFeed(enabled: boolean): Feed {
   // PW-1: the tap of the offer "Draft follow-ups for me" is no needs act. It
   // runs the email app's own settings write, and it hides its card as a menu
   // act does (`feedOffer.ts`). Every other act runs as before.
+  // NDG-2: "Ask again" is no needs act either (`feedAskAgain.ts`).
   const actOrOffer = useCallback(
     (card: Card, a: FeedAct, from: HTMLElement | null) => {
+      if (isAskAgainAct(a)) {
+        void runAskAgain(card, a, { overlay: changeMenu, toast: (spec) => void toast.show(spec) });
+        return;
+      }
       if (!isOfferAct(a)) {
         act(card, a, from);
         return;
