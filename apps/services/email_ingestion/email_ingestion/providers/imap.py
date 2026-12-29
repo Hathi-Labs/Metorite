@@ -85,6 +85,7 @@ from .base import (
     EmailMessage,
     EstimateCallback,
     ProviderFileRefused,
+    ProviderMailTooLarge,
     StoredMail,
     SyncResult,
     canonical_folder,
@@ -286,6 +287,27 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801 - mirrors smtplib
 
 #: The most seconds one send may hold its worker, from connect to quit.
 SMTP_TOTAL_S = 60.0
+#: The same for a mail with more than :data:`SMTP_LARGE_FILES` bytes of files
+#: (task 7265). It stays under the 120 s of the Next proxy.
+SMTP_LARGE_TOTAL_S = 110.0
+SMTP_LARGE_FILES = 5_000_000
+#: The most seconds one socket step of such a send waits. A server can scan a
+#: large mail for longer than 30 s before it answers the end of the data.
+SMTP_LARGE_STEP_S = 90.0
+
+
+def _smtp_size_refusal(exc: smtplib.SMTPResponseException) -> bool:
+    """True when the mail server refused the SIZE of the mail (task 7265).
+
+    RFC 1870 answers 552, and RFC 3463 names 5.3.4 and 5.2.3. A 552 with any
+    other enhanced code is another refusal: 5.2.2 is a full mailbox, and Gmail
+    answers 552 5.7.0 for a file that it blocks."""
+    said = exc.smtp_error
+    words = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    enhanced = re.match(r"\s*([245]\.\d{1,3}\.\d{1,3})\b", words)
+    if enhanced:
+        return enhanced[1] in ("5.3.4", "5.2.3")
+    return exc.smtp_code == 552
 
 
 def _body_part(body_text: str, body_html: str | None) -> Any:
@@ -758,7 +780,9 @@ class IMAPProvider(BaseEmailProvider):
                 raise OSError(
                     f"{product_name()} will not send through {smtp_host}: {exc.reason}."
                 ) from None
-            deadline = _Deadline(SMTP_TOTAL_S)
+            file_bytes = sum(len(a.get("content") or b"") for a in attachments or [])
+            large = file_bytes > SMTP_LARGE_FILES
+            deadline = _Deadline(SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)
             try:
                 if use_starttls and smtp_port == 587:
                     server: smtplib.SMTP = _PinnedSMTP(
@@ -774,7 +798,14 @@ class IMAPProvider(BaseEmailProvider):
                 # Cc from the headers, and a Bcc went nowhere.
                 envelope = [*to, *(cc or []), *(bcc or [])]
                 self.mail_started = True
-                refused = server.send_message(msg, to_addrs=envelope) or {}
+                if large:
+                    server.sock.settimeout(SMTP_LARGE_STEP_S)
+                try:
+                    refused = server.send_message(msg, to_addrs=envelope) or {}
+                except smtplib.SMTPResponseException as exc:
+                    if not _smtp_size_refusal(exc):
+                        raise
+                    raise ProviderMailTooLarge(file_bytes, None) from None
                 self.last_refused = frozenset(str(a).lower() for a in refused)
                 # The server has the mail now. A fault of the goodbye is no
                 # fault of the send, and an error here made a member send it

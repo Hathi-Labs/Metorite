@@ -7,10 +7,11 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
-// The budget of each POST: 30s, or 120s for the AI/agent endpoints and for
+// The budget of each POST and PUT: 30s, or 120s for the AI/agent endpoints, for
+// a save or a send that carries files (task 7265), and for
 // "Remove older mail from Metorite" (WS-17 EM-T6e, D1). The rule and its
 // reasons live in that module, with a test beside it.
-import { postTimeoutMs } from "./postTimeout";
+import { postTimeoutMs, putTimeoutMs } from "./postTimeout";
 import { refuseUnsafePath, unsafeGatewayPath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
@@ -170,7 +171,7 @@ export async function PUT(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(putTimeoutMs(path)),
     });
     const resBody = await res.json().catch(() => ({}));
     return NextResponse.json(resBody, { status: res.status });

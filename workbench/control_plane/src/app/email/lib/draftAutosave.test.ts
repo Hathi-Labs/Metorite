@@ -56,6 +56,7 @@ import { saveDraft } from "./api";
 import {
   AUTOSAVE_WAIT_MS,
   FILES_MAX_BYTES,
+  FILES_MAX_LABEL,
   FILES_TOO_LARGE,
   GMAIL_FILES_WAIT_MS,
   autosaveWait,
@@ -160,19 +161,37 @@ const RECORD_HANDOVER =
 
 // ── email-pick-limit ─────────────────────────────────────────────────────
 
-describe("email-pick-limit: the files of one mail stay under the cut of the proxy", () => {
-  /** The cut of the Next proxy (`experimental.proxyClientMaxBodySize`). */
-  const PROXY_CUT = 10_485_760;
-
-  it("is 7,500,000 bytes, with the reason of the spec", () => {
-    expect(FILES_MAX_BYTES).toBe(7_500_000);
-    expect(FILES_TOO_LARGE).toBe("Files can be 7.5 MB in all, at most.");
+describe("email-pick-limit: the files of one mail fit each provider and the proxy", () => {
+  it("is 18,000,000 bytes, and the words say the same number", () => {
+    expect(FILES_MAX_BYTES).toBe(18_000_000);
+    expect(FILES_MAX_LABEL).toBe("18 MB");
+    expect(FILES_TOO_LARGE).toBe("Files can be 18 MB in all, at most.");
   });
 
-  it("keeps the base64 of the limit under the cut, with room for the rest", () => {
+  it("makes a mail under the 25 MB of Google and Outlook.com, with room for the text", () => {
+    // Base64 in lines of 76 characters, each with a CRLF.
     const base64 = Math.ceil(FILES_MAX_BYTES / 3) * 4;
-    expect(base64).toBe(10_000_000);
-    expect(PROXY_CUT - base64).toBeGreaterThanOrEqual(400_000);
+    const mail = base64 + Math.ceil(base64 / 76) * 2;
+    expect(25_000_000 - mail).toBeGreaterThanOrEqual(300_000);
+  });
+
+  it("makes a request under the cut of the Next proxy", () => {
+    const config = readFileSync(join(ROOT, "../../../next.config.ts"), "utf-8");
+    const cut = /proxyClientMaxBodySize:\s*"(\d+)mb"/.exec(config);
+    expect(cut).not.toBeNull();
+    expect(Number(cut![1]) * 1024 * 1024).toBeGreaterThan(Math.ceil(FILES_MAX_BYTES / 3) * 4 + 1_000_000);
+  });
+
+  it("is the one number: no composer names a limit of its own", () => {
+    for (const [name, src] of Object.entries(COMPOSERS)) {
+      expect(src, name).not.toMatch(/\d MB/);
+    }
+    expect(conversation).toContain("title={`Attach files from this computer (${FILES_MAX_LABEL} in all)`}");
+  });
+
+  it("refuses 19 MB of files, and takes one file of 17 MB", () => {
+    expect(pickProblem([], [{ size: 17_000_000 }])).toBeNull();
+    expect(pickProblem([], [{ size: 10_000_000 }, { size: 9_000_000 }])).toBe(FILES_TOO_LARGE);
   });
 
   it("counts the bytes of a base64 text as Buffer decodes them", () => {
@@ -183,19 +202,19 @@ describe("email-pick-limit: the files of one mail stay under the cut of the prox
   });
 
   it("takes a pick up to the limit, and refuses one byte more", () => {
-    expect(pickProblem([], [{ size: 7_500_000 }])).toBeNull();
-    expect(pickProblem([], [{ size: 7_500_001 }])).toBe(FILES_TOO_LARGE);
+    expect(pickProblem([], [{ size: 18_000_000 }])).toBeNull();
+    expect(pickProblem([], [{ size: 18_000_001 }])).toBe(FILES_TOO_LARGE);
   });
 
   it("adds the files that the mail holds already", () => {
     const held = [{ contentB64: Buffer.alloc(1000).toString("base64") }];
-    expect(pickProblem(held, [{ size: 7_499_000 }])).toBeNull();
-    expect(pickProblem(held, [{ size: 7_499_001 }])).toBe(FILES_TOO_LARGE);
+    expect(pickProblem(held, [{ size: 17_999_000 }])).toBeNull();
+    expect(pickProblem(held, [{ size: 17_999_001 }])).toBe(FILES_TOO_LARGE);
   });
 
   it("adds each file of one pick, and refuses the pick whole", () => {
-    expect(pickProblem([], [{ size: 3_000_000 }, { size: 4_500_000 }])).toBeNull();
-    expect(pickProblem([], [{ size: 3_000_000 }, { size: 4_500_001 }])).toBe(FILES_TOO_LARGE);
+    expect(pickProblem([], [{ size: 3_000_000 }, { size: 15_000_000 }])).toBeNull();
+    expect(pickProblem([], [{ size: 3_000_000 }, { size: 15_000_001 }])).toBe(FILES_TOO_LARGE);
   });
 
   it("is asked by both composers that pick a file, before they read it", () => {
@@ -203,6 +222,18 @@ describe("email-pick-limit: the files of one mail stay under the cut of the prox
     comesBefore(pick, "const problem = pickProblem(attachments, picked, readingRef.current);", "fileToSendAttachment");
     const reply = between(detail, "const addReplyFiles = async", "const changeFrom");
     comesBefore(reply, "const problem = pickProblem(replyAttachments, picked, readingRef.current);", "fileToSendAttachment");
+  });
+});
+
+// ── email-autosave-no-files (task 7265) ──────────────────────────────────
+
+describe("email-autosave-no-files: an autosave sends no file bytes", () => {
+  it("names no file in the timed save of each composer", () => {
+    for (const [name, src] of Object.entries(COMPOSERS)) {
+      const save = between(src, "autosave.schedule(async", "autosaveWait(");
+      expect(save, name).toContain("saveDraft(");
+      expect(save, name).not.toMatch(/attachments|artifacts|freshAtt|freshArt/i);
+    }
   });
 });
 
@@ -1109,11 +1140,11 @@ describe("email-switch-old-mailbox: a late save deletes the draft of the old mai
 describe("email-pick-in-flight: a pick counts the picks that are being read", () => {
   it("refuses a second pick that fits alone, but not with a pick that is being read", () => {
     const reading = { current: 0 };
-    expect(pickProblem([], [{ size: 4_000_000 }], reading.current)).toBeNull();
-    holdPick(reading, [{ size: 4_000_000 }]);
-    expect(pickProblem([], [{ size: 4_000_000 }])).toBeNull();
-    expect(pickProblem([], [{ size: 4_000_000 }], reading.current)).toBe(FILES_TOO_LARGE);
-    expect(pickProblem([], [{ size: 3_500_000 }], reading.current)).toBeNull();
+    expect(pickProblem([], [{ size: 10_000_000 }], reading.current)).toBeNull();
+    holdPick(reading, [{ size: 10_000_000 }]);
+    expect(pickProblem([], [{ size: 10_000_000 }])).toBeNull();
+    expect(pickProblem([], [{ size: 10_000_000 }], reading.current)).toBe(FILES_TOO_LARGE);
+    expect(pickProblem([], [{ size: 8_000_000 }], reading.current)).toBeNull();
   });
 
   it("frees the bytes of a read that fails, once", async () => {

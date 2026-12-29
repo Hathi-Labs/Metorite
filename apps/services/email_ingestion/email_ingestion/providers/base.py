@@ -235,7 +235,8 @@ class ProviderMailTooLarge(Exception):
     error of a provider adds this class, as ``GmailMailTooLarge`` does. The
     send and the draft routes answer 413 (``email_app_master_plan.md``
     §12.3.3b items 6 and 7). Outlook raises ``OutlookMailTooLarge`` on a
-    413 of Graph (``email_app_master_plan.md`` §15). IMAP never raises it.
+    size refusal of Graph (``email_app_master_plan.md`` §15), and the SMTP
+    send of an IMAP mailbox raises this class itself (task 7265).
 
     ``limit`` is ``None`` when the provider refused the mail (a 413) under
     the local limit, so the text never names a limit that did not apply."""

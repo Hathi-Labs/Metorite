@@ -448,10 +448,14 @@ async def send_email(
         # it needs.
         # A mail that Gmail cannot take answers 413 (EM-G3c-1 item 7).
         # ``drafting`` imports this module, so the mapper comes in here.
+        # Outlook sends large files through a draft, so a file can fail there
+        # (task 7265).
         from gateway.routes.email.automation.drafting import (
+            _file_not_attached,
             _mail_too_large,
         )
-        with _mail_too_large(), _mail_server_refused(provider):
+        with (_mail_too_large(), _file_not_attached(),
+              _mail_server_refused(provider)):
             msg_id = await provider.send_message(
                 to=req.to,
                 subject=req.subject,

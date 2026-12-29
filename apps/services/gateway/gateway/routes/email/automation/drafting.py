@@ -3672,9 +3672,10 @@ def _mail_too_large() -> Iterator[None]:
     sibling of :func:`_file_not_attached`. Gmail raises
     ``ProviderMailTooLarge`` before its write, or on a 413 of Google. The
     detail is a string, as in each error of this package. The raise comes
-    before ``_upsert_local_draft``, so a save writes no local row. Outlook and
-    IMAP never raise it. ``transport/send.py`` uses it too, through an import
-    in the route, because this module imports that one."""
+    before ``_upsert_local_draft``, so a save writes no local row. Outlook
+    and SMTP raise it for a size refusal too (task 7265). ``transport/send.py``
+    uses it through an import in the route, because this module imports that
+    one."""
     try:
         yield
     except ProviderMailTooLarge as exc:
@@ -5137,7 +5138,7 @@ async def send_draft_endpoint(
                     if req.expect is not None:
                         await _check_provider_recipients(
                             provider, drow.provider_message_id, req.expect)
-                    with _draft_changed_upstream():
+                    with _draft_changed_upstream(), _mail_too_large():
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
