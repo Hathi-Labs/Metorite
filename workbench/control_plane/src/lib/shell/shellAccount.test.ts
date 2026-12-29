@@ -188,13 +188,13 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
 
   it("with three accounts: every group, in order, and both sign-outs last", () => {
     const html = menu(MANY);
-    expect(groups(html)).toEqual(["current", "accounts", "you", "settings", "sign-out", "brand"]);
+    expect(groups(html)).toEqual(["current", "accounts", "you", "settings", "help", "sign-out", "brand"]);
     expect(html.match(/role="listitem"/g) ?? []).toHaveLength(2);
     expect(text(html)).toContain("Fracktal Works · asha@fracktal.in");
     // Each other account keeps its own Remove.
     expect(html.match(/aria-label="Remove [^"]+ from this browser"/g) ?? []).toHaveLength(2);
     expect(text(html)).toMatch(
-      /ops@acme\.com Add another account You My Profile My access Settings Appearance Colour mode Change my layout Sign out Sign out of all accounts Metorite$/,
+      /ops@acme\.com Add another account You My Profile My access Settings Appearance Colour mode Change my layout Help Contact us vjvarada@hathilabs\.com Sign out Sign out of all accounts Metorite$/,
     );
     expect(html).toMatch(/role="group" aria-label="You"/);
     expect(html).toMatch(/role="group" aria-label="Settings"/);
@@ -209,9 +209,9 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
 
   it("with the switcher flag off: the account, You, Settings and Sign out, and no account act", () => {
     const html = menu({ enabled: false, active: ACTIVE, others: [] });
-    expect(groups(html)).toEqual(["current", "you", "settings", "sign-out", "brand"]);
+    expect(groups(html)).toEqual(["current", "you", "settings", "help", "sign-out", "brand"]);
     expect(text(html)).toBe(
-      "A Asha Rao asha@example.com Acme Signed in You My Profile My access Settings Appearance Colour mode Change my layout Sign out Metorite",
+      "A Asha Rao asha@example.com Acme Signed in You My Profile My access Settings Appearance Colour mode Change my layout Help Contact us vjvarada@hathilabs.com Sign out Metorite",
     );
   });
 
@@ -219,9 +219,10 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
     // The classic rail lists My Profile and Appearance itself, so the foot
     // gets no sections then (#918's rule, kept).
     const html = menu(MANY, [], false);
-    expect(groups(html)).toEqual(["current", "accounts", "settings", "sign-out", "brand"]);
-    expect(html).not.toContain("<a ");
-    expect(text(html)).toMatch(/Settings Colour mode Sign out Sign out of all accounts Metorite$/);
+    expect(groups(html)).toEqual(["current", "accounts", "settings", "help", "sign-out", "brand"]);
+    // The one link is "Contact us" (HLP-1), which needs no app.
+    expect(html.split("<a ").length - 1).toBe(1);
+    expect(text(html)).toMatch(/Settings Colour mode Help Contact us vjvarada@hathilabs\.com Sign out Sign out of all accounts Metorite$/);
     const sidebar = code(read("components/Sidebar.tsx"));
     expect(sidebar).toMatch(/<AccountFoot [^>]*sections=\{shellNav \? sections : \[\]\}[^>]*layout=\{shellNav\}/);
   });
@@ -229,9 +230,23 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
   it("draws its rows from accountMenu alone", () => {
     const foot = footSource();
     // ORG-USAGE-3a: `usage` adds "Your usage" to You, from the same list.
-    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, tour, getStarted \}\)/);
+    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail\(\) \}\)/);
     // GD-5a: "Take the tour" is a row of the list (`TAKE_TOUR_ITEM`), never one drawn here.
     expect(foot).not.toMatch(/accountLinks|MY_ACCESS|"\/people\/me"|"\/settings\/appearance"|Change my layout|Take the tour|Get started/);
+  });
+
+  it("HLP-1: Contact us opens a mail to the address of the brand, and a brand with none gets no row", () => {
+    const draw = () => menu(MANY);
+    expect(draw()).toContain('href="mailto:vjvarada@hathilabs.com"');
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    try {
+      expect(draw()).not.toContain("mailto:");
+      expect(text(draw())).not.toContain("Contact us");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // The phone drawer draws the same row, under the same rule.
+    expect(SWITCHER()).toMatch(/\{you && supportMail\(\) && \(\s*<a href=\{`mailto:\$\{supportMail\(\)\}`\} className=/);
   });
 
   // ⚠️ Fails CLOSED (review of 2026-10-12, P1). Moved, not rewritten.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { taskDeepLink } from "@/app/projects/lib/card";
 import { useToast } from "@/components/ui/Toast";
@@ -33,6 +33,22 @@ export function PromoteToast() {
   const clearNotice = useTaskStore((s) => s.clearPromoteNotice);
   const toast = useToast();
   const router = useRouter();
+
+  // PF-4 — a second filing sends the first one at once, and this component then
+  // sees only the second. So the first toast loses its Undo here, because its
+  // request is on its way.
+  const last = useRef<typeof pending>(null);
+  useEffect(() => {
+    const before = last.current;
+    last.current = pending;
+    if (!before || before.sending || !pending || before.key === pending.key) return;
+    if (!useTaskStore.getState().sendingIds.has(before.id)) return;
+    toast.show({
+      key: before.key,
+      variant: "loading",
+      title: (before.filing?.waiting ?? promotePendingToast(before.projectName)).title,
+    });
+  }, [pending, toast]);
 
   useEffect(() => {
     if (!pending) return;
