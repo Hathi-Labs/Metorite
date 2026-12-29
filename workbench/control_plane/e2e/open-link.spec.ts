@@ -22,25 +22,25 @@ const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 
 const MEMBER = {
   authenticated: true,
-  email: "vjvarada@hathilabs.com",
-  is_admin: false,
-  features: ["tasks", "email", "projects", "people", "chat"],
-  permissions: [],
-  roles: ["employee"],
-  organization: { id: ACTIVE_ORG, slug: "hathi", display_name: "Hathi Labs LLP" },
+  email: "asha@example.com",
+  is_admin: true,
+  features: ["tasks", "email", "projects", "people", "chat", "approvals"],
+  permissions: [], capabilities: [],
+  roles: ["owner"],
+  organization: { id: ACTIVE_ORG, slug: "acme", display_name: "Acme Works" },
 };
 
 const SESSION = {
-  user: { email: "vjvarada@hathilabs.com", name: "Vijay Varada" },
+  user: { email: "asha@example.com", name: "Asha Rao" },
   expires: "2099-01-01T00:00:00.000Z",
 };
 
 const ACCOUNTS = {
   enabled: true,
-  active: { email: "vjvarada@hathilabs.com", name: "Vijay Varada", organization_id: ACTIVE_ORG },
+  active: { email: "asha@example.com", name: "Asha Rao", organization_id: ACTIVE_ORG },
   others: [
-    { slot: 0, email: "ops@hathilabs.com", name: null, organization: "Hathi Labs LLP", organization_id: ACTIVE_ORG },
-    { slot: 2, email: "vjvarada@fracktal.in", name: "Vijay Raghav Varada", organization: "Fracktal Works", organization_id: OTHER_ORG },
+    { slot: 0, email: "ops@example.com", name: null, organization: "Acme Works", organization_id: ACTIVE_ORG },
+    { slot: 2, email: "asha@example.org", name: "Asha Rao", organization: "Borealis Tools", organization_id: OTHER_ORG },
   ],
 };
 
@@ -57,7 +57,7 @@ async function stub(page: Page, calls: string[], status = 200) {
     if (path === "/api/accounts") return json(ACCOUNTS);
     if (path === "/api/accounts/switch" || path === "/api/shell/feed/open-item") {
       calls.push(`${path} ${req.postData() ?? ""}`);
-      if (path.endsWith("switch")) return json({ ok: true, email: "vjvarada@fracktal.in" });
+      if (path.endsWith("switch")) return json({ ok: true, email: "asha@example.org" });
       return json(status === 200 ? { href: ITEM, session_id: null, closed: false } : { error: "x" }, status);
     }
     if (path === "/api/auth/me/shell") {
