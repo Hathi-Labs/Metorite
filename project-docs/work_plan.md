@@ -7586,7 +7586,7 @@ Fence: spec §11 names the test of each rule, and each rule is advisory until it
 The owner asked for this in chat on 2026-12-29 and left the design to us ("I'll leave this to you to brainstorm"). Owning spec: `specs/personalization.md` §18.15. Board: epic 940.
 
 1. **One registry.** Each item is a row of `gateway.setup_status`. An app adds rows and never a list of its own.
-2. **Three places.** Organisation → Setup shows all items by department. My Day shows one at a time. The chat names a gap when it blocks an answer. Setup never sends a push or a WhatsApp message.
+2. **Three places.** Organisation → Setup shows all items by department. My Day shows one at a time. The chat names a gap when it blocks an answer. A company item never goes out as a push or a WhatsApp message.
 3. **The act decides who.** A person who cannot do the fix never gets the nudge. v1 asks the admins. The area holder comes with the company model.
 4. **Snooze** for 1 week, 1 month or 3 months, or "We do not use this". For an org item, the choice of one admin counts for the company, and the list shows who chose it.
 5. **What cannot be set up now is hidden.** The list grows with each connector.

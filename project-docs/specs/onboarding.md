@@ -141,8 +141,9 @@ then it goes away for good.
 
 **Help (HLP-1).** Help is a group of the account menu. It
 draws only while My Day draws the card, and "Take the tour" is in it then. The
-card clears `hidden_at` itself, because it is the one writer of the `setup`
-key. The phone menu is one list, so the row has no Help heading there. With no
+card clears `hidden_at` itself. Each change of the `setup` key goes through the
+one-item write of SH-12a, which the My Day card `setup_next` uses too
+(`personalization.md` §18.15 e). The phone menu is one list, so the row has no Help heading there. With no
 open step, the card says "You're set up".
 
 With an open step, the list shows, even after the member read that line once.

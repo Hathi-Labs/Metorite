@@ -529,6 +529,8 @@ What option (a) costs:
 - The check from an enquiry to a quote runs only for the admin who connected the books.
 - The routines for debtors and creditors reach only that admin.
 
+An offer to draft a quote needs no books, so §13.11 sends it to the owner of the deal.
+
 Option (b) is a narrow read. A named role sees named figures from the books, such as stock, price and the dues of its own customers. It is a later HIGH slice, and it needs its own decision.
 
 ### 13.4 The routines, by function
@@ -551,7 +553,7 @@ Each row points to its owner. This section builds none of them.
 
 ### 13.5 The ladder
 
-Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10).
+Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10). §13.11 adds the document offers to rung 3 and later.
 
 1. **Rung 1.** A mail with no reply for 3 business days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
 2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one. "Review all, one by one" (PW-2) opens the drafts in turn.
@@ -751,7 +753,7 @@ The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 h
 | An order is delivered and has no invoice | A draft invoice. Mira posts nothing | The person who makes invoices | CRX-3c | PW-7 |
 | A warranty or a service contract ends in 30 days | A renewal quote | The owner of the customer | 7089, and the after-sales app | PW-7 |
 
-**Who decides the moment.** Code decides it, from an event of an app or from a finding of the company model (`company_model.md` §11.2). A model never decides that a document is due. It writes the words of the draft, and code computes each figure.
+**Who decides the moment.** Code decides it, from an event of an app or from a finding of the company model (`company_model.md` §11.2, design of task 5332). A model never decides that a document is due. It writes the words of the draft, and code computes each figure.
 
 **What the company model adds.** The simple moments need one app only, so they do not wait for the model. The model adds the moments that cross departments. Example: "The motor for 3 orders runs short on 14 January. No supplier price is valid. Shall I ask your 2 suppliers for a price?"
 
@@ -769,7 +771,7 @@ The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 h
 
 | Id | Task | What | Done when | Fence (R7) | Tier |
 |---|---|---|---|---|---|
-| **PW-4** | 7124 | The list of document types, the offer card with its four answers, and the quote as the first type | A deal in a marked stage with no quote gives one offer after 1 business day. A deal with a draft or a sent quote gives none. A missing price is named. "Draft it" sends nothing. A member who may not open the deal gets no offer | `test_document_offers.py`, `test_document_offers_r8.py` | HIGH, dark behind the new flag `DOCUMENT_OFFERS_ORGS`. Waits for 7089 and NDG-3 |
+| **PW-4** | 7124 | The stage mark "needs a quote", which the admin sets and which does not exist today. The list of document types, the offer card with its four answers, and the quote as the first type | A deal in a marked stage with no quote gives one offer after 1 business day. A deal with a draft or a sent quote gives none. A missing price is named. "Draft it" sends nothing. A member who may not open the deal gets no offer | `test_document_offers.py`, `test_document_offers_r8.py` | HIGH, dark behind the new flag `DOCUMENT_OFFERS_ORGS`. Waits for 7089 and NDG-3 |
 | **PW-5** | 7125 | The proposal, and the new version of a quote | Each moment gives one offer, and none when the document exists | `test_document_offers.py` | STANDARD. Waits for PW-4 and 7099 |
 | **PW-6** | 7126 | The price request and the purchase order | An open purchase order that covers the need gives no offer. The offer names only the orders that this person may open | `test_document_offers_r8.py` | HIGH. Waits for PW-4, OPM-3, ONT-4d and an RFQ document. No spec owns the RFQ document yet |
 | **PW-7** | 7127 | The order confirmation, the draft invoice and the renewal quote | Each moment gives one offer to the right person | `test_document_offers.py` | STANDARD. HIGH for the invoice. Waits for PW-4 and the owning apps |

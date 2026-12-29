@@ -4484,7 +4484,7 @@ merge confirms the number (R1).
 3. **One line in the chat.** When an answer lacks a source, the answer says so and offers the link. The coach question of §18.6 stays one a day.
 4. **One choice for each item:** do it, snooze it, or "We do not use this".
 5. **One registry.** Each item is a row of `setup_status.REGISTRY`. An app adds rows. No app builds its own list.
-6. **Setup never pushes.** No phone message, no WhatsApp message and no line in the brief.
+6. **A company item never pushes.** No phone message, no WhatsApp message and no line in the brief.
 
 The mockup is `specs/mockups/company_setup.html`. Its company and figures are invented. Where it differs from this section, this section wins.
 
@@ -4502,12 +4502,21 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 |---|---|---|---|---|---|
 | Company | `co.profile` | Your name and logo on what you send | The built step `org_profile` is done | `admin:settings:manage` | 2 |
 | Company | `co.members` | Work can go to the right person | The built step `invite_team` is done | `admin:members:invite` | 5 |
-| Company | `co.reporting_lines` | Mira knows who leads whom, so a question goes to the right person | At least 2 active people exist, and at most 1 of them has no active manager (`people.manager_id`) | `admin:members:manage` | 3 |
+| Company | `co.reporting_lines` | Mira knows who leads whom, so a question goes to the right person | At least 2 active people exist, and at most 1 of them has no active manager (`people.manager_id`). Active means `people.status = 'active'`, and a row with `employment_type = 'agent'` never counts | `admin:members:manage` | 3 |
 | Communication | `co.member_mailboxes` | The whole team gets help with mail, not only you | Each active member has a mailbox. The row shows a count and no name | none. The row has "Copy a message", which the admin sends by hand | 3 |
-| Sales | `co.crm` | Your pipeline, and the deals that went quiet | The CRM holds one deal, or the surface `crm` of `connect_surfaces` is connected | `admin:access:manage` | 5 |
-| Sales | `co.website_form` | Each enquiry from your website arrives as a lead | One `crm_forms` row is `live`, and one row of `crm_form_submissions` has the outcome `created`, `linked` or `duplicate` | The publish permission of the CRM form | 4 |
-| Finance | `co.books` | Who owes you money, and for how long | One connected row of `build_rows`: the provider `api:zoho_books`, or an MCP row with the connector kind `tally` or `business-central` | `integrations:manage` | 5 |
-| Product design | `co.documents` | Answers from your drawings and documents | One `kb_sources` row on a connected connection, as `knowledge.sources` of §18.4 says | The connect permission of the source | 3 |
+| Sales | `co.crm` | Your pipeline, and the deals that went quiet | `done_sql`: the org holds one deal, or one connected `zoho` connection. The button opens the CRM, where the admin imports or adds the first deal | `admin:access:manage` | 5 |
+| Sales | `co.website_form` | Each enquiry from your website arrives as a lead | One `crm_forms` row is `live`, and one row of `crm_form_submissions` has the outcome `created`, `linked`, `needs_fix` or `duplicate`. Each one is a real enquiry. `failed` and `retrying` do not count | `admin:access:manage` | 4 |
+| Finance | `co.books` | Who owes you money, and for how long | One row of `build_rows` in the state `connected` or `needs_reconnect`: the provider `api:zoho_books`, or a link row with the kind `tally`, no kind, or `business-central` | `integrations:manage` | 5 |
+| Product design | `co.documents` | Answers from your drawings and documents | One `kb_sources` row with `state = 'ready'` | none. Each member connects their own source | 3 |
+
+**Who sees each row, and where its button goes.** `needs` is empty for each row of v1. A test follows each link to a real page.
+
+| Item id | `app_rule` | `href` |
+|---|---|---|
+| `co.profile`, `co.members`, `co.reporting_lines`, `co.member_mailboxes` | none. The route needs `admin:members:read` | The part of `/settings/organization` that holds the fact. `co.member_mailboxes` has no link, only "Copy a message" |
+| `co.crm`, `co.website_form` | `feature:crm` and `require_crm_access`. The second one alone passes an admin with no CRM feature | `/crm`, and the form list of the CRM |
+| `co.books` | `feature:integrations` | `/integrations` |
+| `co.documents` | `feature:knowledge` | `/knowledge/sources` |
 
 **The rows that wait.** The registry does not hold them yet.
 
@@ -4518,6 +4527,7 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 | The cost split | FIN-4 |
 | Inventory, Operations, Procurement and BOM | The Operations apps, or SEM-20 for a connected source |
 | After-sales tickets | WS-TKT |
+| The first Knowledge page (`knowledge.first_content` of §18.4) | A later slice of the Knowledge app |
 
 `crm.pipeline` of §18.4 is no row. The gateway makes a default pipeline for each native org, so it is always done.
 
@@ -4528,7 +4538,7 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 3. Any other item is hidden (`cannot_run`). So the list is complete for what Metorite offers today, and it grows with each connector. It never shows a dead row.
 4. A live form with no enquiry is still open. Its line says "Your form is live. No enquiry came in yet." The button opens the form. The built test of a form saves nothing, so it does not tick the item.
 5. A connection that breaks is not a setup item. `OWN_RECONNECT_ORGS` and `connection_broken` own that case. The row says "Needs a new sign-in" and links there.
-6. A company that reads its books another way presses "We do not use this". A connection with no known kind does not count.
+6. A company that reads its books another way presses "We do not use this". A link row with no kind is an old Tally row (`TALLY_KINDS` in `connections/mcp.py`), so it counts. A connection of any other kind does not count.
 7. A done row shows no figure from the source. The books rule of D262 point 3 stays as it is.
 
 #### c. Who gets the nudge
@@ -4552,13 +4562,17 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 
 **Never two setup cards.** `setup_next` shows only when the Get started card has no open step, or the person hid it. The server decides this from `setup_status` and `hidden_at`. A build with no Get started card would then hide both, so SH-14 waits for the demo 2939.
 
-**Which item goes first.** An item whose `needs` are all done, then the highest `weight`, then the order of the registry. SH-15 adds one step before these: an item that blocked an answer in the last 7 days. The server writes only that date to the org store, with no person and no question.
+**Which item goes first.** An item whose `needs` are all done, then the highest `weight`, then the order of the registry. An answer that lacked a source does not change this order, because no code can tell that a question was blocked.
 
-**A card that nobody touches rests.** The member store holds `shown_from` for each item, the day of its first card. An item shows on days 1 to 3, rests for 14 days, and shows again. Code computes this from the one date, so no job resets it. During the rest, the next item may show.
+**A card that nobody touches rests.** The member store holds `shown_from` for each item, the day of its first card. An item shows on days 1 to 3, rests for 14 days, and shows again on day 18. The cycle of 17 days repeats. Code computes this from the one date, so no job resets it. A day is a day in the time zone of the member, the same clock as My Day. During the rest, the next item may show.
 
-**The card has one snooze.** Its Snooze, its Dismiss and "We do not use this" write the setup store of §e. They never write `my_day_card_state`, so a card and the list never disagree. Dismiss waits 14 days (D-PZ-13).
+**The card writes `shown_from`, and the feed read writes nothing.** The browser calls the one-item write when it first draws the card. A Snooze and a Wake clear the date, so a woken item shows at once.
 
-**How the chat knows.** The chat gets one short block with at most 5 lines, beside the block "Connected systems" (`executor._connected_systems_block`). Each line names one missing source and what it unlocks. An admin gets the link in the line, and a member gets none. The model says it only when the question needs that source.
+**The card has one snooze.** Its Snooze, its Dismiss and "We do not use this" write the setup store of §e. They never write `my_day_card_state`, so a card and the list never disagree. That includes the "seen" row and the fold after three visits: the state join of the feed skips this kind. Dismiss waits 14 days (D-PZ-13).
+
+**One act clears each cache.** A write to the org store, and a new connection, bump the feed cache of the whole org. SH-14 names the function.
+
+**How the chat knows.** The chat gets one short block with at most 5 lines, beside the block "Connected systems" (`executor._connected_systems_block`). Each line names one missing source and what it unlocks. An admin gets the link in the line, and a member gets none. The block applies `app_rule` for the person who asks. The model says it only when the question needs that source. The orchestrator reads the state from one gateway read, which SH-15 names. A chat never writes to the org store.
 
 #### e. Snooze and "We do not use this"
 
@@ -4572,6 +4586,7 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 - **The store of an org item** is the key `setup` of `org_settings`: `{"items": {id: {snoozed_until, skipped_at, by, at}}}`. That table has the key `(organization_id, key)` and FORCE row level security. So it needs no migration.
 - **One atomic write for each item.** `save_org_setting` replaces the whole value, so the org store gets its own statement. SH-12a builds the member write first, and the card moves to it.
 - A write to the org store needs `admin:members:read` and the `fix_permission` of the item. An item with no fix permission needs `admin:settings:manage`.
+- **A write changes only the fields that it names.** A field that a later slice adds survives each write.
 
 #### f. What this amends
 
@@ -4581,6 +4596,8 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 | D-SH-6 | The chat first | My Day is the home, by D276. The chat keeps its one question a day |
 | D-SH-8 | All state in `my_day_prefs` | Org items use `org_settings` |
 | D-PZ-13 | 14 days after a dismiss | The same, and a person may choose a longer snooze |
+| D-PZ-14 | The coach may ask on WhatsApp when the owner turns it on | The same for a member question. A company item never goes there |
+| PZ-17 (task 311), §12.7 and §18.13 | The coach question | PZ-17 stays its one owner, with `test_setup_nudge_budget.py`. It uses the one-item write, and it reads the org items for an admin |
 | §18.4, the org rows of phase A | `crm.pipeline`, `knowledge.sources`, `org.members` | The table of §b holds the org rows. The member rows of §18.4 stay |
 | §18.6, which item goes first | The event, the app, the weight | The same for a member item. §d holds the order for an org item |
 | §18.8, a member and an org check | "Your admin handles this", no detail | When the member's own question needs a source, the chat may say that the source is not connected. It says no more |
@@ -4597,11 +4614,11 @@ The mockup is `specs/mockups/company_setup.html`. Its company and figures are in
 |---|---|---|---|---|---|
 | **Demo** · task 2939 | 1 | Turn on the Get started card, "Connect your work" and the chat view `setup` on production, after the owner approves the captures | A new founder sees the card, and a step ticks from a real row | The existing fences of `onboarding.md` §8 | OWNER-GATE flip |
 | **SH-11** · task 7113 | 2 | This section, D282, D283 and D284 | In `main` | Advisory. Docs only | AGENT-SAFE · LOW |
-| **SH-12a** · task 7114 | 2 | The atomic write of one item in the member store, with `snoozed_until`. The card moves to it | Two writes at the same time lose nothing. An old browser tab wipes no snooze | `test_my_day_prefs.py`, `test_my_day_prefs_r8.py`, `getStartedModel.test.ts` | AGENT-SAFE · STANDARD |
-| **SH-12** · task 7114 | 2 | The company rows of §b, `GET /shell/setup/company`, the org store and its write. The route needs `admin:members:read` | A test for each "done when". A member gets 403. An admin whom the CRM refuses gets no CRM row. A company row never reaches `GET /shell/setup` or the chat view. A snooze by one admin shows for the other. Two writes at the same time lose nothing. No check reads content | `test_setup_company.py`, `test_setup_company_r8.py`, `test_setup_status_source.py` | AGENT-SAFE · HIGH (a visibility rule) |
-| **SH-13** · task 7115 | 2 | The tab "Setup" in Organisation | The UI gate passes, in light mode, at compact density and on a phone. Each state has a capture. The owner approves the weights | `setupTab.test.tsx`, `e2e/company-setup.spec.ts`, a row in `test_chat_parity.py` | AGENT-SAFE · STANDARD, D145 preview |
+| **SH-12a** · task 7133 | 2 | The atomic write of one item in the member store, with `snoozed_until`. The card moves to it | Two writes at the same time lose nothing. An old browser tab wipes no snooze. An unknown field survives | `test_my_day_prefs.py`, `test_my_day_prefs_r8.py`, `getStartedModel.test.ts` | AGENT-SAFE · STANDARD |
+| **SH-12** · task 7114 | 2 | The company rows of §b, `GET /shell/setup/company`, the org store and its write. The route needs `admin:members:read` | A test for each "done when". A member gets 403. An admin whom the CRM refuses gets no CRM row. A viewer with no `feature:integrations` gets no books row. A write without the `fix_permission` gets 403. A company row never reaches `GET /shell/setup` or the chat view. A snooze by one admin shows for the other. Two writes at the same time lose nothing. No check reads content | `test_setup_company.py`, `test_setup_company_r8.py`, `test_setup_status_source.py` | AGENT-SAFE · HIGH (a visibility rule) |
+| **SH-13** · task 7115 | 2 | The tab "Setup" in Organisation. It shows when `SETUP_HEALTH_ORGS` is on and the person holds `admin:members:read` | The UI gate passes, in light mode, at compact density and on a phone. Each state has a capture. The owner sees the weights in the preview | `setupTab.test.tsx`, `e2e/company-setup.spec.ts`, a row in `test_chat_parity.py` | AGENT-SAFE · STANDARD, D145 preview |
 | **SH-14** · task 7116 | 3 | The My Day kind `setup_next`, its order, its rest, and its snooze. It adds the row of `feed_rank.BASE` below `digest_ready`, and the Reach class `none` | One card at most. No card while a Get started step is open. On day 4 the card rests, and on day 18 it returns. The act of one admin clears the card of the other. No brief and no push holds it | `test_setup_next_card.py`, `test_my_day_prefs.py`, `test_reach_plan.py` | AGENT-SAFE · STANDARD. Waits for SH-12 and 2939 |
-| **SH-15** · task 7117 | 3 | The chat block of §d and the date of a blocked answer. The coach question of PZ-17 is part of it, and it reads the org items for an admin | A run with no books holds the books line, and a run with books holds none. An admin gets the link, and a member gets none. The budget test of §18.11 passes | `test_setup_chat_gap.py`, `test_setup_nudge_budget.py` | AGENT-SAFE · STANDARD. Waits for SH-12 |
+| **SH-15** · task 7117 | 3 | The chat block of §d. The coach question stays with PZ-17 | A run with no books holds the books line, and a run with books holds none. An admin gets the link, and a member gets none. A member whom an app refuses gets no line for it | `test_setup_chat_gap.py` | AGENT-SAFE · STANDARD. Waits for SH-12 |
 | **SH-16** · task 7118 | 4 | The area holder gets the item first. A coverage gap of the company model becomes an item (ONT-5e) | A holder with the permission gets it. A holder without it does not, and the admin does | `test_setup_routing.py` | AGENT-SAFE · HIGH. Waits for ONT-1g and LOOP-30 |
 
 **Verify SH-12 with:** `uv run pytest tests/unit/test_setup_company.py tests/unit/test_setup_company_r8.py tests/unit/test_setup_status_source.py tests/unit/test_my_day_prefs.py -q -rs`, with the database of `scripts/dev_db.sh`.
