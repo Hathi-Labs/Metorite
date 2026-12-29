@@ -1019,9 +1019,10 @@ is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
 **A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
 size of each tool schema and each response schema, with each `$ref` resolved.
-The cap is 1,000,000 bytes for one request. Above the cap, `POST
+The cap is 1,000,000 bytes for one request, and 50,000 objects and lists (task
+7080). One list of choices has 2,000 entries at most (task 7075). Above a cap, `POST
 /v1/chat/completions` answers 400 after the gates and before any provider
-call. The 400 names the rule and the cap, and quotes nothing from the request.
+call. The 400 names the rule and the caps, and quotes nothing from the request.
 It writes no usage row, and it gives the credit hold back.
 
 The count runs once, on a worker thread, and never on the event loop. It reads

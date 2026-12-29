@@ -325,6 +325,16 @@ MAX_TOOL_PAGES = 100
 #: and logged. A server above :data:`DIRECT_TOOLS_MAX` shows the three MAF
 #: loaders only, so a large server does not crowd the model (CAPS-2).
 MAX_TOOLS = 1000
+#: The most bytes of JSON in one load of a tool list, over all its pages. The
+#: read of Studio has the same number (``connections/mcp_tools.MAX_READ_BYTES``).
+MAX_LIST_BYTES = 4 * 1024 * 1024
+#: The most bytes of the input schema of ONE tool, as JSON with no ``$ref``
+#: resolved (task 7076). A real schema is under 100 KB (``acb_schema_budget``), and the largest
+#: of Metorite's own MCP server is 9 KB. A larger one costs its tokens in each
+#: call of the model. The size with each ``$ref`` resolved is not counted here:
+#: ``acb_schema_budget`` owns that limit, for all tools of one request in the
+#: Customer Console.
+MAX_SCHEMA_BYTES = 256 * 1024
 #: A server with this many tools or fewer may show its full schemas (WS-8c
 #: item 23). A server with more shows the three MAF loaders only.
 DIRECT_TOOLS_MAX = 12
@@ -534,7 +544,8 @@ def _reason(exc: BaseException) -> str:
 
     An ``OutboundRefused`` anywhere in the chain gives its own reason. An
     answer with an HTTP status gives ``http_<status>``. A cap of
-    :func:`_cap_list_tools` gives ``too_many_tools`` or ``too_many_pages``.
+    :func:`_cap_list_tools` gives ``too_many_tools``, ``too_many_pages`` or
+    ``too_many_bytes``.
     Other faults give the class name of the deepest error that is not
     :data:`_NOISE_LEAVES`, never its message, which can hold a URL or a
     header."""
@@ -789,7 +800,16 @@ async def close_mcp_tools(opened: Opened) -> None:
 
 
 class McpListTooLong(Exception):
-    """A server sent more ``tools/list`` pages or tools than the caps allow."""
+    """A server sent more ``tools/list`` pages, tools or bytes than the caps allow."""
+
+
+def _list_bytes(result: Any) -> int:
+    """The JSON bytes of the tools of one page. A lone surrogate counts too."""
+    return sum(
+        len(json.dumps(item.model_dump(), ensure_ascii=False, default=str)
+            .encode("utf-8", "surrogatepass"))
+        for item in getattr(result, "tools", None) or []
+        if hasattr(item, "model_dump"))
 
 
 def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
@@ -800,9 +820,9 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
 
     MAF follows ``nextCursor`` with no end, so a server that always sends a
     cursor holds the connect for ever (review round 2 of PR #869). A load
-    starts at the page with no cursor. Past :data:`MAX_TOOL_PAGES` pages or
-    :data:`MAX_TOOLS` tools, it raises :class:`McpListTooLong`, the connect
-    fails, and the server is left out.
+    starts at the page with no cursor. Past :data:`MAX_TOOL_PAGES` pages,
+    :data:`MAX_TOOLS` tools or :data:`MAX_LIST_BYTES` bytes, it raises
+    :class:`McpListTooLong`, the connect fails, and the server is left out.
 
     *record* gets each page that passes the caps. The tool keeps the hints
     of each listed tool from it (H-299), because MAF drops them.
@@ -810,7 +830,7 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
     *on_first_page* runs at the page with no cursor (a new load). *on_fault*
     runs when *record* raises (S4 follow-up, task 5214).
 
-    *count* (CAPS-2) is the page and tool count of the load, kept where the
+    *count* (CAPS-2) is the page, tool and byte count of the load, kept where the
     caller can read it. A connect that runs out of time logs it, so the log
     says how far the list got."""
     real = getattr(session, "list_tools", None)
@@ -822,7 +842,7 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
     async def _capped(*args: Any, **kwargs: Any) -> Any:
         params = kwargs.get("params", args[0] if args else None)
         if getattr(params, "cursor", None) is None:
-            count["pages"] = count["tools"] = 0
+            count["pages"] = count["tools"] = count["bytes"] = 0
             if on_first_page is not None:
                 with contextlib.suppress(Exception):
                     on_first_page()
@@ -833,6 +853,9 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
         count["tools"] += len(getattr(result, "tools", None) or [])
         if count["tools"] > MAX_TOOLS:
             raise McpListTooLong("tools")
+        count["bytes"] = count.get("bytes", 0) + _list_bytes(result)
+        if count["bytes"] > MAX_LIST_BYTES:
+            raise McpListTooLong("bytes")
         if record is not None:
             # A fault here loses the hints only, and a tool with no hints
             # needs the card. So it fails closed.
@@ -1307,7 +1330,8 @@ def _list_cache_get(key: tuple[str, str, str, str]) -> Any:
 def _list_cache_put(key: tuple[str, str, str, str], result: Any) -> None:
     """Keep a copy of *result*, a live one-page answer, under *key*."""
     tools = getattr(result, "tools", None)
-    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+    if (not isinstance(tools, list) or len(tools) > MAX_TOOLS
+            or _list_bytes(result) > MAX_LIST_BYTES):
         return
     try:
         kept = result.model_copy(deep=True)
@@ -1431,12 +1455,14 @@ def install_arg_shapes(tool: Any) -> int:
 
 def _shaping_args(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
     """Task 6156. *load* (the load of the list, with its pins), then
-    :func:`install_arg_shapes`. A reload keeps each function that it reuses,
-    and a reused function already has its shapes."""
+    :func:`_hold_schema_sizes` (task 7076) and :func:`install_arg_shapes`. A
+    reload keeps each function that it reuses, and a reused function already
+    has its shapes."""
 
     @functools.wraps(load)
     async def _load_tools_locked(self: Any, *args: Any, **kwargs: Any) -> None:
         await load(self, *args, **kwargs)
+        _hold_schema_sizes(self)
         install_arg_shapes(self)
 
     return _load_tools_locked
@@ -1515,6 +1541,68 @@ def _hold_skill_pins(tool: Any) -> None:
     for local in sorted(set(pins) - seen - gone):
         _refuse_skill_tool(tool, server, local, "live_changed")
     functions[:] = kept
+
+
+# ── Task 7076: the size of one input schema ─────────────────────────────────
+
+#: The key of a function that :func:`_hold_schema_sizes` replaced. Its value is
+#: the answer to a call. MAF writes the keys of a function, never the server.
+_TOO_LARGE_KEY = "_t7076_too_large"
+
+#: What the model reads in place of the tool. The first sentence fits
+#: :data:`INDEX_LINE_CHARS`, so the index of the list loader shows it whole.
+SCHEMA_TOO_LARGE_TEXT = (
+    f"Not available: the input form of this tool is over {MAX_SCHEMA_BYTES // 1024} KB. "
+    "It cannot run here. When the member needs it, say so in plain words, and say that "
+    "the maker of the connected app must make the form smaller."
+)
+
+
+def _hold_schema_sizes(tool: Any) -> None:
+    """Replace each function of *tool* whose schema is over :data:`MAX_SCHEMA_BYTES`.
+
+    The new function has the same name, no input and
+    :data:`SCHEMA_TOO_LARGE_TEXT` as its text, so the model can say which tool
+    is missing and why. A call of it answers with that text and never reaches
+    the server. The other tools of the server do not change. A schema that
+    cannot be measured counts as too large. A skill tool is far below the limit
+    (``mcp_actions.APPROVE_SCHEMA_MAX_BYTES``), so its rebuild after this step
+    (:func:`_hold_skill_pins`) needs no second measure.
+
+    A reload keeps the replaced function until the run ends, because MAF keeps
+    each function whose name it knows."""
+    from agent_framework import FunctionTool
+
+    functions = getattr(tool, "_functions", None)
+    if not isinstance(functions, list):
+        return
+    for index, fn in enumerate(functions):
+        props = getattr(fn, "additional_properties", None) or {}
+        if not props.get("_mcp_is_tool") or _TOO_LARGE_KEY in props:
+            continue
+        try:
+            size = len(json.dumps(fn.parameters(), ensure_ascii=False)
+                       .encode("utf-8", "surrogatepass"))
+        except Exception:
+            size = MAX_SCHEMA_BYTES + 1
+        if size <= MAX_SCHEMA_BYTES:
+            continue
+        # The names only: no text and no schema of the server.
+        _log.warning("mcp.schema_too_large", name=str(getattr(tool, "name", "") or ""),
+                     tool=str(fn.name)[:100], limit=MAX_SCHEMA_BYTES)
+        functions[index] = FunctionTool(
+            func=lambda: SCHEMA_TOO_LARGE_TEXT, name=fn.name,
+            description=SCHEMA_TOO_LARGE_TEXT,
+            approval_mode=getattr(fn, "approval_mode", None),
+            additional_properties={**props, _TOO_LARGE_KEY: SCHEMA_TOO_LARGE_TEXT},
+            input_model={"type": "object", "properties": {}})
+
+
+def _too_large_text(function: Any) -> str | None:
+    """The answer of a function that :func:`_hold_schema_sizes` replaced, or None."""
+    props = getattr(function, "additional_properties", None)
+    text = props.get(_TOO_LARGE_KEY) if isinstance(props, Mapping) else None
+    return text if isinstance(text, str) else None
 
 
 # ── Tools on demand (WS-8c items 22 to 30) ───────────────────────────────────
@@ -1605,7 +1693,7 @@ def mcp_index(tool: Any) -> list[dict[str, Any]]:
         props = getattr(fn, "additional_properties", None) or {}
         remote = str(props.get("_mcp_remote_name") or name)
         meta = tool_meta(tool, remote)
-        text = (meta.description if meta is not None else "") or str(
+        text = _too_large_text(fn) or (meta.description if meta is not None else "") or str(
             getattr(fn, "description", "") or "")
         out.append({
             "name": name,
@@ -4238,6 +4326,13 @@ def _make_gate_class() -> type:
                 await _pass_or_refuse_loader(self.tools, context, function, call_next)
                 return
             name = tool_name(function)
+            too_large = _too_large_text(function) if api is None else None
+            if too_large is not None:
+                # Task 7076: no card, because nothing can run.
+                server, remote, _meta = self.owner_of(function)
+                rec.update(server=server, tool=remote or name, outcome="refused")
+                context.result = too_large
+                return
             if api is not None:
                 rec["kind"] = "api"
             # PERM-1 (task 5527): with the flag on, in a member's run, each
