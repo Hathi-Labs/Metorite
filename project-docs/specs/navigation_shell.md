@@ -310,8 +310,8 @@ The one field is the Ask bar at the foot of the page column (`ChatBar.tsx`,
 `AskBar`). The bell is the sidebar's Needs you row, the activity control is
 the bar's "N running" pill and the Chat row's count, and the assistant opens
 from the bar. `glass_look.md` GL-12 has the detail. The paragraph below is
-the GL-11 frame it replaces. The Chat row also marks a message that Reach
-posted and the member has not opened (D177, `proactive_reach.md` §19.2).
+the GL-11 frame it replaces. The Chat row gets no mark for a nudge. The count
+of open items on My Day does that job (D276, `proactive_reach.md` §19.2).
 
 **A region the Ask bar never sits on (owner, 2026-11-06, task 1816).** A page
 marks such a region with the attribute `data-ask-clear`. The Email composers

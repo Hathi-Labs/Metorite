@@ -1750,7 +1750,7 @@ class TestTheBalanceGate:
         # overdraft ever will.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         assert _complete(client, key).status_code == 200
 
@@ -1759,7 +1759,7 @@ class TestTheBalanceGate:
         # Edge two, over HTTP, against the shipped value of 100 credits.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         # Balance -99.9999: one quantum of grace left.
         _charge(client, org_id, "99.9999")

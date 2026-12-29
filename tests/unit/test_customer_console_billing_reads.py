@@ -443,7 +443,7 @@ class TestTheLifecycle:
     def _move(self, client, org, *targets):
         for target in targets:
             r = client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             })
             assert r.status_code == 200, r.text
 
@@ -596,13 +596,19 @@ class TestTheRunSpendDoor:
         assert r.status_code == 200, r.text
         run = str(uuid.uuid4())
         _run_usage(db, b["id"], email=b["owner"], run_id=run, credits="3")
+        # The invitation alone changes nothing for B's owner (task 7052).
+        r = _post(client, billing_key, RUN_DOOR, actor_email=b["owner"], run_id=run)
+        assert r.status_code == 200, r.text
+        with db.begin() as c:
+            assert store.activate_invited_member(
+                c, org_id=a["id"], identity_id=store.ensure_identity(c, email=b["owner"]))
         r = _post(client, billing_key, RUN_DOOR, actor_email=b["owner"], run_id=run)
         assert r.status_code == 409, r.text
 
     def test_an_org_that_may_not_use_ai_is_403(self, client, billing_key):
         org = _new_org(client)
         r = client.post("/orgs/lifecycle", headers=OP,
-                        json={"org_slug": org["slug"], "target": "suspended"})
+                        json={"org_slug": org["slug"], "target": "suspended", "reason": "test"})
         assert r.status_code == 200, r.text
         r = _post(client, billing_key, RUN_DOOR, actor_email=org["owner"],
                   run_id=str(uuid.uuid4()))

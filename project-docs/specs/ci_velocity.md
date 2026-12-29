@@ -2189,8 +2189,10 @@ The fences are `tests/unit/test_batch_verdict.py`,
   A red run with no suite verdict stays in `no_verdict`, because the metrics
   measure the test batches.
 - **The hourly health check.** It looks at the last slot that started 7 hours
-  ago or more. It was 5 hours until the windows grew by 2 hours (task 6915). The cost: when the next slot ships before the check runs again, the lost slot sends no message. It fails when a commit that was 6 hours old at that slot still
-  waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
+  ago or more. It was 5 hours until the windows grew by 2 hours (task 6915). It fails when a commit that was 6 hours old at that slot still
+  waits for a release (CIV-21b, task 2219). When the next slot shipped before
+  the check ran again, the check reads the log of `release`. It then names the
+  lost slot of the last 48 hours, one time (task 6943). When `green/main` equals `release`,
   the slots ran. The check then says "main has been red since <sha>. green/main
   holds the release." Otherwise it names the slot that did not ship the commit.
 - **The skew is in the header.** The header of `deploy.yml` names each job

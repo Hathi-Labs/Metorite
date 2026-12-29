@@ -9,9 +9,10 @@ name) and **B3** (the rate-limit numbers) of 2026-08-23 · migration
 adapter itself is a thin object in the Next tier (``workbench/control_plane/
 src/lib/emailOtpAdapter.ts``) with **no database driver of its own** (R5, ruling
 H-A); it calls ``gateway/routes/email_otp.py``, which calls exactly these three
-functions. Everything that decides — canonical form, both rate limits,
-single-use, expiry — lives HERE, in one transaction per act, so there is no
-second opinion anywhere in the chain.
+functions. Each decision — both rate limits, single-use, expiry — is made
+HERE, in one transaction per act, so there is no second opinion anywhere in the
+chain. The four numbers, the canonical form and the two limit comparisons come
+from ``acb_common.otp_rules`` (OPC-PK-1a), which the Customer Console shares.
 
 **Why it is in ``acb_auth``.** This package owns authentication and the identity
 chain; a verification token is an identity artifact. It sits beside
@@ -109,30 +110,35 @@ from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.otp_rules import (
+    SEND_MAX_PER_WINDOW as SEND_MAX_PER_WINDOW,
+)
+from acb_common.otp_rules import (
+    SEND_WINDOW_S as SEND_WINDOW_S,
+)
+from acb_common.otp_rules import (
+    VERIFY_MAX_ATTEMPTS as VERIFY_MAX_ATTEMPTS,
+)
+from acb_common.otp_rules import (
+    VERIFY_WINDOW_S as VERIFY_WINDOW_S,
+)
+from acb_common.otp_rules import (
+    canonical_identifier as canonical_identifier,
+)
+from acb_common.otp_rules import (
+    send_allowed,
+    try_allowed,
+)
 
 _log = get_logger("acb_auth.email_otp")
 
 # ── The owner's numbers (B3, 2026-08-23) ────────────────────────────────────
 #
-# Stated as constants rather than inline literals so the route, the tests and
-# this module cannot disagree about them, and so changing one is one edit that
-# a reviewer sees.
-
-#: Verification attempts allowed per identifier per :data:`VERIFY_WINDOW_S`.
-#: The Nth+1 attempt is refused **even when the code is correct** — that is the
-#: property the fence asserts by name.
-VERIFY_MAX_ATTEMPTS = 5
-
-#: The verification window, in seconds (10 minutes). Anchored on
-#: ``last_attempt_at``, not on ``created_at``: the limit is about guessing, and
-#: a guesser who waits for the token to age out has not earned a fresh budget.
-VERIFY_WINDOW_S = 10 * 60
-
-#: Code sends allowed per identifier per :data:`SEND_WINDOW_S`.
-SEND_MAX_PER_WINDOW = 3
-
-#: The send window, in seconds (1 hour).
-SEND_WINDOW_S = 60 * 60
+# They live in ``acb_common.otp_rules``, the one set that this plane and the
+# Customer Console share. This module defines none of them. It re-exports the
+# names, because the route, the tests and the docs read them here. The form
+# ``X as X`` is the re-export that ruff and mypy accept. Fence:
+# ``tests/unit/test_otp_rules_seam.py``.
 
 
 # ── The refusal vocabulary ──────────────────────────────────────────────────
@@ -169,18 +175,6 @@ VERIFY_RATE_LIMITED = "VerifyRateLimited"
 #: exception class, because both mean "this send is refused and nothing is
 #: mailed" — one refusal vocabulary, two reasons.
 SEND_DUPLICATE = "SendDuplicate"
-
-
-def canonical_identifier(identifier: str | None) -> str:
-    """The one canonical form of an OTP identifier: ``lower(btrim(...))``.
-
-    Applied on the way in AND returned on the way out, so ``Alice@x.com`` and
-    ``alice@x.com`` share one rate-limit budget rather than two. ``@auth/core``'s
-    own ``defaultNormalizer`` already lowercases and trims, so this agrees with
-    it by construction rather than by coincidence — and the callback's
-    ``invite.identifier !== paramIdentifier`` comparison therefore still matches.
-    """
-    return (identifier or "").strip().lower()
 
 
 # ── SQL. Every parameter CAST explicitly, for provisioning.py's reason: an
@@ -404,7 +398,7 @@ async def _gate_send(
             },
         )
     ).scalar_one()
-    if used >= SEND_MAX_PER_WINDOW:
+    if not send_allowed(used):
         raise OtpRateLimited(
             SEND_RATE_LIMITED,
             f"{used} codes already sent to this address in the last "
@@ -596,7 +590,7 @@ async def consume_token(identifier: str, token: str) -> dict[str, Any] | None:
                 {"identifier": who, "window_s": float(VERIFY_WINDOW_S)},
             )
         ).scalar_one()
-        if spent >= VERIFY_MAX_ATTEMPTS:
+        if not try_allowed(spent):
             # Kill anything outstanding on the way out, including a code minted
             # DURING the lockout, then refuse.
             await session.execute(text(_INVALIDATE_SQL), {"identifier": who})
@@ -624,7 +618,7 @@ async def consume_token(identifier: str, token: str) -> dict[str, Any] | None:
                 )
             ).one_or_none()
 
-            exhausted = charged is not None and charged >= VERIFY_MAX_ATTEMPTS
+            exhausted = charged is not None and not try_allowed(charged)
             if row is None and exhausted:
                 await session.execute(text(_INVALIDATE_SQL), {"identifier": who})
                 _log.warning(

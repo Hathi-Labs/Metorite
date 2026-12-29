@@ -23,10 +23,9 @@ migration 271). `tell_me()`, `reach_requests`, the email rule action
 `POST /reach/tell-me` is built. The assistant tool that calls it is RE-5b,
 because it lives in the orchestrator's tool manifests (§11.4).
 
-**D177, 2026-11-05 (owner).** The chat becomes a Reach channel. A waiting
-message marks the sidebar's Chat row. The panel may open itself under strict
-rules, and a member can pause Reach. §19 holds it, with the slices BUD-2 to
-BUD-9.
+**D177, 2026-11-05, amended by D276, 2026-12-28 (owner).** Each nudge is an item
+with one chat of its own, and My Day is its home. A member can pause Reach. §19
+holds it, with the slices NDG-1 to NDG-6.
 
 **What this spec owns.** How Metorite decides to contact a member outside the
 app, and how the message reaches them. That covers the outbound path, the
@@ -739,6 +738,31 @@ in `whatsapp_ui.WITHHELD_TOOLS`, so a WhatsApp run does not carry it.
 channel adapter. A request for one member never reaches another. A request
 of org A is invisible in org B (R8). The same key records one request.
 
+### 11.5 "Notify me" by web push (task 6997)
+
+**The owner asked for it in chat on 2026-12-28, and approved it as an exception to D238.1.** An email rule can send its mailbox owner a notification on the phone or browser. `NOTIFY_ME` keeps its type, so the set of action types does not grow.
+
+- **The choice lives in `label`.** `push` sends the web push. `normal` and `urgent` stay on WhatsApp. An empty label is WhatsApp, as before.
+- **One send path.** `reach/mail_push.py` plans one `web_push` row of the kind `interrupt` through `outbox.plan_push`. The reminder tick sends it. There is no migration.
+- **A rule that only tells never competes.** A mailbox starts in the one-rule mode, where one rule wins each mail. A rule whose only action is `NOTIFY_ME` has its own match. So it rings beside the rule that files the mail, beside a learned sender and beside the status of a conversation. It teaches no sender, and the cold-email check still runs.
+- **A rule that tells and also files does compete.** The member who wants both adds two rules. A conversation that the member marked done stays silent.
+- **A run over past mail never asks these rules.**
+- **The AI never holds the filing back.** When the AI gives no answer about a "Notify me" rule, the other rule still files the mail. History then says that no notification went.
+- **Auto-run.** The chat saves no "Notify me" rule while the rules of the mailbox do not run on new mail.
+- **One push for each rule and mail.** The key is `mail:<message id>:<rule id>`.
+- **Its own count.** A member gets 30 mail pushes a day at most. They never use the budget of the agent questions, and the agent questions never use theirs.
+- **Quiet hours hold.** A mail that arrives in quiet hours sends nothing, and History says so. A one-time rule waits (`email_app_master_plan.md` §27.3).
+- **An old mail never rings.** A mail that arrived more than four hours ago sends nothing. So a manual run, or a mailbox that signs in again, never rings the phone for a backlog.
+- **Only your own mailbox.** A shared mailbox sends no push, because its `user_id` is a record and gives no access (D-SM-3). The editor, the generator and the chat do not offer the push there.
+- **History says why** when push is off, no device takes it, the mail is old or the daily count is full.
+- **No rule that cannot ring saves in silence.** The rule generator and the chat use a channel that can deliver. When none can, nothing saves. The member then reads which step comes first.
+- **The evening close-out leaves these pushes out.** They would push the changes of the day off the list.
+- **The switches** are `WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS`. `PUSH_INTERRUPTS_ORGS` does not count, because it also opens the push of each agent question and mention. The rule and the device of the member are the consent.
+
+**A one-time wish is a rule, not a workflow.** "Tell me when the bank replies" becomes a rule that turns itself off after its first act, with an end date. That is the next slice. A workflow starts only when a step reaches another app (D238.1).
+
+Fences: `tests/unit/test_mail_push.py`, `tests/unit/test_mail_push_r8.py` and `tests/unit/test_email_rule_tells.py`.
+
 ## 12. Decisions and the owner's answers
 
 **The owner accepted every proposal below on 2026-10-14**: "I am fine with
@@ -878,8 +902,11 @@ summary. It is the number that tells us whether the balance of §1 holds.
 |---|---|---|
 | `REACH_ENABLED` | off | The kill switch. Off: no plan and no send |
 | `REACH_ORGS` | empty | The orgs that may plan. No `*` until the owner says so |
-| `REACH_CHANNELS` | empty | `whatsapp`, `web_push`, and `chat` from BUD-2 |
-| `REACH_CHAT_ORGS` | empty | The orgs whose members get the chat channel, the Chat row mark and the pop (§19) |
+| `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
+| `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
+| `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
+| `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
+| `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
 | `my_day.nudge` mode | `off` | `shadow` records the judgment and sends nothing. `on` lets it plan |
 
 **Shadow first.** RE-4 runs `my_day.nudge` in `shadow` for a week on the
@@ -907,7 +934,7 @@ is an owner gate (MD-10, CLAUDE.md §3a rule 3).
 | **RE-9** | Web push as a second channel. Split on 2026-10-30 into **RE-9a** (the push message and the hide setting, STANDARD) and **RE-9b** (the migration, the classes, the plan and send steps, HIGH). The rows are in `calendar_events_reminders.md` §10.1 | RE-1, PN-1 (built) | AGENT-SAFE |
 | **RE-10** | The producer guide: one page for a new app, and the fences of §4.1 in CI | RE-1 | AGENT-SAFE |
 | **RE-11** (task 4199) | A routed recipient (D235.2): `reach_requests` takes a member that the router of LOOP-30 picks, beside the member it acts for. Request input never names the recipient. Each send re-checks that the recipient may read EACH evidence record of the finding, as LOOP-30 does, and `proactive_loop.md` §8.5 wins for connection data. Fence `test_reach_routed_recipient_r8.py` (new): a request body that names a person is refused, and a recipient who cannot read one evidence record gets nothing | LOOP-30 | AGENT-SAFE, dark · HIGH (it reaches a real person) |
-| **BUD-2 to BUD-9** | The chat channel, the Chat row mark, the pop, the pause and four new kinds (D177). The rows are in §19.6 | RE-1 | AGENT-SAFE |
+| **NDG-1 to NDG-6** | One item, one chat, the open items in a new chat, the push of a card and the pause (D276). They replace BUD-2, BUD-3 and BUD-5. The rows are in §19.6, with the rows of BUD that wait | RE-1 | AGENT-SAFE |
 
 **The first useful slice for the owner** is RE-1, RE-2 and RE-3 on the
 owner's org: a daily brief on WhatsApp. RE-4 and RE-5 then add the important
@@ -972,44 +999,81 @@ for a missing database.
 
 ---
 
-## 19. The buddy: the chat channel, the mark, the pop and the pause (D177)
+## 19. The nudge path: one item, one chat, the push and the pause (D177, amended by D276)
 
-**Owner, 2026-11-05.** The chat must not only wait for the member. It speaks
-first when something needs the member, it marks a waiting message on the
-sidebar, and it can open itself. The member can pause it. D177 records the
-directive. The first-visit hello is `onboarding.md` §13.
+**Owner, 2026-11-05 and 2026-12-28.** The product must not only wait for the
+member. It speaks first when something needs the member, and the member can
+pause it. An item that the member missed stays easy to find. D177 and D276
+record the directives. The first-visit hello is `onboarding.md` §13.
 
-Reach stays the one mouth (D103). Each part below is a channel or a control
-of Reach. No part adds a second budget, a second ledger or a second store.
+Reach stays the one mouth (D103). Each part below is a door to an item, or a
+control of Reach. No part adds a second budget, a second ledger or a second store.
 
-### 19.1 The chat channel (BUD-2)
+### 19.1 One item, one chat (D276)
 
-- A migration widens the outbox `channel` CHECK with `chat`, as 318 and 330
-  did. It only expands (R6).
-- The chat sender posts ONE sealed assistant turn per batch, through
-  `chat_brief._post_row`. The turn goes to the member's "Needs you" chat,
-  choice (a) of the AP epic (Metorite 1615).
-- Code builds the turn: a count, then one line per item, each with a link to
-  its source. No model writes it.
-- The budget, quiet hours, the 15-minute batch and the duplicate ledger apply
-  as on every channel (§5 and §6).
-- The session carries a server mark, `unseen_since`. Opening the chat clears
-  it on every device. BUD-3 reads it.
-- The order of channels (§8.3) puts the chat first. Web push or WhatsApp
-  follows, by the member's setting.
-- The switches are `REACH_ORGS` and `REACH_CHAT_ORGS`. Both are empty.
+D276 (2026-12-28) replaces the one "Needs you" chat of D177. A nudge is an
+**item**, never a chat message. My Day is its home. The notification and the
+chat are two doors to it. One store holds the state: the My Day feed and
+`my_day_card_state` (`my_day_feed.md` §6).
 
-### 19.2 The Chat row mark (BUD-3)
+- **Each item has one chat.** The first tap makes it, and each later tap opens
+  the same chat. The item keeps the link in `my_day_card_state.chat_session_id`
+  (NDG-3).
+- **The link outlives the sweep.** The daily sweep deletes a `seen` or `later`
+  row after 30 days (`state.py`, `_SWEEP_SQL`). NDG-3 makes the sweep keep a row
+  while its chat exists. When the chat goes, the link clears, and the sweep can
+  take the row.
+- **An open counts as seen.** A tap on a push can come before any row exists.
+  The open route then writes the row with the state `seen`, through the claim of
+  `state.py`. On a row that
+  exists, the route locks the row and writes only the link. It never changes the
+  state. So two taps at the same time make one chat, on a new row and on an old
+  one. The link needs one migration that only expands (R6): a nullable
+  `chat_session_id` on `my_day_card_state`.
+- **An item that comes from a chat opens that chat**, at the question. It never
+  makes a second chat.
+- **An archived chat, or a chat over 75 % of its context, does not reopen.** A
+  new chat carries a summary, by `chat_organization.md` §7.1. The link moves to
+  the new chat.
+- **Code writes the first message** from the finding, as a reminder does
+  (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
+  from outside as data.
+- **The server reads the item again as the member** on each open. A lost grant
+  opens nothing.
+- **An act closes the item on each surface.** An act in the chat uses the same
+  route as the act on the card. When the source closes the item, the chat gets
+  one line that says why.
+- **A batch of several items opens My Day**, not a chat.
+- A chat that the member never wrote in stays out of the chat list.
 
-The sidebar's Chat row (`Sidebar.tsx`, `ChatRow`) shows a mark while
-`unseen_since` is set. The mark uses the `runBadge` tones, with no new colour.
-A click opens the "Needs you" chat. My Day stays the full list of what waits
-(D171.1). The mark says only that the chat holds a message.
+### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 
-### 19.3 The pop (BUD-4)
+- A chat that is idle for 2 hours still gives way to a new chat
+  (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
+- The empty state of a new chat shows the count and at most 3 items of "Needs
+  you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- The list goes away at the first message. **Nothing shows near the text box in
+  a chat that has a message.** An element that appears there can cause a send
+  that the member did not see.
+- When the member asks about a record that has an open item, the assistant
+  answers first. Then it names the item in one line, once in each chat. It
+  reads the item through `my_waits` (AP-10b), never through the stored briefing
+  of a chat. That briefing can be 24 hours old.
+- A chat question stops at 7 days, because its stored call goes at
+  `expires_at` (`chat_run_continuity.md` §4.12). The item then shows "Ask
+  again" for the 7 days that the row still lives. The act makes the assistant
+  ask on a new card. The old call never runs. NDG-2 builds the read, because no
+  reader takes an expired row today. When the
+  prune hook deletes the row, the item leaves My Day. The question stays in its
+  chat. No count of it is kept.
+- The mark is the count of open items on My Day. The Chat row gets no mark of
+  its own (this replaces BUD-3).
 
-For an interrupt batch, the dock may open on the "Needs you" chat by itself.
-It opens only when every condition holds:
+### 19.3 The pop (BUD-4, later)
+
+D276 defers the pop. Build it only when the step 2 demo (task 7010) shows that
+members miss the push. A pop then opens the chat of the one item, in the dock.
+These rules stay for that day. It opens only when every condition holds:
 
 - The member uses a computer.
 - The page is visible. The member has been idle for 20 seconds, with no
@@ -1019,10 +1083,10 @@ It opens only when every condition holds:
 - The member had fewer than 2 pops today. A pop spends from the interrupt
   budget and never adds to it.
 
-When a condition fails, only the mark shows. A phone never pops. It gets the
-web push. Three closes of a pop with no reply in 7 days turn the pop off, and
-the chat says so in one line, with Undo. The key `reach_prefs.pop` holds the
-choice, and Settings → Notifications (RE-7) shows it.
+A phone never pops. It gets the web push. Three closes of a pop with no reply
+in 7 days turn the pop off, and the chat says so in one line, with Undo. The
+key `reach_prefs.pop` holds the choice, and Settings → Notifications (RE-7)
+shows it.
 
 ### 19.4 The pause (BUD-5)
 
@@ -1032,7 +1096,8 @@ choice, and Settings → Notifications (RE-7) shows it.
   the member's time zone. No pause lasts forever. The pop switch of §19.3
   stops the pop for good.
 - During a pause, the planner holds every kind on every channel, the pop too.
-  When the pause ends, the held items go as ONE batch.
+  When the pause ends, the held items go as ONE batch, and the batch opens My
+  Day (D276).
 - The member's own reminders and `notify_me` rules still come, because the
   member asked for them.
 - The member pauses from the chat header, from the Chat row's menu, or in the
@@ -1053,16 +1118,28 @@ new slice. Each kind ships with its class in the same PR (§4.1).
 
 ### 19.6 The slices
 
+The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
+
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **BUD-2** | The chat channel: the CHECK migration, the chat sender, `unseen_since`, and `REACH_CHAT_ORGS` | RE-1 | HIGH | Metorite 1696 |
-| **BUD-3** | The Chat row mark | BUD-2 | STANDARD | Metorite 1697 |
-| **BUD-4** | The pop and its rules | BUD-2, BUD-3 | STANDARD | Metorite 1698 |
-| **BUD-5** | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 1699 |
-| **BUD-6** | `email_urgent` | BUD-2 | STANDARD | Metorite 1700 |
-| **BUD-7** | `waiting_on_you` (this is AP-5) | AP-1, AP-4, BUD-2 | HIGH | Metorite 1624 |
-| **BUD-8** | `project_off_track` | BUD-2, LP-1 | STANDARD | Metorite 1701 |
-| **BUD-9** | `connection_broken` | BUD-2 | STANDARD | Metorite 1702 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
+| **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
+| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |
+| **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
+| **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
+| **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008 |
+| **NDG step 2 demo** | A push opens the chat of its item, and the same chat opens the next day | NDG-4, NDG-5, NDG-6 | — | Metorite 7010 |
+| **BUD-7** | `waiting_on_you` (this is AP-5) | AP-1, AP-4, NDG-5 | HIGH | Metorite 1624 |
 
-Each slice ships dark. A flip of `REACH_CHAT_ORGS` for a member is an owner
-act (§16).
+**Replaced or later.** D276 replaces BUD-2 and BUD-3. The board audit of
+2026-11-12 (task 3030) removed the tasks of BUD-2 to BUD-6, BUD-8 and BUD-9.
+BUD-4, BUD-6, BUD-8 and BUD-9 wait, and each needs a new task before it starts.
+Where §19.5 or another spec names BUD-2, read NDG-3 and NDG-5.
+
+**Fences.** `test_item_chat_r8.py` (NDG-3, new), `test_reach_card_push_r8.py`
+(NDG-5, new) and `test_reach_pause_r8.py` (NDG-6, new). They are advisory until
+each slice builds them.
+
+Each slice ships dark, behind its flag of §15. The owner turns NDG-5 on for each organization, and only
+after NDG-6 (§16).

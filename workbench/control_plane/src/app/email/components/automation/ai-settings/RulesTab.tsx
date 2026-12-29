@@ -4,6 +4,7 @@
 // actions), the action-config sub-editors, and the Rules-tab dialogs (Add rule,
 // Process past emails, artifact picker). Extracted from AISettingsView.tsx.
 
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import Icon from "@/components/Icon";
@@ -22,11 +23,13 @@ import {
   RuleActionType,
 } from "../../../lib/types";
 import { useEmailStore } from "../../../lib/emailStore";
+import { dayFrom, endDay, ONCE_DAYS, onceBadge, onceBlocked, withOnce } from "../../../lib/ruleOnce";
 import { moveFieldCopy, moveTargets } from "../../../lib/connect";
 import { guardedLoad, loadGuard } from "../../../lib/mailboxSettings";
 import { PROCESS_PAST_MAX_SPAN_DAYS } from "../../../lib/onboarding";
 import {
-  actionOptions, fetchReachStatus, REACH_OFF, type ReachStatus,
+  actionOptions, defaultChannel, fetchReachStatus, notifyChannel, notifyChannels,
+  REACH_OFF, type ReachStatus,
 } from "../../../lib/reachStatus";
 import { isPendingReview, PatternRow } from "./SettingsTab";
 import { CopyRulesDialog } from "./CopyRulesDialog";
@@ -413,6 +416,7 @@ export function RulesTab({
   }, [openRuleId, rules]);
 
   const save = async (rule: AutomationRule) => {
+    setError(null);
     try {
       if (rule.id) await updateRule(rule.id, rule);
       else await createRule(rule);
@@ -429,6 +433,8 @@ export function RulesTab({
     setRules((prev) => prev.map((r) => (r.id === rule.id ? next : r)));
     try {
       await updateRule(rule.id, next);
+      // The gateway arms a one-time rule again, and moves a past end date.
+      if (rule.one_time || rule.expires_at) load();
     } catch {
       load();
     }
@@ -454,18 +460,19 @@ export function RulesTab({
           rule={editing}
           onSave={save}
           onCancel={() => setEditing(null)}
+          saveError={error}
         />
       )}
-      {/* The intro copy shrinks; the action buttons never do (shrink-0 +
-          nowrap), so "Past emails" / "Add rule" stay on one line. */}
-      <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-border flex-shrink-0">
+      {/* The intro copy shrinks beside the buttons, which never do. On a phone
+          the buttons go below it, or the copy takes the screen of the list. */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-3 border-b border-border flex-shrink-0">
         <p className="text-xs text-muted-foreground min-w-0">
           Learned patterns file pinned senders first (no AI), then the AI
           matches your plain-English conditions. Mail nothing matches shows
           as Uncategorized — click its pill, or right-click → Fix, to teach
           a pattern or add a rule.
         </p>
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:flex-shrink-0">
           {missingDefaults && rules.length > 0 && (
             <button
               onClick={installDefaults}
@@ -577,6 +584,7 @@ export function RulesTab({
                 <span className="text-sm font-medium text-foreground">
                   {rule.name}
                 </span>
+                <RuleOnceBadge rule={rule} />
               </div>
               {rule.instructions && (
                 <div className="text-xs text-muted-foreground mt-0.5">
@@ -837,6 +845,17 @@ export function RulesTab({
   );
 }
 
+/** "Once", "Done" or "Ended" beside the name of a rule (task 7002). */
+function RuleOnceBadge({ rule }: { rule: AutomationRule }) {
+  const badge = onceBadge(rule, new Date());
+  if (!badge) return null;
+  return (
+    <span title={badge.title} className="flex-shrink-0">
+      <Badge tone={badge.tone}>{badge.text}</Badge>
+    </span>
+  );
+}
+
 /** Condition types exposed in the rule editor, mapped to the flat rule fields. */
 type CondType = "prompt" | "from" | "to" | "subject" | "body";
 
@@ -892,18 +911,18 @@ function RuleEditor({
   // free-type for new labels), mirroring inbox-zero's LabelCombobox.
   const availableLabels = useEmailStore((s) => s.availableLabels);
 
-  // "Tell me on WhatsApp" is offered only when Reach can deliver it (WS-59
-  // RE-5, P1-4). Until the read answers, the action is not offered.
+  // "Notify me" is offered only when a channel can deliver it (WS-59 RE-5
+  // P1-4, task 6997). Until the read answers, the action is not offered.
   const [reach, setReach] = useState<ReachStatus>(REACH_OFF);
   useEffect(() => {
     let live = true;
-    void fetchReachStatus().then((r) => {
+    void fetchReachStatus(rule.account_id).then((r) => {
       if (live) setReach(r);
     });
     return () => {
       live = false;
     };
-  }, []);
+  }, [rule.account_id]);
 
   // Conditions visible in the builder: any pre-filled field, plus ones the user
   // explicitly adds. A new rule starts with the AI Prompt row.
@@ -914,6 +933,14 @@ function RuleEditor({
     prefilled.length ? prefilled : ["prompt"]
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [day, setDay] = useState(() => endDay(rule));
+  const blocked = onceBlocked(rule);
+  const setOnce = (on: boolean) => {
+    set({ one_time: on });
+    if (on && !day) setDay(dayFrom(new Date(), ONCE_DAYS));
+    // The date that this switch filled in goes with it.
+    if (!on && !endDay(rule)) setDay("");
+  };
 
   const removeCondition = (index: number) => {
     const t = shown[index];
@@ -950,7 +977,7 @@ function RuleEditor({
           >
             Cancel
           </button>
-          <Button layout="flex items-center" onClick={() => onSave(draft)} disabled={!valid}>
+          <Button layout="flex items-center" onClick={() => onSave(withOnce(rule, draft, day))} disabled={!valid}>
             <Icon name="Check" size={13} /> {rule.id ? "Save" : "Create"}
           </Button>
         </>
@@ -1063,14 +1090,19 @@ function RuleEditor({
         </span>
         <div className="space-y-2.5">
           {draft.actions.map((a, i) => (
-            <div key={i} className="flex items-start gap-2">
+            <div key={i} className="flex flex-col sm:flex-row sm:items-start gap-2">
               <select
                 value={a.type}
-                onChange={(e) =>
-                  setAction(i, { type: e.target.value as RuleActionType })
-                }
+                onChange={(e) => {
+                  const type = e.target.value as RuleActionType;
+                  // `label` holds the channel of "Notify me" and the label or
+                  // folder of other types, so it never crosses between them.
+                  if (type === "NOTIFY_ME") setAction(i, { type, label: defaultChannel(reach) });
+                  else if (a.type === "NOTIFY_ME") setAction(i, { type, label: null });
+                  else setAction(i, { type });
+                }}
                 title={ACTION_META[a.type].description}
-                className={`${INPUT_BASE} w-40 flex-shrink-0`}
+                className={`${INPUT_BASE} w-full sm:w-40 flex-shrink-0`}
               >
                 {actionOptions(ACTION_TYPES, reach, a.type).map((o) => (
                   <option key={o.type} value={o.type} disabled={o.disabled}>
@@ -1080,7 +1112,7 @@ function RuleEditor({
                   </option>
                 ))}
               </select>
-              <div className="flex-1 min-w-0">
+              <div className="w-full sm:flex-1 min-w-0">
                 <ActionConfig
                   action={a}
                   idx={i}
@@ -1091,6 +1123,7 @@ function RuleEditor({
                     })
                   }
                   availableLabels={availableLabels}
+                  reach={reach}
                 />
               </div>
             </div>
@@ -1103,6 +1136,38 @@ function RuleEditor({
           <Icon name="Plus" size={13} /> Add Action
         </button>
       </div>
+
+      {/* How often, and until when (task 7002). A built-in rule has neither. */}
+      {!rule.system_type && (
+        <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-start gap-3">
+          <label className={`flex items-start gap-2 flex-1 min-w-0 ${blocked ? "" : "cursor-pointer"}`}>
+            <input
+              type="checkbox"
+              checked={!!draft.one_time}
+              disabled={!!blocked && !draft.one_time}
+              onChange={(e) => setOnce(e.target.checked)}
+              className="accent-primary mt-0.5"
+            />
+            <span>
+              <span className="block text-xs text-foreground">Run once, then turn off</span>
+              <span className="block text-[11px] text-muted-foreground">
+                {blocked ?? "The rule acts on the next email that matches."}
+              </span>
+            </span>
+          </label>
+          <div className="w-full sm:w-44 flex-shrink-0">
+            <Field label="Ends after (optional)">
+              <input
+                type="date"
+                value={day}
+                min={dayFrom(new Date(), 0)}
+                onChange={(e) => setDay(e.target.value)}
+                className={INPUT_CLS}
+              />
+            </Field>
+          </div>
+        </div>
+      )}
 
       {/* Advanced options */}
       <div className="border border-border rounded-xl bg-card overflow-hidden">
@@ -1251,12 +1316,14 @@ function ActionConfig({
   set,
   onRemove,
   availableLabels,
+  reach,
 }: {
   action: RuleAction;
   idx: number;
   set: (patch: Partial<RuleAction>) => void;
   onRemove: () => void;
   availableLabels: string[];
+  reach: ReachStatus;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAttach, setShowAttach] = useState(
@@ -1389,19 +1456,20 @@ function ActionConfig({
         />
       )}
 
-      {/* Tell me on WhatsApp (WS-59 RE-5): one option, kept in `label`. */}
+      {/* Notify me (WS-59 RE-5, task 6997): the channel, kept in `label`. */}
       {action.type === "NOTIFY_ME" && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {/* The SelectButton carries the name "Urgency", so the visible
+          {/* The SelectButton carries the name "Send to", so the visible
               word is hidden from a screen reader: it is said once. */}
           <span aria-hidden="true">
-            <FieldLabel>Urgency</FieldLabel>
+            <FieldLabel>Send to</FieldLabel>
           </span>
           <SelectButton
-            label="Urgency"
-            value={action.label === "urgent" ? "urgent" : "normal"}
-            options={NOTIFY_URGENCY}
-            defaultValue="normal"
+            label="Send to"
+            value={notifyChannel(action.label)}
+            options={NOTIFY_CHANNELS.filter((c) =>
+              notifyChannels(reach, notifyChannel(action.label)).includes(c.value))}
+            defaultValue="push"
             onChange={(v) => set({ label: v })}
             widthClass="w-56"
           />
@@ -1525,10 +1593,11 @@ function ActionConfig({
   );
 }
 
-/** The one option of "Tell me on WhatsApp" (WS-59 RE-5), kept in `label`. */
-const NOTIFY_URGENCY = [
-  { value: "normal", label: "Normal", description: "Inside my daily limit and my working hours." },
-  { value: "urgent", label: "Urgent", description: "Also in my quiet hours. One a day past my limit." },
+/** The channels of "Notify me" (WS-59 RE-5, task 6997), kept in `label`. */
+const NOTIFY_CHANNELS = [
+  { value: "push", label: "Phone and browser", description: "A notification on each device where you turned them on. Not in my quiet hours." },
+  { value: "normal", label: "WhatsApp", description: "Inside my daily limit and my working hours." },
+  { value: "urgent", label: "WhatsApp, urgent", description: "Also in my quiet hours. One a day past my limit." },
 ] as const;
 
 /** Small field label used inside the action config card. */

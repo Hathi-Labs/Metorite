@@ -7,11 +7,20 @@
 //
 // ⚠️ Pure functions only. `activityWords.test.ts` is the fence.
 
+/** The shared key names nobody, so a person must see that at once. */
+export const SHARED_TOKEN_WORDS = "Shared token";
+
 export const ACTION_WORDS: Record<string, string> = {
   refused: "Refused",
   "org.provision": "Created a customer",
-  "org.lifecycle": "Changed account access",
+  "org.lifecycle": "Suspended, cancelled, or another state",
+  "org.clean_start": "Gave a customer a clean start on a free trial",
+  "org.rename": "Renamed a customer",
   "org.purge": "Purged a customer's data",
+  "org.act_asked": "Asked for an act in the app of a customer",
+  "org.act_done": "Did an act in the app of a customer",
+  "org.act_failed": "Could not do an act in the app of a customer",
+  "org.act_unconfirmed": "Could not confirm an act in the app of a customer",
   "org.form_close_asked": "Asked to close a public web form",
   "org.form_closed": "Closed a public web form",
   "org.form_close_failed": "Could not close a public web form",
@@ -33,8 +42,13 @@ export const ACTION_WORDS: Record<string, string> = {
   "app.connect": "Connected Aroh",
   "app.disconnect": "Disconnected Aroh",
   "member.add": "Added a member",
+  "member.make_owner": "Made a member the owner",
+  "member.remove": "Removed a member",
   "key.issue": "Issued an API key",
   "key.revoke": "Revoked an API key",
+  "deployment.register": "Registered a server",
+  "deployment_key.mint": "Made a server key",
+  "deployment_key.grant": "Gave a server key more access",
   "discount.issue": "Created a discount code",
   "discount.redeem": "Used a discount code",
   "order.create": "Started a payment",
@@ -54,12 +68,25 @@ export const ACTION_WORDS: Record<string, string> = {
   "catalog.credit_price": "Changed the credit price",
   "provider.credential.install": "Installed a vendor key",
   "provider.credential.revoke": "Removed a vendor key",
+  "provider.credential.move": "Moved a vendor key",
   "operator.elevate": "Raised own access for a while",
+  "operator.elevate_close": "Ended own raised access",
   "operator.signin": "Signed in",
+  "operator.signout": "Signed out",
   "operator.add": "Added an operator",
+  "catalog.chat_try": "Tried a chat model",
+  "catalog.decide_try": "Tried a decision model",
+  "catalog.transcribe_try": "Tried a speech model",
+  "catalog.vision_try": "Tried a vision model",
   "catalog.feed_sync": "Fetched the vendor price list",
   "provider.health.check": "Checked the vendor balances",
   "operator.update": "Changed an operator",
+  "operator.bootstrap": "Added the first admin",
+  "operator.first_super_admin": "Made the first super admin",
+  "operator.scope": "Changed the customers of an operator",
+  "operator.named_usage": "Changed who may see named use",
+  "operator.breakglass": "Used the emergency key",
+  "operator.key_limited": "Refused many wrong emergency keys",
   "registry.resolve": "Looked up a customer's box",
   "router.failover": "A backup model answered",
   "router.unpriced_tier": "Served a tier with no price",
@@ -72,8 +99,29 @@ export const ACTION_WORDS: Record<string, string> = {
   "router.unmeasured_quantity": "Served a call with no measured size",
 };
 
+const LIFECYCLE_WORDS: Record<string, string> = {
+  active: "Made active",
+  suspended: "Suspended",
+  cancelled: "Cancelled",
+  deleted: "Deleted",
+};
+
 /** A code in words, or the code itself when it is new. */
-export function actionWords(code: string): string {
+export function actionWords(code: string, detail?: unknown): string {
+  // One code for four acts. A person looks for "Suspended", so say that.
+  const to = code === "org.lifecycle" ? (detail as { to?: unknown } | null | undefined)?.to : null;
+  if (typeof to === "string" && Object.hasOwn(LIFECYCLE_WORDS, to)) return LIFECYCLE_WORDS[to];
+  // A second create of a customer who is there. It made nobody.
+  if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Sent a customer's create again, and nothing changed";
+  }
+  if (code === "operator.add" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Added an operator again, and nothing changed";
+  }
+  // With the flag of the role on, the first person of an empty list gets it.
+  if (code === "operator.bootstrap" && (detail as { role?: unknown } | null | undefined)?.role === "super_admin") {
+    return "Added the first super admin";
+  }
   return ACTION_WORDS[code] ?? code;
 }
 
