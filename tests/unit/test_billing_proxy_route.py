@@ -644,3 +644,29 @@ class TestTheCheckoutRelay:
         self._console(monkeypatch, 401, {"detail": "Invalid API key"})
         r = _client(PURCHASER).get(f"/billing/orders/{ORDER_ID}")
         assert r.status_code == 503
+
+
+class TestTheAskForCredits:
+    """Task 7139. An admin asks us, a member asks their admin, and no value moves."""
+
+    def test_an_admin_sends_a_number_and_nothing_else(self, wired, monkeypatch):
+        seen = _recording_console(monkeypatch, body={"sent": True, "already": False})
+        r = _client(ADMIN).post("/billing/credit-request", json={"credits": 5000, "price": 1})
+        assert r.status_code == 200
+        assert seen[0]["url"] == f"{CONSOLE_URL}/registry/billing/credit-request"
+        assert seen[0]["body"] == {"actor_email": "admin@customer.example", "credits": 5000}
+
+    @pytest.mark.parametrize(("who", "body", "code"), [
+        (MEMBER, {"credits": 5}, 403), (ADMIN, {}, 400), (ADMIN, {"credits": 0}, 400),
+        (ADMIN, {"credits": True}, 400), (ADMIN, {"credits": 5, "org_slug": "x"}, 400)])
+    def test_a_refusal_comes_before_the_hop(self, wired, monkeypatch, who, body, code):
+        seen = _recording_console(monkeypatch, body={})
+        assert _client(who).post("/billing/credit-request", json=body).status_code == code
+        assert seen == []
+
+    def test_a_member_asks_with_the_session_address_only(self, wired, monkeypatch):
+        seen = _recording_console(monkeypatch, body={"sent": True, "already": True})
+        r = _client(MEMBER).post("/billing/credit-ask", json={"actor_email": "x@y.example"})
+        assert r.json() == {"sent": True, "already": True}
+        assert seen[0]["url"] == f"{CONSOLE_URL}/registry/billing/credit-ask"
+        assert seen[0]["body"] == {"actor_email": "member@customer.example"}

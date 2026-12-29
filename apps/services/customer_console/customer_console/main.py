@@ -169,7 +169,6 @@ from customer_console.credits import (
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
-    NOTICE_BURN_DAYS,
     SANDBOX_RECORD_SLACK_S,
     SANDBOX_TASK,
     SANDBOX_TIER,
@@ -1314,6 +1313,9 @@ class OrgSummaryView(BaseModel):
     credit_balance: str
     #: ``out``, ``low`` or None. None while the spend gate is off (task 7139).
     credit_notice: str | None = None
+    #: The open request of an admin: ``credits``, ``at`` and ``by``. A top-up
+    #: closes it. None with the gate off.
+    credit_request: dict[str, Any] | None = None
     #: The usage pages count from here (migration 052). None: from the beginning.
     counts_from: str | None = None
     mrr_paise: int
@@ -1988,13 +1990,33 @@ def _credit_notice_fields(conn, org_id: str) -> dict[str, Any]:
     """
     if not _spend_gate_enabled():
         return {}
-    burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+    asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
     # The reserve of a running answer is not spent, with each of the settings.
     balance = store.settled_balance(conn, org_id=org_id)
     return {
-        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
+        "creditNotice": credit_notice(balance, _topped_up_to(top_ups, org_id)),
+        "creditRequest": _credit_request(asks, with_person=False),
+        # A number and no name: each member of the company can read this answer.
+        "creditAsks": len({a.actor for a in asks if a.action == store.CREDITS_ASKED}),
         "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
     }
+
+
+def _topped_up_to(top_ups: dict[str, store.TopUp], org_id: str) -> Decimal:
+    top_up = top_ups.get(org_id)
+    return Decimal(0) if top_up is None else top_up.balance
+
+
+def _credit_request(
+    asks: list[store.CreditAsk], *, with_person: bool
+) -> dict[str, Any] | None:
+    """The newest open request of an admin. Only staff read who sent it."""
+    found = next((a for a in asks if a.action == store.CREDITS_REQUESTED), None)
+    if found is None:
+        return None
+    body: dict[str, Any] = {"credits": found.credits, "at": _iso(found.at)}
+    return {**body, "by": found.actor} if with_person else body
 
 
 def _overdraft() -> OverdraftPolicy:
@@ -9091,7 +9113,8 @@ def list_organizations(_: Operator) -> OrgListView:
         # one page's question is how a shared read grows a tail nobody needs.
         live_keys = store.live_key_count_by_org(conn)
         gate_on = _spend_gate_enabled()
-        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
+        top_ups = store.last_top_up_by_org(conn) if gate_on else {}
+        asks = store.open_credit_asks(conn, top_ups=top_ups) if gate_on else {}
         held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
@@ -9127,10 +9150,11 @@ def list_organizations(_: Operator) -> OrgListView:
                 export_until=_iso(r["export_until"]),
                 credit_balance=str(balance),
                 credit_notice=(
-                    credit_notice(balance, burn.get(str(r["id"]), Decimal(0)))
+                    credit_notice(balance, _topped_up_to(top_ups, str(r["id"])))
                     if gate_on
                     else None
                 ),
+                credit_request=_credit_request(asks.get(str(r["id"]), []), with_person=True),
                 counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
@@ -11740,6 +11764,57 @@ def billing_summary_for_member(
     with get_engine().begin() as conn:
         org_id, _actor = _billing_member_context(conn, req, caller, permits=_can_pay)
     return _billing_summary(org_id)
+
+
+class CreditRequestBody(AdminSchemeRequest):
+    """How many credits an admin asks for. It names no member and no org (R11)."""
+
+    credits: int = Field(ge=1, le=1_000_000)
+
+    model_config = {"extra": "forbid"}
+
+
+def _ask_for_credits(
+    req: AdminSchemeRequest, caller: DeploymentCaller | None, *, action: str, detail: dict[str, Any]
+) -> dict[str, Any]:
+    """Record one ask for credits, or keep the open one. It moves no credit.
+
+    An admin has one open request for the company. A member asks at most once a
+    day. The lock on the organization makes a double press one record.
+    """
+    with get_engine().begin() as conn:
+        org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
+        if not _spend_gate_enabled():
+            raise HTTPException(status_code=409, detail="no credit limit is on")
+        store.locked_balance(conn, org_id=org_id)
+        top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+        asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
+        if action == store.CREDITS_REQUESTED:
+            sent = _credit_request(asks, with_person=False) is not None
+        else:
+            day_ago = datetime.now(UTC) - timedelta(days=1)
+            sent = any(a.action == action and a.actor == actor and a.at > day_ago for a in asks)
+        if not sent:
+            _audit(conn, org_id, action, detail, actor=Actor(actor, "member"),
+                   target_kind="org", target_id=org_id)
+    return {"sent": True, "already": sent}
+
+
+@app.post("/registry/billing/credit-request")
+def request_credits(req: CreditRequestBody, caller: BillingReadCaller) -> dict[str, Any]:
+    """An admin asks us for credits, until they can pay by themselves (task 7139).
+
+    ⚠️ The gateway decides who is an admin, as for each billing read. The door
+    needs only the read capability, because it moves no credit and no money.
+    """
+    return _ask_for_credits(
+        req, caller, action=store.CREDITS_REQUESTED, detail={"credits": req.credits})
+
+
+@app.post("/registry/billing/credit-ask")
+def ask_for_credits(req: BillingReadRequest, caller: BillingReadCaller) -> dict[str, Any]:
+    """A member asks the admins of their own company to get credits (task 7139)."""
+    return _ask_for_credits(req, caller, action=store.CREDITS_ASKED, detail={})
 
 
 @app.post("/registry/billing/seats")
