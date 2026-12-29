@@ -4048,8 +4048,9 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
    · The sidebar at rest. A peek floats, so it keeps its own surface.
    · A title bar and a tab bar take the frame line. The foot of the sidebar has
      its own.
-   · A rail in the page takes the page's ground. A panel that floats or that
-     names its own glass fill keeps its surface.
+   · A rail in the page takes the page's ground. A panel that floats, that
+     stays while the page scrolls under it, or that names its own glass fill
+     keeps its surface.
    · A small button with a line, a choice that is not chosen, a raw field
      and an empty tick.
    · `page-card` puts the content of a page on a card, `page-card-pad` gives it
@@ -4070,7 +4071,7 @@ html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-h
 html[data-look="glass"] main .border-b.border-border.shrink-0:has(> [role="tablist"]):not(.bg-card *) {
   border-color: var(--frame-line);
 }
-html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
+html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
   border-color: var(--frame-line);
   background-color: var(--page-rail);
 }
