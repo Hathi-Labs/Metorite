@@ -22,6 +22,7 @@ import { Acts, Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, Filter, SelectField } from "../ui/Form";
 import { Bar } from "../ui/Layout";
+import { Stamp } from "../ui/Stamp";
 import { Status } from "../ui/Status";
 import { Cell, Name, Row, Table } from "../ui/Table";
 
@@ -30,6 +31,7 @@ const COLS = [
   { label: "Role" },
   { label: "State" },
   { label: "Sessions", num: true, tip: "Signed in now" },
+  { label: "Changed by" },
   { label: "Acts", quiet: true, num: true },
 ];
 
@@ -83,6 +85,9 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
                 <Status tone={state.tone}>{state.text}</Status>
               </Cell>
               <Cell num>{r.live_sessions}</Cell>
+              <Cell>
+                <Stamp kind="operator" id={r.email} short />
+              </Cell>
               <Cell num>
                 {/* A row that is not active is sealed. It has no act. */}
                 {r.status === "active" && (

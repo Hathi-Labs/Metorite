@@ -16,6 +16,7 @@ import { IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Field } from "../../ui/Form";
 import { Card } from "../../ui/Layout";
+import { Stamp } from "../../ui/Stamp";
 import { Toned } from "../../ui/Status";
 
 export default function Keys({
@@ -45,6 +46,9 @@ export default function Keys({
             <span data-tip={`Since ${formatDay(k.created_at, now)}`}>
               <span className={styles.slug}>{k.prefix}</span>
               {k.label && <small>{k.label}</small>}
+              <small>
+                <Stamp kind="org_key" id={k.prefix} />
+              </small>
             </span>
             <IconButton icon="cancel" label={`Revoke ${k.prefix}`} danger onClick={() => setRevoking(k)} />
           </li>

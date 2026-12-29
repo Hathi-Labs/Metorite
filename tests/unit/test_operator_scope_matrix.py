@@ -166,6 +166,7 @@ _HANDLE = re.compile(r"(^|_)(id|ids|prefix|ref|refs|reference|token)$", re.I)
 #: Each second handle of a ``customer`` row, and why it opens no other customer.
 #: ⚠️ Add one only after you read the statement that uses it.
 SECOND_HANDLES = {
+    ("GET", "/activity", "target_id"): "store.activity_page matches the customer too, and with no customer the route refuses",
     ("POST", "/keys/revoke", "prefix"): "store.revoke_org_key matches the customer and the prefix",
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",

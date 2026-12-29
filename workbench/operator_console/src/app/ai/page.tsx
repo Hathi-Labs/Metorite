@@ -6,8 +6,10 @@ import { servingProviders } from "@/lib/providers";
 import { faultMark } from "@/lib/providerHealth";
 import { readAiCatalog, readProviderHealth } from "@/lib/read";
 import { staffSession } from "@/lib/session";
-import { deadVendors } from "@/lib/tierTable";
+import { readStamps } from "@/lib/stamps";
+import { deadVendors, tierRows } from "@/lib/tierTable";
 import Page, { Unconfigured } from "../ui/Page";
+import { Stamps } from "../ui/Stamp";
 import { SectionTabs } from "../ui/Tabs";
 import CreditPrice from "./CreditPrice";
 import Setup from "./Setup";
@@ -43,7 +45,19 @@ export default async function AiPage({ searchParams }: { searchParams: Search })
   );
   const live = catalog.origin === "live" || catalog.origin === "sample";
 
-  return (
+  const tiers = tierRows(catalog.data, armed, deadVendors(health.data)).flatMap((g) => g.rows);
+  const stamps = await readStamps(
+    [
+      { kind: "credit_price", id: "global" },
+      ...tiers.flatMap((r) => [
+        { kind: "tier", id: r.tier.slug },
+        { kind: "tier_rate", id: `${r.tier.slug}/${r.job.task}` },
+      ]),
+    ],
+    deps,
+  );
+
+  const page = (
     <Page title="AI" origin={catalog.origin} note={catalog.note}>
       <SectionTabs
         section="ai"
@@ -62,6 +76,7 @@ export default async function AiPage({ searchParams }: { searchParams: Search })
       />
     </Page>
   );
+  return <Stamps data={stamps}>{page}</Stamps>;
 }
 
 /** The customers, for the last step of the setup. Empty means "unknown" and
