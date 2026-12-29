@@ -2864,12 +2864,18 @@ _CHECK_BULLET = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 #: A done mark at the start of a check: "[x] " or "[ ] ". The word "check"
 #: before it is the line of task_detail, so a copied line reads right.
 _CHECK_DONE = re.compile(r"^(?:check\s+)?\[([xX ])\]\s*", re.IGNORECASE)
-#: The start of a JSON list with an item in it. A text that starts so and does
-#: not parse is refused: with no minimum count (EM-1), it would else become one
-#: check that holds raw JSON.
-_CHECK_JSON = re.compile(r"^\[\s*[\"{]")
+#: Raw data and not a check: an object, a list with a quote or an object in it,
+#: or one line in brackets. A text of this form that does not parse is refused:
+#: with no minimum count (EM-1), it would else become one check that holds the
+#: raw text, and the save would remove the saved checks. "[API] Two" is a check.
+_CHECK_RAW = re.compile(r"^(?:\{|\[\s*[\"'{]|\[[^\n]*\]$)")
 #: The words for "no checks": an empty text, and what ``task_detail`` prints.
-_NO_CHECKS: frozenset[str] = frozenset({"", "none", "(none)", "checks: (none)"})
+#: "null" is not here. Each door refuses a null, so it removes nothing.
+_NO_CHECKS: frozenset[str] = frozenset({
+    "[]", "none", "(none)", "checks: (none)", "no checks", "n/a"})
+_CHECK_BAD_LIST = (
+    "acceptance is not a valid JSON list. Nothing was changed. "
+    "Send one check on each line, or [] for no checks.")
 _CHECK_NEEDS_TEXT = (
     "Each item of acceptance is a text, or an object with a text. Nothing was changed.")
 #: The parts of a contract that the card names, in the order of the card.
@@ -2897,8 +2903,10 @@ def _epic_items(acceptance: str) -> list[dict[str, Any]] | str:
     line. A line that starts with ``[x]`` is done. An empty text, ``[]`` and
     "none" are no checks. A refusal is a string."""
     raw = str(acceptance or "").strip()
-    if raw.casefold() in _NO_CHECKS:
+    if not raw or _CHECK_BULLET.sub("", raw, count=1).rstrip(".").casefold() in _NO_CHECKS:
         return []
+    if raw.casefold() in ("null", '""', "''", "."):
+        return _CHECK_BAD_LIST
     if raw.startswith("["):
         try:
             parsed = json.loads(raw)
@@ -2919,11 +2927,12 @@ def _epic_items(acceptance: str) -> list[dict[str, Any]] | str:
                 else:
                     return _CHECK_NEEDS_TEXT
             kept = [i for i in items if i["text"]]
-            # Only "[]" is no checks. Blank items are a mistake, not a removal.
-            return kept if kept or not items else _CHECK_NEEDS_TEXT
-        if _CHECK_JSON.match(raw):
-            return ("acceptance is not a valid JSON list. Nothing was changed. "
-                    "Send one check on each line.")
+            # Only "[]" is no checks. Blank items, and "[ ]" (an empty done
+            # mark), are a mistake and not a removal.
+            return kept or _CHECK_NEEDS_TEXT
+    # "[x]" alone is a mark with no words. The end of this function refuses it.
+    if _CHECK_RAW.match(raw) and not _CHECK_DONE.match(raw):
+        return _CHECK_BAD_LIST
     lines: list[dict[str, Any]] = []
     for line in raw.splitlines():
         text_ = _CHECK_BULLET.sub("", line, count=1).strip()

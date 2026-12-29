@@ -75,7 +75,7 @@ EM-1 (task 7173): 0 to 7 checks. ``S`` is ``apps/skills/skill-projects/skill_pro
   is. ``test_a_null_list_in_the_store_reads_as_no_checks``.
 * E5. ``S/writes.py``: ``EPIC_MIN_CHECKS = 1``.
   ``test_the_chat_saves_an_outcome_with_no_check``.
-* E6. ``S/writes.py``: ``_epic_items`` drops the ``_CHECK_JSON`` refusal, or
+* E6. ``S/writes.py``: ``_epic_items`` drops the ``_CHECK_RAW`` refusal, or
   returns blank items as no checks. ``test_a_bad_list_is_not_a_removal``.
 * E7. ``S/reads.py``: the "checks: (none)" line goes.
   ``test_task_detail_says_that_there_are_no_checks``.
@@ -263,7 +263,8 @@ class TestTheRecords:
         sends it back never makes a check with that text."""
         from skill_projects import writes
 
-        for empty in ("", "  \n ", "[]", "none", "(none)", "checks: (none)"):
+        for empty in ("", "  \n ", "[]", "none", "(none)", "checks: (none)",
+                      "None.", "- none", "N/A", "No checks."):
             assert writes._epic_checks(empty, []) == [], empty
 
     def test_a_bad_list_is_not_a_removal(self) -> None:
@@ -271,7 +272,9 @@ class TestTheRecords:
         saved checks, and a broken JSON list would save its own raw text."""
         from skill_projects import writes
 
-        for bad in ('[{"text": ""}]', '["", " "]', '[{"text": "One"', '["One", "Two"', "[x]"):
+        for bad in ('[{"text": ""}]', '["", " "]', '[{"text": "One"', '["One", "Two"', "[x]",
+                    "[ ]", "['One', 'Two']", '{"text": "One"}', '{"acceptance": []}',
+                    "[One, Two]", "null", '""', "''", "."):
             said = writes._epic_checks(bad, [])
             assert isinstance(said, str) and "Nothing was changed" in said, (bad, said)
         # A line of plain text that starts with a bracket is still a check.
