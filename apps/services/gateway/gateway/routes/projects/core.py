@@ -2778,22 +2778,34 @@ WHERE parent_project_id IS NOT NULL
 
 #: The projects that are finished: the run state is done or stopped, on the
 #: project or on a parent (D-PM-25). They still take a task.
-_FINISHED_SQL = f"""
+_VIS_ORG = "CAST(:vis_org AS uuid)"
+
+#: The tenant of the session, for a reader that binds no ``:vis_org``. An
+#: unbound session reads NULL, and then the read of the tasks is empty too.
+SESSION_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+
+def _finished_sql(org: str) -> str:
+    """*org* is one of the two constants above, never a value of a request."""
+    return f"""
 WITH RECURSIVE finished AS (
     SELECT id FROM pm_projects
-    WHERE organization_id = CAST(:vis_org AS uuid) AND status IN ({_FINISHED_LITERAL})
+    WHERE organization_id = {org} AND status IN ({_FINISHED_LITERAL})
     UNION
     SELECT c.id FROM pm_projects c
     JOIN finished f ON c.parent_project_id = f.id
-    WHERE c.organization_id = CAST(:vis_org AS uuid)
+    WHERE c.organization_id = {org}
 )
 SELECT id FROM finished
 """
 
+
+_FINISHED_SQL = _finished_sql(_VIS_ORG)
+
 _CLOSING_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
 
 
-def on_lists_clause(alias: str = "t") -> str:
+def on_lists_clause(alias: str = "t", *, org: str = _VIS_ORG) -> str:
     """The task ``alias`` belongs on a member's list, as far as its project goes.
 
     THE one clause of ``project_management_app.md`` §9.8.5 (owner ruling,
@@ -2811,12 +2823,13 @@ def on_lists_clause(alias: str = "t") -> str:
     The set form of :data:`_FINISHED_SQL`, and not a walk for each task: the
     set is read one time for the query. ``pm_projects.id`` is never NULL, so
     ``NOT IN`` is safe. The clause needs no join, and it binds ``:vis_org``.
+    A reader with no such bind passes ``org=SESSION_ORG``.
     An unknown category reads as open.
 
     Fence: ``tests/unit/test_finished_project_lists_r8.py``.
     """
     return (
-        f"({alias}.project_id NOT IN ({_FINISHED_SQL})"
+        f"({alias}.project_id NOT IN ({_finished_sql(org)})"
         f" OR EXISTS (SELECT 1 FROM pm_task_statuses fs"
         f" WHERE fs.id = {alias}.status_id AND fs.category IN ({_CLOSING_LITERAL})))"
     )
@@ -2865,9 +2878,11 @@ async def finished_home(
 
     ⚠️ **A hidden project is never named.** A member can hold a grant on a
     project and none on its parent. When one finished project of the path is
-    hidden, ``name`` is the task's own project (None when that one is hidden
-    too) and ``reopen`` is empty, because this member cannot bring the task
-    back. That tells one bit, as ``company_task_homes`` does.
+    hidden, ``reopen`` is empty, because this member cannot bring the task
+    back. When the NEAREST one is hidden, ``state`` is None, and ``name`` is
+    the task's own project (None when that one is hidden too). That project is
+    not finished itself, so the answer must not say that it is. This tells one
+    bit, as ``company_task_homes`` does.
     """
     ids = [str(i) for i in task_ids]
     if not ids:
@@ -2898,12 +2913,11 @@ async def finished_home(
     closed = [r for r in rows if getattr(r, "finished", False)]
     if not closed:
         return None
-    if all(r.seen for r in closed):
-        return {"name": closed[0].name, "state": closed[0].status,
-                "reopen": [r.id for r in closed]}
-    own = rows[0]
-    return {"name": own.name if own.seen else None, "state": closed[0].status,
-            "reopen": []}
+    near, own = closed[0], rows[0]
+    if near.seen:
+        return {"name": near.name, "state": near.status,
+                "reopen": [r.id for r in closed] if all(r.seen for r in closed) else []}
+    return {"name": own.name if own.seen else None, "state": None, "reopen": []}
 
 
 def company_home_clause(vis: Visibility, column: str = "id") -> str:

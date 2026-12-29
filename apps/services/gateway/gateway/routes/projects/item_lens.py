@@ -52,6 +52,7 @@ from gateway.routes.projects.core import (
     insert_row,
     load_default_status,
     now,
+    on_lists_clause,
     require_organization_of,
     resolve_organization_id,
     resolve_visibility_for,
@@ -213,7 +214,8 @@ SELECT id::text AS id, name, description, status, parent_project_id,
 #: applies. ⚠️ The caller's grant closure is composed onto it at call time
 #: (`Visibility.project_clause`), the way `people/dashboard.py::_totals`
 #: scopes the same count. Without it one member's PRIVATE tasks are counted
-#: into another member's roster card and prompt.
+#: into another member's roster card and prompt. Work of a finished project is
+#: nobody's load (§9.8.5a). The caller's ``vis.params`` bind ``:vis_org``.
 _ASSIGNEE_LOAD_SQL = (
     "SELECT lower(a.assignee) AS em, count(*) AS n"
     "  FROM pm_task_assignees a"
@@ -222,7 +224,7 @@ _ASSIGNEE_LOAD_SQL = (
     " WHERE t.archived_at IS NULL"
     "   AND s.category NOT IN ("
     + ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
-    + ")"
+    + ") AND " + on_lists_clause("t")
 )
 
 _ONE_ITEM = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)"

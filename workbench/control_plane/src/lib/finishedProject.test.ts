@@ -48,9 +48,15 @@ describe("the message of an add", () => {
   });
 
   it("names no project that the member cannot see", () => {
-    expect(addedNotice({ name: null, state: "done", reopen: [] })).toBe(
-      "This project is done, so this task shows only there.",
+    expect(addedNotice({ name: null, state: null, reopen: [] })).toBe(
+      "This task shows only in its project.",
     );
+  });
+
+  it("does not call an active project done when a hidden parent is", () => {
+    const home = { name: "Open child", state: null, reopen: [] };
+    expect(addedNotice(home)).toBe("This task shows only in Open child.");
+    expect(addedNotice(home, 2)).toBe("These tasks show only in Open child.");
   });
 
   it("speaks of several tasks after a move or after several steps", () => {

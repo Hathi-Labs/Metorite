@@ -29,7 +29,8 @@ export interface FinishedAct {
 export interface FinishedHome {
   /** Null when the member cannot see the project. */
   name: string | null;
-  state: string;
+  /** Null when `name` is not finished itself: a parent that is hidden is. */
+  state: string | null;
   /** The finished projects to reopen. Empty when one is hidden. */
   reopen: string[];
 }
@@ -48,6 +49,11 @@ export function finishedReceipt(name: string, state: string, openTasks: number):
  * the one who adds: the task is on nobody's list until the project reopens.
  */
 export function addedNotice(home: FinishedHome, count = 1): string {
+  // Do not say that the project is done, because it is not. Say no more: the
+  // reason is a project that this member cannot see.
+  if (!home.state) {
+    return `${count === 1 ? "This task shows" : "These tasks show"} only in ${home.name ?? "its project"}.`;
+  }
   const what = count === 1 ? "this task shows" : "these tasks show";
   return `${home.name ?? "This project"} is ${word(home.state)}, so ${what} only there.`;
 }

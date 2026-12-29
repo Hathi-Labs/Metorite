@@ -53,6 +53,7 @@ from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
     ACTOR_VIA,
     CLOSING_CATEGORIES,
+    SESSION_ORG,
     ListResponse,
     Page,
     TaskModel,
@@ -3018,6 +3019,9 @@ async def member_contexts(
             "JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE lower(p.member_email) = :who AND p.context IS NOT NULL "
             "  AND t.archived_at IS NULL "
+            # Work of a finished project is on no list, so it is no evidence of
+            # a context in use (§9.8.5a). This read binds no ``:vis_org``.
+            f" AND {on_lists_clause('t', org=SESSION_ORG)} "
             + (f"{reach[0]} " if reach[0] else "")
             + "GROUP BY p.context ORDER BY count(*) DESC, p.context"
         ),

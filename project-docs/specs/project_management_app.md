@@ -4295,18 +4295,36 @@ reopened project gives each task back, with its star, its lane and its plan.
 > **Done when:**
 > * An open task below a finished project is not in these places: My tasks, To sort, Waiting on
 >   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
+> * The load of a person holds no such task: the person panel, People search, the assignee picker
+>   and the roster of the clarify prompt. The contexts of a member follow the same rule.
 > * A finished task stays in the Done view. The archive view and the read of one task do not change.
 > * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
 >   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
 >   "Website redesign is done." and it has "Undo".
-> * The count holds only the tasks that this member can see. Undo restores the state before the act.
+> * The count holds only the tasks that this member can see. It includes a task with no assignee.
+>   Undo restores the state before the act.
+> * A stopped project below an active one takes only its own tasks and the tasks below it. The
+>   tasks of the parent and of its other projects stay on the lists.
 > * The project shows a line that starts with "Not finished" while it has open tasks.
 > * An add or a move into a finished project works. The message then offers "Reopen project".
 >   A reopen sets the state `active`.
+> * When only a hidden parent is finished, the message says "This task shows only in Open child."
+>   It does not say why, and it offers no "Reopen project".
 > * The task events in a connected calendar go away, and they come back with a reopen.
 
-**These readers do not compose the clause.** A project board, a report about the past, the
-agent-run machinery and the reminders that a member set by hand.
+**These readers do not compose the clause, each for a reason.**
+
+* A project board and the read of one task. They show the project, and not a person's work.
+* The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
+  channel. They use `reportable_with_ancestors_clause`, which leaves finished projects out.
+* The unassigned tasks of the People suggestions. They are no person's work.
+* The people who wait for access to a project (`member_switch.py`). The read covers all open
+  tasks of one tree.
+* The agent-run machinery, and the reminders that a member set by hand.
+
+**The notice "assigned you" does not change.** An old notice stays in the notification list and
+on My Day after the project is finished. An assignment in a finished project still sends a new
+notice.
 
 **Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
 

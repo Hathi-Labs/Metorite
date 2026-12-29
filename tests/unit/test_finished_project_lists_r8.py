@@ -15,13 +15,19 @@ A's address onto a task of a finished project of their own.
   finished task of A, a task with no assignee, and a filed task. ``sub`` holds
   one task of A.
 * ``space`` > ``paused`` (on hold) and ``queued``: one task of A each.
-* ``space`` > ``hush`` (B only) > ``open_child`` (all). A cannot see ``hush``.
+* ``space`` > ``hush`` (B only) > ``open_child`` (all) > ``vault``. A cannot see
+  ``hush``. ``vault`` is sealed, so A cannot see its open task of B.
 
 **The mutations (R7).** Commit before each.
 
 * M1. ``core.on_lists_clause`` returns ``TRUE``. The tests of the lists go red.
 * M2. ``_FINISHED_SQL`` drops its recursive arm. ``test_a_parent_*`` goes red.
 * M3. ``item_lens.fetch_item`` drops ``finished=True``. ``test_one_task_*``.
+* M4. ``open_tasks_leaving`` drops ``task_visibility_clause``. ``test_the_count_says_*``.
+* M5. ``compute_load`` drops the clause. ``test_the_load_of_a_person_*``.
+* M6. ``item_lens._ASSIGNEE_LOAD_SQL`` drops the clause. The same test.
+* M7. ``personal.member_contexts`` drops the clause. ``test_the_contexts_*``.
+* M8. ``finished_home`` gives a hidden parent's state. ``test_a_hidden_parent_*``.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 """
@@ -78,11 +84,15 @@ def _seed_nodes(s: _Seeder) -> SimpleNamespace:
     private = _board(s, "Private space", by=B, grant_to=B)
     web = below("Website redesign", space.id)
     hush = below("Hush", private.id)
+    open_child = below("Open child", hush.id, grant_to="org")
+    vault = below("Vault", open_child.id)
+    s.one("UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:i AS uuid)"
+          " RETURNING id", i=vault.id)
     return SimpleNamespace(
         space=space, web=web, sub=below("Launch checklist", web.id),
         paused=below("Paused work", space.id), queued=below("Queued work", space.id),
         empty=below("Old brochure", space.id), hush=hush,
-        open_child=below("Open child", hush.id, grant_to="org"),
+        open_child=open_child, vault=vault,
         own=_board(s, "Alice root", by=A, personal_owner=A, grant_to=A),
     )
 
@@ -143,6 +153,7 @@ def world():
     add("paused", n.paused, A)
     add("queued", n.queued, A)
     add("child", n.open_child, A, root=n.hush.id)
+    add("sealed", n.vault, B, root=n.hush.id)
     add("own", n.own, None, root=n.own.id)
     # A's block on `copy`. It ended an hour ago, so the planner calls it late.
     s.one("INSERT INTO pm_task_personal (task_id, member_email, disposition, context,"
@@ -226,6 +237,13 @@ def _gateway() -> FastAPI:
             return [r["id"] for r in got["rows"]]
         async with personal._tenant_session() as db:
             src = item_source()
+            if what == "load":
+                from gateway.routes.people.core import compute_load
+                roster = {r.em: r.n for r in await src.assignee_load(db, who)}
+                return {"person": (await compute_load(db, A))["open_tasks"],
+                        "roster": roster.get(A, 0)}
+            if what == "contexts":
+                return {r.context: int(r.total) for r in await personal.member_contexts(db, who)}
             if what == "day":
                 rows = await LENS_SOURCE.scheduled_today(
                     db, who, now - timedelta(days=1), now + timedelta(days=1))
@@ -313,10 +331,10 @@ async def test_the_lists_hold_the_open_work_of_an_active_project(armed):
     got = await _lists(armed, A)
     assert got["my tasks"] == WEB_A | REST_A | {"chased", "finished"}
     assert got["assigned"] == WEB_A | (REST_A - {"own"})
-    assert WEB_A <= got["inbox"] and got["waiting"] == {"chased"}
+    assert got["inbox"] >= WEB_A and got["waiting"] == {"chased"}
     for name in ("month", "blocks", "today", "due", "ahead", "day", "overdue", "calendar_out"):
         assert "copy" in got[name], name
-    assert got["thread"] == {"quotes"} and WEB_A <= got["open"]
+    assert got["thread"] == {"quotes"} and got["open"] >= WEB_A
     assert "photos" in (await _lists(armed, B))["my tasks"]
 
 
@@ -354,6 +372,29 @@ async def test_the_counts_of_the_overview_and_of_people_follow(armed):
     late2, tasks2, _load2 = await counts()
     assert late - late2 == 1
     assert tasks - tasks2 == len(WEB_A | {"chased"})
+
+
+@pytest.mark.parametrize("state", ["done", "stopped"])
+async def test_the_load_of_a_person_is_the_open_work_on_the_lists(armed, state):
+    """The person panel, People search and the assignee picker read
+    ``compute_load``. The clarify roster reads ``assignee_load``. Both follow
+    the work list of the person."""
+    mine = WEB_A | (REST_A - {"own"})  # `own` has no assignee
+    async def load() -> dict:
+        return await _call(armed, B, "GET", "/probe/load")
+
+    assert await load() == {"person": len(mine), "roster": len(mine)}
+    await _state(armed, armed.n.web, state)
+    left = len(mine - WEB_A)
+    assert await load() == {"person": left, "roster": left}
+    await _state(armed, armed.n.web, "active")
+    assert await load() == {"person": len(mine), "roster": len(mine)}
+
+
+async def test_the_contexts_of_a_member_follow_the_lists(armed):
+    assert await _call(armed, A, "GET", "/probe/contexts") == {"@desk": 1}
+    await _state(armed, armed.n.web, "done")
+    assert await _call(armed, A, "GET", "/probe/contexts") == {}
 
 
 async def test_a_reopen_brings_each_task_back_with_its_overlay(armed):
@@ -430,21 +471,12 @@ async def test_the_answer_of_the_act_holds_the_count_and_the_state_before(armed)
 
 
 async def test_the_count_says_nothing_of_a_task_the_member_cannot_see(armed):
-    """A holds ``open_child`` and not its parent. A task of B in a sub-project
-    that only B can see is not in A's count."""
-    n = armed.n
-    with armed.admin.begin() as c:
-        c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
-        c.execute(text("UPDATE pm_projects SET parent_project_id = CAST(:p AS uuid)"
-                       " WHERE id = CAST(:i AS uuid)"), {"p": n.open_child.id, "i": n.empty.id})
-    try:
-        body = await _state(armed, n.open_child, "done", who=A)
-        assert body["finished"]["open_tasks"] == 1
-    finally:
-        with armed.admin.begin() as c:
-            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
-            c.execute(text("UPDATE pm_projects SET parent_project_id = CAST(:p AS uuid)"
-                           " WHERE id = CAST(:i AS uuid)"), {"p": n.space.id, "i": n.empty.id})
+    """``open_child`` holds a task of A, and the sealed ``vault`` below it holds
+    an open task of B. A finishes ``open_child`` and sees a count of 1."""
+    tid = armed.t["sealed"]
+    await _call(armed, A, "GET", f"/projects/tasks/{tid}", want=404)
+    body = await _state(armed, armed.n.open_child, "done", who=A)
+    assert body["finished"]["open_tasks"] == 1
 
 
 async def test_an_add_names_the_finished_project_and_the_ones_to_reopen(armed):
@@ -478,9 +510,21 @@ async def test_a_hidden_parent_is_never_named(armed):
     assert "child" not in (await _lists(armed, A))["my tasks"]
     body = await _call(armed, A, "POST", "/projects/tasks", want=201,
                        json={"project_id": armed.n.open_child.id, "title": "New one"})
-    assert body["finished_project"] == {"name": "Open child", "state": "done", "reopen": []}
+    # "Open child" is active, so no state is given with its name.
+    assert body["finished_project"] == {"name": "Open child", "state": None, "reopen": []}
     assert "Hush" not in str(body)
     await _call(armed, A, "DELETE", f"/projects/tasks/{body['id']}")
+
+
+async def test_a_visible_finished_project_below_a_hidden_one_keeps_its_state(armed):
+    """The nearest finished project is visible, so the words are true of it. A
+    reopen of it alone brings nothing back, so none is offered."""
+    await _state(armed, armed.n.hush, "done")
+    await _state(armed, armed.n.open_child, "stopped", who=A)
+    body = await _call(armed, A, "POST", "/projects/tasks", want=201,
+                       json={"project_id": armed.n.open_child.id, "title": "New one"})
+    await _call(armed, A, "DELETE", f"/projects/tasks/{body['id']}")
+    assert body["finished_project"] == {"name": "Open child", "state": "stopped", "reopen": []}
 
 
 async def test_a_move_into_a_finished_project_says_so(armed):
