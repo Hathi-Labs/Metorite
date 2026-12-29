@@ -7,7 +7,7 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   approveKnowledge, createKnowledge, deleteKnowledge, deleteLearnedPattern,
   getAlwaysCopy, saveAlwaysCopy, type AlwaysCopyList, type AlwaysCopyRule,
@@ -20,16 +20,16 @@ import {
   upsertColdSender,
 } from "../../../lib/api";
 import {
-  AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
-  INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice,
-  settingsSaveBody, withInsightsChoice, withoutAutoRunChoice,
+  AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn, changedSettings,
+  INSIGHTS_DESCRIPTION, insightsRowShown, saveErrorText, saveInsightsChoice, saveUnconfirmed,
+  settingNames, settingsSaveBody, withInsightsChoice, withSettings,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
   dialogAfterSave, patchBody, saveSignature, settingsAfterSave, shownError, type SignatureSave,
 } from "../../../lib/signatureSave";
 import {
-  AssistantSettings, AssistantSettingsSave, ColdBlockerMode, ColdSender, DRAFT_CONFIDENCE_OPTIONS,
+  AssistantSettings, ColdBlockerMode, ColdSender, DRAFT_CONFIDENCE_OPTIONS,
   DraftConfidence, KnowledgeEntry, LearnedPattern,
   LearnedRulePattern, RuleGuidance, VoiceProfile, WEEKDAYS,
 } from "../../../lib/types";
@@ -294,6 +294,18 @@ export function InsightsCard({
   );
 }
 
+/** What the tab says about the saves of one mailbox. */
+interface SaveNotes {
+  busy: number;
+  saved: boolean;
+  error: string | null;
+  insightsBusy: boolean;
+  insightsError: string | null;
+}
+const NO_NOTES: SaveNotes = {
+  busy: 0, saved: false, error: null, insightsBusy: false, insightsError: null,
+};
+
 export function SettingsTab({
   accountId,
   mailbox = "",
@@ -308,9 +320,12 @@ export function SettingsTab({
 }) {
   const [settings, setSettings] = useState<AssistantSettings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  // Each mailbox has its own save line and its own switch state, so a save of
+  // one mailbox says nothing on another, and holds nothing there (task 6954).
+  const [notes, setNotes] = useState<Record<string, SaveNotes>>({});
   const [error, setError] = useState<string | null>(null);
+  // The number of the newest save of each setting of each mailbox.
+  const newest = useRef(new Map<string, number>());
   const [dialog, setDialog] = useState<
     | "followup"
     | "digest"
@@ -325,8 +340,15 @@ export function SettingsTab({
     | null
   >(null);
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
-  const [insightsBusy, setInsightsBusy] = useState(false);
-  const [insightsError, setInsightsError] = useState<string | null>(null);
+
+  const note = useCallback(
+    (id: string, change: (now: SaveNotes) => Partial<SaveNotes>) =>
+      setNotes((all) => {
+        const now = all[id] ?? NO_NOTES;
+        return { ...all, [id]: { ...now, ...change(now) } };
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (!accountId) return;
@@ -346,7 +368,8 @@ export function SettingsTab({
     }
     let cancelled = false;
     setLoading(true);
-    setInsightsError(null);
+    setError(null);
+    note(accountId, () => ({ error: null, saved: false, insightsError: null }));
     getAssistantSettings(accountId)
       .then((s) => !cancelled && setSettings(s))
       .catch((e) => !cancelled && setError(e.message || "Failed to load settings"))
@@ -354,26 +377,46 @@ export function SettingsTab({
     return () => {
       cancelled = true;
     };
-  }, [accountId]);
+  }, [accountId, note]);
 
-  // Persist the whole settings object. Toggles/selects persist immediately;
-  // the free-text cards rely on the bottom "Save settings" button.
+  // Toggles/selects and the dialogs persist at once. Each save names what it
+  // changes, and the server keeps each other setting (task 6954, D-EM-87).
   // Task 2305: the state never holds the Auto-run marker, and only the
   // Auto-run switch passes `autoRunChoice`. So only its save sends the marker.
-  const persist = async (next: AssistantSettingsSave, autoRunChoice = false) => {
-    setSettings(withoutAutoRunChoice(next));
-    setSaving(true);
-    setError(null);
-    setSaved(false);
+  // No queue: an answer changes only the settings that no newer save names.
+  const persist = async (
+    patch: Partial<AssistantSettings>,
+    autoRunChoice = false,
+    opened: AssistantSettings | null = settings,
+  ) => {
+    if (!opened) return;
+    const id = opened.account_id;
+    const names = settingNames(patch);
+    const mine = names.map((name) => {
+      const n = (newest.current.get(`${id} ${name}`) ?? 0) + 1;
+      newest.current.set(`${id} ${name}`, n);
+      return { name, n };
+    });
+    const still = () =>
+      mine.filter((m) => newest.current.get(`${id} ${m.name}`) === m.n).map((m) => m.name);
+    setSettings((now) => (now?.account_id === id ? patchBody(now, patch) : now));
+    note(id, (now) => ({ busy: now.busy + 1, saved: false, error: null }));
     try {
-      const res = await saveAssistantSettings(settingsSaveBody(next, autoRunChoice));
-      setSettings(withoutAutoRunChoice(res));
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      const res = await saveAssistantSettings(
+        settingsSaveBody(patchBody(opened, patch), autoRunChoice, names),
+      );
+      setSettings((now) => withSettings(now, res, still()));
+      note(id, () => ({ saved: true }));
+      setTimeout(() => note(id, () => ({ saved: false })), 2000);
     } catch (e) {
-      setError((e as Error).message || "Failed to save settings");
+      note(id, () => ({
+        error: saveErrorText(e, (e as Error).message || "Failed to save settings"),
+      }));
+      // The page shows what the server holds. With no read, the old value.
+      const held = await getAssistantSettings(id).catch(() => opened);
+      setSettings((now) => withSettings(now, held, still()));
     } finally {
-      setSaving(false);
+      note(id, (now) => ({ busy: now.busy - 1 }));
     }
   };
 
@@ -382,16 +425,17 @@ export function SettingsTab({
   const chooseInsights = async (on: boolean) => {
     if (!settings) return;
     const id = settings.account_id;
-    setInsightsBusy(true);
-    setInsightsError(null);
-    setSaved(false);
+    note(id, () => ({ insightsBusy: true, insightsError: null, saved: false }));
     const result = await saveInsightsChoice(settings, on, saveAssistantSettings);
     setSettings((now) => withInsightsChoice(now, id, result.enabled));
-    setInsightsBusy(false);
-    setInsightsError(result.error);
-    if (result.error) return;
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    note(id, () => ({ insightsBusy: false, insightsError: result.error }));
+    if (result.error) {
+      const held = await getAssistantSettings(id).catch(() => null);
+      if (held) setSettings((now) => withSettings(now, held, ["insights_enabled"]));
+      return;
+    }
+    note(id, () => ({ saved: true }));
+    setTimeout(() => note(id, () => ({ saved: false })), 2000);
   };
 
   if (!accountId) return <Empty>Select an account first.</Empty>;
@@ -401,12 +445,18 @@ export function SettingsTab({
   // Builds on the settings state, which holds the STORED signature, so a
   // toggle never sends a signature edit that did not save (WS-17 SG-1).
   // persist drops the Auto-run marker, so a toggle records no choice (task 2305).
-  const persistPatch = (p: Partial<AssistantSettings>) => persist(patchBody(s, p));
+  const persistPatch = (p: Partial<AssistantSettings>) => persist(p);
+  const here = notes[s.account_id] ?? NO_NOTES;
   // A signature save changes the state only on success. A refusal leaves the
   // stored signature in the state and on the card (signatureSave.ts).
   const persistSignature = async (signature: string): Promise<SignatureSave> => {
     const result = await saveSignature(s, signature, saveAssistantSettings);
     setSettings((now) => (now ? settingsAfterSave(now, result) : now));
+    // The server can hold a signature that it did not confirm.
+    if (!result.ok && saveUnconfirmed(result)) {
+      const held = await getAssistantSettings(s.account_id).catch(() => null);
+      if (held) setSettings((now) => withSettings(now, held, ["signature"]));
+    }
     return result;
   };
   // A layout signature is not in the settings row (SG-3b). So the card and the
@@ -582,15 +632,15 @@ export function SettingsTab({
             right={
               <Toggle
                 enabled={s.auto_run}
-                onChange={(v) => persist({ ...s, auto_run: v }, true)}
+                onChange={(v) => persist({ auto_run: v }, true)}
               />
             }
           />
           {insightsRowShown(s) && (
             <InsightsCard
               enabled={s.insights_enabled === true}
-              busy={insightsBusy}
-              error={insightsError}
+              busy={here.insightsBusy}
+              error={here.insightsError}
               onChange={(v) => void chooseInsights(v)}
             />
           )}
@@ -674,13 +724,15 @@ export function SettingsTab({
 
         {/* Each setting saves on its own (toggle / dialog) — show live status. */}
         <div className="flex items-center gap-2 pb-2 h-5">
-          {(saving || insightsBusy) && (
+          {(here.busy > 0 || here.insightsBusy) && (
             <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <Icon name="Loader2" className="animate-spin" size={12} /> Saving…
             </span>
           )}
-          {saved && <span className="text-[11px] text-emerald-400">Saved ✓</span>}
-          {error && <span className="text-[11px] text-destructive">{error}</span>}
+          {here.saved && <span className="text-[11px] text-emerald-400">Saved ✓</span>}
+          {(here.error ?? error) && (
+            <span className="text-[11px] text-destructive">{here.error ?? error}</span>
+          )}
         </div>
       </div>
 
@@ -696,8 +748,8 @@ export function SettingsTab({
       {dialog === "followup" && (
         <FollowUpDialog
           settings={s}
-          onSave={(next) => {
-            persist(next);
+          onSave={(patch, opened) => {
+            persist(patch, false, opened);
             setDialog(null);
           }}
           onClose={() => setDialog(null)}
@@ -707,15 +759,21 @@ export function SettingsTab({
         <DigestSettingsDialog
           accountId={accountId}
           onClose={() => setDialog(null)}
-          onSaved={(next) => setSettings(next)}
+          onSaved={(next, changed) => setSettings((now) => withSettings(now, next, changed))}
         />
       )}
       {dialog === "writingstyle" && (
         <WritingStyleDialog
           settings={s}
           accountId={accountId}
-          onSave={(next) => {
-            persist(next);
+          onStored={(writing_style) => setSettings((now) =>
+            now?.account_id === s.account_id ? { ...now, writing_style } : now)}
+          onUnconfirmed={async () => {
+            const held = await getAssistantSettings(s.account_id).catch(() => null);
+            if (held) setSettings((now) => withSettings(now, held, ["writing_style"]));
+          }}
+          onSave={(patch, opened) => {
+            persist(patch, false, opened);
             setDialog(null);
           }}
           onClose={() => setDialog(null)}
@@ -739,8 +797,8 @@ export function SettingsTab({
       {dialog === "personal" && (
         <PersonalInstructionsDialog
           settings={s}
-          onSave={(next) => {
-            persist(next);
+          onSave={(patch, opened) => {
+            persist(patch, false, opened);
             setDialog(null);
           }}
           onClose={() => setDialog(null)}
@@ -834,22 +892,36 @@ function EditBtn({
 function WritingStyleDialog({
   settings,
   accountId,
+  onStored,
+  onUnconfirmed,
   onSave,
   onClose,
 }: {
   settings: AssistantSettings;
   accountId: string;
-  onSave: (next: AssistantSettings) => void;
+  /** "Generate" stored this style on the server, with no Save. */
+  onStored: (writingStyle: string) => void;
+  /** "Generate" gave no clear answer, so the server may hold a new style. */
+  onUnconfirmed: () => void;
+  onSave: (patch: Partial<AssistantSettings>, opened: AssistantSettings) => void;
   onClose: () => void;
 }) {
+  // What the server holds, as far as this dialog knows.
+  const [opened, setOpened] = useState(settings);
   const [draft, setDraft] = useState(settings);
+  const [lost, setLost] = useState(false);
+  const save = () => {
+    const patch = changedSettings(opened, draft);
+    // The server may hold another style, so a save always names this one.
+    onSave(lost ? { ...patch, writing_style: draft.writing_style } : patch, opened);
+  };
   return (
     <Modal
       title="Writing style"
       description="Define your tone and style — used to draft replies in your voice."
       onClose={onClose}
       footer={
-        <Button layout="flex items-center" onClick={() => onSave(draft)} className="ml-auto">
+        <Button layout="flex items-center" onClick={save} className="ml-auto">
           <Icon name="Check" size={13} /> Save
         </Button>
       }
@@ -863,7 +935,15 @@ function WritingStyleDialog({
       />
       <WritingStyleGenerator
         accountId={accountId}
-        onGenerated={(ws) => setDraft({ ...draft, writing_style: ws })}
+        onGenerated={(writing_style) => {
+          setOpened((o) => ({ ...o, writing_style }));
+          setDraft((d) => ({ ...d, writing_style }));
+          onStored(writing_style);
+        }}
+        onLost={() => {
+          setLost(true);
+          onUnconfirmed();
+        }}
       />
     </Modal>
   );
@@ -875,9 +955,10 @@ function PersonalInstructionsDialog({
   onClose,
 }: {
   settings: AssistantSettings;
-  onSave: (next: AssistantSettings) => void;
+  onSave: (patch: Partial<AssistantSettings>, opened: AssistantSettings) => void;
   onClose: () => void;
 }) {
+  const [opened] = useState(settings);
   const [draft, setDraft] = useState(settings);
   return (
     <Modal
@@ -885,7 +966,7 @@ function PersonalInstructionsDialog({
       description="Tell the AI about yourself and how you'd like it to handle your emails."
       onClose={onClose}
       footer={
-        <Button layout="flex items-center" onClick={() => onSave(draft)} className="ml-auto">
+        <Button layout="flex items-center" onClick={() => onSave(changedSettings(opened, draft), opened)} className="ml-auto">
           <Icon name="Check" size={13} /> Save
         </Button>
       }
@@ -1063,9 +1144,10 @@ function FollowUpDialog({
   onClose,
 }: {
   settings: AssistantSettings;
-  onSave: (next: AssistantSettings) => void;
+  onSave: (patch: Partial<AssistantSettings>, opened: AssistantSettings) => void;
   onClose: () => void;
 }) {
+  const [opened] = useState(settings);
   const [draft, setDraft] = useState(settings);
   const [scanning, setScanning] = useState(false);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
@@ -1104,7 +1186,7 @@ function FollowUpDialog({
             {scanning ? <Icon name="Loader2" className="animate-spin" size={13} /> : <Icon name="RefreshCcw" size={13} />}
             Find follow-ups now
           </button>
-          <Button layout="flex items-center" onClick={() => onSave(draft)} className="ml-auto">
+          <Button layout="flex items-center" onClick={() => onSave(changedSettings(opened, draft), opened)} className="ml-auto">
             <Icon name="Check" size={13} /> Save
           </Button>
         </>
@@ -1166,9 +1248,12 @@ function FollowUpDialog({
 function WritingStyleGenerator({
   accountId,
   onGenerated,
+  onLost,
 }: {
   accountId: string;
   onGenerated: (style: string) => void;
+  /** The answer had no status or was a 5xx. */
+  onLost: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1180,6 +1265,7 @@ function WritingStyleGenerator({
       const res = await generateWritingStyle(accountId);
       onGenerated(res.writing_style);
     } catch (e) {
+      if (saveUnconfirmed(e)) onLost();
       setErr((e as Error).message || "Could not analyze your sent mail.");
     } finally {
       setBusy(false);
