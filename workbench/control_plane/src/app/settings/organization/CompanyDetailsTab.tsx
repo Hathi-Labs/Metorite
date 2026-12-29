@@ -390,7 +390,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
       ref={form}
       noValidate
       tabIndex={-1}
-      className="flex max-w-3xl flex-col gap-4 outline-none"
+      className="flex max-w-3xl flex-col gap-4 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onSubmit={(e) => {
         e.preventDefault();
         if (dirty && !conflict && !state.saving) save();
