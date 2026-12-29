@@ -296,6 +296,10 @@ export interface CaptureDates {
   isHardDate?: boolean;
   /** PF-3 — what the member did with the guess of a capture line. The gateway logs it. */
   filed?: import("./captureLine").Filed;
+  /** PF-3c — the list of My tasks that takes the task. Without it, the task is a capture. */
+  disposition?: import("@/app/projects/lib/myTasks").MyTaskAdd["disposition"];
+  /** The shared start date, `YYYY-MM-DD`. */
+  startDate?: string;
 }
 
 export async function apiCapture(
