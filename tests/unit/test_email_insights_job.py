@@ -49,6 +49,9 @@ R7 fences named here:
 * ``email-insights-job-slow-file`` (R8, WS-MIQ MIQ-9r, task 6910): a file that
   the reader could not finish makes the mail wait with no try. After 24 hours it
   costs its own facts only, and ``gave_up`` counts the mail.
+* ``email-insights-job-waited`` (R8, WS-MIQ MIQ-9t, task 6916): a new mail whose
+  clock of 24 hours is over gets 2 places of a batch, so a large backlog does not
+  hold it back. Each other mail keeps its order.
 * ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
   waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
   the real fill of the sync.
@@ -4538,3 +4541,343 @@ class TestAFileThatTheReaderCouldNotFinish:
         assert "INV-" not in said and "secret" not in said and "a.txt" not in said
         assert "password" not in said and "too long" not in said
         assert self._refs(r) == ["INV-204"]
+
+
+@_DB_GATE
+class TestAMailThatWaitedBehindABacklog:
+    """``email-insights-job-waited`` (WS-MIQ MIQ-9t, task 6916). The numbers are the
+    acceptance points of MIQ-9t in ``mail_intelligence.md`` §5.1a."""
+
+    _SLOW = TestAFileThatTheReaderCouldNotFinish._SLOW
+    w = TestTheStoredText.w
+    r = TestAFileThatTheReaderCouldNotFinish.r
+    _flag = staticmethod(TestTheStoredText._flag)
+    _add_file = staticmethod(TestTheStoredText._add_file)
+    _run = staticmethod(TestTheStoredText._run)
+    _refs = staticmethod(TestTheStoredText._refs)
+    _tried = staticmethod(TestTheStoredText._tried)
+    _count = staticmethod(TestALateFile._count)
+    _sql = staticmethod(TestALateFile._sql)
+    _many = TestALateFile._many
+    _mail = TestAFileThatTheReaderCouldNotFinish._mail
+    _slow_file = TestAFileThatTheReaderCouldNotFinish._slow_file
+    _state = TestAFileThatTheReaderCouldNotFinish._state
+
+    @pytest.fixture
+    def m(self, w, monkeypatch):
+        """*w* with a screen that finds no finance. So each mail costs one screen,
+        and ``w.model.screens`` is the order of the batch."""
+        self._flag(monkeypatch, "")
+        monkeypatch.setattr(job, "_waited_faults", {}, raising=False)
+        w.model = Model(monkeypatch, screen=frozenset())
+        return w
+
+    @staticmethod
+    def _hour() -> None:
+        """One hour goes by for each mail that left its place."""
+        for key in getattr(job, "_waited_faults", {}):
+            job._waited_faults[key] -= job.FAULT_PAUSE_SECONDS + 1
+
+    @staticmethod
+    def _http(status: int) -> Exception:
+        exc = Exception("http")
+        exc.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        return exc
+
+    @staticmethod
+    def _read(w) -> list[str]:
+        """The mails that the job read since the last call, in their order."""
+        ids = [s["message_id"] for s in w.model.screens]
+        w.model.screens.clear()
+        return ids
+
+    def _waited(self, w, n: int, *, hours: int = 25, **kw: Any) -> list[str]:
+        """*n* new mails with a clock of *hours* and more, the oldest clock first.
+        ⚠️ The oldest clock is on the NEWEST mail, so the date gives another order."""
+        kw = {"age": timedelta(days=3), **kw}
+        mids = self._many(w, n, late=False, **kw)[::-1]
+        for i, mid in enumerate(mids):
+            _age_busy(w.p.admin_engine, mid, hours + n - 1 - i)
+        return mids
+
+    async def test_a_large_backlog_does_not_hold_it_back(self, m):
+        """1 and 11: 12 older mails are not read, and the mail gets its place."""
+        old = self._many(m, 12, late=False)
+        [mid] = self._waited(m, 1)
+        stats = await self._run(m)
+        assert self._read(m) == [*old[:9], mid]
+        assert (stats.read, stats.late) == (10, 0)
+        assert _row(m.p.admin_engine, mid).insights_at is not None
+        [line] = [kw for name, kw in m.log if name == "email.insights.batch"]
+        assert line["waited"] == 1 and mid not in repr(line)
+
+    async def test_neither_side_stops_the_other(self, m):
+        """2: two places of each batch, the oldest clock first."""
+        old, waited = self._many(m, 20, late=False), self._waited(m, 12)
+        for n in (0, 1):
+            stats = await self._run(m)
+            assert self._read(m) == [*old[8 * n:8 * n + 8], *waited[2 * n:2 * n + 2]]
+            assert (stats.read, stats.fields()["waited"]) == (10, 2)
+        # 4 new mails are left. The free places go to the mails that wait.
+        stats = await self._run(m)
+        got = self._read(m)
+        assert got[:4] == old[16:] and got[-2:] == waited[4:6]
+        assert len(set(got)) == 10 and set(got[4:]) <= set(waited[4:])
+        assert stats.fields()["waited"] == 6
+
+    async def test_a_clock_that_runs_gives_no_place(self, m):
+        """3 and 5: the batch is the one of before, in the same order."""
+        recent = self._many(m, 2, late=False, age=timedelta(hours=2))[::-1]
+        old = self._many(m, 12, late=False)
+        [mid] = self._waited(m, 1, hours=job.BUSY_LIMIT_HOURS - 1)
+        stats = await self._run(m)
+        assert self._read(m) == [*recent, *old[:8]] and stats.fields()["waited"] == 0
+        assert await self._run(m) and self._read(m) == [*old[8:], mid]
+
+    async def test_a_slow_file_behind_a_backlog_is_closed(self, r):
+        """4: the promise of MIQ-9r holds with a backlog in front of the mail."""
+        self._many(r, 12, late=False, body="Hello.")
+        mid, fid, _ = self._mail(r)
+        self._sql(r, "UPDATE email_messages SET received_at = now() - interval '3 days' "
+                     "WHERE id = CAST(:m AS uuid)", m=mid)
+        _age_busy(r.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+        assert await self._count(r) == (13, 0)
+        stats = await self._run(r)
+        assert (stats.read, stats.drops["files_slow"], r.fetched) == (10, 1, [fid])
+        assert self._refs(r) == ["INV-204"] and self._state(r, mid) == (True, 3, False)
+        assert await self._count(r) == (3, 1)
+
+    @pytest.mark.parametrize(("new", "waited", "late", "read"), [
+        (12, 2, 2, (6, 2, 2)), (12, 4, 0, (8, 2, 0)), (12, 0, 4, (8, 0, 2)),
+        (5, 6, 2, (5, 3, 2)), (3, 2, 1, (3, 2, 1)), (0, 12, 2, (0, 8, 2)),
+        (7, 1, 3, (7, 1, 2)), (8, 1, 2, (7, 1, 2))])
+    async def test_three_kinds_share_one_batch(self, m, new, waited, late, read):
+        """5 and 6: an unused place goes to another kind, and no mail comes twice."""
+        news = self._many(m, new, late=False)
+        waits = self._waited(m, waited)
+        lates = self._many(m, late, late=True, age=timedelta(days=2))
+        stats = await self._run(m)
+        got = self._read(m)
+        assert len(got) == len(set(got)) == stats.read == sum(read)
+        assert tuple(len(set(got) & set(kind)) for kind in (news, waits, lates)) == read
+        assert (stats.fields()["waited"], stats.late) == read[1:]
+        assert got[:read[0]] == news[:read[0]]
+        # The oldest clocks are in, and the late mail comes last.
+        assert set(waits[:2]) <= set(got) and set(got[len(got) - read[2]:]) <= set(lates)
+
+    async def test_a_mail_that_both_reads_find_comes_once(self, m):
+        """6: here the oldest clock is on the OLDEST mail, so the order of new mail
+        and the third read start with the same mails."""
+        mids = self._waited(m, 12)
+        for i, mid in enumerate(mids[::-1]):
+            _age_busy(m.p.admin_engine, mid, 60 - i)
+        stats = await self._run(m)
+        assert self._read(m) == [*mids[::-1][2:10], *mids[::-1][:2]]
+        assert stats.read == stats.fields()["waited"] == 10
+
+    async def test_a_small_batch_reads_new_mail_first(self, m):
+        """7: and the late mail keeps its places before this kind."""
+        old, waited = self._many(m, 3, late=False), self._waited(m, 3)
+        late = self._many(m, 4, late=True, age=timedelta(days=2))
+        async with _as_app(m.p, m.p.org_a):
+            for limit, want in ((1, old[:1]), (3, [old[1], *late[:2]]),
+                                (4, [old[2], waited[0], *late[2:]])):
+                await job.run_batch(m.box.aid, limit=limit, backlog=True)
+                assert self._read(m) == want
+            for mid in waited[:0:-1]:  # One place, and no new mail: the order by date.
+                await job.run_batch(m.box.aid, limit=1, backlog=True)
+                assert self._read(m) == [mid]
+
+    @pytest.mark.parametrize("used", [60, None])
+    async def test_the_half_of_the_daily_calls_holds(self, m, monkeypatch, used):
+        """8: and also when nobody knows the count."""
+        recent = self._many(m, 12, late=False, age=timedelta(hours=2))[::-1]
+        [mid] = self._waited(m, 1)
+
+        async def _calls(_aid):
+            return calls[0]
+        monkeypatch.setattr(llm_cap, "calls_today", _calls)
+        calls = [used]
+        await self._run(m)
+        assert self._read(m) == recent[:10]
+        await self._run(m)
+        assert self._read(m) == recent[10:]
+        calls = [0]
+        await self._run(m)
+        assert self._read(m) == [mid]
+
+    @pytest.mark.parametrize("why", ["junk", "mailbox", "skip-ids", "no-text", "tries"])
+    async def test_the_rules_of_new_mail_hold(self, m, why):
+        """9: such a mail gets no place."""
+        old = self._many(m, 12, late=False)
+        kw = {"junk": {"folder": "junk"}, "no-text": {"body": ""}}.get(why, {})
+        [mid] = self._waited(m, 1, **kw)
+        if why == "mailbox":  # Of the same organization, so no row rule hides it.
+            other = _box(m.p, m.p.org_a, m.tag)
+            self._sql(m, "UPDATE email_messages SET account_id = CAST(:a AS uuid) "
+                         "WHERE id = CAST(:m AS uuid)", a=other.aid, m=mid)
+        elif why == "tries":
+            self._tried(m, mid, job.MAX_TRIES)
+        skip = frozenset({mid} if why == "skip-ids" else ())
+        async with _as_app(m.p, m.p.org_a):
+            stats = await job.run_batch(m.box.aid, backlog=True, skip_ids=skip)
+        assert self._read(m) == old[:10] and stats.fields()["waited"] == 0
+        assert _row(m.p.admin_engine, mid).insights_at is None
+
+    @pytest.mark.parametrize("when", ["before", "during", "unread"])
+    async def test_the_choice_off_stops_it(self, m, monkeypatch, when):
+        """12 (task 6933): OFF, or a choice that nobody can read. The mail keeps its
+        clock and its tries, and a later ON reads it."""
+        old = self._many(m, 12, late=False)
+        [mid] = self._waited(m, 1)
+        clock = _busy_since(m.p.admin_engine, mid)
+        real, opted, seen = job.insights_screen.screen, job._opted_in, []
+
+        async def _screen(*a, **k):
+            answer = await real(*a, **k)
+            seen.append(1)
+            if when == "during" and len(seen) == 9:  # The last new mail of the batch.
+                _choose(m.p.admin_engine, org=m.p.org_a, aid=m.box.aid, on=False)
+            return answer
+
+        async def _opted(*a):
+            if when == "unread" and len(seen) == 9:
+                raise RuntimeError("the database went away")
+            return await opted(*a)
+        with monkeypatch.context() as patch:
+            patch.setattr(job.insights_screen, "screen", _screen)
+            patch.setattr(job, "_opted_in", _opted)
+            if when == "before":
+                _choose(m.p.admin_engine, org=m.p.org_a, aid=m.box.aid, on=False)
+            stats = await self._run(m)
+        assert stats.stopped == ("choice_unread" if when == "unread" else "opted_out")
+        assert self._read(m) == ([] if when == "before" else old[:9])
+        row = _row(m.p.admin_engine, mid)
+        assert (row.insights_at, row.insights_tries) == (None, 0)
+        assert _busy_since(m.p.admin_engine, mid) == clock
+        self._sql(m, "UPDATE email_assistant_settings SET insights_enabled = true "
+                     "WHERE account_id = CAST(:a AS uuid)", a=m.box.aid)
+        await self._run(m)
+        assert mid in self._read(m)
+
+    @pytest.mark.parametrize("status", [401, 403, 429])
+    async def test_a_file_fault_with_no_clock_leaves_its_place(self, m, monkeypatch, status):
+        """13: such a fault adds no try and keeps the clock. The mail leaves its place
+        for one hour, so the third mail is read."""
+        old, waited = self._many(m, 46, late=False), self._waited(m, 3)
+        bad = [self._add_file(m, mid) for mid in waited[:2]]
+        answers, broken = att_mod._bytes_of_row, [True]
+
+        async def _refuses(db, row, **kw):
+            got = await answers(db, row, **kw)
+            if broken[0]:
+                raise self._http(status)
+            return got
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _refuses)
+        clocks = [_busy_since(m.p.admin_engine, mid) for mid in waited[:2]]
+        stats = await self._run(m)
+        assert (stats.busy, stats.stopped, m.fetched) == (2, None, bad)
+        assert self._read(m) == old[:8]
+        await self._run(m)
+        assert self._read(m) == [*old[8:17], waited[2]] and m.fetched == bad
+        await self._run(m)
+        assert self._read(m) == old[17:27] and m.fetched == bad
+        self._hour()  # The two come back, and the provider still refuses.
+        assert (await self._run(m)).busy == 2 and m.fetched == bad * 2
+        for mid, clock in zip(waited[:2], clocks, strict=True):
+            assert _row(m.p.admin_engine, mid).insights_tries == 0
+            assert _busy_since(m.p.admin_engine, mid) == clock
+        self._read(m)
+        self._hour()
+        broken[0] = False
+        await self._run(m)
+        assert self._read(m)[-2:] == waited[:2] and job._waited_faults == {}
+
+    @pytest.mark.parametrize("status", [402, 403, 429])
+    async def test_a_refusal_of_stage_2_pays_one_screen_each_hour(self, m, monkeypatch, status):
+        """14: the screen is paid before the refusal. So the same mail must not come
+        back in each cycle."""
+        from acb_llm.routed import RoutedRefusal
+
+        self._many(m, 60, late=False, body="Hello.")
+        waited = self._waited(m, 3, body="Refused.")
+        m.model.screen_answer = frozenset({"finance"})
+        real, refused = email_core._llm_json, []
+
+        async def _llm(name, messages, **kw):
+            if "Refused." in messages[-1]["content"]:
+                refused.append(1)
+                raise RoutedRefusal(status, "x")
+            return await real(name, messages, **kw)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+
+        def _rounds() -> list[int]:
+            got = [s["message_id"] for s in m.model.screens]
+            return [got.count(mid) for mid in waited]
+        for want in ([1, 1, 0], [1, 1, 1], [1, 1, 1], [1, 1, 1]):
+            await self._run(m)
+            assert _rounds() == want and len(refused) == sum(want)
+        self._hour()
+        await self._run(m)
+        assert _rounds() == [2, 2, 1] and len(refused) == 5
+        assert all(_row(m.p.admin_engine, mid).insights_tries == 0 for mid in waited)
+
+    @pytest.mark.parametrize("why", ["screen", "no-call", "reader"])
+    async def test_a_fault_of_the_organization_keeps_the_places(self, m, monkeypatch, why):
+        """15: with no credits, a cool-down or no free reader, the mail had no turn. So
+        nobody leaves a place, and the next batch reads the same mails."""
+        self._many(m, 24, late=False)
+        waited = self._waited(m, 3)
+        with monkeypatch.context() as patch:
+            if why == "reader":
+                for mid in waited:
+                    self._add_file(m, mid)
+
+                async def _busy(*_a, **_k):
+                    return attachment_tools._BUSY
+                patch.setattr(attachment_tools, "parse_bounded", _busy)
+            else:
+                m.model.screen_answer = None
+                patch.setattr(decide_features, "last_no_answer",
+                              lambda: "HTTP 402" if why == "screen" else "cooldown")
+            assert (await self._run(m)).busy == (2 if why == "reader" else 10)
+            assert job._waited_faults == {}
+        m.model.screen_answer = frozenset()
+        self._read(m)
+        await self._run(m)
+        assert self._read(m)[-2:] == waited[:2]
+
+    @pytest.mark.parametrize("hours", [25, 23])
+    async def test_the_order_of_new_mail_does_not_change(self, m, monkeypatch, hours):
+        """16: when each pending mail fits in the batch, the job reads it in each cycle,
+        as before. A mail whose clock still runs has no place to leave."""
+        old = self._many(m, 2, late=False)
+        [mid] = self._waited(m, 1, hours=hours)
+        fid = self._add_file(m, mid)
+
+        async def _refuses(_db, row, **_kw):
+            m.fetched.append(str(row.id))
+            raise self._http(403)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _refuses)
+        for n in (1, 2, 3):
+            await self._run(m)
+            assert m.fetched == [fid] * n
+        assert self._read(m) == old
+        assert list(job._waited_faults) == ([(m.box.aid, mid)] if hours == 25 else [])
+
+
+def test_the_waited_faults_of_the_process(monkeypatch):
+    """``email-insights-job-waited``, with no database: the key, the hour, the bound."""
+    monkeypatch.setattr(job, "_waited_faults", {})
+    for n in range(999):
+        job._leave_place("a", str(n))
+    job._leave_place("a", "0")  # A new fault of an old mail.
+    job._leave_place("b", "b1")
+    job._leave_place("b", "b2")
+    assert len(job._waited_faults) == 1_000
+    assert ("a", "1") not in job._waited_faults and ("a", "0") in job._waited_faults
+    assert job._left_places("b") == {"b1", "b2"} and "b1" not in job._left_places("a")
+    job._waited_faults["b", "b1"] -= job.FAULT_PAUSE_SECONDS - 60
+    assert job._left_places("b") == {"b1", "b2"}
+    job._waited_faults["b", "b1"] -= 61
+    assert job._left_places("b") == {"b2"}

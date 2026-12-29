@@ -103,7 +103,7 @@ LIST = "list"
 TOTAL = "total"
 #: It changes or uses a thing that each customer shares. 403.
 GLOBAL = "global"
-#: The own session and the own window of the caller. It lets the person in.
+#: The own session, window and passkeys of the caller. It lets the person in.
 SELF = "self"
 #: It holds no word and no number of a customer. It lets the person in, so the
 #: row says why.
@@ -161,6 +161,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    # Task 711: the sign-ins that found no customer. VIEWER, because the person
+    # who answers "I cannot sign in" needs it. An address, a box and two times.
+    # ⚠️ It names no customer, so it is global: a person with assigned customers gets 403.
+    ("GET", "/signins/unrouted"): _R(VIEWER, GLOBAL),
     ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
@@ -391,6 +395,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # who somehow held one must be able to see and drop it.
     ("GET", "/operators/elevate"): _R(VIEWER, SELF),
     ("DELETE", "/operators/elevate"): _R(VIEWER, SELF),
+    # OPC-PK-2a-ii, dark behind `OPERATOR_PASSKEY_SIGNIN`. Each person has the own
+    # passkeys, and a reset is a staff write on another person.
+    ("GET", "/operators/me/passkeys"): _R(VIEWER, SELF),
+    ("DELETE", "/operators/me/passkeys/{passkey_id}"): _R(VIEWER, SELF),
+    ("POST", "/operators/{operator_id}/passkeys/reset"): _R(ADMIN, GLOBAL),
     # OPC-ID-9b. ADMIN for the reason above. `patch_operator_scope` then lets only
     # a super admin in, and `patch_operator_named_usage` never the shared key.
     ("PATCH", "/operators/{operator_id}/scope"): _R(ADMIN, GLOBAL),

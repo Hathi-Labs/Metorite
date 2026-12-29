@@ -30,6 +30,10 @@ VERIFY = "/operators/signin/code/verify"
 PASSKEY = [f"/operators/signin/passkey/{name}" for name in (
     "register/options", "register/verify", "options", "verify")]  # OPC-PK-2a-i
 OLD = "/operators/session"
+#: Routes 7 to 9 (OPC-PK-2a-ii). They are behind the door of the staff.
+_ID = "00000000-0000-0000-0000-000000000000"
+STAFF = [("GET", "/operators/me/passkeys"), ("DELETE", f"/operators/me/passkeys/{_ID}"),
+         ("POST", f"/operators/{_ID}/passkeys/reset")]
 
 #: No key here is real, and no case sends a mail.
 RESEND = {
@@ -67,13 +71,14 @@ def _set(monkeypatch, env: dict[str, str]) -> None:
 
 
 def _calls(client) -> list:
-    """The six routes and the old one, each with a body that is correct. Two of
-    them need a ticket too, and the settings come first."""
+    """The nine routes and the old one, each with a body that is correct. Five of
+    them need a ticket or a session too, and the settings come first."""
     who = {"email": "a@example.test", "flow": "f"}
     return [
         client.post(CODE, json=who),
         client.post(VERIFY, json={**who, "code": "123456"}),
         *(client.post(path, json={"flow": "f", "credential": {}}) for path in PASSKEY),
+        *(client.request(method, path, json={"reason": "r"}) for method, path in STAFF),
         client.post(OLD, json={"access_token": "a-token"}),
     ]
 
@@ -153,7 +158,7 @@ WRONG = [
 
 @pytest.mark.parametrize(("name", "value"), WRONG)
 def test_each_missing_part_answers_503_and_names_it(client, monkeypatch, name, value) -> None:
-    """On the six routes AND on the old one. No body holds a value."""
+    """On the nine routes AND on the old one. No body holds a value."""
     env = SMTP if "SMTP" in name else RESEND
     _set(monkeypatch, {**env, name: value})
     for r in _calls(client):
@@ -212,10 +217,11 @@ def test_with_the_setting_off_the_new_routes_do_not_exist(client, monkeypatch, w
         monkeypatch.setenv("OPERATOR_PASSKEY_SIGNIN", word)
     assert signin_word() == "off"
     for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
-        for path in (CODE, VERIFY, *PASSKEY):
+        for path in (CODE, VERIFY, *PASSKEY, *(p for _, p in STAFF)):
+            nothing = path.replace("signin", "nothing").replace("passkeys", "nothing")
             for body in ({"json": {"email": "a@b.example", "flow": "f"}}, {"content": b"not json"}):
                 here = client.request(method, path, **body)
-                nowhere = client.request(method, path.replace("signin", "nothing"), **body)
+                nowhere = client.request(method, nothing, **body)
                 assert here.status_code == 404
                 assert (here.content, here.headers) == (nowhere.content, nowhere.headers)
 
@@ -232,17 +238,21 @@ _OPERATOR_ROUTES = [
 ]
 
 
-def test_the_two_slices_add_six_routes_and_take_none(client) -> None:
+def test_the_three_slices_add_nine_routes_and_take_none(client) -> None:
     from customer_console.main import _PasskeySigninRoute
 
     ours = [r for r in client.app.routes if isinstance(r, _PasskeySigninRoute)]
     assert [(sorted(r.methods), r.path) for r in ours] == [
-        (["POST"], path) for path in (CODE, VERIFY, *PASSKEY)]
+        *((["POST"], path) for path in (CODE, VERIFY, *PASSKEY)),
+        (["GET"], "/operators/me/passkeys"), (["DELETE"], "/operators/me/passkeys/{passkey_id}"),
+        (["POST"], "/operators/{operator_id}/passkeys/reset")]
     left = [(method, r.path) for r in client.app.routes if r not in ours
             for method in sorted(getattr(r, "methods", None) or ())
             if getattr(r, "path", "").startswith("/operators")]
     assert left == _OPERATOR_ROUTES
-    assert not [p for p in client.app.openapi()["paths"] if "signin" in p]
+    # `/signins/unrouted` (task 711) is a list for staff, and no way to sign in.
+    assert [p for p in client.app.openapi()["paths"] if "signin" in p] == ["/signins/unrouted"]
+    assert not [p for p in client.app.openapi()["paths"] if "passkeys" in p]
 
 
 @pytest.mark.parametrize("word", [None, "off"])

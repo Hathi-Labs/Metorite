@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -3364,8 +3365,19 @@ def place_organization(conn: Connection, *, org_id: str, deployment_id: str) -> 
     )
 
 
+#: A person who left one organization can start in another (task 7079). Off by
+#: default. The Console reads it on each request.
+REMOVED_ROW_YIELDS_FLAG = "CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS"
+
+
+def removed_row_yields() -> bool:
+    """Can a ``removed`` row go beside the row that the box names? **Off** unless set."""
+    said = os.environ.get(REMOVED_ROW_YIELDS_FLAG, "")
+    return said.strip().lower() in ("1", "true", "yes", "on")
+
+
 def deployment_visible_orgs(
-    conn: Connection, *, deployment_id: str, email: str
+    conn: Connection, *, deployment_id: str, email: str, works_in: str | None = None
 ) -> list[dict[str, Any]]:
     """Every organization this deployment may see for this email.
 
@@ -3389,7 +3401,10 @@ def deployment_visible_orgs(
     * ``org_membership.status`` hides ONE thing: an invitation that the person
       never accepted, beside a better row of theirs (task 7052,
       :func:`lifecycle.drop_unaccepted`). Every other status stays visible,
-      ``removed`` included. Clause 4 states the criterion as *holds a
+      ``removed`` included. With :data:`REMOVED_ROW_YIELDS_FLAG` on, a
+      ``removed`` row goes too, but only beside a better row that *works_in*
+      names (task 7079). A caller passes ``X-CC-Session-Org`` as sent. With
+      no name, the ``removed`` row stays and the doors answer 409. Clause 4 states the criterion as *holds a
       membership*, and clause 5 names no case "membership was removed".
 
     ``ORDER BY o.slug`` so the answer is stable: a caller comparing two
@@ -3432,7 +3447,7 @@ def deployment_visible_orgs(
             ),
             {"email": email, "dep": deployment_id},
         )
-    ])
+    ], works_in=works_in if removed_row_yields() else None)
 
 
 def has_membership_row(
@@ -3904,6 +3919,119 @@ def app_visible_orgs(
             {"email": email, "dep": deployment_id, "app": app},
         )
     ])
+
+
+#: True when the person of the row `u` belongs to a company of the box of `u`.
+#:
+#: One predicate for the write, the read and the sweep of `unrouted_signin`. It
+#: is wider than the two sign-in reads above, on purpose: a removed member and a
+#: company with the app off did MATCH a customer, and they are not in this list.
+#: It is not "holds a membership": a company on another box, or on none, is the
+#: failed sign-in that the operator must see.
+#:
+#: ⚠️ Each kind of box has its own arm, as the two reads have. An app box never
+#: reads `org_placement`, so a placement there does not help the person.
+_MATCHED_SIGNIN = """
+    EXISTS (
+        SELECT 1
+          FROM user_identity i
+          JOIN org_membership m ON m.user_identity_id = i.id
+          JOIN deployment b ON b.id = u.deployment_id
+         WHERE i.email = u.email
+           AND ((b.app IS NULL AND EXISTS (
+                     SELECT 1 FROM org_placement p
+                      WHERE p.organization_id = m.organization_id
+                        AND p.deployment_id = b.id))
+             OR EXISTS (
+                     SELECT 1 FROM org_app a
+                      WHERE a.organization_id = m.organization_id
+                        AND a.deployment_id = b.id AND a.app = b.app)))
+"""
+
+#: How long an address of a person who is no customer stays (task 711). It
+#: counts from the FIRST try, so a person who tries each day does not stay.
+UNROUTED_SIGNIN_DAYS = 14
+#: For each box. More is an attack or a fault, and nobody reads them all.
+UNROUTED_SIGNIN_MAX_ROWS = 10_000
+
+
+_OLD_SIGNIN = "unrouted_signin.first_seen_at <= now() - make_interval(days => :days)"
+
+
+def unrouted_signin_note(conn: Connection, *, deployment_id: str, email: str) -> None:
+    """Count one sign-in that found no customer. A matched person writes nothing.
+
+    A row that is too old starts again: the sweep can be an hour behind.
+
+    ⚠️ It waits 200 ms at most for a lock: a person waits for the answer. The
+    caller holds a savepoint, so a failure here cannot end the sign-in.
+    """
+    conn.execute(text("SELECT set_config('lock_timeout', '200ms', true)"))
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO unrouted_signin (deployment_id, email)
+            SELECT u.deployment_id, u.email
+              FROM (SELECT CAST(:dep AS uuid) AS deployment_id,
+                           CAST(:email AS citext) AS email) u
+             WHERE NOT {_MATCHED_SIGNIN}
+            ON CONFLICT (deployment_id, email) DO UPDATE
+               SET last_seen_at = now(),
+                   attempts = CASE WHEN {_OLD_SIGNIN} THEN 1
+                                   ELSE unrouted_signin.attempts + 1 END,
+                   first_seen_at = CASE WHEN {_OLD_SIGNIN} THEN now()
+                                        ELSE unrouted_signin.first_seen_at END
+            """
+        ),
+        {"dep": deployment_id, "email": email, "days": UNROUTED_SIGNIN_DAYS},
+    )
+
+
+def unrouted_signin_list(conn: Connection, *, limit: int) -> list[dict[str, Any]]:
+    """The sign-ins that found no customer, newest first."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            text(
+                f"""
+                SELECT CAST(u.email AS text) AS email, d.label AS box,
+                       u.first_seen_at, u.last_seen_at, u.attempts
+                  FROM unrouted_signin u
+                  JOIN deployment d ON d.id = u.deployment_id
+                 WHERE u.first_seen_at > now() - make_interval(days => :days)
+                   AND NOT {_MATCHED_SIGNIN}
+                 ORDER BY u.last_seen_at DESC, u.email
+                 LIMIT :limit
+                """
+            ),
+            {"days": UNROUTED_SIGNIN_DAYS, "limit": limit},
+        ).mappings()
+    ]
+
+
+def unrouted_signin_sweep(conn: Connection, *, max_rows: int = UNROUTED_SIGNIN_MAX_ROWS) -> int:
+    """Delete the old rows, the matched rows and the rows above the cap.
+
+    The cap is for each box, so the noise of one box deletes no row of another.
+    """
+    result = conn.execute(
+        text(
+            f"""
+            DELETE FROM unrouted_signin u
+             WHERE u.first_seen_at <= now() - make_interval(days => :days)
+                OR {_MATCHED_SIGNIN}
+                OR (u.deployment_id, u.email) IN (
+                    SELECT deployment_id, email
+                      FROM (SELECT deployment_id, email, row_number() OVER (
+                                       PARTITION BY deployment_id
+                                       ORDER BY last_seen_at DESC, email) AS place
+                              FROM unrouted_signin) ranked
+                     WHERE place > :max)
+            """
+        ),
+        {"days": UNROUTED_SIGNIN_DAYS, "max": max_rows},
+    )
+    return int(result.rowcount or 0)
 
 
 def app_seat_holders(conn: Connection, *, org_id: str, app: str) -> list[dict[str, Any]]:
@@ -5477,6 +5605,14 @@ def operator_session_insert(
     return str(row[0])
 
 
+_SESSION_AND_PERSON = """
+            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
+                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
+                   o.email, o.role, o.status
+              FROM operator_session s
+              JOIN operator o ON o.id = s.operator_id"""
+
+
 def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
     """The session AND the operator behind it, in one read.
 
@@ -5485,23 +5621,17 @@ def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] 
     trusted from sign-in time. That is what lets a deactivation take effect
     at once instead of whenever the session happened to expire.
     """
-    row = (
-        conn.execute(
-            text(
-                """
-            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
-                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
-                   o.email, o.role, o.status
-              FROM operator_session s
-              JOIN operator o ON o.id = s.operator_id
-             WHERE s.prefix = :prefix
-            """
-            ),
-            {"prefix": prefix},
-        )
-        .mappings()
-        .first()
-    )
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.prefix = :prefix"), {"prefix": prefix}
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_session_by_id(conn: Connection, session_id: str) -> dict[str, Any] | None:
+    """The same row, for a call that the door let in and that then waited for a lock."""
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.id = CAST(:id AS UUID)"), {"id": session_id}
+    ).mappings().first()
     return dict(row) if row else None
 
 
@@ -5594,7 +5724,8 @@ def operator_by_id(
 
 
 def operator_list(conn: Connection) -> list[dict[str, Any]]:
-    """Every operator, active first, then by email.
+    """Every operator, active first, then by email. ``passkeys`` counts the live
+    ones, and ``setup_open_until`` has a value only while the window is open.
 
     No pagination. This table holds a handful of people by design — the
     moment it does not, DEF-3's directory sync is the answer rather than a
@@ -5608,7 +5739,11 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
                        AND s.revoked_at IS NULL
-                       AND s.expires_at > now()) AS live_sessions
+                       AND s.expires_at > now()) AS live_sessions,
+                   (SELECT count(*) FROM operator_passkey k
+                     WHERE k.operator_id = o.id AND k.removed_at IS NULL) AS passkeys,
+                   CASE WHEN o.setup_open_until > now() THEN o.setup_open_until
+                   END AS setup_open_until
               FROM operator o
              ORDER BY (o.status = 'active') DESC, o.email
             """
@@ -5631,9 +5766,9 @@ def operator_set_role(conn: Connection, *, operator_id: str, role: str) -> None:
 def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> None:
     """Change one operator's status.
 
-    ⚠️ The caller revokes the sessions. Doing it here would hide a security
-    step inside a setter, and a future caller that wanted only the status
-    change would silently get both — or, worse, would write its own status
+    ⚠️ The caller stops the person (:func:`operator_passkey_stop_all`). Doing it
+    here would hide a security step inside a setter, and a future caller that
+    wanted only the status change would silently get both — or, worse, would write its own status
     update and get neither.
     """
     conn.execute(
@@ -5657,6 +5792,11 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 #   3. the `operator` row.
 #   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
 #   8. the challenges.
+#
+# ⚠️ **A second chain starts at the same row** (OPC-ID-9b, task 7018): the
+# `operator` row, the customers by id (`lock_customers`), the links. No route goes
+# down both chains. One that must do so takes 4 to 8 first, and then the customers.
+# The record is the last write of each chain.
 #
 # ⚠️ **The same statements for each address.** A stranger's row takes the same
 # reads and the same writes as a staff row, so the time shows nobody who is
@@ -5888,9 +6028,10 @@ def operator_window_close(
     )
 
 
-def operator_window_open(conn: Connection, operator_id: str) -> None:
-    """Open the set-up window of one person. It starts a new count of tries."""
-    conn.execute(
+def operator_window_open(conn: Connection, operator_id: str) -> datetime:
+    """Open the set-up window of one person. Returns its end. It starts a new count
+    of tries."""
+    return conn.execute(
         text(
             """
             UPDATE operator
@@ -5898,10 +6039,11 @@ def operator_window_open(conn: Connection, operator_id: str) -> None:
                    setup_open_until = statement_timestamp() + make_interval(hours => :hours),
                    updated_at = now()
              WHERE id = CAST(:id AS UUID)
+            RETURNING setup_open_until
             """
         ),
         {"id": operator_id, "hours": SETUP_WINDOW_HOURS},
-    )
+    ).scalar_one()
 
 
 def operator_signin_stop(
@@ -5913,9 +6055,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row. A deactivation has ended the sessions
-    before this call, and a first passkey ends none. Slice
-    OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
+    The caller holds the ``operator`` row. A first passkey ends only these two. A
+    staff write that stops a person calls :func:`operator_passkey_stop_all`.
     """
     conn.execute(
         text(
@@ -6043,7 +6184,8 @@ def operator_passkeys_live(conn: Connection, operator_id: str | None) -> list[di
         dict(row)
         for row in conn.execute(
             text(
-                "SELECT id, credential_id, transports FROM operator_passkey "
+                "SELECT id, credential_id, transports, label, created_at, last_used_at "
+                "FROM operator_passkey "
                 "WHERE operator_id = CAST(:id AS UUID) AND removed_at IS NULL "
                 "ORDER BY created_at, id"
             ),
@@ -6142,6 +6284,53 @@ def operator_passkey_used(
         ),
         {"id": passkey_id, "count": sign_count, "state": backup_state},
     )
+
+
+def operator_passkey_remove(
+    conn: Connection, operator_id: str, *, only: str | None, removed_by: str | None
+) -> int:
+    """Remove the live passkeys of one person, or *only* one of them. Returns how
+    many. The rows stay for the record. *removed_by* is ``None`` for the shared key.
+    """
+    result = conn.execute(
+        text(
+            "UPDATE operator_passkey SET removed_at = clock_timestamp(), "
+            "removed_by = CAST(:by AS UUID) "
+            "WHERE operator_id = CAST(:op AS UUID) AND removed_at IS NULL "
+            "AND (CAST(:only AS UUID) IS NULL OR id = CAST(:only AS UUID))"
+        ),
+        {"op": operator_id, "only": only, "by": removed_by},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_sessions_end(conn: Connection, operator_id: str, passkey_id: str) -> int:
+    """End the live sessions that one passkey made. Returns how many."""
+    result = conn.execute(
+        text(
+            "UPDATE operator_session SET revoked_at = now() "
+            "WHERE operator_id = CAST(:op AS UUID) AND passkey_id = CAST(:passkey AS UUID) "
+            "AND revoked_at IS NULL"
+        ),
+        {"op": operator_id, "passkey": passkey_id},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_stop_all(
+    conn: Connection, operator_id: str, *, address_hash: str | None, removed_by: str | None
+) -> tuple[int, int]:
+    """Take EACH way in from one person: the sessions, the passkeys, the codes, the
+    tickets and the challenges. Returns the sessions ended and the passkeys removed.
+
+    A reset, a deactivation and a reactivation call it, in the transaction that holds
+    the ``operator`` row. ⚠️ The order of these calls is the one lock order.
+    """
+    sessions = operator_sessions_revoke_all(conn, operator_id)
+    passkeys = operator_passkey_remove(conn, operator_id, only=None, removed_by=removed_by)
+    operator_signin_stop(conn, operator_id, address_hash=address_hash)
+    operator_challenges_end(conn, operator_id)
+    return sessions, passkeys
 
 
 def operator_challenge_insert(
@@ -7273,7 +7462,8 @@ def act_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None
     row = conn.execute(
         text(
             "SELECT t.*, o.email AS operator_email, o.role AS operator_role, "
-            "o.status AS operator_status FROM operator_ticket t "
+            "o.status AS operator_status, o.setup_opened_at AS operator_setup_opened_at "
+            "FROM operator_ticket t "
             "LEFT JOIN operator o ON o.id = t.operator_id "
             "WHERE t.prefix = :p FOR UPDATE OF t"
         ),
