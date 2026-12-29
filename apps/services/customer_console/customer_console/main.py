@@ -109,6 +109,7 @@ from customer_console import (
     deployment_keys,
     feed,
     key_check,
+    key_first,
     operator_activity,
     operator_breakglass,
     operator_code,
@@ -455,7 +456,8 @@ app = FastAPI(
 # The limit on each request body. It acts before a route reads or checks a call.
 app.add_middleware(BodyLimit)
 # A 422 lists few errors and repeats no large input. Set it before the first route.
-app.router.route_class = short_errors.ShortErrors
+# The sign-in check runs before the body is read.
+app.router.route_class = key_first.KeyFirst
 app.add_exception_handler(RequestValidationError, short_errors.answer)
 
 

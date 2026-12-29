@@ -471,8 +471,10 @@ class TestARealServer:
     @pytest.mark.parametrize("path", [*DOORS, "/v1/chat/completions"])
     def test_the_server_stops_reading(self, port, path, chunked):
         status, sent, body = _post(port, path, MUCH, chunked=chunked)
-        assert status in (413, 0)
-        if status:
+        # The caller has no key. A declared length is refused by the layer, and a
+        # chunked body by the check of the route, before it is read.
+        assert status in ((413, 401, 503, 0) if chunked else (413, 0))
+        if status == 413:
             assert json.loads(body) == json.loads(body_limit.REFUSAL)
         assert sent <= limit_for(path) + body_limit.DRAIN_BYTES + IN_FLIGHT
 
@@ -542,12 +544,16 @@ class TestARealServer:
         status, _, _ = _post(port, "/v1/audio/transcriptions", 25 * 1024 * 1024)
         assert status == 401
 
-    def test_a_correct_call_keeps_its_connection(self, port):
+    def test_a_correct_call_keeps_its_connection(self, port, monkeypatch):
+        monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "right")
         with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
             for _ in range(2):
                 sock.sendall(b"POST /operators/elevate HTTP/1.1\r\nHost: c\r\n"
+                             b"Authorization: Bearer right\r\n"
                              b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
-                assert b"connection: close" not in sock.recv(65536).lower()
+                answer = sock.recv(65536).lower()
+                assert b" 401 " not in answer
+                assert b"connection: close" not in answer
 
     def test_a_slow_caller_is_answered_and_closed(self, port, short):
         with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
