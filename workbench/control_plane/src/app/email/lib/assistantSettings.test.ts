@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn, autoRunChoiceBody,
-  settingsSaveBody, withoutAutoRunChoice,
+  settingNames, settingsSaveBody, withoutAutoRunChoice,
 } from "./assistantSettings";
 import { patchBody } from "./signatureSave";
 import type { AssistantSettings } from "./types";
@@ -120,7 +120,7 @@ describe("the Auto-run line (WS-17 EM-G11c2, item 6)", () => {
 });
 
 /** The Auto-run switch's own save in `SettingsTab.tsx` (task 2305). */
-const AUTO_RUN_TOGGLE = "persist({ ...s, auto_run: v }, true)";
+const AUTO_RUN_TOGGLE = "persist({ auto_run: v }, true)";
 
 const SETTINGS = {
   account_id: "acc-1",
@@ -136,22 +136,22 @@ describe("the Auto-run choice marker (task 2305)", () => {
 
   it("the member's own act sends the marker with the value", () => {
     expect(autoRunChoiceBody(SETTINGS, true)).toEqual({
-      ...SETTINGS, auto_run: true, auto_run_choice: true,
+      ...SETTINGS, auto_run: true, auto_run_choice: true, changed: ["auto_run"],
     });
     expect(autoRunChoiceBody(SETTINGS, false)).toEqual({
-      ...SETTINGS, auto_run: false, auto_run_choice: true,
+      ...SETTINGS, auto_run: false, auto_run_choice: true, changed: ["auto_run"],
     });
   });
 
-  // A toggle sends persist(patchBody(s, p)), and persist sends
-  // settingsSaveBody(next, false). That pair is the body on the wire.
+  // A toggle sends persist(p), and persist sends
+  // settingsSaveBody(patchBody(opened, p), false, names). That is the body on the wire.
   const toggleBody = (state: AssistantSettings, p: Partial<AssistantSettings>) =>
-    settingsSaveBody(patchBody(state, p), false);
+    settingsSaveBody(patchBody(state, p), false, settingNames(p));
 
   it("a save of another field never sends the marker, even from a state that held one", () => {
     const held = { ...SETTINGS, auto_run_choice: true as const };
     const body = toggleBody(held, { signature: "— Ravi" });
-    expect(body).toEqual({ ...SETTINGS, signature: "— Ravi" });
+    expect(body).toEqual({ ...SETTINGS, signature: "— Ravi", changed: ["signature"] });
     expect("auto_run_choice" in body).toBe(false);
     // A patch that changes auto_run is still no explicit act: no marker.
     expect("auto_run_choice" in toggleBody(SETTINGS, { auto_run: true })).toBe(false);
@@ -159,9 +159,9 @@ describe("the Auto-run choice marker (task 2305)", () => {
 
   it("persist drops the marker unless the caller is the Auto-run switch", () => {
     const held = { ...SETTINGS, auto_run_choice: true as const };
-    expect("auto_run_choice" in settingsSaveBody(held, false)).toBe(false);
-    expect(settingsSaveBody({ ...SETTINGS, auto_run: true }, true)).toEqual({
-      ...SETTINGS, auto_run: true, auto_run_choice: true,
+    expect("auto_run_choice" in settingsSaveBody(held, false, ["about"])).toBe(false);
+    expect(settingsSaveBody({ ...SETTINGS, auto_run: true }, true, ["auto_run"])).toEqual({
+      ...SETTINGS, auto_run: true, auto_run_choice: true, changed: ["auto_run"],
     });
     expect(withoutAutoRunChoice(held)).toEqual(SETTINGS);
   });
@@ -182,13 +182,11 @@ describe("the Auto-run choice marker (task 2305)", () => {
 
   it("persistPatch and persist strip the marker", () => {
     expect(src).toContain(
-      "const persistPatch = (p: Partial<AssistantSettings>) => persist(patchBody(s, p));",
+      "const persistPatch = (p: Partial<AssistantSettings>) => persist(p);",
     );
-    expect(src).toMatch(
-      /const persist = async \(next: AssistantSettingsSave, autoRunChoice = false\) => \{\s*setSettings\(withoutAutoRunChoice\(next\)\);/,
-    );
-    expect(src).toContain("await saveAssistantSettings(settingsSaveBody(next, autoRunChoice));");
-    expect(src).toContain("setSettings(withoutAutoRunChoice(res));");
+    expect(src).toContain("settingsSaveBody(patchBody(opened, patch), autoRunChoice, names)");
+    // The answer goes in through `withSettings`, which takes only the named settings.
+    expect(src).toContain("setSettings((now) => withSettings(now, res, still()));");
   });
 });
 

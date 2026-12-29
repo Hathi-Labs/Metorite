@@ -136,12 +136,15 @@ export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): N
   for (const f of attentionFlags(org, now)) {
     // The use of the customer says it with one more fact, below.
     if (f.kind === "owing" && use && isOwing(use)) continue;
+    if (f.kind === "credits" && use && isWalled(use) && Number(use.balance) <= 0) continue;
     out.push({ tone: f.tone, text: f.label });
   }
   if (use) {
-    // The balance reads the same with the gate on and off. This says that we
-    // still serve them, so each call adds to what they owe.
-    if (isOwing(use)) out.push({ tone: "danger", text: "Below zero, still served" });
+    // The balance reads the same with the limit on and off. Off, we still serve
+    // them, so each call adds to what they owe.
+    if (isOwing(use)) {
+      out.push({ tone: "danger", text: use.aiStopsAtZero ? "Below zero, AI stopped" : "Below zero, still served" });
+    }
     if (isWalled(use)) {
       out.push({ tone: "danger", text: Number(use.balance) <= 0 ? "Blocked at zero" : "Every AI call refused" });
     }

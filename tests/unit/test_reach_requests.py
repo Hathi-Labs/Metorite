@@ -275,9 +275,19 @@ def told(monkeypatch):
         return got_yes[0]
 
     monkeypatch.setattr(requests, "may_nudge", may_nudge)
+    #: Whether the mailbox is the member's own. Tests may change it.
+    got_own = [True]
+
+    async def own_mailbox(org, member, account_id):
+        assert (org, member, account_id) == (ORG, "owner@org.test", "acc-1")
+        return got_own[0]
+
+    from gateway.reach import mail_push
+    monkeypatch.setattr(mail_push, "own_mailbox", own_mailbox)
     token = bind_tenant(ORG)
     got.status = got_status  # type: ignore[attr-defined]
     got.yes = got_yes  # type: ignore[attr-defined]
+    got.own = got_own  # type: ignore[attr-defined]
     yield got
     release_tenant(token)
 
@@ -330,6 +340,16 @@ class TestTheEmailAction:
         done, errors = await self._run({"type": "NOTIFY_ME"})
         assert done == [] and told == []
         assert errors == [{"type": "NOTIFY_ME", "error": reason}]
+
+    @pytest.mark.parametrize("label", [None, "normal", "urgent"])
+    async def test_a_shared_mailbox_records_nothing_and_says_so(self, told, label):
+        # Task 7046: the same owner rule as the push.
+        from gateway.reach.mail_push import NOT_YOURS
+
+        told.own[0] = False
+        done, errors = await self._run({"type": "NOTIFY_ME", "label": label})
+        assert done == [] and told == []
+        assert errors == [{"type": "NOTIFY_ME", "error": NOT_YOURS}]
 
     async def test_no_rule_id_is_an_action_issue_and_records_nothing(self, told):
         done, errors = await self._run({"type": "NOTIFY_ME"}, rule_id="")

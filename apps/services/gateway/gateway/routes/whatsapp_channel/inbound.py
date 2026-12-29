@@ -31,8 +31,11 @@ What this module does with the bot's group:
   that holds the word is a normal message.
 * **A tap on a reply button or a list row** (WAC-10a) is recorded like a
   text, with the tapped title as the text (:func:`tap_text`).
-* **A photo, a file or a voice note** of a linked phone gets
-  :data:`REPLY_UNREAD`, once a minute at most (FILES-5). Nothing downloads it.
+* **A photo or a document** of a linked phone is recorded like a text, for an
+  org on ``WHATSAPP_BOT_FILES_ORGS`` (FILES-5a, :func:`_record_file`). Its bytes
+  come after the 200 (``files.py``).
+* **Any other photo, file or voice note** gets :data:`REPLY_UNREAD`, once a
+  minute at most. Nothing downloads it.
 * **A template button, a Flow reply or a reaction** gets no action (WAC-4,
   WAC-11).
 
@@ -64,7 +67,7 @@ from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 from gateway.reach import consent
 from gateway.reach import requests as reach_requests
-from gateway.routes.whatsapp_channel import bot_run, flags
+from gateway.routes.whatsapp_channel import bot_run, files, flags
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
 from sqlalchemy import text
 
@@ -95,10 +98,9 @@ REPLY_OTHER_PERSON = (
     branded("This phone is already linked to another Metorite account. Unlink it "
     "there first.")
 )
-#: FILES-5 (task 6748): a linked member sent a photo, a file or a recording.
-#: Nothing reads those types yet, and silence looks like a fault. It holds no
-#: org data. The slice that reads the type takes the type out of
-#: :data:`_UNREAD_TYPES`.
+#: FILES-5 (task 6748): a linked member sent a photo, a file or a recording that
+#: nothing reads, and silence looks like a fault. It holds no org data. An org on
+#: ``WHATSAPP_BOT_FILES_ORGS`` gets it for a video and a recording only.
 REPLY_UNREAD = (
     branded("I cannot read photos, files or voice notes on WhatsApp yet. Type "
     "your question here, or add the photo or file to a chat in Metorite.")
@@ -142,7 +144,8 @@ _NO_ACTION_TYPES = frozenset({
     "request_welcome",
 })
 
-#: Meta message types that hold a file which nothing here reads yet (FILES-5).
+#: Meta message types that hold a file. Nothing reads one with the flag of
+#: FILES-5a off, and nothing reads a video or a recording at all.
 _UNREAD_TYPES = frozenset({"image", "video", "audio", "document"})
 
 #: The longest tap text kept. A real title is at most 24 + 72 characters.
@@ -679,15 +682,19 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     if word is not None:
         return await _handle_consent(word, links, wa_id, msg)
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
-    # so is a tap on a button or a list row (WAC-10a), as its title. A photo, a
-    # file or a voice note gets one plain answer (FILES-5), also with a
-    # caption, because an answer to the caption alone would miss the photo.
-    # Any other type gets no action.
+    # so is a tap on a button or a list row (WAC-10a), as its title. A photo or
+    # a document is recorded too, in an org with files (FILES-5a). Each other
+    # file gets one plain answer (FILES-5), also with a caption, because an
+    # answer to the caption alone would miss the file. Any other type gets no
+    # action.
     if mtype in _UNREAD_TYPES:
         link = bot_run.current_link(links)
         if link is None or not flags.org_allowed(str(link["organization_id"])):
             _log.info("whatsapp_channel.bot.unread_closed", phone_hint=wa_id[-4:])
             return None
+        if mtype in files.NO_CAPTION and msg.media is not None and flags.files_enabled(
+                str(link["organization_id"])):
+            return await _record_file(links, wa_id, msg)
         _log.info("whatsapp_channel.bot.unread_type", phone_hint=wa_id[-4:],
                   type=mtype)
         return Reply(wa_id, REPLY_UNREAD, "unread")
@@ -711,6 +718,31 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     return await bot_run.record_inbound(links, wa_id, wamid, body,
                                         context_wamid=context,
                                         forwarded=is_forwarded(msg.raw))
+
+
+async def _record_file(links: list[Any], wa_id: str,
+                       msg: Any) -> bot_run.RunRequest | None:
+    """Record a photo or a document of a linked phone (FILES-5a, §20.2).
+
+    The turn holds the caption, or one word when there is none. A caption with a
+    link code counts as none, so no live code reaches the thread or the model.
+    """
+    wamid = str(msg.wa_message_id or "").strip()
+    if not wamid:
+        _log.info("whatsapp_channel.bot.linked_no_action", phone_hint=wa_id[-4:],
+                  type=str(msg.raw.get("type")))
+        return None
+    link = bot_run.current_link(links)
+    forwarded = is_forwarded(msg.raw)
+    caption = str(msg.body_text or "").strip()
+    if link_code_attempt(caption) is not None:
+        caption = ""
+    return await bot_run.record_inbound(
+        links, wa_id, wamid, caption or files.NO_CAPTION[str(msg.raw.get("type"))],
+        context_wamid=str(msg.quoted_wa_message_id or "").strip() or None,
+        forwarded=forwarded,
+        media=files.media_of(msg, caption=bool(caption), stranger=forwarded and (
+            link is None or flags.forward_guard_on(str(link["organization_id"])))))
 
 
 async def handle_bot_group(
