@@ -32,7 +32,7 @@ CORE_TYPES: Mapping[str, str] = MappingProxyType({
     "invoice": "A bill that asks for the payment of goods or services.",
     "thread": "A conversation of messages, such as a mail thread or a WhatsApp conversation.",
     "task": "A piece of work that a person or an agent must do.",
-    "page": "A written page that the company keeps in Metorite.",
+    "page": "A written page that the company keeps in its Knowledge app.",
     "project": "A set of work with one goal.",
     "event": "A meeting or an appointment at a time.",
     "document": "A file that holds content, such as a drawing or a contract.",
