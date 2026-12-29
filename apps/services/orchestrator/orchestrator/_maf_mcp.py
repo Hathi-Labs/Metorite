@@ -974,6 +974,8 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 _LINK_KEY = "_lnk3c_link"
 #: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
 _CODES_KEY = "_t6024_codes"
+#: Task 7239: the faults of the client of a ``link`` row (:func:`_watch_faults`).
+_LINK_FAULTS_KEY = "_t7239_faults"
 #: Task 6023: the key that holds True for the tool of a server that attached
 #: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
@@ -2020,6 +2022,10 @@ async def _connect_server(
         if watch_faults:  # the class method again: no call of the run is watched
             with contextlib.suppress(Exception):
                 vars(out.client).pop("send", None)
+        # Task 7239: MAF drops the class of a link fault from the chain, so
+        # the calls of a ``link`` row are watched at the client.
+        if out.tool is not None and guard.is_link_server(server):
+            out.tool.__dict__[_LINK_FAULTS_KEY] = _watch_faults(out.client)
         if cache_key is not None and out.tool is not None:
             # Task 6410: a hit that no load took never serves a later load.
             out.tool.__dict__.pop(_LIST_CACHE_HIT_KEY, None)
@@ -3045,6 +3051,7 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
         return _framed(result, what, label, spill_ref, spill_hint)
     except Exception as exc:  # the class only: no text of the answer
         _log.warning("mcp.result_frame_failed", tool=tool, error=type(exc).__name__)
+        _note_health("our_fault")  # task 7239: the answer is withheld
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
 
 
@@ -3054,6 +3061,26 @@ def _note_health(kind: str) -> None:
     note = _CALL_NOTE.get()
     if note is not None:
         note["health"] = kind
+
+
+def _link_fault_kind(faults: Iterable[BaseException]) -> str:
+    """Task 7239: the failure kind of the first fault of the link transport in
+    *faults* that names one, or empty. The transport raises ``ConnectError``
+    only when our queue does not take the call. Calls of one step share the
+    client, so a fault can belong to another call of the step."""
+    try:
+        import httpx
+        from gateway.outbound_guard import AnswerTooLarge
+    except ImportError:  # pragma: no cover - the gateway ships with the box
+        return ""
+    for fault in faults:
+        if isinstance(fault, AnswerTooLarge):
+            return "too_large"
+        if isinstance(fault, httpx.TimeoutException):
+            return "timed_out"
+        if isinstance(fault, httpx.ConnectError):
+            return "our_fault"
+    return ""
 
 
 async def _mark_link_answer(context: Any, tool: str) -> None:
@@ -3383,6 +3410,7 @@ def server_error_text(server: str, tool: str, error: ServerToolError, *,
     limit = kind_of_words(error.message, error.code)
     if limit is not None:
         failure = OutsideFailure(limit)
+        _note_health(limit)  # task 7239
         head = f"{head} {what_happened(shown_server, failure)}"
         after = next_step(shown_server, failure)
     try:
@@ -3529,18 +3557,27 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     token = _CALL_NOTE.set(note)
     codes = _status_codes(owner)
     seen = len(codes)
+    faults = getattr(owner, "__dict__", {}).get(_LINK_FAULTS_KEY, [])
+    faults_seen = len(faults)
     try:
         await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
                               tool=shown, link=link)
     except Exception as exc:
-        if not _answer_server_error(context, exc, server=server, remote=remote,
-                                    shown=shown, owner=owner, errors=errors) and (
-                not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
-                                      owner=owner, codes=codes[seen:], errors=errors)):
-            raise
-        rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
-        if link:
-            await _mark_link_answer(context, shown)
+        try:
+            if not _answer_server_error(context, exc, server=server, remote=remote,
+                                        shown=shown, owner=owner, errors=errors) and (
+                    not _answer_no_answer(context, exc, server=server, remote=remote,
+                                          shown=shown, owner=owner, codes=codes[seen:],
+                                          errors=errors)):
+                raise
+            rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
+            if link:
+                await _mark_link_answer(context, shown)
+        finally:  # task 7239: what the count of this call reads
+            if _maf_signal(exc):
+                note["no_call"] = True
+            elif kind := _link_fault_kind(faults[faults_seen:]):
+                note["health"] = kind
     finally:
         _CALL_NOTE.reset(token)
         rec.update(note)
@@ -4147,7 +4184,7 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
         if not organization_bound():
             return
         org = current_organization()
-        if not connector_health.enabled(org):
+        if not connector_health.enabled(org) or rec.get("no_call"):
             return
         outcome = str(rec.get("outcome") or "")
         failure = str(rec.get("failure") or rec.get("health") or "")

@@ -894,7 +894,8 @@ reload applies to the next call. A flip is the gate `enforcement-flip`.
 adds one to a count in Redis for each call of a local connector. It keeps no
 text, name or argument. `*` lists every org, and the default is empty. Its one
 reader is `acb_common.connector_health.enabled`, on each call, so a reload
-applies a change.
+applies a change. The count of `not_connected` also needs
+`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
 
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the

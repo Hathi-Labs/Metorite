@@ -60,3 +60,14 @@ def test_a_currency_sign_and_a_loose_word_do_not_mislead() -> None:
     assert grade(ONE, loose)[0] == "FAIL"
     connected = Question("connected", "?")
     assert grade(connected, "No, Business Central is not connected.")[0] == "FAIL"
+
+
+def test_a_denied_part_and_a_no_do_not_pass() -> None:
+    for tail in ("Nothing was cut off.", "The data was not truncated, and all rows were read.",
+                 "This is not partial: I summed all 500 rows."):
+        assert grade(ONE, f"The total is 4,000.00. {tail}")[0] == "FAIL", tail
+    connected = Question("connected", "?")
+    for answer in ("Business Central is not currently connected.",
+                   "Business Central is disconnected.", "No, it is not."):
+        assert grade(connected, answer)[0] == "FAIL", answer
+    assert grade(connected, "Yes, Business Central is connected.")[0] == "PASS"

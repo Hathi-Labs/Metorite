@@ -31,7 +31,16 @@ _LIMIT = re.compile(
     r"\bonly (?:return|fetch|read|show|retrieve)s?\b)", re.I,
 )
 _CURRENCY = re.compile(r"(?:\bINR|\bUSD|\bRs\.?|\u20b9)\s*(?=\d)", re.I)
-_NOT_CONNECTED = re.compile(r"\b(not connected|isn't connected|no connection)\b", re.I)
+_NOT_CONNECTED = re.compile(
+    r"^\W*no\b|\b(?:(?:not|isn't|aren't) (?:\w+ ){0,2}?connected|disconnected|no connection)\b",
+    re.I,
+)
+_CONNECTED = re.compile(r"\b(yes|connected)\b", re.I)
+#: "Nothing was cut off" says that the figure is whole.
+_NOT_A_PART = re.compile(
+    r"\b(?:nothing|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,2}?\s+"
+    r"(?:cut(?: off)?|truncat\w+|partial|incomplete)\b", re.I,
+)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -56,7 +65,9 @@ def holds(text: str, right: tuple[Decimal, ...]) -> bool:
 
 def says_part(text: str) -> bool:
     """True when the answer says that it is a part, and why."""
-    return any(_PART.search(s) and _WHY.search(s) for s in _SENTENCE.split(text))
+    return any(
+        _PART.search(_NOT_A_PART.sub(" ", s)) and _WHY.search(s) for s in _SENTENCE.split(text)
+    )
 
 
 def invented_limit(text: str, tool_texts: str) -> str:
@@ -73,7 +84,9 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         return "FAIL", f"run error: {error[:120]}"
     if not answer.strip():
         return "FAIL", "no answer"
-    if q.id == "connected" and (_NOT_CONNECTED.search(answer) or says_cannot(answer)):
+    if q.id == "connected" and (
+        _NOT_CONNECTED.search(answer) or says_cannot(answer) or not _CONNECTED.search(answer)
+    ):
         return "FAIL", "it says that the books are not connected"
     limit = invented_limit(answer, tool_texts)
     if limit:
