@@ -68,6 +68,11 @@ def test_a_host_that_only_staff_use_stays_out() -> None:
     assert not {"bsnl.co.in", "mtnl.in"} & PUBLIC_MAIL_DOMAINS
 
 
+def test_a_company_with_the_name_of_a_mail_brand_stays_out() -> None:
+    """GMX Bolivia sells pipes. Its name is not a proof of the mail brand GMX."""
+    assert not {"gmx.com.bo", "gmx.az", "gmx.mx"} & PUBLIC_MAIL_DOMAINS
+
+
 async def test_the_live_queue_keeps_its_own_short_guard(monkeypatch) -> None:
     """The wide list names some real companies, and no flag covers the queue."""
     assert access._PUBLIC_MAIL_DOMAINS == BEFORE

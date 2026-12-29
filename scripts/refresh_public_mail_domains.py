@@ -41,8 +41,9 @@ HOST = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 #: reviewer found. The other blocks are of SGN-5b, checked on 2026-12-29:
 #: relays, private and member mail, Fastmail, India, the world, and the big brands.
 #:
-#: The last block is a sweep. It is each ``<brand>.<country>`` whose MX record names
-#: the mail servers of that brand, for 14 brands. Only the brand can own one.
+#: The last block is a sweep over 14 brands. It is each ``<brand>.<country>`` whose
+#: mail server is in a domain that the brand owns, such as ``mx00.gmx.net``. ⚠️ A
+#: mail server below the host itself proves nothing: ``gmx.com.bo`` sells pipes.
 #:
 #: ⚠️ A host is here when strangers can hold an address there, also when the
 #: provider uses it for its staff. A leak costs more than a refused switch.
@@ -92,24 +93,20 @@ xplornet.com yahoo.ne.jp zoznam.sk
 aol.asia aol.at aol.be aol.ch aol.cl aol.co.nz aol.com.ar aol.com.au aol.com.br aol.com.co aol.com.mx
 aol.com.tr aol.com.ve aol.cz aol.dk aol.es aol.fi aol.hk aol.in aol.it aol.jp aol.kr aol.nl aol.pl
 aol.ru aol.se aol.tw fastmail.ae fastmail.au fastmail.biz fastmail.co.in fastmail.gg fastmail.io
-fastmail.nz fastmail.so gmx.ac gmx.ad gmx.ag gmx.ax gmx.az gmx.biz gmx.bz gmx.cn gmx.co gmx.co.at
-gmx.co.il gmx.co.in gmx.co.za gmx.com.bo gmx.com.br gmx.com.es gmx.com.im gmx.com.my gmx.com.ng
-gmx.com.py gmx.com.tr gmx.do gmx.eu gmx.gd gmx.hn gmx.info gmx.it gmx.jp gmx.lc gmx.lu gmx.mx gmx.org
-gmx.ph gmx.re gmx.ru gmx.sc gmx.se gmx.sx gmx.tm gmx.vn gmx.wf hotmail.ac hotmail.as hotmail.at
-hotmail.ba hotmail.bb hotmail.bs hotmail.cl hotmail.co.at hotmail.co.pn hotmail.co.ug hotmail.co.ve
-hotmail.com.bo hotmail.com.do hotmail.com.ly hotmail.com.my hotmail.com.ph hotmail.com.pl hotmail.com.ru
-hotmail.com.sg hotmail.com.tt hotmail.com.uz hotmail.com.ve hotmail.ee hotmail.hk hotmail.info
-hotmail.la hotmail.lt hotmail.lu hotmail.lv hotmail.ly hotmail.mn hotmail.mw hotmail.pn hotmail.rs
-hotmail.sh hotmail.sk hotmail.ua hotmail.vu hushmail.ai hushmail.at hushmail.biz hushmail.co.uk
-hushmail.im hushmail.info hushmail.me hushmail.org hushmail.uk hushmail.us hushmail.ws live.ch
-live.com.co live.com.pe live.com.ph live.com.pk live.com.ve live.fi live.ph mail.com.ru outlook.bg
-outlook.bz outlook.cm outlook.co outlook.co.cr outlook.com.es outlook.com.hr outlook.com.py
-outlook.com.ua outlook.ec outlook.hn outlook.ht outlook.la outlook.mx outlook.pa outlook.pk outlook.ro
-outlook.si outlook.uy yahoo.ar yahoo.bg yahoo.co.cz yahoo.co.nl yahoo.com.hr yahoo.ee yahoo.lt yahoo.lv
-yahoo.sk yandex.al yandex.az yandex.ba yandex.co.il yandex.com.am yandex.com.ge yandex.com.tr yandex.ee
-yandex.fi yandex.fr yandex.is yandex.kg yandex.lt yandex.lv yandex.md yandex.net yandex.se yandex.tj
-yandex.tm yandex.ug yandex.uz zohomail.ae zohomail.ca zohomail.cn zohomail.com.cn zohomail.jp
-zohomail.ru zohomail.sa zohomail.sg
+fastmail.nz fastmail.so gmx.biz gmx.cn gmx.co gmx.co.in gmx.com.br gmx.com.my gmx.com.tr gmx.eu gmx.info
+gmx.it gmx.lu gmx.org gmx.ph gmx.ru gmx.se gmx.tm hotmail.ac hotmail.as hotmail.at hotmail.ba hotmail.bb
+hotmail.bs hotmail.cl hotmail.co.at hotmail.co.pn hotmail.co.ug hotmail.co.ve hotmail.com.bo
+hotmail.com.do hotmail.com.ly hotmail.com.my hotmail.com.ph hotmail.com.pl hotmail.com.ru hotmail.com.sg
+hotmail.com.tt hotmail.com.uz hotmail.com.ve hotmail.ee hotmail.hk hotmail.info hotmail.la hotmail.lt
+hotmail.lu hotmail.lv hotmail.ly hotmail.mn hotmail.mw hotmail.pn hotmail.rs hotmail.sh hotmail.sk
+hotmail.ua hotmail.vu hushmail.ai hushmail.biz hushmail.co.uk hushmail.im hushmail.info hushmail.me
+hushmail.org hushmail.uk hushmail.us hushmail.ws live.ch live.com.co live.com.pe live.com.ph live.com.pk
+live.com.ve live.fi live.ph outlook.bg outlook.bz outlook.cm outlook.co outlook.co.cr outlook.com.es
+outlook.com.hr outlook.com.py outlook.com.ua outlook.ec outlook.hn outlook.ht outlook.la outlook.mx
+outlook.pa outlook.pk outlook.ro outlook.si outlook.uy yahoo.bg yahoo.co.nl yahoo.com.hr yahoo.ee
+yahoo.lt yahoo.lv yahoo.sk yandex.az yandex.co.il yandex.com.am yandex.com.ge yandex.com.tr yandex.ee
+yandex.fi yandex.fr yandex.kg yandex.lt yandex.lv yandex.md yandex.net yandex.tj yandex.tm yandex.uz
+zohomail.ae zohomail.cn zohomail.com.cn zohomail.jp zohomail.sa zohomail.sg
 """.split()  # noqa: SIM905 (one string on purpose, as the lists of flag_registry.py)
 
 
