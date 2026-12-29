@@ -4236,6 +4236,29 @@ html[data-refresh] {
   --rf-amber: var(--primary);
   --rf-sidebar: var(--sidebar-background);
 }
+/* My Day alone (task 7137, NEXT_PUBLIC_MY_DAY_REFRESH). The layout draws with
+   no `data-refresh` on <html>, so the page root takes the same palette from the
+   shared tokens. The `:not` keeps this away from an Aroh build, whose brand
+   values come down from <html>. The muted ink stays the Metorite muted ink,
+   as the Aroh layer keeps its own. */
+html:not([data-refresh]) div[data-design-refresh] {
+  --rf-canvas: var(--background);
+  --rf-card: var(--card);
+  --rf-card-line: var(--border);
+  --rf-card-shadow: var(--card-shadow);
+  --rf-ink: var(--foreground);
+  --rf-ink-2: var(--foreground);
+  --rf-ink-3: var(--muted-foreground);
+  --rf-amber: var(--primary);
+}
+/* Metorite has one picture, a bright pale sky. In dark mode it is a white
+   block beside the greeting, so the dark band is the plain card (task 7137). */
+html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero {
+  grid-template-columns: minmax(0, 1fr);
+}
+html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero-picture {
+  display: none;
+}
 /* A control that is ON holds `text-muted-foreground` AND its active tone, such
    as the open view tab or a done tick. The tone wins there, as it does with
    the refresh off (task 7015). A `glass:text-*` colour and the ink of a

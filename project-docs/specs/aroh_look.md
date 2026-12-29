@@ -302,6 +302,24 @@ Top to bottom:
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
 and Home is for discovery. A card on Home describes. A sidebar row only names.
 
+#### 8.2.1 The My Day layout on Metorite (task 7137, 2026-12-29)
+
+AROH-8 stage 8b (task 4947) gave My Day a head band, three tiles, one Overdue
+group and calm empty states. A second build flag now gives that layout to
+Metorite.
+
+- **The flag** is `NEXT_PUBLIC_MY_DAY_REFRESH`. The default is off. The value
+  must be exactly 1.
+- **It turns on only My Day.** The shell, chat, onboarding and the theme
+  default do not change. `MY_DAY_REFRESH` in `designRefresh.ts` holds the rule.
+  `NEXT_PUBLIC_DESIGN_REFRESH=1` also turns it on, so Aroh does not change.
+- **The colours are the Metorite tokens.** `globals.css` gives the page root
+  the palette when `<html>` has no `data-refresh`.
+- **The picture.** Light mode draws the Metorite onboarding picture. Dark mode
+  draws the plain card, because the pale sky is a white block there.
+- **The setup card** of task 7116 draws in this layout on both brands.
+- Fences: `designRefresh.test.ts` and `myDayRefresh.test.tsx`.
+
 ### 8.3 Onboarding (decision 11, replaced 2026-12-12)
 
 **Aroh is Metorite with a skin** (Ishaan, task 6217, comments 102a275b and

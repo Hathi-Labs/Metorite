@@ -2,7 +2,9 @@
  * AROH-8 (task 4947): the design refresh flag. Off by default, and with it
  * off no route is forced to light mode, so every screen renders as before.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -63,5 +65,44 @@ describe("the design refresh flag", () => {
   it("reads the flag alone, and never the brand (AROH-11d, task 6222)", () => {
     const src = readFileSync(new URL("./designRefresh.ts", import.meta.url), "utf8");
     expect(src).toMatch(/export function onboardingFrameOn\(\): boolean \{\s+return DESIGN_REFRESH;\s+\}/);
+  });
+});
+
+describe("the My Day refresh flag (task 7137)", () => {
+  async function flags(mine: string, whole: string) {
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY_REFRESH", mine);
+    vi.stubEnv("NEXT_PUBLIC_DESIGN_REFRESH", whole);
+    vi.resetModules();
+    const m = await import("./designRefresh");
+    return [m.MY_DAY_REFRESH, m.DESIGN_REFRESH];
+  }
+
+  it("is on with either flag, and never turns the whole design on", async () => {
+    expect(await flags("", "")).toEqual([false, false]);
+    expect(await flags("1", "")).toEqual([true, false]);
+    expect(await flags("", "1")).toEqual([true, true]);
+    expect(await flags("true", "")).toEqual([false, false]);
+  });
+
+  it("is read by My Day alone", () => {
+    const src = fileURLToPath(new URL("..", import.meta.url));
+    const readers = (readdirSync(src, { recursive: true }) as string[])
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+      .filter((f) => /MY_DAY_REFRESH\b/.test(readFileSync(join(src, f), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "")))
+      .map((f) => relative(src, join(src, f)).split(sep).join("/"))
+      .sort();
+    expect(readers).toEqual(["lib/designRefresh.ts", "lib/shell/MyDayPage.tsx"]);
+  });
+
+  it("gives the page its palette with no `data-refresh` on <html>, and only there", () => {
+    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const block = css.match(/html:not\(\[data-refresh\]\) div\[data-design-refresh\] \{([^}]*)\}/)?.[1] ?? "";
+    const base = css.match(/\nhtml\[data-refresh\] \{([^}]*--rf-canvas[^}]*)\}/)?.[1] ?? "";
+    const names = (b: string) => [...b.matchAll(/(--rf-[a-z0-9-]+):/g)].map((m) => m[1]);
+    // The sidebar tone is not here: the rail keeps the Metorite look.
+    expect(names(block)).toEqual(names(base).filter((n) => n !== "--rf-sidebar"));
+    expect(block).not.toMatch(/#|rgb|hsl/);
+    // The one Metorite picture is a pale sky: dark mode draws the plain card.
+    expect(css).toContain("html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero-picture {\n  display: none;");
   });
 });
