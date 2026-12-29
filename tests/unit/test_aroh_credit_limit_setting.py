@@ -111,6 +111,7 @@ def test_one_switch_moves_the_three_settings() -> None:
         "CUSTOMER_CONSOLE_BILL_CUT_ANSWERS",
     }
     assert env["CUSTOMER_CONSOLE_CREDIT_CONTACT"] == "{{var:CREDIT_CONTACT}}"
+    assert env["CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE"] == "1"
     render = _read(GCP / "render_env.sh")
     assert '  [CREDIT_LIMIT]="${credit_limit:-}"' in render
     assert '  [CREDIT_CONTACT]="${credit_contact:-}"' in render
