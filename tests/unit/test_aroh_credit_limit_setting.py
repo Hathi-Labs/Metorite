@@ -78,6 +78,14 @@ def test_configure_refuses_a_limit_with_nobody_to_ask(limit: str, vm: str, want:
     assert _infra(vm, f"AROH_CREDIT_LIMIT='{limit}'\nrequire_credit_contact\necho ok") == want
 
 
+def test_configure_asks_before_it_writes() -> None:
+    """The refusal above helps nobody when ``configure`` does not call it."""
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("\nconfigure() {"):]
+    body = body[:body.index("\n}\n")]
+    assert body.index("\n  require_credit_contact\n") < body.index("add-metadata")
+
+
 @needs_bash
 @pytest.mark.parametrize(("typed", "good"), [
     ("credits@example.com", True), ("", False), ("two@example.com,x=1", False), ("no address", False)])
