@@ -64,6 +64,12 @@ or the reverse. ``gets`` is the way of the person after the share. When its
 ``through`` is not ``share``, another copy still wins, and the share changes
 nothing now.
 
+**What no role changes.** ``core`` of a person is ``viewer.core_app``: the app reads
+CRM records, tasks or another app, so only its owner changes records. It is None in a
+pause, as each fact of the role. ``reads_apps`` of the card is true when the live version
+reads records of another app. A screen with these records opens only for a person who may
+open that app too. The card names no other app.
+
 **An archived install.** A share needs an active install, so the check and the
 share both answer 409 ``not_active``. An unshare works in each state, and
 ``keeps`` still names the org install or the team that the person has.
@@ -82,6 +88,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_auth.access import members_with_feature
+from acb_common.studio_manifest import outside_reads
 from sqlalchemy import text
 
 from gateway.package_host import audience, promotion, resolve, viewer
@@ -274,20 +281,22 @@ def _once(found: Iterable[Sequence[str]]) -> list[str]:
 
 
 async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iterable[str | None]],
-                 groups: Mapping[str, Collection[str]]) -> dict[tuple[str, str], tuple[list[str], bool, bool, frozenset[str]]]:
+                 groups: Mapping[str, Collection[str]]) -> dict[tuple[str, str], tuple[list[str], bool, bool, frozenset[str], bool]]:
     """The roles of each person at each of their *installs*, if they save, if they
-    delete, and the roles that the map gives with no entry of the person.
+    delete, the roles that the map gives with no entry of the person, and
+    ``viewer.core_app``: no role changes a record of the app for this person.
 
     The key is ``(address, install)``. *groups* is ``store.read_groups_of``. ``resolve.member_roles`` reads the map.
     ``viewer.can_do`` is the answer that the app read gives to that person, so a
     person saves when a create or an update of some object is left there, and deletes
     when a delete is. With ``STUDIO_APP_ROLES_ORGS`` off it reads nothing. A person
-    with no role writes nothing, so the objects are then not read."""
+    with no role writes nothing, so the objects are then not read. ``core`` is there
+    for that person too, because the card then does not say that a role helps."""
     ids = sorted({i for found in installs.values() for i in found if i})
     if not ids or not viewer.app_roles_on(org):
         return {}
     rows = {str(r.id): r for r in (await db.execute(text(_INSTALLED_SQL), {"ids": ids})).all()}
-    out: dict[tuple[str, str], tuple[list[str], bool, bool, frozenset[str]]] = {}
+    out: dict[tuple[str, str], tuple[list[str], bool, bool, frozenset[str], bool]] = {}
     # BRAIN-9c: the versions are read once, and the version of another app that a person
     # reads decides for that person. An app with no such read costs no more.
     rules: dict[int, viewer.CopyRule] = {}
@@ -300,23 +309,23 @@ async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iter
                 roles=resolve.member_roles(row.role_map, email, groups.get(email, ())))
             who = viewer.row_viewer(email, mine, org)
             verbs: set[str] = set()
+            if mine.version not in rules:
+                rules[mine.version] = await viewer.copy_rule(db, mine)
+            core = await viewer.core_app(db, mine, email, rules[mine.version])
             if who.roles:
                 if objects is None:
                     objects = await list_objects(db, app)
-                if mine.version not in rules:
-                    rules[mine.version] = await viewer.copy_rule(db, mine)
-                core = await viewer.core_app(db, mine, email, rules[mine.version])
                 can = viewer.can_do(mine, who, objects, core) or {}
                 verbs = {v for one in can.values() for v in one["verbs"]}
             # "@" is no address, so only ``org`` and the groups match here.
             wide = who.roles & resolve.member_roles(row.role_map, "@", groups.get(email, ()))
             out[email, str(i)] = (sorted(who.roles), not verbs.isdisjoint(SAVES),
-                                  not verbs.isdisjoint(DELETES), wide)
+                                  not verbs.isdisjoint(DELETES), wide, core)
     return out
 
 
 #: The answer of :func:`_roles` for a person with no install.
-_NO_ROLE: tuple[list[str], bool, bool, frozenset[str]] = ([], False, False, frozenset())
+_NO_ROLE: tuple[list[str], bool, bool, frozenset[str], bool] = ([], False, False, frozenset(), False)
 
 
 async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org: str | None,
@@ -343,16 +352,17 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]
-        roles, saves, deletes, _wide = held.get((e, way.after_id or ""), _NO_ROLE)
+        roles, saves, deletes, _wide, core = held.get((e, way.after_id or ""), _NO_ROLE)
         # A person with no active account has no name here, and is no guest.
         out[e] = {"email": e, "name": audience.person_label(known[e]), "has_studio": e in studio,
                   "guest": e in guests, "roles": None if paused else roles,
                   "can_save": None if paused else saves,
-                  "can_delete": None if paused else deletes}
+                  "can_delete": None if paused else deletes,
+                  "core": None if paused else core}
         if act == SHARE:
             out[e] |= {"shared": e in shared, "opens": way.now, "gets": way.after}
         else:
-            before, _s, _d, wide = held.get((e, way.now_id or ""), _NO_ROLE)
+            before, _s, _d, wide, _c = held.get((e, way.now_id or ""), _NO_ROLE)
             lost = set(before) - set(roles)
             # The DELETE of the share takes the id, so no address is in a path.
             out[e] |= {"user_id": shared[e], "active": e in active, "keeps": way.after,
@@ -410,6 +420,7 @@ async def card(db: Any, *, act: str, app_id: str, live_version: int | None, paus
         "kept": row[5] is None,
         "ends_at": None if row[5] is None else row[5].isoformat(),
         "paused": paused,
+        "reads_apps": bool(outside_reads(manifest).exports),
         "people": [who[e] for e in sure],
     }
     return {

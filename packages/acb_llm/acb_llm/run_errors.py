@@ -47,15 +47,25 @@ from acb_common import get_logger
 
 __all__ = [
     "BUDGET_CODES",
+    "OUT_OF_CREDITS",
     "RUN_ERROR_CODES",
     "budget_code",
     "classify_run_error",
     "classify_status",
+    "credits_refused",
     "known_refusal",
     "refusal_code",
     "run_error_event",
     "run_ref",
 ]
+
+#: The ONE sentence for a member when the Router answers 402 (no credits).
+#: The WhatsApp bot (``bot_run.REPLY_CREDITS``) and ``analyze_image``
+#: (WS-VOX VOX-3) send it as it is. Fence: ``tests/unit/test_wac_bot_run.py``.
+OUT_OF_CREDITS = (
+    "Your organization is out of AI credits. An admin can add credits in "
+    "Settings, Billing."
+)
 
 _log = get_logger("acb_llm.run_errors")
 
@@ -290,6 +300,38 @@ def known_refusal(status: int, body: Any) -> str:
     if isinstance(detail, str):
         return next((t for t in _LOG_ONLY_TEXTS if detail.startswith(t)), "other")
     return "other"
+
+
+def credits_refused(exc: BaseException) -> bool:
+    """True when the organization has no AI credits: a 402 of the Router.
+
+    ``RoutedRefusal`` holds its status in ``status``, and an agent run keeps the
+    failure in ``original``. A route then says the reason, not "unavailable".
+
+    🔴 Another 402 is not ours: a model vendor, or a connector of the customer.
+    So the Router must be the one that says it, by its type or by its reason.
+
+    Aroh only: Metorite keeps its answers as they are (Ishaan, 2026-12-29).
+    """
+    from acb_common.brand import current_brand
+
+    if current_brand().key != "aroh":
+        return False
+    from acb_llm.routed import RoutedRefusal  # routed imports us
+
+    def ours(e: BaseException) -> bool:
+        if isinstance(e, RoutedRefusal):
+            return e.status == 402
+        return _status_of(e) == 402 and (
+            _reason_of(e) == "insufficient_credits"
+            or getattr(e, "detail", None) == OUT_OF_CREDITS
+        )
+
+    chain = _chain(exc)
+    original = getattr(exc, "original", None)
+    if isinstance(original, BaseException):
+        chain += _chain(original)
+    return any(ours(e) for e in chain)
 
 
 def refusal_code(status: int, body: Any) -> str:
