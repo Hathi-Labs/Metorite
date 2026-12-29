@@ -355,7 +355,8 @@ async def company_setup(org: str, user: Any) -> list[dict[str, Any]]:
             _log.warning("setup_company.flow_failed", item=step.id, error=type(exc).__name__)
             flow, fact = False, fact if fact.done else _FAILED
         else:
-            if not flow and not fact.done:
+            # A read that failed says nothing, so its row stays as ``unknown``.
+            if not flow and not fact.done and not fact.failed:
                 continue
         out.append(_answer(step, fact, flow, user, choices))
     return out
@@ -367,14 +368,18 @@ async def item_shows(org: str, user: Any, step: Step) -> bool:
         return False
     if await _flow_on(step, org):
         return True
-    return (await _facts(org, user, [step]))[0][step.id].done
+    fact = (await _facts(org, user, [step]))[0][step.id]
+    if fact.failed:  # nobody knows if the item shows, so the route answers 503
+        raise RuntimeError("setup_company: the check failed")
+    return fact.done
 
 
 async def choose(org: str, user: Any, step: Step, field: str, value: Any) -> dict[str, Any]:
     """Save one choice for the company, and return the stored item.
 
     ``skipped`` takes a boolean, and the server writes the time. ``by`` and
-    ``at`` name the admin of the last write."""
+    ``at`` name the admin of the last write. It makes no audit event: it changes
+    a list of hints, and no data or access of the company (§18.15 e)."""
     now = datetime.now(UTC).isoformat()
     change = ({"skipped_at": now if value else None} if field == "skipped"
               else {"snoozed_until": value})

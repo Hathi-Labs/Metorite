@@ -134,23 +134,25 @@ def _connect_surfaces_offered(org: str, member: str, feature: Callable[[str], bo
 CRM_ACCESS_RULE = "require_crm_access"
 
 #: The people that ``co.reporting_lines`` counts. ``employment_type`` may be NULL.
+#: ``IN`` reads the set once. A correlated ``EXISTS`` in a ``FILTER`` reads it
+#: again for each person, which takes seconds with some thousands of people.
 _REPORTING_LINES_SQL = (
     "WITH live AS (SELECT id, manager_id FROM people "
     f"WHERE organization_id = {_BOUND_ORG} AND status = 'active' "
     "AND employment_type IS DISTINCT FROM 'agent'), "
-    "tally AS (SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS ("
-    "SELECT 1 FROM live boss WHERE boss.id = live.manager_id AND boss.id <> live.id)) AS have "
-    "FROM live) "
+    "tally AS (SELECT count(*) AS total, count(*) FILTER ("
+    "WHERE manager_id IN (SELECT id FROM live) AND manager_id <> id) AS have FROM live) "
     "SELECT CASE WHEN total >= 2 AND total - have <= 1 THEN 1 ELSE 0 END AS n, "
     "NULL AS done_at FROM tally"
 )
 
-#: Each active member against their own mailbox rows. A shared grant is not a
-#: mailbox of the member, so no other table counts.
+#: Each active member against their own mailbox rows. A shared mailbox stands in
+#: the same table, with ``shared_since`` and the member who connected it
+#: (migration 296). It is not a mailbox of that member, so it does not count.
 _MAILBOXES_SQL = (
-    "WITH tally AS (SELECT count(*) AS total, count(*) FILTER (WHERE EXISTS ("
-    f"SELECT 1 FROM email_accounts box WHERE box.organization_id = {_BOUND_ORG} "
-    "AND lower(box.user_id) = lower(member.email))) AS have "
+    "WITH tally AS (SELECT count(*) AS total, count(*) FILTER ("
+    "WHERE lower(member.email) IN (SELECT lower(box.user_id) FROM email_accounts box "
+    f"WHERE box.organization_id = {_BOUND_ORG} AND box.shared_since IS NULL)) AS have "
     f"FROM app_user member WHERE member.organization_id = {_BOUND_ORG} "
     "AND member.status = 'active') "
     "SELECT CASE WHEN total > 0 AND have = total THEN 1 ELSE 0 END AS n, "

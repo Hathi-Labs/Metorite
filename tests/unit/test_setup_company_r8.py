@@ -299,6 +299,19 @@ async def test_the_mailboxes_count_each_active_member_and_name_nobody(db_ns) -> 
     assert whole["href"] is None and "@" not in repr(whole)
 
 
+async def test_a_shared_mailbox_is_not_a_mailbox_of_the_member(db_ns) -> None:
+    db = db_ns
+    org, me, user = _start(db)
+    _w_email(db, org, me)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert (await _items(org, user))["co.member_mailboxes"]["status"] == "done"
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                           "WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
+        got = (await _items(org, user))["co.member_mailboxes"]
+    assert (got["status"], got["have"], got["total"]) == ("open", 0, 1)
+
+
 @pytest.mark.parametrize(("status", "mode", "want"), [
     ("connected", "mirror", ("done", False)),
     ("needs_reconnect", "mirror", ("done", True)),   # it broke, and it stays done

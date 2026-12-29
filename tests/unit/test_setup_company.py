@@ -7,6 +7,7 @@ rows of the connection registry are real ``Row`` objects of the console.
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -212,10 +213,10 @@ _WORDS = {
     # columns: ids, states, dates and settings
     "id", "organization_id", "manager_id", "status", "state", "employment_type", "email",
     "user_id", "created_at", "invited_at", "joined_at", "updated_at", "deleted_at",
-    "discovered_at", "outcome", "form_id", "mode", "scope_kind", "provider", "key", "value",
+    "discovered_at", "shared_since", "outcome", "form_id", "mode", "scope_kind", "provider", "key", "value",
     # names of the statement
     "n", "done_at", "have", "total", "attention", "live", "broken", "first_at", "m",
-    "tally", "boss", "box", "member", "link", "deal", "form", "enquiry", "sent", "door",
+    "tally", "box", "member", "link", "deal", "form", "enquiry", "sent", "door",
 }
 _SQL_WORDS = {
     "select", "from", "where", "and", "or", "as", "in", "is",
@@ -352,7 +353,10 @@ def test_a_bad_body_gets_422(world, body) -> None:
 
 def test_a_body_that_is_no_json_or_too_long_gets_422(world) -> None:
     client = _client(_admin())
-    for raw in (b"{", b"\xff", b" " * 5_000):
+    good = json.dumps(_SNOOZE).encode()
+    assert client.put("/shell/setup/company/co.crm", content=good + b" " * 100).status_code == 200
+    world.written.clear()
+    for raw in (b"{", b"\xff", good + b" " * 5_000):
         assert client.put("/shell/setup/company/co.crm", content=raw).status_code == 422
     assert world.written == []
 
@@ -484,6 +488,15 @@ def test_a_flow_that_is_off_hides_an_open_row(world, monkeypatch, flags, gone, s
     for item in gone if stays else []:
         assert (got[item]["status"], got[item]["href"]) == ("done", None)
         assert client.put(f"/shell/setup/company/{item}", json=_SNOOZE).status_code == 200
+
+
+def test_a_read_that_failed_keeps_the_row_when_its_flow_is_off(world, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "crm_forms_orgs", "", raising=False)
+    world.facts = {"co.website_form": Fact(failed=True)}
+    got = _items(_admin())["co.website_form"]
+    assert (got["status"], got["href"]) == ("unknown", None)
+    res = _client(_admin()).put("/shell/setup/company/co.website_form", json=_SNOOZE)
+    assert res.status_code == 503 and world.written == []
 
 
 def test_one_books_flow_is_enough(world, monkeypatch) -> None:
