@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -350,6 +351,12 @@ def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, e
     assert len(read(wide, other.slug)["activity"]) == 1
     assert len(read(who, mine.slug)["activity"]) == 1
     assert read(who, other.slug) == {"activity": [], "next_cursor": None, "breakglass_uses_7d": None}
+    # The id of the other customer as a target opens nothing (OPC-ID-5).
+    target = {"target_kind": "org", "target_id": other.id}
+    ask = lambda p, **more: client.get("/activity", headers=p.auth, params=target | more)  # noqa: E731
+    assert len(ask(wide).json()["activity"]) == 1
+    assert ask(who).status_code == 403
+    assert ask(who, org_slug=mine.slug).json()["activity"] == []
 
 
 def test_a_scope_change_is_live_at_once(client, eng, person, org, enforce):
@@ -423,6 +430,34 @@ def test_an_assigned_person_makes_no_customer(client, eng, person, org, enforce)
     assert _tables(eng) == before
     wide = client.post("/orgs/provision", headers=person("editor").auth, json={**body, "slug": "co-x"})
     assert wide.status_code == 404
+
+
+def test_an_assigned_person_never_previews_or_runs_a_clean_start(
+    client, eng, person, org, enforce, monkeypatch
+):
+    """OPC-8. The act is for the whole fleet, so the own customer is refused too."""
+    monkeypatch.setenv("OPERATOR_CLEAN_START", "1")
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    own, theirs = org("trial"), org("trial")
+
+    def ask(who, *orgs: Org, dry_run: bool):
+        return client.post("/orgs/clean-start", headers=_auth(who), json={
+            "org_slugs": [o.slug for o in orgs], "run": f"r-{uuid.uuid4().hex[:8]}", "reason": "clean start",
+            "trial_ends_on": (today + timedelta(days=30)).isoformat(), "counts_from": today.isoformat(),
+            "dry_run": dry_run})
+
+    who, before = person("admin", own), _tables(eng)
+    for dry_run in (True, False):
+        for picked in ([own], [theirs], [own, theirs]):
+            r = ask(who, *picked, dry_run=dry_run)
+            assert (r.status_code, r.text) == (403, '{"detail":"Forbidden"}'), (dry_run, len(picked))
+    assert _tables(eng) == before
+    # The same body from a person with all customers works, so the 403 is the scope.
+    wide = person("admin")
+    for dry_run, outcome in ((True, "would_change"), (False, "changed")):
+        r = ask(wide, own, theirs, dry_run=dry_run)
+        assert r.status_code == 200, r.text
+        assert [row["outcome"] for row in r.json()["rows"]] == [outcome] * 2
 
 
 def test_the_open_rows_answer_an_assigned_person(client, person, org, enforce):

@@ -873,6 +873,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # SGN-7 (signin_and_joining.md §4.5): the member waits for a seat. The
     # table cascades from `app_user` too.
     _PersonRows("seat_waiting", "seat_waiting", "user_id = CAST(:uid AS uuid)"),
+    # USG-2 (operator_usage_analytics.md §5.2): the modules that the member had
+    # on the screen, by the minute, and the daily totals. Both tables cascade
+    # from `app_user` too.
+    _PersonRows("usage_minutes", "usage_minute", "user_id = CAST(:uid AS uuid)"),
+    _PersonRows("usage_days", "usage_day", "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
     # so an address matches exactly the person's own rows.

@@ -40,6 +40,7 @@ _NAMES_A_CUSTOMER = re.compile(
 GLOBAL_WITH_A_SLUG = {
     ("POST", "/orgs/provision"): "it makes the customer, so no customer exists yet",
     ("PATCH", "/operators/{operator_id}/scope"): "only a super admin, who holds all customers",
+    ("POST", "/orgs/clean-start"): "an act for the whole fleet, with a list of customers",
 }
 
 #: Limited routes that two credentials open, so ``_scoped_operator`` is not their
@@ -165,6 +166,7 @@ _HANDLE = re.compile(r"(^|_)(id|ids|prefix|ref|refs|reference|token)$", re.I)
 #: Each second handle of a ``customer`` row, and why it opens no other customer.
 #: ⚠️ Add one only after you read the statement that uses it.
 SECOND_HANDLES = {
+    ("GET", "/activity", "target_id"): "store.activity_page matches the customer too, and with no customer the route refuses",
     ("POST", "/keys/revoke", "prefix"): "store.revoke_org_key matches the customer and the prefix",
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",

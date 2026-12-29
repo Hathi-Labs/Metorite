@@ -59,7 +59,7 @@ class RescueRefused(Exception):
 
 
 class ReadBackFailed(Exception):
-    """The Console accepted the write, and nobody could read the result.
+    """The write got a 200, and nobody could read the result.
 
     Not a :class:`RescueRefused`: "refused" would say that the change is not
     there, and it probably is.
@@ -92,11 +92,26 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
         except (ValueError, AttributeError):
             why = without_keys(r.text)[:300]
         raise RescueRefused(f"{method} {path}: {r.status_code} {why}")
-    return r.json()
+    try:
+        got = r.json()
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        # A proxy can answer 200 with a page. A write can have landed.
+        why = f"{method} {path}: 200, and the body is not the answer of the Console"
+        raise RescueRefused(why) if method == "GET" else ReadBackFailed(why)
+    return got
 
 
 def _staff(client: httpx.Client) -> list[dict[str, Any]]:
-    return _call(client, "GET", "/operators")["operators"]
+    rows = _call(client, "GET", "/operators").get("operators")
+    if not isinstance(rows, list) or not all(
+        isinstance(o, dict)
+        and all(isinstance(o.get(k), str) for k in ("id", "email", "role", "status"))
+        for o in rows
+    ):
+        raise RescueRefused("GET /operators: 200, and the body holds no staff list")
+    return rows
 
 
 def _pick(rows: list[dict[str, Any]], email: str) -> dict[str, Any]:
@@ -239,9 +254,9 @@ def main(
         print(without_keys(f"refused: {exc}"), file=err)
         return 2
     except ReadBackFailed as exc:
-        # Only the three staff acts read back, so there is an address.
         print(f"The write was accepted, and the read-back failed: {exc}", file=err)
-        for_the_task(f"{normalise_email(args.email)}, accepted and not read back")
+        target = normalise_email(args.email) if "email" in args else f"the customer {args.org}"
+        for_the_task(f"{target}, accepted and not read back")
         return 3
     print(f"done: {done}", file=out)
     for_the_task(done)
