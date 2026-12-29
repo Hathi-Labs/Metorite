@@ -3,6 +3,7 @@
  * `proactive_reach.md` §9.4). Pure, so node-env vitest holds them.
  */
 import { ORG_PARAM, safeLocalPath } from "@/lib/orgLink";
+import { askOpenItem } from "@/lib/shell/feed";
 
 const KEY_RE = /^[0-9a-f]{32}$/;
 
@@ -29,11 +30,7 @@ export type Opened =
 /** Ask where the item is. It never throws. */
 export async function openItem(item: string, ask: typeof fetch = fetch): Promise<Opened> {
   try {
-    const res = await ask("/api/shell/feed/open-item", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item }),
-    });
+    const res = await askOpenItem(item, ask);
     if (res.status === 404) return { kind: "gone" };
     if (!res.ok) return { kind: "retry" };
     const href = safeLocalPath(((await res.json()) as { href?: unknown }).href);

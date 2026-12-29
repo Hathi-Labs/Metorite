@@ -8,7 +8,7 @@ on the whole ladder, with two organizations.
 Mutations, each red here (commit first, restore with git after):
 
 * in ``outbox._SIGNAL_OF_KEY_SQL`` drop the member predicate:
-  ``test_a_key_opens_for_its_own_member_only``;
+  ``test_the_lookup_reads_the_messages_of_the_member_only``;
 * in ``open_item._open`` answer the recorded place with no ``read_item``:
   ``test_a_lost_grant_opens_nothing``;
 * in ``requests._HREF_OF_SQL`` drop the member predicate:
@@ -115,6 +115,15 @@ async def test_a_key_opens_for_its_own_member_only(on, seeded):  # noqa: F811
     far = f"tasks:{seeded['elsewhere']}"
     key = await _sent(on, far, org=on.org_a)
     assert (await _open(on, key)).status_code == 404
+
+
+async def test_the_lookup_reads_the_messages_of_the_member_only(on, seeded):  # noqa: F811
+    """The next read hides an item of another member, so test the lookup alone."""
+    sid = f"tasks:{seeded['overdue']}"
+    key = await _sent(on, sid)
+    async with _as_member(on, on.org_b):
+        assert await outbox.signal_of_key(on.org_b, ME, key) == sid
+        assert await outbox.signal_of_key(on.org_b, OTHER, key) is None
 
 
 async def test_a_lost_grant_opens_nothing(on, seeded):  # noqa: F811

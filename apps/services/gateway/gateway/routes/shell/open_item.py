@@ -59,8 +59,8 @@ async def _require_on(user: UserContext = Depends(get_current_user)) -> None:
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-def _gone(detail: str = item_chat.GONE) -> HTTPException:
-    return HTTPException(status_code=404, detail=detail)
+def _gone() -> HTTPException:
+    return HTTPException(status_code=404, detail=item_chat.GONE)
 
 
 def _answer(href: str, *, session_id: str | None = None, closed: bool = False) -> dict[str, Any]:
@@ -106,4 +106,4 @@ async def _open(user: UserContext, org: str, member: str, signal_id: str) -> dic
         return _answer(found.card.get("href") or MY_DAY_URL)
     if found.failed:  # a source did not answer, so the item may be open
         raise HTTPException(status_code=503, detail=item_chat.TRY_AGAIN)
-    raise _gone(item_chat.NOT_FOUND if found.capped else item_chat.GONE)
+    raise _gone()

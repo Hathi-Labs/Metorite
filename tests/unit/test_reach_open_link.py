@@ -3,7 +3,11 @@
 ``test_reach_open_link_r8.py``.
 
 Mutation, by hand (2026-12-29): put the signal id in ``item_url`` in place of
-its key, and ``test_a_link_holds_no_private_text`` fails.
+its key, and ``test_a_link_holds_no_private_text`` fails. Drop the test of
+``MAX_LINKED_CHARS`` in ``plan._fit_count``, and
+``test_short_lines_with_links_stay_under_the_limit_of_the_message`` fails. Drop
+the agent test in ``_require_on``, and ``test_a_signed_agent_opens_nothing``
+fails.
 """
 from __future__ import annotations
 
@@ -76,6 +80,21 @@ def test_a_line_and_its_link_leave_together():
     assert 0 < len(kept) < 40
     assert text.count("• ") == text.count("/open?item=") == len(kept)
     assert len(text) <= plan.MAX_LINKED_CHARS
+
+
+def test_short_lines_with_links_stay_under_the_limit_of_the_message():
+    cards = [card(f"tasks:{n}", title="Pay") for n in range(40)]
+    text, kept = plan.compose_message(cards, APP, now=NOW, org=ORG)
+    assert 0 < len(kept) < 40
+    assert len(text) <= plan.MAX_LINKED_CHARS
+
+
+async def test_a_signed_agent_opens_nothing(monkeypatch):
+    monkeypatch.setattr(get_settings(), "item_chat_orgs", ORG)
+    assert await open_item._require_on(_user()) is None
+    with pytest.raises(HTTPException) as err:
+        await open_item._require_on(_user(agent=object()))
+    assert err.value.status_code == 404
 
 
 def _user(**kw) -> UserContext:
