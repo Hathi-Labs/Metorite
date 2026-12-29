@@ -5,9 +5,9 @@ Spec: ``project-docs/specs/operator_passkey_signin.md`` §8.2.
 It has one function. :func:`send_text_mail` sends one text mail to one address.
 A later mail of the Console uses it too. The caller makes the words.
 
-⚠️ **Nothing calls this module yet, and it reads no environment.** The caller
-gives a :class:`MailConfig`. OPC-PK-1b owns the settings and adds the caller,
-behind ``OPERATOR_PASSKEY_SIGNIN``. ``httpx`` and ``ssl`` still honour the
+⚠️ **It reads no environment.** The caller gives a :class:`MailConfig`. The one
+caller is ``operator_passkey_config``, which reads the settings, behind
+``OPERATOR_PASSKEY_SIGNIN``. ``httpx`` and ``ssl`` still honour the
 environment themselves: the proxy values, ``SSL_CERT_FILE`` and
 ``SSL_CERT_DIR``.
 
