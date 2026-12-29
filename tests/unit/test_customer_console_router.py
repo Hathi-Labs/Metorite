@@ -4093,9 +4093,9 @@ class TestTheLastCredit:
         slug, key = org_key
         _grant(client, slug, "10")
         with db.begin() as c:
-            for i in range(10):
+            for i, size in enumerate([75] * 10 + [60]):  # the 10 and all of the 800
                 store.place_hold(c, org_id=org_id, request_id=f"n{i}",
-                                 credits=Decimal(75), to_last_credit=True)
+                                 credits=Decimal(size), to_last_credit=True)
         r = _complete(client, key)
         assert r.status_code == 402
         d = r.json()["detail"]
