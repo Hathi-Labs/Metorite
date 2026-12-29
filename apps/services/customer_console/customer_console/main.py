@@ -1275,6 +1275,8 @@ class OrgSummaryView(BaseModel):
     wire so the operator reads the real state rather than an inferred one.
     """
 
+    #: The target of the stamp "Changed by" (OPC-ID-5). A rename moves the slug.
+    id: str
     slug: str
     name: str
     status: str
@@ -2805,6 +2807,7 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
+        known = store.operator_by_email(conn, email) is not None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2829,7 +2832,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "operator.add",
-            {"email": email, "role": row["role"]},
+            # A second add of the same person changes nothing, so no stamp (§6).
+            {"email": email, "role": row["role"], **({"changed": False} if known else {})},
             actor=staff.audit_actor,
             target_kind="operator",
             target_id=email,
@@ -3088,12 +3092,35 @@ def list_activity_actions(staff: Operator) -> dict[str, Any]:
         return {"actions": store.activity_actions(conn)}
 
 
+@app.get("/activity/last")
+def read_last_changes(
+    staff: Operator, target: Annotated[list[str] | None, Query()] = None
+) -> dict[str, Any]:
+    """Who changed each thing last, and when (OPC-ID-5, spec §6).
+
+    ``?target=tier:tier-fast&target=org:<id>``, at most 100. A target with no
+    record is absent from the answer. A `viewer` may read it, because each row
+    is in `GET /activity` too. It returns no detail: the log holds that.
+    """
+    try:
+        pairs = operator_activity.parse_targets(target or [])
+    except operator_activity.TargetInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_engine().begin() as conn:
+        rows = store.last_changes(conn, targets=pairs)
+    return {"last": [{**r, "created_at": _iso(r["created_at"])} for r in rows]}
+
+
 @app.get("/activity")
 def read_activity(
     staff: Operator,
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
@@ -3112,7 +3139,13 @@ def read_activity(
     An unknown `actor`, `action` or `org_slug` returns an EMPTY page, not a
     404. A refusal that told the caller a company exists would be the same
     oracle §5 spent CP-12c closing.
+
+    OPC-ID-5: `target_kind` with or without `target_id` narrows to a thing.
+    `since` is included and `until` is not. Each one needs its UTC offset, so
+    the server never guesses the zone of a day.
     """
+    if target_id is not None and target_kind is None:
+        raise HTTPException(status_code=400, detail="target_id needs target_kind")
     try:
         mark = operator_activity.decode_cursor(cursor)
     except operator_activity.CursorInvalid as exc:
@@ -3133,6 +3166,10 @@ def read_activity(
             actor=actor,
             action=action,
             org_slug=org_slug,
+            target_kind=target_kind,
+            target_id=target_id,
+            since=since,
+            until=until,
         )
         # The red line of Team, Activity. It answers for the box, and only the
         # first page draws it. The page of one customer does not, and the count
@@ -3161,6 +3198,8 @@ def read_activity(
                 "created_at": _iso(r["created_at"]),
                 "org_slug": r["org_slug"],
                 "org_name": r["org_name"],
+                "target_kind": r["target_kind"],
+                "target_id": r["target_id"],
             }
             for r in rows
         ],
@@ -8611,6 +8650,7 @@ def list_organizations(_: Operator) -> OrgListView:
         active = r["subscription_status"] == "active"
         organizations.append(
             OrgSummaryView(
+                id=r["id"],
                 slug=r["slug"],
                 name=r["name"],
                 status=r["status"],
@@ -16819,6 +16859,125 @@ def admin_usage_breakdown(
         # totals, and no extra query is needed to learn them.
         appsTotal=len(cost_app),
         membersTotal=len(cost_member),
+    )
+
+
+# ── Each model call of one customer (task 156) ──────────────────────────────
+
+
+class OpCallTotal(BaseModel):
+    #: The tier slug, or the vendor model. NULL: the call recorded none.
+    key: str | None
+    calls: int
+    credits: str
+    #: NULL: no call of the group has a cost on record.
+    costUsd: str | None
+
+
+class OpCallRow(BaseModel):
+    """One call. 🔴 It holds no person and no text of the customer."""
+
+    id: str
+    #: The hour of the call, and not its exact time. `usage_calls_page` says why.
+    hour: datetime
+    tier: str | None
+    #: The vendor model that served the call, as the tier held it at that time.
+    model: str | None
+    task: str | None
+    #: The place of the model in the tier. 1 is the first. NULL: not known.
+    rank: int | None
+    #: An earlier model of the tier failed, and this one served.
+    backup: bool
+    module: str | None
+    credits: str
+    #: NULL: no cost is on record. That is not a free call.
+    costUsd: str | None
+    costSource: str | None
+    byok: bool
+    inputTokens: int
+    outputTokens: int
+    cachedTokens: int
+    quantity: str | None
+    unit: str | None
+
+
+class OrgCallsView(BaseModel):
+    orgSlug: str
+    windowDays: int
+    #: The totals of the whole period. NULL on a later page, which has them already.
+    tiers: list[OpCallTotal] | None
+    models: list[OpCallTotal] | None
+    calls: list[OpCallRow]
+    nextCursor: str | None
+
+
+@app.get("/admin/usage/calls")
+def admin_usage_calls(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    tier: str | None = None,
+    model: str | None = None,
+    cursor: uuid.UUID | None = None,
+    limit: int | None = None,
+    older: bool = False,
+) -> OrgCallsView:
+    """Which tier and which vendor model served each call of one customer.
+
+    🔴 **The history does not move with the tier.** The row holds the model that
+    served it, so a new model on a tier changes no old call.
+
+    ⚠️ The filters narrow the list and not the totals. The page puts the two
+    side by side, and a total that follows a filter would read as the period's.
+
+    ``cursor`` is the id of the last call of the page before. With ``older``
+    false, the calls count from the start date of the customer (migration 052),
+    as they do on Usage and on Money.
+    """
+    days, lo, hi = _usage_window(days, start, end)
+    size = operator_activity.clamp_limit(limit)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
+        window = {"days": days, "start": lo, "end": hi}
+        totals = {
+            by: None if cursor else [
+                OpCallTotal(key=t["key"], calls=t["calls"],
+                            credits=str(t["credits"]),
+                            costUsd=None if t["cost"] is None else str(t["cost"]))
+                for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
+            ]
+            for by in ("tier", "model")
+        }
+        # One more than the page, to know if there is a next one.
+        rows = store.usage_calls_page(
+            conn, org_id=org_id, tier=tier or None, model=model or None,
+            before=None if cursor is None else str(cursor),
+            limit=size + 1, **window,
+        )
+    page = rows[:size]
+    return OrgCallsView(
+        orgSlug=org_slug,
+        windowDays=days,
+        tiers=totals["tier"],
+        models=totals["model"],
+        calls=[
+            OpCallRow(
+                id=str(r.id), hour=r.hour, backup=bool(r.backup), tier=r.tier, model=r.model, task=r.task,
+                rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
+                costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
+                costSource=r.cost_source, byok=bool(r.byok_served),
+                inputTokens=r.prompt_tokens or 0, outputTokens=r.completion_tokens or 0,
+                cachedTokens=r.cached_tokens or 0,
+                quantity=None if r.quantity is None else str(r.quantity), unit=r.unit,
+            )
+            for r in page
+        ],
+        nextCursor=str(page[-1].id) if len(rows) > size else None,
     )
 
 

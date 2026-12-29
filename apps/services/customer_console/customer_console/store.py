@@ -16,7 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -37,7 +37,7 @@ from customer_console.credits import (
     LEDGER_REASON_USAGE,
     quantize_credits,
 )
-from customer_console.operator_activity import BREAKGLASS_USE
+from customer_console.operator_activity import BREAKGLASS_USE, STAMP_ACTIONS
 from customer_console.operator_code import SETUP_WINDOW_HOURS
 
 __all__ = [
@@ -2281,6 +2281,122 @@ def usage_cost_by(
     return out
 
 
+# ── The calls of one customer, by tier and by vendor model (task 156) ───────
+
+#: One served model call of a customer in a window. A refusal is no call, and a
+#: step of the code sandbox (``credits.SANDBOX_TASK``) has no model.
+_CALLS_WHERE = """
+    organization_id = :org
+      AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
+      AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+      AND refusal_reason IS NULL
+      AND task IS DISTINCT FROM 'sandbox'
+"""
+
+
+def usage_call_totals(
+    conn: Connection,
+    *,
+    org_id: str,
+    by: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """The calls, the credits and our cost for each ``tier`` or each ``model``.
+
+    🔴 **OPERATOR ONLY** (D66). ``test_usage_breakdown.py`` fails if a customer
+    route calls it. A key of None is a call that recorded none, and it stays in
+    the list, so the totals of the two lists agree.
+    A cost of None is a group with no cost on record, and never a free one.
+    """
+    column = {"tier": "tier", "model": "model"}[by]
+    return [
+        {"key": r.key, "calls": int(r.calls), "credits": Decimal(r.credits),
+         "cost": None if r.cost is None else Decimal(r.cost)}
+        for r in conn.execute(
+            text(
+                f"""
+                SELECT {column} AS key, COUNT(*) AS calls,
+                       COALESCE(SUM(billed_credits), 0) AS credits,
+                       SUM(provider_cost_usd) AS cost
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                GROUP BY 1
+                ORDER BY 2 DESC, 1 NULLS LAST
+                """  # both fragments are literals of this module
+            ),
+            {"org": org_id, "days": days, "start": start, "end": end},
+        )
+    ]
+
+
+def usage_calls_page(
+    conn: Connection,
+    *,
+    org_id: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    tier: str | None = None,
+    model: str | None = None,
+    before: str | None = None,
+    limit: int = 50,
+) -> list[Any]:
+    """Single calls of one customer, the newest first. **OPERATOR ONLY** (D66).
+
+    🔴 **It never selects the person.** An operator reads what a call cost and
+    which model served it. Who made the call is not in this read. The app is a
+    key of ``usage_keys``, so the name of a customer's own app does not leave.
+
+    🔴 **The time is the HOUR, in India.** In a company of one person, the exact
+    time of each call shows what that person did. So the page starts after the
+    call *before*, an id, and no exact time leaves in a cursor.
+
+    ``backup`` is true when an earlier model of the tier failed. ⚠️ A rank above
+    1 alone does not say that (H-82, ``list_tiers``): an image call skips the
+    models that read no images, and then its pair is bound to no tier.
+    """
+    return list(
+        conn.execute(
+            text(
+                f"""
+                SELECT id, tier, model, task, served_rank,
+                       date_trunc('hour', created_at, :tz) AS hour,
+                       (served_rank > 1 AND EXISTS (
+                           SELECT 1 FROM tier_binding b
+                           WHERE b.model IS NOT NULL
+                             AND b.tier = usage_event.tier AND b.task = usage_event.task
+                       )) AS backup,
+                       CASE WHEN starts_with(module_slug, CAST(:app_prefix AS text))
+                                 THEN CAST(:custom_app AS text)
+                            WHEN module_slug = ANY(CAST(:modules AS text[]))
+                                 THEN module_slug
+                       END AS module,
+                       billed_credits, provider_cost_usd, cost_source, byok_served,
+                       prompt_tokens, completion_tokens, cached_tokens, quantity, unit
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                  AND (CAST(:tier AS text) IS NULL OR tier = :tier)
+                  AND (CAST(:model AS text) IS NULL OR model = :model)
+                  AND (CAST(:before AS uuid) IS NULL
+                       OR (created_at, id) < (
+                           SELECT p.created_at, p.id FROM usage_event p
+                           WHERE p.id = CAST(:before AS uuid) AND p.organization_id = :org))
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit
+                """  # the fragment is a literal of this module
+            ),
+            {
+                "org": org_id, "days": days, "start": start, "end": end,
+                "tier": tier, "model": model, "before": before, "limit": limit, "tz": RANGE_TZ,
+                "app_prefix": usage_keys.APP_SLUG_PREFIX, "custom_app": usage_keys.CUSTOM_APP,
+                "modules": sorted(usage_keys.MODULE_KEYS),
+            },
+        )
+    )
+
+
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: The served AI rows of one customer, with no address of our own staff.
@@ -4359,6 +4475,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
             )
         summary.append(
             {
+                "id": org_id,
                 "slug": o["slug"],
                 "name": o["name"],
                 "status": o["status"],
@@ -5964,6 +6081,10 @@ def activity_page(
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """One page of ``control_audit``, newest first, across ALL organizations.
 
@@ -5989,7 +6110,8 @@ def activity_page(
     known and measured limitation (H-7).
 
     ⚠️ **The uses of the shared key are left out** unless *action* names them
-    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
+    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`), or
+    *target_kind* is ``route``, the kind of their target.
     :func:`breakglass_uses` counts them.
     """
     rows = (
@@ -6001,6 +6123,8 @@ def activity_page(
                    a.action,
                    a.detail,
                    a.created_at,
+                   a.target_kind,
+                   a.target_id,
                    o.slug AS org_slug,
                    o.name AS org_name
               FROM control_audit a
@@ -6008,9 +6132,18 @@ def activity_page(
              WHERE (CAST(:actor AS TEXT) IS NULL OR a.actor = CAST(:actor AS TEXT))
                AND (CAST(:action AS TEXT) IS NULL
                     OR a.action = CAST(:action AS TEXT))
-               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden)
+               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden
+                    OR CAST(:target_kind AS TEXT) = 'route')
                AND (CAST(:org_slug AS TEXT) IS NULL
                     OR o.slug = CAST(:org_slug AS TEXT))
+               AND (CAST(:target_kind AS TEXT) IS NULL
+                    OR a.target_kind = CAST(:target_kind AS TEXT))
+               AND (CAST(:target_id AS TEXT) IS NULL
+                    OR a.target_id = CAST(:target_id AS TEXT))
+               AND (CAST(:since AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at >= CAST(:since AS TIMESTAMPTZ))
+               AND (CAST(:until AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at < CAST(:until AS TIMESTAMPTZ))
                AND (CAST(:cursor_ts AS TIMESTAMPTZ) IS NULL
                     OR (a.created_at, a.id)
                        < (CAST(:cursor_ts AS TIMESTAMPTZ),
@@ -6024,6 +6157,10 @@ def activity_page(
                 "action": action,
                 "hidden": BREAKGLASS_USE,
                 "org_slug": org_slug,
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "since": since,
+                "until": until,
                 "cursor_ts": cursor_created_at,
                 "cursor_id": cursor_id,
                 "limit": limit,
@@ -6032,6 +6169,60 @@ def activity_page(
         .mappings()
         .all()
     )
+    return [dict(r) for r in rows]
+
+
+def last_changes(
+    conn: Connection, *, targets: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The newest CHANGE of each target, from ``control_audit_target_idx``.
+
+    Spec: ``operator_signin_and_record.md`` §6. A target with no record gives no
+    row. Four rows look like a change and are none, so the read passes over them:
+
+    * an act that :data:`~customer_console.operator_activity.STAMP_ACTIONS`
+      does not name for that kind: a refusal, a try call, a sign-in;
+    * a write that found the same values (``changed`` is false);
+    * a revoke that found nothing to revoke (``revoked`` is false or 0);
+    * a rename to the same name.
+
+    ⚠️ **The own vendor key of one customer is no change of OUR key.** Both rows
+    hold the same target, so only the empty ``organization_id`` tells them apart.
+    """
+    if not targets:
+        return []
+    acts = [(k, a) for k in sorted({k for k, _ in targets}) for a in sorted(STAMP_ACTIONS[k])]
+    rows = conn.execute(
+        text(
+            """
+            SELECT t.kind AS target_kind, t.id AS target_id,
+                   last.actor, last.actor_kind, last.action, last.created_at
+              FROM unnest(CAST(:kinds AS TEXT[]), CAST(:ids AS TEXT[])) AS t(kind, id)
+             CROSS JOIN LATERAL (
+                   SELECT a.actor, a.actor_kind, a.action, a.created_at
+                     FROM control_audit a
+                    WHERE a.target_kind = t.kind
+                      AND a.target_id = t.id
+                      AND (t.kind, a.action) IN (
+                          SELECT * FROM unnest(CAST(:act_kinds AS TEXT[]),
+                                               CAST(:acts AS TEXT[])))
+                      AND (t.kind <> 'provider_key' OR a.organization_id IS NULL)
+                      AND COALESCE(a.detail->>'changed', '') <> 'false'
+                      AND COALESCE(a.detail->>'revoked', '') NOT IN ('false', '0')
+                      AND (a.action <> 'org.rename'
+                           OR a.detail->>'name' IS DISTINCT FROM a.detail->>'previous_name')
+                    ORDER BY a.created_at DESC, a.id DESC
+                    LIMIT 1
+                   ) AS last
+            """
+        ),
+        {
+            "kinds": [k for k, _ in targets],
+            "ids": [i for _, i in targets],
+            "act_kinds": [k for k, _ in acts],
+            "acts": [a for _, a in acts],
+        },
+    ).mappings()
     return [dict(r) for r in rows]
 
 

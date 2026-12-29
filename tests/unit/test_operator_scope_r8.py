@@ -227,6 +227,7 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("GET", "/activity"): _q(),
     ("GET", "/admin/usage/daily"): _q(),
     ("GET", "/admin/usage/breakdown"): _q(),
+    ("GET", "/admin/usage/calls"): _q(),
     ("GET", "/admin/usage/people"): _q(),
     ("GET", "/admin/usage/active"): _q(),
     ("GET", "/orgs/apps"): _q(),
@@ -352,6 +353,12 @@ def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, e
     assert len(read(wide, other.slug)["activity"]) == 1
     assert len(read(who, mine.slug)["activity"]) == 1
     assert read(who, other.slug) == {"activity": [], "next_cursor": None, "breakglass_uses_7d": None}
+    # The id of the other customer as a target opens nothing (OPC-ID-5).
+    target = {"target_kind": "org", "target_id": other.id}
+    ask = lambda p, **more: client.get("/activity", headers=p.auth, params=target | more)  # noqa: E731
+    assert len(ask(wide).json()["activity"]) == 1
+    assert ask(who).status_code == 403
+    assert ask(who, org_slug=mine.slug).json()["activity"] == []
 
 
 def test_a_scope_change_is_live_at_once(client, eng, person, org, enforce):

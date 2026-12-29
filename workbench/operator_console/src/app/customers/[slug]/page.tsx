@@ -4,6 +4,7 @@ import {
   formatDay,
   formatWhen,
   ledgerAdds,
+  liveKeys,
   LEDGER_REASON_WORDS,
   LOT_SOURCE_LABEL,
   seatsOnOnePlan,
@@ -12,6 +13,7 @@ import {
   TOMBSTONE_RE,
 } from "@/lib/format";
 import { dangerSight } from "@/lib/dangerActs";
+import { callsQuery, filterFrom } from "@/lib/calls";
 import { creditsOf } from "@/lib/fleet";
 import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
 import { customerMoney, daysLeftLabel, formatCr, formatInr, seatMoneyInr } from "@/lib/money";
@@ -19,15 +21,18 @@ import { rangeFrom } from "@/lib/range";
 import { isDeleted } from "@/lib/roster";
 import { seatCountPlans } from "@/lib/seatTiers";
 import { staffSession } from "@/lib/session";
+import { readStamps } from "@/lib/stamps";
 import { lifecycleTone } from "@/lib/tone";
 import { runwayTone } from "@/lib/usage";
 import styles from "../../customers.module.css";
 import { Card, Fact, Facts, Notice, PageHead, Stack } from "../../ui/Layout";
 import Page from "../../ui/Page";
+import { Stamp, Stamps } from "../../ui/Stamp";
 import { Status } from "../../ui/Status";
 import { Cell, Row, Table } from "../../ui/Table";
 import { Tabs } from "../../ui/Tabs";
 import { AccountDanger, HeadActs, RenameAct } from "./HeadActs";
+import CallsTab from "./Calls";
 import { loadCustomer, type Customer } from "./load";
 import Overview from "./Overview";
 import People from "./People";
@@ -54,7 +59,8 @@ export default async function CustomerPage({
   const asked = tabFrom(sp.tab);
   const now = new Date();
   const range = rangeFrom(sp, now);
-  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage");
+  const filter = filterFrom(sp);
+  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage", asked === "calls" ? callsQuery(range, filter) : null);
   if (!customer) {
     return (
       <Page back={BACK} origin="live">
@@ -91,7 +97,12 @@ export default async function CustomerPage({
   // The list colours the credits by the same rule.
   const runway = money ? runwayTone(money.daysLeft.days) : null;
 
-  return (
+  const stamps = await readStamps(
+    [{ kind: "org", id: org.id ?? "" }, ...liveKeys(customer.keys.value ?? []).map((k) => ({ kind: "org_key", id: k.prefix }))],
+    { authToken: gate.authToken },
+  );
+
+  const page = (
     <Page back={BACK} origin="live">
       <PageHead title={org.name}>
         {/* The tenant half of a deleted customer is gone, or it goes next. */}
@@ -100,6 +111,7 @@ export default async function CustomerPage({
           <Status tone={isDeleted(org) ? "off" : lifecycleTone(org.status)}>{statusWords(org)}</Status>
         </span>
         <span className={styles.slug}>{org.slug}</span>
+        {org.id && <Stamp kind="org" id={org.id} />}
         <HeadActs
           org={account}
           canMove={sight.account}
@@ -191,8 +203,10 @@ export default async function CustomerPage({
         />
       )}
       {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} active={activeUse} range={range} now={now} />}
+      {tab === "calls" && customer.calls && <CallsTab countsFrom={org.counts_from} slug={org.slug} got={customer.calls} range={range} filter={filter} now={now} />}
     </Page>
   );
+  return <Stamps data={stamps}>{page}</Stamps>;
 }
 
 /** Where the credits came from, and each change of the balance. */

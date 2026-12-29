@@ -12,4 +12,5 @@
 @media (max-width: 900px) {
   /* Two in a row, so the log starts higher. */
   .pick { flex: 1 1 132px; min-width: 0; }
+  .date { flex: 1 1 132px; min-width: 0; }
 }

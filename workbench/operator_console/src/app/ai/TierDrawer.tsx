@@ -29,6 +29,7 @@ import { Dialog } from "../ui/Dialog";
 import { Drawer } from "../ui/Drawer";
 import { Field, SelectField } from "../ui/Form";
 import { Pairs } from "../ui/Layout";
+import { Stamp } from "../ui/Stamp";
 import { Status, Toned } from "../ui/Status";
 import { TryIt, canTry } from "./Try";
 import s from "./ai.module.css";
@@ -331,6 +332,7 @@ function Price({ paid, row, catalog, d, set, errors }: { paid: boolean; row: Tie
           />
         </>
       )}
+      <Stamp kind="tier_rate" id={`${row.tier.slug}/${row.task}`} />
     </section>
   );
 }

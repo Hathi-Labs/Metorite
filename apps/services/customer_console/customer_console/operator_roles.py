@@ -161,6 +161,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
     # without asking, and a number nobody may read is a number nobody
@@ -176,6 +177,8 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # passed. `test_operator_matrix_coverage.py` now fails on any Operator
     # route without a row here.
     ("GET", "/admin/usage/breakdown"): _R(VIEWER, CUSTOMER),
+    # Task 156: the tier and the vendor model of each call. It names no person.
+    ("GET", "/admin/usage/calls"): _R(VIEWER, CUSTOMER),
     # USG-1: how many people of one customer used AI, in counts only. VIEWER,
     # because the breakdown above already shows the same rows by address.
     ("GET", "/admin/usage/people"): _R(VIEWER, CUSTOMER),

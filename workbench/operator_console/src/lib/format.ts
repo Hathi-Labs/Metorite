@@ -17,6 +17,8 @@ export type SeatRow = {
 };
 
 export type OrgRow = {
+  /** Absent from a Console before the "Changed by" stamp. */
+  id?: string;
   slug: string;
   name: string;
   status: string;
@@ -620,6 +622,8 @@ export function formatUsd(value: string | number | null | undefined): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   if (n === 0) return "$0";
+  // One search-index call costs $0.00001. "$0.0000" would say that it is free.
+  if (Math.abs(n) < 0.00005) return n < 0 ? ">-$0.0001" : "<$0.0001";
   const dp = Math.abs(n) >= 0.01 ? 2 : 4;
   const s = n.toLocaleString("en-IN", {
     minimumFractionDigits: dp,
