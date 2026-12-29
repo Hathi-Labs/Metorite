@@ -59,6 +59,10 @@ class Brand:
     #: "" while the brand has no forms host. Read it through
     #: :func:`forms_base_url`, never here. S5 of CRM-M10 (task 4938).
     forms_host: str
+    #: The address that "Contact us" in the account menu writes to, or "" while
+    #: the brand has none. With "" the menu draws no such row. The owner chose
+    #: the Metorite address on 2026-12-27 (HLP-1, task 673).
+    support_mail: str
 
 
 #: The master table. Keep the copies in the two ``brand.ts`` files equal.
@@ -73,6 +77,7 @@ BRANDS: dict[BrandKey, Brand] = {
         app_host="app.metorite.com",
         mcp_host="mcp.metorite.com",
         forms_host="forms.metorite.com",
+        support_mail="vjvarada@hathilabs.com",
     ),
     "aroh": Brand(
         key="aroh",
@@ -85,6 +90,7 @@ BRANDS: dict[BrandKey, Brand] = {
         mcp_host="mcp.aroh.si",
         # The owner must confirm this name before an Aroh forms site goes live.
         forms_host="forms.aroh.si",
+        support_mail="",
     ),
 }
 

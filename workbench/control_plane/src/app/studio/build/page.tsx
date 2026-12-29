@@ -516,8 +516,8 @@ function Ide({ pkg }: { pkg: string }) {
   );
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
-      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={() => { watch.refresh(); void backups.load(); }}
-      preparedBackup={prepared}
+      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={() => { invalidate(`studio:${pkg}:live:`); watch.refresh(); void backups.load(); }}
+      onPrepared={() => { void backups.load(); }} preparedBackup={prepared}
       onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }}
       onReload={() => { editor.reload(); if (FILES_ON) files.reload(); }} />
   );
