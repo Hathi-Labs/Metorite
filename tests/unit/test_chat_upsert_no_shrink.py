@@ -62,8 +62,9 @@ from gateway.routes import chat
 
 #: sha256 of ``_MESSAGE_UPSERT_SQL``. The flag-off write must run this text,
 #: byte for byte. HRD-17e-1 pinned the text of f7d109bc4. Task 4733 (WB-45)
-#: moved the pin: ``custom_events`` keeps the mark of a WhatsApp forward.
-PINNED_UPSERT_SHA256 = "54fe24e3f44b7f6d711812795c8db08a1ffdaa28ebcd8ba0473f032847717b40"
+#: moved the pin: ``custom_events`` keeps the mark of a WhatsApp forward. Task
+#: 6804 (FILES-5b) moved it: a save keeps the words and the mark of a voice note.
+PINNED_UPSERT_SHA256 = "ab7c5cb89443dcd1e69b37ea87eb503b2edf7708fbc2a4dd2b8156ebdfec5701"
 
 ORG_A = "org-a-3646"
 ORG_B = "org-b-3646"
@@ -158,7 +159,7 @@ def test_the_shadow_text_is_the_base_text_with_a_read() -> None:
         "    RETURNING id, (xmax = 0) AS inserted\n",
     )
     assert body == chat._MESSAGE_UPSERT_SQL
-    assert "content        = EXCLUDED.content," in shadow
+    assert chat._CONTENT_OVERWRITE in shadow
 
 
 def test_the_enforce_text_changes_the_content_line_only() -> None:
@@ -167,7 +168,7 @@ def test_the_enforce_text_changes_the_content_line_only() -> None:
         "        content        = CASE\n"
         "            WHEN char_length(EXCLUDED.content) < char_length(chat_message.content)\n"
         "            THEN chat_message.content ELSE EXCLUDED.content END,\n",
-        "        content        = EXCLUDED.content,\n",
+        chat._CONTENT_OVERWRITE,
     )
     head, sep, _ = back.partition("    RETURNING id, (xmax = 0) AS inserted,\n")
     assert sep

@@ -916,9 +916,9 @@ async def test_7_with_the_flag_off_again_the_history_names_no_reader(fb) -> None
 
 
 @pytest.mark.parametrize("kind", ["audio", "video"])
-async def test_7_a_recording_and_a_video_keep_the_plain_line(fb, kind) -> None:
+async def test_7_an_audio_file_and_a_video_get_a_plain_line(fb, kind) -> None:
     await _send(fb, _file(fb.phone, "123456", kind=kind, mime=f"{kind}/mp4"))
-    assert fb.meta.sent == [inbound.REPLY_UNREAD] and _rows(fb) == []
+    assert fb.meta.sent == [inbound.REPLY_NO_PLAYER] and _rows(fb) == []
 
 
 # ── 8: the walls ────────────────────────────────────────────────────────────

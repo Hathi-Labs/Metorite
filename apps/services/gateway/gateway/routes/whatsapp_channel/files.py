@@ -15,7 +15,8 @@ WhatsApp chat. This module adds no store and no reader:
 
 One file at a time comes in, over all members (:data:`_ONE_FILE`). A late store
 (:data:`_KEEPS`) keeps its bytes after its run, so three files at most are in
-memory (:data:`MAX_LATE`). Every read and write runs in ``tenant_session()`` with the org that ``bot_run`` bound
+memory (:data:`MAX_LATE`). A voice note (``voice.py``) takes the same turn. Every
+read and write runs in ``tenant_session()`` with the org that ``bot_run`` bound
 from the link row (R5, R11).
 
 ⚠️ No log line holds a file name, a path, a caption or a media id.
@@ -168,28 +169,31 @@ def disk_name(name: object, mime: str, kind: str, digest: str, *,
     return clean if own else f"{clean}{ending}"
 
 
-def media_of(msg: Any, *, caption: bool, stranger: bool = False) -> dict[str, Any]:
-    """What ``whatsapp_bot_messages.media`` holds for one photo or document.
-
-    *caption* says that the member wrote one. Postgres refuses a NUL in JSONB,
-    so each value goes through ``storable``. No value is trusted: the fetch
-    checks the media id again (``cloud_api.is_media_id``). The digest of the
-    message id makes a name, so a retry gives the same one."""
+def handle_of(media: Any, kind: str) -> dict[str, Any]:
+    """How the fetch finds *media* at Meta: its id, type and hash. Postgres
+    refuses a NUL in JSONB, so each value goes through ``storable``. No value is
+    trusted: the fetch checks the id again (``cloud_api.is_media_id``)."""
     from acb_common.pg_text import storable
 
-    kind, media = str(msg.raw.get("type")), msg.media
     mime = str(storable(str(media.mime_type or ""))).split(";", 1)[0].strip().lower()[:200]
     out: dict[str, Any] = {
-        "id": str(storable(str(media.wa_media_id or "")))[:200],
-        "kind": kind, "mime": mime, "name": disk_name(
-            media.filename, mime, kind,
-            hashlib.sha256(str(msg.wa_message_id).encode("utf-8", "replace")).hexdigest()[:8],
-            stranger=stranger),
-        "caption": caption,
-    }
+        "id": str(storable(str(media.wa_media_id or "")))[:200], "kind": kind, "mime": mime}
     if media.sha256:
         out["sha256"] = str(storable(str(media.sha256)))[:200]
     return out
+
+
+def media_of(msg: Any, *, caption: bool, stranger: bool = False) -> dict[str, Any]:
+    """What ``whatsapp_bot_messages.media`` holds for one photo or document.
+
+    *caption* says that the member wrote one. The digest of the message id makes
+    a name, so a retry gives the same one."""
+    kind = str(msg.raw.get("type"))
+    out = handle_of(msg.media, kind)
+    return {**out, "caption": caption, "name": disk_name(
+        msg.media.filename, out["mime"], kind,
+        hashlib.sha256(str(msg.wa_message_id).encode("utf-8", "replace")).hexdigest()[:8],
+        stranger=stranger)}
 
 
 # ── The files of a thread ───────────────────────────────────────────────────
@@ -264,6 +268,7 @@ class Brought:
 
 #: Meta gave no file, or nothing could keep it.
 _NOT_FETCHED = Brought(line=REPLY_NOT_FETCHED, failed="media_fetch")
+_TOO_LARGE = Brought(line=REPLY_TOO_LARGE)
 
 
 class FileBusy(RuntimeError):
@@ -303,7 +308,7 @@ def refusal(media: dict[str, Any], org: str) -> str | None:
     return None
 
 
-async def _mark(req: RunRequest) -> bool:
+async def mark_chat(req: RunRequest) -> bool:
     """The chat holds the words of another person from now on (§20.2 rule 1)."""
     from acb_skills.egress import mark_untrusted_answer
 
@@ -341,7 +346,7 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
     path = media.get("path")
     if path:
         async with asyncio.timeout(KEEP_LIMIT_S):
-            if not await _mark(req):
+            if not await mark_chat(req):
                 raise RuntimeError("the chat was not marked")
         return Brought(path=str(path))
     late = _KEEPS.get(req.message_id)
@@ -352,7 +357,7 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
         _log.info("whatsapp_channel.file.refused", message_id=req.message_id)
         return Brought(line=line)
     async with one_file(asyncio.get_running_loop().time() + LOCK_WAIT_S):
-        got = await _fetch_tries(req, media)
+        got = await fetch(req, media)
         if isinstance(got, Brought):
             return got
         store = asyncio.create_task(_keep(req, media, got))
@@ -379,9 +384,13 @@ def _store_ended(message_id: str, store: asyncio.Task[Brought]) -> None:
                      error_type=type(exc).__name__)
 
 
-async def _fetch_tries(req: RunRequest, media: dict[str, Any]) -> bytes | Brought:
-    """The bytes of the file, or the line that ends the turn. Only the calls to
-    Meta are in :data:`FETCH_LIMIT_S`, so it never cancels a store."""
+async def fetch(req: RunRequest, media: dict[str, Any], *, cap: int | None = None,
+                too_large: Brought = _TOO_LARGE,
+                missing: Brought = _NOT_FETCHED) -> bytes | Brought:
+    """The bytes of the file, or the line that ends the turn. *cap* is the most
+    bytes, and without one the cap of :data:`MAX_BYTES`. Only the calls to Meta
+    are in :data:`FETCH_LIMIT_S`, so it never cancels a store. The caller holds
+    the turn (:func:`one_file`)."""
     from whatsapp_ingestion.providers.base import MediaFetchError
 
     code = ""
@@ -389,10 +398,11 @@ async def _fetch_tries(req: RunRequest, media: dict[str, Any]) -> bytes | Brough
         async with asyncio.timeout(FETCH_LIMIT_S):
             for attempt in range(1, FETCH_TRIES + 1):
                 try:
-                    return await _fetch(media)
+                    data = await _fetch(media, cap or MAX_BYTES[str(media["kind"])])
+                    return too_large if data is None else data
                 except MediaFetchError as exc:
                     if exc.reason == "too_large":
-                        return Brought(line=REPLY_TOO_LARGE)
+                        return too_large
                     code = exc.reason
                 except _Fault as exc:
                     code = str(exc)
@@ -402,26 +412,26 @@ async def _fetch_tries(req: RunRequest, media: dict[str, Any]) -> bytes | Brough
                              code=code, attempt=attempt)
     except TimeoutError:
         _log.warning("whatsapp_channel.file.fault", message_id=req.message_id, code="timeout")
-    return _NOT_FETCHED
+    return missing
 
 
-async def _fetch(media: dict[str, Any]) -> bytes | Brought:
-    """One try: the two calls to Meta, the size and the hash. No database."""
+async def _fetch(media: dict[str, Any], cap: int) -> bytes | None:
+    """One try: the two calls to Meta, the size and the hash. No database. None:
+    the file has more than *cap* bytes."""
     from gateway.routes.whatsapp.org_media import hash_matches
     from whatsapp_ingestion.providers.factory import build_provider
 
     creds = flags.bot_credentials()
     if creds is None:
         raise _Fault("no_token")
-    cap = MAX_BYTES[str(media["kind"])]
     provider = build_provider("cloud_api", creds)
     ref = await provider.resolve_media(str(media.get("id") or ""))
     if ref.file_size is not None and ref.file_size > cap:
-        return Brought(line=REPLY_TOO_LARGE)
+        return None
     # The size of the first call can lie, so the stream has the cap too.
     data = await provider.fetch_media_url(ref.url, max_bytes=cap)
     if len(data) > cap:
-        return Brought(line=REPLY_TOO_LARGE)
+        return None
     expected = media.get("sha256") or ref.sha256
     if expected and not hash_matches(str(expected), data):
         raise _Fault("hash_mismatch")
@@ -439,7 +449,7 @@ async def _keep(req: RunRequest, media: dict[str, Any], data: bytes) -> Brought:
     state = await bot_run.chat_state(req.chat_session_id)
     if state is not None:
         return Brought(stop=state)
-    if not (await _mark(req) or await _mark(req)):
+    if not (await mark_chat(req) or await mark_chat(req)):
         return _no_file(req, "unmarked")
     # The run is always the orchestrator, also when the member chose another
     # agent for the thread on the web. So its folder is the one to write.
@@ -490,7 +500,7 @@ async def note_on_page(req: RunRequest, note: str) -> None:
                      error_type=type(exc).__name__)
 
 
-# ── One line for an album ───────────────────────────────────────────────────
+# ── One line a minute ────────────────────────────────────────────────────
 
 #: ``(phone, line)`` to the time of its send. In-process, like ``inbound``'s
 #: ``_UNREAD_SENT``: a restart only costs one more line.
