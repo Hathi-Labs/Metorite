@@ -169,6 +169,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    # Task 711: the sign-ins that found no customer. VIEWER, because the person
+    # who answers "I cannot sign in" needs it. An address, a box and two times.
+    # ⚠️ It names no customer, so it is global: a person with assigned customers gets 403.
+    ("GET", "/signins/unrouted"): _R(VIEWER, GLOBAL),
     ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see

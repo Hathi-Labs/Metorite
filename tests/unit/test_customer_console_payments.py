@@ -250,6 +250,7 @@ def _schema():
         apply_ladder(conn)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -270,7 +271,9 @@ def client(monkeypatch, fake):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture(autouse=True)
