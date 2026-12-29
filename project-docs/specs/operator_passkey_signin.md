@@ -1253,7 +1253,7 @@ old code runs on the new tables.
 
 ### 13.2 The order of a flip, on one box
 
-0. **The first stop.** Read the live commit of the box. Do not flip if one of these slices is not live there: OPC-PK-2a-i, 2a-ii, 2b-i (the sign-in pages), 2b-ii (Account and Team), 2c and 2d.
+0. **The first stop.** Read the live commit of the box. Six slices must be live there: OPC-PK-2a-i, 2a-ii, 2b-i (the sign-in pages), 2b-ii (Account and Team), 2c and 2d. If one is not live, do not flip.
 1. Read the staff list of the box: the active admins, and the rows with no window.
 2. Read `OPERATOR_PASSPHRASE_FALLBACK` on the box. If it is not `1`, stop. On Hostinger no script checks it, so a person reads the file and posts the line on the task.
 3. Set each value of §5 in the deploy config. Keep `OPERATOR_PASSPHRASE_FALLBACK` on.
