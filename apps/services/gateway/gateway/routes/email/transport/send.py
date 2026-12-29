@@ -53,7 +53,7 @@ SEND_MAX_S = 112.0
 #: A send does not start at the provider with less time than this.
 SEND_START_MIN_S = 15.0
 SEND_TOO_SLOW = (
-    "The files took too long to read, so the mail was not sent. Try again.")
+    "This took too long, so the mail was not sent. Try again.")
 
 
 @contextmanager

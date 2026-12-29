@@ -218,6 +218,17 @@ async def test_outlook_keeps_the_one_request_for_small_files(wire) -> None:  # n
     assert service.order() == ["POST /sendMail"]
 
 
+async def test_outlook_counts_the_text_of_a_mail_with_a_file(wire) -> None:  # noqa: F811
+    """2.5 MB of files and 1 MB of text pass the 4 MB of one request."""
+    service = wire(_SendingGraph())
+
+    await _wired_provider().send_message(
+        to=[RAVI], subject="s", body_text="b", body_html="x" * 1_000_000,
+        attachments=[_file(content=BIG[:2_500_000])])
+
+    assert service.order()[-1] == "POST /messages/draft-1/send"
+
+
 @pytest.mark.parametrize(("answer", "error", "deleted"), [
     ((413, {}), OutlookMailTooLarge, True),
     ((400, SIZE_CODE), OutlookMailTooLarge, True),
@@ -521,6 +532,27 @@ async def test_a_signed_draft_that_takes_too_long_is_not_sent(
         504, drafting.SIGN_TOO_SLOW_DETAIL)
     assert provider.sent == []
     assert not any(s.lstrip().upper().startswith("DELETE") for s in db.statements)
+
+
+@pytest.mark.parametrize("signature", ["Asha", ""], ids=["signed", "unsigned"])
+async def test_a_draft_send_does_not_start_after_the_proxy_gave_up(
+        monkeypatch: pytest.MonkeyPatch, signature: str) -> None:
+    class _Quick(_Slow):
+        async def update_draft(self, *_a: Any, **_kw: Any) -> str:
+            return "draft-1"
+
+    provider = _Quick()
+    _route_patches(monkeypatch, _Rows(_draft_row("draft-1"), signature), provider)
+    monkeypatch.setattr(drafting, "SEND_MAX_S", send_mod.SEND_START_MIN_S - 1)
+
+    with pytest.raises(HTTPException) as caught:
+        await drafting.send_draft_endpoint(
+            drafting.DraftSendRequest(account_id="acc-1", draft_id=LOCAL_DRAFT_ID),
+            BackgroundTasks(), user=_ME)
+
+    assert (caught.value.status_code, caught.value.detail) == (
+        504, send_mod.SEND_TOO_SLOW)
+    assert provider.sent == []
 
 
 @pytest.mark.parametrize("draft_id", [None, LOCAL_DRAFT_ID], ids=["new", "update"])

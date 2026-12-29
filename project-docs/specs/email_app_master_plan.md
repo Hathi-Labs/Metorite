@@ -11917,9 +11917,9 @@ found a P0 or a P1. This round closes the four items below.
   Google and Outlook.com name 25 MB for a mail, and Exchange Online sends 35 MB by default.
   A mail server of a company can take less. The words, the tooltip and the check read one constant.
 - **The time.** `PUT drafts`, `POST send` and `POST drafts/send` get 120 seconds in the Next proxy.
-  One Gmail call that moves files waits 90 seconds. A large SMTP send has 100 seconds in all.
-- **No second send.** A send must not start after the proxy gave up. `POST /email/send` and a
-  forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
+  One Gmail call that moves files waits 90 seconds, and its draft send waits 40. A large SMTP send has 100 seconds in all.
+- **No second send.** A send must not start after the proxy gave up. A send, a draft
+  send and a forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
   draft has 60 seconds for its write. After that, the member reads that the mail was not sent.
 - **A slow save.** `PUT drafts` ends after 100 seconds. It holds a database connection until
   then, and task 7266 owns that.
@@ -11930,7 +11930,7 @@ found a P0 or a P1. This round closes the four items below.
   that is too large, with plain words.
 - **The proxies.** The app host sets no body limit in `deploy/`. The Next proxy takes 100 MB.
 - **Outlook.** A save uses an upload session from 3 MB, as before. `POST /email/send` put the files
-  in one JSON body, which Graph refuses over about 4 MB. Over 2,900,000 bytes of files, that send
+  in one JSON body, which Graph refuses over about 4 MB. Over 2,900,000 bytes, that send
   now makes a draft, adds the files and sends it.
 - **A size refusal.** Graph and SMTP now raise `ProviderMailTooLarge` too, so the member reads "This
   mail is too large to send." The composer and the draft keep the files.

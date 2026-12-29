@@ -101,9 +101,11 @@ from gateway.routes.email.signature import (
     strip_signature_text,
 )
 from gateway.routes.email.transport.send import (
+    SEND_MAX_S,
     ArtifactAttachment,
     SendAttachment,
     _as_uuid,
+    _sent_in_time,
     load_artifact_attachments,
     reply_row_match,
 )
@@ -5024,6 +5026,7 @@ async def send_draft_endpoint(
     """Send an existing draft natively (Drafts → Sent, no duplicate) and drop the
     local draft row. Falls back to send-new-then-trash for providers without a
     native send-draft primitive."""
+    send_by = time.monotonic() + SEND_MAX_S  # task 7265
     _refuse_bad_draft_id(req.draft_id)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
@@ -5170,7 +5173,8 @@ async def send_draft_endpoint(
                         if signed_id != drow.provider_message_id:
                             await _commit_draft_move(
                                 req.account_id, req.draft_id, signed_id)
-                        await provider.send_draft(signed_id)
+                        with _sent_in_time(provider, send_by):
+                            await provider.send_draft(signed_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
             else:
@@ -5178,7 +5182,8 @@ async def send_draft_endpoint(
                     if req.expect is not None:
                         await _check_provider_recipients(
                             provider, drow.provider_message_id, req.expect)
-                    with _draft_changed_upstream(), _mail_too_large():
+                    with (_draft_changed_upstream(), _mail_too_large(),
+                          _sent_in_time(provider, send_by)):
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()

@@ -586,7 +586,7 @@ def _classify_folder_type(folder: dict[str, Any]) -> str:
 #: file in one POST only under 3 MB (item 2).
 _UPLOAD_SESSION_MIN_BYTES = 3_000_000
 
-#: The most bytes of files, together, that one ``/me/sendMail`` carries inline.
+#: The most bytes of files and text, together, that one ``/me/sendMail`` carries inline.
 #: Graph refuses a JSON body over about 4 MB, and base64 makes 3,000,000 bytes
 #: into 4,000,000. A larger mail goes through a draft (task 7265).
 _INLINE_SEND_MAX_BYTES = 2_900_000
@@ -1467,8 +1467,10 @@ class OutlookProvider(BaseEmailProvider):
         # ``thread_id`` (conversationId) is unused: Graph threads a reply via the
         # /reply action on ``reply_to_message_id``; a fresh sendMail can't be
         # forced into a conversation, so callers reply-thread through drafts.
-        if (sum(len(a.get("content") or b"") for a in attachments or [])
-                > _INLINE_SEND_MAX_BYTES):
+        # The text counts too: it goes in the same JSON body, with no base64.
+        text = len((body_html or body_text).encode()) * 3 // 4
+        if attachments and (sum(len(a.get("content") or b"") for a in attachments)
+                            + text > _INLINE_SEND_MAX_BYTES):
             return await self._send_through_draft(
                 to=to, subject=subject, body_text=body_text,
                 body_html=body_html, cc=cc, bcc=bcc,

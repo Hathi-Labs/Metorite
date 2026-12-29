@@ -217,11 +217,13 @@ describe("email-pick-limit: the files of one mail fit each provider and the prox
     expect(pickProblem([], [{ size: 3_000_000 }, { size: 15_000_001 }])).toBe(FILES_TOO_LARGE);
   });
 
-  it("is asked by both composers that pick a file, before they read it", () => {
+  it("is asked by each composer that picks a file, before they read it", () => {
     const pick = between(compose, "const addFiles = async", "useEffect(");
     comesBefore(pick, "const problem = pickProblem(attachments, picked, readingRef.current);", "fileToSendAttachment");
     const reply = between(detail, "const addReplyFiles = async", "const changeFrom");
     comesBefore(reply, "const problem = pickProblem(replyAttachments, picked, readingRef.current);", "fileToSendAttachment");
+    const card = between(conversation, "const addFiles = async", "dirty.current = true;");
+    comesBefore(card, "const problem = pickProblem(attachments, picked, readingRef.current);", "map(fileToSendAttachment)");
   });
 });
 
