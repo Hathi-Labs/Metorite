@@ -57,6 +57,9 @@ PREPARED = "prepared"
 
 DATA_CHANGED = ("The data of the app changed after this backup, so nothing was published. Export "
                 "again, and import the records again.")
+#: STU-MCP S2b. The answers for a press that a person made on another state.
+SEEN_STAGED = "The records of the agent changed after the box named them, so nothing was published."
+SEEN_LIVE = "The live version changed after the box opened, so nothing was published."
 TABLE_GOES = "The new version has no table `{name}`, and it holds {n} records."
 NO_TABLE = "The draft has no table `{name}`. Import the record again."
 ONE_WRITER = ("Only a logic module of the app writes `{name}`, so a migration cannot change its "
@@ -159,6 +162,16 @@ class Refused(Exception):
     def __init__(self, code: str, message: str, **extra: Any) -> None:
         super().__init__(message)
         self.code, self.message, self.extra = code, message, extra
+
+
+@dataclass(frozen=True)
+class Seen:
+    """STU-MCP S2b. What the Publish box named when the member pressed: the live version, the
+    records that an agent staged on the backup, and how many of them ask to remove a record."""
+
+    live_version: int
+    staged: int
+    staged_removed: int
 
 
 @dataclass
@@ -440,12 +453,21 @@ def held(plan: Plan | None) -> frozenset[str]:
 
 
 async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | None,
-                  objects: Sequence[Any], remove_objects: Sequence[str]) -> Plan:
+                  objects: Sequence[Any], remove_objects: Sequence[str],
+                  seen: Seen | None = None) -> Plan:
     """Lock the org and the backup, work out each record, take the records out and
     change the tables. The caller holds the ``apps`` row FOR UPDATE, and it runs
-    the sync next. Raises :class:`Refused`, or ``MoveRefused`` with the records."""
+    the sync next. Raises :class:`Refused`, or ``MoveRefused`` with the records.
+    *seen* is what a person agreed to. An import takes the lock of the backup row too, so the
+    records cannot change after this compare."""
     await objects_store.lock_org(db)
     await _check_now(db, backup, live_version)
+    if seen is not None:
+        if live_version != seen.live_version:
+            raise Refused("live_changed", SEEN_LIVE)
+        now = (await data_migrate.staged_counts(db, [backup.id])).get(backup.id, (0, 0))
+        if now != (seen.staged, seen.staged_removed):
+            raise Refused("staged_changed", SEEN_STAGED)
     live = await objects_store.list_objects(db, backup.package_id)
     names = {o.id: o.name for o in live}
     copied = await data_backups.sensitive_keys(db, backup)
