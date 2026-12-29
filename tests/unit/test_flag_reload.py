@@ -443,6 +443,7 @@ _READERS = {
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "USAGE_PRESENCE_ORGS": ("gateway.usage_presence", "presence_allowed"),
+    "WAITING_CHAT_ORGS": ("acb_skills.home_tools", "waiting_view_on"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (
@@ -537,6 +538,26 @@ def test_team_chats_off_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "TEAM_CHATS_OFF_ORGS" in fr.reload_flags().applied
     assert not team_chats_allowed("acme")
     assert team_chats_allowed("globex")
+
+
+def test_whatsapp_bot_files_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FILES-5a. The reader needs the channel and the profile too, and those are
+    no per-org lists, so it is not in the table above."""
+    from gateway.routes.whatsapp_channel.flags import files_enabled
+
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_ENABLED", "true")
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_NATIVE_UI", "true")
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_ORGS", "acme,initech")
+    monkeypatch.setenv("WHATSAPP_BOT_FILES_ORGS", "")
+    get_settings.cache_clear()
+    assert fr.reloadable("WHATSAPP_BOT_FILES_ORGS")
+    assert not files_enabled("acme")
+    env(**{**_START, "WHATSAPP_ASSISTANT_ORGS": "acme,initech",
+           "WHATSAPP_BOT_FILES_ORGS": "acme,globex"})
+    assert "WHATSAPP_BOT_FILES_ORGS" in fr.reload_flags().applied
+    assert files_enabled("acme")
+    assert not files_enabled("globex")   # off the list of the channel
+    assert not files_enabled("initech")  # off its own list
 
 
 def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:

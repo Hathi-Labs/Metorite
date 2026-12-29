@@ -45,6 +45,7 @@ def _schema():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture

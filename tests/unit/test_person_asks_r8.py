@@ -281,6 +281,23 @@ class TestPersonAsksOnARealDatabase:
             bells = list(c.execute(text("SELECT recipient, kind, actor FROM pm_notifications")))
         assert [(b.recipient, b.kind, b.actor) for b in bells] == [(w.d, "decision", w.a)]
 
+    async def test_the_open_list_gives_the_addressee_the_ask_with_both_keys(self, w):
+        """AP-10b, item 9: ``GET /projects/decisions`` is the read of ``my_decisions``.
+        Mutation: leave the source ``person`` out of ``list_decisions`` -> red."""
+        async with _session(w.p) as (call, _):
+            made = await call(w.u_a, "POST", _asks_path(w.task),
+                              {"addressee": w.d, "question": ASK})
+            assert made.status_code == 201, made.text
+            mine = await call(w.u_d, "GET", "/projects/decisions")
+            others = [await call(u, "GET", "/projects/decisions") for u in (w.u_a, w.u_o)]
+        assert mine.status_code == 200, mine.text
+        (row,) = mine.json()["decisions"]
+        assert row["id"] == made.json()["decision"]["id"]
+        assert row["question"] == ASK and row["subject_id"] == w.task
+        assert [o["key"] for o in row["options"]] == ["reply", "not_me"]
+        for other in others:
+            assert other.status_code == 200 and other.json()["decisions"] == []
+
     async def test_choices_and_a_due_date(self, w):
         due = datetime.now(UTC) + timedelta(days=3)
         choices = [{"key": "x", "label": "Supplier X"}, {"key": "y", "label": "Supplier Y"}]

@@ -12,6 +12,8 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
+> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** BUILT, NOT MERGED, on branch `miq-6954-settings-saves`. No flag and no migration. Each save names the settings that it changes.
+
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
 > **Dated 2026-12-27, the Insights switch of a mailbox (EM-T14d-2a, task 6933, §13.9.4).** BUILT, NOT MERGED, on branch `miq-6933-insights-switch`. No new flag and no migration.
@@ -5380,6 +5382,7 @@ The fences are `tests/unit/test_email_decide_questions.py` and the updated `test
    A stored floor for each account, a nullable column, is the later fix.
 8. No member chooses the rules model (D-EM-7). The card is gone from Settings, and `rule_model` is gone from the settings model, the GET answer, the PUT SQL, `_account_models` and the email agent tool. The column stays (R6), and nothing reads or writes it. The old rule call that runs outside `on` uses `tier-fast`.
 9. `decide.decided` logs the keys, the probabilities, the `message_id` and each `request_id`, with no tenant text. `decide.unavailable` logs the feature, the account, the `message_id` and the reason.
+10. **A saved draft is no message of its thread (task 7164, 2026-12-29).** The Reply Zero backfill and the status question leave out each draft. So a saved reply keeps its thread in Needs Reply, and it costs no model call. A draft that Metorite wrote stays a draft after a discard in Metorite, also in the trash. Fence: `tests/unit/test_email_draft_status_r8.py`.
 
 **Fix round 2 (2026-10-02).**
 
@@ -19128,6 +19131,8 @@ eval set before the build.
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
+   - *Amended by MIQ-9t (task 6916):* 2 of the 10 places are for a new mail whose wait of 24 hours
+     is over (`mail_intelligence.md` §5.1a). A place that is not used goes back to new mail.
    - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
      (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
@@ -19272,6 +19277,12 @@ line of §13.5.
 with about 160,000 tokens in and 20,000 out. With it, `tier-fast` gets about 80 % fewer tokens.
 The screen tokens cost a few cents for each month. The count of calls stays about the same,
 because the budget counts each screen request too.
+
+**The order costs little.** The 2 places for a mail whose wait is over (MIQ-9t, task 6916) add no
+model call for most mails, because each one only gets its read earlier. When the extraction refuses
+such a mail with 402, 403 or 429, each round costs a paid screen. While other new mail
+fills the batch, the bound is 24 rounds a day for each mail and each process. With less new mail,
+the job reads the mail in each cycle, as before (`mail_intelligence.md` §5.1a).
 
 **With all three domains.** Projects and Sales raise the pass rate. At an assumed 35 %, stage 2
 makes about 21 calls each day. EM-T14e and EM-T14f measure it again.
@@ -20199,8 +20210,7 @@ digest line and the view are not built.
 - It shows only when the settings read gives `insights_available: true`.
 - A change sends `insights_enabled` with the marker `insights_choice`. No other save sends the marker.
 - The switch changes only after the server answers, and then it changes its one field.
-- Each save of this page sends the whole settings. Two saves that run at the same time can write
-  an older value back, as the other settings do on main today.
+- Each save names the setting that it changes, so it keeps each change of another setting (D-EM-87, below).
 - A refused save shows its reason on the row.
 - The right is `manage` on the mailbox, as for each other setting of the page.
 - OFF stops new reads. The job reads the choice before each mail, and a later ON reads the rest.
@@ -20251,6 +20261,43 @@ accent. Look at its neighbour, Analytics, too.
 **The live check (🔴 after the flip).** The owner opts in one mailbox. Within one day, the Finance
 tab shows a real invoice with its quote. The owner asks the chat "what invoices are due this
 week?", and the answer names the same rows and the same sum.
+
+#### 13.9.4a The settings saves of a mailbox (task 6954, D-EM-87)
+
+**Status.** BUILT, NOT MERGED, on branch `miq-6954-settings-saves` (2026-12-27). No flag and no migration.
+
+**The fault.** `PUT /email/assistant/settings` stores the whole body, and each client sends back the
+body that it read. So two saves at the same time can undo each other.
+
+**The server (D-EM-87).**
+
+- The body takes an optional write-only field, `changed`, that names the changed settings.
+- With `changed`, the PUT writes only the named settings. Each other setting keeps its stored value.
+- With no stored row, each other setting gets the default that the GET answers.
+- One `INSERT ... ON CONFLICT` does this, so two first saves at the same time keep both changes.
+- An unknown name gives 422. A name whose value is not in the body gives 422.
+- `insights_enabled` with no `insights_choice` gives 422, because the PUT would not write it.
+- A failed reply-rule sync rolls back to a savepoint, so the settings stay stored.
+- `follow_up_awaiting_days` and its old alias `follow_up_days` change together.
+- A choice marker counts only when `changed` names its setting.
+- The answer carries the stored settings with each key of the GET.
+- With no `changed`, the PUT behaves as before. An old tab and an old client keep their behaviour.
+
+**The clients.**
+
+- Each save of the web app and of the chat tools names its changed settings.
+- The page takes from an answer only the named settings and the read-only fields that follow them.
+- The page uses an answer only for the mailbox that it came from. No queue holds a save.
+- After a refused save, the page reads the settings again, and shows the value of the server.
+- For an error with no status or a 5xx, the page says "We could not confirm the change. Load the page again."
+- A form that stays open names again what it could not confirm. A generated writing style counts as stored.
+- A chat tool never says "not changed" after a 5xx or a lost answer.
+
+**Not closed.** Two saves of the same setting can answer in the other order from the one that the
+server stored. The page then shows the value of the newer save until the next load.
+
+**Fences (R7).** `tests/unit/test_email_settings_changed.py`, `tests/unit/test_email_settings_changed_r8.py`
+(R8, two connections), `workbench/control_plane/src/app/email/lib/settingsSaves.test.tsx`.
 
 #### 13.9.5 EM-T14e — Projects
 
@@ -26120,7 +26167,8 @@ no migration). SG-3d, the earlier signatures, is MERGED as `068f3e21b5`
 (task 2498, PR 4995, migration 845).
 SG-3e, the earlier pasted signatures, is BUILT (task 6757, no migration), dark behind
 `EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, the form, is BUILT (task 2496, no migration),
-behind the flag of SG-2. SG-3c, SG-4 and SG-6 to SG-9 are not built.**
+behind the flag of SG-2. SG-3c, the image fixes, is BUILT (task 2497, no migration), behind the
+same flag. SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -26616,7 +26664,8 @@ holds items a, b and d.
 | No signature, a company signature exists | "Your company has a signature" with its preview, and "Use it" |
 | `template` or `company` | The preview, Edit, and the reply choice |
 | `custom` | Today's editor, now with hosted image upload, and "Try a layout" |
-| `custom` with a `data:` image | The warning and "Fix it" (23.3.4) |
+| `custom` with a `data:` image | The settings row warns "One image in your signature may not show in Gmail", with "Fix it" (SG-3c) |
+| A dark logo on a clear background | Under the logo: a warning, and "Add a white background" (SG-3c) |
 | Upload refused | What failed, and the next step. For example: "That file is not a picture. Upload a PNG or a JPEG." |
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
@@ -26625,8 +26674,8 @@ holds items a, b and d.
 | The flag is off | The window of before SG-3b, after one request |
 
 SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
-and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
-save treat a `data:` image as before SG-3b.
+and the `company` half of the third. SG-3c built the two picture states. The editor and the save
+treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -26691,6 +26740,34 @@ already holds each column and CHECK.
 - "Add a white background" draws the member's own file over white on a canvas, then uploads it
   through `POST /signature/images`. A canvas cannot read the hosted image, because the public
   route sends no CORS header. Do not add one, because it widens a public route.
+
+**SG-3c as built (2026-12-28, task 2497).**
+
+- The route needs `manage` on the mailbox. The task said `send`. But the route changes the
+  signature, and `shared_mailbox.md` §4.3 refuses that to a `send` member. The PUT has the same rule.
+- The route hosts the images first, all or none, with no session open. Then one transaction checks
+  the access again and writes. The write names the signature that the route read
+  (`signature.replace_stored`), so a save in between wins and the member reads "Try again".
+- After such a 409 the image rows stay. The next try finds them by their bytes, so the caps do not
+  count them twice.
+- The clean of a save runs too. The row then says which address it removed, as the dialog does.
+- With no embedded image, the route writes nothing.
+- The settings answer does not hold the mode or the flag. So a signature with an embedded image
+  makes the settings row ask for `GET /email/signature/settings` once. Other mailboxes ask nothing.
+- `lib/signatureImages.ts` holds the numbers of the dark logo and the white canvas. The canvas is at
+  most 960 px wide or high, because the server stores 480 px.
+- The proxy waits 120 s for "Fix it", because it can host five images one after the other.
+- The row of the upload decides if a picture is a logo. The server answers the same bytes with
+  the kind of their first upload.
+- **Known limit.** A logo that the member uploads in the HTML editor gets no dark warning.
+- **Known limit.** Each white logo is one more image of the 20 that a member may upload.
+
+SG-3c also repairs three findings of the SG-3b review:
+
+- A window that opens during a save of the last one waits for that save. Before, the old title
+  could come back at the next save.
+- An upload error ends with "Remove" of that picture and with a new layout.
+- An error with no picture row names the logo or the photo.
 
 **SG-3d, the field-change fix.** `SignatureForms.for_body` looks for `full` and `stored` in a
 draft. After a field edit, the draft holds the old render, so the send adds the new one under
@@ -26768,7 +26845,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
 | **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
-| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
+| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497, built |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-3e** | The same for an edit of a pasted signature: `{html}` entries in the list | HIGH (the send path) | AGENT-SAFE, dark behind its own flag | SG-3d | 6757, built |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
@@ -26910,8 +26987,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   works then.
 - A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
   not the open changes of the form.
-- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
-  An image that arrives after the save is not in the signature.
+- **Known gap (task 2642).** Save and Back in the HTML editor do not wait for an image upload of that
+  editor. An image that arrives after either is not in the signature.
 - "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
   signature.
 - After a save of the HTML, the window has no layout view to go back to.
@@ -27392,6 +27469,8 @@ person who flips it names the flag and the box in the same message.
 | A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
 | With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| "Fix it" hosts each embedded image and changes the signature in one transaction. A refusal, a save in between and a `send` member change nothing | `tests/unit/test_email_signature_images_r8.py` (SG-3c, R8) |
+| The numbers of the dark logo are 0.10 and 0.50. The white background is under the member's own file | `src/app/email/lib/signatureImages.test.ts` and `e2e/email-signature-window.spec.ts` (SG-3c) |
 | The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
 | The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
 | The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |

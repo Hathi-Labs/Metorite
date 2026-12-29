@@ -23,7 +23,7 @@ import { useMemo } from "react";
 import CardFieldValue from "@/components/CardFieldValue";
 import Icon from "@/components/Icon";
 import CollapsibleSection from "@/components/ui/Collapsible";
-import type { AppRequestCall, AppRequestFile, FileRow, PayloadRow } from "@/lib/appRequest";
+import type { AppRequestCall, AppRequestFields, AppRequestFile, FileRow, PayloadRow } from "@/lib/appRequest";
 import { EXACT_LABEL, FILE_ID_LINE, studioChange, type ChangeLine, type ChangeRow } from "@/lib/appRequestChange";
 
 const LIST_CLASS = "space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2";
@@ -140,8 +140,13 @@ function LineGroup({ line }: { line: ChangeLine }) {
 }
 
 /** The change of a Studio request: the readable list, the line that says what is below, and the fold with the whole call. */
-export default function AppRequestChange({ call, files }: { call: AppRequestCall; files?: readonly AppRequestFile[] | null }) {
-  const change = useMemo(() => studioChange(call, files), [call, files]);
+export default function AppRequestChange({ call, files, fields }: {
+  call: AppRequestCall;
+  files?: readonly AppRequestFile[] | null;
+  /** Task 6775. The types, the names and the blanks of the fields, from the server. */
+  fields?: AppRequestFields | null;
+}) {
+  const change = useMemo(() => studioChange(call, files, fields), [call, files, fields]);
   return (
     <div className="space-y-1" data-app-request-change="">
       <dl className={LIST_CLASS}>

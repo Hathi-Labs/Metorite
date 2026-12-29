@@ -300,6 +300,7 @@ describe("what a person must know about a customer", () => {
   it("below zero reads 0 days and says that we still serve them", () => {
     const cell = (over: Partial<OrgUsageRow>) => daysCell(fleetMoney([org("a", 0)], view([usage("a", over)]), NOW).rows[0].money!, NOW);
     expect(cell({ balance: "-1" })).toMatchObject({ text: "0", tone: "danger", tip: "Below zero, and still served" });
+    expect(cell({ balance: "-1", aiStopsAtZero: true })).toMatchObject({ text: "0", tone: "danger", tip: "Below zero, AI stopped" });
     // No use is not zero days, and it is not "for ever".
     expect(cell({ runwayDays: null })).toMatchObject({ text: "No use", tone: null, muted: true });
     expect(cell({ runwayDays: 3 })).toMatchObject({ text: "3", tone: "danger" });

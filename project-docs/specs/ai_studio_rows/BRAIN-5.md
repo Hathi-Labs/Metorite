@@ -4,7 +4,7 @@
 
 **5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. **5f-2, the editor of the condition, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6847).**
 
-**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-3b and 5f-3c are 📋 SPEC'D.
+**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. **5f-3b is 🔨 BUILT, dark behind the same flag (2026-12-28, task 6848).** It has no migration. 5f-3c is 📋 SPEC'D.
 
 **5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. **5g-2, the picker of a link, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6883).** **5g-3, the link in the workflow helper, is 🔨 BUILT, dark behind the same flag (2026-12-27, task 6884).**
 
@@ -43,13 +43,13 @@ Task: 6538
 | **5f-1** | 6821 | HIGH | 🔨 BUILT, dark. A workflow starts only when one field of the record gets one value. Server only |
 | **5f-2** | 6847 | STANDARD, UI | 🔨 BUILT, dark. The owner sets the condition in the trigger form, and the helper names it |
 | **5f-3a** | 6855 | HIGH | 🔨 BUILT, dark. The owner is told of each match that ends with no card. Server only |
-| **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
+| **5f-3b** | 6848 | HIGH | 🔨 BUILT, dark. A match that finds no free place, comes in a rush or meets a paused workflow waits, and it starts later. Server only |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
 | **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
 | **5g-2** | 6883 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a field that links to a CRM record |
 | **5g-3** | 6884 | HIGH | 🔨 BUILT, dark. The workflow helper copies a link to a CRM record. Server only |
 
-The flag flip waits for 5f-3b. Task 6850, the race of two first cards of one person, is on `main` (330ce52f66).
+The flag flip waited for 5f-3b, and it still needs a test with a real model and the preview of the owner. Task 6850, the race of two first cards of one person, is on `main` (330ce52f66).
 
 ## 5a, the stop limit
 
@@ -301,7 +301,7 @@ Verified against code on 2026-12-25. This section is slice 5f-1, task 6821. `rou
 7. **Two triggers.** One true condition starts one run. A matching trigger with no condition starts the run at each change.
 8. **The cost.** The reads of one event have their own sessions and one deadline of 1 second. The workflows of one owner share one read. A lost connection stops one workflow only.
 9. **The history.** A change that does not match writes no row. A condition that cannot be read writes one plain row in 60 seconds. A paused workflow writes no such row. 5f-3a gives a row to a read that broke, when the write named the field or made the record.
-10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a adds the pause and the faults and tells the owner, and 5f-3b builds the later start. A match that meets the cap at the gate has a run row with the same three ids.
+10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a adds the pause and the faults and tells the owner. Since 5f-3b, such a match waits when its workflow may wait. A match that meets the cap at the gate has a run row with the same three ids.
 11. **The write asks again**, in its own transaction and before the claim. The card does not ask. One enabled trigger must answer for the run:
    - Its condition became true in the change that started the run (`workflow_runs.change_id`).
    - Its field holds the value now, or the last change of the field is an earlier write of this same run. The history row names the run (`via_id`).
@@ -349,8 +349,8 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - An owner with a row rule reads the history from the last change of a field of that rule. When such a field changes while a card waits, the run ends as `condition_gone`.
 - More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
 - A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
-- A match that finds no free place at the door does not start later before 5f-3b. One that meets the cap at the gate waits for 5f-3c.
-- A match of a paused workflow is lost. Since 5f-3a, it has a row and the owner hears of it.
+- A match that finds no free place at the door waits since 5f-3b. One that meets the cap at the gate waits for 5f-3c.
+- A match of a paused workflow waits since 5f-3b, when its workflow may wait. Else it is lost, and the owner hears of it (5f-3a).
 - A fault or a timeout can lose a match. Since 5f-3a, the row names the record, and the owner hears of it.
 - The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
 - A stored condition whose field changed its type or lost its option starts nothing, and the plain row says so.
@@ -440,7 +440,7 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
 - A loss of an owner who left waits for the next owner who may read the app. After 30 days, nobody hears of it. The workflow history keeps the row.
 - When the read of the condition broke, nobody knows if the value was reached. The task says so.
 
-**Out of scope:** `queued` rows and a later start (5f-3b), and a new start after a restart (5f-3c).
+**Out of scope:** a later start (5f-3b), and a new start after a restart (5f-3c).
 
 ```bash
 uv run pytest tests/unit/test_workflows_record_loss.py tests/unit/test_workflows_record_loss_r8.py -q
@@ -448,6 +448,61 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_loss.py
 ```
 
 **Fences**: `test_workflows_record_loss.py` and `test_workflows_record_loss_r8.py` (R8).
+
+## 5f-3b, a match with no free place waits
+
+Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.py` holds it. It changes rows 1, 2 and 4 of the table of 5f-3a for a workflow that may wait.
+
+**What a person gets.** Eight claims become approved in one minute. The owner gets 5 cards. The other 3 claims wait. When the owner answers a card, the oldest claim that waits gets its card in about one minute.
+
+**The owner decided (task 6848, 2026-12-27).** A match of a paused workflow waits too, and its card comes after the repair. At most 100 changes of one workflow wait, for at most 30 days. At most 5 cards are open. The platform asks each record again before its card. Nothing is written without a yes.
+
+1. **The row.** A waiting change is one row of `workflow_runs` with the status `queued` and `started_by` = `waiting:studio`. It has the ids of the app, the record and the change, and the `delivery_key` of 5f-3a. It holds no value of the record.
+2. **Who may wait.** Each write of the workflow has its own approval, and each other step is a data step (`engine/safe.py`). So no loop can live in the line, because each turn needs a yes. Each other workflow keeps the lost row of 5f-3a.
+3. **What waits at the door.** The place comes first and the stop limit of 5a second, so many real approvals at one time wait.
+
+| At the door | Result |
+|---|---|
+| The workflow is paused, or its connections could not be checked | It waits |
+| 5 places are taken, or another change waits already | It waits |
+| `start_run` refuses, because two runs are live | It waits |
+| A place is free, no other change waits, and the workflow is at the limit of 5a | It is lost, and the owner is told |
+| 100 changes wait already, or the row could not be written | It is lost, and the owner is told |
+
+4. **A taken place** is an open write card, or a record run that can still make a card. Such a run is live, also after a yes, or its card is not written yet. It holds its place for at most 1 hour. The hour begins at its start or at its last answer.
+5. **The sweep** is `record_queue.scan`, in the org loop of `scan_due_waits`, after the answered cards. An organization off the flag has no statement, and its rows stay. The oldest change starts first. Each start counts for the limit of 5a.
+6. **The question comes again**, with the code of the door, for the present owner:
+
+| The answer | Result |
+|---|---|
+| The owner may read the app, and the value is still there | The run starts with the live version |
+| The value or the record is gone, or a later change touched the field | The row ends as `cancelled`. No task |
+| The trigger or the workflow was deleted | The row ends as `cancelled`. No task |
+| A trigger with no condition hears the change now | The run starts, as at the door. No condition is asked |
+| The live version may not wait (point 2), for example because it got a step that sends mail | The change does not start. It is a lost match, and the owner is told |
+| A fault, or an app or a field that is closed to the owner | The row stays. The sweep asks again after 10 minutes, and the other rows go on |
+| The workflow is paused, or it or its trigger is switched off | The row stays |
+
+7. **One start.** `start_run` takes the waiting row with one UPDATE and writes no second row. Two sweeps at one time start it once. A refused start leaves the row in the line.
+8. **The age.** After 30 days, the row is a lost match, and the owner is told.
+9. **The history.** The waiting changes come after the runs, and the next one to start is the first. So they hide no card and no failure. The gallery does not take a waiting row as the last run.
+10. **The time.** One pass takes at most 20 seconds for one organization and about 5 seconds for one workflow. The workflow that had its turn the longest ago comes first. Each question has a deadline of 3 seconds. The start has none, because a stop after its commit would leave a run with no task.
+
+**The limits that stay.**
+
+- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
+- `start_run` allows two live runs of a workflow. So 5 free places can take three passes.
+- A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
+- The time of the next question is in the memory of one process. A second process can ask sooner.
+
+**Out of scope:** a full gate and a restart (5f-3c), and a limit for the whole organization. The card does not name the changes that wait.
+
+```bash
+uv run pytest tests/unit/test_workflows_record_queue.py tests/unit/test_workflows_record_queue_r8.py -q
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_queue.py
+```
+
+**Fences**: `test_workflows_record_queue.py` and `test_workflows_record_queue_r8.py` (R8).
 
 ## 5g-1, a link to a CRM record
 

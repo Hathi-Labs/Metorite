@@ -65,6 +65,7 @@ def _schema():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -84,6 +85,7 @@ def conn():
             yield c
         finally:
             trans.rollback()
+    eng.dispose()
 
 
 # ── The task allowlist (G-5) ────────────────────────────────────────────────
@@ -433,7 +435,9 @@ def db():
     """A COMMITTING engine. The sibling `conn` fixture rolls back, and a
     route driven through the app opens its own connection — so a row written
     inside that rollback would be invisible to the route."""
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture

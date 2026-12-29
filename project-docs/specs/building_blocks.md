@@ -185,7 +185,7 @@ A company writes pages, links folders and sets an audience on a page. Each proje
 
 ### 4.8 The setup coach
 
-Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951).
+Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951). Organisation → Setup lists the items of the whole company by department, and each item can be snoozed (D282, `personalization.md` §18.15).
 
 ### 4.9 What a company cannot change
 
@@ -420,4 +420,6 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 | 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 
 **D257.7 (2026-12-05).** ONT-1 of `company_model.md` takes the place of rung 3. It absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of rung 3 stay, and they run beside ONT-1 and ONT-2. Its demo (task 4166) needs SEM-20 and SEM-21, so it waits on ONT-1. The six ONT rungs follow (epic task 5304). ONT-4 builds on the rows of rung 6.
+
+D281 (2026-12-29) moved the designs of ONT rung 3 and rung 4 ahead of the demos, and not their build rows.
 

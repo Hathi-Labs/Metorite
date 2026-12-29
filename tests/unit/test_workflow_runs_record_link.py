@@ -102,9 +102,18 @@ def test_only_the_door_emits_pass_a_link() -> None:
     }
 
 
+def _callers_of(name: str) -> set[tuple[str, str]]:
+    return {(path.relative_to(_GATEWAY).as_posix(), fn.name)
+            for path in _sources()
+            for fn in _functions(ast.parse(path.read_text(encoding="utf-8")))
+            for n in ast.walk(fn) if isinstance(n, ast.Call) and ast.unparse(n.func) == name}
+
+
 def test_only_start_run_writes_the_link_columns() -> None:
-    """Each statement text that inserts into or updates ``workflow_runs`` and
-    names ``record_id`` is in ``service.start_run``."""
+    """Each statement text of a function that inserts into or updates ``workflow_runs``
+    and names ``record_id`` is in ``service.start_run``. BRAIN-5f-3b: the row of a change
+    that waits has the link too. ``record_queue.keep`` writes it, and only
+    ``triggers._wait_or_skip`` calls it, with the link of the door."""
     writers: set[tuple[str, str]] = set()
     for path in _sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -118,6 +127,11 @@ def test_only_start_run_writes_the_link_columns() -> None:
                     writers.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
     assert writers == {("routes/workflows/service.py", "start_run")}
     src = (_GATEWAY / "routes" / "workflows" / "service.py").read_text(encoding="utf-8")
+    from gateway.routes.workflows import record_queue
+
+    assert "record_id" in record_queue._KEEP_SQL
+    assert _callers_of("record_queue.keep") == {
+        ("routes/workflows/triggers.py", "_wait_or_skip")}
     skipped = next(f for f in _functions(ast.parse(src)) if f.name == "record_skipped_run")
     assert not {a.arg for a in skipped.args.kwonlyargs} & _LINK_KEYS
 
