@@ -104,7 +104,7 @@ export async function runAskAgain(
       (deps.reread ?? rereadFeed)();
       return;
     }
-    stop?.();
+    stop();
     // `kept`: the words wait in the box of the open chat. `lost`: no chat took them.
     if (closed && sendable(card)) await post([stateItem(card, "restore")]);
     closed = false;
@@ -114,8 +114,7 @@ export async function runAskAgain(
   };
   // One write at a time, so a `restore` never passes its `dismiss`.
   let queue = Promise.resolve();
-  let stop: (() => void) | undefined;
-  stop = (deps.watch ?? watchAskOutcome)(seq, (outcome) => {
+  const stop = (deps.watch ?? watchAskOutcome)(seq, (outcome) => {
     queue = queue.then(() => settle(outcome)).catch(() => undefined);
   });
   return "asked";
