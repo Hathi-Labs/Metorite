@@ -2536,8 +2536,8 @@ value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
 they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
 every org, and the default lists none. A recording needs a clear yes, and its file
-stays when the answer is no. The browser captions stop only for a closed org. The
-OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+stays when the answer is no. The live captions of the browser and of the meeting
+bot stop only for a closed org. The OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
 count of the meeting owners that the Console does not resolve.
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
