@@ -2,7 +2,7 @@
 
 **Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). The owner decided QW-4 (D241.18, §8.2).
 
-Three slices of Rung 7 are on `main`, dark: FO-74 (task 5107), FO-43b (task 5512) and CH-TEAM-1b (task 5124). `team_chats.md` (D271) owns the store and the read of a group message. FO-70a (task 4484), the listen-only trial service, is **built on 2026-12-11** on the branch `wa-group-trial`, not merged. No number is paired, and the service runs nowhere. FO-70d (task 6492) is **built on 2026-12-23** on the branch `mt-fc689c8f-bridge-delete`, not merged. It deletes the retired WhatsApp bridge and the WhatsApp Calls feature (§2.7 TR9). Nothing else of WS-FO is built.
+Three slices of Rung 7 are on `main`, dark: FO-74 (task 5107), FO-43b (task 5512) and CH-TEAM-1b (task 5124). `team_chats.md` (D271) owns the store and the read of a group message. FO-70a (task 4484), the listen-only trial service, is **built on 2026-12-11** on the branch `wa-group-trial`, not merged. No number is paired, and the service runs nowhere. FO-70d (task 6492) is **built on 2026-12-23** on the branch `mt-fc689c8f-bridge-delete`, not merged. It deletes the retired WhatsApp bridge and the WhatsApp Calls feature (§2.7 TR9). FO-60 (task 4474), FO-61a (task 4475) and FO-77 (task 5110) are on `main`. FO-62a (task 4476) is built, dark: the server part of the host allow list (`workflows_app.md` §16.6). §10 holds the other rows.
 
 **What it is.** The umbrella plan of workstream WS-FO. It joins seven apps, the core blocks under them, the workflow engine that runs them, and one ladder of rungs (`orchestration_playbook.md` §6d, D211).
 
@@ -756,7 +756,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 9 | A campaign send honours the suppression list, and a form makes one lead | `tests/unit/test_crm_campaigns.py`, `tests/unit/test_crm_public_form.py` (planned) |
 | Rung 9 | The parser keeps the fee line as a hint, and an edited fee line changes no amount | `tests/unit/test_typed_message_parser.py` (planned, FO-49) |
 | Rung 9 | Each point of a score has a reason, and a member gets no score | `tests/unit/test_inbound_lead_score.py` (planned, FO-52) |
-| Rung 9 | `http.request` calls only a host on the org's list | `tests/unit/test_workflows_http_allow_list_r8.py` (planned, FO-62) |
+| Rung 9 | `http.request` calls only a host on the org's list | `tests/unit/test_workflows_http_allow_list_r8.py` (built, FO-62a) |
 | WS-PLN | A full org gets a 413 with the buy step, and a pack raises the limit of that org only | `tests/unit/test_storage_packs_r8.py` (planned, FO-69), beside `tests/unit/test_storage_quota_r8.py` (planned, PLN-15) |
 | All | One booking engine, one inbox, one calendar | Advisory. The reviewer of each slice checks it against §1 |
 | All | No app adds a byte store (§2.8) | Advisory. The reviewer of each slice checks it |
@@ -851,7 +851,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-51 | 9 | STANDARD | Meeting booking for sales, on the same engine, with the invite from the host's calendar (CE-11) | `calendar_events_reminders.md` (a BK row) | FO-24 | AGENT-SAFE. The CE-11 write flag on a box is `enforcement-flip` | A lead books a sales meeting from a link. The invite goes from the host's own calendar | 4453 |
 | FO-52 | 9 | STANDARD | The inbound lead score (FO-G12) | `crm_complete.md` | none | AGENT-SAFE | Each inbound lead gets a score with the reason of each point. A member gets no score | 4454 |
 | FO-53 | 9 | STANDARD | Follow-up drafts that a member approves, for inbound leads | `crm_complete.md` | FO-52, FO-31 | AGENT-SAFE | A draft waits for a member's yes, and nothing sends on its own | 4455 |
-| FO-62 | 9 | HIGH | The host allow list of `http.request` (FO-G18, D241.10) | `workflows_app.md` | FO-25 | AGENT-SAFE. The flag that turns the list on for an org is `enforcement-flip` | A call to a host off the org's list fails with a reason. A host on the list works, with no stored credential. Only an admin edits the list | 4476 |
+| FO-62 | 9 | HIGH | The host allow list of `http.request` (FO-G18, D241.10). FO-62a, the server part, is built 2026-12-25, dark. FO-62b (task 6819), the settings screen, is open | `workflows_app.md` | FO-25 | AGENT-SAFE. The flag that turns the list on for an org is `enforcement-flip` | A call to a host off the org's list fails with a reason. A host on the list works, with no stored credential. Only an admin edits the list | 4476 |
 | FO-69 | WS-PLN | HIGH | Storage packs (FO-G17, D241.7), as `seat_plans.md` PLN-51 | `seat_plans.md` | PLN-1, PLN-1b, PLN-15, task 701 | AGENT-SAFE build with a test charge. OWNER-GATE: the first live charge | A full org gets a 413 with the "buy more storage" step. A test sale of a pack raises the limit of that org only, and nothing is deleted | 4483 (PLN-51). Hand-off (D204.10) to WS-PLN |
 
 **Ids and rungs.** FO-54 to FO-72 joined late. Their ids are not in rung order.

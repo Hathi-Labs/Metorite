@@ -10,15 +10,18 @@ Spec: ``project-docs/specs/email_app_master_plan.md`` §23.3.10, §23.3.3 and
 * ``PUT /email/signature/settings`` stores them, and answers the saved row
   with the ``html`` and the ``text`` that ``signature_render.render`` gives.
 
-Both routes are dark. While ``signature.templates_on`` is false, each answers
+* ``POST /email/signature/fix-images`` (SG-3c) hosts each ``data:`` image of
+  the pasted signature and stores the signature with the new addresses.
+
+The routes are dark. While ``signature.templates_on`` is false, each answers
 404 before FastAPI validates the query and the body (:func:`_dark_route`).
 FastAPI parses a body with a JSON content type before any dependency runs.
 So a body that does not parse gets 422, and a body too deep for the parser
 can get 400 (the parser limit depends on the runtime). Nothing reads or writes the table in any of these cases.
 
-Both read the mailbox with ``resolve_account_filter`` and call
+Each reads the mailbox with ``resolve_account_filter`` and calls
 ``_assert_account_owner`` inside ``_tenant_session()``. The GET needs
-``send``. The PUT needs ``manage``, the default, because a ``send`` member
+``send``. The PUT and the POST need ``manage``, the default, because a ``send`` member
 may not change the signature (``shared_mailbox.md`` §4.3). A caller with no
 access at that level gets 404, and nothing is written.
 
@@ -51,7 +54,11 @@ from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.email import signature, signature_render
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import _assert_account_owner, _log, _tenant_session, router
-from gateway.routes.email.signature_images import PUBLIC_ROUTE, public_base_url
+from gateway.routes.email.signature_images import (
+    PUBLIC_ROUTE,
+    host_data_images,
+    public_base_url,
+)
 from gateway.routes.email.signature_preview import fields_within_bound
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError
@@ -146,6 +153,14 @@ class SignatureSettingsRequest(BaseModel):
         except (TypeError, ValueError):
             raise ValueError(NOT_JSON) from None
         return fields_within_bound(value)
+
+
+class SignatureFixRequest(BaseModel):
+    """The mailbox whose pasted signature gets the fix. No other key passes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str
 
 
 def _dark() -> None:
@@ -336,10 +351,50 @@ async def put_signature_settings(
     return {"account_id": account_id, **saved, "html": html, "text": text}
 
 
+@router.post("/signature/fix-images", dependencies=[Depends(_dark_route)])
+async def fix_signature_images(
+    req: SignatureFixRequest,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Host each embedded image of the pasted signature (SG-3c, §23.3.10).
+
+    A save of the settings leaves an unchanged signature as it is, so it hosts
+    nothing (``signature_for_save``). This route does: the images first, all or
+    none, with no session open while a child runs. Then one transaction puts
+    the cleaned signature in the place of the one that it read. A refusal
+    changes no signature. A save in between gives 409. The image rows stay
+    then, and the next try finds them by their bytes.
+
+    With no embedded image, nothing is written. ``signature_removed`` names
+    each address that the clean took out, as the settings save does."""
+    _dark()
+    member = _member(user)
+    async with _tenant_session() as db:
+        account_id = await resolve_account_filter(db, req.account_id, member, required=True)
+        # ``manage``: a ``send`` member may not change the signature
+        # (shared_mailbox.md §4.3).
+        await _assert_account_owner(db, account_id, member)
+        old = await signature.stored_signature(db, account_id)
+    sources = signature.data_image_sources(old)
+    if not sources:
+        return {"account_id": account_id, "signature": old, "signature_removed": [], "fixed": 0}
+    hosted = await host_data_images(sources, member=member)
+    new, removed = signature.clean_signature_report(old, hosted=hosted)
+    async with _tenant_session() as db:
+        # The access can end while the child runs, so the write asks again.
+        await _assert_account_owner(db, account_id, member)
+        if not await signature.replace_stored(db, account_id, old=old, new=new):
+            raise HTTPException(status_code=409, detail=TRY_AGAIN)
+    return {"account_id": account_id, "signature": new,
+            "signature_removed": removed, "fixed": len(sources)}
+
+
 __all__ = [
     "IMAGE_FIELDS",
     "MAX_FIELDS_DEPTH",
+    "SignatureFixRequest",
     "SignatureSettingsRequest",
+    "fix_signature_images",
     "get_signature_settings",
     "image_refusal",
     "put_signature_settings",

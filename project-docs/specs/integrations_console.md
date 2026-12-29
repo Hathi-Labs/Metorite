@@ -50,6 +50,8 @@
 > 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
 > shapes: a Tally tile in Browse, and an On-prem rail entry. Ishaan kept both on 2026-12-14 (§3.8.17).
 > 📋 **CONN-11 is SPECIFIED** (2026-12-17, task 6371). The download answers 404 on both products. §3.8.16.10 holds the six slices.
+> 🔨 **CONN-11g is BUILT** (2026-12-29, task 6758), not released: the connector names the server of its
+> pairing code, and the version 0.1.1 has one source.
 > 🔨 **CONN-11d and CONN-11e are BUILT** (2026-12-17, tasks 6375 and 6376), in files only. The Aroh edge
 > template turns agent access on and opens the door for every org. The deploy starts the edge after the
 > gateway and stops on an edge failure. It places the installer, and it skips an unpublished pin. The
@@ -2096,12 +2098,13 @@ Bjain's IT team answered through Sahil on 2026-12-09. Task 5603, comment `2b10c7
 
 **A person installs it.** The program does not update itself today. `update/pinned.py` ships with no public key, and an empty key turns updates off. No code starts `UpdateChecker`, and its install step is a stub (LNK-5, task 3662).
 
-1. Build the installer on Windows: `installer\build.ps1 -Version 0.2.0`, with `-Brand aroh` for an Aroh customer.
-2. An administrator of the customer runs the new file on the machine that runs the connector.
-3. The installer stops the service, replaces the program, and starts the service. The settings, the BC key and the pairing stay in `%ProgramData%\TallyBridge`.
-4. Check the version: `bc_companies` gives `program_version`, and it must be `0.2.0`.
+1. A person starts the workflow `tally-bridge-installer` on `main`, with `publish=true` and the brand. It reads the version from `tally_bridge/__init__.py`.
+2. A pull request sets the new pin in `deploy/gcp/connector_dist.json` for Aroh (CONN-11b, §3.8.16). The next release of the box then offers the new file on the pairing screen.
+3. An administrator of the customer downloads the file and runs it on the machine that runs the connector. The build has no signature, so Windows shows a warning.
+4. The installer stops the service, replaces the program, and starts the service. The settings, the BC key and the pairing stay in `%ProgramData%\TallyBridge`.
+5. Check the version: `bc_companies` gives `program_version`, and it must be `0.2.0`.
 
-Each install on a customer machine needs the yes of Ishaan first. The new tools add no setting. `bc_enabled` stays the gate of the kind (§3.8.15.7), and an old program keeps its ten tools until the install.
+The publish run, the release and each install on a customer machine need the yes of Ishaan first, each time. The new tools add no setting. `bc_enabled` stays the gate of the kind (§3.8.15.7), and an old program keeps its ten tools until the install.
 
 #### 3.8.16 The Aroh Connector: one program, plug-ins, Windows and macOS (CONN, task 5626)
 
@@ -2275,6 +2278,7 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 | CONN-11d | 6375 | HIGH | PRODUCTION ACT (deploy, secrets) | The Aroh edge starts with the deploy and its template holds the keys of the door. A fence test reads the template | Answers of Ishaan |
 | CONN-11e | 6376 | STANDARD | PRODUCTION ACT (deploy) | The Aroh box places the file. `curl -sI` on `mcp.aroh.si` answers 200 | CONN-11b, CONN-11d |
 | CONN-11f | 6377 | STANDARD | AGENT-SAFE (owner preview) | The door serves the pkg on `/connectors/download/installer-macos`. The button "Download for macOS" shows. A second flag, `LINK_DOWNLOAD_MACOS_ON`, gates the door route and the button, so the button never shows before the pkg is placed. **BUILT 2026-12-17, branch `conn11f-macos`, awaits owner preview** | CONN-11b |
+| CONN-11g | 6758 | STANDARD | AGENT-SAFE | The code screen names the host of `LINK_URL`, and warns when it is not the host of the brand. The diagnostics hold the host only. A version that a pin publishes with another SHA-256 is refused. **BUILT 2026-12-29, branch `conn-6758`, not released** | CONN-11b |
 
 **Fence (R7).** `tests/unit/test_connector_dist_brand.py`. It checks four things:
 - the pin file of each box names the brand of that box,
@@ -2289,6 +2293,16 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 - Deploy step 4c places the file in `/opt/aroh/shared/connector-dist`. An unpublished pin is a skip. Each other refusal stops the deploy.
 - The edge restarts right after the gateway, and its failure stops the deploy. The metadata key `aroh-edge-required=off` turns the stop off.
 - A person runs `infra.sh secrets` once, to make the secret `agent-edge-signing-key`. Until then, each pairing refuses.
+
+**CONN-11g as built (2026-12-29).** `tests/unit/test_tally_bridge_link_host.py` is the fence.
+- A code works only on the server that gave it. The code screen, the `pair` command and the diagnostics name that host.
+- The program holds no domain of ours (brief test 17). A host of a brand has the brand key as one label. A build also packs its exact host, and that host wins.
+- **Limit of the warning.** A build with no packed default checks the label only. So it does NOT warn for a host such as `aroh.attacker.com`. A release build from the installer workflow packs a default, and it warns there when the shown brand is the build brand. When the `BRAND` setting differs from the build brand, the program checks the label only. The person must read the host on the screen.
+- A long host wraps on the code card, so its end stays visible. A dot at the end of a host changes nothing.
+- The warning never blocks. A test box uses another host.
+- The version has one source, `tally_bridge/__init__.py`. It is now 0.1.1.
+- A pin names the published asset of one version. `dist-json` and `pin` refuse that version with another SHA-256. They compare one kind of file only. The pins hold the Windows `.exe`, so a macOS `.pkg` of that version still builds.
+- The pins stay at 0.1.0. A later publish run makes the 0.1.1 asset and the new pin.
 
 **Owner steps that stay with a person.**
 - The code-signing certificate and the Apple identity (LNK-Q3). Until then the installer has no signature. Windows shows "Unknown publisher" and macOS asks for Open Anyway.
@@ -2819,9 +2833,9 @@ of another kind gets no `attention` value, and it draws as today.
   (`orchestrator/api_tools.py` `_note_line`). While `API_RECONNECT_ORGS` holds
   the org, the line says what the row needs and has the link (FLOW-5). A row
   with a missing scope stays usable there, and only its op refuses.
-- The one needs provider of Integrations gives the connection asks only
-  (`routes/shell/needs.py`, `_connection_asks`). No row there says that a
-  connection needs a reconnect.
+- The one needs provider of Integrations (`routes/shell/needs.py`) gives the
+  connection asks and the Tally rows. FLOW-6 adds one item for each API
+  connection that needs an admin, while `API_RECONNECT_ORGS` holds the org.
 
 #### 3.11.2 The states
 
@@ -2979,6 +2993,11 @@ needs a change of this table first.
   item. `none` and `disconnected` remove it.
 - The item comes from the needs provider of Integrations (R9). No app builds a
   bell. The item must not depend on the two Studio flags of the ask rows.
+- `api_connections.attention_rows` reads the rows with `connect.attention`, the
+  rule of the console. `API_CONNECTIONS_ORGS` and `API_RECONNECT_ORGS` gate it.
+- The item id is `integrations:api:<name>:<state>`, and the item has no date. A
+  token refresh writes the row each hour, so a date would move in one state.
+- An org template has no deep link. Its item opens the Connections view.
 
 #### 3.11.6 A member who is not an admin
 
@@ -3178,7 +3197,7 @@ advisory.
 | **FLOW-3** (task 5242) | One state and one act on the card, the Connected row, the side panel and the "Connect an API" dialog. No client computes a state | STANDARD (UI) | **Built** (2026-12-27). `lib/connectionActs.ts` is the one table. PR 3799 and PR 3803 were its first parts. **Finish setup** starts the sign-in again, because no answer carries the pick. An org template gets its state and no button, because the console has no add-API path for it yet | `connectionActs.test.tsx`: one case for each state of §3.11.2 on each surface, and the non-admin case. `e2e/integrations-connection-acts.spec.ts`: the disconnect, then Connect again, then the consent |
 | **FLOW-4** (task 5243) | Safe disconnect, Undo, and one-click reconnect (`api_connections.md` §2.11) | HIGH, AGENT-SAFE. The flip of `API_RECONNECT_ORGS` waits for the owner preview | **Built dark** (2026-12-27): the reconnect and the mark in the pick sheet. On main before: the Undo (PR 3803), the two audit events, and the used-by text of the confirm (IN-10a, PR 3780) | The same row, the kept grant, the auto-pick: `test_api_connect_reconnect.py` and `test_api_connect_r8.py` (R8). Undo: `connections.test.ts`. The mark: `apiConnect.test.ts`, `ApiConnect.test.tsx` and `e2e/integrations-connection-acts.spec.ts` |
 | **FLOW-5** (task 5244) | The deep link and the chat reconnect line (§3.11.4, §3.11.5) | STANDARD | **Built** (2026-12-28). The chat line is dark behind `API_RECONNECT_ORGS`. The page answers the link with no flag, and nothing gives the link while the flag is empty | The link grammar and the non-admin line: `apiConnect.test.ts`. The dialog, one time, then the consent: `e2e/integrations-connection-acts.spec.ts`. The chat line by permission: `test_api_chat_tools.py` (`test_flow5_*`) |
-| **FLOW-6** (task 5245) | The admin bell (§3.11.5) | STANDARD | Not built | One item until the state changes, admins only: `test_shell_needs.py` (extended) |
+| **FLOW-6** (task 5245) | The admin bell (§3.11.5) | STANDARD | **Built** (2026-12-28), dark behind `API_RECONNECT_ORGS`. No migration | One item until the state changes, admins only: `test_shell_needs.py` (`TestTheApiConnectionBell`), and R8 `test_api_connect_r8.py` (`test_flow6_*`) |
 | **NAV-1** (task 5237) | The sidebar is dead after a reload | LOW | **Built** (2026-12-27), a test only. The cause was not reproduced. The page reloads one time when a release removed its code file (`UpdateNotice.tsx`), and the rail waits for the shell read | `e2e/integrations-rail.spec.ts` |
 | **CONN-7h** (task 5791) | Scope: the Windows service serves a local named pipe (`windows/setup_pipe.py`). The tray click asks it first, then falls back to the consent prompt. The installer records the SID of the person in its session. The setup guard takes the live pipe key through one extra key check. Acceptance: (1) the installer, and an administrator whose token is elevated or has UAC off, open setup with no consent prompt. (2) Each request makes a new key, which ends the older key, and a key ends after 15 minutes. (3) The service and the WebView2 window never put the key in a file, in the log or on a command line. Open gap: on a PC with no WebView2, the browser fallback starts the browser with the address, so the key is on that command line and in the browser history for 15 minutes. (4) The pipe DACL admits SYSTEM, the administrators and the installer SID, and nobody else. (5) When the pipe fails, the click shows the consent prompt, and the stored setup secret works as before. Open gap: an administrator with a filtered token gets the consent prompt | HIGH: secrets, identity | **Built** (2026-12-09), program only. The Windows job must run the real pipe tests | `test_tally_bridge_setup_pipe.py`. The real pipe tests run only on Windows, and the "must pass, not skip" step of `tally-bridge-windows.yml` holds them |
 
