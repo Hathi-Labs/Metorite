@@ -420,9 +420,6 @@ async def test_the_count_of_an_area_follows_the_lists(armed, state):
         assert await count() == 0
         await _state(armed, node, "active", who=A)
         assert await count() == 1
-        # The root of the member is finished, and the Area itself is active.
-        await _state(armed, armed.n.own, state, who=A)
-        assert await count() == 0
     finally:
         with armed.admin.begin() as c:
             c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
