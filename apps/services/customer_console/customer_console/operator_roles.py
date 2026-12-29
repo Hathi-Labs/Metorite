@@ -181,6 +181,8 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # passed. `test_operator_matrix_coverage.py` now fails on any Operator
     # route without a row here.
     ("GET", "/admin/usage/breakdown"): _R(VIEWER, CUSTOMER),
+    # Task 156: the tier and the vendor model of each call. It names no person.
+    ("GET", "/admin/usage/calls"): _R(VIEWER, CUSTOMER),
     # USG-1: how many people of one customer used AI, in counts only. VIEWER,
     # because the breakdown above already shows the same rows by address.
     ("GET", "/admin/usage/people"): _R(VIEWER, CUSTOMER),

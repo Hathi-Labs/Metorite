@@ -18,7 +18,7 @@ import { attentionFlags, nextDate } from "./roster";
 import type { StatusTone } from "./tone";
 import { isOwing, isWalled, type OrgUsageRow } from "./usage";
 
-export type TabKey = "overview" | "billing" | "people" | "usage";
+export type TabKey = "overview" | "billing" | "people" | "usage" | "calls";
 
 export const TABS: { key: TabKey; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -26,6 +26,7 @@ export const TABS: { key: TabKey; label: string }[] = [
   { key: "people", label: "People" },
   // The page leaves it out while the Console does not serve it.
   { key: "usage", label: "Usage" },
+  { key: "calls", label: "Calls" },
 ];
 
 /** A `?tab=` value from the URL. An old address (`?tab=access`) and a word that

@@ -98,6 +98,7 @@ from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.base import canonical_folder, local_folder_after_move
 from email_ingestion.providers.factory import build_provider
 from fastapi import Depends, HTTPException
+from gateway.routes.email.automation import rule_once
 from gateway.routes.email.automation.actions import SYSTEM_FOLDER_KEYS
 from gateway.routes.email.automation.rules import (
     _is_reply_rule,
@@ -119,12 +120,16 @@ RULE_COPY_COLUMNS: tuple[str, ...] = (
     "instructions", "enabled", "automated", "run_on_threads",
     "conditional_operator", "from_pattern", "to_pattern", "subject_pattern",
     "body_pattern", "category_filter_type", "category_filters", "system_type",
+    "one_time", "expires_at",
 )
 #: The columns of ``email_rules`` that the copy writes itself.
-RULE_COPY_WRITTEN: tuple[str, ...] = ("id", "account_id", "name")
+RULE_COPY_WRITTEN: tuple[str, ...] = ("id", "account_id", "name", "armed_at")
 #: The columns of ``email_rules`` that a copy never takes. The tenant default
 #: fills ``organization_id``, and ``now()`` fills the two timestamps.
-RULE_COPY_SKIPPED: tuple[str, ...] = ("organization_id", "created_at", "updated_at")
+#: A copy of a one-time rule is free: no mail used it (task 7002).
+RULE_COPY_SKIPPED: tuple[str, ...] = (
+    "organization_id", "created_at", "updated_at", "used_message_id", "used_at",
+    "claimed_by")
 
 #: The columns of ``email_actions`` that a copy takes from its source action.
 ACTION_COPY_COLUMNS: tuple[str, ...] = (
@@ -173,9 +178,9 @@ _ACTION_COLS = ", ".join(ACTION_COPY_COLUMNS)
 #: One rule. The SELECT names the source mailbox and ``enabled`` again, so a
 #: rule that left or changed since the read is not copied.
 _COPY_RULE_SQL = f"""
-    INSERT INTO email_rules (id, account_id, name, {_RULE_COLS})
+    INSERT INTO email_rules (id, account_id, name, armed_at, {_RULE_COLS})
     SELECT CAST(:new_id AS uuid), CAST(:dst AS uuid), CAST(:name AS text),
-           {_RULE_COLS}
+           CASE WHEN one_time THEN now() END, {_RULE_COLS}
       FROM email_rules
      WHERE id = CAST(:src_rule AS uuid)
        AND account_id = CAST(:src AS uuid)
@@ -388,7 +393,7 @@ def _left_out_reason(
     target_is_own: bool = True,
 ) -> str | None:
     """Why the copy leaves out this source rule, or ``None`` to copy it."""
-    if not rule["enabled"]:
+    if not rule["enabled"] or rule_once.has_ended(rule):
         return LEFT_OUT_DISABLED
     if forwards_to_own_address(rule, own):
         return LEFT_OUT_FORWARD_LOOP

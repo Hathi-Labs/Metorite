@@ -75,6 +75,33 @@ function usageOf(query) {
   }];
 }
 
+/** The Calls tab (task 156): /customers/kite-works?tab=calls. The same model
+ *  name comes from two vendors, one call used a backup, and one has no price. */
+function callsOf(query) {
+  if (query.get("org_slug") === "finch-failed") return [500, { detail: "Internal Server Error" }];
+  const seen = query.get("org_slug") === "lark-empty" ? [] : [
+    ["tier-fast", "gemini/gemini-3.5-flash", "chat", 1, "crm", "1.8400", "0.0021"],
+    ["tier-fast", "vertex_ai/gemini-3.5-flash", "chat", 2, "email", "2.1000", "0.0026"],
+    ["tier-pro", "deepseek/deepseek-v4-pro", "chat", 1, "projects", "14.2500", "0.0310"],
+    ["tier-stt", "sarvam/saaras:v3", "transcribe", 1, "meetings", "6.0000", null],
+  ];
+  const sums = (key) => [...new Set(seen.map((c) => c[key]))].map((k) => {
+    const rows = seen.filter((c) => c[key] === k);
+    const sum = (i) => String(rows.reduce((n, c) => n + Number(c[i] ?? 0), 0));
+    return { key: k, calls: rows.length, credits: sum(5), costUsd: rows.some((c) => c[6]) ? sum(6) : null };
+  });
+  const asked = (c) => ["tier", "model"].every((k, i) => !query.get(k) || query.get(k) === c[i]);
+  return [200, {
+    orgSlug: query.get("org_slug"), windowDays: 30, tiers: sums(0), models: sums(1), nextCursor: null,
+    calls: seen.filter(asked).map(([tier, model, task, rank, module, credits, costUsd], i) => ({
+      id: `call-${i}`, hour: new Date(Math.floor(Date.now() / 36e5 - i) * 36e5).toISOString(),
+      tier, model, task, rank, backup: rank > 1, module, credits, costUsd,
+      costSource: costUsd ? "vendor" : null, byok: false,
+      inputTokens: 900, outputTokens: 240, cachedTokens: 0, quantity: null, unit: null,
+    })),
+  }];
+}
+
 // The made-up people, price list and credits of a customer, so the People and
 // Billing tabs draw rows.
 const ROSTER = [
@@ -225,6 +252,9 @@ createServer((req, res) => {
   }
   if (path === "/admin/usage/people") {
     [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
+  }
+  if (path === "/admin/usage/calls") {
+    [res.statusCode, body] = callsOf(new URL(req.url, "http://rig").searchParams);
   }
   if (body === undefined) {
     res.statusCode = 404;
