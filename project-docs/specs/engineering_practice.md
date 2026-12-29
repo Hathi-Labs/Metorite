@@ -2256,7 +2256,7 @@ work" view is product surface, so its slice (IDLE-6) belongs in
 | State | Owner today | What IDLE-0 does |
 |---|---|---|
 | An open PR: conflict, red, behind, green and verified | LBB-3 sweeper (§7b.5) | Reads its rules through `landing_sweeper.Sweeper.classify`. Adds no PR rule |
-| A merged worktree with no change | the reaper, job 2 | Reports it. The reaper removes it |
+| A merged worktree with no change | the sweep, each day (§7b.12) | Reports it. The sweep removes it |
 | A left loop or a left `pytest` | the reaper, job 3 | Reports it. The reaper stops it |
 | A run past its lease | the run sweep (`agent_run_sweep.py`, task 2859) and SW-62 bulk release (task 4137) | Reports the runs of this machine. IDLE-4 releases a run only when its session is gone |
 | Merged, not live | LBB-1 and LBB-6 (§7b.6, §7b.7) | Reports it. The release slot ships it |
@@ -2388,6 +2388,41 @@ S7 with their tasks, before any action exists.
 **Gate.** Each build is AGENT-SAFE. The box timer is gate `deploy`. Each move
 from `dry` to `apply:<state>` is gate `enforcement-flip`, after one day of
 dry report with no wrong line for that state.
+
+### 7b.12 MAINT: the maintenance timers of each machine (task 7194)
+
+**Status: ACTIVE.** The owner approved the schedule in chat on 2026-12-29. The
+clean-up tools existed, and no timer ran them. The laptop had 112 worktrees,
+and 5 open PRs waited 4 days. Each slice is a subtask of task 7194.
+`docs/home_box.md` §6.5 has the install steps.
+
+**One runner.** `scripts/home_server/maint.py` runs each job. It fetches
+`main` and runs the scripts of that commit, never the files of a checkout. It
+runs at low priority, one copy of a job at a time, with a time limit. Each run
+writes one line to `~/.local/state/metorite/maint/runs.tsv`.
+
+**One owner for each act.** Stacks and left loops belong to `reaper.py`, and
+worktrees and branches belong to `sweep.py`. So the timer starts the reaper
+with `--no-worktrees`.
+
+**The never rules.** A timer never removes these things. When a tool cannot
+tell, it keeps the thing.
+
+| Never | Fence |
+|---|---|
+| Uncommitted files | `test_a_dirty_worktree_stays` (`test_sweep.py`) |
+| Commits that are on no remote | `test_unpushed_commits_stay` |
+| The head or base of an open PR | `test_head_or_base_of_an_open_pr_stays`, `test_head_or_base_of_an_open_pr_branch_stays` |
+| A worktree of a live session or a live lane | `test_an_open_session_holds_the_worktree_and_looks_done_when_idle`, `test_a_tree_of_a_live_lane_stays_even_with_no_commits_of_its_own` |
+| A locked worktree | `test_a_locked_worktree_stays` |
+| A branch or a worktree of another person | `test_mine_keeps_the_worktree_and_the_branches_of_another_author` |
+| A test stack of another user of the machine | `test_a_stack_outside_the_home_of_this_user_is_never_listed` (`test_reaper.py`) |
+| A PR that closed with no merge | `test_the_jobs_keep_the_safe_flags` (`test_maint.py`) |
+
+- The sweep never starts in a merge freeze, or when a freeze starts before its
+  time limit ends (`test_the_sweep_never_runs_in_a_freeze_or_into_one`).
+- The first run of a job on a machine is a dry run that a person reads.
+  `maint.py enable` refuses without it (`test_enable_needs_a_good_dry_run_first`).
 
 ## 8. What to fix before customer #1 — in order
 

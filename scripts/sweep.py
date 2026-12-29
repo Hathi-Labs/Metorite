@@ -11,6 +11,7 @@ part of the harness, so every checkout gets it. `/sweep`
     uv run python scripts/sweep.py --apply            # remove what passes every rule
     uv run python scripts/sweep.py --json             # the summary as JSON
     uv run python scripts/sweep.py --no-process-scan  # no process list: idle limit 12 h
+    uv run python scripts/sweep.py --mine             # keep the work of each other GitHub author
     uv run python scripts/sweep.py --include-closed   # the owner's choice only, see below
 
 THE MERGED TEST is `reaper.merged_at_head`: a MERGED PR of the branch has the
@@ -19,6 +20,10 @@ function, so two rules never act on one tree. A PR that CLOSED without a merge
 does not count: its work is only on GitHub's PR ref. Such a row stays, with the
 reason "closed, not merged". `--include-closed` lets it go. `/sweep` and the
 CLAUDE.md rule never pass that flag.
+
+THE TIMER (`scripts/home_server/maint.py`, task 7210) passes `--mine`. Then a
+worktree or a branch with a PR of another GitHub author stays, and so does each
+one when the login of `gh` is not known. No person reads the list of a timer.
 
 A WORKTREE goes only when every rule passes:
   1. It is not the primary checkout, not this checkout, not locked, and not a
@@ -86,6 +91,8 @@ HOUR = 3600.0
 IDLE_HOURS = 2.0
 IDLE_HOURS_NO_SCAN = 12.0
 BRANCH_MIN_AGE_HOURS = 24.0
+# maint.py sets a long limit: the repo of the home box is on a slow disk.
+GIT_TIMEOUT = float(os.environ.get("METORITE_GIT_TIMEOUT") or 120)
 PR_LIMIT = 20000
 OPEN_PR_LIMIT = 2000
 REMOTE_BATCH = 100
@@ -133,7 +140,7 @@ def run(argv: list[str], cwd: str | None = None, timeout: float = 120, env: dict
 
 
 def git(*args: str, cwd: str | None = None, timeout: float = 120) -> Result:
-    return run(["git", *args], cwd=cwd, timeout=timeout)
+    return run(["git", *args], cwd=cwd, timeout=max(timeout, GIT_TIMEOUT))
 
 
 # --- paths ------------------------------------------------------------------
@@ -210,6 +217,7 @@ class PR:
     head_oid: str
     base: str
     updated: float
+    author: str = ""  # the GitHub login. Empty: not known
 
 
 @dataclass
@@ -230,6 +238,8 @@ class Facts:
     main_tips: set[str] = field(default_factory=set)  # branch tips that are in origin/main
     worktree_paths: list[str] = field(default_factory=list)  # every registered worktree
     include_closed: bool = False  # the owner's choice: a closed, unmerged PR counts as done
+    mine: bool = False  # keep each row with a PR of another author
+    me: str = ""  # the login of `gh`, with `mine` only. Empty: not known, so `mine` keeps every row
 
 
 @dataclass
@@ -293,14 +303,15 @@ def _gh_rows(fields: str, state: str, limit: int, cwd: str) -> list | None:
 
 def load_prs(cwd: str) -> PRs | None:
     """Every PR of the repo, in one `gh` call. None when gh fails or the list may be cut."""
-    rows = _gh_rows("number,state,headRefName,headRefOid,baseRefName,updatedAt", "all", PR_LIMIT, cwd)
+    rows = _gh_rows("number,state,headRefName,headRefOid,baseRefName,updatedAt,author", "all", PR_LIMIT, cwd)
     if rows is None:
         return None
     prs = PRs({}, set())
     for row in rows:
         try:
             p = PR(int(row["number"]), str(row["state"]).upper(), str(row["headRefName"]),
-                   str(row["headRefOid"]), str(row["baseRefName"]), _when(row.get("updatedAt", "")))
+                   str(row["headRefOid"]), str(row["baseRefName"]), _when(row.get("updatedAt", "")),
+                   str((row.get("author") or {}).get("login") or ""))
         except (KeyError, TypeError, ValueError):
             return None
         prs.by_head.setdefault(p.head, []).append(p)
@@ -318,6 +329,28 @@ def load_open_refs(cwd: str) -> set[str] | None:
         return {str(r[k]) for r in rows for k in ("headRefName", "baseRefName")}
     except (KeyError, TypeError):
         return None
+
+
+def load_me(cwd: str) -> str:
+    """The GitHub login of this machine. Empty when `gh` cannot say."""
+    r = run(["gh", "api", "user", "--jq", ".login"], cwd=cwd, timeout=60)
+    return r.out.strip() if r.code == 0 else ""
+
+
+def other_author(branch: str, facts: Facts) -> str:
+    """With `--mine`: why the work can be of another person, or ''. An unknown author is another person."""
+    if not facts.mine:
+        return ""
+    from idle_work import PERSON_HEAD_RE  # the one list (engineering_practice.md 7b.11.4 rule 3)
+
+    if PERSON_HEAD_RE.match(branch):
+        return "a branch of another person (--mine)"
+    if not facts.me:
+        return "the GitHub login of this machine is not known (--mine)"
+    plist = facts.prs.by_head.get(branch, []) if facts.prs and branch else []
+    if any(p.author != facts.me for p in plist):
+        return "a PR of another author (--mine)"
+    return ""
 
 
 def load_sessions() -> list[dict] | None:
@@ -362,7 +395,7 @@ def load_main_tips(cwd: str) -> set[str]:
     return {ln.strip() for ln in r.out.splitlines() if ln.strip()} if r.code == 0 else set()
 
 
-def gather(cwd: str, scan: bool = True, include_closed: bool = False) -> Facts | None:
+def gather(cwd: str, scan: bool = True, include_closed: bool = False, mine: bool = False) -> Facts | None:
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
     wts = list_worktrees(cwd)
@@ -373,7 +406,7 @@ def gather(cwd: str, scan: bool = True, include_closed: bool = False) -> Facts |
         common_dir=common.out.strip(), prs=load_prs(cwd),
         procs=process_scan() if scan else None, sessions=load_sessions(),
         main_tips=load_main_tips(cwd), worktree_paths=[w.path for w in wts],
-        include_closed=include_closed,
+        include_closed=include_closed, mine=mine, me=load_me(cwd) if mine else "",
     )
 
 
@@ -566,6 +599,9 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
         return v(False, "PR state not known (gh failed)")
     if wt.branch and wt.branch in facts.prs.open_refs:
         return v(False, "head or base of an open PR")
+    why = other_author(wt.branch, facts)
+    if why:
+        return v(False, why)
     ok, merged_why, closed = merged_by(wt.head, wt.branch, facts, wt.path)
     if not ok:
         return v(False, merged_why, closed=closed)
@@ -615,6 +651,9 @@ def classify_branch(kind: str, name: str, sha: str, when: float, facts: Facts, h
         return v(False, "PR state not known (gh failed)")
     if name in facts.prs.open_refs:
         return v(False, "head or base of an open PR")
+    why = other_author(name, facts)
+    if why:
+        return v(False, why)
     plist = facts.prs.by_head.get(name, [])
     if any((facts.now - p.updated) / HOUR < BRANCH_MIN_AGE_HOURS for p in plist):
         return v(False, "its PR changed less than 24 h ago")
@@ -941,8 +980,9 @@ def report(summary: dict, plan: list[Verdict], log=print) -> None:
 # --- main -------------------------------------------------------------------------
 
 
-def sweep(cwd: str, apply: bool, scan: bool, log=print, include_closed: bool = False) -> tuple[dict, list[Verdict]] | None:
-    facts = gather(cwd, scan=scan, include_closed=include_closed)
+def sweep(cwd: str, apply: bool, scan: bool, log=print, include_closed: bool = False,
+          mine: bool = False) -> tuple[dict, list[Verdict]] | None:
+    facts = gather(cwd, scan=scan, include_closed=include_closed, mine=mine)
     if facts is None:
         return None
     wts = list_worktrees(cwd) or []
@@ -968,6 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="remove what passes every rule")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     ap.add_argument("--no-process-scan", action="store_true", help="no process list: the idle limit is 12 h")
+    ap.add_argument("--mine", action="store_true", help="keep each row with a PR of another GitHub author (the timer)")
     ap.add_argument("--include-closed", action="store_true",
                     help="the owner's choice: a PR closed without a merge counts as done. /sweep never passes it")
     ap.add_argument("--repo", default=os.getcwd(), help="a checkout of the repo (default: the cwd)")
@@ -976,7 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     lines: list[str] = []
     log = lines.append if args.json else print
-    got = sweep(args.repo, args.apply, not args.no_process_scan, log, include_closed=args.include_closed)
+    got = sweep(args.repo, args.apply, not args.no_process_scan, log, include_closed=args.include_closed, mine=args.mine)
     if got is None:
         print("sweep: not inside a git checkout")
         return 2
