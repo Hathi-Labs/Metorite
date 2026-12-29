@@ -114,7 +114,7 @@ async def test_a_document_number_gives_all_its_gl_entries(fake):
     assert [r["entry"] for r in body["rows"]] == [1, 2] and body["document_no"] == "SI-1001"
 
 
-async def test_gl_entries_take_a_list_of_accounts_and_the_old_account(fake):
+async def test_gl_entries_take_a_list_of_accounts(fake):
     server = _server(fake.url)
     args = {**SPRING, "accounts": ["13100", "20100", "13100"]}
     body = _ok(await _call(server, "bc_gl_entries", args))
@@ -122,8 +122,6 @@ async def test_gl_entries_take_a_list_of_accounts_and_the_old_account(fake):
     assert fake.seen[-1].query["$filter"].endswith(
         "((accountNumber eq '13100') or (accountNumber eq '20100'))"
     )
-    body = _ok(await _call(server, "bc_gl_entries", {**SPRING, "account": "20100"}))
-    assert [r["entry"] for r in body["rows"]] == [4]
 
 
 async def test_more_than_20_accounts_are_refused(fake):
@@ -137,14 +135,16 @@ async def test_more_than_20_accounts_are_refused(fake):
 @pytest.mark.parametrize("tool,args", [
     ("bc_gl_entries", {"accounts": [" "]}),
     ("bc_gl_entries", {"accounts": [""]}),
-    ("bc_gl_entries", {"account": " "}),
+    ("bc_balance_at_date", {"date": "2026-06-30", "account": ""}),
+    ("bc_totals", {"type": "sales_order", "party": ""}),
     ("bc_totals", {"type": "sales_order", "party": " "}),
     ("bc_sales_documents", {"type": "order", "customer": " "}),
     ("bc_sales_documents", {"type": "order", "number": " "}),
     ("bc_sales_documents", {"type": "order", "after": " "}),
 ])
 async def test_a_blank_input_never_means_all(fake, tool, args):
-    assert _err(await _call(_server(fake.url), tool, {**SPRING, **args})) == bc_server.BLANK
+    held = {"company": TRADING} if tool == "bc_balance_at_date" else SPRING
+    assert _err(await _call(_server(fake.url), tool, {**held, **args})) == bc_server.BLANK
     assert fake.seen == []
 
 
@@ -342,21 +342,22 @@ async def test_an_unknown_local_currency_says_that_two_rows_can_be_one(busy):
     assert "did not give the local currency" in body["note"]
 
 
-def test_an_account_sum_is_decimal_and_its_code_has_no_case():
+@pytest.mark.parametrize("given,asked", [("ab1", "AB1"), ("AB1", "ab1")])
+def test_an_account_sum_is_decimal_and_its_code_has_no_case(given, asked):
     big = Decimal("99999999999.99")
     rows = [
-        {"id": n, "accountNumber": "ab1", "debitAmount": big, "creditAmount": big}
+        {"id": n, "accountNumber": given, "debitAmount": big, "creditAmount": big}
         for n in range(1, 2_001)
     ]
     running = 0.0
     for _ in rows:
         running += float(big)
     assert f"{running:.2f}" != f"{big * 2_000:.2f}"  # a float sum is wrong here
-    sums = bc_server._AccountTotals(["AB1"])
+    sums = bc_server._AccountTotals([asked])
     sums.add(rows)
     want = f"{big * 2_000:.2f}"
     assert sums.rows() == [
-        {"account": "AB1", "entries": 2_000, "debit": want, "credit": want, "net": "0.00"}
+        {"account": asked, "entries": 2_000, "debit": want, "credit": want, "net": "0.00"}
     ]
 
 
@@ -546,7 +547,6 @@ async def test_the_lines_of_a_long_document_go_on(fake):
 async def test_the_descriptions_name_the_question_and_the_schemas_keep_the_lists(fake):
     tools = {t.name: t for t in await _server(fake.url).list_tools()}
     assert "sold" in tools["bc_totals"].description
-    assert "complete" in tools["bc_totals"].description
     for name in ("bc_gl_entries", "bc_sales_documents", "bc_vendor_documents"):
         assert "bc_totals" in tools[name].description
     for name in ("bc_gl_entries", "bc_totals"):

@@ -122,8 +122,7 @@ MaybeDay = str | None
 Query = str | None
 Limit = int
 DocType = Literal["order", "invoice", "credit_memo"]
-Account = Annotated[str | None, Field(description="G/L account.")]
-Accounts = Annotated[list[str] | None, Field(description="20 at most.")]
+Accounts = list[str] | None
 AfterEntry = int | None
 AfterNumber = str | None
 DocNumber = str | None
@@ -308,12 +307,14 @@ def _body(
 
 
 def _named(value: str | None) -> str | None:
-    """A text input, or None when it is not given. Spaces alone are refused:
-    they must not widen a read of one account or one customer to all."""
+    """A text input, or None when it is not given. A text with nothing in it
+    is refused: it must not widen a read of one customer to all."""
     short(value)
-    if value and not value.strip():
+    if value is None:
+        return None
+    if not value.strip():
         raise Refusal(BLANK)
-    return (value or "").strip() or None
+    return value.strip()
 
 
 def _dates(
@@ -327,18 +328,15 @@ def _dates(
     return day_range(start, end, settings.max_range_days)
 
 
-def _account_list(accounts: list[str] | None, account: str | None = None) -> list[str]:
+def _account_list(accounts: list[str] | None) -> list[str]:
     """The account numbers of a call, each one once."""
     # BC compares a code with no regard to case, so "ab1" and "AB1" are one.
     held: dict[str, str] = {}
-    for given in [account, *(accounts or [])]:
+    for given in accounts or []:
         number = _named(given)
         if number:
             held.setdefault(number.casefold(), number)
     out = list(held.values())
-    if accounts and not out:
-        # Empty texts are not "all accounts".
-        raise Refusal(BLANK)
     if len(out) > MAX_ACCOUNTS:
         raise Refusal(f"That is {len(out)} accounts. Ask for {MAX_ACCOUNTS} or fewer.")
     return out
@@ -396,7 +394,7 @@ def _limit(limit: int) -> int:
 
 
 def _search(query: str | None) -> str | None:
-    wanted = _named(query)
+    wanted = _named(query or None)
     if wanted is None:
         return None
     return q.any_of([q.contains("displayName", wanted), q.startswith("number", wanted)])
@@ -413,18 +411,14 @@ def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
     _register_documents(mcp, client, settings, companies)
     _register_lines(mcp, client, settings, companies)
     _register_totals(mcp, client, settings, companies)
-    compact_schemas(mcp, defaults=False)
-    # ``accounts`` took the place of ``account``. The program still accepts the
-    # old input: a server ignores an unknown one, and that would read ALL accounts.
-    entries = next(t for t in mcp._tool_manager.list_tools() if t.name == "bc_gl_entries")
-    entries.parameters["properties"].pop("account")
+    compact_schemas(mcp, strict=True)
     return mcp
 
 
 def _register_companies(mcp: FastMCP, settings: Any, companies: Companies) -> None:
     @mcp.tool(
         name="bc_companies",
-        description="The allowed companies for the company input, and the versions.",
+        description="The allowed companies, and the versions.",
         annotations=READ_ONLY,
     )
     async def bc_companies() -> CallToolResult:
@@ -477,7 +471,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
 
         return await guarded(settings, tool, work)
 
-    @mcp.tool(name="bc_customers", description="Customers: what each one owes now, and its credit limit.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_customers", description="Customers: balance due, credit limit.", annotations=READ_ONLY)
     async def bc_customers(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -498,7 +492,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_vendors", description="Vendors: what we owe each one now (balance).", annotations=READ_ONLY)
+    @mcp.tool(name="bc_vendors", description="Vendors: what we owe.", annotations=READ_ONLY)
     async def bc_vendors(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -518,7 +512,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_items", description="Items: stock now, price and cost.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_items", description="Items: stock, price, cost.", annotations=READ_ONLY)
     async def bc_items(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -604,13 +598,12 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
         accounts: Accounts = None,
         document_no: DocNumber = None,
         after: AfterEntry = None,
-        account: Account = None,
         company: Company = None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
             document = _named(document_no)
             dates = _dates(from_date, to_date, settings, document)
-            numbers = _account_list(accounts, account)
+            numbers = _account_list(accounts)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
             currency = await companies.local_currency(name)
@@ -693,11 +686,11 @@ def _register_ledgers(mcp: FastMCP, client: BcClient, settings: Any, companies: 
 
     @mcp.tool(
         name="bc_customer_ledger",
-        description="Invoices and payments of one customer: what is open, and when it is due.",
+        description="Invoices and payments of one customer number: open amounts, due dates.",
         annotations=READ_ONLY,
     )
     async def bc_customer_ledger(
-        customer: Annotated[str, Field(description="Customer number.")],
+        customer: str,
         from_date: Day,
         to_date: Day,
         open_only: bool = False,
@@ -711,11 +704,11 @@ def _register_ledgers(mcp: FastMCP, client: BcClient, settings: Any, companies: 
 
     @mcp.tool(
         name="bc_vendor_ledger",
-        description="Invoices and payments of one vendor: what we still have to pay, and when.",
+        description="Invoices and payments of one vendor number: open amounts, due dates.",
         annotations=READ_ONLY,
     )
     async def bc_vendor_ledger(
-        vendor: Annotated[str, Field(description="Vendor number.")],
+        vendor: str,
         from_date: Day,
         to_date: Day,
         open_only: bool = False,
@@ -729,12 +722,12 @@ def _register_ledgers(mcp: FastMCP, client: BcClient, settings: Any, companies: 
 
     @mcp.tool(
         name="bc_balance_at_date",
-        description="The balance of an account on one date, or the whole trial balance.",
+        description="Balance of one account on a date, or the trial balance.",
         annotations=READ_ONLY,
     )
     async def bc_balance_at_date(
         date: Day,
-        account: Account = None,
+        account: str | None = None,
         company: Company = None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
@@ -841,7 +834,7 @@ def _register_documents(
 
     @mcp.tool(
         name="bc_sales_documents",
-        description="Sales documents by date, or one by its number. For a total: bc_totals.",
+        description="Sales documents by date, customer number or their own number. Totals: bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_sales_documents(
@@ -849,7 +842,7 @@ def _register_documents(
         from_date: MaybeDay = None,
         to_date: MaybeDay = None,
         number: DocNumber = None,
-        customer: Annotated[str | None, Field(description="Customer number.")] = None,
+        customer: str | None = None,
         after: AfterNumber = None,
         company: Company = None,
     ) -> CallToolResult:
@@ -860,7 +853,7 @@ def _register_documents(
 
     @mcp.tool(
         name="bc_vendor_documents",
-        description="Purchase documents by date, or one by its number. For a total: bc_totals.",
+        description="Purchase documents by date, vendor number or their own number. Totals: bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_vendor_documents(
@@ -868,7 +861,7 @@ def _register_documents(
         from_date: MaybeDay = None,
         to_date: MaybeDay = None,
         number: DocNumber = None,
-        vendor: Annotated[str | None, Field(description="Vendor number.")] = None,
+        vendor: str | None = None,
         after: AfterNumber = None,
         company: Company = None,
     ) -> CallToolResult:
@@ -1147,7 +1140,7 @@ def _register_totals(mcp: FastMCP, client: BcClient, settings: Any, companies: C
     @mcp.tool(
         name="bc_totals",
         description="How much we sold or bought, how many documents, or sums of G/L accounts. "
-        "Exact only when complete is true. Drafts count too. Credit memos are not subtracted.",
+        "Drafts count. Credit memos are not subtracted.",
         annotations=READ_ONLY,
     )
     async def bc_totals(

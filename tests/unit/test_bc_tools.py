@@ -214,15 +214,31 @@ async def test_metorite_shows_the_tools_directly(fake):
         assert len(t.description) <= INDEX_LINE_CHARS or t.name == "bc_totals", t.name
 
 
-async def test_the_old_account_input_works_and_the_schema_leaves_it_out(fake):
-    """An input that the program does not know is ignored, and the call would
-    then read all accounts."""
+@pytest.mark.parametrize("tool,wrong", [
+    ("bc_totals", {"customer": "C00010"}), ("bc_gl_entries", {"account": "20100"}),
+    ("bc_sales_documents", {"party": "C00010"}),
+])
+async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool, wrong):
+    """The bridge and the client of Metorite both drop an unknown input when
+    the schema allows it. A total of one customer would be the total of all."""
+    from agent_framework._tools import _validate_arguments_against_schema
+
     server = _server(fake.url)
-    tools = {t.name: t for t in await server.list_tools()}
-    assert "account" not in tools["bc_gl_entries"].inputSchema["properties"]
-    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
-    body = _ok(await _call(server, "bc_gl_entries", {**args, "account": "20100"}))
-    assert {r["account"] for r in body["rows"]} == {"20100"}
+    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30", **wrong}
+    if tool != "bc_gl_entries":
+        args["type"] = "sales_order" if tool == "bc_totals" else "order"
+    text = _err(await _call(server, tool, args))
+    assert text.startswith("An input name is wrong. The inputs are: ") and "from_date" in text
+    assert fake.seen == []
+    schema = {t.name: t.inputSchema for t in await server.list_tools()}[tool]
+    with pytest.raises(TypeError, match="Unexpected argument"):
+        _validate_arguments_against_schema(arguments=args, schema=schema, tool_name=tool)
+
+
+async def test_each_schema_names_all_its_inputs(fake):
+    for t in await _server(fake.url).list_tools():
+        if t.name != "bc_companies":  # it has no input that could narrow a read
+            assert t.inputSchema["additionalProperties"] is False, t.name
 
 
 async def test_no_tool_takes_a_url_a_path_or_a_filter(fake):

@@ -1930,7 +1930,11 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
-**A blank input (BC-FIX R1).** An input with only spaces is refused. It never means all accounts or all customers. A blank `company` counts as not given, and the allow-list then decides.
+**A wrong or blank input (BC-FIX R1).** Both could turn a read of one customer into a read of all, so both are refused.
+
+- Each schema says `additionalProperties: false`. Metorite then refuses an input name that the schema does not have, and the program refuses it too. Without that line, both drop the name in silence.
+- A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
+- Fence: `test_a_wrong_input_name_is_refused_and_never_widens_a_read` and `test_a_blank_input_never_means_all`.
 
 **GST and TDS (BC-FIX R1).** The API v2.0 pages of Microsoft for the six line types, read on 2026-12-29, hold `taxCode`, `taxPercent`, `totalTaxAmount` and `amountIncludingTax`. They hold no field for GST (CGST, SGST, IGST), TDS or TCS. The document pages hold none either.
 
@@ -1943,7 +1947,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 - The reason: Metorite shows the tools of a server directly only with 12 tools or fewer and 1,500 tokens or fewer (`agent_architecture.md` items 23 and 24). Above that, the model sees loaders and 80 characters of each description.
 - Metorite puts the connector name before each tool name, and the name counts. The limit holds for the longest name, 50 characters.
-- The schema leaves out the defaults, and the old input `account` of `bc_gl_entries`. The program still accepts `account`.
+- The schema leaves out the defaults. `accounts` takes the place of the old input `account` of `bc_gl_entries`.
 - Each description says in its first 80 characters which question the tool answers. A list tool names `bc_totals` there.
 - An input with a clear name has no description. A wrong date gets a sentence with the right form, and a cut answer says how to go on.
 - A thirteenth tool ends the direct view. So a new question goes into a tool that exists.
