@@ -1033,9 +1033,17 @@ def test_the_time_of_a_removal_is_read_after_the_second_look(fake, monkeypatch):
     fake.worktree("wt-a", age_h=48)
     fake.sessions = [{"name": "x", "state": "done"}]
     monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
-    fake.on_status = lambda cwd: monkeypatch.setattr(sweep, "clock", lambda: NOW + 300)
+    looks = []
+
+    def late(cwd):  # the plan is the first look
+        looks.append(cwd)
+        if len(looks) > 1:
+            monkeypatch.setattr(sweep, "clock", lambda: NOW + 300)
+
+    fake.on_status = late
     monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it started too near the end"))
     _mine(fake, apply=True)
+    assert len(looks) == 2
 
 
 def test_a_timer_looks_again_with_its_own_session_rule(fake, monkeypatch):
