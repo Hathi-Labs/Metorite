@@ -2943,6 +2943,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_ops_listings_r8.py.
     ops_apps_orgs: str = ""
 
+    # ── The company details for documents (OI-6a, task 7092) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET` and `PUT /settings/document-details` answer 404,
+    # and Organisation shows no "Company details" tab. On, a holder of
+    # `admin:settings:manage` reads and changes the details that a quote prints:
+    # the addresses, the GSTINs, the bank and the terms. A flip on a box is gate
+    # `enforcement-flip`. A SIGHUP reload applies a change. The one reader is
+    # `gateway.document_details.details_allowed`. Spec:
+    # organization_identity.md §4a. Fences: tests/unit/test_org_document_details.py
+    # and tests/unit/test_org_document_details_r8.py.
+    org_document_details_orgs: str = ""
+
     # ── Outlook all-mail webhook (WS-17, task 1966) ─────────────────────────
     #
     # `outlook_all_mail_webhook_orgs` lists the organization ids whose Outlook
