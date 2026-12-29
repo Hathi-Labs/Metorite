@@ -3402,6 +3402,19 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
   not available. The sign-in works again when the Console answers.
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
+- `PATCH` with `status: removed` runs `remove_member_rows` and tells the Console,
+  as `DELETE` does (task 7138).
+- A removal ends each `allow` row of `user_permission_override` and each team
+  membership (`org_group_member`). A `deny` row stays.
+- A `removed` member who comes back by `PATCH` has the role `member` only.
+  An invitation of a `removed` member ends the `allow` rows and the teams too
+  (task 7138). So the person starts with no team, as a new person does.
+- An admin who may not assign the role `member`, because of a custom role with a
+  higher rank number, gets 403 on that `PATCH`. An invitation has the same rule.
+- When a `removed` member comes back, by `PATCH` or by an invitation, the gateway
+  sends the removal first and then the invitation (task 7138). The Console accepts
+  a repeat of a removal. An invitation sends the removal only for an admin with
+  `admin:members:manage`.
 
 Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
 `CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
