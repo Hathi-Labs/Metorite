@@ -39,12 +39,19 @@ describe("the chat at zero credits", () => {
     expect(draw(false, OUT, "failed")).toContain("Try again in a minute");
   });
 
-  it("offers no button with no limit, and says so after a top-up", () => {
+  it("offers no button with no limit", () => {
     expect(draw(false, null)).not.toContain("<button");
     expect(draw(false, {})).not.toContain("<button");
-    const back = draw(false, { creditNotice: null });
-    expect(back).toContain("AI works again");
-    expect(back).not.toContain("<button");
+  });
+
+  it("with credits left, never says that AI works, and keeps the button near the end", () => {
+    // A top-up came, or the running answers hold the last credits.
+    const some = draw(false, { creditNotice: null });
+    expect(some).toContain("Not enough free AI credits");
+    expect(some).toContain("Send it again.");
+    expect(some).not.toContain("<button");
+    expect(draw(false, { creditNotice: "low" })).toContain("Ask an admin</");
+    expect(draw(true, { creditNotice: "low" })).toContain("Add credits</");
   });
 
   it("the help line shows the address, and nothing with none", () => {

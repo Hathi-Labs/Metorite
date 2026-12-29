@@ -1,6 +1,6 @@
 """An admin asks for credits, and a member asks their admin (task 7139).
 
-Spec: ``operator_console_money.md`` §3b. Neither ask moves a credit.
+Spec: ``operator_console_money.md`` §3c. Neither ask moves a credit.
 """
 from __future__ import annotations
 
@@ -124,6 +124,20 @@ def test_a_member_asks_once_a_day_and_the_admin_sees_a_number(box):
                        "WHERE action = 'credits.asked' AND actor = :a"), {"a": one})
     assert box.post(ASK, actor_email=one).json()["already"] is False
     assert box.page()["creditAsks"] == 2
+
+
+def test_a_request_that_staff_leave_ends_after_7_days(box):
+    box.post(REQUEST, actor_email=box.owner, credits=1_000_000)
+    for age, is_open in (("6 days", True), ("8 days", False)):
+        with box.eng.begin() as c:
+            c.execute(text("UPDATE control_audit SET created_at = now() - CAST(:a AS interval) "
+                           "WHERE action = :r AND organization_id = CAST(:o AS uuid)"),
+                      {"a": age, "r": store.CREDITS_REQUESTED, "o": box.id})
+        assert (box.staff() is not None) == is_open
+        assert (box.page()["creditRequest"] is not None) == is_open
+    again = box.post(REQUEST, actor_email=box.owner, credits=5000).json()
+    assert again["already"] is False
+    assert box.staff()["credits"] == 5000
 
 
 def test_two_presses_at_the_same_moment_are_one_request(box):

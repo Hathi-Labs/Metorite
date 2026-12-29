@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * "Add credits" for an admin (task 7139). Spec: `operator_console_money.md` §3b.
+ * "Add credits" for an admin (task 7139). Spec: `operator_console_money.md` §3c.
  *
  * Until a customer can pay here, the button opens a small dialog that sends a
  * request to us. It charges nothing and adds nothing. When payment comes, the

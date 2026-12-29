@@ -35,8 +35,9 @@ export function OutOfCreditsView({
   onAsk?: () => void;
 }) {
   const on = limitOn(state);
-  // An old card stays in the chat after a top-up. It must not say "used up" then.
-  const back = on && state?.creditNotice !== "out";
+  // Credits are left. Two things look the same from here: a top-up came after this
+  // card, or the running answers hold the last credits. The words fit both.
+  const some = on && state?.creditNotice !== "out";
   return (
     <div
       data-chat-error-card
@@ -47,16 +48,16 @@ export function OutOfCreditsView({
     >
       <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
         <Icon name="Info" size={14} className="shrink-0 text-muted-foreground" />
-        {back ? "AI works again" : RUN_ERROR_WORDS.credits.title}
+        {some ? "Not enough free AI credits" : RUN_ERROR_WORDS.credits.title}
       </p>
       <p className="mt-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
-        {back
-          ? "Your organization has AI credits. Send your message again."
+        {some
+          ? "There were not enough free AI credits for this message. Your message is saved. Send it again."
           : admin
             ? "Your organization is out of AI credits. Add credits to use AI again. Your message is saved."
             : RUN_ERROR_WORDS.credits.body}
       </p>
-      {on && !back && state && (
+      {on && state?.creditNotice && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {admin ? (
             <AddCredits state={state} />
@@ -89,7 +90,11 @@ export default function OutOfCreditsCard({ before }: { before: ReactNode }) {
   useEffect(() => {
     let live = true;
     const load = async () => {
-      const r = await fetch("/api/billing/summary", { cache: "no-store" }).catch(() => null);
+      // With no answer in 3 seconds, the member gets the old card and no empty space.
+      const r = await fetch("/api/billing/summary", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => null);
       const body = r?.ok ? ((await r.json().catch(() => null)) as CreditState | null) : null;
       if (!live) return;
       if (body) setState(body);

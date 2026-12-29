@@ -3094,13 +3094,18 @@ class CreditAsk(NamedTuple):
 def open_credit_asks(
     conn: Connection, *, top_ups: dict[str, TopUp], org_id: str | None = None
 ) -> dict[str, list[CreditAsk]]:
-    """The asks that no top-up answered, newest first, by organization."""
+    """The asks that no top-up answered, newest first, by organization.
+
+    An ask ends after 7 days. So a wrong number, or one that staff refused, does
+    not hold the button of the company for ever.
+    """
     rows = conn.execute(
         text(
             "SELECT organization_id, action, actor, created_at, "
             "       COALESCE((detail->>'credits')::int, 0) AS credits "
             "FROM control_audit WHERE action IN (:requested, :asked) "
             "  AND organization_id IS NOT NULL "
+            "  AND created_at > now() - interval '7 days' "
             "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
             "ORDER BY created_at DESC"
         ),

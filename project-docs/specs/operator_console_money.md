@@ -206,9 +206,12 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **Add credits.** Until a customer can pay in the app, the button sends a request.
   It charges nothing and adds nothing. A company has one open request, and staff
   see the person, the number and the time on the customer. A top-up closes it.
+  With no top-up it ends after 7 days, so staff can also leave it. When a top-up and
+  a request come in the same second, the request can stay open. Staff read the
+  history before they add credits a second time.
   When payment comes, the same button opens the payment.
 - **Ask an admin.** A member asks at most once a day. The admins see how many
-  people asked in the line above each page. Both asks are rows of `control_audit`
+  people asked in the line above each page. The answer names nobody. Both asks are rows of `control_audit`
   (`credits.requested`, `credits.asked`), so they need no table of their own.
 - **The chat at zero.** It is a calm notice with no reference, no raw text and no
   copy button. The Billing page shows 0, and small text says how much the next

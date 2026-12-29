@@ -1,7 +1,7 @@
 /**
  * Asking for credits (task 7139): the words and the calls, with no screen.
  *
- * Spec: `operator_console_money.md` §3b. Until a customer can pay here, an admin
+ * Spec: `operator_console_money.md` §3c. Until a customer can pay here, an admin
  * sends us a request, and a member asks an admin. Neither moves a credit.
  */
 
