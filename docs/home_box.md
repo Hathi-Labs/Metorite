@@ -1165,6 +1165,7 @@ Install the timers. The first run of a job on a machine is a dry run, and
 ```bash
 cd ~/Metorite && git fetch -q origin main
 mkdir -p ~/.local/lib/metorite
+systemctl --user disable --now metorite-reaper.timer    # only if this older unit is there
 git show origin/main:scripts/home_server/maint.py > ~/.local/lib/metorite/maint.py
 python3 ~/.local/lib/metorite/maint.py install          # maint.py and the units. Starts nothing
 python3 ~/.local/lib/metorite/maint.py run reaper --dry # read the list

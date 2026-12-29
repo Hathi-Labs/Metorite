@@ -55,7 +55,7 @@ def box(tmp_path, monkeypatch):
 
 def test_a_run_uses_the_code_of_origin_main_and_not_the_checkout(box):
     assert box.main(["run", "reaper"]) == 0
-    assert box.log_of("reaper.log") == "new code ['--no-worktrees', '--apply']\n"
+    assert box.log_of("reaper.log") == f"new code ['--repo', '{box.REPO}', '--no-worktrees', '--apply']\n"
     assert "old code" in (box.REPO / "scripts" / "reaper.py").read_text(encoding="utf-8")
     [row] = box.runs()
     assert row[2:5] == ["reaper", "real", "ok"]
@@ -64,7 +64,7 @@ def test_a_run_uses_the_code_of_origin_main_and_not_the_checkout(box):
 
 def test_a_dry_run_never_passes_apply(box):
     assert box.main(["run", "reaper", "--dry"]) == 0
-    assert box.log_of("reaper.dry.log") == "new code ['--no-worktrees', '--dry-run']\n"
+    assert box.log_of("reaper.dry.log") == f"new code ['--repo', '{box.REPO}', '--no-worktrees', '--dry-run']\n"
     assert box.runs()[0][3] == "dry"
     for job in box.JOBS.values():
         assert "--apply" not in job.dry
@@ -82,6 +82,23 @@ def test_a_failed_job_and_a_timeout_have_a_result(box):
         (box.origin / "scripts" / "reaper.py").write_text(body, encoding="utf-8")
         assert box.start_job([sys.executable, str(box.origin / "scripts" / "reaper.py")], limit,
                              box.HOME / "x.log") == want
+
+
+def test_an_error_of_the_runner_leaves_a_line(box, monkeypatch):
+    def slow(*a):
+        raise subprocess.TimeoutExpired("release_freeze.sh", 120)
+
+    monkeypatch.setattr(box, "freezes", slow)
+    monkeypatch.setattr(box, "start_job", lambda *a: pytest.fail("the sweep ran with no answer on the freeze"))
+    assert box.run_job("sweep", False, "a" * 40) == 1
+    assert [r[4].split(":")[0] for r in box.runs()] == ["error"]
+
+
+def test_a_broken_runner_on_main_leaves_a_line(box):
+    (box.origin / "scripts" / "home_server" / "maint.py").write_text("raise RuntimeError\n", encoding="utf-8")
+    git(box.origin, "commit", "-q", "-am", "broken")
+    assert box.main(["run", "reaper"]) == 1
+    assert [(r[2], r[4].split(":")[0]) for r in box.runs()] == [("reaper", "exit 1")]
 
 
 def test_one_copy_of_a_job_runs_at_a_time(box, monkeypatch):
@@ -131,6 +148,33 @@ def test_an_override_of_a_merge_freeze_does_not_open_it_for_a_timer(box, monkeyp
                         lambda argv, **kw: envs.append(kw.get("env")) or subprocess.CompletedProcess(argv, 0, "", ""))
     box.freezes(ROOT / "scripts", 60)
     assert all("PREMERGE_FREEZE_OK" not in e for e in envs if e)
+
+
+def test_a_freeze_answer_needs_bash_and_the_name_of_the_repo(box, monkeypatch):
+    """The code folder is no git repo, so `gh` in release_freeze.sh needs GH_REPO."""
+    envs = []
+
+    def run(argv, **kw):
+        if argv[-1].endswith("release_freeze.sh"):
+            envs.append(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "git@github.com:Some-Org/repo.git\n", "")
+
+    monkeypatch.setattr(box.subprocess, "run", run)
+    assert not box.freezes(ROOT / "scripts", 60)
+    assert {e["GH_REPO"] for e in envs} == {"Some-Org/repo"}
+    monkeypatch.setattr(sys.modules["sweep"], "find_bash", lambda: None)
+    assert box.freezes(ROOT / "scripts", 60)
+
+
+def test_a_job_runs_in_the_repo_with_the_safe_environment(box, monkeypatch):
+    monkeypatch.setenv("PREMERGE_FREEZE_OK", "1234")
+    body = "import os; print(os.getcwd(), os.environ.get('PREMERGE_FREEZE_OK'), *[os.environ[k] for k in " \
+           "('METORITE_GIT_TIMEOUT', 'GIT_TERMINAL_PROMPT', 'METORITE_DEADLINE')])"
+    now = int(box.time.time())
+    assert box.start_job([sys.executable, "-c", body], 60, box.HOME / "x.log") == "ok"
+    cwd, override, git_s, prompt, deadline = (box.HOME / "x.log").read_text(encoding="utf-8").split()
+    assert (cwd, override, git_s, prompt) == (str(box.REPO), "None", "900", "0")
+    assert 60 <= int(deadline) - now <= 75
 
 
 def test_the_jobs_keep_the_safe_flags(box):

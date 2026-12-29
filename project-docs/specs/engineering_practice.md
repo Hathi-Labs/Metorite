@@ -2336,7 +2336,7 @@ Each item goes out once. `~/lanes/idle-routed.json` keeps what was sent.
 metorite-78 approved this spec on 2026-11-28 (PR 2967), and added rule 7, the
 S4 limit on a person's machine and the retention rule. Each rule has a fence (R7). A breach is a bug, and the action stops.
 1. Never delete unsaved work. No action removes a worktree, a branch or a
-   file. The reaper still removes a merged, clean worktree, as today.
+   file. The sweep removes a merged, clean worktree (§7b.12).
 2. Never touch a worktree with a file change in the last hour. Never touch a
    session with a transcript record in the last hour.
 3. Never touch another person's branch or PR. Such a PR has the author
@@ -2411,7 +2411,7 @@ tell, it keeps the thing.
 | Never | Fence |
 |---|---|
 | Uncommitted files | `test_a_dirty_worktree_stays` (`test_sweep.py`) |
-| Commits that are on no remote | `test_unpushed_commits_stay` |
+| Commits that are on no remote | `test_unpushed_commits_stay`, `test_a_timer_drops_no_registration_of_a_gone_folder` |
 | The head or base of an open PR | `test_head_or_base_of_an_open_pr_stays`, `test_head_or_base_of_an_open_pr_branch_stays` |
 | A worktree of a live session or a live lane | `test_an_open_session_holds_the_worktree_and_looks_done_when_idle`, `test_a_tree_of_a_live_lane_stays_even_with_no_commits_of_its_own` |
 | A locked worktree | `test_a_locked_worktree_stays` |
@@ -2419,6 +2419,12 @@ tell, it keeps the thing.
 | A test stack of another user of the machine | `test_a_stack_outside_the_home_of_this_user_is_never_listed` (`test_reaper.py`) |
 | A PR that closed with no merge | `test_the_jobs_keep_the_safe_flags` (`test_maint.py`) |
 
+- A worktree must have no activity for 24 hours, because a lane that works by
+  `cd` can show in no list (`test_a_timer_waits_a_day_for_a_tree_with_no_owner_file`).
+- An empty session list counts as not known
+  (`test_a_timer_reads_an_empty_session_list_as_not_known`).
+- No removal starts in the last 30 minutes of the time limit
+  (`test_no_removal_starts_near_the_end_of_the_job`).
 - The sweep never starts in a merge freeze, or when a freeze starts before its
   time limit ends (`test_the_sweep_never_runs_in_a_freeze_or_into_one`).
 - The first run of a job on a machine is a dry run that a person reads.

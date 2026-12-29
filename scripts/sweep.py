@@ -90,6 +90,9 @@ import reaper  # noqa: E402 - the path above first. The merged test and the /pro
 HOUR = 3600.0
 IDLE_HOURS = 2.0
 IDLE_HOURS_NO_SCAN = 12.0
+# With --mine (the timer). A lane that did not write its owner file and works by
+# `cd` shows in no list, and no person reads the plan. So a day must pass.
+IDLE_HOURS_MINE = 24.0
 BRANCH_MIN_AGE_HOURS = 24.0
 # maint.py sets a long limit: the repo of the home box is on a slow disk.
 GIT_TIMEOUT = float(os.environ.get("METORITE_GIT_TIMEOUT") or 120)
@@ -97,6 +100,9 @@ PR_LIMIT = 20000
 OPEN_PR_LIMIT = 2000
 REMOTE_BATCH = 100
 WORKTREE_SH_TIMEOUT = 600
+# maint.py stops the job at this Unix time. A removal that is stopped in the
+# middle leaves a folder that no later pass can judge, so none starts near it.
+REMOVAL_ROOM_S = 1800
 STAMP_NAME = "metorite-sweep.json"
 LANE_FILE = "metorite-lane"  # written by `worktree.sh new` (LANE-LIFE-2)
 ORIGIN_MAIN = "refs/remotes/origin/main"
@@ -353,8 +359,10 @@ def other_author(branch: str, facts: Facts) -> str:
     return ""
 
 
-def load_sessions() -> list[dict] | None:
-    """The Claude sessions of this machine, ended ones too. None when `claude` is not here."""
+def load_sessions(mine: bool = False) -> list[dict] | None:
+    """The Claude sessions of this machine, ended ones too. None when `claude` is not here.
+
+    With `mine`, an empty list is None too: a timer with another CLAUDE_CONFIG_DIR gets []."""
     r = run([shutil.which("claude") or "claude", "agents", "--json", "--all"], timeout=60)
     if r.code != 0:
         return None
@@ -364,7 +372,8 @@ def load_sessions() -> list[dict] | None:
         return None
     if isinstance(data, dict):
         data = data.get("agents")
-    return [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    rows = [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    return None if mine and not rows else rows
 
 
 def process_scan() -> list[str] | None:
@@ -404,7 +413,7 @@ def gather(cwd: str, scan: bool = True, include_closed: bool = False, mine: bool
     return Facts(
         now=clock(), here=norm(top.out.strip()), primary=norm(wts[0].path),
         common_dir=common.out.strip(), prs=load_prs(cwd),
-        procs=process_scan() if scan else None, sessions=load_sessions(),
+        procs=process_scan() if scan else None, sessions=load_sessions(mine),
         main_tips=load_main_tips(cwd), worktree_paths=[w.path for w in wts],
         include_closed=include_closed, mine=mine, me=load_me(cwd) if mine else "",
     )
@@ -587,6 +596,9 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
     if why:
         return v(False, why)
     if not os.path.isdir(wt.path):
+        # The registration can be the only ref to an unpushed commit (a detached HEAD).
+        if facts.mine:
+            return v(False, "its folder is gone, and a timer drops no registration (--mine)")
         return v(True, "its folder is gone (git worktree prune)", action="prune")
     if wt.prunable:
         return v(False, "git marks it prunable, but its folder is here")
@@ -606,9 +618,10 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
     if not ok:
         return v(False, merged_why, closed=closed)
     # With no process list, or no session list, nothing sees an idle session
-    # in the folder (Windows gives no process cwd). So the limit is 12 h.
+    # in the folder. So the limit is 12 h.
     known = facts.procs is not None and facts.sessions is not None
-    why = _worktree_state(wt, gitdir, facts, IDLE_HOURS if known else IDLE_HOURS_NO_SCAN)  # type: ignore[arg-type]
+    limit = IDLE_HOURS_MINE if facts.mine else IDLE_HOURS if known else IDLE_HOURS_NO_SCAN
+    why = _worktree_state(wt, gitdir, facts, limit)  # type: ignore[arg-type]
     if why:
         return v(False, why)
     s = live_session_in(wt.path, facts.sessions)
@@ -736,11 +749,20 @@ def _registered(path: str, cwd: str) -> bool | None:
     return None if wts is None else any(norm(w.path) == norm(path) for w in wts)
 
 
-def remove_worktree(v: Verdict, facts: Facts, bash: str) -> tuple[bool, str]:
+def removal_time() -> float:
+    """The seconds that one removal may take. 0: the job ends too soon to start one."""
+    deadline = os.environ.get("METORITE_DEADLINE")
+    if not deadline:
+        return WORKTREE_SH_TIMEOUT
+    left = float(deadline) - clock()
+    return left - 60 if left >= REMOVAL_ROOM_S else 0
+
+
+def remove_worktree(v: Verdict, facts: Facts, bash: str, limit: float = WORKTREE_SH_TIMEOUT) -> tuple[bool, str]:
     """Run `worktree.sh remove <slug>`. Clear a long-path leftover only when git let it go."""
     root, slug = worktree_sh_args(v.name) or ("", "")
     env = {**os.environ, "METORITE_WT_ROOT": root}
-    r = run([bash, str(WORKTREE_SH), "remove", slug], cwd=facts.here, timeout=WORKTREE_SH_TIMEOUT, env=env)
+    r = run([bash, str(WORKTREE_SH), "remove", slug], cwd=facts.here, timeout=limit, env=env)
     if not os.path.exists(v.name):
         return True, "removed"
     tail = (r.out.strip() or r.err.strip()).splitlines()[-1:] or [f"exit {r.code}"]
@@ -776,6 +798,10 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
         if bash is None:
             log("no Git Bash: worktree.sh cannot run, so no worktree was removed")
             break
+        limit = removal_time()
+        if not limit:
+            log("no time left for one more removal: the next run goes on")
+            break
         # Read the machine again just before the removal. Another session may
         # have started work in this folder since the plan.
         wts = list_worktrees(facts.here) or []
@@ -783,13 +809,13 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
         if wt is None:
             log(f"skip {v.name}: another actor removed it")
             continue
-        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions(),
+        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions(facts.mine),
                         worktree_paths=[w.path for w in wts])
         again = classify_worktree(wt, fresh)
         if not again.remove:
             log(f"skip {v.name}: {again.why}")
             continue
-        ok, why = remove_worktree(v, facts, bash)
+        ok, why = remove_worktree(v, facts, bash, limit)
         log(f"{'removed' if ok else 'FAILED '} {v.name}: {why}")
         if ok:
             done.append(v)
@@ -1026,7 +1052,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({**summary, "log": lines, "items": [asdict(v) for v in plan]}, indent=1))
     else:
         report(summary, plan)
-    return 0
+    # A timer has no reader, so a pass that could not read the PRs is a failed pass.
+    return 1 if args.mine and not summary["pr_state_known"] else 0
 
 
 if __name__ == "__main__":

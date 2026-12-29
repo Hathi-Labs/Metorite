@@ -11,7 +11,7 @@ runs a file of the checkout. One run does this:
 3. Take the lock of the job, go to low priority, and start the job with a time limit.
 4. Write the output to ``<state>/<job>.log`` and one line to ``<state>/runs.tsv``:
    ``<start>\t<end>\t<job>\t<mode>\t<result>\t<sha>``. The result is ``ok``,
-   ``exit <n>``, ``timeout``, ``freeze``, ``busy`` or ``no code: <why>``. The
+   ``exit <n>``, ``error: <why>``, ``timeout``, ``freeze``, ``busy`` or ``no code: <why>``. The
    ``stalled`` report reads this file, so a job that did not run shows on the board.
 
     maint.py run <job> [--dry]   one run. --dry lists, and changes nothing
@@ -67,7 +67,8 @@ class Job:
 
 JOBS = {
     # Stacks and left loops. The sweep owns the worktrees: its rules are the stronger ones.
-    "reaper": Job(("reaper.py", "--no-worktrees", "--apply"), ("reaper.py", "--no-worktrees", "--dry-run"), 900, 0.5),
+    "reaper": Job(("reaper.py", "--repo", str(REPO), "--no-worktrees", "--apply"),
+                  ("reaper.py", "--repo", str(REPO), "--no-worktrees", "--dry-run"), 900, 0.5),
     # Never --include-closed: only the owner decides on a PR that closed with no merge.
     "sweep": Job(("sweep.py", "--mine", "--apply"), ("sweep.py", "--mine"), 2 * 3600, 24, no_freeze=True),
 }
@@ -168,7 +169,12 @@ def boot(job: str, dry: bool) -> int:
     os.utime(code)
     drop_old_code(sha)
     argv = [sys.executable, str(code / "scripts" / "home_server" / "maint.py"), "job", job, "--sha", sha]
-    return subprocess.run(argv + (["--dry"] if dry else []), stdin=subprocess.DEVNULL).returncode
+    before = runs()
+    code_no = subprocess.run(argv + (["--dry"] if dry else []), stdin=subprocess.DEVNULL).returncode
+    if code_no and not any(r[2] == job for r in runs()[len(before):]):
+        # The copy stopped before its own line, such as an error at its import.
+        record(start, job, mode, f"exit {code_no}: the runner of {sha[:12]} did not start the job", sha)
+    return code_no
 
 
 # --- step 3: the job -----------------------------------------------------------
@@ -243,7 +249,9 @@ def start_job(argv: list[str], limit_s: int, log: Path) -> str:
     """Run the job in the repo, with its output in ``log``. Return the result word."""
     kw: dict = {"creationflags": 0x00004000} if os.name == "nt" else {}  # BELOW_NORMAL
     with log.open("w", encoding="utf-8") as out:
-        p = subprocess.Popen(argv, cwd=REPO, env=child_env(), stdin=subprocess.DEVNULL, stdout=out,
+        # The sweep starts no removal that this limit would stop in the middle.
+        env = {**child_env(), "METORITE_DEADLINE": str(int(time.time()) + limit_s)}
+        p = subprocess.Popen(argv, cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, **kw)
         try:
             code = p.wait(timeout=limit_s)
@@ -265,14 +273,17 @@ def run_job(name: str, dry: bool, sha: str) -> int:
         if not mine:
             record(start, name, mode, "busy", sha)
             return 0
-        low_priority()
-        if job.no_freeze and not dry and freezes(scripts, job.limit_s):
-            record(start, name, mode, "freeze", sha)
-            return 0
-        script, *args = job.dry if dry else job.argv
-        log = STATE / (f"{name}.dry.log" if dry else f"{name}.log")
-        result = start_job([sys.executable, str(scripts / script), *args], job.limit_s, log)
-        print(log.read_text(encoding="utf-8", errors="replace"), end="")
+        try:
+            low_priority()
+            if job.no_freeze and not dry and freezes(scripts, job.limit_s):
+                record(start, name, mode, "freeze", sha)
+                return 0
+            script, *args = job.dry if dry else job.argv
+            log = STATE / (f"{name}.dry.log" if dry else f"{name}.log")
+            result = start_job([sys.executable, str(scripts / script), *args], job.limit_s, log)
+            print(log.read_text(encoding="utf-8", errors="replace"), end="")
+        except Exception as exc:  # each failure needs its line, or the report sees only silence
+            result = f"error: {type(exc).__name__}: {str(exc)[:150]}"
         record(start, name, mode, result, sha)
     return 0 if result == "ok" else 1
 
