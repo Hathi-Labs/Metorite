@@ -587,7 +587,7 @@ async def test_sent_mail_comes_back_after_a_refusal(
     _assert_non_priv(app_engine)
     monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 2)
     monkeypatch.setattr(IMAPProvider, "IMPORT_CYCLE_MAILS", 2)
-    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(0.01))
     server = DatedImap(_dates(4, 9, 30), Sent=_dates(3, 8, 12, 40))
     server.flags["Sent"] = "\\Sent"
     held = {f"{box}{uid}": at for name, box in (("INBOX", ""), ("Sent", "Sent:"))
