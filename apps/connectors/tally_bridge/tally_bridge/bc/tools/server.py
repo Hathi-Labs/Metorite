@@ -319,9 +319,13 @@ def _dates(
 
 def _account_list(accounts: list[str] | None, account: str | None = None) -> list[str]:
     """The account numbers of a call, each one once."""
-    found = [n for n in (_named(a) for a in [account, *(accounts or [])]) if n]
     # BC compares a code with no regard to case, so "ab1" and "AB1" are one.
-    out = list({n.casefold(): n for n in reversed(found)}.values())[::-1]
+    held: dict[str, str] = {}
+    for given in [account, *(accounts or [])]:
+        number = _named(given)
+        if number:
+            held.setdefault(number.casefold(), number)
+    out = list(held.values())
     if len(out) > MAX_ACCOUNTS:
         raise Refusal(f"That is {len(out)} accounts. Ask for {MAX_ACCOUNTS} or fewer.")
     return out

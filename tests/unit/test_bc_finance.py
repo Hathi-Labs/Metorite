@@ -172,10 +172,10 @@ async def test_a_cut_ledger_reads_each_entry_once(fake, tool, who, service):
     assert keys == list(range(1, 451))
 
 
-async def test_the_row_cap_says_pages(busy, monkeypatch):
-    monkeypatch.setattr(bc_server, "MAX_ANSWER_BYTES", 10**6)
-    body = _ok(await _call(_server(busy.url), "bc_gl_entries", ON_DAY))
-    assert (body["cut_by"], body["kept"], body["next_after"]) == ("pages", 200, 9_200)
+async def test_the_row_cap_says_pages(busy):
+    """50 rows fit in one answer, so the cap of the reader makes the cut."""
+    body = _ok(await _call(_server(busy.url, max_rows=50), "bc_gl_entries", ON_DAY))
+    assert (body["cut_by"], body["kept"], body["next_after"]) == ("pages", 50, 9_050)
 
 
 @pytest.mark.parametrize("cap", [3, 4, 5])

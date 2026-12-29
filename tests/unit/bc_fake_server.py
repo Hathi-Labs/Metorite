@@ -273,6 +273,8 @@ class FakeBc:
 
     def __post_init__(self) -> None:
         self._companies = fixture("SYNTHETIC_api_companies.json")["value"]
+        #: A test may give short company rows, and the entity keeps its fields.
+        self._company_fields = {k for r in self._companies for k in r}
         self._customers = fixture("SYNTHETIC_api_customers.json")
         #: The rows of each API entity. A test may change them.
         self.api_rows = {e: fixture(f"SYNTHETIC_api_{e}.json") for e in API_ENTITIES}
@@ -428,7 +430,7 @@ class FakeBc:
 
     def _api(self, request: Request, rest: str, query: dict[str, str]) -> Response:
         if rest == "companies":
-            return self._list(request, self._companies, query)
+            return self._list(request, self._companies, query, self._company_fields)
         child = re.fullmatch(
             r"companies\(([0-9a-fA-F-]{36})\)/([A-Za-z]+)\(([0-9a-fA-F-]{36})\)/([A-Za-z]+)", rest
         )
@@ -508,9 +510,13 @@ class FakeBc:
         return self._list(request, rows, query)
 
     def _list(
-        self, request: Request, rows: list[dict[str, Any]], query: dict[str, str]
+        self,
+        request: Request,
+        rows: list[dict[str, Any]],
+        query: dict[str, str],
+        fields: frozenset[str] | set[str] = frozenset(),
     ) -> Response:
-        held = {k for r in rows for k in r}
+        held = {k for r in rows for k in r} | fields
         asked = [*query.get("$select", "").split(","), query.get("$orderby", "").split(" ")[0]]
         if rows and any(f and f not in held for f in asked):
             return JSONResponse({"error": {"code": "BadRequest", "message": "no such field"}}, 400)
@@ -523,7 +529,12 @@ class FakeBc:
             return JSONResponse({"error": {"code": "BadRequest", "message": str(exc)}}, 400)
         if "$orderby" in query:
             field_name, _, way = query["$orderby"].partition(" ")
-            rows = sorted(rows, key=lambda r: r[field_name], reverse=way == "desc")
+
+            def key(r: dict[str, Any]) -> tuple[bool, Any]:
+                # Text before numbers, so one odd value in a number field sorts.
+                return (not isinstance(r[field_name], str), r[field_name])
+
+            rows = sorted(rows, key=key, reverse=way == "desc")
         if "$top" in query:
             rows = rows[: int(query["$top"])]
         skip = int(query.get("$skiptoken", "0") or 0)
