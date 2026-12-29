@@ -367,6 +367,8 @@ A finding names its level (KG-26):
 - **Association.** A trend break or a pattern. It says "consistent with", never "caused by".
 - **Forecast.** A projection, with the measured track record of its kind.
 
+These are the levels of a **finding**. The "hypothesis" of KG-26 is a level of a chat **answer** about a cause, and no finding has it.
+
 ### 7.2 Pattern library v1 of the Manufacturer pack
 
 | # | Pattern | Path through the model | Who gets it | Level | Row |
@@ -381,6 +383,8 @@ A finding names its level (KG-26):
 | 8 | Reorder due (opportunity) | The interval between a customer's repeat orders | The account owner | Forecast | ONT-6c |
 | 9 | Warranty or AMC renewal (opportunity) | A warranty ends in 30 days, and the unit is active | Service, sales | Fact | ONT-6d |
 | 10 | Upgrade the installed base (opportunity) | Units on an old revision, and a new revision is out | Sales | Fact | ONT-6d |
+
+**The first version of patterns 1, 4 and 6 is §11.2.4.** Pattern 1 skips the work order, because no store links it to a sales order. Pattern 6 starts at a new BOM version, because no store links an engineering change to a BOM. The people of pattern 1 follow §11.2.6.
 
 ### 7.3 The forecast method
 
@@ -502,7 +506,7 @@ FIN-2, FIN-4 and FIN-5 need the design section of rung 3, and §11.1 is written.
 | ONT-4a | 5332 | The design section of rung 4 in §11 | LOW docs · spec-auditor | ONT-3a (D280) |
 | ONT-4b | 5333 | Pattern kinds in the finding contract, company types in `ENTITY_TYPES`. A type that is a kind of person never enters it | HIGH · dark | ONT-4a, the Rung 3 demo (5307) |
 | ONT-4c | 5334 | The pattern runner, one finding for each root cause | HIGH · dark | ONT-4b, ONT-3c, ONT-3d, KG-29, KG-30, LOOP-30, the Rung 3 demo (5307) |
-| ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | STANDARD · dark | ONT-4c, ONT-3d, the Rung 3 demo (5307) |
+| ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | STANDARD · dark | ONT-4c, ONT-3d, RE-11, the Rung 3 demo (5307) |
 | ONT-4e | 5336 | The insight card with its chain and the verdict buttons | STANDARD UI · dark | ONT-4b, ONT-4c, ONT-4d, LOOP-32, RE-6, NDG-3, the Rung 3 demo (5307) |
 | ONT-4f | 5337 | A workflow trigger on a life-cycle event of a type | STANDARD · dark | ONT-4a, ONT-3c, KG-30, the Rung 3 demo (5307) |
 
@@ -578,7 +582,7 @@ The type of a record is **read, and never stored** in `kb_links`. So a new certi
 | `studio_record` | `record_places` (`G/studio/objects_store.py:4320`) gives the package and the object. The certified binding of that pair gives the type |
 | `connection_record` | The node id gives the connection and the entity (below). The certified binding of that pair gives the type |
 
-**The manifest never gives the type alone.** `objects[].company_type` (§11.1.5) is a proposal for a binding (D235.4). A record with no certified binding has no type. A walk, a rule or a pattern that needs the type then skips the record.
+**The manifest never gives the type alone.** `objects[].company_type` (§11.1.5) is a proposal for a binding (D235.4). A record with no certified binding has no type. One object can have two certified types, as a CRM product is both a Product and an Item (§5). Then `type_of` gives both, and a step needs one match. A walk, a rule or a pattern that needs the type then skips the record.
 
 **The entity of a connection record.** Today the node id is `<connection id>:<record key>`, and it names no entity (`split_node`, `G/kb_entities/graph_connections.py:400`). Only customers have nodes.
 
@@ -600,6 +604,7 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 | `bom_product` | BOM → the item that it makes | None | `bom.product`. It needs OPM-4 |
 | `bom_item` | BOM → the item that it uses | None | `bom.lines`, the component item. It needs OPM-4 |
 | `work_product` | Work order → the item that it builds | None | `work_order.product`. It needs OPM-5 |
+| `item_product` | Stock item → catalog product | None. Books has one item record | `item_stock.product`, a relation to `crm.product` (built, OPM-1) |
 | `sales_customer` | Sales order → customer | `customer_id` of `list_sales_orders` | `sales_order`. It needs OPM-11, which lists no field yet |
 | `sales_item` | Sales order → item | The lines of `get_sales_order` | `sales_order`. It needs OPM-11 |
 
@@ -610,12 +615,16 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 
 **The rules of an edge.**
 
-1. Both ends are of one store: one connection, or the Studio records of one package. An exception is a customer or a supplier that is a CRM company.
+1. Both ends are of one store: one connection, or the Studio records of one package. Two exceptions exist: a party that is a CRM company, and a catalog product of the system package `crm`.
 2. Each edge is EXTRACTED, because a key in the source gives it. A match by name gives no edge.
 3. A line is not a node. The line of an order folds into its order, so an order and an item have one edge.
 4. The relation field of a Studio link is the one that the certified binding of the link type names. Code guesses no field.
 
+**No migration.** `kb_links.relation` has no closed CHECK (`infra/postgres/355_kb_links_graph_edges.sql:108` asks only that a graph row names one). The node kinds exist already.
+
 **A Studio edge keeps the live-evidence rule.** A new relation can start at a Studio record or at a connection record. So `_names_other` (`G/kb_entities/visibility.py:171`) tests the source end, not only the name of the relation. For a `studio_record` source, the record as the member reads it must still name the other end. `open_records` (`G/studio/graph_records.py:128`) adds the ids of the lines and of the bound `party_id` to the names of the parent. It reads them under the row rules of the member.
+
+**A Studio record opens only when its object is in `shell.search`** with a declared read. An object that is not there ends the path for each member. The catalog product has no such app, so ONT-3c makes `open_records` ask the catalog read of `/crm/products` for it.
 
 #### 11.1.4 The sources of the edges (ONT-3c)
 
@@ -626,9 +635,10 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 1. It reads through `org_read` (`G/connections/api_org_read.py:140`). ONT-3c adds this file to `ORG_READ_CALLERS` (`tests/unit/test_api_org_read.py:279`), which allows one caller today.
 2. **The budget.** The share of the org read is 125 calls a day for Zoho Books. The customer pass uses 40 at most. `graph.supply` uses 80 at most.
 3. It lists the purchase orders and the sales orders first. Then it reads the lines of each open order. The calls that are left read closed orders, and the day number picks which ones. So no cursor is stored.
-4. The job replaces the edges of an order only when it read that order in full. It deletes the edges of a missing order only after a full list.
-5. A refused call, a spent budget or a passed time limit ends the job. It keeps what it wrote, and it marks the pass `partial` in its log line.
-6. Its effect is `own_rows` (`tests/unit/test_job_effects_fence.py`).
+4. From ONT-4d on, 20 of the 80 calls are kept for the stock of the items on late orders (§11.2.4).
+5. The job replaces the edges of an order only when it read that order in full. It deletes the edges of a missing order only after a full list.
+6. A refused call, a spent budget or a passed time limit ends the job. It keeps what it wrote, and it marks the pass `partial` in its log line.
+7. Its effect is `own_rows` (`tests/unit/test_job_effects_fence.py`).
 
 **When a company has no such store.** The link type stays in the model, and the binding is empty. The Map tab says "No source yet". The role question that needs it counts as not covered (ONT-2a). A question in the chat gets the sentence "Your company model has no source for BOM yet". Nothing fails.
 
@@ -682,7 +692,7 @@ A walk that meets a limit is marked `cut`, and the answer says "I read the first
 
 #### 11.1.7 Outside agents (ONT-3f)
 
-The code serves its resources under `metorite://` (`apps/services/agent_edge/agent_edge/resources.py`). So the address is `metorite://company/model`, beside `metorite://company/context` (line 74). Earlier text of this spec said `app://company-model`. The resource is the same read as the route of ONT-1e, as the member.
+The code serves its resources under `metorite://` (`apps/services/agent_edge/agent_edge/resources.py`). So the address is `metorite://company/model`, beside `metorite://company/context` (line 74). Earlier text of this spec said `app://company-model`. D205.9 fixes no scheme for a core resource, and `app://` in `building_blocks.md` §3 is for the resources of a package. The resource is the same read as the route of ONT-1e, as the member.
 
 `get_entity` (`apps/services/agent_edge/agent_edge/tools.py:14004`) gains three optional output fields: the type, the area and the link name of each linked record. They come from `type_of` and the link table. An org with no certified model gets the answer of today.
 
@@ -703,7 +713,7 @@ The data is invented. Supplier "Nova Metals" has purchase order PO-7 for the ite
 The buyer asks: "Which purchase orders are late, and which customer orders do they hold up?"
 
 1. The block of §11.1.1 matches "purchase order" and "customer order". "Customer order" is a synonym of Sales order.
-2. The walk goes PO-7 → Rod 8 mm ← B-2 → Frame A ← SO-1 and SO-2 → the two customers. That is 5 hops.
+2. The walk goes PO-7 → Rod 8 mm ← B-2 → Frame A ← SO-1 and SO-2 → the two customers. That is 5 hops. A catalog product between the item and the order makes it 6.
 3. Mira reads the dates and the quantities, and `compute_run` joins them.
 4. The answer: "PO-7 from Nova Metals is 9 days late. It holds SO-1 and SO-2." The path line shows the types and the links.
 
@@ -718,7 +728,7 @@ The buyer asks: "Which purchase orders are late, and which customer orders do th
 | Case | Result |
 |---|---|
 | A type is archived in the newest version | Its records have no type. The path through it reads "No source yet" |
-| Two certified bindings give one object two types | The certify refuses the second one. ONT-3c adds the check |
+| Two certified bindings give one object two types | Both hold. A step of a path needs one of them |
 | An edge points to a deleted record | The record does not open, so the link does not show. The next pass deletes the edge |
 | A cycle in the links, such as a BOM inside a BOM | The walk keeps the visited records and never enters one twice |
 | A sensitive Studio field holds the relation | No edge, as in `relation_links_sql` (`objects_store.py:4292`) |
@@ -799,8 +809,8 @@ One partial unique index allows ONE open row for each organization, kind and roo
 | Start | When | What it checks |
 |---|---|---|
 | Event | After the job of KG-29 wrote the edges and signals of one record | The roots that this record can change. The walk goes back along each path that holds the type of the record |
-| Zoho Books pass | After a full `graph.supply` pass (§11.1.4). Books sends no event | Each open purchase order |
-| Nightly repair | One job for each org, after 22:00 UTC | Each open root, and each open finding |
+| Zoho Books pass | Inside `graph.supply`, after a full read of the open orders. Books sends no event | Each open purchase order and each open Books finding |
+| Nightly repair | One job for each org, after 22:00 UTC | Each open Studio root, and each open Studio finding |
 
 - An event start is one job on the shared queue (`G/jobs/worker.py`). Its key is the organization, the kind and the root. So ten changes of one order give one check. No new bus is made.
 - The runner uses the walk of §11.1.5 as the org job, with 6 hops, 500 records and 20 seconds. The handler limit of the worker is 240 seconds (`HANDLER_TIMEOUT`, line 142).
@@ -809,7 +819,7 @@ One partial unique index allows ONE open row for each organization, kind and roo
 
 **One finding for one root cause.** The root is the upstream record: the late order, the single-source item, the new BOM version, or the record that breaks a rule. One late order that holds 12 orders gives one row. Each recipient gets one card, with the orders of that recipient.
 
-**The batch key is `root:<root_ref>`.** `Finding.batch_key` exists (`finding_contract.py:93`), but `to_signal` drops it, and no code of Reach reads it today. Reach groups by its 15-minute window only. ONT-4d puts the key in the facts, and the planner (`G/reach/plan.py`) then puts the cards of one key in one message. So "late" and "rule broken" on one purchase order come together.
+**The batch key is `root:<root_ref>`.** `Finding.batch_key` exists (`finding_contract.py:93`), but `to_signal` drops it, and no code of Reach reads it today. Reach groups by its 15-minute window only. RE-11 and LOOP-28 do not own this change. ONT-4d puts the key in the facts, and the planner (`G/reach/plan.py`) then puts the cards of one key in one message. So "late" and "rule broken" on one purchase order come together.
 
 The signal id is `<kind>:<row id>`, and it fits `SIGNAL_ID_PATTERN` (`G/routes/shell/state.py:119`).
 
@@ -836,10 +846,11 @@ A failed read, a partial pass or a `cut` walk never closes a row and never opens
 | Need | The lines of the open sales orders | The lines of the open sales orders, times the quantity of the BOM line for one unit |
 
 - **Short** means: stock plus incoming on other orders is below the need. Without "short", no finding opens. A late order that blocks nothing is no risk.
+- **Who reads the numbers.** For Zoho Books, `graph.supply` holds the lines of the open orders in memory. It adds one `get_item` call for each item of a late order, 20 at most. So `org_read` keeps one supply caller. For Studio, `supply_quantities_sql` in `G/studio/objects_store.py` (new, ONT-4d) gives ids and numbers to the org job, as `relation_links_sql` gives ids to the sweep. It skips a sensitive field.
 - **A number that is missing gives no finding.** The log line names the gap, and the Questions tab shows the pattern as "not covered".
 - The affected orders are the open sales orders that need the short item. The path takes the item itself, or one BOM level in v1.
-- The runner keeps no quantity. It reads each one, compares and drops it.
-- **The Books limit.** `graph.supply` has 80 calls a night. When the open orders do not fit, the pass is partial, and the pattern does not run that night.
+- No table keeps a quantity. The runner compares the numbers in memory and drops them.
+- **The Books limit.** 60 calls serve the lists and the open orders, and 20 serve the items. When the open orders do not fit, the pass is partial. Then the pattern does not run that night, and the page says so.
 
 **Pattern 4, `single_source_item`.** The root is an item. The item has one supplier over the purchase orders of the last 12 months, and at least 3 products with open sales orders use it. The text says "bought from one supplier in 12 months". It never says "has one supplier". It needs a BOM, so it does not run on Zoho Books alone.
 
@@ -876,6 +887,8 @@ The router of LOOP-30 decides: the owner of the record, then the lead after 2 da
 
 The name in `salesperson_name` of Zoho Books never routes, because a name is no member.
 
+A message by Reach to a routed person needs RE-11. Without it, the card shows on My Day only.
+
 **The recipient must open each evidence record** (LOOP-30). The evidence is 3 records at most (`EVIDENCE_MAX`, `finding_contract.py:52`): the root, the short item, and the first affected order of that recipient. A step that cannot open one of them is skipped. The `visibility_scope` of the copy is the address of the recipient.
 
 **Zoho Books data goes to fewer people.** `proactive_loop.md` §8.5 wins: the finding reaches only the admin who connected Zoho Books. The admin can set a wider D12 subject on the connection. So "the owner of each order, then procurement" (§7.2) holds in full for the Operations apps only. This section widens nothing (D262.3, D263).
@@ -884,7 +897,7 @@ The name in `salesperson_name` of Zoho Books never routes, because a name is no 
 
 #### 11.2.7 The card (ONT-4e)
 
-**The provider.** `G/company_model/needs.py` (new, ONT-4d) registers the source `company_model` with `register` (`G/routes/shell/needs.py:1223`), feed only and gated by `MY_DAY_PROVIDERS`. It reads the open rows that route to the member. It builds a `Finding`, calls `deliver` (`finding_contract.py:372`) and gives the signal.
+**The provider.** `G/company_model/needs.py` (new, ONT-4d) registers the source `company_model` with `register` (`G/routes/shell/needs.py:1223`), feed only and gated by `MY_DAY_PROVIDERS`. Its feature is `chat`, as for the provider `org_usage`. It reads the open rows that route to the member. It builds a `Finding`, calls `deliver` (`finding_contract.py:372`) and gives the signal.
 
 **What the card shows, in order:**
 
@@ -922,13 +935,13 @@ A message with several items opens My Day. When the row closes, the card goes, a
 
 #### 11.2.9 A workflow starts on a life-cycle event (ONT-4f)
 
-1. **The trigger names a type and a state,** such as "a Purchase order becomes Received". It is an event trigger with the source `company_model`, the event `lifecycle.entered`, and a filter with `type` and `state`.
-2. **The source of the event is KG-30.** Its writer stores a dated state for a record. When the state changes, ONT-4f sends ONE event after the commit. It uses the emit path of `G/core_events.py`, and no new bus.
+1. **The trigger names a type and a state,** such as "a Purchase order becomes Received". It is an event trigger with the source `company_model`, the event type `company_model.lifecycle.entered`, and a filter with `type` and `state`. The matcher takes only the keys that it knows (`RECORD_FILTER_KEYS`, `G/routes/workflows/triggers.py:65`). So ONT-4f adds `LIFECYCLE_FILTER_KEYS` for this source, to the matcher and to the save check.
+2. **The source of the event is KG-30.** Its writer stores a dated state for a record. When the state changes, ONT-4f sends ONE event after the commit. It adds one row to `EMIT_SITES` (`G/core_events.py:295`), and no new bus. `tests/unit/test_core_app_events.py` holds that table.
 3. **The payload holds ids only:** the type, the state, the record ref and the kind of actor. It holds no name and no value.
 4. **The state is the certified one.** The binding of the life cycle maps the words of the source to the states of the model. A word with no map sends no event. A record that is seen for the first time sends no event, so a first import starts nothing.
-5. **The editor offers it** through `event_topics` (`G/routes/workflows/catalog.py:329`), only for an org on `COMPANY_MODEL_ORGS` and `CORE_EVENTS_ORGS`. `_validate_event_filter` (`G/routes/workflows/crud.py:725`) refuses a type or a state that the certified model does not hold.
+5. **The editor offers it** through `event_topics` (`G/routes/workflows/catalog.py:329`), only for an org on `COMPANY_MODEL_ORGS` and `CORE_EVENTS_ORGS`. `_validate_event_filter` (`G/routes/workflows/crud.py:725`) refuses a filter on this source today. ONT-4f lets it pass, and refuses a type or a state that the certified model does not hold.
 6. **The author must be able to open the record.** `_author_may_hear` (`G/routes/workflows/triggers.py`) checks the Studio source only today. ONT-4f adds the source `company_model`: it opens the ref as the author, and a failure starts nothing.
-7. **The storm caps of the CRM events hold** for this source too. `WORKFLOW_UNATTENDED_ORGS` still gates each run.
+7. **The storm caps of the CRM events hold** for this source too. The code tests the CRM source by name today, so ONT-4f adds this one. `WORKFLOW_UNATTENDED_ORGS` still gates each run.
 8. **Zoho Books is late.** Its state changes show after the nightly pass. The editor says "checked once a night" beside such a type.
 
 A type or a state that a new version archives stops the trigger. The workflow then shows "Your company model no longer has this state".
@@ -969,7 +982,7 @@ Each row needs the Rung 3 demo (task 5307) first (D280). Each row needs `COMPANY
 | ONT-4c | On a real database, one root with 12 affected orders gives one row. A second check writes nothing new. An event and the nightly repair give the same row. A partial pass opens and closes nothing. Each close reason has its case. A step that cannot open the evidence is skipped. Org B reads no row of org A | `test_company_findings_r8.py`, and `test_job_effects_fence.py` (extended) |
 | ONT-4d | The example of §11.2.10 gives its rows and recipients. A missing number gives no finding. Patterns 4 and 6 pass a positive and a negative fixture. A rule in prose gives none, and an old record gives none. In `shadow`, no feed shows a card. Two kinds on one root give one message | `test_company_patterns_r8.py`, `test_company_rule_check.py` |
 | ONT-4e | The card shows the level, the chain and the three buttons, in light mode and at compact density. "Already known" is stored, hides the card and counts in no rate. A chain with a closed record ends before it. "Open chat" opens the one chat | A Vitest of `FeedCard` (new), `test_company_finding_card_r8.py`, and the UI conformance suite |
-| ONT-4f | A state change starts the workflow once. A first import starts none. An author who cannot open the record starts none. An unknown state is refused at publish. The payload has no name | `test_company_lifecycle_trigger_r8.py` |
+| ONT-4f | A state change starts the workflow once. A first import starts none. An author who cannot open the record starts none. An unknown state is refused at publish. The payload has no name. The matcher starts a run for the right type and state only | `test_company_lifecycle_trigger_r8.py`, and `test_core_app_events.py` (extended) |
 
 ONT-4e also needs ONT-4c for its migration and ONT-4d for its provider. It needs RE-6 for the rating route, and NDG-3 for the chat link.
 

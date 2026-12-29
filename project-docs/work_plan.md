@@ -7589,9 +7589,8 @@ Owning spec: **`specs/company_model.md`** §9, §11.1 and §11.2. Tasks 5325 (ON
 
 1. **The two designs move ahead.** ONT-3a no longer waits for the Rung 2 demo. ONT-4a no longer waits for the Rung 3 demo.
 2. **The demos still gate the build.** ONT-3b to ONT-3g wait for the Rung 2 demo (task 5306). ONT-4b to ONT-4f wait for the Rung 3 demo (task 5307).
-3. **A demo can change a design.** When a demo shows that a section is wrong, the section changes before its next build row starts.
 
-**What does not change.** The rung order of D257.7 and D276 stands. Rungs 5 and 6 keep their order, and their designs wait for their demos (D211).
+**What does not change.** The rung order of D257.7 and D276.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D280 entries merge. The order in item 2 is advisory, because the board links hold it. **Re-check this number at merge.**
 
