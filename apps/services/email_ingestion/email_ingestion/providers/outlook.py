@@ -45,6 +45,7 @@ from .base import (
     InlineRead,
     MailInvite,
     ProviderAttachmentFailed,
+    ProviderDidNotAnswer,
     ProviderListRefused,
     ProviderMailTooLarge,
     ProviderRateLimited,
@@ -372,7 +373,7 @@ def _graph_too_large(resp: httpx.Response) -> bool:
         code = str((resp.json().get("error") or {}).get("code") or "")
     except Exception:
         return False
-    return "SizeExceeded" in code or "TooLarge" in code
+    return "TooLarge" in code or ("Size" in code and "Exceeded" in code)
 
 
 class CatchUpIncomplete(RuntimeError):
@@ -588,6 +589,10 @@ _UPLOAD_SESSION_MIN_BYTES = 3_000_000
 #: Graph refuses a JSON body over about 4 MB, and base64 makes 3,000,000 bytes
 #: into 4,000,000. A larger mail goes through a draft (task 7265).
 _INLINE_SEND_MAX_BYTES = 2_900_000
+
+#: The most seconds that the steps before the send of a draft may take (task
+#: 7265). With the 30 s of the send, it stays under the 120 s of the proxy.
+_PREPARE_SEND_MAX_S = 80.0
 
 #: The size of one PUT of an upload session. Each range must stay under 4 MB,
 #: and the ranges go in order (item 2).
@@ -833,6 +838,8 @@ async def _upload_file(
         reason = await _put_ranges(upload_url, content)
     if reason is not None:
         _log_attachment_failure("session", reason, total)
+        if reason in ("413", "last_413"):
+            raise OutlookMailTooLarge(total, None)
         raise ProviderAttachmentFailed(_file_name(att))
     return True
 
@@ -1524,19 +1531,33 @@ class OutlookProvider(BaseEmailProvider):
 
         Graph takes a large file only on a draft, through an upload session.
         So this makes a draft, adds the files and sends it. ``create_draft``
-        deletes its draft when a file fails. When Graph REFUSES the send, the
+        deletes its draft when a step fails. When Graph REFUSES the send, the
         draft goes too, because the caller still has the whole mail. After a
-        send with no answer the draft stays, because the mail may have gone."""
-        draft_id = await self.create_draft(
-            to=to, subject=subject, body_text=body_text, body_html=body_html,
-            reply_to_message_id=reply_to_message_id, attachments=attachments,
-            cc=cc or None, bcc=bcc or None, exact_to=True)
+        send with no answer the draft stays, because the mail may have gone.
+
+        The steps before the send have :data:`_PREPARE_SEND_MAX_S` in all. So
+        the send never starts after the Next proxy gave up, and a member who
+        tries again does not send the mail twice."""
         try:
-            if reply_to_message_id and subject:
-                # ``createReply`` writes its own subject.
-                await self.update_draft(draft_id, subject=subject)
+            async with asyncio.timeout(_PREPARE_SEND_MAX_S):
+                draft_id = await self.create_draft(
+                    to=to, subject=subject, body_text=body_text, body_html=body_html,
+                    reply_to_message_id=reply_to_message_id, attachments=attachments,
+                    cc=cc or None, bcc=bcc or None, exact_to=True)
+                if reply_to_message_id and subject:
+                    # ``createReply`` writes its own subject.
+                    try:
+                        await self.update_draft(draft_id, subject=subject)
+                    except BaseException:
+                        await self._delete_new_draft(await self._get_client(), draft_id)
+                        raise
+        except (TimeoutError, ProviderDidNotAnswer):
+            # Nothing was sent, and the words of this error say so.
+            raise ProviderAttachmentFailed(_file_name((attachments or [{}])[0])) from None
+        try:
             await self.send_draft(draft_id)
-        except (OutlookMailTooLarge, httpx.HTTPStatusError) as exc:
+        except (OutlookMailTooLarge, httpx.HTTPStatusError,
+                httpx.ConnectError, httpx.ConnectTimeout) as exc:
             if not (isinstance(exc, httpx.HTTPStatusError)
                     and exc.response.status_code >= 500):
                 await self._delete_new_draft(await self._get_client(), draft_id)
@@ -1632,11 +1653,16 @@ class OutlookProvider(BaseEmailProvider):
             reply_to: dict[str, Any] = (
                 {"toRecipients": self._recipient_list(to)} if exact_to else {}
             )
-            patch = await client.patch(
-                f"/me/messages/{draft_id}",
-                json={"body": body_block, **reply_to, **recipients},
-            )
-            patch.raise_for_status()
+            try:
+                patch = await client.patch(
+                    f"/me/messages/{draft_id}",
+                    json={"body": body_block, **reply_to, **recipients},
+                )
+                patch.raise_for_status()
+            except BaseException:
+                # The caller gets no id, so nobody could find this draft again.
+                await self._delete_new_draft(client, draft_id)
+                raise
             await self._attach_to_new_draft(client, draft_id, attachments)
             return draft_id
         message: dict[str, Any] = {
@@ -1679,7 +1705,7 @@ class OutlookProvider(BaseEmailProvider):
         EM-T9-f7)."""
         try:
             await OutlookProvider._attach_files(client, draft_id, attachments)
-        except (ProviderAttachmentFailed, OutlookMailTooLarge):
+        except BaseException:  # a time limit cancels, and the draft goes too
             await OutlookProvider._delete_new_draft(client, draft_id)
             raise
 

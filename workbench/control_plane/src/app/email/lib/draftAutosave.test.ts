@@ -3,7 +3,7 @@
 //
 // R7 fences named here:
 //   * `email-pick-limit` (item 10): a pick that makes the files of one mail
-//     pass 7,500,000 bytes is refused whole, with "Files can be 7.5 MB in all,
+//     pass 18,000,000 bytes is refused whole, with "Files can be 18 MB in all,
 //     at most.". The base64 of the limit stays under the cut of the proxy.
 //     ComposePanel and EmailDetail ask `pickProblem` before they read a file.
 //   * `email-autosave-flush` (item 11): the cleanup of each autosave effect

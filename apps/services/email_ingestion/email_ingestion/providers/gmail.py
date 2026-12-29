@@ -1314,6 +1314,9 @@ GMAIL_PLAIN_MAX_BYTES = 1_048_576
 #: mail of 25 MB. It stays under the 120 s of the Next proxy
 #: (``FILE_SEND_POST_PATHS`` and ``putTimeoutMs`` in ``postTimeout.ts``).
 GMAIL_FILES_TIMEOUT_S = 90.0
+#: The send of a draft moves no file from here. With ``SIGN_MAX_S`` of the
+#: draft send route, it stays under the 120 s of the Next proxy (task 7265).
+GMAIL_DRAFT_SEND_TIMEOUT_S = 40.0
 
 #: The most bytes of one body part that ``get_message`` fetches by
 #: ``attachmentId`` (WS-17 EM-G2-f1, §12.3.12.3). It is two times the larger
@@ -1931,7 +1934,7 @@ class GmailProvider(BaseEmailProvider):
         # The draft can hold 18 MB of files, so the answer can take a while.
         resp = await client.post(
             "/users/me/drafts/send", json={"id": gmail_draft_id},
-            timeout=GMAIL_FILES_TIMEOUT_S)
+            timeout=GMAIL_DRAFT_SEND_TIMEOUT_S)
         if resp.status_code == 413:
             raise GmailMailTooLarge(0, None)
         resp.raise_for_status()

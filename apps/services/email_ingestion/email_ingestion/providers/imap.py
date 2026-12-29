@@ -289,7 +289,7 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801 - mirrors smtplib
 SMTP_TOTAL_S = 60.0
 #: The same for a mail with more than :data:`SMTP_LARGE_FILES` bytes of files
 #: (task 7265). It stays under the 120 s of the Next proxy.
-SMTP_LARGE_TOTAL_S = 110.0
+SMTP_LARGE_TOTAL_S = 100.0
 SMTP_LARGE_FILES = 5_000_000
 #: The most seconds one socket step of such a send waits. A server can scan a
 #: large mail for longer than 30 s before it answers the end of the data.

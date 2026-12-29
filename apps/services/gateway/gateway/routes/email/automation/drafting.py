@@ -7,8 +7,8 @@ import asyncio
 import functools
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
@@ -3660,6 +3660,24 @@ def _file_not_attached() -> Iterator[None]:
         ) from exc
 
 
+#: The most seconds that a draft send may take to write the signed draft (task
+#: 7265). Gmail reads the files back and takes them again there. A send that
+#: starts after the Next proxy gave up would go twice when the member tries again.
+SIGN_MAX_S = 75.0
+SIGN_TOO_SLOW_DETAIL = (
+    "The mail provider was too slow, so the mail was not sent. Try again.")
+
+
+@asynccontextmanager
+async def _signed_in_time() -> AsyncIterator[None]:
+    """Answer 504 when the signed draft takes longer than :data:`SIGN_MAX_S`."""
+    try:
+        async with asyncio.timeout(SIGN_MAX_S):
+            yield
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=SIGN_TOO_SLOW_DETAIL) from exc
+
+
 #: The answer when the provider cannot take a mail of its size (EM-G3c-1).
 MAIL_TOO_LARGE_DETAIL = "This mail is too large to send."
 
@@ -5112,15 +5130,16 @@ async def send_draft_endpoint(
                     with _draft_changed_upstream(), _mail_too_large():
                         # No ``attachments``: Outlook keeps the files of its
                         # draft, and Gmail reads them back from its draft.
-                        with _gmail_refused(
-                                provider, route="draft_sign", updating=True):
-                            signed_id = await provider.update_draft(
-                                drow.provider_message_id, to=send_to,
-                                cc=send_cc, bcc=send_bcc,
-                                subject=drow.subject or None,
-                                body_text=send_text, body_html=send_html,
-                                thread_id=drow.thread_id or None,
-                            ) or drow.provider_message_id
+                        async with _signed_in_time():
+                            with _gmail_refused(
+                                    provider, route="draft_sign", updating=True):
+                                signed_id = await provider.update_draft(
+                                    drow.provider_message_id, to=send_to,
+                                    cc=send_cc, bcc=send_bcc,
+                                    subject=drow.subject or None,
+                                    body_text=send_text, body_html=send_html,
+                                    thread_id=drow.thread_id or None,
+                                ) or drow.provider_message_id
                         # Gmail gives the draft a new message id at each
                         # update, so the send takes the id that the update
                         # returns (EM-G3a E-A1). The row moves to it, and the

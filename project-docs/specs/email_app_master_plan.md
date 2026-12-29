@@ -11917,7 +11917,11 @@ found a P0 or a P1. This round closes the four items below.
   Google and Outlook.com name 25 MB for a mail, and Exchange Online sends 35 MB by default.
   A mail server of a company can take less. The words, the tooltip and the check read one constant.
 - **The time.** `PUT drafts`, `POST send` and `POST drafts/send` get 120 seconds in the Next proxy.
-  One Gmail call that moves files waits 90 seconds. A large SMTP send has 110 seconds in all.
+  One Gmail call that moves files waits 90 seconds. A large SMTP send has 100 seconds in all.
+- **No second send.** A send must not start after the proxy gave up. So Gmail has 75 seconds to
+  write the signed draft, and Outlook has 80 seconds to make its draft. After that, the member
+  reads that the mail was not sent, and Outlook removes its draft.
+- **A pasted file.** `MAX_REFERENCED_BYTES` has the same 18,000,000 bytes, and one test compares both.
 - **The proxies.** The app host sets no body limit in `deploy/`. The Next proxy takes 100 MB.
 - **Outlook.** A save uses an upload session from 3 MB, as before. `POST /email/send` put the files
   in one JSON body, which Graph refuses over about 4 MB. Over 2,900,000 bytes of files, that send
