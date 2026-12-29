@@ -7,6 +7,7 @@
  * them can deliver yet, it shows disabled, with the step that turns it on.
  * Any other answer reads as not available.
  */
+import { productName } from "@/lib/brand";
 import type { RuleActionType } from "./types";
 
 export interface ReachStatus {
@@ -29,7 +30,7 @@ export const PUSH_FIRST = "Turn on notifications in My Profile first";
 export const LINK_FIRST = "Link WhatsApp in My Profile first";
 
 /** The hint for a linked phone with no yes. */
-export const START_FIRST = "Send START to Metorite on WhatsApp first";
+export const START_FIRST = `Send START to ${productName()} on WhatsApp first`;
 
 /** The status of a response body. Anything else is not available. */
 export function readReachStatus(status: number, body: unknown): ReachStatus {

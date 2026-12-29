@@ -641,10 +641,31 @@ class TestTheTick:
                                   "broken@read.test": RuntimeError("x")})
         assert set(await loop.run_tick()) == {(ORG, ME), (OTHER, "b@other.test")}
 
+    async def test_a_hung_read_of_the_home_stops_nobody(self, world, monkeypatch):
+        from acb_auth import access
+
+        async def resolve_identity(email):
+            if email == "a@hangs.test":
+                await asyncio.sleep(60)
+            return "id", ORG
+
+        monkeypatch.setattr(access, "resolve_identity", resolve_identity)
+        monkeypatch.setattr(loop, "MEMBER_TIMEOUT_S", 0.05)
+
+        async def one(org, member, now):
+            return "nothing"
+
+        monkeypatch.setattr(loop, "_one", one)
+        monkeypatch.setattr(get_settings(), "reach_orgs", "*")
+        monkeypatch.setattr(get_settings(), "reach_members", f"a@hangs.test,{ME}")
+        assert list(await loop.run_tick()) == [(ORG, ME)]
+
     async def test_a_named_org_stays_with_a_star(self, world, monkeypatch):
         monkeypatch.setattr(get_settings(), "reach_orgs", f"{ORG},*")
         self._homes(monkeypatch, {ME: None})
         assert list(await loop.run_tick()) == [(ORG, ME)]
+        self._homes(monkeypatch, {ME: OTHER})
+        assert set(await loop.run_tick()) == {(ORG, ME), (OTHER, ME)}
 
     async def test_without_a_star_no_home_is_read(self, world, monkeypatch):
         self._homes(monkeypatch, {ME: OTHER})

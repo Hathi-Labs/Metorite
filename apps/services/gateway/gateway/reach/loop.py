@@ -1,7 +1,7 @@
 """The Reach loop (WS-59 RE-1a, ``proactive_reach.md`` §7.2 and §7.3).
 
-Every 60 seconds, for each org of ``REACH_ORGS`` and each member of
-``REACH_MEMBERS``, the loop runs one member pass:
+Every 60 seconds, for each member of ``REACH_MEMBERS``, the loop runs one member
+pass in each org that ``REACH_ORGS`` names. With ``*``, that is the member's own org:
 
 1. **Who.** ``member_context`` resolves the member, as the WhatsApp run does.
    A member whose home org is not this org is skipped (``other_org``), and so
@@ -711,7 +711,7 @@ async def _home(member: str) -> str | None:
     from acb_auth import access
 
     try:
-        _, org = await access.resolve_identity(member)
+        _, org = await asyncio.wait_for(access.resolve_identity(member), MEMBER_TIMEOUT_S)
     except Exception as exc:  # one member must not stop the others
         _log.warning("reach.home_unreadable", error_class=type(exc).__name__)
         return None

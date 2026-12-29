@@ -6315,7 +6315,7 @@ async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> st
     if "whatsapp" in wanted and got.get("linked") is False:
         first = ("WhatsApp messages are not on for this organization yet."
                  if got.get("available") is False
-                 else "Tell the user to send START to Metorite on WhatsApp first."
+                 else branded("Tell the user to send START to Metorite on WhatsApp first.")
                  if got.get("whatsapp_needs_yes") is True
                  else "Tell the user to link WhatsApp in My Profile first.")
         other = (" Or offer a notification on the phone or browser: label \"push\"."
