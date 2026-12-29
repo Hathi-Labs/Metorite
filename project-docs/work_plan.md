@@ -4647,6 +4647,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 
 **Lifted for the files and voice notes that a member sends to Mira, 2026-12-27.** D275 point 4 (task 6803, answer `bef8e181-9e46-4baa-a8d9-3dc7b32c5263`). Point 1 no longer stops tasks 6803 and 6804. Point 3 still binds their flips.
 
+**The WhatsApp nudges, 2026-12-29.** Epic 7150 records that the owner asked for WhatsApp nudges in chat on 2026-12-29, and then said to log it and start to build it. So point 1 does not stop the slices WN-0 to WN-9 (`proactive_reach.md` §20). Point 3 still binds: each flag flip, each live number and each live send stay owner acts.
+
 **Fence:** advisory. No test enforces a priority.
 
 
