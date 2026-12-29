@@ -130,6 +130,7 @@ describe("what the use says", () => {
   it("🔴 names a customer who is blocked, silent, or served below zero", () => {
     expect(text({})).toEqual([]);
     expect(text({ balance: "-20" })).toEqual(["Below zero, still served"]);
+    expect(text({ balance: "-20", aiStopsAtZero: true })).toEqual(["Below zero, AI stopped"]);
     expect(text({ balance: "0", refusals: 3, calls: 0 })).toEqual(["Blocked at zero"]);
     // Refused for another reason: the balance is not the cause.
     expect(text({ balance: "9", refusals: 3, calls: 0 })).toEqual(["Every AI call refused"]);
