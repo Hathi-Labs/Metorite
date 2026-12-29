@@ -523,7 +523,7 @@ class TestTheCap:
             "insufficient_credits"]
         assert _ledger(db, org["id"]) == []
 
-    def test_a_step_near_the_end_reserves_its_whole_price(
+    def test_a_step_near_the_end_reserves_its_whole_price_or_does_not_start(
         self, client, db, meter_key, monkeypatch
     ):
         """Task 7139. The bill stops at the reserve, so a part would be free use."""
@@ -532,11 +532,16 @@ class TestTheCap:
         org = _org(client, credits="1000")
         with db.begin() as c:
             store.place_hold(c, org_id=org["id"], request_id=f"chat-{uuid.uuid4()}",
-                             credits=Decimal(990), to_last_credit=True)
+                             credits=Decimal(600), to_last_credit=True)
         r = _admit(client, meter_key, org["owner"], budget_s=600)
         assert r.status_code == 200, r.text
         holds = sorted(-delta for reason, delta, _ in _ledger(db, org["id"]) if reason == "hold")
-        assert holds[0] >= 600 * RATE
+        assert holds[0] >= 600 * RATE  # the 600 of the chat is the larger one
+        # Less than 100 are left. A second step does not fit, and the 800 stay for chat.
+        assert _admit(client, meter_key, org["owner"], budget_s=600).status_code == 402
+        with db.begin() as c:
+            store.place_hold(c, org_id=org["id"], request_id=f"chat-{uuid.uuid4()}",
+                             credits=Decimal(72), to_last_credit=True)
 
     def test_the_refusal_names_the_credits_that_are_left(
         self, client, db, meter_key, monkeypatch
