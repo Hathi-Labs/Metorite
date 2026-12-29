@@ -1,4 +1,4 @@
-"""The WhatsApp link service shares nothing, and it sends nothing.
+"""The WhatsApp link service shares nothing, and it sends two things only.
 
 Spec: ``project-docs/specs/front_office_apps.md`` section 2.7, TR3, TR5 and
 TR6, and ``project-docs/specs/team_chats.md`` section 7.12 (D272, TC-WA-2):
@@ -69,7 +69,7 @@ def test_the_scan_reads_the_service() -> None:
     """The companion: a scan of nothing passes each test below."""
     assert {
         "main.go", "config.go", "gateway.go", "relay.go", "whatsapp.go", "store.go",
-        "seal.go", "control.go", "devices.go", "adopt.go",
+        "seal.go", "control.go", "devices.go", "adopt.go", "send.go", "direct.go", "direct_store.go",
     } <= set(RUNS)
     assert "whatsmeow.NewClient(" in RUNS["whatsapp.go"]
 
@@ -107,9 +107,10 @@ def test_it_writes_no_wa_table() -> None:
     for name, text in SOURCES.items():
         tables = re.findall(r"\bwa_(?!group_trial\b)[a-z_]+", text)
         assert not tables, f"{name} names {tables}"
-    # It has three tables of its own, in its own file: the stopped groups, the
-    # org that the store records (TC-WA-2), and the messages that Mira answered
-    # (FO-71b part 3). whatsmeow makes the others.
+    # It has six tables of its own, in its own file: the stopped groups, the
+    # org that the store records (TC-WA-2), the messages that Mira answered
+    # (FO-71b part 3), and the mark, the people and the sent ids of the direct
+    # messages (WN-10). whatsmeow makes the others.
     statement = re.compile(
         r"\b(?:INSERT INTO|UPDATE|DELETE FROM|FROM|TABLE IF NOT EXISTS|TABLE)\s+(\w+)"
     )
@@ -117,6 +118,9 @@ def test_it_writes_no_wa_table() -> None:
         "stopped_groups",
         "device_org",
         "answered",
+        "direct_on",
+        "direct_people",
+        "direct_sent",
     }
     assert not re.search(r"postgres|pgx|lib/pq", GO_MOD + "".join(RUNS.values()), re.IGNORECASE)
 
@@ -139,7 +143,7 @@ def test_a_missing_secret_stops_the_start() -> None:
         assert f'"{case}":' in SOURCES["config_test.go"], case
 
 
-# ── TR5: it sends nothing ────────────────────────────────────────────────
+# ── TR5: it sends two things ────────────────────────────────────────────────
 
 #: Each name is a call of the whatsmeow client that reaches other people, or
 #: that changes the account. listen_test.go bans every call that is not on its
@@ -153,29 +157,69 @@ SENDS = re.compile(
 )
 
 
-#: The one send (FO-71b part 3): the answer of Mira to a message that tagged her.
-ONE_SEND = "device.SendMessage(ctx, a.group, &waE2E.Message{ExtendedTextMessage:"
+#: The two sends: the answer of Mira to a message that tagged her (FO-71b part
+#: 3), and the direct message to a linked member (WN-10, D286).
+SEND_ANSWER = "device.SendMessage(ctx, a.group, &waE2E.Message{ExtendedTextMessage:"
+SEND_DIRECT = "device.SendMessage(ctx, to, &waE2E.Message{ExtendedTextMessage:"
 
 
-def test_the_source_sends_one_answer_and_nothing_else() -> None:
-    assert {n: t.count(ONE_SEND) for n, t in RUNS.items() if ONE_SEND in t} == {"whatsapp.go": 1}
+def test_the_source_sends_two_things_and_nothing_else() -> None:
+    for send in (SEND_ANSWER, SEND_DIRECT):
+        assert {n: t.count(send) for n, t in RUNS.items() if send in t} == {"whatsapp.go": 1}
     for name, text in RUNS.items():
-        rest = re.sub(r"whatsmeow\.Send(?:RequestExtra|Response)\b", "", text.replace(ONE_SEND, ""))
+        rest = text.replace(SEND_ANSWER, "").replace(SEND_DIRECT, "")
+        rest = re.sub(r"whatsmeow\.Send(?:RequestExtra|Response)\b", "", rest)
         assert not SENDS.search(rest), f"{name}: {SENDS.search(rest)}"
+
+
+def _callers(function: str) -> dict[str, int]:
+    call = rf"(?<!func ){function}\("
+    return {n: len(re.findall(call, t)) for n, t in RUNS.items() if re.search(call, t)}
+
+
+def _in_order(body: str, steps: list[str]) -> None:
+    at = [body.index(step) for step in steps]
+    assert at == sorted(at), steps
 
 
 def test_one_call_reaches_the_send_and_the_rules_come_first() -> None:
     """``send.go`` holds its own rules, so the gateway cannot make it post freely."""
-    assert {n: len(re.findall(r"(?<!func )postAnswer\(", t)) for n, t in RUNS.items()
-            if re.search(r"(?<!func )postAnswer\(", t)} == {"send.go": 1}
-    body = RUNS["send.go"].split("func (f *fleet) answer(", 1)[1]
-    order = ["answering.TryLock()", "heard.find(", "heardFor", "GetJoinedGroups(", "facts.timer",
-             "markAnswered(", "postAnswer("]
-    at = [body.index(step) for step in order]
-    assert at == sorted(at)
+    assert _callers("postAnswer") == {"send.go": 1}
+    _in_order(RUNS["send.go"].split("func (f *fleet) answer(", 1)[1],
+              ["answering.TryLock()", "heard.find(", "heardFor", "GetJoinedGroups(", "facts.timer",
+               "markAnswered(", "postAnswer("])
     # No list of the mentioned people, so "@all" in a text is only text.
     for name, text in RUNS.items():
         assert not re.search(r"MentionedJID:|NonJIDMentions:|GroupMentions:", text), name
+
+
+def test_the_direct_send_goes_to_a_linked_person_only() -> None:
+    """WN-10 (D286): ``direct.go`` checks the switch and takes the lock, and one
+    transaction of ``direct_store.go`` then checks the id, the person and the
+    limits before it writes the mark. The address comes from that list, and
+    never from the request. The behaviour is in ``direct_test.go``."""
+    assert _callers("postDirect") == {"direct.go": 1}
+    body = RUNS["direct.go"].split("func (f *fleet) sendDirect(", 1)[1]
+    _in_order(body, ["isConnected()", "direct.on.Load()", "direct.busy.TryLock()",
+                     "s.markDirect(", "types.ParseJID(to)", "postDirect(ctx, client, address, ask)"])
+    assert _callers("markDirect") == {"direct.go": 1}
+    _in_order(RUNS["direct_store.go"].split("markDirect(", 1)[1],
+              ['why = "sent"', "FROM direct_people WHERE phone = ?", 'why = "not_linked"',
+               'why = "no_message"', 'why = "day_limit"', 'why = "too_soon"',
+               "INSERT INTO direct_sent"])
+    # The list grows in one place: after the gateway said `linked`.
+    assert _callers("keepDirectPerson") == {"direct.go": 1}
+    _in_order(RUNS["direct.go"], ['if said.Person == "linked" {', "keepDirectPerson("])
+
+
+def test_the_direct_messages_start_off() -> None:
+    """A release restarts the service while each switch is off. Only the mark of
+    the store turns the direct messages on, and only ``/v2/direct-mode`` sets it."""
+    assert "directLine" in RUNS["relay.go"]
+    stores = {n: re.findall(r"direct\.on\.Store\(([^\n]*)\)", t) for n, t in RUNS.items()}
+    assert {n: v for n, v in stores.items() if v} == {
+        "devices.go": ["d.store.isDirectOn(ctx)"], "direct.go": ["false", "on"]}
+    assert "if r.direct.on.Load() {" in RUNS["relay.go"].split("func (r *relay) onMessage(", 1)[1][:80]
 
 
 def test_only_the_voice_path_downloads() -> None:
@@ -203,7 +247,7 @@ def test_the_limits_of_a_note_are_the_ones_of_the_gateway() -> None:
 
 def test_the_logout_is_the_only_new_act() -> None:
     """TC-WA-2 (D272): the pairing and the logout are the only acts of the
-    service at WhatsApp, beside the one answer of FO-71b. One call of ``Logout`` stands in ``devices.go``, the
+    service at WhatsApp, beside the two sends. One call of ``Logout`` stands in ``devices.go``, the
     control path of ``/v2/logout``, and ``listen_test.go`` allows that one
     name beside the pairing."""
     calls = {name: len(re.findall(r"\.Logout\(", text)) for name, text in RUNS.items()}

@@ -1,0 +1,562 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+const linkMe = "Link me: ABCDE12345"
+
+var (
+	ashaLID   = types.NewJID("300000000000001", types.HiddenUserServer)
+	ashaPhone = types.NewJID("919800000009", types.DefaultUserServer)
+	raviLID   = types.NewJID("300000000000002", types.HiddenUserServer)
+	raviPhone = types.NewJID("919800000010", types.DefaultUserServer)
+)
+
+// directEvent is a direct message, as whatsmeow gives it.
+func directEvent(id string, lid, phone types.JID, m *waE2E.Message) *events.Message {
+	e := &events.Message{RawMessage: m, Info: types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: lid, Sender: lid, SenderAlt: phone},
+		ID:            id, PushName: "CANARY-name", Timestamp: time.Now(),
+	}}
+	return e.UnwrapRaw()
+}
+
+func says(id, text string) *events.Message { return directEvent(id, ashaLID, ashaPhone, textOf(text)) }
+
+func (d *door) direct() []directBody {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.directs)
+}
+
+func (d *door) set(change func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change()
+}
+
+func sendID(n int) string { return fmt.Sprintf("3EB0%018X", n) }
+
+func (c *controlBench) direct(t *testing.T, org, to, kind string, n int) reply {
+	t.Helper()
+	return c.callWith(t, pathDirect, org, fmt.Sprintf(`{"to":%q,"id":%q,"kind":%q,"text":"CANARY-out"}`, to, sendID(n), kind))
+}
+
+func (c *controlBench) mode(t *testing.T, org string, on bool) {
+	t.Helper()
+	got := c.callWith(t, pathDirectMode, org, fmt.Sprintf(`{"on":%v}`, on))
+	if got.status != 200 || got.body["on"] != on {
+		t.Fatalf("direct-mode: %d %v", got.status, got.body)
+	}
+}
+
+// takes makes the fake WhatsApp of one org take each send.
+func (c *controlBench) takes(t *testing.T, org string) *[]sent {
+	t.Helper()
+	posts := &[]sent{}
+	fake := c.fake(t, org)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.send = func(_ context.Context, to types.JID, m *waE2E.Message, extra []whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		*posts = append(*posts, sent{to, m, extra[0]})
+		return whatsmeow.SendResponse{Timestamp: time.Unix(1765432200, 0)}, nil
+	}
+	return posts
+}
+
+// teamBench is one connected device of testOrg.
+func teamBench(t *testing.T) (*controlBench, *door, *[]sent) {
+	t.Helper()
+	d := newDoor(t, 200)
+	b := newControlBench(t, d, 2)
+	seedDevice(t, b.cfg.stateDir, testOrg, "15550000001")
+	b.load()
+	eventually(t, "a connect", func() bool { return b.fake(t, testOrg).did() == "connect" })
+	b.on(t, testOrg, &events.Connected{})
+	return b, d, b.takes(t, testOrg)
+}
+
+func (c *controlBench) droppedDirect(t *testing.T, org string) int {
+	t.Helper()
+	s := c.device(t, org).relay.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now.Dropped[dropDirect]
+}
+
+// Done-when 1: with no mark, the service is the service of before. A release
+// restarts it on production while each switch is off.
+func TestWithNoMarkNothingGoesInOrOut(t *testing.T) {
+	b, d, posts := teamBench(t)
+	for i, text := range []string{"CANARY hello", linkMe, "STOP", "START"} {
+		if !b.on(t, testOrg, says(fmt.Sprint("A", i), text)) {
+			t.Errorf("%q was not acknowledged", text)
+		}
+	}
+	if got := d.direct(); len(got) != 0 {
+		t.Errorf("the door got %+v", got)
+	}
+	if n := b.droppedDirect(t, testOrg); n != 4 {
+		t.Errorf("%d messages counted as direct, not 4", n)
+	}
+	wants(t, "a send", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "off")
+	if len(*posts) != 0 {
+		t.Errorf("%d sends", len(*posts))
+	}
+	// A group message goes as before.
+	if !b.on(t, testOrg, groupEvent(textOf("to the group"))) || len(d.got()) != 1 {
+		t.Error("a group message did not go")
+	}
+}
+
+// Done-when 2 and 4: the member writes first, one id sends once, and the door
+// can take a person off the list.
+func TestOnlyAPersonWhoLinkedGetsAMessage(t *testing.T) {
+	b, d, posts := teamBench(t)
+	b.mode(t, testOrg, true)
+	now := time.Now()
+	b.fleet.now = func() time.Time { return now }
+
+	// A stranger: the text goes nowhere, and nobody can write to that person.
+	if !b.on(t, testOrg, says("S1", "CANARY hello")) || len(d.direct()) != 0 {
+		t.Fatal("the text of a stranger went on, or it was not acknowledged")
+	}
+	wants(t, "to a stranger", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "not_linked")
+	// A code that the gateway does not know links nobody.
+	d.set(func() { d.person = "none" })
+	b.on(t, testOrg, says("S2", linkMe))
+	wants(t, "after a bad code", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "not_linked")
+
+	d.set(func() { d.person = "linked" })
+	b.on(t, testOrg, says("S3", linkMe))
+	got := d.direct()
+	if len(got) != 2 || got[1].Kind != kindLink || got[1].Text != linkMe || got[1].Phone != ashaPhone.User ||
+		got[1].SenderID != ashaLID.String() || got[1].ID != "S3" || !strings.HasPrefix(got[1].Device, "15550000001") {
+		t.Fatalf("the door got %+v", got)
+	}
+	wants(t, "a nudge", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), 200, "")
+	want := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("CANARY-out")}}
+	if one := (*posts)[0]; one.to != ashaLID || string(one.extra.ID) != sendID(1) || !proto.Equal(one.m, want) || one.extra.Timeout > answerWait {
+		t.Errorf("sent %+v", one)
+	}
+	now = now.Add(time.Hour)
+	wants(t, "the same id", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "sent")
+	wants(t, "another person", b.direct(t, testOrg, raviPhone.User, kindNudge, 2), refuse, "not_linked")
+
+	// A text of the member passes, with no phone too: the list knows it.
+	b.on(t, testOrg, directEvent("S4", ashaLID, types.JID{}, textOf("What is due?")))
+	if got = d.direct(); len(got) != 3 || got[2].Kind != kindText || got[2].Phone != ashaPhone.User {
+		t.Fatalf("the door got %+v", got)
+	}
+	// The phone number has a new holder, with another LID. That person is a stranger.
+	b.on(t, testOrg, directEvent("S5", raviLID, ashaPhone, textOf("CANARY who is this?")))
+	if len(d.direct()) != 3 {
+		t.Error("the text of the new holder of a phone went on")
+	}
+	// The link ended in the app. The next message says so, and the list forgets.
+	d.set(func() { d.person = "none" })
+	b.on(t, testOrg, says("S6", "hello"))
+	b.on(t, testOrg, says("S7", "CANARY hello again"))
+	if len(d.direct()) != 4 {
+		t.Error("a person off the list was heard")
+	}
+	wants(t, "off the list", b.direct(t, testOrg, ashaPhone.User, kindNudge, 3), refuse, "not_linked")
+
+	// Off holds at once.
+	d.set(func() { d.person = "linked" })
+	b.on(t, testOrg, says("S8", linkMe))
+	b.mode(t, testOrg, false)
+	wants(t, "off", b.direct(t, testOrg, ashaPhone.User, kindNudge, 4), refuse, "off")
+	b.on(t, testOrg, says("S9", "CANARY after off"))
+	if len(d.direct()) != 5 || len(*posts) != 1 {
+		t.Errorf("%d bodies and %d sends", len(d.direct()), len(*posts))
+	}
+}
+
+// A fault after the mark is unsure, and the same id never goes again.
+func TestASendWithNoAnswerIsUnsure(t *testing.T) {
+	b, _, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("U1", linkMe))
+	fake := b.fake(t, testOrg)
+	n := 0
+	fake.mu.Lock()
+	fake.send = func(context.Context, types.JID, *waE2E.Message, []whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		n++
+		return whatsmeow.SendResponse{}, errors.New("no answer")
+	}
+	fake.mu.Unlock()
+	wants(t, "no answer", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 1), http.StatusBadGateway, "unsure")
+	wants(t, "again", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 1), refuse, "sent")
+	r := b.device(t, testOrg).relay
+	r.direct.busy.Lock()
+	wants(t, "beside another send", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 2), refuse, "busy")
+	r.direct.busy.Unlock()
+	if n != 1 {
+		t.Errorf("%d sends", n)
+	}
+	b.on(t, testOrg, &events.Disconnected{})
+	wants(t, "away", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 3), refuse, "not_connected")
+}
+
+// Done-when 4: each limit, on the store itself. The marks stay after a restart.
+func TestTheLimitsHoldAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), storeFile)
+	open := func() *sessionStore {
+		s, err := openStore(ctx, path, testKey, quietLog{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	t0 := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	phone := func(i int) string { return fmt.Sprint(919800001000 + i) }
+	for i := range 20 {
+		if err := s.keepDirectPerson(ctx, fmt.Sprintf("%d@lid", 1000+i), phone(i), t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := 0
+	try := func(what string, i int, kind string, at time.Time, want string) {
+		t.Helper()
+		id++
+		to, why, err := s.markDirect(ctx, sendID(id), phone(i), kind, at)
+		if err != nil || why != want || (want == "" && to != fmt.Sprintf("%d@lid", 1000+i)) {
+			t.Fatalf("%s: %q %q %v, not %q", what, to, why, err, want)
+		}
+	}
+	at := t0
+	try("the first", 0, kindNudge, at, "")
+	try("a nudge in the gap", 1, kindNudge, at.Add(nudgeGap-time.Millisecond), "too_soon")
+	try("an answer in its gap", 1, kindAnswer, at.Add(answerGap-time.Millisecond), "too_soon")
+	try("an answer after its gap", 1, kindAnswer, at.Add(answerGap), "")
+	try("a clock that went back", 1, kindAnswer, at.Add(-time.Hour), "too_soon")
+	for range personNudges - 1 {
+		at = at.Add(time.Minute)
+		try("a nudge", 0, kindNudge, at, "")
+	}
+	at = at.Add(time.Minute)
+	try("one nudge too many for a person", 0, kindNudge, at, "day_limit")
+	try("an answer to that person", 0, kindAnswer, at, "")
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer func() { _ = s.Close() }()
+	if _, why, err := s.markDirect(ctx, sendID(1), phone(0), kindNudge, at.Add(time.Hour)); why != "sent" || err != nil {
+		t.Errorf("the first id after a restart: %q %v", why, err)
+	}
+	try("the limit after a restart", 0, kindNudge, at.Add(time.Minute), "day_limit")
+	for i := personNudges; i < deviceNudges; i++ {
+		at = at.Add(time.Minute)
+		try("a nudge of the device", 1+i%19, kindNudge, at, "")
+	}
+	at = at.Add(time.Minute)
+	try("one nudge too many for the device", 19, kindNudge, at, "day_limit")
+	for range personSends {
+		at = at.Add(answerGap)
+		id++
+		if _, why, err := s.markDirect(ctx, sendID(id), phone(2), kindAnswer, at); why == "day_limit" {
+			break
+		} else if why != "" || err != nil {
+			t.Fatal(why, err)
+		}
+	}
+	try("one answer too many for a person", 2, kindAnswer, at.Add(time.Minute), "day_limit")
+	var all int
+	if err := s.db.QueryRow(`SELECT count(*) FROM direct_sent`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	for i := all; i < deviceSends; i++ {
+		at = at.Add(answerGap)
+		try("a send of the device", 3+i%16, kindAnswer, at, "")
+	}
+	try("one send too many for the device", 0, kindAnswer, at.Add(time.Minute), "day_limit")
+
+	// A day later the limits are new. An answer needs a message of that day.
+	at = at.Add(oneDay + time.Minute)
+	try("an answer with no message of today", 0, kindAnswer, at, "no_message")
+	try("a nudge of the next day", 0, kindNudge, at, "")
+	if _, why, _ := s.markDirect(ctx, sendID(1), phone(0), kindNudge, at.Add(time.Hour)); why != "sent" {
+		t.Errorf("the first id on the next day: %q", why)
+	}
+}
+
+// Done-when 5: a door that fails never stops the groups, and the message goes
+// when the door is back. The device stays at WhatsApp.
+func TestAFaultOfTheDirectDoorLeavesTheGroupsAlone(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("F0", linkMe))
+	r := b.device(t, testOrg).relay
+	r.pause = func(int) time.Duration { return 30 * time.Millisecond }
+
+	d.set(func() { d.directGives = 503 })
+	for _, id := range []string{"F1", "F2"} {
+		if b.on(t, testOrg, says(id, "STOP")) {
+			t.Error("a message that nobody took was acknowledged")
+		}
+	}
+	if b.on(t, testOrg, says("F1", "STOP")) {
+		t.Error("the same message was acknowledged")
+	}
+	if !b.on(t, testOrg, groupEvent(textOf("to the group"))) || len(d.got()) != 1 {
+		t.Error("the groups wait")
+	}
+	d.set(func() { d.directGives, d.directs = 0, nil })
+	eventually(t, "both messages", func() bool { return len(d.direct()) == 2 })
+	if got := d.direct(); got[0].ID != "F1" || got[1].ID != "F2" {
+		t.Errorf("the order is %s, %s", got[0].ID, got[1].ID)
+	}
+	eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+
+	// A body that the door never takes does not stop the line.
+	d.set(func() { d.directGives = 422 })
+	if !b.on(t, testOrg, says("F3", "hello")) {
+		t.Error("a refused body comes again and again")
+	}
+	// A door that hangs holds a group message for a short time only.
+	gate := make(chan struct{})
+	d.set(func() { d.directGives, d.directGate = 0, gate })
+	from := time.Now()
+	if b.on(t, testOrg, says("F4", "hello")) {
+		t.Error("acknowledged with no answer")
+	}
+	if took := time.Since(from); took > firstTry+lockWait+3*time.Second {
+		t.Errorf("the handler waited %s", took)
+	}
+	d.set(func() { d.directGate = nil })
+	close(gate)
+	if did := b.fake(t, testOrg).did(); did != "connect" {
+		t.Errorf("the device did %q", did)
+	}
+	// A panic drops one message, and it is no break of the connection.
+	r.store = nil
+	if !b.on(t, testOrg, says("F5", "hello")) || len(r.breaks) != 0 {
+		t.Error("a panic is a break")
+	}
+	r.store = b.device(t, testOrg).store
+}
+
+// Done-when 6, the half of the service: a link in org A opens nothing in org B.
+func TestTheListOfOneOrgIsNotTheListOfAnother(t *testing.T) {
+	d := newDoor(t, 200)
+	f, jidA, _ := twoDevices(t, d)
+	b := &controlBench{testFleet: f, keys: testKeys(t)}
+	b.serve(t)
+	a, o := b.takes(t, testOrg), b.takes(t, otherOrg)
+	b.mode(t, testOrg, true)
+	f.on(t, otherOrg, says("T0", linkMe)) // its switch is off
+	b.mode(t, otherOrg, true)
+	f.on(t, testOrg, says("T1", linkMe))
+	f.on(t, otherOrg, says("T2", "CANARY hello"))
+	got := d.direct()
+	if len(got) != 1 || got[0].Device != jidA || !slices.Equal(d.directOrgs, []string{testOrg}) {
+		t.Fatalf("the door got %+v for %v", got, d.directOrgs)
+	}
+	wants(t, "through org B", b.direct(t, otherOrg, ashaPhone.User, kindNudge, 1), refuse, "not_linked")
+	wants(t, "through org A", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), 200, "")
+	wants(t, "an org with no device", b.direct(t, "00000000-0000-4000-8000-000000000ccc", ashaPhone.User, kindNudge, 1), refuse, "not_connected")
+	if len(*a) != 1 || len(*o) != 0 {
+		t.Errorf("%d and %d sends", len(*a), len(*o))
+	}
+}
+
+// Done-when 3: the text of a dropped message is in no log, no state file and no
+// table of ours. The mark and the list stay after a restart, and go with a logout.
+func TestNoTextStaysAndTheMarkSurvivesARestart(t *testing.T) {
+	b, _, posts := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("N1", linkMe))
+	b.on(t, testOrg, says("N2", "CANARY of a member"))
+	b.on(t, testOrg, directEvent("N3", raviLID, raviPhone, textOf("CANARY of a stranger")))
+	wants(t, "a nudge", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), 200, "")
+	d := b.device(t, testOrg)
+	d.relay.state.save()
+	raw, err := os.ReadFile(statePath(d.dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := b.out.String() + string(raw)
+	for _, query := range []string{
+		`SELECT coalesce(group_concat(address || phone || heard_at), '') FROM direct_people`,
+		`SELECT coalesce(group_concat(id || phone || kind || at), '') FROM direct_sent`,
+		`SELECT coalesce(group_concat(group_id || message_id), '') FROM answered`,
+	} {
+		var all string
+		if err := d.store.db.QueryRow(query).Scan(&all); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(all, raviPhone.User) || strings.Contains(all, raviLID.User) {
+			t.Error("a table holds a stranger")
+		}
+		seen += all
+	}
+	if strings.Contains(seen, "CANARY") || strings.Contains(seen, "ABCDE12345") {
+		t.Errorf("a text stayed:\n%s", seen)
+	}
+	if logged := b.out.String() + string(raw); strings.Contains(logged, ashaPhone.User) || strings.Contains(logged, ashaLID.User) {
+		t.Errorf("a phone or a LID is in the log or the state file:\n%s", logged)
+	}
+	if len(*posts) != 1 {
+		t.Fatalf("%d sends", len(*posts))
+	}
+
+	b.shutdown()
+	next := newControlBench(t, newDoor(t, 200), 2)
+	next.cfg.stateDir = b.cfg.stateDir
+	next.load()
+	next.fleet.now = func() time.Time { return time.Now().Add(time.Hour) }
+	eventually(t, "a connect", func() bool { return next.fake(t, testOrg).did() == "connect" })
+	again := next.takes(t, testOrg)
+	next.on(t, testOrg, &events.Connected{})
+	wants(t, "the same id after a restart", next.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "sent")
+	wants(t, "a new id after a restart", next.direct(t, testOrg, ashaPhone.User, kindNudge, 2), 200, "")
+	if len(*again) != 1 {
+		t.Errorf("%d sends after a restart", len(*again))
+	}
+	// A stopped device has no open store. It sends nothing.
+	next.endDevice(next.device(t, testOrg), "disconnected")
+	got := next.callWith(t, pathDirectMode, testOrg, `{"on":false}`)
+	wants(t, "the mode of a stopped device", got, refuse, "not_connected")
+	wants(t, "a stopped device", next.direct(t, testOrg, ashaPhone.User, kindNudge, 3), refuse, "not_connected")
+	next.call(t, pathLogout, testOrg)
+	if _, err := os.Stat(next.folder(testOrg)); !os.IsNotExist(err) {
+		t.Error("the list outlives a logout")
+	}
+}
+
+// Only a new plain text of one other person passes.
+func TestWhichDirectMessagesPass(t *testing.T) {
+	timed := &waE2E.Message{EphemeralMessage: wrapped(textOf("STOP"))}
+	forward := func(text string) *waE2E.Message {
+		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text), ContextInfo: &waE2E.ContextInfo{IsForwarded: proto.Bool(true)}}}
+	}
+	change := func(e *events.Message, how func(*events.Message)) *events.Message { how(e); return e }
+	for name, c := range map[string]struct {
+		e    *events.Message
+		kind string
+	}{
+		"a text":               {says("P", "hello"), kindText},
+		"a text with a timer":  {directEvent("P", ashaLID, ashaPhone, timed), kindText},
+		"a forwarded text":     {directEvent("P", ashaLID, ashaPhone, forward("hello")), kindText},
+		"a link message":       {says("P", linkMe), kindLink},
+		"a forwarded link":     {directEvent("P", ashaLID, ashaPhone, forward(linkMe)), ""},
+		"a link with no phone": {directEvent("P", ashaLID, types.JID{}, textOf(linkMe)), ""},
+		"a group":              {groupEvent(textOf(linkMe)), ""},
+		"an edit":              {directEvent("P", ashaLID, ashaPhone, edited(textOf("hello"))), ""},
+		"a delete": {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{ID: proto.String("X")}}}), ""},
+		"a poll":     {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("Q")}}), ""},
+		"a photo":    {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("C")}}), ""},
+		"a voice":    {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true)}}), ""},
+		"view once":  {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("x"), ViewOnce: proto.Bool(true)}}), ""},
+		"a blank":    {says("P", " \n"), ""},
+		"no id":      {says("", "hello"), ""},
+		"from us":    {change(says("P", linkMe), func(e *events.Message) { e.Info.IsFromMe = true }), ""},
+		"a list":     {change(says("P", linkMe), func(e *events.Message) { e.Info.Chat = types.StatusBroadcastJID }), ""},
+		"a channel":  {change(says("P", linkMe), func(e *events.Message) { e.Info.Chat.Server = types.NewsletterServer }), ""},
+		"two people": {change(says("P", linkMe), func(e *events.Message) { e.Info.Chat = raviLID }), ""},
+	} {
+		one, ok := directOf(c.e)
+		if ok != (c.kind != "") || one.Kind != c.kind {
+			t.Errorf("%s: %v %q, not %q", name, ok, one.Kind, c.kind)
+		}
+	}
+	// One person has one address, in each way that WhatsApp shows them.
+	byPhone, _ := directOf(directEvent("P", ashaPhone, ashaLID, textOf("hello")))
+	byLID, _ := directOf(says("P", "hello"))
+	if byPhone.address != ashaLID || byLID.address != ashaLID || byPhone.Phone != byLID.Phone || byPhone.SenderID != byLID.SenderID {
+		t.Errorf("%+v and %+v", byPhone, byLID)
+	}
+}
+
+func TestTheShapeOfALinkMessage(t *testing.T) {
+	for text, good := range map[string]bool{
+		linkMe: true, "link me:abcde12345": true, "  LINK  ME : ABCDE-12345 \n": true, "Link me: ABCDE 1234O": true,
+		"Link me:": false, "Link me: ABCDE1234": false, "Link me: ABCDE123456": false, "Link me: ABCDE1234U": false,
+		"Please Link me: ABCDE12345": false, "Link me: ABCDE12345 and more": false, "ABCDE12345": false, "Link me: ABCDE1234é": false,
+	} {
+		if isLinkText(text) != good {
+			t.Errorf("%q: %v", text, !good)
+		}
+	}
+	l, now := &directLine{}, time.Now()
+	for i := range personTries + 1 {
+		if l.mayTry(ashaLID, now) != (i < personTries) {
+			t.Errorf("try %d of one person", i)
+		}
+	}
+	for i := range deviceTries {
+		if l.mayTry(types.NewJID(fmt.Sprint(4000+i), types.HiddenUserServer), now) != (i < deviceTries-personTries) {
+			t.Errorf("try %d of the device", i)
+		}
+	}
+	if !l.mayTry(ashaLID, now.Add(time.Hour)) {
+		t.Error("an hour later")
+	}
+}
+
+func TestABadDirectBodyIsRefused(t *testing.T) {
+	good := `{"to":"919800000009","id":"` + sendID(1) + `","kind":"nudge","text":"hi"}`
+	if _, ok := directAskOf([]byte(good)); !ok {
+		t.Fatal("a good body was refused")
+	}
+	for _, c := range [][2]string{
+		{`"919800000009"`, `"+919800000009"`}, {`"919800000009"`, `"919800000009@s.whatsapp.net"`}, {`"919800000009"`, `"120363000000000001@g.us"`},
+		{`"919800000009"`, `""`}, {`"3EB0`, `"3EB1`}, {`"nudge"`, `"broadcast"`}, {`"nudge"`, `""`}, {`"hi"`, `" "`}, {`"hi"`, `"a\u0000"`},
+		{`"hi"`, `"` + strings.Repeat("a", maxAnswer+1) + `"`}, {`"hi"}`, `"hi","org":"x"}`}, {`"hi"}`, `"hi"}{}`},
+	} {
+		if _, ok := directAskOf([]byte(strings.Replace(good, c[0], c[1], 1))); ok {
+			t.Errorf("%s for %s passed", c[1][:min(len(c[1]), 40)], c[0])
+		}
+	}
+	for body, want := range map[string]bool{`{"on":true}`: true, `{"on":false}`: true, `{}`: false, `{"on":null}`: false, `{"on":1}`: false, `{"on":true,"a":1}`: false} {
+		if _, ok := directModeOf([]byte(body)); ok != want {
+			t.Errorf("%s: %v", body, ok)
+		}
+	}
+}
+
+// The body of the service is the plain text of its vector, byte for byte.
+func TestTheDirectBodiesMatchTheVectors(t *testing.T) {
+	v := loadVectors(t)
+	e := directEvent("3EB0EXAMPLE8", ashaLID, types.NewJID("15550000009", types.DefaultUserServer), textOf(linkMe))
+	e.Info.Timestamp = time.Date(2025, 12, 11, 5, 50, 0, 0, time.UTC)
+	one, ok := directOf(e)
+	one.Device = testOwnID
+	raw, err := json.Marshal(one)
+	if want := v.find(t, "a link message").Plaintext; !ok || err != nil || string(raw) != want {
+		t.Errorf("the body differs:\n got %s\nwant %s", raw, want)
+	}
+	for _, name := range []string{"a nudge to a linked member", "a direct message to a person who is not linked"} {
+		if _, ok := directAskOf([]byte(v.find(t, name).Plaintext)); !ok {
+			t.Errorf("%s: refused", name)
+		}
+	}
+	if on, ok := directModeOf([]byte(v.find(t, "the direct messages go on").Plaintext)); !ok || !on {
+		t.Error("the mode of the vector is refused")
+	}
+}

@@ -83,6 +83,11 @@ func (s *sessionStore) prepare(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS answered (group_id TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (group_id, message_id))`); err != nil {
 		return err
 	}
+	for _, table := range directTables {
+		if _, err := s.db.ExecContext(ctx, table); err != nil {
+			return err
+		}
+	}
 	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS device_org (one INTEGER PRIMARY KEY CHECK (one = 1), org TEXT NOT NULL)`)
 	return err
 }

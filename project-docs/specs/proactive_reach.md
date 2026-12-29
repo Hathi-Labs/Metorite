@@ -124,7 +124,7 @@ and the scale plan for all of them.
   against what that member may open. The router gives the recipient. Request input never names
   one (R5). RE-11 builds it. A message to a customer or to any person outside
   the org stays an Action Broker act.
-- **One sender, and a second way out (D285, 2026-12-29).** The linked WhatsApp
+- **One sender, and a second way out (D286, 2026-12-29).** The linked WhatsApp
   number of a company can carry the nudges of its own team
   (`team_chats.md` §7.12.8). It is a transport under this seam, and Reach stays
   the one sender. It has no 24-hour window, no template and no Meta fee.
