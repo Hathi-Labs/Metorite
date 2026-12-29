@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/operator_usage_analytics.md`` §4.3, §5.3, §5.4 and §6.
 This module is the ONE writer of ``usage_person_day``, ``usage_company_day``,
-``usage_company_active`` and ``usage_report``. The two doors and the read are in ``main.py``.
+``usage_company_active``, ``usage_report`` and ``usage_refused_day``. The two doors and the read are in ``main.py``.
 
 **The lock.** :func:`lock_use` is an advisory lock for each customer, until the
 commit. The two doors and the purge of the customer take it, so they run one after
@@ -14,8 +14,12 @@ and then this lock, and a door never takes the row, so no two wait for each othe
 **A day is measured when the box reported on it.** Each accepted push marks its own
 day in ``usage_report``, and no other day, also a push with no people. The box sends
 one of those for today each hour while it counts. So 0 people and no tracking are not
-the same, and a late push of an old day is no sign that the box counts today. When the
-Console refused a batch, the box takes the mark of that day away (:func:`unmark`).
+the same, and a late push of an old day is no sign that the box counts today.
+
+**A refused day never reads 0.** When the Console refused somebody, the box says so
+(:func:`unmark`), and ``usage_refused_day`` keeps the day. Only this side knows who was
+stored: a person with no membership, one of our staff and an empty push store nobody.
+So each push and each :func:`unmark` ends with :func:`_no_false_0`.
 
 **The totals follow the change.** A push takes the old rows of its people out of
 the two company tables and puts the new ones in. It does not count the day again
@@ -459,22 +463,33 @@ def push(
         for row in people[at].rows
     ]
     _replace(conn, org_id=org_id, day=day, ids=ids, rows=rows)
+    _no_false_0(conn, org_id=org_id)
     return [at for at in range(len(people)) if at not in found]
 
 
 def unmark(conn: Connection, *, org_id: str, day: date) -> None:
-    """*day* is not measured, so the read shows None and never 0 for it.
+    """The Console refused somebody of *day*. So the read shows the people who were
+    stored, and None when there is nobody. It stays so (:func:`_no_false_0`)."""
+    conn.execute(
+        text("INSERT INTO usage_refused_day (organization_id, day) VALUES (:org, :day) "
+             "ON CONFLICT DO NOTHING"), {"org": org_id, "day": day})
+    _drop_staff(conn, org_id=org_id)
+    _no_false_0(conn, org_id=org_id)
 
-    ⚠️ A day with a total keeps its mark, because somebody was accepted. It reads the
+
+def _no_false_0(conn: Connection, *, org_id: str) -> None:
+    """Take the mark of each refused day with no total away.
+
+    ⚠️ Of all days, because :func:`_drop_staff` can empty an old one. It reads the
     totals and not the named rows, which a forget deletes.
     """
-    _drop_staff(conn, org_id=org_id)
     conn.execute(
         text(
-            "DELETE FROM usage_report WHERE organization_id = :org AND day = :day "
-            "AND NOT EXISTS (SELECT 1 FROM usage_company_day "
-            "WHERE organization_id = :org AND day = :day)"
-        ), {"org": org_id, "day": day})
+            "DELETE FROM usage_report r USING usage_refused_day f "
+            "WHERE r.organization_id = :org AND f.organization_id = :org AND f.day = r.day "
+            "AND NOT EXISTS (SELECT 1 FROM usage_company_day d "
+            "WHERE d.organization_id = :org AND d.day = r.day)"
+        ), {"org": org_id})
 
 
 def _drop_staff(conn: Connection, *, org_id: str) -> None:
@@ -591,7 +606,7 @@ def sweep_batch(conn: Connection) -> int:
 def sweep_orphans(conn: Connection) -> int:
     """Delete each row of a customer that has no row in ``organization``.
 
-    The four tables have no foreign key to it (051). No code of ours deletes a
+    The five tables have no foreign key to it (051, 058). No code of ours deletes a
     customer, so this finds nothing until a person or new code does.
     """
     return sum(
@@ -601,7 +616,8 @@ def sweep_orphans(conn: Connection) -> int:
                 "(SELECT 1 FROM organization o WHERE o.id = t.organization_id)"
             )  # the name is a literal of the line below
         ).rowcount
-        for table in ("usage_person_day", "usage_company_day", "usage_company_active", "usage_report")
+        for table in ("usage_person_day", "usage_company_day", "usage_company_active",
+                      "usage_report", "usage_refused_day")
     )
 
 

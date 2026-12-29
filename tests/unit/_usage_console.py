@@ -71,6 +71,8 @@ class FakeConsole:
         self.unmeasured: list[tuple[str, str]] = []
         #: The days that the Console holds as measured, by slug.
         self.measured: set[tuple[str, date]] = set()
+        #: The days of which the Console knows that somebody was refused, by slug.
+        self.refused: set[tuple[str, date]] = set()
         #: The status of a ``not_measured`` before the door runs, or None.
         self.unmeasured_fault: int | None = None
         #: The Console slugs whose calls get no answer.
@@ -133,8 +135,8 @@ class FakeConsole:
         if body.not_measured:
             if body.people:
                 return httpx.Response(422, json={"detail": "refused"})
-            if not any(k[0] == body.org_slug and k[2] == body.day for k in self.held):
-                self.measured.discard((body.org_slug, body.day))
+            self.refused.add((body.org_slug, body.day))
+            self._no_false_0()
             return httpx.Response(200, json={"dropped": []})
         self.measured.add((body.org_slug, body.day))
         dropped = []
@@ -147,7 +149,11 @@ class FakeConsole:
             self.held.pop(place, None)
             if person.rows:
                 self.held[place] = [r.model_dump(mode="json") for r in person.rows]
+        self._no_false_0()
         return httpx.Response(200, json={"dropped": dropped})
+
+    def _no_false_0(self) -> None:
+        self.measured -= self.refused - {(k[0], k[2]) for k in self.held}
 
     async def answer(self, request: httpx.Request) -> httpx.Response:
         push = request.url.path == DAYS and bool(json.loads(request.content)["people"])

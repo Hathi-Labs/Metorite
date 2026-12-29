@@ -7663,6 +7663,8 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # The purge takes `usage_days.lock_use` first, so no push comes after it.
     "usage_person_day",
     "usage_report",
+    # Migration 058 (USG-3). The days of which somebody was refused.
+    "usage_refused_day",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.

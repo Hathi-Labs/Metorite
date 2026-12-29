@@ -242,11 +242,13 @@ def test_the_migration_replays_and_keeps_the_rows(eng, box):
     one = box.org()
     who = one.member()
     assert box.push(one, {who: [module()]}).status_code == 200
-    [path] = [p for p in ladder() if p.endswith("_usage_days.sql")]
+    _not_measured(box, one)
+    paths = [p for p in ladder() if p.endswith(("_usage_days.sql", "_usage_refused_day.sql"))]
+    assert len(paths) == 2
     with eng.begin() as conn:
-        for _ in range(2):
+        for path in paths * 2:
             conn.exec_driver_sql(pathlib.Path(path).read_text(encoding="utf-8"))
-    assert len(one.held()) == 1
+    assert len(one.held()) == 1 and _refused_days(eng, one) == [TODAY]
 
 
 @pytest.mark.parametrize("change", [
@@ -724,14 +726,16 @@ def _purge(client, one: Org):
                        json={"org_slug": one.slug, "confirm": one.slug, "reason": "a test"})
 
 
-def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, box):
+def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, eng, box):
     one, other = box.org(status="deleted"), box.org()
     for org in (one, other):
         box.push(org, {org.member(): [module()]})
+        _not_measured(box, org)
     totals = (one.totals(), one.active())
     r = _purge(client, one)
     assert r.status_code == 200 and r.json()["deleted"]["usage_person_day"] == 1
-    assert r.json()["deleted"]["usage_report"] == 1
+    assert r.json()["deleted"]["usage_report"] == r.json()["deleted"]["usage_refused_day"] == 1
+    assert (_refused_days(eng, one), _refused_days(eng, other)) == ([], [TODAY])
     assert not one.held() and other.held() and (one.totals(), one.active()) == totals
     assert any("usage_company_day" in k for k in r.json()["kept"])
     assert any("usage_company_active" in k for k in r.json()["kept"])
@@ -833,7 +837,8 @@ def test_the_sweep_takes_the_rows_of_a_customer_that_is_gone(eng, box):
     one, gone = box.org(), str(uuid.uuid4())
     box.push(one, {one.member(): [module()]})
     kept = (one.held(), one.totals(), one.active())
-    tables = (*TABLES, "usage_company_active", "usage_report")
+    _not_measured(box, one)
+    tables = (*TABLES, "usage_company_active", "usage_report", "usage_refused_day")
     with eng.begin() as conn:
         for table in tables:
             columns = ", ".join(conn.execute(text(
@@ -961,6 +966,12 @@ def test_a_new_report_of_an_old_day_is_not_on(box, read, back, word):
     assert read(one)["tracking"] == word
 
 
+def _refused_days(eng, one: Org) -> list[date]:
+    with eng.connect() as conn:
+        return list(conn.execute(text("SELECT day FROM usage_refused_day WHERE organization_id = :o "
+                                      "ORDER BY day"), {"o": one.id}).scalars())
+
+
 def _not_measured(box, one, day=TODAY):
     return box._post(DAYS, {"org_slug": getattr(one, "slug", one), "day": day.isoformat(),
                             "people": [], "not_measured": True})
@@ -980,6 +991,43 @@ def test_a_day_that_is_not_measured_reads_as_null_and_never_0(box, read):
     box.push(one, {one.member(): [module()]})
     got = read(one)
     assert got["days"][-1]["people"] == 1 and got["unmeasuredDays"] == 0
+
+
+@pytest.mark.parametrize("later", ["report", "dropped", "staff", "cleared"])
+def test_a_push_that_stores_nobody_leaves_a_refused_day_null(eng, box, read, later):
+    """The Console answers 200 and stores nobody. The day stays refused for ever."""
+    one = box.org()
+    box.report(one, range(3))
+    yesterday = TODAY - timedelta(days=1)
+    who = one.member()
+    if later == "cleared":
+        box.push(one, {who: [module()]}, yesterday)
+    if later == "staff":
+        staff(eng, who)
+    assert _not_measured(box, one, yesterday).status_code == 200
+    use = {"report": {}, "dropped": {"stranger@x.example": [module()]},
+           "staff": {who: [module()]}, "cleared": {who: []}}[later]
+    for _ in range(2):
+        assert box.push(one, use, yesterday).status_code == 200
+        assert [d["people"] for d in read(one)["days"]] == [0, None, 0]
+    box.push(one, {one.member(): [module()]}, yesterday)
+    assert [d["people"] for d in read(one)["days"]] == [0, 1, 0]
+
+
+def test_a_person_who_becomes_staff_empties_an_old_refused_day_to_null(eng, box, read):
+    """Of the customer of the push only."""
+    one, other = box.org(), box.org()
+    old = TODAY - timedelta(days=2)
+    who = one.member()
+    for org in (one, other):
+        box.report(org, range(4))
+        _not_measured(box, org, old)
+    box.push(one, {who: [module()]}, old)
+    box.push(other, {other.member(): [module()]}, old)
+    staff(eng, who)
+    box.report(one, range(1))
+    assert [d["people"] for d in read(one)["days"]] == [0, None, 0, 0]
+    assert [d["people"] for d in read(other)["days"]] == [0, 1, 0, 0]
 
 
 def test_a_day_with_an_accepted_person_stays_measured(box, read):

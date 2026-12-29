@@ -19,10 +19,9 @@
 --     no membership of the person. The job does not send the person again that day.
 --   `usage_forget` holds the address of a purged person who was sent, until the
 --     Console says that it deleted the named rows.
---   `usage_push_refused` holds each day of which the Console refused a batch, until
---     it took rows of the day and no mark of the day has `refused_on`. `told` is true when the Console knows that
---     the day is not measured, and each send of the day sets it back. It names no
---     person.
+--   `usage_push_refused` holds each day of which the Console refused somebody. `told`
+--     is true when the Console knows it. The row goes with the 34 days, and it names
+--     no person.
 --
 -- 🔴 `usage_forget` is the ONE table of these four that holds an address. It
 --   holds one only for a person who was sent. A person who was never sent
@@ -168,7 +167,7 @@ COMMENT ON TABLE usage_forget IS
     'USG-3: a purged person whom the Console must still forget. It holds the '
     'address until the second 200, for 13 months at most. operator_usage_analytics.md §5.3.';
 COMMENT ON TABLE usage_push_refused IS
-    'USG-3: a day of which the Console refused a batch, until nobody of it is refused. '
+    'USG-3: a day of which the Console refused somebody, and if the Console knows it. '
     'Only gateway/usage_push.py writes it. operator_usage_analytics.md §5.3.';
 
 COMMIT;

@@ -388,32 +388,25 @@ are true. It names nobody.
 
 - The push flag is on, and the capture is on (`USAGE_PRESENCE_ORGS`).
 - The run had no accepted push for today.
-- The box holds no refusal of today (see below).
+- The Console knows of each refusal of today (see below).
 
 With the capture off or a refusal, a report would make the Console show 0 people
 for a day that nobody measured. A pause and a failed forget send none.
 
-**A refused day.** A quiet run can mark a day, and then the Console can refuse a
-batch of that day. So the body has one optional field, `not_measured`, which
-is false by default.
+**A refused day.** Somebody was active, and the Console refused the content. So the
+day must never read 0. The body has one optional field, `not_measured`, which is false
+by default.
 
-- A refused batch writes one row in `usage_push_refused` (`organization_id`, `day`,
-  `told`). The row names nobody.
-- Directly after the last batch of the day the run sends `{org_slug, day, people: [], not_measured: true}`. After a
-  200 it sets `told`. If the send fails, the next run sends it before its batches. The
-  run does this also when its time ends, so the last 10 s hold no new batch.
-- The refusal holds while a mark of the day has `refused_on`. ⚠️ A 200 to a batch does
-  not end it, because the Console can answer 200 and store nobody. That is so for a
-  person with no membership, for our staff and for `rows: []`. The 200 also marks the
-  day as measured. So each send of the day sets `told` back, and the run says again
-  that the day is not measured.
-- While the row is there, no quiet run sends the report of that day.
-- The row goes when the Console took rows of somebody of the day and no mark of the
-  day has `refused_on`. A purge or a drop of the refused person ends no refusal: the
-  person was active, and nobody counted that. So a day with no total stays null. The
-  row goes also when the day leaves the 34 days.
-- With `not_measured` and people the Console answers 422. With no people it removes
-  the mark of the day, when the day has no total. The day then reads as null.
+- The box writes the day in `usage_push_refused` (`organization_id`, `day`, `told`)
+  when a part stays refused after the split. It does so also when the run ends with a
+  half that it did not send. The row names nobody.
+- It sends `{org_slug, day, people: [], not_measured: true}` for each day that is not
+  told. After a 200 it sets `told`. Until then each later run tries again.
+- The row stays, and nothing ends a refusal. It goes when the day leaves the 34 days.
+- The Console keeps the day in `usage_refused_day`. Only the Console knows whom it
+  stored. A person with no membership, our staff and an empty push store nobody, and
+  each gets a 200. §5.4 holds the rule.
+- With `not_measured` and people the Console answers 422.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day`, `digest` and
@@ -428,7 +421,8 @@ the Console accepted or refused.
   the India day of the drop, and no address. The job tries that person again on the
   next India day.
 - **413 and 422 refuse the content.** The job sends the two halves of the batch, down
-  to one person, so one bad person holds back only that person. A run makes 40
+  to one person, so one bad person holds back only that person. It goes level by level,
+  so each level marks a good half, and a run that ends early keeps its progress. A run makes 40
   halvings at most, with two calls each. Each day gets an equal part of what the
   newer days left, and one at least, so the bad people of one day stop no other day.
 - The content that stays refused gets the India day in `usage_push_mark.refused_on`.
@@ -534,7 +528,7 @@ the order is the totals lock, then `app_user`, then the usage rows.
 `usage_push_refused` go with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
-`usage_person_day` and `usage_report`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
+`usage_person_day`, `usage_report` and `usage_refused_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
 The two doors and the purge take one advisory lock for each customer. So a push
 that comes after a purge gets 404, and no two wait for each other. The two company
 tables name nobody. They stay as long as the row of the purged customer, with no end
@@ -548,6 +542,7 @@ date.
 | `usage_company_day` | org, day, kind, key: people, count, minutes | Kept |
 | `usage_company_active` | org, day: active in 1, 7 and 30 days | Kept |
 | `usage_report` | org, day: the last moment of a report | Until the purge of the customer. The sweep leaves it |
+| `usage_refused_day` | org, day: the Console refused somebody | Until the purge of the customer |
 
 Our own staff are out of each count, also a person who becomes staff later. The
 stored totals still count that person until the next push of the customer. When the
@@ -567,7 +562,7 @@ of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
 2,268,000 named rows. The box waits 10 s. The read of the tab takes 1.5 s there.
 
 **A push never slows an AI call.** Each AI call takes the row of the customer `FOR
-UPDATE`. So a push holds no lock on that row, and the four tables have no foreign
+UPDATE`. So a push holds no lock on that row, and the five tables have no foreign
 key to `organization`. New code that deletes or moves a customer must delete or move
 their rows too. The daily sweep also deletes the rows of a customer that is gone.
 
@@ -576,7 +571,12 @@ of `usage_report` for its own day, and for no other day. A push with `people: []
 legal, and it touches no total. The box sends one for today each hour while its
 capture is on. So a customer with nobody active and a customer with tracking off do
 not look alike. With the capture off and the push on, `tracking` is `stopped` after
-26 hours. A day whose batch got a 422 loses its mark, so it reads as null and never 0.
+26 hours. 
+**A refused day never reads 0.** `not_measured` writes the day in `usage_refused_day`.
+At the end of each push and each `not_measured`, a day of that table with no total has
+no row in `usage_report`. So it reads as null, and a day with a total reads its number.
+The rule covers all days of the customer, because a person who becomes our staff can
+empty an old day. A repaired person with no rows also leaves the day null.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
