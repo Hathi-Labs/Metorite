@@ -10,8 +10,8 @@
  */
 
 import { getAssistantSettings } from "./api";
-import { splitTrailingQuote, trailingQuoteStart } from "./quoting";
-import type { MailKind } from "./types";
+import { canHoldAQuote, earlierEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
+import type { AssistantSettings, MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
@@ -19,6 +19,10 @@ export interface SignatureForms extends Record<MailKind, string> {
   /** Each form that a text of this mailbox can hold, in any reply mode. So a
    *  compact draft reads as signed after the mode changed to `full`. */
   held: string[];
+  /** Each form from before the last edits, the longest first (SG-3d). A draft
+   *  from before an edit holds one. `earlierAt` is its rule, and not the one
+   *  of `held`. */
+  earlier?: string[];
 }
 
 export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held: [] };
@@ -26,6 +30,10 @@ export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held:
 // Signatures rarely change within a session; cache per account so every
 // composer open doesn't re-fetch the settings row.
 const _cache = new Map<string, SignatureForms>();
+// One number for each account. A save adds one, so a read that began before the
+// save never puts the old forms back in the cache.
+const _saves = new Map<string, number>();
+const savesOf = (accountId: string) => _saves.get(accountId) ?? 0;
 
 /** Client-side fallback rendering for older gateways that don't return
  *  `signature_text` — mirrors the server's html_to_text (br/block tags →
@@ -43,6 +51,47 @@ export function signatureHtmlToText(html: string): string {
   return s.trim();
 }
 
+/** The forms that one settings answer names. */
+function formsOf(s: AssistantSettings | undefined): SignatureForms {
+  const text =
+    (s?.signature_text ?? "").trim() ||
+    signatureHtmlToText((s?.signature || "").trim());
+  const reply = s?.signature_text_reply?.trim() ?? text;
+  const forward = s?.signature_text_forward?.trim() ?? text;
+  const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
+  return {
+    new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
+    earlier: s?.signature_texts_earlier?.filter(Boolean),
+  };
+}
+
+/** Drop the forms of a mailbox. A saved signature calls it at once, so a refresh
+ *  that fails leaves no old signature behind (SG-3b). It answers the number of
+ *  this save. */
+export function dropSignatureForms(accountId: string): number {
+  const save = savesOf(accountId) + 1;
+  _cache.delete(accountId);
+  _saves.set(accountId, save);
+  return save;
+}
+
+/** Read the signature again after a save, so the next composer opens with the
+ *  new one (SG-3b). `apply` gets the answer for the settings page. A later save
+ *  makes the answer old, and then neither the cache nor the page takes it. */
+export async function refreshSignatureForms(
+  accountId: string, apply: (s: AssistantSettings) => void,
+): Promise<void> {
+  const save = dropSignatureForms(accountId);
+  try {
+    const s = await getAssistantSettings(accountId);
+    if (save !== savesOf(accountId)) return;
+    _cache.set(accountId, formsOf(s));
+    apply(s);
+  } catch {
+    // The cache stays empty, so the next composer reads again.
+  }
+}
+
 /** Each form of the account's signature, from one cached read (all "" when
  *  unset or on a failure). An older gateway sends one text, so each kind has it.
  *
@@ -55,16 +104,11 @@ export async function getSignatureForms(
   if (!accountId) return NO_FORMS;
   const hit = fresh ? undefined : _cache.get(accountId);
   if (hit !== undefined) return hit;
+  const saves = savesOf(accountId);
   try {
     const s = await getAssistantSettings(accountId);
-    const text =
-      (s?.signature_text ?? "").trim() ||
-      signatureHtmlToText((s?.signature || "").trim());
-    const reply = s?.signature_text_reply?.trim() ?? text;
-    const forward = s?.signature_text_forward?.trim() ?? text;
-    const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
-    const forms = { new: text, reply, forward, held: [...new Set(known.filter(Boolean))] };
-    _cache.set(accountId, forms);
+    const forms = formsOf(s);
+    if (saves === savesOf(accountId)) _cache.set(accountId, forms);
     return forms;
   } catch {
     // A failed read keeps the forms that the session knows. With none, no
@@ -130,6 +174,38 @@ const signsAQuote = (body: string, start: number, at: number, sig: string) =>
  *  the trailing quote does not count (`_held_at` in `signature.py`). */
 export function heldSignature(body: string, forms: SignatureForms): string {
   const text = body || "";
+  const now = heldNow(text, forms);
+  return earlierHeld(text, forms, now)?.form ?? now;
+}
+
+/** What JavaScript and Python do not both read as white space. */
+const ODD_SPACE = /[\ufeff\u0085\u001c-\u001f]/;
+
+/** The place of an earlier form that ends the new text, or -1. The copy of
+ *  `_earlier_place` in `signature.py`. A wrong match would drop the signature
+ *  of now, so in doubt it is -1: words beside the form, no blank line above
+ *  it, or a line above it that can be the header of a quote. */
+function earlierAt(body: string, sig: string): number {
+  if (!sig || ODD_SPACE.test(body)) return -1;
+  const text = body.slice(0, earlierEnd(body)).trimEnd();
+  if (!text.endsWith(sig)) return -1;
+  const above = text.slice(0, text.length - sig.length);
+  const certain = (!above.trim() || /\n[^\S\n]*\n[^\S\n]*$/.test(above)) && !canHoldAQuote(above);
+  return certain ? above.length : -1;
+}
+
+/** The earlier form that `body` ends with, or null. A form of now (`now`)
+ *  wins, but not when it is only a part of the earlier one. */
+function earlierHeld(body: string, forms: SignatureForms, now: string) {
+  for (const form of forms.earlier ?? []) {
+    const at = now && !form.includes(now) ? -1 : earlierAt(body, form);
+    if (at >= 0) return { form, at };
+  }
+  return null;
+}
+
+/** The form of now that the server counts as held by `text`, or "". */
+function heldNow(text: string, forms: SignatureForms): string {
   const start = forms.held.length > 1 ? trailingQuoteStart(text) : Infinity;
   const holds = (sig: string) => {
     const at = firstHeld(text, sig);
@@ -138,7 +214,14 @@ export function heldSignature(body: string, forms: SignatureForms): string {
   return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
 }
 
-/** The signature that a change of From replaces, and its place, or null.
+/** The signature that a change of From replaces, and its place, or null: the
+ *  form of now (`placeNow`), or the earlier one that the text ends with. */
+function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+  const now = placeNow(body, forms);
+  return earlierHeld(body, forms, now?.form ?? "") ?? now;
+}
+
+/** The place of the form of now, or null.
  *
  *  A mailbox with one form: the first match that counts (`firstHeld`). A name
  *  in the middle of a line stays, because the server adds a signature to that
@@ -154,7 +237,7 @@ export function heldSignature(body: string, forms: SignatureForms): string {
  *    above the signature, makes the signature read as quoted. With words after
  *    it, the form is a part of that earlier mail, so it stays.
  *  - At the end of the last line of the new text: "Thanks <form>". */
-function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+function placeNow(body: string, forms: SignatureForms): { form: string; at: number } | null {
   if (forms.held.length <= 1) {
     const form = forms.held[0] ?? "";
     const at = firstHeld(body, form);

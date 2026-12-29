@@ -563,7 +563,7 @@ export function TaskList({
                                 href={taskDeepLink(task)}
                                 onActivate={() => onSelect(task)}
                               >
-                                {task.title}
+                                <span data-ux="member">{task.title}</span>
                               </ControlLink>
                             </span>
                           </div>
@@ -580,7 +580,7 @@ export function TaskList({
                                   className="h-3 w-3 shrink-0"
                                   aria-hidden
                                 />
-                                <span className="truncate">{parts.project.label}</span>
+                                <span data-ux="member" className="truncate">{parts.project.label}</span>
                               </span>
                             ) : (
                               <span className="flex-1" />
@@ -790,7 +790,7 @@ export function TaskList({
                       onActivate={() => onSelect(task)}
                       className={task.completed_at ? "line-through opacity-60" : ""}
                     >
-                      {task.title}
+                      <span data-ux="member">{task.title}</span>
                     </ControlLink>
                     </span>
                     {/* An orphan, or a Separate subtask, names its parent. */}

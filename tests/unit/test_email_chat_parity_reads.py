@@ -21,15 +21,24 @@ turns it red (R7):
 3. A mailbox id or name of the model is held against the member's own list
    before a read of one mailbox. Mutation: pass ``account_id`` straight on.
 4. The org counts take no argument, and a 403 answers a plain sentence.
+5. The folder and label routes keep their access level and their codes
+   (EM-T4a-4 slice 2). Mutation: ``level="read"`` in ``create_folder``.
 """
 
 from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from email_ingestion.providers.base import FolderCheckIncomplete
+from fastapi import HTTPException
+from gateway.routes.email.transport import folders as folder_routes
+
+from tests.unit._email_fakes import bind_db
 
 _AGENT = (
     Path(__file__).resolve().parents[2] / "apps" / "agents" / "agent-email-assistant" / "agents.py"
@@ -420,3 +429,71 @@ def test_each_mode_is_a_parameter_of_a_pack_tool() -> None:
     ):
         assert tool in pack, tool
         assert param in inspect.signature(getattr(agents, tool)).parameters, (tool, param)
+
+
+# ── The gateway side: the folder and label routes (EM-T4a-4 slice 2) ────────
+
+_ROUTES = {
+    "list_folders": ((), "read"),
+    "create_folder": ((folder_routes.CreateFolderRequest(name="Clients"),), "send"),
+    "list_labels": ((), "read"),
+    "set_label_color": (
+        (folder_routes.SetLabelColorRequest(name="Finance", color="preset1"),), "send"),
+}
+
+
+def _wire_route(monkeypatch, name: str, *, row: bool = True, signed_in: bool = True,
+                blob: str = "{}", error: Exception | None = None) -> tuple[Any, list[str]]:
+    """The provider and the asked levels of one route, over fakes."""
+    import acb_llm.key_store as key_store
+
+    found = SimpleNamespace(provider="gmail", credentials_encrypted=blob) if row else None
+    db = SimpleNamespace(execute=AsyncMock(
+        return_value=SimpleNamespace(fetchone=lambda: found)))
+    provider = SimpleNamespace(
+        authenticate=AsyncMock(return_value=signed_in), credentials_dirty=lambda: False)
+    setattr(provider, name, AsyncMock(side_effect=error, return_value=[]))
+    levels: list[str] = []
+
+    def _predicate(*, uid: str, level: str) -> str:
+        levels.append(level)
+        return "true"
+
+    monkeypatch.setattr(folder_routes, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(folder_routes, "resolve_account_filter", AsyncMock(return_value=BOX))
+    monkeypatch.setattr(folder_routes, "mailbox_predicate", _predicate)
+    monkeypatch.setattr(folder_routes, "_instantiate_provider", lambda *_a: provider)
+    monkeypatch.setattr(key_store, "get_key_store",
+                        lambda: SimpleNamespace(decrypt=lambda v: v))
+    return provider, levels
+
+
+async def _refusal(name: str) -> int:
+    with pytest.raises(HTTPException) as err:
+        await getattr(folder_routes, name)(
+            BOX, *_ROUTES[name][0], user=SimpleNamespace(email="jane@acme.test"))
+    return err.value.status_code
+
+
+@pytest.mark.parametrize("name", _ROUTES)
+async def test_a_folder_route_keeps_its_level_its_404_and_its_401(monkeypatch, name) -> None:
+    provider, levels = _wire_route(monkeypatch, name, row=False)
+    assert await _refusal(name) == 404
+    assert levels == [_ROUTES[name][1]]
+    provider.authenticate.assert_not_awaited()
+
+    provider, _ = _wire_route(monkeypatch, name, signed_in=False)
+    assert await _refusal(name) == 401
+    getattr(provider, name).assert_not_awaited()
+
+
+@pytest.mark.parametrize(("name", "kwargs", "code"), [
+    ("list_folders", {"blob": "not json"}, 409),
+    ("list_labels", {"blob": "not json"}, 409),
+    ("create_folder", {"error": NotImplementedError()}, 400),
+    ("create_folder", {"error": FolderCheckIncomplete("no answer")}, 502),
+    ("set_label_color", {"error": RuntimeError("down")}, 500),
+])
+async def test_a_folder_route_keeps_its_other_codes(monkeypatch, name, kwargs, code) -> None:
+    _wire_route(monkeypatch, name, **kwargs)
+    assert await _refusal(name) == code

@@ -163,6 +163,8 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 | `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
 | `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
+| `aroh-signin-landing` | `off` (always written) | `on` renders `SIGNIN_LANDING_ENABLED` as true in the gateway and the workbench env: the sign-in landing (`signin_and_joining.md` §4.1, task 6733). Set `AROH_SIGNIN_LANDING` in the conf file. It stays off while the deployment-key arm is not armed. `RELEASE.md` §9.5 holds the flip and the way back |
+| `aroh-seat-waiting` | `off` (always written) | `on` renders `SEAT_WAITING_ORGS=*` in the gateway env: a member with no free seat sees the waiting card (`signin_and_joining.md` §4.8, task 6956). Set `AROH_SEAT_WAITING` in the conf file. `infra.sh` refuses `AROH_SIGNIN_LANDING=on` without it |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -189,6 +191,15 @@ acb-gateway`. Each `shell.feed` line of a gated source gives `elapsed_ms`, and
 the p95 must be
 0.5 s or less (`my_day_feed.md` §5.9 item 7). Fence:
 `tests/unit/test_aroh_my_day_followups.py`.
+
+**The approval mark of a Needs Reply mail (task 6428).** `env/app.env.template`
+sets `EMAIL_APPROVAL_ASK_ORGS=*` on each Aroh box. A new mail that asks for an
+approval then gets a mark. My Day says "Asks for your approval", and Email shows
+the chip "Approval" (`email_app_master_plan.md` §26). To turn it off, set the
+value empty, then release. The old marks stay in the database. Before you turn
+it on again, clear them for each org (`docs/flag_reload.md`). No parity overlay
+may hold this name, because an overlay line wins over the template. Fence:
+`tests/unit/test_aroh_approval_ask.py`.
 
 ## 5c. Metorite parity (task 6346)
 

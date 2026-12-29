@@ -145,6 +145,70 @@ describe("/api/team-chats", () => {
     expect(gateway.calls).toEqual([]);
   });
 
+  it("passes a file byte for byte, with the headers of the list and no other", async () => {
+    const wait = vi.spyOn(AbortSignal, "timeout");
+    const photo = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x80, 0x0a]);
+    const kept = {
+      "content-type": "image/jpeg",
+      "content-disposition": "inline; filename=\"file.jpg\"; filename*=UTF-8''file.jpg",
+      "content-length": "6",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    };
+    gateway.answer = () =>
+      new Response(photo, { status: 200, headers: { ...kept, "x-secret": "1", "set-cookie": "a=b" } });
+    const res = await call("GET", [ID, "files", ID, "content"]);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(photo);
+    expect(Object.fromEntries(res.headers)).toEqual({
+      ...kept,
+      "cache-control": "private, no-store",
+    });
+    expect(wait.mock.calls.map((c) => c[0])).toEqual([180_000]);
+    wait.mockRestore();
+  });
+
+  it("gives a refusal of a file as JSON, and bytes on no other path", async () => {
+    const body = { detail: { code: "no_bytes", message: "No.", state: "org_full" } };
+    gateway.answer = () => new Response(JSON.stringify(body), { status: 409 });
+    const res = await call("GET", [ID, "files", ID, "content"]);
+    expect([res.status, await res.json()]).toEqual([409, body]);
+    gateway.answer = () =>
+      new Response("<b>", { status: 200, headers: { "content-disposition": "inline" } });
+    const other = await call("GET", [ID, "files"]);
+    expect(await other.text()).not.toContain("<b>");
+  });
+
+  it("a tab that opens a file shows our words, and never the ones of the gateway", async () => {
+    const inTab = { headers: { "sec-fetch-dest": "document" } };
+    const path = [ID, "files", ID, "content"];
+    for (const [status, code, words] of [
+      [503, "busy", "Many files open right now."],
+      [404, "no_file", "This file is not here any more."],
+      [404, "no_chat", "This file is not here any more."],
+      [500, "other", "This file did not open."],
+    ] as const) {
+      gateway.answer = () => new Response(JSON.stringify({ detail: { code, message: "SECRET" } }), { status });
+      const res = await call("GET", path, "", inTab);
+      const text = await res.text();
+      expect([res.status, res.headers.get("content-type")]).toEqual([status, "text/plain; charset=utf-8"]);
+      expect(text).toContain(words);
+      expect(text).not.toMatch(/SECRET|[{}]/);
+    }
+    gateway.answer = () => Promise.reject(new Error("http://gw.test/secret"));
+    const res = await call("GET", path, "", inTab);
+    expect([res.status, await res.text()]).toEqual([502, "This file did not open. Try again in a minute."]);
+  });
+
+  it("a photo that the page stops also stops the call to the gateway, and no other call does", async () => {
+    const page = new AbortController();
+    await call("GET", [ID, "files", ID, "content"], "", { signal: page.signal });
+    await call("PATCH", [ID], "", { signal: page.signal });
+    expect(gateway.calls.map((c) => c.init.signal!.aborted)).toEqual([false, false]);
+    page.abort();
+    expect(gateway.calls.map((c) => c.init.signal!.aborted)).toEqual([true, false]);
+  });
+
   it("gives an error that holds no URL and no word of the search", async () => {
     gateway.answer = () => Promise.reject(new Error("connect http://gw.test/?q=secret"));
     const res = await call("POST", ["search"], "", { body: '{"q":"secret"}' });

@@ -28,9 +28,9 @@ gradients and the reference pictures.
    friendly name. See rule 7 for what to use instead.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
-   Only `lib/icons.tsx` may name the library. The same rule binds
-   `@phosphor-icons/react`, the pack of an Aroh build (AROH-10h). A new icon
-   name needs a row in `PHOSPHOR` there. Fence: `lib/iconPack.test.ts`.
+   Only `lib/icons.tsx` may name the library. Aroh and Metorite draw the same
+   pack, sizes and colour rules (task 7015). Ishaan, 2026-12-28: "can we use the
+   same icon packs Metorite uses on Aroh?" Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can
@@ -92,6 +92,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Projects board column rendered the same grey while the Tasks board next door
    was colour-coded. **Do not add a second palette.** If you need a hue a shared
    module does not express, extend the shared module.
+   The **task words** a member reads ("To sort", "Sort now", "Maybe later") have
+   one source too: `src/app/tasks/lib/viewTitles.ts`. No screen types one of them.
+   Stored ids keep their old names. Fences: `viewTitles.test.ts` and U16 of the UX lint.
    The **card chip** vocabulary is the same rule one level up: `src/lib/taskCard.ts`
    decides which chips a task earns and names their tone (`muted` · `danger` ·
    `accent` · `warning`), and `src/components/TaskMeta.tsx` is the ONLY file that
@@ -596,6 +599,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    sign-out clears it. "Where I left off" opens it, and never the Home. Read
    and write it through `lib/shell/lastRoute.ts`. Fence:
    `src/lib/shell/lastRoute.test.ts`.
+   **The shell records the module on the screen** (USG-2). `AppShell` calls
+   `lib/shell/usePresence.ts` once, and no app calls it.
+   `lib/shell/usageKey.ts` maps a path to a closed key, and it never sends a
+   slug. A new route root needs a row there. Fences:
+   `src/lib/shell/usageKey.test.ts` and `src/lib/shell/usePresence.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,
@@ -734,7 +742,7 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    step in the required job.
 
    **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
-   U11 and the judgement lines, each with its rank and fence. The rig runs
+   U16 and the judgement lines, each with its rank and fence. The rig runs
    the UX lint on each capture. A reviewer who did not build the change
    scores the captures, and a P0 or P1 finding blocks. Write the result on a
    "UX review:" line of the PR body. The "UX review line" step warns in build

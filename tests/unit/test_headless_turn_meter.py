@@ -419,7 +419,9 @@ _BILLED_IMPORTS = (
 _ROUTE_VERBS = frozenset({"get", "post", "put", "patch", "delete"})
 
 
-@functools.cache
+# One tree at a time. The trees of the whole scan took 0.7 GB, and a cache with
+# no limit holds them until the test worker ends (task 6832).
+@functools.lru_cache(maxsize=1)
 def _parse(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
 
@@ -456,14 +458,13 @@ def _billed_route_paths() -> frozenset[str]:
 
 
 @functools.cache
-def _tool_functions() -> dict[str, list[tuple[ast.Module, ast.AST]]]:
-    """Each module-level function of ``acb_skills``, with its module."""
-    out: dict[str, list[tuple[ast.Module, ast.AST]]] = {}
+def _tool_functions() -> dict[str, set[Path]]:
+    """Each module-level function name of ``acb_skills``, with the files that define it."""
+    out: dict[str, set[Path]] = {}
     for path in _SKILLS.rglob("*.py"):
-        tree = _parse(path)
-        for node in tree.body:
+        for node in _parse(path).body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                out.setdefault(node.name, []).append((tree, node))
+                out.setdefault(node.name, set()).add(path)
     return out
 
 
@@ -506,11 +507,15 @@ def _ends_with(tool_path: str, route: str) -> bool:
 def _unmetered(name: str, billed: frozenset[str]) -> list[str]:
     """Why the tool *name* can bill with no run id, or an empty list."""
     why: list[str] = []
-    for tree, fn in _tool_functions().get(name, []):
-        paths, imported = _reach(tree, fn)
-        why += [f"{p} reaches the billed route {r}" for p in sorted(paths) for r in sorted(billed)
-                if _ends_with(p, r)]
-        why += [f"imports {m}" for m in sorted(imported & set(_BILLED_IMPORTS))]
+    for path in sorted(_tool_functions().get(name, ())):
+        tree = _parse(path)
+        for fn in tree.body:
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or fn.name != name:
+                continue
+            paths, imported = _reach(tree, fn)
+            why += [f"{p} reaches the billed route {r}" for p in sorted(paths)
+                    for r in sorted(billed) if _ends_with(p, r)]
+            why += [f"imports {m}" for m in sorted(imported & set(_BILLED_IMPORTS))]
     return why
 
 

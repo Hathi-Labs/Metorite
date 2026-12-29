@@ -74,6 +74,15 @@ describe("Enter", () => {
   it("leaves a form with a submit button to the browser, which clicks the button (mutation: drop the check -> two submits)", () => {
     expect(submitOfEnter(enter, input({ form: form({ buttons: true }) }))).toBeNull();
   });
+  it("leaves a button outside the form to the browser, on and off (task 6677; mutation: read querySelector only)", () => {
+    const field: ControlLike = { tagName: "INPUT", type: "text" };
+    for (const outside of [button(), button({ disabled: true }), button({ attr: null })]) {
+      expect(submitOfEnter(enter, input({ form: form({ elements: [field, outside] }) }))).toBeNull();
+    }
+    // A button that submits nothing does not count.
+    const other = form({ elements: [field, button({ attr: "button" }), button({ attr: "reset" })] });
+    expect(submitOfEnter(enter, input({ form: other }))).not.toBeNull();
+  });
   it("does nothing in a textarea, a checkbox, a composed key, a modified key, or after the screen cancelled it", () => {
     expect(submitOfEnter(enter, { tagName: "TEXTAREA", form: form() })).toBeNull();
     expect(submitOfEnter(enter, input({ type: "checkbox" }))).toBeNull();

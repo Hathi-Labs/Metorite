@@ -9,9 +9,33 @@ FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built 
 
 ## What you need
 
-- Node 20 or newer.
-- Git, for `foreman watch` in a git project.
-- No dependency. Install Foreman in its own place, so that no agent can change it. Run these two commands in this folder:
+- Node 20 or newer, Claude Code and Git.
+- No other dependency.
+
+## Install it
+
+Run one command in your own terminal, as an ordinary user.
+
+- Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
+- Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
+
+1. The command downloads Foreman and checks it. A file that is not complete installs nothing.
+2. It asks for the setup code from Metorite at a hidden prompt. The code holds both tokens and your project. Two separate tokens work too: paste the token of the agents, then the runner token.
+3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
+4. It starts `foreman watch`, now and at each sign-in.
+5. On Linux, it offers to keep the agents after you log out.
+
+On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
+
+- To update Foreman, run the same command again. Press Enter to keep your sign-in.
+- To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
+- If you installed with another `FOREMAN_HOME`, set it again before `foreman uninstall`. Foreman refuses when the service uses another home, and it names that home.
+- `foreman uninstall` refuses while an agent works. Run `foreman stop --all` first. That command also closes the sessions that are still open.
+- The program is in `~/.local/share/metorite-foreman/app`. On Windows it is in `%LOCALAPPDATA%\MetoriteForeman\app`. No agent may work there.
+- When your terminal does not find `foreman`, use the full path that the installer prints.
+- We tested the Windows and macOS parts with a pretend system only.
+
+From a checkout, install it in its own place, so that no agent can change it. Run these two commands in this folder:
 
 ```
 npm pack
@@ -40,12 +64,16 @@ Each command accepts `--json`.
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
+| `foreman connect --code` | Saves both tokens of the setup code. It asks at one hidden prompt, and it saves both or none. The installer uses it. |
 | `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman uninstall` | Removes the service, the desktop entries, both tokens and the program. Only a person can do this. |
+| `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
+| `foreman config cliUpdates on` or `off` | Lets an admin of your organization ask for an update of Claude Code on this machine. The default is `off`. Only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -61,11 +89,33 @@ Each command accepts `--json`.
 
 ### Use it
 
-1. Run `foreman watch`, and keep that window open.
+1. Run `foreman watch`, and keep that window open. With a runner token, you can run `foreman service install` one time instead.
 2. In Metorite, open a task and press **Ask an agent**. Pick this machine, type what you want, and send it.
 3. An agent starts here in less than a minute. Run `foreman jobs` to see it.
 
-Foreman does not start the watcher by itself when you sign in to the computer. The screen (below) starts at sign-in, and it shows the state of the watcher.
+### Start the watcher at sign-in
+
+Run `foreman service install` in your own terminal, one time. The watcher starts now, and at each sign-in. It has no window. After a crash it starts again 30 seconds later.
+
+Before you install it, run `foreman connect` and `foreman connect --runner`. Foreman refuses the install without them, as root or an administrator, and inside a coding agent.
+
+| System | What the install makes |
+|---|---|
+| Linux | The systemd user unit `metorite-foreman-watch.service` |
+| macOS | The LaunchAgent `com.metorite.foreman.watch` |
+| Windows | The scheduled task `Metorite Foreman watch (<your name>)`, and a hidden launcher in `%LOCALAPPDATA%\MetoriteForeman\service` |
+
+- A stop or a restart of the service ends no job. `foreman service uninstall` ends the watcher and removes these files. Your sign-in, your jobs and your folders stay.
+- **On Linux, a logout ends the watcher and its agents.** To keep them running, run `loginctl enable-linger`. On Windows and macOS, a sign-out always ends them.
+- **Before `foreman disconnect`, run `foreman service uninstall`.** A disconnect leaves the service, which then starts no agent.
+- Close each `foreman watch` in a terminal before the install. Foreman refuses the install while one runs the sync.
+- Foreman leaves some folders out of the PATH of the service, and it names them. They are allowed folders, copies of projects, the Foreman home, and on Linux and macOS folders that each user can write. A link in such a folder stays out too, also when it leads to a safe place. So does a folder whose `claude`, `git` or `node` is a link to such a place. When only a `node` in such a place is there, Foreman refuses the install.
+- The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`. A new Node version of nvm moves `node`. An upgrade by Homebrew does not.
+- The unit holds no token and no key. So sign in to Claude Code with its own login, and not with an environment value. An SSH agent of your terminal does not reach the service.
+- After `foreman update`, the watcher that runs keeps the old program. To start the new one now, run `foreman service uninstall` and then `foreman service install`.
+- `foreman watch --off` stops new agents, and the service stays.
+- `foreman app install` is another thing: it starts the screen at sign-in, and not the watcher.
+- We tested the Windows and macOS parts with a pretend system only.
 
 ### Where an agent works
 
@@ -120,6 +170,21 @@ With this setting, `foreman watch` runs `foreman agents update claude` one time 
 - `foreman watch --off` does not stop the daily update. To stop it, run `foreman config dailyCliUpdate off`.
 - Foreman updates only the native install of Claude Code. On Windows, with an npm copy, or as an administrator, it starts no update and says why in one line.
 - `foreman watch --status` shows the setting, the last time and the result. `watch/watch.log` has the same facts, with no output of Claude Code.
+
+### Let Metorite ask for an update
+
+Run `foreman config cliUpdates on`. The default is `off`.
+
+With this setting and a runner token, an admin of your organization can ask for an update of Claude Code on this machine. `foreman watch` then runs `foreman agents update claude`. The server side of this is off until Metorite turns it on for your organization.
+
+- An order names only the CLI. It holds no command, no version and no path.
+- Metorite gets one word, such as `updated`, `unchanged`, `failed` or `busy`. The output of the updater stays on this machine. The new version is in the list of agents that Foreman already sends.
+- Foreman runs each order one time, also after a restart.
+- While the update runs, a new Claude Code job waits. Jobs that run go on.
+- When you press Ctrl+C, the watcher ends at once. The update finishes its checks by itself.
+- `foreman watch --off` does not stop these updates. To stop them, run `foreman config cliUpdates off`.
+- `foreman watch --once` takes no update.
+- `foreman uninstall` keeps this setting. When you connect this machine to another organization, turn it off first if you do not agree there.
 
 ### When no agent could take a task
 
@@ -263,7 +328,7 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
 | `foreman app uninstall` | Removes both. |
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
-| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. |
+| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. A Foreman of the install command refuses it: run that command again. |
 
 ### The Machines view (FORGE-W12)
 

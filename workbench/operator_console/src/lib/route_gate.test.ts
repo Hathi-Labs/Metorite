@@ -34,7 +34,11 @@ const API_ROOT = join(process.cwd(), "src", "app", "api", "operator");
 //: a PKCE verifier. `callback` mints a session only when the Console accepts
 //: Google's signed ID token. Both answer 404 unless `OPERATOR_TOKEN_SOURCE` is
 //: `google` (`google/google.test.ts`).
-const UNGATED = new Set(["session", "google"]);
+//:
+//: `signin` — OPC-PK-2b (task 7081), the door with a code and a passkey. Its six
+//: routes answer 404 while `OPERATOR_PASSKEY_SIGNIN` is off, and only an answer
+//: of the Console writes a session (`passkeySignin.test.ts`).
+const UNGATED = new Set(["session", "google", "signin"]);
 
 //: Anything that reaches `gate()`. `proxyToConsole` and `gateStaff` both call
 //: it, so naming it alone would miss the routes that use the wrappers.
@@ -80,6 +84,8 @@ describe("every operator API route goes through the gate", () => {
     if (UNGATED.has(name)) {
       it(`${label} is DELIBERATELY ungated and declared as such`, () => {
         expect(source).toContain("deliberately ungated");
+        // The door of the sign-in routes: the setting, and the site of the caller.
+        if (name === "signin") expect(source).toContain("const shut = signinDoor(request);\n  if (shut) return shut;");
       });
       continue;
     }
@@ -108,6 +114,25 @@ describe("every operator API route goes through the gate", () => {
       ).toBe(true);
     });
   }
+});
+
+describe("🔴 every page asks the gate, and sends a person with no session to the sign-in", () => {
+  // The two pages of the sign-in itself. Nobody has a session there.
+  const DOOR = new Set(["login/page.tsx", "login/callback/page.tsx"]);
+  const APP = join(process.cwd(), "src", "app");
+  const pages = (readdirSync(APP, { recursive: true }) as string[]).map((f) => f.replaceAll("\\", "/")).filter((f) => /(^|\/)page\.tsx$/.test(f));
+
+  it("finds the pages at all, and the two of the door", () => {
+    expect(pages.length).toBeGreaterThanOrEqual(10);
+    for (const f of DOOR) expect(pages).toContain(f);
+  });
+
+  it.each(pages.filter((f) => !DOOR.has(f)))("%s", (f) => {
+    const src = readFileSync(join(APP, f), "utf-8");
+    const name = /const (?:\[.*\b)?(gate|session)\b.*= await\b.*\bstaffSession\(\)/.exec(src)?.[1];
+    expect(name, `${f} never asks the gate`).toBeDefined();
+    expect(src).toContain(`if (!${name}.ok) redirect("/login");`);
+  });
 });
 
 describe("server components carry the caller's session too", () => {

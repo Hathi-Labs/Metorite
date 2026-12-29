@@ -95,7 +95,8 @@ BASE: dict[str, int] = {
     "connection_broken": 56,
     # LCJ-5: a connection of the org that needs an admin. It sits right after
     # `connection_broken` in KIND_ORDER, and it ties at 56, so the stable sort
-    # keeps that order. It gives no feed signal, so no card holds it today.
+    # keeps that order. The cards are the member's own mailbox and calendar
+    # (OB-16a). The row of the org gives no feed signal.
     "connection_attention": 56,
     # CSY-12: an MCP server that stopped answering the chat. It sits after
     # `connection_attention` and before `due_today`, as in KIND_ORDER. It gives
@@ -130,6 +131,9 @@ BASE: dict[str, int] = {
     # It waits on a person but asks for no answer now, so it sits below
     # `agent_questions` and ties with `promise_due`.
     "idle_work": 42,
+    # BRAIN-11 (ai_studio_rows/BRAIN-11.md): a Studio record that is late and
+    # waits on the member. It ties with a promise that the member made.
+    "record_late": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
     "block_overlap": 40,
@@ -320,7 +324,7 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
                 "connection_broken", "form_record", "connection_attention",
-                "server_down"):
+                "server_down", "record_late"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
@@ -330,6 +334,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # CSY-12: an MCP server that stopped answering waits on its admin.
         # CRM-FORMS S8: a form task waits on the owner of the post.
         # LCJ-5: a connection that needs an admin waits on an admin of the org.
+        # OB-16a: the member's own mailbox or calendar waits on the member.
+        # BRAIN-11: a late Studio record waits on the member that it names.
         return "needs_you"
     if kind in ("unblocked", "followup_offer"):
         # PW-1: the offer is work that Mira can prepare, so it is ready.

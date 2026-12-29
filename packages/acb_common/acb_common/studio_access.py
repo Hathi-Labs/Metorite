@@ -116,7 +116,6 @@ from typing import Any
 from acb_common.studio_fields import (
     MAX_FIELDS_PER_OBJECT,
     NAME_PATTERN,
-    NORMAL,
     RESTRICTED,
     FieldSpec,
     storable_text,
@@ -646,24 +645,6 @@ def withheld_keys(levels: Mapping[str, str], surface: str | None, *, owner: bool
     if surface == SURFACE_CHAT:
         return frozenset(k for k, v in levels.items() if is_open or v == RESTRICTED)
     return frozenset(levels)
-
-
-def reach_by_role(grants: Collection[Grant] | None,
-                  levels: Mapping[str, str]) -> dict[str, dict[str, int]]:
-    """BRAIN-4b. The fields that each role of *grants* reads, by *levels* (the level of
-    EACH field): 1 in the app only, 2 in the chat also. The name "" is each person with
-    the app, for an open object. It compares two versions of an app for the card of a
-    restore. It reads no record and gives no value, and it builds no :class:`Viewer`."""
-    secret = {k: v for k, v in levels.items() if v != NORMAL}
-
-    def seen(keys: Collection[str], is_open: bool) -> dict[str, int]:
-        app = set(keys) - withheld_keys(secret, SURFACE_APP, owner=False, is_open=is_open)
-        chat = app - withheld_keys(secret, SURFACE_CHAT, owner=False, is_open=is_open)
-        return {k: 2 if k in chat else 1 for k in app}
-
-    if grants is None:
-        return {"": seen(set(levels), True)}
-    return {g.role: seen(set(levels) - set(_bound(g, frozenset(secret)).hide), False) for g in grants}
 
 
 def marked_keys(levels: Mapping[str, str], surface: str | None, *, is_open: bool) -> frozenset[str]:

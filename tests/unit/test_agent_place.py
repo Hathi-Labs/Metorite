@@ -178,6 +178,190 @@ class TestTheSessionNameIsWorkedOutOnTheRead:
         assert "session_name" not in src and "task_session_label" not in src
 
 
+RUNNER = ("box:runner",)
+
+
+def seated(rows, seats, **kw):
+    return ap.make_places(rows, {}, NOW, seats=seats, **kw)
+
+
+def shown(got) -> list[str]:
+    """The ids that a start screen shows, in the order of the server."""
+    return sorted((i for i, p in got.items() if p["offer"]), key=lambda i: got[i]["order"])
+
+
+class TestAMachineWithAForeman:
+    """FORGE-8c (§11.4): a machine that runs the Foreman is one offered row."""
+
+    def test_a_runner_token_with_a_foreman_is_offered(self) -> None:
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+        assert places(rows)["s"]["offer"] is False, "with no seats, as before"
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]
+        assert got["offer"] is True and got["name"] == "vj-pc"
+        assert (got["starts"], got["starts_text"]) == ("now", "Starts right away")
+
+    def test_a_machine_names_the_projects_with_a_folder_there(self) -> None:
+        """FORGE-8f. ``[]`` says "no folder yet". A row with no Foreman has no key."""
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER), box("a", "vj-pc", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1), projects=("p1", "p2"))})
+        assert got["s"]["projects"] == ["p1", "p2"]
+        assert "projects" not in got["a"]
+        assert seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]["projects"] == []
+        assert not any("projects" in p for p in places(rows).values()), "with no seats, as before"
+
+    def test_a_machine_says_why_no_agent_can_start(self) -> None:
+        """FORGE-8f. The key is there only with a reason, on the row of the seat."""
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER), box("a", "vj-pc", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1), agent_left="signed_out")})
+        assert got["s"]["agent_left"] == "signed_out"
+        assert "agent_left" not in got["a"]
+        assert "agent_left" not in seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]
+
+    def test_the_sign_ins_of_a_report_are_read_with_care(self) -> None:
+        """The report is of the machine. No list says nothing, and a row with no
+        word reads ``unknown``, which refuses no start."""
+        from gateway.routes.box_health import _agent_sign_ins
+        from gateway.routes.projects.agent_run_starts import pick_agent
+
+        def left(agents: object) -> str | None:
+            read = _agent_sign_ins(agents)
+            return None if read is None else pick_agent(None, read)[1]
+
+        assert left(None) is None and left("odd") is None
+        assert left([]) == "agent_missing" and left([7, {"signed_in": "yes"}]) == "agent_missing"
+        assert left([{"agent": "claude", "signed_in": "no"}]) == "signed_out"
+        assert left([{"agent": "claude"}]) == ""
+        assert left([{"agent": "codex", "signed_in": "no"}, {"agent": "claude", "signed_in": "yes"}]) == ""
+
+    def test_a_reporter_with_no_foreman_is_never_offered(self) -> None:
+        rows = [box("r", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+        assert shown(seated(rows, {})) == []
+
+    def test_only_a_box_with_the_runner_scope_is_a_seat(self) -> None:
+        """A seat map that names another row opens nothing."""
+        rows = [Row("e", scopes=RUNNER, last_used_at=ago(minutes=1)),
+                box("b", "vj-pc", ago(minutes=1), scopes=("projects:read",))]
+        seats = {"e": ap.SeatUse(ago(minutes=1)), "b": ap.SeatUse(ago(minutes=1))}
+        assert shown(seated(rows, seats)) == []
+
+    def test_the_foreman_decides_the_start_and_not_the_stamp(self) -> None:
+        """The health reporter calls with the same token. It starts nothing."""
+        rows = [box("s", "vj-pc", ago(seconds=10), scopes=RUNNER)]
+        got = seated(rows, {"s": ap.SeatUse(ago(hours=3))})["s"]
+        assert (got["starts"], got["starts_text"]) == ("offline", "Not connected since 10 Dec")
+        assert got["offer"] is True
+
+    @pytest.mark.parametrize("agent_name,agents", [
+        ("VJ-PC", frozenset()),          # the member gave both one name
+        ("my laptop", frozenset("a")),   # the token claimed an order of the seat
+    ])
+    def test_the_two_tokens_of_a_machine_are_one_row(self, agent_name, agents) -> None:
+        """The seat stays, also when the agent token is the newer one, because a
+        start on the agent token writes no start order."""
+        rows = [box("a", agent_name, ago(seconds=5)),
+                box("s", "vj-pc", ago(minutes=2), scopes=RUNNER),
+                box("x", "other-box", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=2), agents)})
+        assert shown(got) == ["x", "s"]
+        assert shown(places(rows)) == ["a", "x"], "with no seats, as before"
+
+    def test_a_foreman_that_is_off_for_a_moment_keeps_its_row(self) -> None:
+        rows = [box("a", "vj-pc", ago(seconds=5)), box("s", "vj-pc", ago(hours=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(hours=2))})) == ["s"]
+
+    def test_a_foreman_that_is_gone_gives_the_machine_back(self) -> None:
+        """`foreman disconnect`, then `foreman connect` with no runner token."""
+        rows = [box("a", "vj-pc", ago(seconds=5)), box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["a"]
+        rows[0].last_used_at = ago(days=3)
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"], "one row, always"
+
+    @pytest.mark.parametrize("later", [timedelta(seconds=50), timedelta(hours=23)])
+    def test_a_stamp_a_little_later_proves_no_use_after_the_foreman(self, later) -> None:
+        """A PC that goes off stops both tokens at about one time. Each stamp
+        moves about once a minute, so either one can be the later one."""
+        rows = [box("a", "vj-pc", ago(days=2) + later),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"]
+
+    def test_each_agent_token_of_a_machine_goes(self) -> None:
+        """An old agent token that nobody revoked is of the machine too. The one
+        row also holds when the agent token stands for a gone Foreman."""
+        rows = [box("a", "new agents", ago(seconds=5)), box("b", "old agents", ago(days=5)),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        both = frozenset({"a", "b"})
+        live = seated(rows, {"s": ap.SeatUse(ago(minutes=1), both)})
+        assert shown(live) == ["s"]
+        assert (live["a"]["same_as"], live["b"]["same_as"]) == ("s", "s")
+        gone = seated(rows, {"s": ap.SeatUse(ago(days=2), both)})
+        assert shown(gone) == ["a"]
+        assert (gone["s"]["same_as"], gone["b"]["same_as"]) == ("a", "a")
+
+    def test_only_a_hidden_token_of_a_known_machine_names_its_row(self) -> None:
+        rows = [box("a", "vj-pc", ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("x", "vps", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1))})
+        assert {i for i, p in got.items() if "same_as" in p} == {"a"}
+        assert not any("same_as" in p for p in places(rows).values()), "with no seats, as before"
+
+    def test_the_dialog_refuses_the_names_that_pair_here(self) -> None:
+        """FORGE-8d-1. ``pairingName`` of ``runAgents.ts`` copies the rule of the
+        name in ``make_places``. Both read these cases, so one that changes alone
+        fails. Mutation: change ``NAME_MAX``, ``_plain`` or ``_cut``."""
+        root = Path(__file__).resolve().parents[2]
+        cases = json.loads((root / "workbench/control_plane/src/app/integrations/lib"
+                            "/machineNames.json").read_text(encoding="utf-8"))
+        assert len(cases) > 10
+        for name, paired in cases:
+            row = box("s", name, ago(minutes=1), scopes=RUNNER)
+            assert places([row])["s"]["name"].lower() == paired, ascii(name)
+
+    @pytest.mark.parametrize("agents", [frozenset(), frozenset("e")])
+    def test_an_editor_sign_in_is_never_a_token_of_the_machine(self, agents) -> None:
+        """FORGE-8d-1. An editor with the name of the seat, or with an id among
+        the claims of the seat, stays offered and names no other row. Only a box
+        token pairs. Mutation: drop ``d["box"]`` in ``_one_row_per_machine``."""
+        editor = Row("e", client_name="Claude Code (claude.ai)", last_used_at=ago(minutes=1))
+        uses = {"e": [ap.RunUse("vj-pc", "computer", ago(seconds=5))]}
+        name = places([editor], uses)["e"]["name"]
+        assert name == "Claude Code on vj-pc"
+        rows = [editor, box("s", name if not agents else "vj-pc", ago(minutes=2), scopes=RUNNER)]
+        got = ap.make_places(rows, uses, NOW, seats={"s": ap.SeatUse(ago(minutes=2), agents)})
+        assert got["e"]["offer"] is True
+        assert "same_as" not in got["e"]
+
+    def test_an_old_seat_of_a_machine_goes_when_a_new_one_works(self) -> None:
+        """A new runner token under another name, with the old one not revoked."""
+        rows = [box("a", "my laptop", ago(days=9)),
+                box("old", "vj-pc", ago(days=2), scopes=RUNNER),
+                box("new", "vj-pc 2", ago(minutes=1), scopes=RUNNER)]
+        both = frozenset("a")
+        got = seated(rows, {"old": ap.SeatUse(ago(days=2), both),
+                            "new": ap.SeatUse(ago(minutes=1), both)})
+        assert shown(got) == ["new"]
+        assert (got["old"]["same_as"], got["a"]["same_as"]) == ("new", "new")
+
+    def test_two_live_machines_with_one_agent_token_both_stay(self) -> None:
+        rows = [box("a", "agents", ago(minutes=1)),
+                box("p", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("q", "vps", ago(minutes=2), scopes=RUNNER)]
+        got = seated(rows, {"p": ap.SeatUse(ago(minutes=1), frozenset("a")),
+                            "q": ap.SeatUse(ago(minutes=2), frozenset("a"))})
+        assert shown(got) == ["p", "q"]
+        assert "same_as" not in got["a"], "it is of two machines, so it names none"
+
+    def test_the_chat_takes_the_machine(self) -> None:
+        """The chat reads ``offer`` alone (``skill_projects.agent_starts``)."""
+        chat = pytest.importorskip("skill_projects.agent_starts")
+        rows = [box("a", "vj-pc", ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+
+        def picked(got):
+            return [p.id for r in rows if (p := chat._place_of({"id": r.id, "place": got[r.id]}))]
+
+        assert picked(seated(rows, {"s": ap.SeatUse(ago(minutes=1))})) == ["s"]
+        assert picked(places(rows)) == ["a"]
+
+
 class TestTheGroups:
     """CLD-1 (§19.1): the group, the kind and the state of each place."""
 

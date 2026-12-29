@@ -244,9 +244,11 @@ def _write_again(when: str) -> str:
     return f"Ask the member to write again {when}. You cannot start by yourself."
 
 
-def next_step(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
+def next_step(name: object, failure: OutsideFailure, *, fix: str = "",
+              member_can_fix: bool = False) -> str:
     """The third part: the ``Next:`` line. *fix* is one more sentence of the
-    caller's own, and it comes first."""
+    caller's own, and it comes first. *member_can_fix* is True when *fix*
+    gives this member the way to sign in, so no line sends them to an admin."""
     who = _named(name)
     if failure.may_have_run:
         body = ("Read the item with a read tool, and tell the member what you find. If you "
@@ -269,8 +271,9 @@ def next_step(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
     elif failure.kind == "refused":
         body = f"{_PARTS} Tell the member that {who} gave an error."
     elif failure.kind == "needs_sign_in":
-        body = (f"Do not try again. {_PARTS} Tell the member that an admin must connect {who} "
-                "again.")
+        body = f"Do not try again. {_PARTS}"
+        if not member_can_fix:
+            body += f" Tell the member that an admin must connect {who} again."
     elif failure.kind == "not_allowed":
         body = (f"Do not try again. {_PARTS} Tell the member that an admin of {who} can give "
                 "this connection the right to do it.")
@@ -282,10 +285,11 @@ def next_step(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
     return " ".join(part for part in ("Next:", fix, body) if part)
 
 
-def failure_text(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
+def failure_text(name: object, failure: OutsideFailure, *, fix: str = "",
+                 member_can_fix: bool = False) -> str:
     """The text that the model reads for *failure* of the system *name*."""
     return (f"{REFUSED} {what_happened(name, failure)} {_what_was_tried(failure)}\n"
-            f"{next_step(name, failure, fix=fix)}")
+            f"{next_step(name, failure, fix=fix, member_can_fix=member_can_fix)}")
 
 
 def waiting_text(name: object, seconds: float) -> str:

@@ -229,6 +229,17 @@ class Route:
     #: no door op of the MCP: ``off_door`` stays, and no scope opens it.
     studio_op: str = ""
     studio_title: str = ""
+    #: BRAIN-8c (``ai_studio_rows/BRAIN-8c.md``): the name and the title of this
+    #: write for a Studio app, ``<app>.<studio_write>``, and the ONLY body keys
+    #: that the app may send. The member approves a card for each call. Off by
+    #: default. Only a POST or PATCH row of class B that sends nothing may set
+    #: it. It is no door op of the MCP, and no read view holds it.
+    studio_write: str = ""
+    studio_write_title: str = ""
+    studio_write_keys: tuple[str, ...] = ()
+    #: What the values of a key must be, for the args schema of the action: the
+    #: rules that ``core_write._storable`` checks and that no type can say.
+    studio_write_notes: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         where = f"{self.method} {self.path}"
@@ -244,6 +255,10 @@ class Route:
             self._check_sandbox_write(where)
         if self.studio_op or self.studio_title:
             self._check_studio(where)
+        # A view of :func:`studio_write_view` holds the keys and an ``op``.
+        if (self.studio_write or self.studio_write_title
+                or (self.studio_write_keys and not self.op)):
+            self._check_studio_write(where)
         if self.api:
             self._check_api(where)
         else:
@@ -280,6 +295,26 @@ class Route:
             raise ValueError(f"{where}: a door op serves Studio already, so it has no studio_op")
         if not _OP.fullmatch(self.studio_op) or not self.studio_title:
             raise ValueError(f"{where}: a studio_op needs a name of {OP_PATTERN} and a title")
+
+    def _check_studio_write(self, where: str) -> None:
+        """The rule of ``studio_write`` (BRAIN-8c). A DELETE and a class C row
+        never join: the card of a Studio app says that the member can undo the
+        change."""
+        if self.cls != "B" or self.method not in ("POST", "PATCH"):
+            raise ValueError(f"{where}: a Studio app writes a POST or PATCH row of class B only")
+        if self.sends:
+            raise ValueError(f"{where}: a write of a Studio app sends nothing")
+        if self.op:
+            raise ValueError(f"{where}: a door op has its own card, so it has no studio_write")
+        if self.studio_op:
+            raise ValueError(f"{where}: a row is a Studio read or a Studio write, not both")
+        if not _OP.fullmatch(self.studio_write) or not self.studio_write_title:
+            raise ValueError(f"{where}: a studio_write needs a name of {OP_PATTERN} and a title")
+        if not self.studio_write_keys or VERSION_ARG in self.studio_write_keys or any(
+                not _ARG_KEY.fullmatch(k) for k in self.studio_write_keys):
+            raise ValueError(f"{where}: a studio_write names its body keys, and no version")
+        if any(key not in self.studio_write_keys for key, _ in self.studio_write_notes):
+            raise ValueError(f"{where}: a note of a studio_write names one of its keys")
 
     def _check_api(self, where: str) -> None:
         """The rules of an API op row. The template validator adds its own."""
@@ -393,7 +428,7 @@ class App:
         pairs = [(r.method, r.path) for r in self.routes]
         if len(pairs) != len(set(pairs)):
             raise ValueError(f"{self.id}: a route has two rows")
-        ops = [n for r in self.routes for n in (r.op, r.studio_op) if n]
+        ops = [n for r in self.routes for n in (r.op, r.studio_op, r.studio_write) if n]
         if len(ops) != len(set(ops)):
             raise ValueError(f"{self.id}: an op name is used twice")
         for row in self.routes:
@@ -565,6 +600,18 @@ def studio_view(app: App) -> App:
         replace(r, op=r.studio_op, title=r.studio_title, off_door="",
                             studio_op="", studio_title="")
         for r in app.routes if r.studio_op)
+    return replace(app, routes=rows, door="ops", finish_in="")
+
+
+def studio_write_view(app: App) -> App:
+    """*app* as a Studio app changes it (BRAIN-8c): its ``studio_write`` rows
+    only, each as a door write. It is apart from :func:`studio_view`, because
+    each reader of that view takes a row for a read. The view is in no registry
+    of the MCP door. Each row keeps ``studio_write_keys``."""
+    rows = tuple(
+        replace(r, op=r.studio_write, title=r.studio_write_title, off_door="",
+                studio_write="", studio_write_title="")
+        for r in app.routes if r.studio_write)
     return replace(app, routes=rows, door="ops", finish_in="")
 
 

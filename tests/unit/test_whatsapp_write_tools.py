@@ -481,6 +481,16 @@ async def test_a_message_with_a_hidden_character_gets_no_card(gw, wa) -> None:
     assert "cannot see" in out
 
 
+async def test_a_captured_task_goes_to_to_sort_and_not_to_an_inbox(gw, wa) -> None:
+    """The member reads "To sort" for the list of new tasks (task 7108).
+    Mutation: put "inbox" back in the card, the result or the docstring -> red."""
+    out, cards = await _with_card(lambda: wa.capture_whatsapp_task(CHAT, MSG))
+    assert len(cards) == 1
+    for shown in (str(cards[0]), out, wa.capture_whatsapp_task.__doc__):
+        assert "To sort" in shown
+        assert "inbox" not in shown.lower()
+
+
 async def test_a_message_of_another_chat_is_not_captured(gw, wa) -> None:
     with pytest.raises(RuntimeError, match="Message not found"):
         await _with_card(lambda: wa.capture_whatsapp_task(SNOOZED, MSG))

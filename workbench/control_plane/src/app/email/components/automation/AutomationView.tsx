@@ -223,6 +223,7 @@ export function AutomationView({
         {feature === "ai-settings" && (
           <AISettingsView
             accountId={accountId}
+            mailbox={accounts.find((a) => a.id === accountId)?.emailAddress}
             selectedEmailId={selectedEmailId}
             processPastFrom={processPastFrom}
             onProcessPastOpened={onProcessPastOpened}

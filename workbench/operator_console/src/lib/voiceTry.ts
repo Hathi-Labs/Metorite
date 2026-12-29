@@ -154,29 +154,9 @@ export function readVisionResult(raw: unknown): VisionResult | null {
 
 /** "3.0 seconds", "1 second", or the reason there is no figure. */
 export function secondsText(seconds: number | null): string {
-  if (seconds === null) return "not measured (the clip is not a WAV and the vendor sent no length)";
+  if (seconds === null) return "Not measured";
   const rounded = Math.round(seconds * 10) / 10;
   return `${rounded} ${rounded === 1 ? "second" : "seconds"}`;
-}
-
-/** The words an operator reads when a try is refused.
- *
- * The Console answers `{"detail": "..."}`. For a vendor failure the detail
- * holds the vendor's own error text (the Console removed any key). A body this
- * page cannot parse is shown as it came, so nothing is hidden. */
-export function refusalText(status: number, body: string): string {
-  let detail: string | null = null;
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (isObject(parsed)) {
-      if (typeof parsed.detail === "string") detail = parsed.detail;
-      else if (typeof parsed.error === "string") detail = parsed.error;
-      else if (parsed.detail !== undefined) detail = JSON.stringify(parsed.detail);
-    }
-  } catch {
-    detail = null;
-  }
-  return `The Console refused (${status}): ${detail ?? (body.trim() || "no reason given")}`;
 }
 
 /** A refusal in the Console's own shape, so the page reads it like any other. */

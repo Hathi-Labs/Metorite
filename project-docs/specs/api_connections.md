@@ -5,7 +5,7 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 
 - **API-1 is built (task 3787).** The template grammar, the validator, the
   one builder and the Zoho Books template. It declares the flag
-  `API_CONNECTIONS_ORGS`, and the flag is empty.
+  `API_CONNECTIONS_ORGS`. Production holds `*` (owner, 2026-12-01).
 - **API-2 is built dark (task 3788).** The connect flow of Zoho Books (§2.11).
 - **API-3 is built dark (task 3789).** The four gateway routes of §2.3 in
   `routes/api_connections.py`, behind `API_CONNECTIONS_ORGS`. The write route
@@ -1376,13 +1376,15 @@ hold, each route answers 404 before the feature gate and the permission.
 4. Exchange the code for tokens with the CRM's Zoho client. An API domain that
    is not a host of the template is 400, and the gateway revokes the new token.
 5. Read `GET /books/v3/organizations` through `outbound_guard.request_https`.
-   With no organization, revoke and fail. With one, go on. With several, seal
+   With no organization, revoke and fail. With one, go on. A reconnect has
+   its own rule (FLOW-4, below). With several, seal
    the credential with `store.seal_value`. Keep it in `TenantRedis` for 600
    seconds under the state nonce, and send the admin to the pick.
 6. Run the test read: `list_invoices` with `per_page=1` and the picked
    `organization_id`. A failure writes no row, keeps an older row as it is,
    and revokes the new token. `store.save_credential` always writes
-   `connected`, so the test read runs before the save.
+   `connected`, so the test read runs before the save. FLOW-4 keeps the new
+   token in one case (below).
 7. Save under the advisory lock `api.connect:<org>:api:zoho_books`. Revoke the
    old refresh token after the commit.
 
@@ -1409,19 +1411,63 @@ hold, each route answers 404 before the feature gate and the permission.
    refuses a whole consent for one unknown scope, so each name is copied from
    Zoho's OAuth page (https://www.zoho.com/books/api/v3/oauth/).
 
-**Target: reconnect (FLOW-4, task 5243, not built).** A reconnect is a new
+**Reconnect (FLOW-4, task 5243. Built dark behind
+`API_RECONNECT_ORGS`).** A reconnect is a new
 consent on an org that has a row, connected or disconnected.
 
-| Rule | Today | Target |
+| Rule | Flag off | Flag on |
 |---|---|---|
 | The row | The save updates the one row (AC8, `store.save_credential`) | The same |
-| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py` line 619). No route writes another grant today | Keep the stored grant and each setting of the row. Take the sign-in facts from the new consent |
-| The Zoho organization | Several organizations always open the pick sheet. One organization connects with no check against the old one | When the consent names the stored `organization_id`, pick it with no sheet. Else show the sheet |
+| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py`, `META_GRANT`). No route writes another grant today | Keep the stored grant for the same organization. The grant is the one setting of the row. Another organization gets `admin`. Take each other key from the new consent, the pick or the template |
+| The Zoho organization | Several organizations always open the pick sheet. One organization connects with no check against the old one | See the table below |
 | The test read and the old token | Run before the save, and the old refresh token is revoked after it | The same |
+
+With the flag on, the callback decides with `connect.reconnect_pick`:
+
+| The row | The consent | Result |
+|---|---|---|
+| None, or no valid stored id | One organization | Connects |
+| None, or no valid stored id | Several | The sheet |
+| Its `attention` is not `none` | Holds the stored one | Connects the stored one, with no sheet |
+| It works (`none`) | Several, with the stored one | The sheet. An admin has no other way to change the organization |
+| Any | Does not hold the stored one | The sheet, also with one organization |
+
+- **The check under the lock.** Another admin can save another organization
+  after the callback read the row. The save reads the row again under the
+  lock. When the stored id differs and no person picked, it saves nothing and
+  opens the sheet. A pick by a person needs no such check, and the last one
+  wins, as before.
+- **A failed test read.** With several organizations, the sheet opens and the
+  new token stays, because the admin can have lost the stored one. With one,
+  the connect fails as before.
+- **A disconnect during a consent.** The save connects the row again, as
+  before.
+- **The mark.** With `?pick=`, the status names the stored organization in
+  `previous_organization_id`. The row holds the id only, and no name. The
+  sheet (`pickCopy` in `lib/apiConnect.ts`) marks that organization "In use
+  now" on a row that runs (`none` or `more_access`), else "Used before". When
+  this Zoho account does not have it, the sheet names its id and says how to
+  keep it. When the row needs attention and the sheet still lists it, the test
+  read failed. A short fault at Zoho can cause that, so the sheet offers the
+  same one again first. The gateway sends no reason, so the sheet reads it from
+  the row. A colleague who disconnects in that second makes the reason wrong.
+- **Salesforce and the OAuth MCP servers.** They have no pick, so only the
+  grant rule can apply. No route writes another grant, so nothing changes.
+
+- **Another pending pick of the same admin.** An automatic connect ends it and
+  revokes its token, as a new start does.
+- **⚠️ The order of the flip.** Do not flip the flag before a release holds the
+  marked sheet. Without it, the sheet cannot say that the old organization is
+  not in this account.
+
+**The owner decided (2026-12-27, task 5243).** D256 point 5 says that a
+reconnect picks the same organization. A row that works and a consent with
+several is the one exception: the sheet asks, with the present organization
+marked.
 
 A disconnect keeps `provider_meta` of the row (`store.disconnect`), so the
 stored organization is there for the next consent. Each connect also writes a
-new `consent_id` (`connections/store.py` line 41), so an account approval of
+new `consent_id` (`connections/store.py`, module note), so an account approval of
 Studio asks again (open question FLOW-Q4).
 
 **The console disconnect.** The row id of an API connection is
@@ -1441,17 +1487,20 @@ refresh token at Zoho, then drops the blob (`disconnect_books`).
 | AC6 | Several organizations write no row and one pending entry. A pick of an id outside the list gets 400. The state and the pick each work once | AGENT-SAFE | The `test_ac6_*` cases |
 | AC7 | A failed test read writes no row, keeps an older row as it is, and revokes the new token | AGENT-SAFE | The `test_ac7_*` cases, `test_api_connect_r8.py` |
 | AC8 | On a real database under FORCE RLS, org B cannot see or pick org A's row or pending entry. A reconnect updates the one row | AGENT-SAFE (R8) | `test_api_connect_r8.py` |
+| AC9 | With `API_RECONNECT_ORGS` empty, each consent works as before. With it, each row of the reconnect table holds | AGENT-SAFE | `test_api_connect_reconnect.py` |
+| AC10 | No automatic pick replaces an organization that another admin saved | AGENT-SAFE (R8) | `test_api_connect_reconnect.py`, `test_api_connect_r8.py::test_flow4_*` |
+| AC11 | A disconnect and a reconnect keep the row id, the organization and the grant, in the column and in the sealed blob | AGENT-SAFE (R8) | `test_api_connect_r8.py::test_flow4_*` |
 
 **The owner acts.** These are not part of the done-when list. The first real
 consent against Zoho confirms the scopes and the paths. A value in
-`API_CONNECTIONS_ORGS` on a box is an `enforcement-flip`. Option B is a change
+`API_CONNECTIONS_ORGS` or `API_RECONNECT_ORGS` on a box is an `enforcement-flip`. Option B is a change
 in the Zoho console.
 
 **Verification.**
 
 ```text
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
-uv run pytest -p no:xdist -rs tests/unit/test_api_connect_zoho_books.py tests/unit/test_api_connect_r8.py tests/unit/test_api_no_env_credentials.py tests/unit/test_api_templates.py
+uv run pytest -p no:xdist -rs tests/unit/test_api_connect_zoho_books.py tests/unit/test_api_connect_reconnect.py tests/unit/test_api_connect_r8.py tests/unit/test_api_no_env_credentials.py tests/unit/test_api_templates.py
 cd workbench/control_plane && npx vitest run src/app/api/crm/oauth
 ```
 

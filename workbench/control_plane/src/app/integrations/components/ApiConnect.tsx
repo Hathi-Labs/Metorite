@@ -30,6 +30,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
@@ -43,7 +44,6 @@ import { cardWithApps } from "../lib/connectResult";
 import { appNames, hasUsersList, usersKey } from "../lib/usedBy";
 import { useCachedResource } from "@/lib/useCachedResource";
 import {
-  API_CONNECT_LABEL,
   BOOKS_PROVIDER,
   CUSTOM_API_LINE,
   EMPTY_SALESFORCE_FORM,
@@ -54,8 +54,6 @@ import {
   SALESFORCE_STEPS,
   apiReturn,
   chatLaterLine,
-  apiRowState,
-  approveAgainLine,
   listedApis,
   pickErrorText,
   pickIsOver,
@@ -65,52 +63,51 @@ import {
   salesforceFormError,
   t1Apis,
   withoutApiReturn,
-  type ApiRowState,
   type BooksChoice,
   type BooksStatus,
+  type PickCopy,
   type ResultCard,
   type SalesforceForm,
   type SalesforceStatus,
   type UsedBy,
 } from "../lib/apiConnect";
-import { ConnectionState } from "./ConnectionList";
+import { connectionAct, type AttentionKeys, type ConnectionAct } from "../lib/connectionActs";
+import { viewHref } from "../lib/views";
+import { ActChip } from "./ConnectionList";
 import { productName } from "@/lib/brand";
 
 // ── The row of one T1 API ─────────────────────────────────────────────────
 
 export function ApiConnectorRow({
   connector,
-  state,
+  act,
   busy,
   disabled,
   error,
-  note,
   onConnect,
 }: {
   connector: Connector;
-  state: ApiRowState;
+  /** The one state and act of the connection (`connectionActs.ts`). */
+  act: ConnectionAct;
   busy?: boolean;
   disabled?: boolean;
   error?: string | null;
-  /** API-10a: the step that the row asks for, such as a new approval. */
-  note?: string;
   onConnect: () => void;
 }) {
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3" data-api-connector={connector.id}>
-      <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <Icon name="Plug" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
+        {/* At phone width the button goes under the words, so neither is squeezed. */}
+        <div className="min-w-0 flex-1 basis-56">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-foreground">{connector.label}</span>
-            {state === "not_connected" ? null : (
-              <ConnectionState status={state === "connected" ? "connected" : "needs_reconnect"} />
-            )}
+            {act.chip ? <ActChip chip={act.chip} /> : null}
           </div>
           <p className="break-words text-xs text-muted-foreground">{connector.unlocks}</p>
-          {note ? (
-            <p className="break-words text-xs text-muted-foreground" data-approve-again="">
-              {note}
+          {act.line ? (
+            <p className="break-words text-xs text-muted-foreground" data-act-line="">
+              {act.line}
             </p>
           ) : null}
           {chatLaterLine(connector) ? (
@@ -120,15 +117,15 @@ export function ApiConnectorRow({
           ) : null}
         </div>
         <Button
-          variant={state === "connected" ? "secondary" : "primary"}
+          variant={act.kind === "manage" ? "secondary" : "primary"}
           size="sm"
-          icon={state === "connected" ? "RefreshCw" : "LogIn"}
+          icon={act.icon}
           loading={busy}
           disabled={disabled}
           onClick={onConnect}
-          data-api-connect={state}
+          data-api-connect={act.kind}
         >
-          {API_CONNECT_LABEL[state]}
+          {act.label}
         </Button>
       </div>
       {error ? (
@@ -163,6 +160,7 @@ export function ConnectApiBody({
   error,
   errorFor = BOOKS_PROVIDER,
   onConnect,
+  onManage,
   onCustom,
 }: {
   apis: readonly Connector[];
@@ -178,10 +176,15 @@ export function ConnectApiBody({
    */
   errorFor?: string;
   onConnect: (id: string) => void;
+  /** Go to the connections list. A live connection asks for no sign-in. */
+  onManage: () => void;
   onCustom: () => void;
 }) {
-  const rowState = (id: string): ApiRowState =>
-    id === BOOKS_PROVIDER ? apiRowState(status) : id === SALESFORCE_PROVIDER ? apiRowState(salesforce) : "not_connected";
+  const none: AttentionKeys = { attention: "none" };
+  const actOf = (c: Connector): ConnectionAct => {
+    const found = c.id === BOOKS_PROVIDER ? status : c.id === SALESFORCE_PROVIDER ? salesforce : null;
+    return (found && connectionAct(found, c.label, found.status !== null)) ?? connectionAct(none, c.label, false)!;
+  };
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -192,21 +195,20 @@ export function ConnectApiBody({
         <p>{CONNECT_ADMINS_NOTE}</p>
       </div>
       <ul className="flex flex-col gap-2" aria-label={`APIs that ${productName()} connects`}>
-        {listedApis(apis, salesforce).map((c) => (
+        {listedApis(apis, salesforce).map((c) => {
+          const act = actOf(c);
+          return (
           <ApiConnectorRow
             key={c.id}
             connector={c}
-            state={rowState(c.id)}
+            act={act}
             busy={busyId === c.id}
             disabled={busyId !== null && busyId !== c.id}
             error={busyId === null && c.id === errorFor ? error : null}
-            note={approveAgainLine(
-              c.id === BOOKS_PROVIDER ? status : c.id === SALESFORCE_PROVIDER ? salesforce : null,
-              c.label,
-            )}
-            onConnect={() => onConnect(c.id)}
+            onConnect={() => (act.kind === "manage" ? onManage() : onConnect(c.id))}
           />
-        ))}
+          );
+        })}
       </ul>
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <p className="text-xs text-muted-foreground">{CUSTOM_API_LINE}</p>
@@ -461,6 +463,10 @@ export function ConnectApiModal({
           busyId={busyId}
           error={error}
           onConnect={(id) => void connect(id)}
+          onManage={() => {
+            router.push(viewHref("connections", {}, true));
+            onClose();
+          }}
           onCustom={onCustom}
         />
       )}
@@ -472,6 +478,7 @@ export function ConnectApiModal({
 
 export function BooksPickBody({
   choices,
+  copy,
   pickingId,
   error,
   over,
@@ -480,6 +487,8 @@ export function BooksPickBody({
   onStartAgain,
 }: {
   choices: readonly BooksChoice[];
+  /** The words of the sheet, and the mark of the organization used before (`pickCopy`). */
+  copy: PickCopy;
   pickingId: string | null;
   error: string | null;
   /** True when the pick cannot go on, so the sheet offers a new connect. */
@@ -491,9 +500,13 @@ export function BooksPickBody({
 }) {
   return (
     <div className="flex flex-col gap-3 p-4">
-      <p className="text-xs text-muted-foreground">
-        Your Zoho account has {choices.length} Zoho Books organizations. Pick the one that the chat reads.
-      </p>
+      <p className="text-xs text-muted-foreground">{copy.line}</p>
+      {/* A refused pick has its own line and step, so the note goes. */}
+      {copy.note && !over ? (
+        <p className="break-words rounded-lg bg-secondary px-3 py-2 text-xs text-foreground" data-books-previous="">
+          {copy.note}
+        </p>
+      ) : null}
       <ul className="flex flex-col gap-2" aria-label="Zoho Books organizations">
         {choices.map((c) => (
           <li
@@ -503,7 +516,10 @@ export function BooksPickBody({
           >
             <Icon name="Building2" className="h-4 w-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
-              <div className="break-words text-sm text-foreground">{c.name}</div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 break-words text-sm text-foreground">{c.name}</span>
+                {copy.marked === c.id ? <Badge size="md">{copy.markLabel}</Badge> : null}
+              </div>
               <div className="text-[11px] text-muted-foreground">Organization ID {c.id}</div>
             </div>
             <Button
@@ -646,7 +662,7 @@ export function ApiConnectReturn({
   const { isMobile } = useViewMode();
   const ret = apiReturn(searchParams);
   const handled = useRef<string | null>(null);
-  const [pick, setPick] = useState<{ handle: string; choices: BooksChoice[] } | null>(null);
+  const [pick, setPick] = useState<{ handle: string; choices: BooksChoice[]; copy: PickCopy } | null>(null);
   const [pickingId, setPickingId] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [pickOver, setPickOver] = useState(false);
@@ -663,6 +679,7 @@ export function ApiConnectReturn({
     if (!ret || key === null || handled.current === key) return;
     handled.current = key;
     let live = true;
+    let done = false;
     void (async () => {
       let status: BooksStatus | SalesforceStatus | null = null;
       try {
@@ -676,11 +693,12 @@ export function ApiConnectReturn({
         status = null;
       }
       if (!live) return;
+      done = true;
       // `returnDecision` holds every rule. A null status (the route is dark,
       // or this member may not manage it) does nothing at all.
       const next = returnDecision(ret, status);
       if (next.kind === "pick" && ret.kind === "pick") {
-        setPick({ handle: ret.pick, choices: next.choices });
+        setPick({ handle: ret.pick, choices: next.choices, copy: next.copy });
         return;
       }
       if (next.kind === "card") {
@@ -693,6 +711,9 @@ export function ApiConnectReturn({
     })();
     return () => {
       live = false;
+      // A cleanup before the answer drops that answer, so the next run reads
+      // again. React runs each effect twice in development.
+      if (!done) handled.current = null;
     };
     // `clear` and `toast` change on each render. The key holds the one return.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -770,6 +791,7 @@ export function ApiConnectReturn({
         >
           <BooksPickBody
             choices={pick.choices}
+            copy={pick.copy}
             pickingId={pickingId}
             error={pickError}
             over={pickOver}

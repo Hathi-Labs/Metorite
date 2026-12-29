@@ -22,6 +22,8 @@ Mutations (R7), each red, then restored:
 * M7. ``_execute_run`` drops ``_inside_run_scope``.
 * M8. ``_start`` drops ``expected_version``.
 * M9. ``answer_egress`` leaves the facts out of the stored card text.
+* M10. ``_input_rows`` writes a list of mappings as one JSON row (the contact list).
+* M11. ``answer_egress`` compares the repeat without the facts (task 6852).
 
 Run::
 
@@ -244,6 +246,34 @@ def test_a_name_or_a_value_forges_no_line_of_the_card(live: _Live) -> None:
     assert "\n" not in card["title"]
 
 
+def test_a_list_of_contacts_shows_each_person(live: _Live) -> None:
+    """A short input with a list of contacts asks as any input. Each recipient has
+    a line of its own, so no place in the input hides one or refuses the run."""
+    people = {"contacts": [{"name": "Kim", "email": "kim@else.test"},
+                           {"name": "Lee", "phone": "+91 1", "tags": ["a", "b"]}, "all", {}],
+              "a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"to": "deep@else.test"}}}}}}}}}
+    _out, (card,) = _chat(payload=json.dumps(people))
+    assert card["context"].split("\n")[3:-1] == [
+        "- a.b.c.d.e.f.g.h.to: deep@else.test",
+        "- contacts[1].email: kim@else.test", "- contacts[1].name: Kim",
+        "- contacts[2].phone: +91 1", "- contacts[2].name: Lee",
+        '- contacts[2].tags: ["a", "b"]', "- contacts[3]: all", "- contacts[4]: {}"]
+    assert len(live.started) == 1
+
+
+def test_a_name_fakes_no_place_in_a_list(live: _Live) -> None:
+    """``a[1].email`` as the NAME of a field shows in quotes, so it never reads as
+    the first item of ``a``. An input past 32 levels asks nothing."""
+    _out, (card,) = _chat(payload=json.dumps({"a[1].email": "x", "a": [{"email": "y"}]}))
+    assert card["context"].split("\n")[3:-1] == ["- a[1].email: y", '- "a[1].email": x']
+    deep: Any = {"to": "kim@else.test"}
+    for _ in range(40):
+        deep = {"a": deep}
+    live.started.clear()
+    out, cards = _chat(payload=json.dumps(deep))
+    assert out == workflow_tools.INPUT_TOO_LONG and cards == [] and live.started == []
+
+
 # ── 2. Every other end of the card starts nothing ────────────────────────────
 
 
@@ -432,6 +462,25 @@ async def test_one_confirm_on_whatsapp_starts_one_run(env: _Env, live: _Live, ma
     await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
     assert len(live.started) == 1 and live.started[0]["ref"] == WF_ID
     assert len(env.prov.buttons) == 1, "a second Confirm for one run"
+
+
+@pytest.mark.parametrize("mark", [False, True], ids=["clear", "marked"])
+async def test_the_confirmed_call_a_second_time_starts_no_second_run(
+    env: _Env, live: _Live, mark: bool,
+) -> None:
+    """Task 6852: one Confirm starts one run, also when the model makes the call
+    twice. The second call waits for a new Confirm, whose summary says that the
+    run already started. Mutation: leave the facts out of ``repeat`` -> red."""
+    env.world.agent = agent = _RunAgent(mark=mark)
+    await _post_and_run(_message("Run lead intake"))
+    (row,) = env.acts.rows.values()
+    agent.outputs.clear()
+    agent.calls = [dict(row["arguments"])] * 3
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert len(live.started) == 1
+    assert agent.outputs[1:] == [wacts.EGRESS_REPEAT_PARKED_TEXT] * 2
+    assert len(env.prov.buttons) == 2
+    assert any(wacts.EGRESS_REPEAT_NOTE in t for t in _texts(env))
 
 
 async def test_a_publish_before_the_confirm_asks_again(env: _Env, live: _Live) -> None:

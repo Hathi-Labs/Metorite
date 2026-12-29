@@ -1,4 +1,4 @@
-"""The operator door — six acts on the tenant plane, all staff-only.
+"""The operator door — seven acts on the tenant plane, all staff-only.
 
 1. **Organization purge (CP-2g).** ``DELETE /internal/operator/organizations/
    {slug}`` destroys every tenant-plane row an organization owns. Since WS-17
@@ -37,6 +37,17 @@
    ``resolve_assignable_roles`` and ``set_roles``, the seam of
    ``PUT /admin/members/{email}/roles``. The act is OPT-IN: an unset
    ``GATEWAY_OPERATOR_ACTS`` does not allow it, so Metorite does not change.
+
+7. **Create a company (SGN-8, task 6621).** ``POST /internal/operator/
+   organizations/{slug}/provision`` makes the company of ONE Console org, with
+   its owner, through ``acb_auth.console_resolve.create_placed_org``. The
+   bootstrap sweep uses the same function. The name and the owner come from
+   the Console and never from the caller. The act is OPT-IN too.
+
+**The ticket (OPC-ID-6, task 6975, dark).** Each act can name its person. With
+``GATEWAY_OPERATOR_TICKET`` on, each of the seven writes also needs a ticket in
+``X-Operator-Ticket``, which the Console made for one named person and one act.
+The two reads and the two checks need none.
 
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
@@ -84,6 +95,7 @@ import os
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, Any
 
@@ -93,8 +105,21 @@ from acb_auth.access import (
     mirror_membership_status,
     purge_identity_shadow,
 )
+from acb_auth.console_resolve import (
+    ConsoleProvisionUnavailable,
+    ConsoleTicketUnavailable,
+    create_placed_org,
+    placed_org,
+    redeem_ticket_on_console,
+)
 from acb_auth.org_aliases import console_org_aliases
 from acb_common import get_logger
+from acb_common.provisioning import (
+    AlreadyProvisioned,
+    OwnerBelongsElsewhere,
+    SlugOwnedByAnother,
+    provision_local_organization,
+)
 from fastapi import APIRouter, Header, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
@@ -158,6 +183,20 @@ class OrganizationRename(BaseModel):
     name: str
 
 
+class ProvisionCheck(BaseModel):
+    """The body of the CHECK mode of the provision door (SGN-8).
+
+    The Console org does not exist yet at the check, so the caller must say the
+    name and the owner that the create will send there. The WRITE takes no
+    body: it reads both from the Console. Extra fields are refused (422).
+    """
+
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(min_length=1, max_length=500)
+    owner_email: str = Field(min_length=3, max_length=254)
+
+
 class FormLink(BaseModel):
     """The body of the find door: the public link of a form, or its token."""
 
@@ -187,15 +226,16 @@ _LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 #: ``purge`` out of the list.
 OPERATOR_ACTS = frozenset(
     {"purge", "rename", "form_find", "form_read", "form_close", "member_add",
-     "member_remove", "member_make_owner"}
+     "member_remove", "member_make_owner", "organization_provision"}
 )
 
 #: The acts that only an explicit ``GATEWAY_OPERATOR_ACTS`` entry allows
 #: (task 6438). An unset or blank list keeps them OFF. ``member_make_owner``
 #: gives a person the tenant ``owner`` role, and before this act no operator
 #: door could give a role. So a deployment that did not name it keeps the
-#: doors it had.
-OPT_IN_ACTS = frozenset({"member_make_owner"})
+#: doors it had. ``organization_provision`` (SGN-8) makes a company with its
+#: owner, so the same rule holds for it.
+OPT_IN_ACTS = frozenset({"member_make_owner", "organization_provision"})
 
 
 def _operator_act_enabled(act: str) -> bool:
@@ -301,6 +341,94 @@ async def plan_org_teardown(db: Any, org_id: str) -> list[TeardownPlan]:
     return plans
 
 
+#: The ticket of an act (OPC-ID-6, ``operator_signin_and_record.md`` §4.3).
+TicketHeader = Annotated[str | None, Header(alias="X-Operator-Ticket")]
+
+
+#: The words of a refusal. The console app shows them to the operator.
+_TICKET_REFUSED = {
+    403: "The app did not accept the permission of this act. Nothing was changed.",
+    503: "The app could not check the permission of this act. Nothing was changed.",
+}
+
+
+@dataclass(frozen=True)
+class _Ticket:
+    """What the Console said about a ticket that it accepted."""
+
+    #: The id of the ticket at the Console. It opens nothing.
+    record: str
+    #: The person, or ``breakglass``. For our own logs. The company never reads it.
+    actor: str
+
+
+def _ticket_mode() -> str:
+    """``GATEWAY_OPERATOR_TICKET``, read for each request: off, report or require.
+
+    A word that is none of the three is a 503. It must not read as ``off``: the
+    person who set it believes that the door is closed.
+    """
+    mode = os.environ.get("GATEWAY_OPERATOR_TICKET", "").strip().lower() or "off"
+    if mode not in ("off", "report", "require"):
+        raise HTTPException(
+            status_code=503, detail="GATEWAY_OPERATOR_TICKET holds an unknown value")
+    return mode
+
+
+async def _redeem(
+    presented: str | None, act: str, slug: str, target: str, value: str
+) -> tuple[_Ticket | None, int, str]:
+    """``(ticket, status, reason)``. With no ticket, the status is the refusal of
+    ``require``: 403 for a bad ticket, and 503 when this box could not ask."""
+    if not (presented or "").strip():
+        return None, 403, "ticket_missing"
+    try:
+        status, body = await redeem_ticket_on_console(
+            ticket=str(presented).strip(), org_slug=slug.strip(), act=act,
+            target=target, value=value)
+    except ConsoleTicketUnavailable:
+        return None, 503, "ticket_no_answer"
+    if status == 200 and body.get("record") and body.get("actor"):
+        return _Ticket(str(body["record"]), str(body["actor"])), 200, ""
+    detail = body.get("detail")
+    if status == 403 and isinstance(detail, dict) and detail.get("reason"):
+        return None, 403, str(detail["reason"])
+    if status == 403:
+        # The key of this box lacks `door_redeem`. No new ticket can repair that.
+        return None, 503, "ticket_no_capability"
+    if status == 422:
+        return None, 403, "ticket_not_valid"
+    return None, 503, "ticket_no_answer"
+
+
+async def _take_ticket(
+    presented: str | None, act: str, slug: str, *, target: str = "", value: str = ""
+) -> _Ticket | None:
+    """Use the ticket of a WRITE, before the write. ``None`` means no ticket.
+
+    ``off`` asks nothing and logs nothing. ``report`` logs each act that has no
+    good ticket, with its reason, and lets it go on. ``require`` refuses it.
+    Fence: ``tests/unit/test_operator_door_ticket.py``.
+    """
+    mode = _ticket_mode()
+    if mode == "off":
+        return None
+    ticket, status, reason = await _redeem(presented, act, slug, target, value)
+    if ticket is not None:
+        _log.info("operator_ticket_used", act=act, slug=slug, record=ticket.record)
+        return ticket
+    _log.warning("operator_ticket_refused", act=act, slug=slug, reason=reason, mode=mode)
+    if mode == "require":
+        raise HTTPException(status_code=status, detail={
+            "reason": reason, "message": _TICKET_REFUSED[status]})
+    return None
+
+
+def _record_of(ticket: _Ticket | None) -> dict[str, str]:
+    """The id for the audit entry of the company. It names no person of ours."""
+    return {} if ticket is None else {"operator_record": ticket.record}
+
+
 @router.delete("/organizations/{slug}")
 async def purge_organization(
     slug: str,
@@ -308,6 +436,7 @@ async def purge_organization(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Destroy every tenant-plane row the organization owns.
 
@@ -326,13 +455,21 @@ async def purge_organization(
     filters and rules, the Google grant, the Graph subscription and the Redis
     keys. The door waits ``TEARDOWN_WAIT_S`` at most, and the receipt carries
     the ``mailboxes`` counts. The plans never reach the receipt.
+
+    **The files of the WhatsApp groups (FILES-1a, team_chats.md §7.15.4).** Their
+    rows went with the org. LAST, after the teardown, the door deletes their
+    objects, for ``PURGE_WAIT_S`` at most. The receipt carries the ``files``
+    count, and ``complete`` is false when objects may stay.
     """
+    from gateway.routes.team_chats.group_files import purge_objects
+
     _require_operator_token(x_operator_token, "purge")
     if confirm != slug:
         raise HTTPException(
             status_code=400,
             detail="confirm must equal the organization slug, verbatim",
         )
+    await _take_ticket(x_operator_ticket, "purge", slug)
 
     from acb_auth.offboard import purge_tenant_organization
 
@@ -355,6 +492,8 @@ async def purge_organization(
     org_id = receipt.get("organization_id")
     if not plans or not org_id:
         receipt["mailboxes"] = TeardownCounts().model_dump()
+        if org_id:
+            receipt["files"] = await purge_objects(org_id)
         return receipt
     # EM-G11f1c (email_app_master_plan.md §12.3.13.9.2): the same teardown as
     # the member purge, after the commit. It goes LAST, after the log line,
@@ -366,6 +505,7 @@ async def purge_organization(
         org_id, plans, open_session=partial(_tenant_session, org_id),
         stop_loops=True, bump_owners=False)
     receipt["mailboxes"] = mailboxes.model_dump()
+    receipt["files"] = await purge_objects(org_id)
     return receipt
 
 
@@ -376,6 +516,7 @@ async def rename_organization(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Set one organization's display name (CP-8, owner request, 2026-10-27).
 
@@ -399,6 +540,8 @@ async def rename_organization(
     """
     _require_operator_token(x_operator_token, "rename")
     name = clean_display_name(body.name)
+    # The ticket binds the name as the operator sent it, before the clean-up.
+    ticket = await _take_ticket(x_operator_ticket, "rename", slug, value=body.name)
 
     from acb_auth.offboard import organization_id_for_slug
 
@@ -416,7 +559,8 @@ async def rename_organization(
     _log.info("operator_org_renamed", slug=row["slug"], organization_id=org_id)
     # Task 2221: the door binds no tenant, so it names the org it wrote.
     record_admin_change(_OPERATOR_ACTOR, "org.renamed", f"org:{row['slug']}",
-                        organization_id=org_id, display_name=name, via="operator")
+                        organization_id=org_id, display_name=name, via="operator",
+                        **_record_of(ticket))
     return {"slug": row["slug"], "organization_id": row["id"],
             "display_name": row["display_name"]}
 
@@ -497,6 +641,7 @@ async def close_public_form(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Take ONE form off the public host for good (task 5900).
 
@@ -514,7 +659,10 @@ async def close_public_form(
     reason = forms.clean_reason(body.reason)
     if reason is None:
         raise HTTPException(status_code=422, detail="Say why, in a few words. The company reads it.")
-    staff = " ".join(body.staff.split())
+    ticket = await _take_ticket(
+        x_operator_ticket, "form_close", slug, target=str(form_id), value=body.reason)
+    # With a ticket, the name comes from the Console and never from the request.
+    staff = ticket.actor if ticket else " ".join(body.staff.split())
     org_id = await _form_org(slug)
     # The Change history reads the bound tenant, and this door binds none.
     bound = bind_tenant(org_id)
@@ -529,7 +677,8 @@ async def close_public_form(
         _log.warning("operator_form_closed", slug=slug, organization_id=org_id,
                      form_id=str(form_id), reason=reason, staff=staff)
         record_admin_change(_OPERATOR_ACTOR, "crm.form_taken_down", f"form:{form_id}",
-                            organization_id=org_id, reason=reason, staff=staff, via="operator")
+                            organization_id=org_id, reason=reason, staff=staff, via="operator",
+                            **_record_of(ticket))
     return {"slug": slug.strip(), "organization_id": org_id, **done}
 
 
@@ -585,6 +734,7 @@ async def add_organization_member(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Make one person an ACTIVE member of one organization (task 6348).
 
@@ -626,6 +776,8 @@ async def add_organization_member(
     email = (body.email or "").strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="A valid email is required.")
+    ticket = await _take_ticket(
+        x_operator_ticket, "member_add", slug, target=email, value=body.display_name)
 
     # Task 6417: a Console slug that this deployment aliases to a tenant org
     # finds that org. With no alias, the exact slug lookup, as before.
@@ -680,7 +832,8 @@ async def add_organization_member(
                  status=member["status"], created=existing is None)
     record_admin_change(_OPERATOR_ACTOR, "org.member_added", f"user:{member['email']}",
                         organization_id=org_id, roles=roles,
-                        status=member["status"], via="operator")
+                        status=member["status"], via="operator",
+                        **_record_of(ticket))
     return {"email": member["email"], "created": existing is None,
             "status": member["status"], "roles": roles}
 
@@ -694,6 +847,7 @@ async def remove_organization_member(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Remove or purge one member of one organization (owner request, 2026-10-15).
 
@@ -737,6 +891,8 @@ async def remove_organization_member(
             status_code=400,
             detail=f"mode must be one of {list(_MEMBER_MODES)}",
         )
+    ticket = await _take_ticket(
+        x_operator_ticket, "member_remove", slug, target=email, value=mode)
 
     # Whitespace-trim ONLY, never case-fold: the org purge's rule, and its
     # reason (a mixed-case slug must not read as absent). Task 6417: a Console
@@ -769,7 +925,8 @@ async def remove_organization_member(
         record_admin_change(_OPERATOR_ACTOR, "org.member_removed",
                             f"user:{member['email']}", organization_id=org_id,
                             tree="sealed",
-                            tree_projects=tree_projects, via="operator")
+                            tree_projects=tree_projects, via="operator",
+                            **_record_of(ticket))
         return {"status": "removed", "email": member["email"],
                 "tree_projects": tree_projects}
 
@@ -810,6 +967,7 @@ async def make_organization_owner(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Add the ``owner`` role to one member of one organization (task 6438).
 
@@ -851,6 +1009,9 @@ async def make_organization_owner(
     addr = (email or "").strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="A valid email is required.")
+    # The check writes nothing, so it needs no ticket.
+    ticket = None if check else await _take_ticket(
+        x_operator_ticket, "member_make_owner", slug, target=addr)
 
     org_id = await _member_door_org_id(slug)
     if org_id is None:
@@ -895,6 +1056,234 @@ async def make_organization_owner(
                  roles=roles)
     record_admin_change(_OPERATOR_ACTOR, "org.member_made_owner",
                         f"user:{member['email']}", organization_id=org_id,
-                        roles=roles, previous_roles=before, via="operator")
+                        roles=roles, previous_roles=before, via="operator",
+                        **_record_of(ticket))
     return {"email": member["email"], "changed": True,
             "status": member["status"], "roles": roles}
+
+
+# ── Create the company of a Console org (SGN-8, task 6621) ──────────────────
+
+#: The one sentence for an address with a row in another company. It names no
+#: company: the operator of this door is not a member of that one.
+_BELONGS_ELSEWHERE = "This address already belongs to another company."
+
+
+def _provision_refused(reason: str, message: str) -> HTTPException:
+    """A 409 of the provision door. Nothing was changed on this plane."""
+    return HTTPException(status_code=409, detail={"reason": reason, "message": message})
+
+
+def _provision_unavailable(slug: str, stage: str, exc: Exception) -> HTTPException:
+    """A 503 of the provision door: a read or a write gave no answer.
+
+    ⚠️ The log names the TYPE of the fault and never its text. The text of a
+    provisioning error can hold the address and the id of another company.
+    """
+    _log.error("operator_provision_unavailable", slug=slug, stage=stage,
+               error=type(exc).__name__)
+    return HTTPException(
+        status_code=503,
+        detail={
+            "reason": "unavailable",
+            "message": "The app could not read or write what it needs. Try again.",
+        },
+    )
+
+
+def _refuse_slug_conflict(exc: Exception) -> HTTPException:
+    if isinstance(exc, OwnerBelongsElsewhere):
+        return _provision_refused("owner_belongs_elsewhere", _BELONGS_ELSEWHERE)
+    return _provision_refused(
+        "slug_owned_by_another",
+        "Another company in the app uses this short ID, and this address is not "
+        "its owner. Nothing was changed in the app.",
+    )
+
+
+async def _existing_org_of(slug: str, owner_email: str) -> str | None:
+    """The tenant org that holds *slug*, or None. 409 when it is not this owner's.
+
+    A company that exists is never written here. The create SQL sets a removed
+    or a suspended owner back to ``active``, and an admin of the company made
+    that decision. A slug can also name a company of ANOTHER person that signed
+    up by itself. So the owner that the Console names must be an ACTIVE owner
+    here, and any other state is a 409 that says so.
+    """
+    from acb_auth.offboard import organization_id_for_slug
+
+    org_id = await organization_id_for_slug(slug)
+    if org_id is None:
+        return None
+    async with _tenant_session(org_id) as db:
+        member = await find_member(db, org_id, owner_email)
+        roles = [] if member is None else await roles_for_user(db, member["id"])
+    if member is None or _OWNER_ROLE not in roles:
+        raise _refuse_slug_conflict(SlugOwnedByAnother())
+    if member["status"] != "active":
+        raise _provision_refused(
+            f"owner_{member['status']}",
+            f"The company exists in the app, and its owner is {member['status']} "
+            "there. Nothing was changed in the app.",
+        )
+    return org_id
+
+
+async def _check_provision(slug: str, org: dict[str, Any] | None,
+                           body: ProvisionCheck) -> dict[str, Any]:
+    """The check mode: would the create be refused? It writes nothing.
+
+    The dry run is the create itself, rolled back. A read of the member table
+    is not enough: ``access.membership_of`` fails open, and row security hides
+    the row of another company from every other read.
+    """
+    owner = body.owner_email.strip()
+    if "@" not in owner:
+        raise HTTPException(status_code=400, detail="A valid owner email is required.")
+    if org is not None and org.get("provisionable") is not True:
+        raise _not_provisionable()
+    # The write makes the company for the owner of the ROSTER. An org can hold
+    # two owners, and the roster names the first one. So a typed second owner
+    # stops here: the write would seat the first one, and the form would name
+    # the second.
+    named = str((org or {}).get("owner_email") or "").strip()
+    if named and named.lower() != owner.lower():
+        raise _provision_refused(
+            "owner_is_another",
+            "The billing registry names another owner for this customer. Open "
+            "the customer to see its owner, and use that address.",
+        )
+    existing = await _existing_org_of(slug, owner)
+    if existing is None:
+        await provision_local_organization(
+            slug, body.name.strip() or None, owner_email=owner, dry_run=True)
+    return {"slug": slug, "eligible": True, "exists": existing is not None}
+
+
+def _not_provisionable() -> HTTPException:
+    """The Console's own verdict, as a boolean. This service never reads the
+    lifecycle word behind it (``customer_console.md`` §6(d))."""
+    return _provision_refused(
+        "not_provisionable",
+        "The Customer Console does not serve this customer now, so the app makes "
+        "no company for it. Nothing was changed in the app.",
+    )
+
+
+async def _create_company(slug: str, org: dict[str, Any] | None) -> tuple[str, str, bool]:
+    """``(tenant org id, owner, created)`` for the write mode, or a refusal."""
+    if org is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"the Customer Console places no organization {slug!r} on this deployment",
+        )
+    if org.get("provisionable") is not True:
+        raise _not_provisionable()
+    owner = str(org.get("owner_email") or "").strip()
+    if not owner:
+        raise _provision_refused(
+            "no_owner",
+            "The Customer Console names no owner for this organization. Nothing "
+            "was changed in the app.",
+        )
+    existing = await _existing_org_of(slug, owner)
+    if existing is not None:
+        return existing, owner, False
+    try:
+        return await create_placed_org({**org, "slug": slug}), owner, True
+    except AlreadyProvisioned:
+        # The sweep, or a second press, won the race after the read above.
+        existing = await _existing_org_of(slug, owner)
+        if existing is None:
+            raise
+        return existing, owner, False
+
+
+@router.post("/organizations/{slug}/provision")
+async def provision_company(
+    slug: str,
+    check: bool = False,
+    body: ProvisionCheck | None = None,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+    x_operator_ticket: TicketHeader = None,
+) -> dict[str, Any]:
+    """Make the company of ONE Console org on this deployment (SGN-8, task 6621).
+
+    The operator console calls it after ``POST /orgs/provision`` wrote the
+    Console plane. Before this door, only the bootstrap sweep made the company,
+    and on 2026-12-23 it was off: the owner signed in to nothing (task 6592).
+    The sweep stays as the repair, and both call ``create_placed_org``.
+
+    **It takes no body.** The name and the owner come from the Console, through
+    this deployment's own key (``POST /registry/orgs``). So the caller of this
+    door names no person and no tenant (R11). It makes one slug, and it never
+    sweeps the others.
+
+    **The answers, in this order.**
+
+    * 503 for an unset operator token, 401 for a wrong one, 403 when
+      ``GATEWAY_OPERATOR_ACTS`` does not name ``organization_provision``. An
+      unset list keeps this act OFF (``OPT_IN_ACTS``).
+    * 409 for a slug with an alias: the alias already names its company.
+    * 503 when the Console is not wired or gave no answer.
+    * 404 when the Console places no such organization on this deployment.
+    * 409 when the Console does not serve it, or names no owner.
+    * 200 ``created: false`` when the company exists and the owner of the
+      Console is an active owner of it. Nothing is written.
+    * 409 when the company exists and that is not so.
+    * 409 when the owner has a row in another company. The answer names no
+      company, and the log does not either.
+    * Else 200 ``created: true``, with one audit entry.
+
+    **The check mode** (``?check=true``, with :class:`ProvisionCheck`). The BFF
+    calls it BEFORE the Console write. It runs the same gates and the same SQL
+    and rolls it back, so a refusal here stops the act before either plane
+    changes. It gives no 404 for the roster, because the Console org does not
+    exist yet. It still reads the roster, so a deployment key without the
+    ``provision`` capability stops the act too. When the roster names an owner,
+    the typed address must be that owner, or the answer is 409. A fault is a 503 and never an
+    "eligible".
+    """
+    _require_operator_token(x_operator_token, "organization_provision")
+    if check is (body is None):
+        raise HTTPException(
+            status_code=422,
+            detail="the check mode needs a body, and the write takes none",
+        )
+    # Whitespace-trim ONLY, never case-fold: the org purge's rule.
+    slug = (slug or "").strip()
+    if slug in _operator_org_aliases():
+        raise _provision_refused(
+            "slug_has_an_alias",
+            "This short ID already points to a company in the app by an alias. "
+            "Nothing was changed in the app.",
+        )
+    ticket = None if check else await _take_ticket(
+        x_operator_ticket, "organization_provision", slug)
+    try:
+        org = await placed_org(slug)
+        if body is not None:
+            return await _check_provision(slug, org, body)
+        org_id, owner, created = await _create_company(slug, org)
+    except HTTPException:
+        raise
+    except (OwnerBelongsElsewhere, SlugOwnedByAnother) as exc:
+        _log.warning("operator_provision_refused", slug=slug, error=type(exc).__name__)
+        # `from None`: the cause holds the other company's id.
+        raise _refuse_slug_conflict(exc) from None
+    except ConsoleProvisionUnavailable as exc:
+        raise _provision_unavailable(slug, "console", exc) from None
+    except Exception as exc:
+        raise _provision_unavailable(slug, "tenant", exc) from None
+
+    # OB-0b: a person who tried to sign in before the company existed has a
+    # refusal in the access cache. Signup drops it at the same point.
+    invalidate_for(owner)
+    if created:
+        _log.warning("operator_org_provisioned", slug=slug, organization_id=org_id)
+        record_admin_change(_OPERATOR_ACTOR, "org.provisioned", f"org:{slug}",
+                            organization_id=org_id, owner=owner, via="operator",
+                            **_record_of(ticket))
+    return {"slug": slug, "organization_id": org_id, "created": created}

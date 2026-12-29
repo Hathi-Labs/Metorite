@@ -534,6 +534,33 @@ async def test_one_run_parks_one_act_and_a_second_card_is_refused() -> None:
         assert run.parked is not None and run.parked.arguments == {"title": "x"}
 
 
+@pytest.mark.parametrize(("listed", "bound", "retired"), [
+    ("org-a", "org-a", True), ("org-a, org-b", "org-b", True), ("*", "org-a", True),
+    ("", "org-a", False), ("org-b", "org-a", False), ("org-a", None, False),
+])
+async def test_a_second_act_says_that_another_change_waits(
+    monkeypatch: pytest.MonkeyPatch, listed: str, bound: str | None, retired: bool,
+) -> None:
+    """RSA-3 row E. The second act of a run reads :data:`BUSY_TEXT`, never "use
+    the web app". A tool that may not park keeps its own answer. When
+    ``SPECIALISTS_RETIRED_ORGS`` does not name the bound tenant, the second act answers
+    as before. Mutation: drop the module test or the flag test of ``busy_line``, or
+    pass it another value than the bound tenant -> red."""
+    from acb_common import db
+    from skill_projects.writes import _not_confirmed
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", listed)
+    monkeypatch.setattr(db, "current_tenant", lambda: bound)
+    said: list[str] = []
+    with ask_tools.refuse_cards(), wui.whatsapp_run("orchestrator", writes=True):
+        for name in ("update_task", "create_task", "create_task", "update_task"):
+            with wacts.tool_call(_named(name), (), {"title": "x"}):
+                await ask_tools.request_confirmation(title="t", detail="d", context="c")
+                said.append(_not_confirmed())
+    assert said[1:3] == [wacts.PARKED_TEXT, wacts.BUSY_TEXT if retired else said[0]]
+    assert said[0] == said[3] and said[0] not in (wacts.PARKED_TEXT, wacts.BUSY_TEXT)
+
+
 async def test_the_yes_answers_one_matching_card_only() -> None:
     card = wacts.card_text("t", "d", "c")
     with wacts.confirming(card) as state:

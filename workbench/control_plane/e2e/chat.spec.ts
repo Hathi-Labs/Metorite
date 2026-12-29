@@ -459,7 +459,7 @@ test.describe("Unified chat interface", () => {
       page.getByText("const nextOwner = 'Asha';", { exact: true }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: /Acme Renewal/i }).click();
+    await page.getByRole("button", { name: "Acme Renewal", exact: true }).click();
 
     await expect(
       page.getByRole("paragraph").filter({ hasText: "Selected: Acme Renewal" }),

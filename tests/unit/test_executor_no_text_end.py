@@ -33,7 +33,10 @@ for the genuine case must stop asserting a cause the code cannot observe.
 """
 from __future__ import annotations
 
+import re
+
 import orchestrator.executor as ex
+from acb_llm.run_errors import run_ref
 
 
 def test_tool_activity_soft_finishes_without_run_error() -> None:
@@ -72,7 +75,9 @@ def test_no_tool_activity_is_a_hard_error() -> None:
     # A code from the run-error vocabulary (acb_llm.run_errors), which the
     # chat maps to member-facing words. It was "NO_OUTPUT" until 2026-10-08.
     assert err["code"] == "model_refused"
-    assert err["ref"] == "r2"
+    # Task 6818: the ref is always 8 hex characters, never a piece of the run id.
+    assert err["ref"] == run_ref("r2")
+    assert re.fullmatch(r"[0-9a-f]{8}", err["ref"])
 
 
 def test_message_ids_are_unique_per_call() -> None:

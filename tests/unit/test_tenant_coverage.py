@@ -649,7 +649,8 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
                                    "team_channel_insight_marks",
                                    "team_channel_forgotten_senders",
                                    "team_chat_wa_devices", "team_chat_wa_links",
-                                   "team_channel_gaps", "team_channel_tags",
+                                   "team_channel_gaps", "team_channel_files",
+                                   "team_channel_file_drops", "team_channel_tags",
                                    "team_channel_answers",
                                    "team_chat_member_matches"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
@@ -1241,7 +1242,7 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_package_logos",
               "studio_app_assets", "studio_data_backups",
               "studio_backup_rows", "studio_backup_files",
-              "studio_migration_rows"],
+              "studio_migration_rows", "studio_record_vectors"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,
@@ -1271,6 +1272,35 @@ def test_the_studio_org_gauge_is_tenant_scoped() -> None:
         encoding="utf-8",
     )
     assert "ALTER TABLE studio_org_usage FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_seat_waiting_table_is_tenant_scoped() -> None:
+    """WS-SGN SGN-7 (``signin_and_joining.md`` §4.5). A row names a member of
+    one organization who waits for a seat. The table may not be exempt, and
+    the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert "seat_waiting" in gen.discover_tables()
+    assert "seat_waiting" not in gen.EXEMPT
+    assert "seat_waiting" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["usage_minute", "usage_day"])
+def test_the_usage_tables_are_tenant_scoped(table: str) -> None:
+    """USG-2 (``operator_usage_analytics.md`` §5). A row names a member of one
+    organization and a module that they used. The table may not be exempt, and
+    the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
 def test_the_goal_record_table_is_tenant_scoped() -> None:

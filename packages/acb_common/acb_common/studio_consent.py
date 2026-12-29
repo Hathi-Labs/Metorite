@@ -77,8 +77,12 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_sensitivity import (
     EVERY,
+    MORE,
+    MORE_ROLES,
     Levels,
+    raw_chat_opened,
     raw_levels,
+    raw_more_roles,
     raw_opened,
     with_levels,
 )
@@ -107,6 +111,10 @@ NO_REACH: dict[str, str] = {
                            "carries the link, and the fields part reads it"),
     "ObjectDef.samples": ("the sample rows of the preview of the Studio IDE (STU-CF-R3). Only the draft "
                           "of the owner shows them. A viewer and the live door never read them"),
+    "ObjectDef.search": ("an object that `shell.search` names, and consent counts that read. A vector only "
+                         "picks ids, and the one reader of the store decides what a member sees"),
+    "SearchDef.fields": "fields that the search of the object already reads",
+    "SearchDef.semantic": "always true",
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -224,7 +232,10 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "notes_of": "none",
         # STU-CF-R3: sample rows for the preview only. No live read or write reads them.
         "samples": "none",
+        # BRAIN-10a: how the search finds a record that `shell.search` opens.
+        "search": "none",
     },
+    "SearchDef": {"fields": "none", "semantic": "none"},
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
         "many": "fields", "options": "none", "to": "fields links", "hot": "fields",
@@ -238,7 +249,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     },
     "RecordDef": {"tabs": "records"},
     # BRAIN-9a: what other apps may read of this app.
-    "ExportDef": {"object": "exports", "fields": "exports"},
+    "ExportDef": {"object": "exports", "fields": "exports", "copy_": "exports"},
     "ActionDef": {"id": "none", "uses": "reads writes sends app_reads", "title": "none",
                   "set": "action_sets"},
     "ViewDef": {
@@ -441,14 +452,21 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
     """BRAIN-9a. ``{object, fields}`` of each export. An item of another shape gives
     its text and the field ``?``, so it still shows and widens (fail closed).
 
+    BRAIN-9c: ``copy`` is true when the entry has the mark, and else the key is absent. So
+    the hash of a consent with no mark stays as it is. A mark of another value, which no
+    publish takes, counts too (fail closed).
+
     SHARE-2a: a field with a level is not here, because no read of an export gives it
     (``studio_manifest.exported_fields``)."""
     levels = raw_levels(m)
     raw = m.get("exports")
     items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
     out: dict[str, set[str]] = {}
+    copies: set[str] = set()
     for item in items:
         name = item.get("object") if isinstance(item, Mapping) else None
+        if isinstance(name, str) and "copy" in item:
+            copies.add(name)
         fields = item.get("fields") if isinstance(item, Mapping) else None
         if (isinstance(name, str) and isinstance(fields, list)
                 and all(isinstance(f, str) for f in fields)):
@@ -458,7 +476,8 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
                 out.setdefault(name, set()).update(given)
         else:
             out.setdefault(_canon(item), set()).add("?")
-    return [{"object": o, "fields": _sorted(f)} for o, f in sorted(out.items())]
+    return [{"object": o, "fields": _sorted(f), **({"copy": True} if o in copies else {})}
+            for o, f in sorted(out.items())]
 
 
 def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -700,12 +719,17 @@ def _needs_by_name(c: dict[str, Any]) -> dict[str, tuple[set[str], set[str], boo
 
 def _export_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     """BRAIN-9a. A new export, a new field of one, and a new read of another app
-    widen. The app is its UUID here, and an install card gives its name."""
+    widen. The app is its UUID here, and an install card gives its name.
+    BRAIN-9c: a new mark and a new field of a marked entry widen too."""
     given = {e["object"]: set(e["fields"]) for e in a.get("exports", ())}
+    kept = {e["object"]: set(e["fields"]) for e in a.get("exports", ()) if e.get("copy")}
     for e in b.get("exports", ()):
         added = set(e["fields"]) - given.get(e["object"], set())
         if added:
             out.append(f"Lets other apps read `{e['object']}`: {', '.join(sorted(added))}.")
+        copied = set(e["fields"]) - kept.get(e["object"], set()) if e.get("copy") else set()
+        if copied:
+            out.append(f"Lets other apps keep a copy of `{e['object']}`: {', '.join(sorted(copied))}.")
     read = {(r["app"], r["object"]): set(r["ops"]) for r in a.get("app_reads", ())}
     for r in b.get("app_reads", ()):
         ops = set(r["ops"]) - read.get((r["app"], r["object"]), set())
@@ -785,6 +809,27 @@ def _viewer_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
         out.append(f"Adds the role `{item}`.")
 
 
+def _writers(manifest: Any) -> dict[str, set[str]]:
+    """The roles that write each object, by its name. A role whose ``write`` this module cannot
+    read is a writer too (fail closed). An object with no ``access`` has none: an install lets
+    only its editors write it (``studio_access.EDITOR``)."""
+    return {o["name"]: {g["role"] for g in _list(o, "access")
+                        if isinstance(g, Mapping) and isinstance(g.get("role"), str)
+                        and g.get("write") not in (None, False)}
+            for o in _list(manifest, "objects")
+            if isinstance(o, Mapping) and isinstance(o.get("name"), str)}
+
+
+def _writer_lines(old: Any, new: Any, out: list[str]) -> None:
+    """Each role that gets the right to write an object of *old* (task 6814), also with the first
+    ``access`` list of the object. A new object has a line for each of its fields. No part of the
+    consent hash holds these lines, because the hash covers the whole list."""
+    before = _writers(old)
+    for name, roles in sorted(_writers(new).items()):
+        out += [f"Lets the role `{role}` change the records of `{name}`."
+                for role in sorted(roles - before.get(name, roles))]
+
+
 def _runtime_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     if _rank(b["kind"]) > _rank(a["kind"]):
         out.append(f"Runs member code: the runtime goes from `{a['kind']}` to `{b['kind']}`.")
@@ -857,6 +902,7 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
     _send_lines(a, b, out)
     _connection_lines(a["connections"], b["connections"], out)
     _viewer_lines(a["viewers"], b["viewers"], out)
+    _writer_lines(old, new, out)
     for item in sorted(set(b["knowledge"]) - set(a["knowledge"])):
         out.append(f"The skill reads the knowledge `{item}`.")
     _hook_lines(a["hooks"], b["hooks"], out)
@@ -871,6 +917,12 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
         for obj, role, key in shown]
     out += [f"Lowers the level of the field `{obj}.{key}` from {was} to {now}."
             for obj, key, was, now in lowered]
+    if raw_more_roles(old, new):
+        out.append(MORE_ROLES)
+    # Task 6886: a role that read the field in the app before, and now in the AI chat too.
+    out += [f"Shows the field `{obj}.{key}` in the AI chat of " + (
+        "a member with more than one role." if role == MORE else f"the role `{role}`.")
+        for obj, role, key in raw_chat_opened(old, new)]
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

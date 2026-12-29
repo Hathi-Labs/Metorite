@@ -8,8 +8,8 @@ the SQL in ``gateway/routes/crm/form_mail.py``, and the helper
 This file runs with no database. The R8 half is
 ``test_crm_thank_you_send_r8.py``.
 
-1. The static fences (R7). The helper calls ``provider_session`` with the
-   owner and never with None. No module outside ``routes/email/transport``
+1. The static fences (R7). The helper loads the mailbox with the owner and
+   never with None. No module outside ``routes/email/transport``
    calls ``send_message`` for the queue. ``main.py`` starts the job with no
    condition, and a tick checks the flag first. The job never reads the
    consent record, and it opens no engine and no ``get_db``.
@@ -74,13 +74,18 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 # ── 1. The static fences ────────────────────────────────────────────────────
 
 
-def test_the_helper_opens_the_session_with_the_owner_and_never_none() -> None:
+def test_the_helper_loads_the_mailbox_with_the_owner_and_never_none() -> None:
+    """EM-T4a-4 slice 4a: the owner goes to the one loader, and the unscoped
+    loader and ``provider_session`` are gone. Mutation: load with
+    ``_provider_for_account_any``, or give None."""
     fn = _func(_SEND, "send_plain_as_owner")
-    calls = _calls(fn, "provider_session")
+    calls = _calls(fn, "_provider_for_account")
     assert len(calls) == 1
-    user = calls[0].args[1]
+    user = calls[0].args[2]
     assert isinstance(user, ast.Name) and user.id == "owner", ast.dump(user)
     assert not any(isinstance(a, ast.Constant) and a.value is None for a in calls[0].args)
+    assert not _calls(fn, "_provider_for_account_any") and not _calls(fn, "provider_session")
+    assert "db" not in {a.arg for a in fn.args.args}, "the caller gives no session"
     sends = _calls(fn, "send_message")
     assert len(sends) == 1
     kw = {k.arg: k.value for k in sends[0].keywords}
@@ -198,7 +203,7 @@ async def test_the_flag_off_gives_zero_provider_calls_and_on_gives_one(monkeypat
     async def ok(org: str, ready: Any) -> None:
         return None
 
-    async def send(db, owner, account, to, subject, body) -> str:
+    async def send(owner, account, to, subject, body) -> str:
         sent.append((owner, to))
         return "m1"
 
@@ -262,9 +267,18 @@ async def test_a_flip_off_during_the_tick_sends_nothing(monkeypatch) -> None:
 
 
 class _Provider:
-    def __init__(self, fail: BaseException | None = None) -> None:
+    def __init__(self, fail: BaseException | None = None,
+                 auth: bool | BaseException = True) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.fail = fail
+        self.fail, self.auth = fail, auth
+
+    async def authenticate(self) -> bool:
+        if isinstance(self.auth, BaseException):
+            raise self.auth
+        return self.auth
+
+    def credentials_dirty(self) -> bool:
+        return False
 
     async def send_message(self, **kw: Any) -> str:
         self.calls.append(kw)
@@ -273,19 +287,24 @@ class _Provider:
         return "provider-id-1"
 
 
-def _session(monkeypatch, provider: _Provider, *, enter: BaseException | None = None,
+def _session(monkeypatch, provider: _Provider, *, load: BaseException | None = None,
              seen: list[Any] | None = None) -> None:
+    """A fake loader behind the real ``signed_in_provider``."""
     from gateway.routes.email.transport import send as transport
 
     @asynccontextmanager
-    async def fake(db, user_email, *, account_id=None, **kw):
-        if seen is not None:
-            seen.append(user_email)
-        if enter is not None:
-            raise enter
-        yield SimpleNamespace(provider=provider)
+    async def session():
+        yield SimpleNamespace()
 
-    monkeypatch.setattr(transport, "provider_session", fake)
+    async def loader(_db, account_id, user_email):
+        if seen is not None:
+            seen.append((account_id, user_email))
+        if load is not None:
+            raise load
+        return provider, None, "owner@shop.test"
+
+    monkeypatch.setattr(transport, "_tenant_session", session)
+    monkeypatch.setattr(transport, "_provider_for_account", loader)
 
 
 async def test_the_helper_sends_plain_text_to_one_address_as_the_owner(monkeypatch) -> None:
@@ -293,14 +312,14 @@ async def test_the_helper_sends_plain_text_to_one_address_as_the_owner(monkeypat
 
     provider, seen = _Provider(), []
     _session(monkeypatch, provider, seen=seen)
-    got = await send_plain_as_owner(object(), "owner@shop.test", "a1", "asha@shop.test",
+    got = await send_plain_as_owner("owner@shop.test", "a1", "asha@shop.test",
                                     "Thanks", "Body")
-    assert got == "provider-id-1" and seen == ["owner@shop.test"]
+    assert got == "provider-id-1" and seen == [("a1", "owner@shop.test")]
     assert provider.calls == [{"to": ["asha@shop.test"], "subject": "Thanks",
                                "body_text": "Body", "body_html": None}]
     for owner in ("", "  ", None):
         with pytest.raises(ValueError):
-            await send_plain_as_owner(object(), owner, "a1", "asha@shop.test", "T", "B")
+            await send_plain_as_owner(owner, "a1", "asha@shop.test", "T", "B")
 
 
 async def test_a_failure_before_the_send_call_is_not_started(monkeypatch) -> None:
@@ -308,14 +327,16 @@ async def test_a_failure_before_the_send_call_is_not_started(monkeypatch) -> Non
     from fastapi import HTTPException
     from gateway.routes.email.transport.send import PlainSendNotStarted, send_plain_as_owner
 
-    for enter, code in ((HTTPException(status_code=401, detail="x"), "sign_in_failed"),
-                        (ProviderSignInUnchecked("gmail", "token", "timeout"), "sign_in_failed"),
-                        (HTTPException(status_code=404, detail="Account not found"),
-                         "mailbox_not_found")):
-        provider = _Provider()
-        _session(monkeypatch, provider, enter=enter)
+    unchecked = ProviderSignInUnchecked("gmail", "token", "timeout")
+    missing = HTTPException(status_code=404, detail="Account not found")
+    for load, auth, code in ((None, False, "sign_in_failed"),
+                             (None, unchecked, "sign_in_failed"),
+                             (OSError("no database"), True, "sign_in_failed"),
+                             (missing, True, "mailbox_not_found")):
+        provider = _Provider(auth=auth)
+        _session(monkeypatch, provider, load=load)
         with pytest.raises(PlainSendNotStarted) as err:
-            await send_plain_as_owner(object(), "o@shop.test", "a1", "asha@shop.test", "T", "B")
+            await send_plain_as_owner("o@shop.test", "a1", "asha@shop.test", "T", "B")
         assert err.value.code == code and provider.calls == []
 
 
@@ -326,7 +347,7 @@ async def test_a_raise_after_the_send_call_starts_goes_up_as_it_is(monkeypatch) 
     provider = _Provider(fail=ProviderDidNotAnswer("gmail", "send"))
     _session(monkeypatch, provider)
     with pytest.raises(ProviderDidNotAnswer):
-        await send_plain_as_owner(object(), "o@shop.test", "a1", "asha@shop.test", "T", "B")
+        await send_plain_as_owner("o@shop.test", "a1", "asha@shop.test", "T", "B")
     assert len(provider.calls) == 1
     assert not issubclass(ProviderDidNotAnswer, PlainSendNotStarted)
 

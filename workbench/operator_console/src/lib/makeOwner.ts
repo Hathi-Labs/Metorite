@@ -2,7 +2,7 @@
 // Task 6438 (AROH-OPS "Make owner").
 //
 // ⚠️ Pure, and safe for a client file to import. It holds no credential. The
-// BFF route `api/operator/members/make-owner` and the roster in `Actions.tsx`
+// BFF route `api/operator/members/make-owner` and the People tab
 // both read it, so the two cannot disagree on a rule or a sentence.
 //
 // The act ADDS an owner. It never demotes or removes anybody. The Console
@@ -31,14 +31,9 @@ export function showMakeOwner(m: MemberRow, brand: BrandKey): boolean {
   return brand === "aroh" && m.role !== "owner" && ELIGIBLE.has(m.status);
 }
 
-/** The question of the confirm step. It names the person and the org,
- *  because at 390px the email column has scrolled out of view. */
-export function makeOwnerPrompt(email: string, slug: string): string {
-  return (
-    `Make ${email} an owner of ${slug}? They get full control of the ` +
-    `company in the app. The owners it has now stay owners.`
-  );
-}
+/** What the act does, in one line of its dialog. */
+export const makeOwnerLine = (slug: string): string =>
+  `Full control of ${slug}. Other owners stay.`;
 
 export type MakeOwnerRequest = { slug: string; email: string };
 

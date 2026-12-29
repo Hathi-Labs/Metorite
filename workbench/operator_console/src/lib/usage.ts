@@ -365,7 +365,9 @@ export interface BreakdownMember extends Omit<BreakdownAgent, "agent"> {
 export interface UsageBreakdown {
   windowDays: number;
   apps: BreakdownApp[];
-  members: BreakdownMember[];
+  /** 🔴 Null: this reader may not see the names, and the Console leaves them out.
+   *  `membersTotal` is a count, so it stays. */
+  members: BreakdownMember[] | null;
   appsTotal: number;
   membersTotal: number;
 }
@@ -391,7 +393,7 @@ const asRow = (r: Record<string, unknown>) => ({
 export function readBreakdown(body: unknown): UsageBreakdown | null {
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
-  if (!Array.isArray(b.apps) || !Array.isArray(b.members)) return null;
+  if (!Array.isArray(b.apps) || !(b.members === null || Array.isArray(b.members))) return null;
   const apps = (b.apps as Record<string, unknown>[]).map((a) => ({
     app: String(a.app ?? ""),
     ...asRow(a),
@@ -399,7 +401,7 @@ export function readBreakdown(body: unknown): UsageBreakdown | null {
       (g) => ({ agent: String(g.agent ?? ""), ...asRow(g) }),
     ),
   }));
-  const members = (b.members as Record<string, unknown>[]).map((m) => ({
+  const members = b.members === null ? null : (b.members as Record<string, unknown>[]).map((m) => ({
     member: String(m.member ?? ""),
     ...asRow(m),
   }));
@@ -410,8 +412,15 @@ export function readBreakdown(body: unknown): UsageBreakdown | null {
     // A Console without the totals is one that never cuts silently for
     // fewer than a page, so the rows shown ARE the total.
     appsTotal: Number(b.appsTotal) || apps.length,
-    membersTotal: Number(b.membersTotal) || members.length,
+    membersTotal: Number(b.membersTotal) || (members?.length ?? 0),
   };
+}
+
+/** "Projects assistant", from `projects-assistant`. */
+export function appWords(slug: string): string {
+  if (slug === "unattributed") return "Not attributed";
+  const w = slug.replace(/[-_]+/g, " ").trim();
+  return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
 /**

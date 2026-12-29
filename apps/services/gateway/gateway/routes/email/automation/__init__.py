@@ -26,6 +26,7 @@ from gateway.routes.email.automation import (
     rule_copy,
     rules,
     runner,
+    send_card,  # noqa: F401 -- imported only so that its routes register (§18.9.2)
     send_later,  # noqa: F401 -- imported only so that its routes register
     senders,
     voice_profile,
@@ -45,4 +46,5 @@ del _mod, _k, _v
 # `insights` (WS-17 EM-T14c) is not flattened. Its names stay in its module.
 # Nor is `reply_card` (EM-CR, email_app_master_plan.md §18), nor
 # `new_mail_card` (§18.10), nor `redraft` (§18.11), nor `send_later` (H-375,
-# §19), nor `held_card` (§21), nor `mark_done` (§6.6).
+# §19), nor `held_card` (§21), nor `mark_done` (§6.6), nor `send_card`
+# (§18.9.2, task 5668).

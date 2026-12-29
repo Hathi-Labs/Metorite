@@ -23,6 +23,7 @@ import GenerativeUINode from "@/components/GenerativeUINode";
 import Tabs from "@/components/Tabs";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioActivity from "@/components/studio/StudioActivity";
+import StudioRecordFiles from "@/components/studio/StudioRecordFiles";
 import StudioDetail, { Value as DetailValue } from "@/components/studio/StudioDetail";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
@@ -31,15 +32,15 @@ import StudioSheet from "@/components/studio/StudioSheet";
 import Button from "@/components/ui/Button";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
-import { labelOf, tableBlock } from "@/lib/studio/blocks";
+import { fileIds, labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { titleFieldOf, titleSlot } from "@/lib/studio/fieldLevel";
-import { type MemberCan, maySet, mayWrite } from "@/lib/studio/memberCan";
+import { titleFieldOf, titleSlot, withheldWord } from "@/lib/studio/fieldLevel";
+import { type MemberCan, hiddenWords, hidesRecords, maySet, mayWrite } from "@/lib/studio/memberCan";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
 import {
-  type RelatedList, activityReads, activityShown, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
+  type RelatedList, activityReads, activityShown, fileCount, fileFields, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
 } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -76,7 +77,7 @@ function useRecordRead(object: ObjectRow, recordId: string, door: StudioDataDoor
   const declared = verbMap(actions)[`object:${object.name}.get`] !== undefined;
   const source = { action: `object:${object.name}.get`, args: { id: recordId } };
   const read = useCachedResource<Row[]>(declared ? sourceKey(door, source) : null, () => door.read(source));
-  return { declared, read, record: read.data?.[0], names: rowsMeta(read.data)?.names };
+  return { declared, read, record: read.data?.[0], names: rowsMeta(read.data)?.names, stored: rowsMeta(read.data)?.files };
 }
 
 function Details({ object, recordId, door, actions, owner, can, onDeleted, targets, declared: objectNames }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "can" | "onDeleted" | "declared"> & { targets: RelationTargets }) {
@@ -119,6 +120,16 @@ function Details({ object, recordId, door, actions, owner, can, onDeleted, targe
       : <RecordsStatus loading={false} error={read.error} onRetry={read.refresh} />;
   }
   return <RecordsStatus loading error={null} onRetry={read.refresh} />;
+}
+
+/** SHARE-1g-2. A related table or a sheet of lines of an object that the member does not see. It makes no read, so it draws no 0. */
+function HiddenList({ title, words }: { title: string; words: string }) {
+  return (
+    <section aria-label={title} className="space-y-2" data-hidden-records>
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <p role="status" className={NOTE}>{words}</p>
+    </section>
+  );
 }
 
 function RelatedTable({ list, recordId, door, actions, owner, can, recordBase, child, targets, declared }: {
@@ -176,7 +187,7 @@ function RelatedTable({ list, recordId, door, actions, owner, can, recordBase, c
 }
 
 function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions">) {
-  const { declared, read, record } = useRecordRead(object, recordId, door, actions);
+  const { declared, read, record, stored } = useRecordRead(object, recordId, door, actions);
   const specs = useMemo(() => fieldSpecs(object), [object]);
   if (!record) {
     return read.error
@@ -189,11 +200,10 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
     <ul className="space-y-2" aria-label="Files">
       {files.map((f) => {
         const raw = record[f.key];
-        const label = fileLabel(raw);
         return (
           <li key={f.key} data-field={f.key} className="rounded-lg border border-border bg-card px-3 py-2">
             <p className="text-xs font-medium text-muted-foreground">{labelOf(f)}</p>
-            {label ? <p className="mt-1 text-xs text-foreground">{label}</p> : <p className={`mt-1 ${NOTE}`}>No file yet</p>}
+            {fileIds(raw).length ? <StudioRecordFiles door={door} object={object.name} record={recordId.toLowerCase()} field={f.key} label={labelOf(f)} value={raw} files={stored} /> : <p className={`mt-1 ${NOTE}`}>{withheldWord(f, raw) ?? "No file yet"}</p>}
           </li>
         );
       })}
@@ -206,6 +216,8 @@ export default function StudioRecord({ object, objects, declared, recordId, door
     const found = activityReads(verbMap(actions), object.name, objects);
     // SHARE-1f-2: a comment sets `on` and `body`, so the box needs both.
     const note = found.notes;
+    // SHARE-1g-2: with no read of the comments, the tab says nothing of them.
+    if (note && hidesRecords({ owner, can }, note.object, objects)) return { ...found, notes: null };
     const may = !note || (["on", "body"].every((k) => maySet({ owner, can }, note.object, k)) && mayWrite({ owner, can }, note.object, "create"));
     return may || !note ? found : { ...found, notes: { ...note, create: false } };
   }, [actions, object.name, objects, owner, can]);
@@ -214,7 +226,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
-  const targets = useMemo(() => relationTargets(objects, actions), [objects, actions]);
+  const targets = useMemo(() => relationTargets(objects, actions, { owner, can }), [objects, actions, owner, can]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
   const { record, names } = useRecordRead(object, recordId, door, actions);
   const title = record ? recordName(detailFields(fieldSpecs(object)), record, names) : null;
@@ -249,7 +261,8 @@ export default function StudioRecord({ object, objects, declared, recordId, door
           <div className="space-y-5">
             {sheets.map((l) => {
               const child = objects.find((o) => o.name === l.child);
-              return child ? (
+              return child && hidesRecords({ owner, can }, child.name, objects) ? <HiddenList key={l.key} title={l.label} words={hiddenWords({ owner, can }, child.name)} />
+              : child ? (
                 <StudioSheet key={l.key} parent={object} lines={l} child={child} recordId={recordId} door={door}
                   actions={actions} owner={owner} can={can} record={record} />
               ) : null;
@@ -259,7 +272,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
         {active === "related" ? (
           lists.length ? (
             <div className="space-y-5">
-              {lists.map((l) => (
+              {lists.map((l) => (hidesRecords({ owner, can }, l.object, objects) ? <HiddenList key={`${l.object}.${l.field}`} title={l.title} words={hiddenWords({ owner, can }, l.object)} /> :
                 <RelatedTable key={`${l.object}.${l.field}`} list={l} recordId={recordId} door={door} actions={actions}
                   owner={owner} can={can} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} declared={declared} />
               ))}

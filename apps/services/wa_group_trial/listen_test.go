@@ -21,7 +21,7 @@ import (
 // pairing, the logout and the one answer are the exceptions: GetQRChannel and
 // Connect pair a device, Logout ends one at WhatsApp (D272), and SendMessage
 // posts the answer of Mira to a message that tagged her (FO-71b part 3). Download gets
-// a voice note that the gateway asked for, and no other file (section 7.11).
+// a voice note or a file that the gateway asked for (sections 7.11 and 7.15).
 var allowed = []string{
 	"AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
 	"Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SendMessage", "SetMediaHTTPClient",

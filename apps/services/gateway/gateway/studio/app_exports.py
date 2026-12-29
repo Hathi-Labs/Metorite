@@ -20,6 +20,8 @@ action door (``routes/studio/invoke.py``) is its one caller for a record.
 * A field that is ``personal`` or ``restricted`` NOW is not exported, also when the
   version of the member exports it (SHARE-2a, :func:`_levels_now`). It holds for the
   owner of A too, because the app B is the reader.
+* A field that the store holds NOW as a relation or a file, or with ``lines``, is not
+  exported (BRAIN-9b, :func:`_normal`). The manifest of the member has the same rule.
 * An answer holds the record id and the exported fields. It holds no writer, no
   name of a related record and no time.
 
@@ -31,24 +33,32 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from acb_common import studio_query
 from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
-from acb_common.studio_fields import NORMAL, RESTRICTED
-from acb_common.studio_manifest import EXPORT_OPS, exported_fields
+from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
+from acb_common.studio_manifest import (
+    EXPORT_OPS,
+    EXPORT_REFUSED_TYPES,
+    exported_fields,
+)
 from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
+from acb_common.studio_sensitivity import LevelObject, install_levels, package_levels, raw_levels
 
 from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.studio import app_index, objects_store
+from gateway.studio.packages_store import CopyTerms
 from gateway.studio.reach import live_package, reach_package
 
-__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "reach"]
+__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_open",
+           "reach"]
 
 #: The words of a catalog row whose app has no name that may show.
 OTHER_APP = "another app"
@@ -113,17 +123,92 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
+#: What a version gives other apps: the fields of each object.
+_Given = dict[str, frozenset[str]]
+
+
+def _gives(manifest: Mapping[str, Any] | None, levels: Mapping[str, Mapping[str, str]] | None = None) -> _Given:
+    """The fields of each object that the exports of *manifest* give. *levels* is ``raw_levels`` of it by default."""
+    names = _names(manifest) if manifest else []
+    said = (raw_levels(manifest) if levels is None else levels) if names else {}
+    return {n: f for n in names if (f := exported_fields(manifest, n, said))}
+
+
+def _install_gives(live: Mapping[str, Any] | None, installed: Any, stored: frozenset[tuple[str, str]]) -> _Given:
+    """Task 6942. What an install of the version *installed* gives other apps while *live* is live, as the door
+    decides it (:func:`_open_now` and the view of the store). The door asks the installed version, and then the
+    tables, the levels and the rules of now (``install_levels``). *stored* is each field with a level in the
+    store. A manifest that is no document gives nothing."""
+    own = _gives(installed) if isinstance(installed, Mapping) else {}
+    if not own or live is None:
+        return {}
+    held: dict[str, dict[str, str]] = {}
+    for name, key in stored:
+        held.setdefault(name, {})[key] = RESTRICTED
+    now = _gives({**live, "exports": installed.get("exports")}, install_levels(live, installed, held))
+    return {n: f & now[n] for n, f in own.items() if n in now}
+
+
+def newly_open(live: Mapping[str, Any] | None, installed: Sequence[Any], after: Mapping[str, Any],
+               history: CopyTerms, was: CopyTerms | None = None) -> dict[str, list[list[str]]]:
+    """BRAIN-9d and BRAIN-9f. What *after* opens to other apps, in the shape of an answer. A publish
+    and a restore both answer it, and a key with no row is absent.
+
+    ``exported``: each object and field that other apps can read, and could not with *live* or
+    with one of *installed*. *live* is the live version, and None is "no version". *installed* is the raw
+    manifest of each install that moves to *after*, and :func:`_install_gives` reads it as the door does.
+    ``copied``: the same for a copy, by the rule of the door
+    (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*. *was* is the
+    same, read before the sync of *after* changed a level, and it judges the old versions. None is *history*.
+
+    ``copy_blocked`` (BRAIN-9e): each field that stops a copy of a marked entry of *after*, as
+    ``[object, field, cause, effect]``. The cause is that of ``CopyTerms.blocks``. The effect is
+    ``stops`` when the live version allowed the copy, and else ``waits``. The version of an install
+    alone opens no copy (``viewer.copy_rule``), so it does not count here.
+
+    Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
+    was = history if was is None else was
+    olds = [((live or {}).get("exports"), _gives(live)), *(
+        (m.get("exports") if isinstance(m, Mapping) else None, _install_gives(live, m, was.levels))
+        for m in installed)]
+    own = raw_levels(after) if _names(after) else {}
+    new = after.get("exports"), _gives(after, own)
+    # The store gets the levels of a prepared version at the press only.
+    now = dataclasses.replace(
+        history, every=(*history.every, after.get("exports")),
+        levels=history.levels | {(o, k) for o, held in own.items() for k, level in held.items() if level != NORMAL})
+
+    def given(version: tuple[Any, _Given], copies: CopyTerms | None) -> set[tuple[str, str]]:
+        exports, fields = version
+        return {(n, k) for n, keys in fields.items() if copies is None or copies.allows(exports, n) for k in keys}
+
+    def opened(old: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
+        held = set.intersection(*(given(v, old) for v in olds))
+        return [list(row) for row in sorted(given(new, copies) - held)]
+
+    def effect(name: str) -> str:
+        return "stops" if live and was.allows(live.get("exports"), name) else "waits"
+
+    blocked = [[name, key, cause, effect(name)] for name in sorted(_names(after))
+               for key, cause in (now.blocks(after.get("exports"), name) or {}).items()]
+    said = {"exported": opened(None, None), "copied": opened(was, now), "copy_blocked": blocked}
+    return {key: rows for key, rows in said.items() if rows}
+
+
 def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.StudioObject],
               names: Sequence[str]) -> dict[str, frozenset[str]]:
-    """The fields that *manifest* exports of each object of *names* and that hold no
-    level now. An object with none is absent. *stored* is the objects of the same app.
+    """The fields that *manifest* exports of each object of *names* and that the store
+    still opens (:func:`_normal`). An object with none is absent. *stored* is the objects
+    of the same app.
 
     Pure. ⚠️ Run it in a thread: an app at the caps costs more than 50 ms. The levels of
     the manifest and of the store are each computed once for all *names*."""
     said = raw_levels(manifest)
     given = {n: f for n in names if (f := exported_fields(manifest, n, said)) is not None}
     levels = _levels_now(stored, manifest) if given else {}
-    return {n: left for n, f in given.items() if (left := _normal(f, levels, n))}
+    held = {o.name: o.fields for o in stored}
+    return {n: left for n, f in given.items()
+            if (left := _normal(f, levels.get(n, {}), held.get(n, ())))}
 
 
 def _levels_now(stored: Sequence[objects_store.StudioObject],
@@ -141,12 +226,15 @@ def _levels_now(stored: Sequence[objects_store.StudioObject],
         for o in stored])
 
 
-def _normal(fields: frozenset[str], levels: Mapping[str, Mapping[str, str]],
-            object_name: str) -> frozenset[str]:
-    """*fields* with no field that holds a level. A field that the store does not hold
-    leaves too (fail closed)."""
-    own = levels.get(object_name, {})
-    return frozenset(k for k in fields if own.get(k, RESTRICTED) == NORMAL)
+def _normal(fields: frozenset[str], levels: Mapping[str, str],
+            held: Sequence[FieldSpec]) -> frozenset[str]:
+    """*fields* that the store opens now. *levels* and *held* are the levels and the
+    fields of the stored object. A field that holds a level leaves, and so does a field
+    that the store does not hold (fail closed). BRAIN-9b: a field whose stored type is
+    in :data:`EXPORT_REFUSED_TYPES`, or that holds ``lines``, leaves too. The manifest
+    of an older version can still name its old type."""
+    refused = {f.key for f in held if f.type in EXPORT_REFUSED_TYPES or f.lines is not None}
+    return frozenset(k for k in fields - refused if levels.get(k, RESTRICTED) == NORMAL)
 
 
 def _shown(export: Export, record: objects_store.Record) -> dict[str, Any]:
@@ -255,7 +343,8 @@ async def app_names(db: Any, *, member: str, org: str | None,
     an install card. An app that the member cannot open is not in the answer, so
     the card says "another app" and does not say that the app exists.
 
-    The name of an app comes from its author, so the owner always goes with it."""
+    The name of an app comes from its author, so the owner always goes with it, and the
+    name holds no quote and no bracket (task 6835)."""
     if not ids:
         return {}
     out: dict[str, dict[str, str]] = {}
@@ -274,8 +363,23 @@ async def app_names(db: Any, *, member: str, org: str | None,
     return out
 
 
+#: The quote signs that Unicode does not class as an opening or closing sign: the double
+#: ones, the primes, the accents that stand alone and the quote ornaments.
+_QUOTE_SIGNS = frozenset(
+    "\"`\u00b4\u02b9\u02ba\u02ca\u02cb\u02dd\u02ee\u02f5\u02f6\u05f3\u05f4"
+    "\u2032\u2033\u2034\u2035\u2036\u2037\u2057\u275b\u275c\u275d\u275e\u275f\u2760"
+    "\u3003\uff02\uff40\U0001f676\U0001f677\U0001f678")
+#: Each sign that a person writes for an apostrophe.
+_APOSTROPHES = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc\uff07", "'"))
+#: An apostrophe that does not stand between two letters or digits. Two in a row look like
+#: a closing quote.
+_LOOSE_APOSTROPHE = re.compile(r"(?<!\w)'|'(?!\w)")
+
+
 def _plain(manifest: Mapping[str, Any]) -> str:
-    """The name of the version, or nothing when it holds a hidden character."""
+    """The name of the version, or nothing when it holds a hidden character. A card shows
+    the name in quotes. So each quote and each bracket goes, because the name could seem to
+    end at one, with false words after it (task 6835). An apostrophe inside a word stays."""
     from acb_skills import skill_packs
 
     found = manifest.get("name")
@@ -283,4 +387,7 @@ def _plain(manifest: Mapping[str, Any]) -> str:
         skill_packs.check_viewer_name(found if isinstance(found, str) else "")
     except ValueError:
         return ""
-    return found.strip() if isinstance(found, str) else ""
+    text = found if isinstance(found, str) else ""
+    text = "".join(c for c in text.translate(_APOSTROPHES) if c not in _QUOTE_SIGNS
+                   and unicodedata.category(c) not in ("Pi", "Pf", "Ps", "Pe"))
+    return _LOOSE_APOSTROPHE.sub("", text).strip()

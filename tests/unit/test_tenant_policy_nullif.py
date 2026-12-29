@@ -30,6 +30,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.test_tenant_coverage import _generator
+
+OPEN_READ = _generator().OPEN_READ
+
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"
 _GENERATED = _LADDER / "generated"
@@ -243,6 +247,9 @@ def test_the_nullif_migration_lists_every_generated_policy() -> None:
     unlisted = {
         (t, p) for t, p in made - listed
         if not (_nullif_form_only(sql, t, p) and _nullif_form_only(later, t, p))
+        # The open SELECT policy of an OPEN_READ table reads no setting (SGN-3).
+        # test_organization_domain_source.py holds its text and the list.
+        and not (t in OPEN_READ and p == f"{t}_open_read")
     }
     assert made and not unlisted, sorted(unlisted)
 

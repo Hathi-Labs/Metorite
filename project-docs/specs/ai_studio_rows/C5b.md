@@ -2,12 +2,12 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After C5a and C9
+Gate: AGENT-SAFE. After C5a. SHARE-2a to 2c-2b are merged
 
 ## What
 
-Search by meaning: vectors in `studio_record_vectors`, and a sweep. Open
+BRAIN-10a, 10b and 10c build it. See [BRAIN-10](BRAIN-10.md).
 
 ## Done when
 
-A paraphrase finds a record. A restricted field is never embedded
+The three slices of BRAIN-10 are done

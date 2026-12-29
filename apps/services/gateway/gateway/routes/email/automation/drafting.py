@@ -85,6 +85,7 @@ from gateway.routes.email.draft_body import (
     read_live_draft,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.provider_errors import gmail_draft_error
 from gateway.routes.email.quoting import split_quoted_text
@@ -519,6 +520,10 @@ async def _fetch_reply_memories(
     GLOBAL memories are injected separately via the enriched `about`."""
     sender = (email.get("from") or "").strip().lower()
     domain = sender.split("@")[-1] if "@" in sender else ""
+    if domain in CONSUMER_DOMAINS:
+        # A DOMAIN memory of a free mail host came from one other person. Rows
+        # stored before the list grew stay, so the read leaves them out.
+        domain = ""
     content = f"{email.get('subject', '')} {email.get('body', '')}".lower()[:2000]
     try:
         rows = (await db.execute(text(
@@ -823,13 +828,6 @@ async def _store_ai_draft(
         _log.warning("email.store_ai_draft_failed", error=str(exc)[:160])
 
 
-_PUBLIC_EMAIL_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
-    "yahoo.com", "icloud.com", "me.com", "aol.com", "proton.me",
-    "protonmail.com", "gmx.com", "mail.com", "msn.com",
-})
-
-
 async def _llm_extract_reply_memories(
     incoming: str, draft: str, sent: str,
 ) -> list[dict[str, str]]:
@@ -908,7 +906,7 @@ def _resolve_memory_scope(
     if scope == "SENDER":
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "DOMAIN":
-        if domain and domain not in _PUBLIC_EMAIL_DOMAINS:
+        if domain and domain not in CONSUMER_DOMAINS:
             return ("DOMAIN", domain)
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "TOPIC":
@@ -998,7 +996,7 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 incoming, original, sent_text)
             if not memories:
                 return
-            stored: list[str] = []
+            shared = ""  # the first memory that holds for each correspondent
             for m in memories:
                 scope_type, scope_value = _resolve_memory_scope(
                     m["scope"], m["topic"], sender_email, domain)
@@ -1013,36 +1011,42 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 ), {"aid": account_id, "p": m["content"], "k": m["kind"],
                     "st": scope_type, "sv": scope_value,
                     "ev": m["kind"] == "PREFERENCE"})
-                stored.append(m["content"])
-            # Also remember the strongest memory in Mem0 — scoped to THIS
-            # account (email_memory_scope) so future drafting retrieval on this
-            # inbox sees it and other inboxes don't. Surfaces during the
-            # drafter's remember() pass.
-            try:
-                async with _savepoint(db):
-                    urow = (await db.execute(text(
-                        "SELECT user_id FROM email_accounts WHERE id = :aid"
-                    ), {"aid": account_id})).fetchone()
-                # EM-G11f2 item 2: no owner means the mailbox is gone, and a
-                # "default" key is one that no purge finds. So skip the write.
-                scope = writable_memory_scope(
-                    (urow.user_id if urow else None) or "", account_id,
-                    "reply_preference")
-                if scope is not None:
-                    from acb_memory import add_memories_background  # noqa: PLC0415
-                    await add_memories_background(
-                        scope,
-                        [{"role": "assistant",
-                          "content": f"Email reply preference: {stored[0]}"}],
-                        agent_id="email",
-                    )
-            except Exception:  # noqa: BLE001
-                pass
+                if scope_type == "GLOBAL":
+                    shared = shared or m["content"]
+            # Also remember one GLOBAL memory in Mem0 — scoped to THIS account
+            # (email_memory_scope) so future drafting retrieval on this inbox
+            # sees it and other inboxes don't. Surfaces during the drafter's
+            # remember() pass. Task 6903: no other scope goes there. The text
+            # in Mem0 names no scope, and the drafter finds it by meaning for
+            # ANY sender. `_fetch_reply_memories` reads the SENDER, DOMAIN and
+            # TOPIC rows from the table by their scope.
+            if shared:
+                try:
+                    async with _savepoint(db):
+                        urow = (await db.execute(text(
+                            "SELECT user_id FROM email_accounts WHERE id = :aid"
+                        ), {"aid": account_id})).fetchone()
+                    # EM-G11f2 item 2: no owner means the mailbox is gone, and
+                    # a "default" key is one that no purge finds. So skip the
+                    # write.
+                    scope = writable_memory_scope(
+                        (urow.user_id if urow else None) or "", account_id,
+                        "reply_preference")
+                    if scope is not None:
+                        from acb_memory import add_memories_background  # noqa: PLC0415
+                        await add_memories_background(
+                            scope,
+                            [{"role": "assistant",
+                              "content": f"Email reply preference: {shared}"}],
+                            agent_id="email",
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
             # Regenerate the learned writing style once enough new evidence
             # accrued.
             await _maybe_refresh_learned_style(db, account_id)
         _log.info("email.learned_memories", account_id=account_id,
-                  count=len(stored))
+                  count=len(memories))
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.learn_from_sent_failed", error=str(exc)[:160])
 
@@ -2335,6 +2339,48 @@ def _consult_no_egress(user_email: str) -> Iterator[None]:
         yield
 
 
+#: RSA-3 row A: the pack that answers for each agent of :data:`_CONSULT_AGENTS`.
+_CONSULT_PACK_OF: dict[str, str] = {
+    "crm-assistant": "crm-records", "projects-assistant": "projects",
+}
+
+
+async def _run_consult(agent: str, question: str, user_email: str) -> str:
+    """The answer of one consult, or "" (RSA-3 row A, task 4551).
+
+    For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
+    with the read tools of one pack (``orchestrator.consult``). When that run cannot
+    start, such as in a covered organization, the specialist answers as before. The
+    tenant is the bound one. The member is *user_email*: the member who drafts, or the
+    owner of the mailbox in a background job (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
+    H-236's no_egress."""
+    from acb_common.db import current_tenant
+    from acb_skills import tool_packs
+    from orchestrator.executor import run_agent  # noqa: PLC0415
+
+    # R5: the org of the request or of the rule run, bound by the server
+    # (task 6833). Read here: a slot holds the leaf call only.
+    org = current_tenant()
+    if tool_packs.specialists_retired_on(org):
+        from orchestrator import consult  # noqa: PLC0415
+
+        try:
+            async with llm_slot():
+                return await consult.run_consult(
+                    (_CONSULT_PACK_OF[agent],), question, member=user_email)
+        except consult.ConsultUnavailable as exc:
+            _log.info("email.draft_consult_kept_specialist", agent=agent,
+                      reason=str(exc)[:160])
+    with _consult_no_egress(user_email):
+        async with llm_slot():
+            res = await run_agent(
+                agent, {"message": question, "user_email": user_email},
+                organization_id=org)
+    if not isinstance(res, dict):
+        return ""
+    return str(res.get("answer") or res.get("result") or "")
+
+
 async def _orchestrate_draft(
     email: dict[str, str], about: str, signature: str, user_email: str,
     *, max_agents: int = 2, agent_timeout: float = 90.0, instructions: str = "",
@@ -2421,27 +2467,19 @@ async def _orchestrate_draft(
     # _draft_consult_plan; most emails come back with an empty plan).
     if plan:
         try:
-            from orchestrator.executor import run_agent  # noqa: PLC0415
+            import orchestrator.executor  # noqa: F401, PLC0415
             for item in plan[:max_agents]:
                 await _emit_activity(
                     on_activity, kind="consult", status="start",
                     agent=item["agent"], question=item["question"])
                 try:
-                    # EM-T4b: one permit for the consult, the leaf call. The
-                    # bound sits outside the slot, so the slot holds the leaf
-                    # and nothing else, and the wait for a permit counts
-                    # inside the bound (review round 1, finding A).
-                    # EM-G11d (UMCC): the question comes from mail text, so
-                    # the consult runs with H-236's no_egress.
-                    with _consult_no_egress(user_email):
-                        async with asyncio.timeout(agent_timeout), llm_slot():
-                            res = await run_agent(
-                                item["agent"],
-                                {"message": item["question"], "user_email": user_email},
-                            )
-                    ans = ""
-                    if isinstance(res, dict):
-                        ans = str(res.get("answer") or res.get("result") or "")
+                    # EM-T4b: one permit for the consult, the leaf call, which
+                    # `_run_consult` takes. The bound sits outside the slot, so
+                    # the slot holds the leaf and nothing else, and the wait for
+                    # a permit counts inside the bound (review round 1, finding A).
+                    async with asyncio.timeout(agent_timeout):
+                        ans = await _run_consult(
+                            item["agent"], item["question"], user_email)
                     if ans.strip():
                         context_parts.append(
                             f"From the {item['agent']} agent "
@@ -4310,6 +4348,24 @@ def _markdown_draft_text(req: DraftUpsertRequest) -> tuple[DraftUpsertRequest, d
     return req, ({"formatting": FORMATTING_TEXT_ONLY} if lost else {})
 
 
+async def _pasted_files(
+    req: DraftUpsertRequest, user: UserContext, mail_ids: list[str],
+) -> list[dict[str, Any]]:
+    """The pasted files of a draft save, read with NO session open (EM-T4a-4).
+
+    The two checks of the save run first, in a short block, so a refused save
+    reads no file. :func:`upsert_draft` runs both again in its main block,
+    because the draft can change during the read."""
+    from gateway.routes.email.transport.attachments import owned_attachment_files
+
+    async with _tenant_session() as db:
+        await _assert_account_owner(
+            db, req.account_id, user.email or "anonymous", level="send")
+        if req.draft_id and req.expect_digest:
+            await _refuse_changed_draft(db, req)
+    return await owned_attachment_files(user, mail_ids)
+
+
 @router.put("/drafts")
 async def upsert_draft(
     req: DraftUpsertRequest,
@@ -4326,6 +4382,12 @@ async def upsert_draft(
     if req.from_chat:
         req = _chat_draft_text(req)
     req, formatting = _markdown_draft_text(req)
+    # Task 5785: `email-attachment:<id>` entries are pasted references to
+    # attachments of the member's own mail (the owned fetch of the download).
+    from gateway.routes.email.transport.attachments import split_email_attachment_refs
+
+    mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+    pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:
@@ -4360,16 +4422,8 @@ async def upsert_draft(
             cc = [c for c in (req.cc or []) if c]
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
-            # Task 5785: `email-attachment:<id>` entries are pasted references to
-            # attachments of the member's own mail (the owned fetch of the download).
-            from gateway.routes.email.transport.attachments import (
-                owned_attachment_files,
-                split_email_attachment_refs,
-            )
-
-            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
             atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
-            atts = atts + await owned_attachment_files(db, user, mail_ids)
+            atts = atts + pasted
             _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
@@ -4890,7 +4944,8 @@ async def _lock_draft_send(db: Any, draft_id: str) -> None:
 
 async def _note_draft_send(user: UserContext, drow: Any) -> None:
     """The sent-mail mark of a draft send (task 6226, ``transport/sent_mark``).
-    Off unless ``CHAT_LATE_PLAIN_SEND_ORGS`` names the org: then it reads no
+    Off unless ``CHAT_LATE_PLAIN_SEND_ORGS`` or
+    ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS`` names the org: then it reads no
     address column. It never raises, so it never fails the send."""
     from gateway.routes.email.transport import sent_mark
 

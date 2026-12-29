@@ -81,6 +81,7 @@ from acb_common.studio_sensitivity import (
     package_levels,
     raw_levels,
     read_problems,
+    search_problems,
 )
 
 STUDIO_VERSION = 1
@@ -349,25 +350,80 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
-def reads_core(manifest: object) -> bool:
-    """True when an action of *manifest* reads a CRM record or a project task
-    (BRAIN-8a, ``app_manifests.STUDIO_APPS``), or a record of another Studio app
-    (BRAIN-9a, :func:`_reads_export`). Such an app saves no record for a member
-    who is not its owner (owner answer of 2026-12-23, task 6541). Each route that
-    saves a record for a viewer asks this first."""
+def skill_reads(manifest: object) -> frozenset[str] | None:
+    """The objects that the skill of *manifest* reads, or None when it reads none.
+    None says nothing, so a caller then stops nothing (BRAIN-1, task 6645).
+
+    An item is the id of a declared action, or an ``object:<name>.<verb>`` text. A create, an
+    update or a delete is no read. It takes a stored manifest and never raises."""
+    skill = manifest.get("skill") if isinstance(manifest, Mapping) else None
+    listed = skill.get("actions") if isinstance(skill, Mapping) else None
+    declared = manifest.get("actions") if isinstance(manifest, Mapping) else None
+    uses = {a["id"]: a.get("uses") for a in (declared if isinstance(declared, list) else [])
+            if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
+    refs = [parse_uses(uses.get(item, item)) for item in (listed if isinstance(listed, list) else [])
+            if isinstance(item, str)]
+    return frozenset(str(r.object) for r in refs if r is not None and r.source == "object"
+                     and r.op not in ("create", "update", "delete")) or None
+
+
+@dataclass(frozen=True)
+class OutsideReads:
+    """What the actions of a manifest read outside their own app (BRAIN-8a, BRAIN-9a).
+
+    ``core`` is true for a CRM record or a project task. ``exports`` holds the package id
+    and the object of each read of another Studio app."""
+
+    core: bool = False
+    exports: frozenset[tuple[str, str]] = frozenset()
+
+    def __bool__(self) -> bool:
+        return self.core or bool(self.exports)
+
+    def __or__(self, other: OutsideReads) -> OutsideReads:
+        return OutsideReads(self.core or other.core, self.exports | other.exports)
+
+
+def outside_reads(manifest: object) -> OutsideReads:
+    """The :class:`OutsideReads` of *manifest*. It never raises.
+
+    A copy that a member saves in an app reaches the owner of the app, who may not open
+    the source. So an app with a core read (``app_manifests.STUDIO_APPS``) saves no record
+    for a member who is not its owner (owner answer of 2026-12-23, task 6541). An app with a
+    read of an export saves one only when the owner of the other app allows it (BRAIN-9c,
+    task 6542). ``package_host.viewer.core_app`` is the one caller that decides."""
     from acb_common.app_manifests import studio_read_op
 
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
-    refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
-    return any(r is not None and (_reads_export(r) or (
-        r.source == "manifest" and studio_read_op(r.app, r.op) is not None)) for r in refs)
+    refs = [r for a in (actions or ()) if isinstance(a, Mapping)
+            and (r := parse_uses(a.get("uses"))) is not None]
+    return OutsideReads(
+        core=any(r.source == "manifest" and studio_read_op(r.app, r.op) is not None for r in refs),
+        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"))
 
 
-def _reads_export(ref: UsesRef) -> bool:
-    """The export part of the no-save rule (BRAIN-9a). The owner did not answer
-    yet if an app may save what it reads from another app (task 6542). An answer
-    that opens it changes this function only."""
-    return ref.source == "app_export"
+def ever_exported(exports: Sequence[object], object_name: str) -> frozenset[str]:
+    """BRAIN-9c. Each field key that one of *exports* gives of *object_name*. *exports* holds
+    the ``exports`` list of each version of an app. Pure.
+
+    The keys are the raw names, and not the answer of :func:`exported_fields`. A field that
+    holds a level now is not in that answer, and an old tab can still hold its value."""
+    return frozenset(
+        key for entries in exports if isinstance(entries, list) for e in entries
+        if isinstance(e, Mapping) and e.get("object") == object_name
+        and isinstance(e.get("fields"), list) for key in e["fields"] if isinstance(key, str))
+
+
+def copy_allowed(exports: object, object_name: str, needed: frozenset[str]) -> bool:
+    """BRAIN-9c. True when *exports*, the ``exports`` list of one version, lets another app
+    keep each field of *needed* of the object *object_name*. Pure, and it fails closed: no
+    entry, two entries, another shape or a mark that is not the value true give False."""
+    mine = [e for e in (exports if isinstance(exports, list) else ())
+            if isinstance(e, Mapping) and e.get("object") == object_name]
+    if len(mine) != 1 or mine[0].get("copy") is not True:
+        return False
+    fields = mine[0].get("fields")
+    return isinstance(fields, list) and needed <= {f for f in fields if isinstance(f, str)}
 
 
 #: BRAIN-9a. The field types that no export gives. A relation leaks an id or a title
@@ -499,6 +555,29 @@ class RecordDef(_Strict):
     )
 
 
+#: BRAIN-10a. The most fields of one object that the search by meaning reads.
+MAX_SEARCH_FIELDS = 4
+#: The field types that hold a text to embed.
+SEARCH_FIELD_TYPES: frozenset[str] = frozenset({"text", "longText", "richText"})
+
+
+class SearchDef(_Strict):
+    """BRAIN-10a. The opt-in of one object to the search by meaning. The text of each field goes
+    to the vendor of the embeddings. `_check_search` holds the rules."""
+
+    fields: list[Annotated[str, Field(pattern=rf"^{_NAME}$")]] = Field(
+        min_length=1, max_length=MAX_SEARCH_FIELDS)
+    semantic: Literal[True]
+
+    @field_validator("semantic", mode="before")
+    @classmethod
+    def _only_true(cls, value: object) -> object:
+        """``Literal[True]`` takes 1 and 1.0, because they equal True."""
+        if value is not True:
+            raise PydanticCustomError("not_true", "Use true.")
+        return value
+
+
 class ObjectDef(_Strict):
     name: str = Field(pattern=rf"^{_NAME}$")
     #: The CHECK `studio_objects_label` of C1 holds the same cap.
@@ -527,6 +606,8 @@ class ObjectDef(_Strict):
     #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
     #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
+    #: BRAIN-10a. The search by meaning reads these fields. None means that it reads none.
+    search: SearchDef | None = None
 
 
 class ActionDef(_Strict):
@@ -538,10 +619,23 @@ class ActionDef(_Strict):
 
 class ExportDef(_Strict):
     """BRAIN-9a. One object that other apps may read, and the fields that they get.
-    No entry means that no other app reads the object. `_check_exports` holds the rules."""
+    No entry means that no other app reads the object. `_check_exports` holds the rules.
+    BRAIN-9c: `copy` is true or absent. With it, another app may keep what it reads."""
 
     object: str = Field(pattern=rf"^{_NAME}$")
     fields: list[Annotated[str, Field(pattern=rf"^{_NAME}$")]] = Field(min_length=1)
+    #: The key ``copy`` hides a method of the model, so it has an alias. A factory gives the
+    #: default, so the schema names no null, and a null is a refusal.
+    copy_: Literal[True] = Field(default_factory=lambda: None, alias="copy")  # type: ignore[assignment, return-value]
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=False)
+
+    @field_validator("copy_", mode="before")
+    @classmethod
+    def _only_true(cls, value: object) -> object:
+        """``Literal[True]`` takes 1 and 1.0, because they equal True."""
+        if value is not True:
+            raise PydanticCustomError("not_true", "Use true, or leave the key out.")
+        return value
 
 
 class Source(_Strict):
@@ -1283,6 +1377,9 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
             msg = f"This list holds at most {e['ctx']['max_length']} items. Remove the extra ones."
         elif typ == "missing":
             msg = f"`{_short(last)}` is required here."
+        elif typ == "not_true":
+            leave = "search by meaning, remove `search`" if last == "semantic" else "copy, leave the key out"
+            msg = f"`{_short(last)}` takes the value true only. For no {leave}."
         else:
             msg = f"Value is not valid here. {e['msg']}."
         out.append(_err(path, msg, limit))
@@ -1343,6 +1440,30 @@ def _check_exports(m: Manifest, out: list[ManifestError]) -> None:
                        if f is None else _export_problem(f))
             if problem is not None:
                 out.append(_err(f"{path}.fields[{fi}]", problem))
+
+
+def _check_search(m: Manifest, out: list[ManifestError]) -> None:
+    """BRAIN-10a. An object with ``search`` is in ``shell.search`` too, and each field is a
+    declared text field of one value, once. The levels are in :func:`_check_levels`. The store
+    checks the stored levels and the flag of the org."""
+    listed = m.shell.search if m.shell is not None else []
+    for oi, o in enumerate(m.objects):
+        if o.search is None:
+            continue
+        path = f"$.objects[{oi}].search"
+        if o.name not in listed:
+            out.append(_err(path, f"Object `{_short(o.name)}` is not in `shell.search`. Add it there, "
+                            "or remove `search`."))
+        _dupes(o.search.fields, f"{path}.fields", "search field", out)
+        fields = {f.key: f for f in o.fields}
+        for fi, key in enumerate(o.search.fields):
+            f = fields.get(key)
+            if f is None:
+                out.append(_err(f"{path}.fields[{fi}]",
+                                f"Field `{_short(key)}` is not a field of object `{_short(o.name)}`."))
+            elif f.type not in SEARCH_FIELD_TYPES or f.many:
+                out.append(_err(f"{path}.fields[{fi}]", f"Field `{_short(key)}` is not one text. Name a "
+                                "text, longText or richText field without `many`."))
 
 
 def _undeclared(path: str, kind: str, name: str, where: str, out: list[ManifestError]) -> None:
@@ -2275,6 +2396,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     gives = {(e.object, key): f"$.exports[{i}].fields[{fi}]"
              for i, e in enumerate(m.exports) for fi, key in enumerate(e.fields)}
     out.extend(_err(gives[p.object, p.field], p.message) for p in export_problems(objects, exports))
+    # BRAIN-10a: the store checks these again too, with the stored levels.
+    semantic = {o.name: o.search.fields for o in m.objects if o.search is not None}
+    found = {(o.name, key): f"$.objects[{oi}].search.fields[{fi}]" for oi, o in enumerate(m.objects)
+             if o.search is not None for fi, key in enumerate(o.search.fields)}
+    out.extend(_err(found[p.object, p.field], p.message) for p in search_problems(objects, semantic))
     # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
     if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
         views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
@@ -2590,6 +2716,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out, held)
     _check_exports(m, out)
+    _check_search(m, out)
     _check_own_exports(m, package_id, out)
     _check_writers(m, out)
     _check_notes_actions(m, out)

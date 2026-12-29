@@ -206,6 +206,8 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     assert _ts_table("PLAIN_LABELS", words=True) == st._PLAIN_LABELS
     assert _ts_table("OP_VERBS", words=True) == st._PLAIN_VERBS
     assert _ts_table("KNOWN", words=True) == st._PROVIDER_NAMES
+    # FLOW-3: an org may name its own API "github". The consent keeps the two apart.
+    assert st._pconn("api:github") != st._pconn("github")
     # The detail in words (owner decision 2026-12-23): the key words, the rule words of the
     # consent and the fill words are one table each, in both twins.
     assert _ts_table("KEY_WORDS", words=True) == st._WORD_KEYS
@@ -235,7 +237,7 @@ def test_the_plain_rows_are_those_of_the_screen() -> None:
 
 def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> None:
     """BRAIN-9a. The one case of the screen fence too. The name of the other app stands in
-    quotes with its owner after it, and an app that the member cannot open is "another app".
+    quotes with its owner before it, and an app that the member cannot open is "another app".
     Mutation: drop the owner, or the replacement of a UUID -> red."""
     case = CASES["exports"]
     read = st._named_apps({"version": 1, **case["wire"]})
@@ -248,6 +250,19 @@ def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> N
     assert OTHER not in str(read["consent"]) + str(read["widens"])
     with_none = st._named_apps({"version": 1, "consent": {"reads": []}, "widens": None})
     assert with_none == {"version": 1, "consent": {"reads": []}, "widens": None}
+
+
+def test_the_card_says_that_other_apps_can_keep_a_copy() -> None:
+    """BRAIN-9c. The one case of the screen fence too. The limit of the row stands on the card:
+    the owner of the other app reads the copy, and that app can export it. Mutation: drop the
+    copy line of ``_plain_rows``, or the words of ``_wexports`` -> red."""
+    case = CASES["export_copy"]
+    rows = {k: lines for k, _label, lines in st._plain_rows(case["consent"])}
+    assert rows["sees"] == case["sees"] and rows["sends"] == case["sends"]
+    assert {k: lines for k, _label, lines in st._words_sections(case["consent"])} == {
+        "exports": case["detail"]}
+    raw = [t for _k, t in st._consent_rows(case["consent"])[0]]
+    assert raw == [f"{label}: \u00ab{lead} {text}\u00bb" for label, lead, text in case["raw"]]
 
 
 def test_an_approver_judges_an_export_as_a_read() -> None:

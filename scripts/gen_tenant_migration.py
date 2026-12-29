@@ -152,6 +152,22 @@ EXEMPT: dict[str, str] = {
     "_prisma_migrations":      "LiteLLM's own schema",
 }
 
+#: Tables that ANY session reads, and that only the bound tenant writes.
+#: **This list is a security review too**, as :data:`EXEMPT` is. Such a table is
+#: tenant-scoped: it has the column, FORCE row level security and the tenant
+#: policy. It has a second policy that opens SELECT alone. So a write for
+#: another tenant fails, and a read needs its own ``organization_id`` predicate.
+#: Never add a table that holds the data of a person or of a customer's work.
+OPEN_READ: dict[str, str] = {
+    # WS-SGN SGN-3 (signin_and_joining.md §4.2, migration 865). A person who
+    # proved an address has no company yet, so the landing reads the claims
+    # before a tenant is bound. The row holds an org id, a domain, two words
+    # and a date. A company's domain was readable with no tenant bound before
+    # this table too (`organization.domain`). Only `acb_auth/access.py` names
+    # the table: tests/unit/test_organization_domain_source.py.
+    "organization_domain": "a sign-in reads who claimed a domain before any tenant is known; it holds no data of a person, and only the bound tenant writes its own rows",
+}
+
 #: Tables whose ``organization_id`` is reachable only through a parent. Listed so
 #: a reviewer sees they were CONSIDERED, not missed — each still gets its own
 #: column (denormalised on purpose: a policy that has to JOIN to find the tenant
@@ -452,7 +468,22 @@ def gen_policies(tables: list[str]) -> str:
             f"    USING      (organization_id = {TENANT_PREDICATE_RHS})\n"
             f"    WITH CHECK (organization_id = {TENANT_PREDICATE_RHS});\n"
         )
+        if t in OPEN_READ:
+            out.append(open_read_policy(t))
     return "\n".join(out)
+
+
+def open_read_policy(t: str) -> str:
+    """The second policy of an :data:`OPEN_READ` table: SELECT, and no write.
+
+    Postgres ORs permissive policies. So a SELECT passes for each row, and an
+    INSERT, an UPDATE or a DELETE still meets the tenant policy alone.
+    """
+    return (
+        f"-- {t}: any session reads it, and only the bound tenant writes it.\n"
+        f"DROP POLICY IF EXISTS {t}_open_read ON {t};\n"
+        f"CREATE POLICY {t}_open_read ON {t} FOR SELECT USING (true);\n"
+    )
 
 
 def main() -> int:
@@ -509,12 +540,15 @@ def main() -> int:
     print(f"  exempt        : {len(exempted)}")
     for t in exempted:
         print(f"      {t:<24} {EXEMPT[t]}")
+    print(f"  open read     : {len(OPEN_READ)} (of the scoped tables)")
+    for t in sorted(OPEN_READ):
+        print(f"      {t:<24} {OPEN_READ[t]}")
     print(f"  ⚠️ BLOCKED    : {len(blocked)} — no isolation, name collision")
     for t in blocked:
         print(f"      {t:<24} {HOMONYM_BLOCKED[t]}")
-    unknown = sorted(set(EXEMPT) - set(all_tables))
+    unknown = sorted((set(EXEMPT) | set(OPEN_READ)) - set(all_tables))
     if unknown:
-        print("\n  ⚠️ exempt names that match no discovered table "
+        print("\n  ⚠️ exempt or open-read names that match no discovered table "
               "(stale entry, or the table moved):")
         for t in unknown:
             print(f"      {t}")

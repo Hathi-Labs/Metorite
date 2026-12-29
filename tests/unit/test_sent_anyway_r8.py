@@ -11,7 +11,12 @@ swallows the first error of the lost connection, and the commit then raises a
 ``PendingRollbackError`` with no cause. ``slow`` lets the event loop see the lost
 connection first, as in a real send. The commit then raises an ``InterfaceError``.
 
-Mutations that these tests catch (R7): drop ``keeps_the_send`` from one route. Drop
+EM-T4a-4 slice 3 (task 599): a new mail and a forward hold no session while the mail
+server works, so no session of theirs can drop. Each session that they open after the
+send fails instead: the token store and the act record. ``fault`` is that error. An
+``OSError`` and a ``TimeoutError`` are no database fault for ``keeps_the_send``.
+
+Mutations that these tests catch (R7): let ``record_sent_act`` raise. Drop ``keeps_the_send`` from one route. Drop
 its ``took``. Move a ``took`` before the provider call. Drop ``write_again``.
 """
 from __future__ import annotations
@@ -24,6 +29,7 @@ import asyncpg
 import pytest
 from acb_common import db_busy, get_settings
 from gateway import sent_anyway
+from gateway.routes.email import core
 from gateway.routes.email.automation import drafting as dr
 from gateway.routes.email.transport import forward as fwd
 from gateway.routes.email.transport import send as snd
@@ -33,6 +39,7 @@ from sqlalchemy.exc import PendingRollbackError
 from tests.unit import test_email_forward_r8 as fw
 from tests.unit import test_email_send_files_precondition_r8 as sf
 from tests.unit import test_wa_reauth_r8 as wa
+from tests.unit._attachment_provider import put_sender
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, app_engine, promoted  # noqa: F401
 
 box, seeded = sf.box, fw.seeded
@@ -58,6 +65,17 @@ class _Drops:
 
     def __init__(self, p: Any, *, first: bool = False) -> None:
         self.p, self.first, self.sent, self.slow = p, first, 0, False
+        #: What to do when the mail has gone (:func:`_no_later_session`).
+        self.then: Any = None
+
+    async def authenticate(self) -> bool:
+        return True
+
+    def credentials_dirty(self) -> bool:
+        return True
+
+    def export_credentials(self) -> dict[str, str]:
+        return {"refresh_token": "rotated"}
 
     async def _take(self, *_a: Any, **_k: Any) -> str:
         if self.first:
@@ -67,6 +85,8 @@ class _Drops:
         assert _drop(self.p) >= 1, "no connection was open, so this proves nothing"
         if self.slow:
             await asyncio.sleep(0.3)
+        if self.then is not None:
+            self.then()
         return "sent-1"
 
     send_message = send_draft = forward_message = _take
@@ -80,6 +100,35 @@ def _session_of(provider: _Drops) -> Any:
         yield SimpleNamespace(provider=provider, authed=True, owner_email="x", account_id="x")
 
     return session
+
+
+_FAULTS = {
+    "no-connection": lambda: asyncpg.exceptions.ConnectionDoesNotExistError("closed"),
+    "refused": lambda: OSError("connect call failed"),
+    "timeout": lambda: TimeoutError(),
+}
+
+
+def _no_later_session(monkeypatch: Any, provider: _Drops, fault: str) -> list[str]:
+    """From the send on, each new session of the mail routes raises *fault*.
+    Answers the list of the modules that tried to open one."""
+    tried: list[str] = []
+
+    def then() -> None:
+        for module in (core, snd, fwd):
+            def _refuse(*_a: Any, _name: str = module.__name__, **_k: Any) -> Any:
+                tried.append(_name.rpartition(".")[2])
+                raise _FAULTS[fault]()
+
+            monkeypatch.setattr(module, "_tenant_session", _refuse)
+
+    provider.then = then
+    return tried
+
+
+def _expected(acts: bool) -> list[str]:
+    """The token store of ``core``, and the act record of ``send``."""
+    return ["core", "send"] if acts else ["core"]
 
 
 @pytest.fixture(params=[(False, False), (True, False), (False, True), (True, True)],
@@ -96,14 +145,43 @@ def _new_mail(m: Any) -> dict[str, Any]:
 
 
 @_DB_GATE
-async def test_a_new_mail_that_went_out_says_sent(box, monkeypatch, how) -> None:
+@pytest.mark.parametrize("fault", _FAULTS)
+async def test_a_new_mail_that_went_out_says_sent(box, monkeypatch, how, fault) -> None:
     provider = _Drops(box.p)
     provider.slow = how
-    monkeypatch.setattr(snd, "provider_session", _session_of(provider))
+    tried = _no_later_session(monkeypatch, provider, fault)
+    put_sender(monkeypatch, snd, provider)
     async with sf._Session(box) as s:
         r = await s.client.post("/email/send", json=_new_mail(box))
     assert (r.status_code, r.json()) == (200, {"id": "sent-1", "ok": True})
     assert provider.sent == 1
+    assert sorted(tried) == _expected(get_settings().member_actions_orgs == "*")
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fault", _FAULTS)
+async def test_a_reply_keeps_its_background_tasks(box, monkeypatch, fault) -> None:
+    """The three jobs of a reply are in place before a session can fail."""
+    from gateway.routes.email import automation
+
+    ran: list[str] = []
+    for name in ("_cleanup_thread_drafts", "_learn_from_sent", "_mark_thread_replied"):
+        async def _job(*_a: Any, _name: str = name, **_k: Any) -> None:
+            ran.append(_name)
+
+        monkeypatch.setattr(automation, name, _job)
+    monkeypatch.setattr(get_settings(), "member_actions_orgs", "*", raising=False)
+    with box.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_messages SET thread_id = 't-599' WHERE id = "
+                       "CAST(:d AS uuid)"), {"d": box.draft})
+    provider = _Drops(box.p)
+    _no_later_session(monkeypatch, provider, fault)
+    put_sender(monkeypatch, snd, provider)
+    async with sf._Session(box) as s:
+        r = await s.client.post(
+            "/email/send", json={**_new_mail(box), "reply_to_message_id": box.draft})
+    assert (r.status_code, r.json(), provider.sent) == (200, {"id": "sent-1", "ok": True}, 1)
+    assert ran == ["_cleanup_thread_drafts", "_learn_from_sent", "_mark_thread_replied"]
 
 
 @_DB_GATE
@@ -132,18 +210,22 @@ async def test_a_draft_that_went_out_says_sent_and_leaves_drafts(box, monkeypatc
 
 
 @_DB_GATE
+@pytest.mark.parametrize("fault", _FAULTS)
 @pytest.mark.parametrize("native", [False, True])
 async def test_a_forward_that_went_out_says_sent(
-    seeded, promoted, monkeypatch, native, how,  # noqa: F811
+    seeded, promoted, monkeypatch, native, how, fault,  # noqa: F811
 ) -> None:
     provider = _Drops(promoted)
     provider.slow = how
     provider.forwards_natively = native
-    monkeypatch.setattr(fwd, "provider_session", _session_of(provider))
+    tried = _no_later_session(monkeypatch, provider, fault)
+    put_sender(monkeypatch, fwd, provider)
     out = await seeded.forward(note="See below.")
     assert (out["ok"], out["id"], sorted(out["attachments"])) == (
         True, "sent-1", ["quote.pdf", "rates.xlsx"])
     assert provider.sent == 1
+    # The user of ``seeded`` has no organization, so ``record_act`` is off.
+    assert tried == ["core"]
 
 
 @_DB_GATE
@@ -189,7 +271,7 @@ async def test_a_message_that_no_write_could_save_says_so(world, monkeypatch) ->
 @_DB_GATE
 async def test_a_drop_before_the_send_is_not_sent(box, monkeypatch) -> None:
     provider = _Drops(box.p, first=True)
-    monkeypatch.setattr(snd, "provider_session", _session_of(provider))
+    put_sender(monkeypatch, snd, provider)
     async with sf._Session(box) as s:
         with pytest.raises(Exception) as err:
             await s.client.post("/email/send", json=_new_mail(box))

@@ -11,6 +11,11 @@ the vendor feed, the per-unit vendor costs, `tier_rate_card` and
 every surface that reports AI use. Read this file for **how much**, and read
 those two for **what** and **where shown**.
 
+🆕 **Task 3638 is BUILT on branch `mt-931e347d-stopped-stream` (2026-12-26).** A
+stream that the caller stopped before the usage arrived has its own fault,
+`client_left`. It bills zero, as each other call with no usage does. **§3.2a**
+is the contract.
+
 **Board row:** WS-31 (Customer Console). **Decisions:** D67 is the parent.
 This file proposes D71 to D74, and §7 names them.
 
@@ -125,7 +130,7 @@ somebody consumed. **You do not. You absorb it.**
    **only after** the fleet data shows the signal is reliable. Acting on an
    unmeasured inference is how you overcharge.
 
-⚠️ **There are TWO faults, and the second is worse.** Migration 026 adds it.
+⚠️ **TWO faults mean a broken meter, and the second is worse.** Migration 026 adds it.
 `usage_from_response` never raises. So a body we do not recognise returns three
 zeros and the partition assert passes. The row then lands looking like a served
 call that happened to be free. The partition case at least writes a log line.
@@ -133,7 +138,35 @@ call that happened to be free. The partition case at least writes a log line.
 | Fault | Meaning |
 |---|---|
 | `usage_partition` | The counts contradict each other |
-| `usage_unreadable` | The provider reported nothing we recognise |
+| `usage_unreadable` | The provider ended or broke, and it reported nothing we recognise |
+| `client_left` | The caller stopped the stream before the provider sent its usage |
+
+**The third fault is mostly normal traffic** (migration 046, task 3638). A provider
+sends the usage counts last. A member who closes a composer stops the stream
+before that frame, so no count exists. Rules 1 to 3 above bind this call too.
+
+1. **Zero, and no estimate.** The row holds `billed_credits` 0 and a NULL cost.
+   A caller can stop each stream early and pay nothing. We accept that, and the
+   count shows how often it occurs.
+2. **The counts win.** When the usage arrived before the caller left, the call
+   bills as usual and it has no fault.
+3. **The provider's end wins too.** A caller may stop reading at `[DONE]`. A
+   provider that ended with no usage keeps `usage_unreadable`. So does a
+   provider that broke in the middle of the stream.
+4. **No alarm, and not always the member.** `usage_unreadable` logs an ERROR.
+   `client_left` logs an INFO line, and the Console sets no log level, so that
+   line reaches no journal. The row and `clientLeftCalls` are the evidence.
+   ⚠️ A provider that stalls or sends a malformed stream can also read as
+   `client_left`. The gateway client then gives up and leaves, and the Console
+   sees only that. So a sudden rise of the count can mean a bad provider.
+   `store.unbilled_fleet_total` and `store.usage_by_org` return it
+   as `client_left_calls`, and never in `unbilled_calls`. The door
+   `/admin/usage/orgs` sends `clientLeftCalls` and `clientLeftCallsTotal`. No
+   page draws them yet, because the operator pages do not list the codes.
+5. **One row and one release on each exit**, also when the response body never
+   started. `ai_metering_and_analytics.md` §8.6 holds that contract.
+
+Fence: `tests/unit/test_customer_console_stream_left.py` (R8).
 
 ### 3.2b The surface (added 2026-09-05)
 
@@ -452,6 +485,15 @@ charge at settle time.
    strands credits until somebody runs it.
 3. The prompt-token estimate is a character count divided by four. It sizes a
    reservation and never a charge.
+
+**Changed 2026-12-29 (task 7139).** `prompt_size.py` owns the estimate of item 3.
+It counts a picture as 5,000 tokens and not as text. A PDF counts by its size,
+also inside an `image_url` part. It counts the tool schemas, the earlier
+reasoning and the answer schema too. The hold uses the tier and the task that the
+call bills, so a picture question on a chat model has a hold. The hold uses the same floor as `decide_spend`: a trial stops at 0, and each
+other organization that may use AI stops at -100, `past_due` too. Its 402 has the reason `insufficient_credits`
+and the `top_up` body, so the meter writes a refusal row. Fence:
+`test_customer_console_router.py::TestTheHoldRefusalIsTheSameWall`.
 
 ### 5.4 `MIN_CHARGE`
 

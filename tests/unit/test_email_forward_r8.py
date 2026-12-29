@@ -21,7 +21,6 @@ Run (real Postgres)::
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,10 +31,10 @@ pytest.importorskip("sqlalchemy")
 from acb_auth.roles import UserContext, UserRole
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import HTTPException
-from gateway.routes.email.transport import attachments as att_mod
 from gateway.routes.email.transport import forward as fwd
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_provider, put_sender
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -109,10 +108,6 @@ def seeded(promoted, app_engine, monkeypatch):  # noqa: F811
             rec.fetched.append(att)
             return payloads[att]
 
-    @asynccontextmanager
-    async def _att_session(*_a: Any, **_k: Any):
-        yield SimpleNamespace(provider=_AttProvider())
-
     class _SendProvider:
         async def send_message(self, **kw: Any) -> str:
             rec.sent.append(kw)
@@ -121,12 +116,8 @@ def seeded(promoted, app_engine, monkeypatch):  # noqa: F811
         async def get_message_body(self, _pmid: str) -> Any:
             raise AssertionError("a stored body needs no provider read")
 
-    @asynccontextmanager
-    async def _send_session(db: Any, user_email: str, account_id: str):
-        yield SimpleNamespace(provider=_SendProvider())
-
-    monkeypatch.setattr(att_mod, "provider_session", _att_session)
-    monkeypatch.setattr(fwd, "provider_session", _send_session)
+    put_provider(monkeypatch, _AttProvider())
+    put_sender(monkeypatch, fwd, _SendProvider())
     app_dsn = p.app_url.render_as_string(hide_password=False)
 
     async def _forward(user_email: str = owner, org: str = p.org_b, **body: Any):

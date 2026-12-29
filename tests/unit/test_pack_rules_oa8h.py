@@ -39,7 +39,9 @@ def test_the_core_rules_keep_the_oa8g_lines_and_the_size_pin() -> None:
     # MT-1228: was 3400, +reminder line. ALN-4 and PJP-2: was 3450, +the authority
     # pack and the pack names of reports and reminders. RSA-2b (task 4584):
     # was 3500, +"the server decides" from the retired Projects assistant.
-    assert len(tp.rules_for("projects")) < 3800
+    # Task 6857: was 3800, +"never say that you cannot do work" and the new
+    # projects of projects-bulk.
+    assert len(tp.rules_for("projects")) < 3900
 
 
 def test_the_route_bullet_still_names_all_three_other_packs() -> None:

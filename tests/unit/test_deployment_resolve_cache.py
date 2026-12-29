@@ -151,12 +151,16 @@ class FakeConsole:
 
     def is_at_cap(self) -> None:
         def responder(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(409, json={
+            # The real shape: FastAPI nests the body of an `HTTPException`
+            # under `detail`. `test_seat_waiting_r8.py` compares this answer
+            # with the real Console app.
+            return httpx.Response(409, json={"detail": {
                 "reason": "seat_cap_exceeded",
-                "buy_more": {"plan_slug": "core", "purchased": 1,
-                             "assigned": 1, "additional_seats_required": 1,
+                "buy_more": {"plan_slug": "core", "plan_name": "Standard",
+                             "purchased": 1, "assigned": 1,
+                             "additional_seats_required": 1,
                              "price_inr": 1000},
-            })
+            }})
         self._answer = responder
 
     def goes_dark(self) -> None:
@@ -407,6 +411,22 @@ class TestFailClosedDegradeBounded:
         assert decision.admit is True
         assert decision.source == "cache-fresh"
         assert len(wired.requests) == asked_once, "it asked inside the TTL"
+
+    async def test_a_person_who_came_back_is_asked_about_again(self, wired, db):
+        """Task 7084. Inside the TTL too, and for this person only."""
+        from acb_auth import console_resolve
+
+        email, other, slug = _email(), _email(), _slug()
+        _provision_org(db, slug, email)
+        wired.answers(_answer(slug))
+        assert (await console_resolve.resolve_for_signin(email)).admit
+        asked = len(wired.requests)
+
+        await console_resolve.forget_signin_answer(other)
+        assert (await console_resolve.resolve_for_signin(email)).source == "cache-fresh"
+        await console_resolve.forget_signin_answer(f" {email.upper()} ")
+        assert (await console_resolve.resolve_for_signin(email)).admit
+        assert len(wired.requests) == asked + 1
 
     async def test_a_cached_person_is_refused_past_the_staleness_ceiling(
         self, wired, db

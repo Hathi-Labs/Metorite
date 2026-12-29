@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._word_check import may_hold
+
 REPO = Path(__file__).resolve().parents[2]
 SEAM = "apps/services/orchestrator/orchestrator/sandbox_broker.py"
 
@@ -90,6 +92,8 @@ def docker_sites(source: str) -> list[int]:
     - the Docker SDK (``import docker``) and MAF's ``DockerShellTool``.
     """
     sites: list[int] = []
+    if not may_hold(source, ("docker", "DockerShellTool")):
+        return sites
     for node in ast.walk(ast.parse(source)):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.List | ast.Tuple) and node.elts and _is_docker_word(node.elts[0]):

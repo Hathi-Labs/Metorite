@@ -77,3 +77,36 @@ class TestMembershipOfUnderForceRls:
         app_dsn = promoted.app_url.render_as_string(hide_password=False)
         async with tenant_engine_scope(app_dsn):
             assert await membership_of(f"nobody-{uuid.uuid4().hex[:8]}@rls.example") is None
+
+
+class TestActiveOrgOfUnderForceRls:
+    """Task 7058. The organization that the box names to the Console."""
+
+    async def test_it_names_the_one_active_organization_and_never_picks(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        from acb_auth.access import active_org_of
+
+        email = f"member-{uuid.uuid4().hex[:8]}@rls.example"
+        _seed_member(promoted, promoted.org_a, email)
+        app_dsn = promoted.app_url.render_as_string(hide_password=False)
+
+        def second(status: str) -> None:
+            with promoted.admin_engine.begin() as c:
+                c.execute(text(
+                    "INSERT INTO org_membership (organization_id, user_id, status) "
+                    "SELECT :o, id, :s FROM user_identity WHERE lower(email) = :e "
+                    "ON CONFLICT (organization_id, user_id) DO UPDATE SET status = :s"),
+                    {"o": promoted.org_b, "s": status, "e": email})
+
+        try:
+            async with tenant_engine_scope(app_dsn):
+                assert await active_org_of(email.upper()) == (str(promoted.org_a), "h3rls-a")
+                for status in ("invited", "removed"):
+                    second(status)
+                    assert (await active_org_of(email))[1] == "h3rls-a"
+                second("active")
+                assert await active_org_of(email) is None
+                assert await active_org_of(f"nobody-{uuid.uuid4().hex[:8]}@rls.example") is None
+        finally:
+            _purge(promoted, email)

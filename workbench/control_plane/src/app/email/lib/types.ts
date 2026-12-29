@@ -577,7 +577,8 @@ export type RuleActionType =
   | "FORWARD"
   | "DRAFT_EMAIL"
   | "CALL_WEBHOOK"
-  // WS-59 RE-5: "Tell me on WhatsApp". `label` holds "normal" or "urgent".
+  // "Notify me". `label` holds "push" (task 6997), or "normal" or "urgent" for
+  // WhatsApp (WS-59 RE-5).
   | "NOTIFY_ME";
 
 /** A draft attachment sourced from the email-assistant workspace. */
@@ -625,6 +626,16 @@ export interface AutomationRule {
   subject_pattern?: string | null;
   body_pattern?: string | null;
   system_type?: string | null;
+  /** The rule acts on one email, then turns off (task 7002). */
+  one_time?: boolean;
+  /** When the rule ends, and its last day on the clock of the member. */
+  expires_at?: string | null;
+  ends_on?: string | null;
+  armed_at?: string | null;
+  used_at?: string | null;
+  /** Only a save sends these two. See `withOnce` in `lib/ruleOnce.ts`. */
+  expires_on?: string | null;
+  enabled_was?: boolean;
   actions: RuleAction[];
 }
 
@@ -755,6 +766,8 @@ export interface AssistantSettings {
   /** Each form that a stored draft of this mailbox can hold, in any reply
    *  mode. An older gateway does not send it. */
   signature_texts_held?: string[];
+  /** SG-3d: each form from before the last edits. It has a stricter rule. */
+  signature_texts_earlier?: string[];
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */
@@ -815,6 +828,12 @@ export interface AssistantSettings {
   /** Read-only: the account's own email domain, always treated as internal.
    *  Returned by GET/PUT for display; never sent back to change it. */
   own_domain?: string;
+  /** Insights for this mailbox (D-EM-76: ON unless a member chose OFF). Only
+   *  `insightsChoiceBody` changes it. */
+  insights_enabled?: boolean;
+  /** Read-only (task 6933): true when Insights exists for the organization.
+   *  Anything else hides the switch. */
+  insights_available?: boolean;
 }
 
 /**
@@ -823,7 +842,12 @@ export interface AssistantSettings {
  * the choice. Only `autoRunChoiceBody` (`lib/assistantSettings.ts`) sets it,
  * and no answer carries it.
  */
-export type AssistantSettingsSave = AssistantSettings & { auto_run_choice?: true };
+export type AssistantSettingsSave = AssistantSettings & {
+  auto_run_choice?: true;
+  /** The same marker for the Insights switch (task 6933). Only
+   *  `insightsChoiceBody` sets it. */
+  insights_choice?: true;
+};
 
 export type DraftConfidence = "ALL_EMAILS" | "STANDARD" | "HIGH_CONFIDENCE";
 
@@ -865,6 +889,8 @@ export interface LearnedPattern {
   scope_type?: string | null;
   /** The sender email / domain / topic keyword for non-global scopes. */
   scope_value?: string | null;
+  /** False when drafts do not use it: a DOMAIN memory of a free mail host. */
+  applies?: boolean;
 }
 
 /** A draft knowledge-base entry the assistant draws on when writing replies. */

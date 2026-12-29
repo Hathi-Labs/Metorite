@@ -453,6 +453,10 @@ class UnknownToolAnswer(ChatMiddleware):
         #: TOF-2c (C3): the keys of the calls of this run that the failure log
         #: holds. A call writes one record, however many requests hold it.
         self._recorded: set[str] = set()
+        #: Task 6857: the number of the last load of the run when the request
+        #: before this one left. A pack with a higher number came in by the step
+        #: that this request answers, so an autoload never moves it out.
+        self._loads_before: int | None = None
 
     def _record(self, content: Any, name: str) -> None:
         """The capture site C3 (``tool_failure_log.md`` §4.2): ONE record for
@@ -475,6 +479,8 @@ class UnknownToolAnswer(ChatMiddleware):
             await self._rewrite(context)
         except Exception as exc:  # the better text never costs the turn
             _log.warning("unknown_tool.rewrite_failed", error_type=type(exc).__name__)
+        last_load = getattr(getattr(self._loader, "record", None), "last_load", None)
+        self._loads_before = last_load() if last_load is not None else None
         await call_next()
 
     def _live_list(self, options: Any) -> list[Any] | None:
@@ -566,8 +572,14 @@ class UnknownToolAnswer(ChatMiddleware):
             return "", "", ""
         slug = owners[tool]
         loader = self._loader
+        from acb_skills.tool_packs import LOADS_BEFORE_STEP
+
+        # Task 6857: ONE number for each autoload of the step, so no autoload
+        # moves out a pack that the step loaded, by a call or by an autoload.
+        seen = self._loads_before
         frame = FunctionInvocationContext(
-            function=loader.tool, arguments={"pack": slug}, tools=live_list)
+            function=loader.tool, arguments={"pack": slug}, tools=live_list,
+            metadata=None if seen is None else {LOADS_BEFORE_STEP: seen})
 
         async def _not_taken() -> None:
             frame.result = ""

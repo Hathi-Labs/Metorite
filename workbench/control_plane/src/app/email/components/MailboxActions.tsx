@@ -27,26 +27,23 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
   const syncing = scopeBusy(store);
 
   // ── Mailbox settings menu (gear) ──
+  // "Hard resync" is out of this menu until its repair, EM-T6h (task 6919).
   const [showSettings, setShowSettings] = useState(false);
-  const [resyncing, setResyncing] = useState<"full" | "purge" | null>(null);
+  const [resyncing, setResyncing] = useState(false);
   const [resyncMsg, setResyncMsg] = useState<string | null>(null);
-  const doResync = async (purge: boolean) => {
+  const doResync = async () => {
     if (!selectedAccountId || resyncing) return;
-    if (purge && !confirm(
-      "Hard resync deletes this mailbox's locally-stored emails, then re-fetches " +
-      "them fresh from the server. Use this only if local data looks wrong. Continue?"
-    )) return;
-    setResyncing(purge ? "purge" : "full");
+    setResyncing(true);
     setResyncMsg(null);
     try {
-      const r = await resyncAccount(selectedAccountId, purge);
+      const r = await resyncAccount(selectedAccountId);
       setResyncMsg(
         `Resynced — ${r.messages_synced ?? 0} message(s) re-fetched.`
       );
     } catch (e) {
       setResyncMsg((e as Error).message || "Resync failed.");
     } finally {
-      setResyncing(null);
+      setResyncing(false);
     }
   };
 
@@ -95,11 +92,11 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
                 </div>
               ) : (<>
               <button
-                onClick={() => doResync(false)}
-                disabled={!selectedAccountId || !!resyncing}
+                onClick={doResync}
+                disabled={!selectedAccountId || resyncing}
                 className="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-secondary transition-colors disabled:opacity-50"
               >
-                {resyncing === "full" ? (
+                {resyncing ? (
                   <Icon name="Loader2" size={13} className="animate-spin mt-0.5 flex-shrink-0" />
                 ) : (
                   <Icon name="RotateCw" size={13} className="mt-0.5 flex-shrink-0 text-muted-foreground" />
@@ -108,23 +105,6 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
                   <span className="block text-xs text-foreground">Resync mailbox</span>
                   <span className="block text-[10px] text-muted-foreground">
                     Re-fetch everything from the server (fixes stale data)
-                  </span>
-                </span>
-              </button>
-              <button
-                onClick={() => doResync(true)}
-                disabled={!selectedAccountId || !!resyncing}
-                className="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-secondary transition-colors disabled:opacity-50"
-              >
-                {resyncing === "purge" ? (
-                  <Icon name="Loader2" size={13} className="animate-spin mt-0.5 flex-shrink-0" />
-                ) : (
-                  <Icon name="Eraser" size={13} className="mt-0.5 flex-shrink-0 text-muted-foreground" />
-                )}
-                <span>
-                  <span className="block text-xs text-foreground">Hard resync</span>
-                  <span className="block text-[10px] text-muted-foreground">
-                    Clear local copy & re-fetch (for corrupt data)
                   </span>
                 </span>
               </button>

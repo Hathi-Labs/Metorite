@@ -29,7 +29,7 @@ from gateway.routes.workflows.core import (
 )
 from gateway.routes.workflows.engine.graph import add_pins
 from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
-from gateway.routes.workflows.runs import compile_draft
+from gateway.routes.workflows.runs import compile_draft, input_for
 from gateway.routes.workflows.service import RunRejected, start_run
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -38,7 +38,8 @@ _NO_RUN = "Run not found"
 
 #: The run must be a run of THIS workflow. RLS keeps it in the member's org.
 _INPUT_SQL = (
-    "SELECT trigger_payload FROM workflow_runs "
+    "SELECT id, workflow_id, version, started_by, trigger_kind, run_mode, trigger_payload, "
+    "organization_id, package_id FROM workflow_runs "
     "WHERE id = CAST(:run AS uuid) AND workflow_id = CAST(:wid AS uuid)"
 )
 
@@ -50,8 +51,8 @@ class SafeTestRequest(BaseModel):
     from_run_id: str | None = None
 
 
-async def _stored_input(db: Any, workflow_id: str, run_id: str) -> dict[str, Any]:
-    """The stored input of a run of this workflow, else 404."""
+async def _past_run(db: Any, workflow_id: str, run_id: str) -> Any:
+    """The past run of this workflow, with its stored input, else 404."""
     try:
         rid = str(uuid.UUID(run_id.strip()))
     except ValueError:
@@ -59,8 +60,7 @@ async def _stored_input(db: Any, workflow_id: str, run_id: str) -> dict[str, Any
     row = (await db.execute(text(_INPUT_SQL), {"run": rid, "wid": workflow_id})).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=_NO_RUN)
-    found = parse_jsonb(row.trigger_payload, {})
-    return found if isinstance(found, dict) else {}
+    return row
 
 
 @router.post("/{workflow_id}/safe-test", status_code=202, dependencies=[AUTHOR_GATE])
@@ -78,15 +78,16 @@ async def safe_test_workflow(
         # FO-61b: only a safe run gets the sample data of the draft.
         serialized = add_pins(
             await compile_draft(db, row), parse_jsonb(row.graph, {"nodes": [], "edges": []}))
-        payload = (
-            body.payload if body.from_run_id is None
-            else await _stored_input(db, str(row.id), body.from_run_id)
-        )
+        past = (None if body.from_run_id is None
+                else await _past_run(db, str(row.id), body.from_run_id))
         version = int(row.latest_version or 0)
         variables = parse_jsonb(row.variables, {})
         name = row.name
         # The org of the ROW that the member read, as in `runs.run_workflow`.
         org = str(row.organization_id)
+    # SHARE-1e: the member gets the input that the read of the past run shows.
+    # Outside the session, because the owner question opens its own.
+    payload = body.payload if past is None else await input_for(past, user)
     # None of the refusals of `run_workflow` for a task step, a human step or a
     # long wait applies: a safe test runs none of these steps and never pauses.
     try:

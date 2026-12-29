@@ -446,7 +446,8 @@ def test_r8_the_copy_knows_each_table_under_an_app(world) -> None:
     copied = {"studio_objects", "studio_object_fields", "studio_object_counters",
               "studio_records", "studio_record_changes", "studio_record_files"}
     # The store computes the hot rows again from the records.
-    computed = {"studio_record_hot"}
+    # The sweep of the search by meaning makes the vectors again (BRAIN-10a).
+    computed = {"studio_record_hot", "studio_record_vectors"}
     assert {r[0] for r in rows} == copied | computed
 
 
@@ -621,7 +622,7 @@ def test_r8_a_job_in_the_queue_is_not_a_stopped_one(world, monkeypatch) -> None:
     monkeypatch.setattr(data_backups, "BEAT_SECONDS", 0.05)
     monkeypatch.setattr(routes, "START_WAIT_SECONDS", 0.1)
 
-    beat, beats = data_backups._beat, []
+    beat, beats = data_backups.beat, []
 
     async def busy(org: str, bid: str) -> None:
         beats.append(bid)
@@ -629,7 +630,7 @@ def test_r8_a_job_in_the_queue_is_not_a_stopped_one(world, monkeypatch) -> None:
             raise TimeoutError  # no free slot: a missed beat does not end the job
         await beat(org, bid)
 
-    monkeypatch.setattr(data_backups, "_beat", busy)
+    monkeypatch.setattr(data_backups, "beat", busy)
 
     async def go() -> Any:
         gate = data_backups._gate()

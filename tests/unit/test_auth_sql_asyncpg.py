@@ -163,7 +163,11 @@ def _cases() -> list[tuple[str, str, dict]]:
         # ── acb_auth.access — every request runs the first two of these ──────
         ("access._ACCESS_SQL", A._ACCESS_SQL, {"email": WHO}),
         ("access._ACCESS_OF_MEMBERS_SQL", A._ACCESS_OF_MEMBERS_SQL, {"emails": [WHO]}),
+        ("access._ACCESS_PARTS_SQL", A._ACCESS_PARTS_SQL, {}),
+        ("access._ROLES_HELD_SQL", A._ROLES_HELD_SQL, {}),
         ("access._IDENTITY_LEG_SQL", A._IDENTITY_LEG_SQL, {"email": WHO}),
+        # Task 7058: `active_org_of`, before a call to the Console.
+        ("access._SESSION_ORG_SQL", A._SESSION_ORG_SQL, {"email": WHO}),
         (
             "access._ACCESS_REQUEST_UPSERT_SQL",
             A._ACCESS_REQUEST_UPSERT_SQL,
@@ -171,14 +175,31 @@ def _cases() -> list[tuple[str, str, dict]]:
         ),
         # H-118 — the domain → organization lookup that decides WHICH tenant a
         # knock joins. In production it runs on an UNBOUND session, because the
-        # knock has no tenant yet; that is legal only because `organization` is
-        # the one table carrying no row-level security. A domain nobody claims
-        # is the ordinary answer, so the zero-row path is what this exercises.
+        # knock has no tenant yet. That is legal because `organization` carries
+        # no row-level security, and the policy of `organization_domain`
+        # (SGN-3) opens SELECT. A domain nobody claims is the ordinary answer,
+        # so the zero-row path is what this exercises.
         (
             "access._ORG_FOR_DOMAIN_SQL",
             A._ORG_FOR_DOMAIN_SQL,
-            {"domain": "no-such-domain.invalid"},
+            {"domain": "no-such-domain.invalid", "claims": True},
         ),
+        # SGN-3: the claims of a company domain. `companies_open_to_domain`
+        # binds a bool and a list of text, so asyncpg must know both types.
+        (
+            "access._JOIN_ORGS_FOR_DOMAIN_SQL",
+            A._JOIN_ORGS_FOR_DOMAIN_SQL,
+            {"domain": "no-such-domain.invalid", "every": False, "orgs": [NOWHERE]},
+        ),
+        ("access._DOMAIN_CLAIMS_SQL", A._DOMAIN_CLAIMS_SQL, {"org": ORG}),
+        ("access._WITHDRAW_DOMAINS_SQL", A._WITHDRAW_DOMAINS_SQL, {"org": ORG}),
+        ("access._ACTIVE_OWNER_SQL", A._ACTIVE_OWNER_SQL, {"org": ORG}),
+        (
+            "access._OPEN_DOMAIN_SQL",
+            A._OPEN_DOMAIN_SQL,
+            {"org": ORG, "domain": "acme.example"},
+        ),
+        ("access._CLOSE_DOMAINS_SQL", A._CLOSE_DOMAINS_SQL, {"org": ORG}),
         (
             "access._MIRROR_ORG_BY_SLUG_SQL",
             A._MIRROR_ORG_BY_SLUG_SQL,

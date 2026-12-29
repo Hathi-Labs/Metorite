@@ -39,6 +39,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -235,6 +236,34 @@ async def test_a_lost_shadow_row_is_not_no_person(world, cutover, status) -> Non
     out = await world.land(email)
     assert (out["admit"], out["landing"]) == (True, "open")
     assert world.status(email) == "active"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", ["active", "invited"])
+@pytest.mark.parametrize("alias", [None, "other-name"])
+async def test_the_seat_step_names_the_org_of_the_person_row(
+    world, monkeypatch, status, alias
+) -> None:
+    """Task 7079. The name comes from the person row, and never from the request."""
+    if alias:
+        monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", f"{alias}={world.org_a}")
+    email = world.person(status)
+    world.console.answers(_answer(alias or SLUG_A))
+    assert (await world.land(email))["admit"]
+    [request] = world.console.requests
+    assert request.headers["x-cc-session-org"] == (alias or SLUG_A)
+
+
+@_DB_GATE
+async def test_with_no_slug_the_seat_step_names_nobody(world, monkeypatch) -> None:
+    async def down(org_id: str) -> str | None:
+        raise RuntimeError("the directory is down")
+
+    monkeypatch.setattr(access_mod, "org_slug_of", down)
+    email = world.person("active")
+    world.console.answers(_answer(SLUG_A))
+    assert (await world.land(email))["admit"]
+    assert "x-cc-session-org" not in world.console.requests[0].headers
 
 
 # ── Case 3 and the lifecycle refusals ───────────────────────────────────────
@@ -735,11 +764,13 @@ def box(world, console_db, monkeypatch):
             monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", ";".join(aliases))
         return slug
 
-    def run() -> list[str]:
+    def run(counts: bool = False) -> list[str]:
         out = io.StringIO()
         app = create_engine(world.ns.app_url, future=True)
         try:
-            _tool().report(console_db, app, deployment_label=label, out=out)
+            tool = _tool()
+            (tool.report_counts if counts else tool.report)(
+                console_db, app, deployment_label=label, out=out)
         finally:
             app.dispose()
         return out.getvalue().splitlines()
@@ -810,6 +841,63 @@ def test_the_report_lists_each_kind_and_writes_nothing(world, box) -> None:
 
 @_DB_GATE
 @_CC_GATE
+def test_the_counts_name_no_person_and_agree_with_the_report(world, box) -> None:
+    """Task 6733: project viewers read this form, so no address, no slug and no
+    company name may be in it. Each count is the count of the full report."""
+    seated, w1, w2 = (world.person("active") for _ in range(3))
+    invited, gone = world.person("invited"), world.person("removed")
+    b_member = world.person("active", org=world.org_b)
+    slug = box.org(world.org_a, seats=2, seated=(seated,), members={
+        seated: "active", w1: "active", w2: "active", invited: "invited", gone: "removed"})
+    box.org(world.org_b, seats=5, members={b_member: "active"}, status="deleted")
+
+    cc_tables = ("organization", "org_membership", "seat_assignment", "seat_grant", "user_identity")
+    t_tables = ("app_user", "org_membership", "user_identity", "organization")
+    before = _counts(box.db, cc_tables), _counts(world.ns.admin_engine, t_tables)
+    full, short = box.run(), box.run(counts=True)
+    assert (_counts(box.db, cc_tables), _counts(world.ns.admin_engine, t_tables)) == before
+
+    text_out = "\n".join(short)
+    for word in ("@", SLUG_A, SLUG_B, slug, seated, gone):
+        assert word not in text_out, word
+    for org, name in ((world.org_a, SLUG_A), (world.org_b, SLUG_B)):
+        for kind in ("WAITS", "NOT-LISTED", "MEMBER-REFUSED", "ORG-REFUSED"):
+            n = sum(x.startswith(f"{kind} org={name}") for x in full)
+            line = f"COUNT id={org} type={kind} n={n}"
+            assert (line in short) is (n > 0), line
+    assert f"SEATS id={world.org_a} tier=core unseated=3 free=1" in short
+    assert f"ORG id={world.org_b} state=deleted trial_ends_on=none" in short
+    left = [x for x in short if x.startswith(f"MEMBERS id={world.org_a} status=removed ")]
+    assert len(left) == 1 and int(left[0].rsplit("rows=", 1)[1]) >= 1
+    assert short[-1] == full[-1]
+
+    # The filter of the ops channel keeps each line but the first. The label of
+    # this fixture is not aroh-*, and the box of Aroh is.
+    kept = subprocess.run(
+        ["bash", str(ROOT / "deploy/gcp/ops_report.sh"), "signin_landing", "--filter"],
+        input=text_out + "\n", capture_output=True, text=True, timeout=30).stdout.splitlines()
+    assert kept == short[1:]
+
+
+@_DB_GATE
+@_CC_GATE
+@pytest.mark.parametrize("name", ["CUSTOMER_CONSOLE_URL", "CUSTOMER_CONSOLE_DEPLOYMENT_KEY"])
+def test_an_unwired_box_is_never_clean(world, box, monkeypatch, name) -> None:
+    """The landing refuses everybody there (F5), and the report reads the
+    Console database directly, so it would not see that by itself."""
+    member = world.person("active")
+    box.org(world.org_a, seats=5, seated=(member,), members={member: "active"})
+    assert not [x for x in box.run() if x.startswith("UNWIRED")]
+    monkeypatch.setenv(name, "")
+    get_settings.cache_clear()
+    assert [x for x in box.run() if x.startswith("UNWIRED")]
+    short = box.run(counts=True)
+    assert "UNWIRED" in short and "CLEAN" not in short
+    assert short[-2] == "NOT-CHECKED microsoft-proof open-sessions"
+
+
+@_DB_GATE
+@_CC_GATE
 def test_the_report_is_quiet_when_the_seats_cover_everybody(world, box) -> None:
     a, b = world.person("active"), world.person("invited")
     box.org(world.org_a, seats=2, members={a: "active", b: "invited"})
@@ -826,6 +914,26 @@ def test_the_report_names_a_member_of_another_or_of_two_console_orgs(world, box)
     assert f"OTHER-ORG org={SLUG_A} member={other} console_org={away}" in lines
     many = [x for x in lines if x.startswith("MANY-ORGS") and both in x]
     assert len(many) == 1 and home in many[0] and away in many[0]
+
+
+@_DB_GATE
+@_CC_GATE
+@pytest.mark.parametrize("flag", ["", "1"])
+def test_the_report_asks_with_the_org_of_the_person_row(world, box, monkeypatch, flag) -> None:
+    """Task 7084. The person left another organization, and works in this one."""
+    from customer_console import store
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+    who = world.person("active")
+    home = box.org(world.org_a, seats=5, seated=(who,), members={who: "active"})
+    left = box.org(None, seats=5, members={who: "removed"})
+    with box.db.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership m SET joined_at = now() FROM user_identity u "
+            "WHERE u.id = m.user_identity_id AND u.email = :e"), {"e": who})
+    named = [x for x in box.run() if who in x]
+    assert [x.split()[0] for x in named] == ([] if flag else ["MANY-ORGS"])
+    assert flag or (home in named[0] and left in named[0])
 
 
 @_DB_GATE
