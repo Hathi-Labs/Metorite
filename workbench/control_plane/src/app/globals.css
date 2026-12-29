@@ -464,6 +464,7 @@ html[data-look="glass"] {
      · --forced-edge: the line of a surface in forced colours. */
   --choice-line: var(--border);
   --choice-fill: transparent;
+  --choice-hover: var(--secondary);
   /* The card under the content of a page that has no card of its own: a
      settings section, a list, a table. Here the page is the panel, so the
      class `page-card` draws nothing. */
@@ -741,6 +742,7 @@ html[data-look="glass"][data-brand="aroh"] {
      empty tick has no text, so it takes the control edge. */
   --choice-line: transparent;
   --choice-fill: var(--secondary);
+  --choice-hover: color-mix(in srgb, var(--foreground) 20%, transparent);
   /* The page has no panel, so its content sits on a card. */
   --page-card: var(--card);
   /* A pinned column in that card. */
@@ -4120,13 +4122,19 @@ html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hov
     background-color: var(--choice-fill);
   }
 }
-html[data-look="glass"] main .page-card .border.border-border:is(.bg-card, button.rounded-xl):not(input, select, textarea, .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover, [class*="hover:bg-"]:hover, :focus-visible) {
+html[data-look="glass"] main :is(.page-card, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .border-dashed)) .border.border-border:is(.bg-card, button.rounded-xl):not(input, select, textarea, .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover, [class*="hover:bg-"]:hover, :focus-visible) {
   border-color: var(--surface-edge);
   background-color: var(--inner-card);
 }
-html[data-look="glass"] main .page-card :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover) {
+html[data-look="glass"] main :is(.page-card, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .border-dashed)) :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover) {
   border-color: var(--surface-edge);
   background-color: var(--inner-box);
+}
+/* A choice has a fill at rest, so its hover fill is a step stronger. */
+@media (hover: hover) {
+  html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border.hover\:bg-secondary:hover:not(:disabled, .w-4, .bg-card) {
+    background-color: var(--choice-hover);
+  }
 }
 /* A forced-colours page drops each tone and each shadow. A clear border comes
    back there by itself. A surface with a shadow and no border takes a line. */

@@ -514,7 +514,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--elevation", "--glass-shadow", "--glass-float-shadow",
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
-    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
+    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--choice-hover", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
     "--page-card", "--page-card-solid", "--inner-card", "--inner-box", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap", "--page-card-min",
   ];
   const OWN = [
@@ -707,16 +707,19 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     expect(part).toMatch(/:is\(button, a\):is\([^{]*:not\([^{]*\.w-4,[^{]*\{\s*border-color: var\(--choice-line\)/);
     expect(part).toMatch(/:is\(button, a\):is\([^{]*:not\(\.w-4,[^{]*\{\s*background-color: var\(--choice-fill\)/);
     expect(part).toContain("button.w-4.rounded-full.border.border-border");
+    // A choice has a fill at rest, so its hover must not paint the same one.
+    expect(part).toMatch(/\.hover\\:bg-secondary:hover[^{]*\{\s*background-color: var\(--choice-hover\)/);
+    expect(dark["--choice-hover"]).not.toBe(dark["--choice-fill"]);
     // A card in a card has the fill of its parent, so no surface rule may take its line or give it a shadow.
     const surface = [...part.matchAll(/^\s*(html[^{]*\.border\.border-border[^{]*)\{([^}]*)\}/gm)]
-      .filter(([, selector, body]) => !/main \.page-card /.test(selector) && /--surface-(edge|lift)|--page-card/.test(body));
+      .filter(([, selector, body]) => !/main :is\(\.page-card, /.test(selector) && /--surface-(edge|lift)|--page-card/.test(body));
     expect(surface).toHaveLength(5);
     for (const [, selector] of surface) {
       expect(selector).toContain(".page-card *");
       expect(selector).toContain('.rounded-xl.border.border-border:not([class*="bg-"]) *');
     }
-    expect(part).toMatch(/main \.page-card \.border\.border-border[^{]*\{[^}]*background-color: var\(--inner-card\)/);
-    expect(part).toMatch(/main \.page-card :is\(section, div, p\)[^{]*\{[^}]*background-color: var\(--inner-box\)/);
+    expect(part).toMatch(/main :is\(\.page-card, :is\(section, div, p\)\.rounded-xl[^{]*\) \.border\.border-border[^{]*\{[^}]*background-color: var\(--inner-card\)/);
+    expect(part).toMatch(/main :is\(\.page-card, :is\(section, div, p\)\.rounded-xl[^{]*\) :is\(section, div, p\)[^{]*\{[^}]*background-color: var\(--inner-box\)/);
     // A colour here would skip the brand layer, and Metorite would change with it.
     for (const [, prop, value] of part.matchAll(/[{;]\s*(border[\w-]*|background[\w-]*|box-shadow|outline):\s*([^;}]+)/g)) {
       expect(value.trim(), prop).toMatch(/^var\(--[\w-]+\)( solid CanvasText)?$/);

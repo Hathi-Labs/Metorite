@@ -68,6 +68,7 @@ const GLASS_ONLY_TOKENS = [
   "--side-panel-shadow",
   "--choice-line",
   "--choice-fill",
+  "--choice-hover",
   "--page-card",
   "--page-card-solid",
   "--inner-card",
