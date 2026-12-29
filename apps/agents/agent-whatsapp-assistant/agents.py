@@ -33,6 +33,7 @@ import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, one_line
+from acb_common.gateway_path import gateway_path, path_id
 from acb_common.paging import prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import GatewayRefusal
@@ -174,7 +175,7 @@ async def _request(
     All verb helpers delegate here so config lives in one place."""
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
-            method, f"{_gateway_url()}{path}", headers=_headers(), **kwargs
+            method, f"{_gateway_url()}{gateway_path(path)}", headers=_headers(), **kwargs
         )
         _raise_if_error(resp, method, path)
         return resp
@@ -191,7 +192,7 @@ async def _post(path: str, body: dict[str, Any] | None = None) -> Any:
 # ── small helpers ─────────────────────────────────────────────────────────────
 
 def _acct_hint(account_id: str | None) -> str:
-    return f"?account_id={account_id}" if account_id else ""
+    return f"?account_id={path_id(account_id)}" if account_id else ""
 
 
 async def _default_account_id() -> str | None:
@@ -346,7 +347,7 @@ async def read_whatsapp_chat(chat_id: str, limit: int = 20, offset: int = 0) -> 
     # The route gives the newest LIMIT rows (at most 500), oldest first, and
     # has no OFFSET. So the page is cut from the newest end.
     start, size, ask = prefix_limit(offset, limit, default=20, cap=500)
-    msgs = await _get(f"/whatsapp/chats/{chat_id}/messages", {"limit": ask})
+    msgs = await _get(f"/whatsapp/chats/{path_id(chat_id)}/messages", {"limit": ask})
     if not msgs:
         return "No messages in this chat."
     page = prefix_page(list(reversed(msgs)), start, size, cap=500, asked=ask,
@@ -461,7 +462,7 @@ async def whatsapp_chat_context(chat_id: str) -> str:
     """The company standing behind a chat: who the contact is, their CRM/ERP
     link, open tasks/commitments, and what they owe the founder. The moat the
     phone app can't show."""
-    ctx = await _get(f"/whatsapp/chats/{chat_id}/context")
+    ctx = await _get(f"/whatsapp/chats/{path_id(chat_id)}/context")
     contact = ctx.get("contact") or {}
     lines = [
         f"Context for {contact.get('display_name') or contact.get('phone_number') or 'this chat'}:"
@@ -503,7 +504,7 @@ async def summarize_whatsapp_group(chat_id: str) -> str:
     """Collapse a noisy group chat into one paragraph: what was discussed, the
     sentiment, whether the founder was addressed, and the points worth their eye.
     Use for a group the founder can't scroll through."""
-    s = await _post(f"/whatsapp/groups/{chat_id}/summarize")
+    s = await _post(f"/whatsapp/groups/{path_id(chat_id)}/summarize")
     lines = [f"{s.get('summary', '')}"]
     if s.get("mentions_you"):
         lines.append("⚠ You were addressed here — worth a look.")
@@ -536,7 +537,7 @@ async def list_whatsapp_group_summaries(needs_you: bool = False) -> str:
 async def transcribe_whatsapp_voice_note(message_id: str) -> str:
     """Transcribe a voice note by its message_id and fold it into triage (so a
     spoken promise becomes a real commitment). Returns the transcript."""
-    r = await _post(f"/whatsapp/messages/{message_id}/transcribe")
+    r = await _post(f"/whatsapp/messages/{path_id(message_id)}/transcribe")
     return f"Transcript: “{r.get('transcript_text', '')}”"
 
 
@@ -547,7 +548,7 @@ async def draft_whatsapp_reply(chat_id: str) -> str:
     """Draft a reply to a chat in the founder's WhatsApp voice (short, warm, in
     the thread's language). This is a DRAFT — the founder reviews and sends it in
     the app; this tool never sends."""
-    r = await _post(f"/whatsapp/chats/{chat_id}/draft")
+    r = await _post(f"/whatsapp/chats/{path_id(chat_id)}/draft")
     return (
         f"Suggested reply ({r.get('language', 'en')}):\n{r.get('draft_text', '')}"
         "\n\n(Draft only — review and send it from the WhatsApp composer.)"
@@ -559,7 +560,7 @@ async def draft_waiting_on_nudge(commitment_id: str) -> str:
     """Draft a gentle follow-up to chase something someone owes the founder,
     keyed on a commitment_id from whatsapp_waiting_on / whatsapp_brief. A DRAFT —
     the founder reviews and sends it; this tool never sends."""
-    r = await _post(f"/whatsapp/commitments/{commitment_id}/nudge")
+    r = await _post(f"/whatsapp/commitments/{path_id(commitment_id)}/nudge")
     return (
         f"Suggested nudge ({r.get('language', 'en')}):\n{r.get('nudge_text', '')}"
         "\n\n(Draft only — review and send it from the WhatsApp composer.)"
@@ -1040,7 +1041,7 @@ async def delete_whatsapp_saved_reply(reply_id: str, account_id: str | None = No
         return f"{_NOT_CHANGED} The reply could not be read again: {exc}"
     if gone or _reply_snapshot(now) != _reply_snapshot(row):
         return f"The saved reply changed while the card was open. {_NOT_CHANGED}"
-    resp, failed = await _write("DELETE", f"/whatsapp/saved-replies/{rid}")
+    resp, failed = await _write("DELETE", f"/whatsapp/saved-replies/{path_id(rid)}")
     if resp is None:
         return failed or _UNSURE
     return f"Deleted the saved reply \"{name}\". No message was sent."
@@ -1111,7 +1112,7 @@ async def update_whatsapp_category(
         return f"{_NOT_CHANGED} The category could not be read again: {exc}"
     if gone or _policy_snapshot(now) != _policy_snapshot(row):
         return f"The category changed while the card was open. {_NOT_CHANGED}"
-    resp, failed = await _write("PATCH", f"/whatsapp/categories/{cid}", changes)
+    resp, failed = await _write("PATCH", f"/whatsapp/categories/{path_id(cid)}", changes)
     if resp is None:
         return failed or _UNSURE
     done = ", ".join(f"{k}={v}" for k, v in changes.items())
@@ -1160,7 +1161,7 @@ async def seed_whatsapp_categories(account_id: str | None = None) -> str:
     if {str(r.get("name")) for r in again} != have:
         return f"The categories changed while the card was open. {_NOT_CHANGED}"
     resp, failed = await _write(
-        "POST", f"/whatsapp/accounts/{aid}/categories/bootstrap", {})
+        "POST", f"/whatsapp/accounts/{path_id(aid)}/categories/bootstrap", {})
     if resp is None:
         return failed or _UNSURE
     try:
@@ -1210,7 +1211,7 @@ async def _chat_facts(chat_id: str) -> tuple[str, bool, str] | None:
         return None
     name = _shown(rows[0].get("chat_name"))
     if not name:
-        ctx = await _get(f"/whatsapp/chats/{chat_id}/context")
+        ctx = await _get(f"/whatsapp/chats/{path_id(chat_id)}/context")
         contact = ctx.get("contact") or {}
         name = _shown(contact.get("display_name") or contact.get("phone_number"))
     is_group = rows[0].get("chat_kind") == "group"
@@ -1273,7 +1274,7 @@ async def snooze_whatsapp_chat(chat_id: str, until: str) -> str:
     if refusal:
         return refusal
     resp, failed = await _write(
-        "POST", f"/whatsapp/chats/{cid}/snooze", {"until": utc.isoformat()})
+        "POST", f"/whatsapp/chats/{path_id(cid)}/snooze", {"until": utc.isoformat()})
     if resp is None:
         return failed or _UNSURE
     return f"Snoozed \"{name}\" until {utc.isoformat(sep=' ')}. No message was sent."
@@ -1312,7 +1313,7 @@ async def unsnooze_whatsapp_chat(chat_id: str) -> str:
         "\n".join(lines), unchanged)
     if refusal:
         return refusal
-    resp, failed = await _write("POST", f"/whatsapp/chats/{cid}/unsnooze", {})
+    resp, failed = await _write("POST", f"/whatsapp/chats/{path_id(cid)}/unsnooze", {})
     if resp is None:
         return failed or _UNSURE
     return f"Woke \"{name}\". It is back in your triage streams. No message was sent."
@@ -1321,7 +1322,7 @@ async def unsnooze_whatsapp_chat(chat_id: str) -> str:
 async def _message(chat_id: str, message_id: str) -> dict[str, Any] | None:
     """One message of one chat of the member, or None. A read only."""
     rows = await _get(
-        f"/whatsapp/chats/{chat_id}/messages", {"around": message_id, "window": 0})
+        f"/whatsapp/chats/{path_id(chat_id)}/messages", {"around": message_id, "window": 0})
     return next(
         (m for m in rows or [] if _uuid_arg(m.get("id")) == message_id), None)
 
