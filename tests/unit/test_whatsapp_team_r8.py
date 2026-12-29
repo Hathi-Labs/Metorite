@@ -255,6 +255,10 @@ class TestTheInvite:
             bell = text(team._OPEN_SQL)
             assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
             assert c.execute(bell, {"org": world.b, "email": CEE}).scalar() is None
+            # CEE linked in org B after this invite. That answers nothing in org A.
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() + interval "
+                           "'1 minute' WHERE member_email = :m"), {"m": CEE})
+            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
 
     async def test_an_address_of_another_org_answers_as_an_unknown_one(self, world: Any) -> None:
         for email in (OTHER, _mail("nobody"), GONE):
@@ -295,6 +299,15 @@ class TestTheBell:
         # The same address with the session of the other org reads nothing.
         assert await _bell(world, CEE, world.b) == []
         _link(world, world.a, CEE)
+        assert await _bell(world, CEE) == []
+
+    async def test_a_phone_that_was_linked_before_the_invite_hides_the_row(self, world: Any) -> None:
+        """An old phone can become active again in a race with the invite."""
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        _link(world, world.a, CEE)
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                           "WHERE member_email = :m"), {"m": CEE})
         assert await _bell(world, CEE) == []
 
     async def test_a_removed_phone_does_not_bring_the_invite_back(self, world: Any) -> None:
