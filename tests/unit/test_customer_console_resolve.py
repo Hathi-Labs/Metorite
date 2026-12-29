@@ -536,7 +536,7 @@ class TestTheKeyReachesOneEndpoint:
                 monkeypatch.setenv(name, value)
         r = client.request(method, path, headers=_headers(box["key"]), json={})
 
-        if path == "/registry/resolve":
+        if path in {"/registry/resolve", "/registry/resolve/check"}:
             # Accepted at the door. (The empty body is then a 422 from the
             # model — which is the point: authentication happened.)
             assert r.status_code != 401, r.text
@@ -1489,3 +1489,23 @@ class TestTheRelaxationsAreFenced:
         # a token it never presents.
         assert c.post("/registry/resolve", headers=_headers(box["key"]),
                       json={"email": box["email"]}).status_code == 200
+
+
+class TestTheCheckIsARead:
+    """``POST /registry/resolve/check`` (SGN-4d-1, task 7269). The answers for each
+    membership status, with no seat, are in ``test_domain_join_r8.py``."""
+
+    PATH = "/registry/resolve/check"
+
+    def test_it_answers_yes_for_a_member_and_no_for_a_stranger(self, client, db, box):
+        key = _headers(box["key"])
+        assert client.post(self.PATH, headers=key, json={"email": box["email"]}).json() == {
+            "listed": True}
+        assert client.post(self.PATH, headers=key, json={"email": "nobody@none.example"}).json() == {
+            "listed": False}
+
+    def test_an_operator_is_403_and_an_org_is_422(self, client, box):
+        assert client.post(self.PATH, headers=OP, json={"email": box["email"]}).status_code == 403
+        said = client.post(self.PATH, headers=_headers(box["key"]),
+                           json={"email": box["email"], "org_slug": box["slug"]})
+        assert said.status_code == 422

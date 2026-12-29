@@ -51,6 +51,7 @@ OWN_REFUSAL = {
     ("POST", "/registry/orgs"): "400: only a box asks",
     ("POST", "/registry/providers/health"): "400: only a box asks",
     ("POST", "/registry/members/domain-join"): "403: only a box asks",
+    ("POST", "/registry/resolve/check"): "403: only a box asks",
 }
 
 _LIMITED = {"list", "total", "global"}

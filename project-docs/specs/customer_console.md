@@ -6915,6 +6915,21 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 - Fences: `test_console_domain_join_r8.py` (R8) and
   `test_console_domain_join.py`.
 
+**BUILT, dark (2026-12-29, task 7269, SGN-4d-1): the read of the resolve.**
+`POST /registry/resolve/check` takes `{email}` under the capability `resolve`. It
+answers `{"listed": true}` or `{"listed": false}`. `false` means that the resolve
+would list no company and refuse nothing.
+
+- It writes nothing: no seat, no promotion, no identity and no note.
+- An operator credential gets 403. Another field in the body gets 422.
+- It is a path and not a field of the resolve. An older Console would ignore a
+  field, and it would take a seat. For this path it answers 404, and the client
+  reads that as a fault. ⚠️ So the Console releases before `DOMAIN_JOIN_ORGS`
+  goes on for a box.
+- The client is `console_resolve.person_is_listed_on_console`. Its one caller is
+  `POST /signin/companies` of the gateway.
+- Fences: `test_customer_console_resolve.py` (R8) and `test_domain_join_r8.py` (R8).
+
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23
 (owner directive, D46.3).** ◐ **Both slices ship DARK —

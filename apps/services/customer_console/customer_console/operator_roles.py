@@ -259,6 +259,9 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # gives. VIEWER opens nothing here, because no operator gets past the 403.
     # GLOBAL for the same reason: no person has a customer to be in scope of.
     ("POST", "/registry/members/domain-join"): _R(VIEWER, GLOBAL),
+    # The read of "does this box list the person" (SGN-4d-1). For the key of a
+    # box only: its door 403s every operator, as the join by domain does.
+    ("POST", "/registry/resolve/check"): _R(VIEWER, GLOBAL),
     # The org-RENAME door (CP-8, 2026-10-27). EDITOR, with no window: it
     # changes a label, grows nothing and moves no money. The operator BFF
     # checks EDITOR before the tenant rename, so a higher rank here would let

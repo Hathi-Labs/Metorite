@@ -46,6 +46,8 @@ _GATES = (
     "ServeReadCaller",
     # SGN-4b: the join by domain. Its handler 403s an operator with a sentence.
     "DomainJoinCaller",
+    # SGN-4d-1: the read of the resolve. It refuses an operator in the same way.
+    "ResolveCheckCaller",
 )
 
 _ROUTE = re.compile(

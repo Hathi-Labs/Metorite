@@ -138,6 +138,7 @@ __all__ = [
     "PayingCaller",
     "ProvisionCaller",
     "ResolveCaller",
+    "ResolveCheckCaller",
     "RouterReader",
     "SandboxAdmitCaller",
     "SandboxMeterCaller",
@@ -1512,6 +1513,20 @@ def domain_join_caller(
     return deployment
 
 
+def resolve_check_caller(
+    deployment: Annotated[DeploymentCaller | None, Depends(_resolve_dependency)],
+) -> DeploymentCaller:
+    """The box that asks if it lists a person (SGN-4d-1). **403** for each operator.
+
+    It has the capability of the resolve, because a box that may resolve a person
+    learns the same fact there. A dependency, for the reason of
+    :func:`domain_join_caller`.
+    """
+    if deployment is None:
+        raise HTTPException(status_code=403, detail="this door serves the key of a box")
+    return deployment
+
+
 #: The redeem of an operator ticket (OPC-ID-6). Its route refuses the operator arm.
 _door_redeem_dependency = deployment_or_operator(DOOR_REDEEM_CAPABILITY)
 
@@ -1705,6 +1720,9 @@ ServeReadCaller = Annotated[
 #: The join by domain (SGN-4b). Never ``None``: the dependency refuses the
 #: operator arm itself, because an operator does not join for a person.
 DomainJoinCaller = Annotated[DeploymentCaller, Depends(domain_join_caller)]
+
+#: The read of the resolve (SGN-4d-1). Never ``None``, as above.
+ResolveCheckCaller = Annotated[DeploymentCaller, Depends(resolve_check_caller)]
 
 #: The sandbox admit door (SBX-7a). A :class:`Caller` whose organization comes
 #: from the ``sandbox_meter`` key and the proven member, and the key's box.

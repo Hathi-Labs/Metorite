@@ -150,6 +150,7 @@ from customer_console.auth import (
     PayingCaller,
     ProvisionCaller,
     ResolveCaller,
+    ResolveCheckCaller,
     RouterReader,
     SandboxMeterCaller,
     SandboxRecordCaller,
@@ -685,6 +686,14 @@ class ResolveRequest(BaseModel):
     org_slug: str | None = None
     email: str
     display_name: str | None = None
+
+
+class ResolveCheckRequest(BaseModel):
+    """The body of ``POST /registry/resolve/check``: one address, and no org (R11)."""
+
+    model_config = {"extra": "forbid"}
+
+    email: str
 
 
 #: The sources the staff door may write (001:193). Migration 038 adds a fifth
@@ -8650,6 +8659,31 @@ def resolve(
     if caller is not None:
         return _resolve_for_deployment(req, caller)
     return _resolve_for_operator(req, request)
+
+
+@app.post("/registry/resolve/check")
+def resolve_check(req: ResolveCheckRequest, caller: ResolveCheckCaller) -> dict[str, bool]:
+    """Does this box list the person in a company? A READ (SGN-4d-1, task 7269).
+
+    ``listed`` is False exactly when :func:`resolve` answers a deployment key
+    with no organization and no refusal. It uses the same two reads. But a
+    resolve takes a seat and makes an invited member active, and only a sign-in
+    may do that (D32.5, D50.3). This makes no write, no seat and no note.
+
+    ⚠️ It is a path of its own, and not a field of the resolve body. An older
+    Console ignores a field that it does not know, and it would then take a seat.
+    It answers 404 here, and the box reads that as a fault.
+    """
+    with get_engine().connect() as conn:
+        served = store.deployment_app(conn, deployment_id=caller.deployment_id)
+        visible = (
+            store.app_visible_orgs(
+                conn, deployment_id=caller.deployment_id, app=served, email=req.email)
+            if served is not None
+            else store.deployment_visible_orgs(
+                conn, deployment_id=caller.deployment_id, email=req.email)
+        )
+    return {"listed": bool(visible)}
 
 
 def _resolve_for_operator(
