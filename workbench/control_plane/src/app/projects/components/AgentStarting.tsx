@@ -7,7 +7,8 @@
  * on <machine>" with Cancel (the stop of the panel). After 90 seconds with no
  * agent it says "<machine> did not start it", with Try again and Change. A
  * machine that starts when the member opens it says "Waits until you open
- * <machine>", with no clock.
+ * <machine>", with no clock. A machine that is off gets 24 hours to come back,
+ * and Change sends the same words to another machine.
  */
 
 import { type ReactNode, useEffect, useState } from "react";
@@ -15,7 +16,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { STARTING_LIMIT_MS, type StartingView } from "../lib/agentBlock";
+import { OFFLINE_LIMIT_MS, STARTING_LIMIT_MS, type StartingView } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 
@@ -39,6 +40,11 @@ interface Props {
 
 export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, status, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
+  const change = canChange ? (
+    <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" aria-label={BLOCK_COPY.changeMachine} onClick={onChange}>
+      {BLOCK_COPY.change}
+    </Button>
+  ) : null;
   return (
     <AgentBlockFrame
       state={view.kind}
@@ -51,21 +57,17 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
             <Button size="sm" icon="RotateCw" disabled={busy} data-agent-try-again="" onClick={onTryAgain}>
               {BLOCK_COPY.tryAgain}
             </Button>
-            {canChange ? (
-              <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" onClick={onChange}>
-                {BLOCK_COPY.change}
-              </Button>
-            ) : null}
+            {change}
             <Button className="ml-auto" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
               {BLOCK_COPY.cancel}
             </Button>
           </>
-        ) : null
+        ) : view.kind === "offline" ? change : null
       }
     >
       <div className="flex min-w-0 items-center gap-2 text-sm" data-agent-starting="">
         <Icon
-          name={stalled ? "CircleAlert" : view.kind === "waits" ? "Hourglass" : "Loader"}
+          name={stalled ? "CircleAlert" : view.kind === "waits" || view.kind === "offline" ? "Hourglass" : "Loader"}
           size={14}
           className={`shrink-0 ${stalled ? "text-warning" : "text-primary"} ${view.kind === "starting" ? "animate-spin" : ""}`}
           aria-hidden
@@ -75,7 +77,9 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
             ? BLOCK_COPY.didNotStart(view.name)
             : view.kind === "waits"
               ? BLOCK_COPY.waitsForOpen(view.name)
-              : BLOCK_COPY.startingOn(view.name)}
+              : view.kind === "offline"
+                ? BLOCK_COPY.waitsForMachine(view.name)
+                : BLOCK_COPY.startingOn(view.name)}
         </span>
         {stalled ? null : (
           <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
@@ -89,7 +93,7 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
   );
 }
 
-/** A clock that ticks once a second, only while `active`, for the 90 seconds. */
+/** A clock that ticks at the two limits of the Starting state, only while `active`. */
 export function useStartingClock(active: boolean, from: string | null | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -97,10 +101,11 @@ export function useStartingClock(active: boolean, from: string | null | undefine
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setNow(Date.now());
     const made = Date.parse(from ?? "");
-    const left = Number.isFinite(made) ? made + STARTING_LIMIT_MS - Date.now() : STARTING_LIMIT_MS;
-    if (left <= 0) return;
-    const timer = window.setTimeout(() => setNow(Date.now()), left + 50);
-    return () => window.clearTimeout(timer);
+    const age = Number.isFinite(made) ? Date.now() - made : 0;
+    const timers = [STARTING_LIMIT_MS, OFFLINE_LIMIT_MS]
+      .filter((limit) => limit > age)
+      .map((limit) => window.setTimeout(() => setNow(Date.now()), limit - age + 50));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, [active, from]);
   return now;
 }

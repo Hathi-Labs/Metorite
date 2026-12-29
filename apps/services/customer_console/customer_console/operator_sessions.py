@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from customer_console.keys import ENV_SESSION, mint_key, verify_secret
+from customer_console.operator_passkey_config import signin_word
 
 _log = logging.getLogger("platform.operators")
 
@@ -159,6 +160,12 @@ def verify(
     ⚠️ **The operator's status is re-read on every request, not trusted from
     sign-in time.** That is what makes deactivation take effect at once rather
     than whenever the session happened to expire. Done-when 10 is the fence.
+
+    ⚠️ **A session of before the passkey sign-in ends when the box turns it on**
+    (``operator_passkey_signin.md`` §4.2). Else a session of Google or Supabase
+    goes round the passkey for 12 hours. It asks for the WORD of the setting
+    only. A missing part then ends no session that a passkey made, and a wrong
+    word opens no old one. The fences are in ``test_operator_passkey_r8.py``.
     """
     if row is None:
         _log.warning("operator.session_rejected", extra={"session_why": "unknown"})
@@ -187,4 +194,8 @@ def verify(
             "operator.session_rejected",
             extra={"session_why": "operator_status"},
         )
+        raise SessionRejected("invalid session")
+
+    if not row.get("auth_method") and signin_word(env) != "off":
+        _log.warning("operator.session_rejected", extra={"session_why": "no_passkey"})
         raise SessionRejected("invalid session")

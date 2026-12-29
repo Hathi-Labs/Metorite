@@ -30,6 +30,7 @@ __all__ = [
     "ENV_DISCOUNT",
     "ENV_SESSION",
     "ENV_SETUP",
+    "ENV_TICKET",
     "KEY_REMOVED",
     "MintedKey",
     "hash_secret",
@@ -37,6 +38,7 @@ __all__ = [
     "is_discount_code",
     "is_operator_session",
     "is_org_key_prefix",
+    "is_setup_ticket",
     "mint_key",
     "names_another_scheme",
     "split_key",
@@ -79,6 +81,10 @@ ENV_SESSION = "sess"
 #: A correct sign-in code gives one. ⚠️ It is NOT a session and it opens no route
 #: of the console. Only the two routes that set up a passkey take it.
 ENV_SETUP = "setup"
+#: The ticket of one act at the gateway door — ``cc_tick_<prefix>_<secret>``
+#: (OPC-ID-6). It opens no route: a box presents it inside a request that its
+#: own deployment key authenticated.
+ENV_TICKET = "tick"
 _PREFIX_BYTES = 6   # 12 hex chars — enough to be unique, short enough to show
 _SECRET_BYTES = 32  # 256 bits
 
@@ -184,6 +190,11 @@ def is_operator_session(stored_prefix: str) -> bool:
     return _names_env(stored_prefix, ENV_SESSION)
 
 
+def is_setup_ticket(stored_prefix: str) -> bool:
+    """True when a canonical prefix names a **set-up ticket** (OPC-PK-1b)."""
+    return _names_env(stored_prefix, ENV_SETUP)
+
+
 def is_discount_code(stored_prefix: str) -> bool:
     """True when a canonical prefix names a **discount code** (SC-4g (i)).
 
@@ -206,7 +217,7 @@ def names_another_scheme(token: str, *, than: str = "") -> bool:
     """
     return any(
         _names_env(token, env) and not _names_env(than, env)
-        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_SETUP)
+        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_SETUP, ENV_TICKET)
     )
 
 

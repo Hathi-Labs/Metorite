@@ -182,6 +182,7 @@ __all__ = [
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
     "SEAT_WAITING",
+    "TICKET_REDEEM_DOOR",
     "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
@@ -194,6 +195,7 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleTicketUnavailable",
     "ConsoleUsageNoAnswer",
     "ConsoleUsageRefused",
     "ConsoleUsageUnavailable",
@@ -216,6 +218,7 @@ __all__ = [
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
+    "redeem_ticket_on_console",
     "release_seat_on_console",
     "remove_member_on_console",
     "rename_org_on_console",
@@ -1481,6 +1484,41 @@ async def sandbox_record_on_console(
     }
     return await _post_sandbox_door(
         SANDBOX_RECORD_DOOR, body, member=member, member_proven=member_proven
+    )
+
+
+# ── The ticket of an operator act (OPC-ID-6) ────────────────────────────────
+#
+# `operator_signin_and_record.md` §4.3. The one caller is
+# `gateway/routes/operator.py`.
+
+#: The Console door that uses a ticket one time. Capability ``door_redeem``.
+TICKET_REDEEM_DOOR = "/registry/tickets/redeem"
+
+
+class ConsoleTicketUnavailable(Exception):
+    """The Console said nothing about the ticket: the box is unwired, the network
+    failed, or the status was 5xx, 401, 408 or 429. A 403 is a verdict."""
+
+
+async def redeem_ticket_on_console(
+    *, ticket: str, org_slug: str, act: str, target: str, value: str
+) -> tuple[int, dict[str, Any]]:
+    """Use the ticket of ONE operator act, and say what this box is about to do.
+
+    A 200 holds ``record``, ``actor`` and ``actor_kind``. ⚠️ There is no retry:
+    a lost answer can have used the ticket, and a second call then says "used".
+
+    Raises:
+        ConsoleTicketUnavailable: there is no answer.
+    """
+    if not is_wired():
+        raise ConsoleTicketUnavailable("unwired")
+    return await _post_deployment_door(
+        TICKET_REDEEM_DOOR,
+        {"ticket": ticket, "org_slug": org_slug, "act": act,
+         "target": target, "value": value},
+        unavailable=ConsoleTicketUnavailable,
     )
 
 

@@ -8,6 +8,7 @@ import {
   googleConfig,
   newFlow,
 } from "@/lib/googleSignin";
+import { passkeyWord, WORDS } from "@/lib/passkeySignin";
 import { json } from "@/lib/route";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,10 @@ export async function GET(): Promise<Response> {
   const cfg = googleConfig();
   if (!cfg || !usesSessions()) {
     return json(404, { error: "not found" });
+  }
+  if (passkeyWord() !== "off") {
+    const location = `${cfg.origin}/login?error=${encodeURIComponent(WORDS.moved)}`;
+    return new Response(null, { status: 303, headers: { location, "cache-control": "no-store" } });
   }
   const flow = newFlow();
   const jar = await cookies();

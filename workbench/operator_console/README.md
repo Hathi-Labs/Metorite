@@ -46,6 +46,7 @@ the gate is platform-staff identity.
 | `GATEWAY_INTERNAL_URL` | The gateway operator door: the gateway's loopback base URL (e.g. `http://127.0.0.1:8080`) |
 | `GATEWAY_INTERNAL_TOKEN` | The gateway operator door: the gateway's ordinary machine bearer (clears its app-level gate) |
 | `GATEWAY_OPERATOR_TOKEN` | The gateway operator door: its own credential (`X-Operator-Token`) |
+| `GATEWAY_OPERATOR_TICKET` | `off` (the default), `report` or `require`. Each write of the gateway door then goes with a ticket for one named person (OPC-ID-6). The gateway needs the same value. Set `report` first |
 | `OPERATOR_CONSOLE_ORIGIN` | The public address of this console. Each sign-in link comes from it |
 | `OPERATOR_IDENTITY_ENABLED` | A flag, default OFF. On: a person signs in with a name. The last step of the flip |
 | `OPERATOR_PASSPHRASE_FALLBACK` | A flag, default OFF. On: the staff secret stays a second door. Set it before the flag above |

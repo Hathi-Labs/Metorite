@@ -103,7 +103,7 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Danger` | The acts that take something away: closed, last, one line each |
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
-| `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
+| `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range. Only the bar of today has the full colour. A day with no record is a gap, and never a 0 |
 
 **Rules:**
 

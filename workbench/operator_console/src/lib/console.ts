@@ -20,13 +20,18 @@ export type ConsoleEnv = {
 
 export class ConsoleUnconfigured extends Error {}
 
-export type FetchResponse = { status: number; text: () => Promise<string> };
+export type FetchResponse = {
+  status: number;
+  text: () => Promise<string>;
+  headers?: { get: (name: string) => string | null };
+};
 export type FetchLike = (
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string },
 ) => Promise<FetchResponse>;
 
-export type ConsoleResult = { status: number; body: string };
+/** `retryAfter`: the seconds of a 429. Absent when the Console sent none. */
+export type ConsoleResult = { status: number; body: string; retryAfter?: string };
 
 const envTrim = (v: string | undefined): string | undefined => {
   const t = (v ?? "").trim();
@@ -116,6 +121,8 @@ export async function callConsole(
     authToken?: string;
     /** The sign-in exchange only: no credential of ours at all. */
     bare?: boolean;
+    /** More headers. They never replace the credential. */
+    headers?: Record<string, string>;
   } = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readConsoleEnv();
@@ -127,10 +134,11 @@ export async function callConsole(
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const res = await fetchImpl(`${env.url}${path}`, {
     method: init.method,
-    headers,
+    headers: { ...deps.headers, ...headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
-  return { status: res.status, body: await res.text() };
+  const wait = res.status === 429 ? res.headers?.get("retry-after") : null;
+  return { status: res.status, body: await res.text(), ...(wait ? { retryAfter: wait } : {}) };
 }
 
 // A multipart call: the body is a `FormData`, and `fetch` writes the
@@ -235,6 +243,10 @@ export const usageStatus = (d: Deps) => callConsole("/admin/usage/status", { met
 export const usagePeople = (orgSlug: string, d: Deps, rangeQ: string) =>
   callConsole(`/admin/usage/people?${rangeQ}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
 
+// How the people of one customer used the platform, in counts only (USG-3).
+// `activeUsePath` of activeUse.ts makes the path. The same 404 as above.
+export const usageActive = (path: string, d: Deps) => callConsole(path, { method: "GET" }, d);
+
 export const catalog = (d?: Deps) =>
   callConsole("/billing/catalog", { method: "GET" }, d ?? {});
 
@@ -320,6 +332,14 @@ export const renameRegistryOrg = (body: unknown, d?: Deps) =>
 export const recordFormTakedown = (body: unknown, d?: Deps) =>
   callConsole("/orgs/forms/takedown", { method: "POST", body }, d ?? {});
 
+// The ticket of ONE act at the gateway door (OPC-ID-6). The Console checks the
+// role and writes `asked`. The answer holds the only copy of the ticket. The
+// close says what came of the act. Only `lib/operatorTicket.ts` calls these.
+export const askOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets", { method: "POST", body }, d ?? {});
+export const closeOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets/close", { method: "POST", body }, d ?? {});
+
 // Provision a new organization (create-only): the Console POST /orgs/provision
 // under the `Operator` scheme creates the org + its owner + Core seats, PLACES
 // it on the named deployment and starts a trial subscription in one idempotent
@@ -384,6 +404,10 @@ export const exchangeSession = (accessToken: string, d?: Deps) =>
 
 export const revokeSession = (d?: Deps) =>
   callConsole("/operators/session", { method: "DELETE" }, d ?? {});
+
+/** The sign-ins that found no customer (task 711). */
+export const listUnroutedSignins = (d?: Deps) =>
+  callConsole("/signins/unrouted", { method: "GET" }, d ?? {});
 
 export const listOperators = (d?: Deps) =>
   callConsole("/operators", { method: "GET" }, d ?? {});

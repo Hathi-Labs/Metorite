@@ -161,6 +161,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    # Task 711: the sign-ins that found no customer. VIEWER, because the person
+    # who answers "I cannot sign in" needs it. An address, a box and two times.
+    # ⚠️ It names no customer, so it is global: a person with assigned customers gets 403.
+    ("GET", "/signins/unrouted"): _R(VIEWER, GLOBAL),
     ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
@@ -257,6 +261,15 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # one bad page harms every customer on the shared host and each minute
     # counts. The operator BFF checks ADMIN before the tenant act.
     ("POST", "/orgs/forms/takedown"): _R(ADMIN, CUSTOMER),
+    # The ticket of an act at the gateway door (OPC-ID-6). EDITOR here is the
+    # floor: `operator_tickets.ACTS` holds the role of each act, and the ask
+    # checks it. The redeem is for a box, and its route refuses each operator.
+    ("POST", "/orgs/tickets"): _R(EDITOR, CUSTOMER),
+    # SELF: it finds only a ticket that the caller asked for, and it answers with
+    # no word of the customer. One who lost the customer still says what came of
+    # the act.
+    ("POST", "/orgs/tickets/close"): _R(EDITOR, SELF),
+    ("POST", "/registry/tickets/redeem"): _R(VIEWER, CUSTOMER),
     # ⚠️ Editor covers a grant AT OR BELOW the threshold only. The amount is in
     # the BODY, which a dependency cannot see, so the route body raises the bar
     # to `admin` above `credit_elevation()`. Both halves are tested.

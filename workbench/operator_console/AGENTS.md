@@ -107,6 +107,10 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   the minted key. `src/lib/provision.ts` holds the rules. Fences:
   `provision/route.test.ts` and `provision.test.ts`.
   An eighth gateway act added here is a defect until a spec says otherwise.
+  Each of the seven writes goes through `src/lib/operatorTicket.ts` (OPC-ID-6,
+  task 6975, `GATEWAY_OPERATOR_TICKET`, default off). Call `askTicket` before
+  the first write, and `withTicket` for each try. Ask again for a second try,
+  because a ticket works one time. Fence: `api/operator/ticket.routes.test.ts`.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.
   Fails closed when unset.
