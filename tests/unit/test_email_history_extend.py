@@ -455,7 +455,10 @@ async def test_history_run_ends_at_the_storage_limit(monkeypatch) -> None:
     assert tally["limit"] is True
     ends = [s for s, _ in log if "'done'" in s]
     assert ends == [" ".join(str(sched._HISTORY_CUT).split())]
-    assert "import_since = import_reached_at" in ends[0]
+    assert import_window.cut_start_sql() in ends[0]
+    from gateway.routes.email.transport import import_history
+
+    assert import_window.cut_start_sql() in import_history._STOP_SQL, "one owner"
     assert not any("'limit'" in s for s, _ in log)
 
 
@@ -522,6 +525,7 @@ async def test_history_run_marks_no_invite_and_learns_no_label(monkeypatch) -> N
 #: The only code that may name ``history_before`` or ``history_set_at``:
 #: (file, top-level definition). Comments and docstrings do not count.
 _HISTORY_COLUMN_OWNERS = {
+    ("apps/services/email_ingestion/email_ingestion/import_window.py", "cut_start_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_cut_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "sweep_floor"),

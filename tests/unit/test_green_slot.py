@@ -610,7 +610,7 @@ def test_a_run_with_no_pick_time_does_not_publish(parsed: dict, tmp_path: Path, 
 @needs_bash
 def test_outside_a_window_the_clock_waits_as_before(parsed: dict, tmp_path: Path) -> None:
     world = _line(tmp_path)
-    got = _clock(parsed, world, _utc("2026-11-13T18:30:00"), str(_utc("2026-11-13T17:40:00")))
+    got = _clock(parsed, world, _utc("2026-11-13T20:30:00"), str(_utc("2026-11-13T19:40:00")))
     assert got.outputs["open"] == "false"
     assert "::warning title=Release waits for the next slot::" in got.out
 

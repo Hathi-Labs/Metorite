@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE, readSomeSentence } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -144,7 +144,7 @@ export function noRecordsWords(who: Rights): string {
  * The sentence in the place of a control that this member may not use. With the objects of the app, it does not say "you
  * can read" to a member who reads nothing. `object` is the one of the control: when a newer publish stops it, the app
  * needs an update, and no role helps. ⚠️ Another object that changed says nothing about this one. With no `object`, the
- * words ask for an update only when each object changed, because a role helps for each other one.
+ * words ask for an update alone only when each object changed. When some changed, they name the update and the role.
  */
 export function readOnlyWords(who: Rights, object?: string): string {
   if (object && entry(who, object)?.changed) return APP_UPDATE_SENTENCE;
@@ -155,7 +155,9 @@ export function readOnlyWords(who: Rights, object?: string): string {
     return entry(who, object)?.changed === null ? NO_RECORDS_SENTENCE : UNKNOWN_RECORDS_SENTENCE;
   }
   const all = Object.values(who.can);
-  return !object && all.length > 0 && all.every((o) => o.changed) ? APP_UPDATE_SENTENCE : NO_ROLE_SENTENCE;
+  const changed = all.filter((o) => o.changed);
+  if (object || changed.length === 0) return NO_ROLE_SENTENCE;
+  return changed.length === all.length ? APP_UPDATE_SENTENCE : readSomeSentence(changed.some((o) => o.changed === "read"));
 }
 
 /** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */

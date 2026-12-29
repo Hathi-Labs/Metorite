@@ -30,6 +30,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { explainSource, type Decision, type MemberAccess, type Role } from "../types";
 import { AppTopBar } from "@/components/AppTopBar";
 import { productName } from "@/lib/brand";
+import MemberDangerZone from "@/app/settings/organization/MemberDangerZone";
 
 type Effect = "inherit" | "allow" | "deny";
 
@@ -53,8 +54,11 @@ export default function MemberAccessPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  /** What a permanent delete removed and kept. The person has no page after it. */
+  const [deleted, setDeleted] = useState("");
 
-  const load = useCallback(async () => {
+  /** `keepEdits`: the access choices that nobody saved stay on the screen. */
+  const load = useCallback(async (keepEdits = false) => {
     try {
       // Fetch first: no synchronous setState inside the mount effect.
       const [a, r] = await Promise.all([
@@ -70,12 +74,14 @@ export default function MemberAccessPage() {
       }
       const payload: MemberAccess = await a.json();
       setData(payload);
-      setOverrides(
-        Object.fromEntries(payload.overrides.map((o) => [o.permission, o.effect]))
-      );
-      setReasons(
-        Object.fromEntries(payload.overrides.map((o) => [o.permission, o.reason]))
-      );
+      if (!keepEdits) {
+        setOverrides(
+          Object.fromEntries(payload.overrides.map((o) => [o.permission, o.effect]))
+        );
+        setReasons(
+          Object.fromEntries(payload.overrides.map((o) => [o.permission, o.reason]))
+        );
+      }
       if (r.ok) setRoles(await r.json());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load access.");
@@ -181,6 +187,17 @@ export default function MemberAccessPage() {
     return (
       <div className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
         <Icon name="Loader2" size={14} className="animate-spin" /> Loading access…
+      </div>
+    );
+  }
+
+  if (deleted) {
+    return (
+      <div className="p-6">
+        <p role="status" className="text-sm text-foreground">{deleted}</p>
+        <Link href="/settings/organization" className="mt-3 inline-block text-xs text-primary">
+          ← Back to Organisation
+        </Link>
       </div>
     );
   }
@@ -396,6 +413,21 @@ export default function MemberAccessPage() {
             onReason={(p, v) => setReasons((r) => ({ ...r, [p]: v }))}
           />
         </Section>
+
+        <MemberDangerZone
+          member={data}
+          viewerEmail={myAccess.email}
+          onError={(message) => {
+            setNotice("");
+            setError(message);
+          }}
+          onChanged={async () => {
+            // A suspend, or a refusal, must not drop choices that wait for Save.
+            await load(dirty);
+            await refreshMyAccess();
+          }}
+          onDeleted={setDeleted}
+        />
       </div>
     </div>
   );

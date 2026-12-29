@@ -238,7 +238,10 @@ class TestTheReport:
         assert str(row.connection_id) == fw.c["seat_a"] and row.member_email == OWNER_A
         assert str(row.organization_id) == fw.org_a and row.mem_free_mb == 20
         assert row.foreman_version == "0.4.0" and row.foreman_seen_at == row.reported_at
-        assert [a["agent"] for a in row.agents] == ["codex", "claude"]
+        # CLI-4a N2: the whole item, so a report with no key stores no key.
+        assert row.agents == [
+            {"agent": "codex", "version": None, "signed_in": "no", "proof": "untested"},
+            {"agent": "claude", "version": None, "signed_in": "yes", "proof": "untested"}]
         assert row.folders == [{"label": "Metorite", "project_id": fw.project}]
 
     async def test_the_health_report_leaves_the_foreman_columns_alone(self, fw) -> None:

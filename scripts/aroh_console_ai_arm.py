@@ -198,7 +198,8 @@ def check_key(conn: Connection, *, token: str, deployment_label: str,
     # Task 6336: the Aroh box asks for provision only while the key
     # aroh-self-signup is on, because then the signup mirrors each new org onto
     # the Console, as on Metorite. With sign-up off it keeps a narrow key.
-    return need <= have and not ({"provision"} & (have - need))
+    # Task 6975: door_redeem has the same rule, by the key aroh-operator-ticket.
+    return need <= have and not ({"provision", "door_redeem"} & (have - need))
 
 
 def retire_key(conn: Connection, *, token: str, deployment_label: str) -> bool:

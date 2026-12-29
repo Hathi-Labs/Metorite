@@ -58,7 +58,11 @@ from gateway.routes.box_health import (
     take_cli_update,
 )
 from gateway.routes.projects import agent_run_starts
-from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN, cli_updates_open
+from gateway.routes.projects.forge_checks import (
+    CLI_KEY_PATTERN,
+    CLI_NEEDS_UPDATE_PATTERN,
+    cli_updates_open,
+)
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -113,6 +117,9 @@ class ForemanAgentIn(_Closed):
     version: _Version | None = None
     signed_in: Literal["yes", "no", "unknown"] = "unknown"
     proof: Literal["live", "docs", "help", "untested"] = "untested"
+    # CLI-4a (§20.8): the CLI refused to start because it is too old. The
+    # version that it needs, or ``unknown``. Absent (or null) means no mark.
+    needs_update: StrictStr | None = Field(default=None, pattern=CLI_NEEDS_UPDATE_PATTERN)
 
 
 class ForemanFolderIn(_Closed):
@@ -195,6 +202,12 @@ def _job(job: ForemanJobIn) -> dict[str, Any]:
             "commit_sha": job.commit_sha}
 
 
+def _agent(agent: ForemanAgentIn) -> dict[str, Any]:
+    """A CLI as ``store_report`` stores it. With no ``needs_update`` the key
+    stays out, so the stored row is as before CLI-4a."""
+    return agent.model_dump(exclude={"needs_update"} if agent.needs_update is None else None)
+
+
 def _cli_update(sent: ForemanCliUpdateIn | None) -> dict[str, Any] | None:
     """The state of an update order as ``store_report`` takes it."""
     if sent is None:
@@ -226,7 +239,7 @@ async def foreman_sync(
     """Store the report of the calling Foreman, and give it its orders. 403
     ``box_only`` for any other caller. A 422 echoes no input."""
     seat, member = _box_caller(user)
-    agents = [a.model_dump() for a in payload.agents]
+    agents = [_agent(a) for a in payload.agents]
     folders = [{"label": f.label, "project_id": str(f.project_id)} for f in payload.folders]
     await store_report(payload, connection_id=seat, member=member, foreman=ForemanSeen(
         version=payload.foreman_version, agents=agents, folders=folders,

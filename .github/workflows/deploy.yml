@@ -1109,8 +1109,9 @@ jobs:
   #
   # So a nightly run moves `release` only when it reaches this job inside
   # the window of a slot (CIV-21, D194). Each window opens 30 min before
-  # its slot: 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The
-  # windows do not overlap. The clock step is the last check of this job.
+  # its slot: 21:00 to 04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Each
+  # one closed 2 h sooner until 2026-12-27 (task 6915, the owner's answer).
+  # The windows do not overlap. The clock step is the last check of this job.
   # `publish-release` and `deploy` come after it, and each one waits for a
   # runner, so the restart can land later than the clock says. Outside a
   # window, production stays on its current
@@ -1144,7 +1145,10 @@ jobs:
   # the job's own limit, which would hold the slot.
   # ⚠️ A race is possible and benign. Two nightly runs can both pass this
   # step before either publishes. The second push of the same sha is a
-  # no-op, and `deploy-production` serialises the two deploys. Do NOT put a
+  # no-op, and `deploy-production` serialises the two deploys. A late cron
+  # can also hold a newer commit. Then production restarts twice in one
+  # slot, and it only moves forward. The later close (task 6915) makes that
+  # more likely. Do NOT put a
   # concurrency group on `publish-release` (test_deploy_pipeline.py).
   #
   # The clock runs after the R8 shards too (CIV-4b), so it is the clock after
@@ -1312,9 +1316,9 @@ jobs:
         env:
           # Minutes of the UTC day, as OPEN-CLOSE, one window for each slot
           # (CIV-21, D194). A window opens 30 min before its slot. The first
-          # one spans midnight: 21:00 to 02:00 on the next day. Then 05:00
-          # to 10:00, and 13:00 to 18:00.
-          WINDOWS: "1260-120 300-600 780-1080"
+          # one spans midnight: 21:00 to 04:00 on the next day. Then 05:00
+          # to 12:00, and 13:00 to 20:00.
+          WINDOWS: "1260-240 300-720 780-1200"
           # The Unix time of the pick (CIV-30c).
           PICKED_AT: ${{ needs.release-commit.outputs.picked_at }}
         run: |
@@ -1371,7 +1375,7 @@ jobs:
           else
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=Release waits for the next slot::GitHub started this run late. At ${hm} UTC no release window is open, so production stays on its current release. The next slot ships green/main. To release now, re-run this workflow."
-            echo "Release WAITS: the run reached the window at ${hm} UTC, outside 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. Production did not move. The next slot ships." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release WAITS: the run reached the window at ${hm} UTC, outside 21:00 to 04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Production did not move. The next slot ships." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Ship once per slot
@@ -1415,9 +1419,12 @@ jobs:
               start = max(t for t in opens if t <= now)
               print(start.strftime("%Y-%m-%dT%H:%M:%SZ"))
           elif mode == "listfrom":
-              # 3 h before the window opens: the gap between two windows.
+              # 1 h before the window opens, which is the close of the window
+              # before it. So a run of the gap between two windows shows. A
+              # run of the slot before does not, although its late publish
+              # can end inside this window.
               t = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%dT%H:%M:%SZ")
-              print((t - datetime.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+              print((t - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
           elif mode == "runs":
               # The OTHER nightly runs: a schedule run, or a dispatch whose
               # run name says "nightly". A plain dispatch never counts.
@@ -1449,8 +1456,8 @@ jobs:
           PY
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           since="$(python3 "$tmp/once.py" since "$now")"
-          # List runs created up to 3 h before the window opened: the gap
-          # between two windows. `shipped` then keeps only a publish that
+          # List runs created up to 1 h before the window opened, so that a
+          # run of the gap between two windows shows. `shipped` then keeps only a publish that
           # ended at or after `since`.
           listfrom="$(python3 "$tmp/once.py" listfrom "$since")"
           api="repos/${GITHUB_REPOSITORY}/actions"
@@ -2326,7 +2333,13 @@ jobs:
             done
             # A teardown flake after the smoke passed is still a pass.
             if grep -qF "$SMOKE_DONE" /tmp/smoke.log; then
-              echo "✅ Chat saves on production."
+              # Task 6936: a save is not an answer. Name what was checked.
+              if grep -q '^ok   T3 ' /tmp/smoke.log; then
+                echo "✅ Chat saves on production, and one real model turn answered."
+              else
+                echo "✅ Chat saves on production. ⚠️ No model turn ran, so chat ANSWERS were NOT checked."
+                echo "::warning title=Chat answers not checked::No model turn ran in this release smoke. Chat saves, but nobody checked that chat answers."
+              fi
               exit 0
             fi
             # ⚠️ A STEP FAILED, and then ssh dropped. The log holds the smoke's

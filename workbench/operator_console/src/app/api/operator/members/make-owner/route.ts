@@ -46,6 +46,7 @@ import {
 import { brand } from "@/lib/brand";
 import { mayMakeOwner, readMakeOwnerRequest } from "@/lib/makeOwner";
 import { OWN_REFUSAL } from "@/lib/memberRemove";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 
@@ -135,17 +136,31 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    // 3 — the registry plane. A refusal stops here, with nothing written.
-    const registry = await makeRegistryOwner(
-      { org_slug: slug, member_email: email },
+    // 3 — the ticket of the tenant write, then the registry plane. A refusal of
+    // either one stops here, with nothing written.
+    const asked = await askTicket(
+      { org_slug: slug, act: "member_make_owner", target: email },
       d,
     );
-    if (registry.status !== 200) return relay(registry);
+    if (!asked.ok) return own(asked.status, { error: asked.error });
+    let registry;
+    try {
+      registry = await makeRegistryOwner({ org_slug: slug, member_email: email }, d);
+    } catch (e) {
+      await asked.ticket.close("failed");
+      throw e;
+    }
+    if (registry.status !== 200) {
+      await asked.ticket.close("failed");
+      return relay(registry);
+    }
 
     // 4 — the tenant write.
     let tenant;
     try {
-      tenant = await makeTenantOwner(slug, email);
+      tenant = await withTicket(asked.ticket, (...door) =>
+        makeTenantOwner(slug, email, ...door),
+      );
     } catch (e) {
       if (e instanceof TenantDoorUnconfigured) throw e;
       tenant = {

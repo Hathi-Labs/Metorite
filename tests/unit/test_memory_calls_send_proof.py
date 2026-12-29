@@ -225,6 +225,125 @@ async def test_a_mem0_search_names_the_member(memory, console):
     assert console.who() == [(ANA, "1")]
 
 
+async def test_a_mem0_search_runs_on_the_loop_that_owns_the_database_pool(
+        memory, monkeypatch, org_key_box):
+    """🔴 Task 7058. The Console client reads our directory through the one pool.
+
+    A pooled connection belongs to one loop. On a second loop it breaks the next
+    request that takes it. So Mem0's thread must not start a loop.
+    """
+    from acb_llm import routed
+
+    loops = []
+
+    async def on_a_loop(texts, *, timeout):
+        loops.append(asyncio.get_running_loop())
+        return [[0.1] * routed.EMBED_DIMS for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", on_a_loop)
+    await memory.search("m", "what did we agree")
+    assert loops and set(loops) == {asyncio.get_running_loop()}
+
+
+async def test_a_delete_of_mem0_may_embed_too(memory, monkeypatch, org_key_box):
+    """Mem0 embeds the name of an entity in a delete, and it hides a refusal."""
+    from acb_llm import routed
+
+    async def vectors(texts, *, timeout):
+        return [[0.1] * routed.EMBED_DIMS for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", vectors)
+    client, embedded = memory._get_client(), []
+
+    def delete(memory_id):
+        embedded.append(len(client.embedding_model.embed("Priya", "update")))
+
+    pages = [{"results": [{"id": "m1"}]}, {"results": []}]
+    monkeypatch.setattr(client, "delete", delete)
+    monkeypatch.setattr(client, "get_all", lambda **_: pages.pop(0))
+    await memory.delete("m0")
+    assert await memory.delete_scope("org:x") == 1
+    assert embedded == [routed.EMBED_DIMS] * 2
+
+
+def test_a_loop_that_ends_does_not_hold_the_process(monkeypatch):
+    """Mem0 tries each text again after a failure, so the second call can come
+    when the loop stops. Python waits for that thread before it exits."""
+    from acb_llm import routed
+
+    ended, tries = threading.Event(), []
+
+    async def slow(texts, *, timeout):
+        await asyncio.sleep(60)
+
+    def work():
+        for _ in range(3):
+            try:
+                routed.embed_on_router_sync(["a"])
+            except Exception as exc:
+                tries.append(type(exc).__name__)
+        ended.set()
+
+    async def main():
+        job = asyncio.create_task(routed.in_thread(work))
+        await asyncio.sleep(0.1)
+        return job
+
+    monkeypatch.setattr(routed, "embed_on_router", slow)
+    asyncio.run(main())
+    assert ended.wait(10), "the thread still waits for a loop that ended"
+    assert len(tries) == 3
+
+
+async def test_an_answer_at_the_end_of_a_wait_step_is_not_lost(monkeypatch):
+    """The step ends, and the answer arrives before the code looks at it."""
+    from concurrent.futures import Future
+
+    from acb_llm import routed
+
+    class Late(Future):
+        def result(self, timeout=None):
+            if timeout is not None:
+                self.set_result([[0.5]])
+                raise TimeoutError
+            return super().result()
+
+    def sent(work, loop):
+        work.close()
+        return Late()
+
+    monkeypatch.setattr(routed.asyncio, "run_coroutine_threadsafe", sent)
+    assert await routed.in_thread(lambda: routed.embed_on_router_sync(["a"])) == [[0.5]]
+
+
+async def test_many_waiting_threads_leave_the_default_pool_free(monkeypatch):
+    """The loop looks up a host name on the default pool while the threads wait."""
+    from acb_llm import routed
+
+    async def with_a_lookup(texts, *, timeout):
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 5)
+        return [[0.1] for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", with_a_lookup)
+    done = await asyncio.wait_for(asyncio.gather(*(
+        routed.in_thread(lambda: routed.embed_on_router_sync(["a"])) for _ in range(80))), 20)
+    assert len(done) == 80
+
+
+async def test_the_sync_embedding_refuses_a_loop_and_an_unknown_thread():
+    from acb_llm import routed
+
+    with pytest.raises(RuntimeError, match="in_thread"):
+        await asyncio.to_thread(routed.embed_on_router_sync, ["a"])
+
+    async def on_the_loop():
+        routed._HOME_LOOP.set(asyncio.get_running_loop())
+        routed.embed_on_router_sync(["a"])
+
+    with pytest.raises(RuntimeError, match="event loop"):
+        await asyncio.create_task(on_the_loop())
+
+
 async def test_a_job_with_no_member_names_nobody(memory, gateway, org_key_box):
     """After a member used the client, an unbound call carries no member."""
     await _as(ANA, _add(memory, ANA))

@@ -174,7 +174,8 @@ clock step of the job `release-gate` between **21:00 and 02:00 UTC** (02:30 to
 The step runs after the tests and after each check of the gate. The restart comes
 later, because `publish-release` and `deploy` each wait for a runner. Outside the window, production stays on its current release, and
 the next night ships the tip of `main`. The run shows a "Release waits a day"
-warning. The `vps-health.yml` delivery check reports it 5 hours after the slot.
+warning. The `vps-health.yml` delivery check reports it 7 hours after the slot. This
+section is the record of the one-slot clock. §4.1b holds the hours of today.
 
 - A dispatch never waits, as with `RELEASE_HOLD` (§4.3). A person's rerun of a
   schedule run (`run_attempt` 2 or more) never waits either.
@@ -208,7 +209,8 @@ a day to three. The slots are **05:30, 13:30 and 21:30 UTC** (11:00, 19:00 and
 - `deploy.yml` has one cron for each slot. The home box's timer has one
   `OnCalendar` line for each slot.
 - **Each slot has a window.** A window opens 30 min before its slot: 21:00 to
-  02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The windows do not overlap. A
+  04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Each window closed 2 hours
+  sooner until 2026-12-27 (D194 point 2, task 6915). The windows do not overlap. A
   nightly run that reaches the release outside each window waits for the next
   slot, and the run shows a "Release waits for the next slot" warning.
 - **A slot ships once.** A nightly run does not publish when another nightly
@@ -430,7 +432,7 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 | `scripts/home_server/nightly_release.sh` (D178) | the home box's timer dispatches `deploy.yml` with `nightly=true` at 05:30, 13:30 and 21:30 UTC (D194). It refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00 UTC | `tests/unit/test_nightly_release_box.py` |
 | `nightly_release.sh backup` (task 5669) | a second box looks for a slot run 10 and 25 minutes after each slot. It dispatches only when the slot has no run, or when GitHub gives no list. A slot still ships once | `tests/unit/test_nightly_release_box.py` |
 | `vps_apply.sh` | deploys `DEPLOY_REF` when a caller names it, else `origin/release`. It refuses a commit that is not on `main` | `tests/unit/test_deploy_target_ref.py` |
-| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release. It then opens an issue with the label `release-stuck`, with at most one message for each lost slot, and it closes the issue after the recovery (task 6921) | `test_daily_release.py`, `test_release_alarm.py` |
+| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release. It then opens an issue with the label `release-stuck`, with at most one message for each lost slot, and it closes the issue after the recovery (task 6921). It also names a slot of the last 48 hours that left such a commit behind, when a later slot shipped it since (task 6943). After a hold ends, the held slots can show too | `test_daily_release.py`, `test_release_alarm.py` |
 
 ⚠️ **A defect that this phase found and fixed.** `vps_apply.sh` deployed
 `origin/main` on both paths. `vps_pull.sh` passed `DEPLOY_REF=<release sha>`, and

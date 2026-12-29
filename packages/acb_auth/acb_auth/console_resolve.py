@@ -108,7 +108,8 @@ A fifth outcome has to be named here, in :func:`resolve_for_signin`, and in
 ``test_the_four_resolve_outcomes_are_each_handled``. There is one today that
 the ticket did not name — the Console's ``409`` at the seat cap — and it is
 handled explicitly in :func:`resolve_for_signin` with its reasoning at the
-branch. ``registry_status`` is stored, and its ONLY use anywhere is the word a
+branch. It gives ``seat-waiting`` for a caller that asks for it (SGN-7), and
+``AccessDenied`` for each other caller. Nothing is cached either way. ``registry_status`` is stored, and its ONLY use anywhere is the word a
 person is shown; a box that read it and decided would be a second copy of the
 state machine spelled as an ``if``.
 
@@ -143,6 +144,7 @@ reading it as one is what F5 was. Fence:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -179,6 +181,8 @@ __all__ = [
     "RUN_SPEND_DOOR",
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
+    "SEAT_WAITING",
+    "TICKET_REDEEM_DOOR",
     "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
@@ -191,6 +195,7 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleTicketUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
     "assign_seat_on_console",
@@ -208,6 +213,7 @@ __all__ = [
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
+    "redeem_ticket_on_console",
     "release_seat_on_console",
     "remove_member_on_console",
     "rename_org_on_console",
@@ -232,6 +238,10 @@ CONSOLE_UNAVAILABLE = "ConsoleUnavailable"
 WORKSPACE_CHOOSER_REQUIRED = "WorkspaceChooserRequired"
 #: The genuine not-authorized case, where the shipped copy is simply TRUE.
 ACCESS_DENIED = "AccessDenied"
+#: No seat is free for this person (SGN-7, ``signin_and_joining.md`` §3.2). It
+#: means the 409 ``seat_cap_exceeded`` of the Console and nothing else. Only the
+#: landing asks for it, for an org in ``SEAT_WAITING_ORGS``.
+SEAT_WAITING = "seat-waiting"
 
 #: How long a resolved record may be answered from THIS PROCESS's dict before
 #: the projection row is re-read. Deliberately the same 60s
@@ -546,6 +556,14 @@ async def _post_resolve(
         if not isinstance(body, dict):
             raise _Unreachable("a 200 body that is not an object")
         return 200, body
+    if response.status_code == 409:
+        # SGN-7: the one refusal whose body has a reason that a caller reads. A
+        # body that we cannot read is a 409 with no reason, never an outage.
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+        return 409, body if isinstance(body, dict) else {}
     return response.status_code, {}
 
 
@@ -577,18 +595,15 @@ async def _post_provision(
     ``billing_state`` thread straight to the Console org row; the Console side
     already accepts both (``main.py:169-170``), so no Console change is needed.
 
-    ⚠️ **``core_seats`` is sent now, and omitting it was a LIVE DEFECT.** The
-    Console defaults ``ProvisionRequest.core_seats`` to **1** and this client
-    never sent the field, so every self-serve organization was born with exactly
-    one Core seat. The founder takes that seat at their own first resolve. The
-    WelcomeDialog then tells them to invite their team, the colleague's first
-    sign-in hits ``_allocate_member_seat``'s cap 409, and ``resolve_for_signin``
-    renders it as *"ask your admin for an invite"* — to the admin who just
-    invited them. The signup form now asks how many people will use Metorite and
-    that count arrives here.
+    ⚠️ **``core_seats`` is sent, and omitting it was a LIVE DEFECT.** The
+    Console default was **1** then, so the founder took the only seat, and the
+    first colleague they invited was refused at the cap. The signup route sends
+    the number the founder gave, or ``signup_default_core_seats``.
 
-    ``None`` omits the field, so the Console default applies and every caller
-    that does not pass it stays byte-identical.
+    ``None`` omits the field, so the Console default applies. That default is
+    **5** since SGN-6 (``signin_and_joining.md`` §4.5). It is the number of a
+    NEW company, so a caller that acts for a company that exists must send its
+    own count. :func:`reconcile` does.
     """
     settings = get_settings()
     base = settings.customer_console_url.strip().rstrip("/")
@@ -603,7 +618,7 @@ async def _post_provision(
         payload["gstin"] = gstin
     if billing_state:
         payload["billing_state"] = billing_state
-    # Omitted when None, so the Console's own default (1) still applies to any
+    # Omitted when None, so the Console's own default (5) applies to any
     # caller that has nothing to say about team size. `ge=1` is the Console's
     # fence; the gateway route bounds the upper end before it reaches here.
     if core_seats is not None:
@@ -674,8 +689,9 @@ async def provision_org_on_console(
     Args:
         core_seats: how many Core seats to grant on FIRST provision — the team
             size the founder gave at signup. ``None`` omits the field and the
-            Console grants its default of 1. The Console grants seats only when
-            the org has none yet, so a retry never buys a second batch.
+            Console grants its default of 5 (SGN-6). The Console grants seats
+            only when the org has no Core grant yet, so a retry never buys a
+            second batch.
 
     Raises:
         ConsoleProvisionUnavailable: TRANSIENT — the box is not wired, or the
@@ -790,6 +806,11 @@ async def _post_deployment_door(
     headers = {"Authorization": f"Bearer {key}"}
     if extra_headers:
         headers.update(extra_headers)
+    # The person who acts: the body of a member door, or the member header of the
+    # sandbox door.
+    headers.update(await _session_org_headers(
+        payload.get("actor_email") or headers.get("X-CC-Member")
+    ))
 
     try:
         # The default timeout calls the factory with no argument, as before.
@@ -1039,7 +1060,8 @@ async def invite_member_on_console(
         async with client:
             response = await client.post(
                 f"{base}/registry/members",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}",
+                         **await _session_org_headers(actor_email)},
                 json=payload,
             )
     except Exception as exc:
@@ -1368,6 +1390,41 @@ async def sandbox_record_on_console(
     )
 
 
+# ── The ticket of an operator act (OPC-ID-6) ────────────────────────────────
+#
+# `operator_signin_and_record.md` §4.3. The one caller is
+# `gateway/routes/operator.py`.
+
+#: The Console door that uses a ticket one time. Capability ``door_redeem``.
+TICKET_REDEEM_DOOR = "/registry/tickets/redeem"
+
+
+class ConsoleTicketUnavailable(Exception):
+    """The Console said nothing about the ticket: the box is unwired, the network
+    failed, or the status was 5xx, 401, 408 or 429. A 403 is a verdict."""
+
+
+async def redeem_ticket_on_console(
+    *, ticket: str, org_slug: str, act: str, target: str, value: str
+) -> tuple[int, dict[str, Any]]:
+    """Use the ticket of ONE operator act, and say what this box is about to do.
+
+    A 200 holds ``record``, ``actor`` and ``actor_kind``. ⚠️ There is no retry:
+    a lost answer can have used the ticket, and a second call then says "used".
+
+    Raises:
+        ConsoleTicketUnavailable: there is no answer.
+    """
+    if not is_wired():
+        raise ConsoleTicketUnavailable("unwired")
+    return await _post_deployment_door(
+        TICKET_REDEEM_DOOR,
+        {"ticket": ticket, "org_slug": org_slug, "act": act,
+         "target": target, "value": value},
+        unavailable=ConsoleTicketUnavailable,
+    )
+
+
 # ── The vendor alert read (AO-2, customer_console.md §6A.17b) ───────────────
 #
 # The Console judges each vendor, and this box tells the admins of the
@@ -1554,10 +1611,9 @@ async def redeem_code_on_console(
 #: and its absence was a real defect rather than a missing nicety. This sweep is
 #: the ONLY repair for a signup whose step 2 failed — step 0a's
 #: ``AlreadyMember`` blocks every resubmit once step 1 has committed — so a
-#: column it does not read is a value the customer loses permanently. Re-driving
-#: without the count let the Console apply its default of ONE, and
-#: ``grant_seats`` runs once only, so the founder's organization was stuck at a
-#: single seat for ever.
+#: column it does not read is a value the customer loses permanently:
+#: ``grant_seats`` runs once only, so the founder's organization keeps the wrong
+#: count for ever.
 _SELECT_UNMIRRORED_ORGS_SQL = """
     SELECT slug              AS slug,
            display_name      AS display_name,
@@ -1650,9 +1706,15 @@ async def reconcile() -> ReconcileSummary:
                 gstin=row["gstin"],
                 billing_state=row["billing_state"],
                 # The team size the founder gave at signup (migration 198).
-                # NULL for a row predating the column, and the client omits the
-                # field then — so an old org keeps today's behaviour exactly.
-                core_seats=row["signup_core_seats"],
+                # ⚠️ NULL means that the row is older than the column, so it is
+                # a company that EXISTS. It got the Console default of 1, and
+                # SGN-6 keeps that number for it: a company that exists keeps
+                # its count, and 5 is for a new company only
+                # (`signin_and_joining.md` §4.5). So this sends the 1 by name.
+                # With the field omitted, the Console would grant 5. A new row
+                # whose best-effort profile write failed also reads NULL. The
+                # two look the same here, so it gets the 1 too.
+                core_seats=row["signup_core_seats"] or 1,
             )
         except ConsoleProvisionRefused as exc:
             # PERMANENT — the Console refused the body's shape (today: a slug
@@ -2670,9 +2732,25 @@ async def _landing_refusal(
     return None
 
 
+def _is_seat_cap(status_code: int, body: dict[str, Any]) -> bool:
+    """Did the Console refuse because no seat of the person's tier is free?
+
+    The real answer nests the reason under ``detail``, as FastAPI writes an
+    ``HTTPException``. Any other shape and any other reason are not the cap. The
+    tier is in ``buy_more.plan_slug``, and nothing here reads it: a full Pro
+    pool is the cap for a Pro person, also when Core has a free seat.
+    """
+    detail = body.get("detail")
+    return (
+        status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("reason") == "seat_cap_exceeded"
+    )
+
+
 async def resolve_for_signin(
     email: str, display_name: str = "", *, tenant_org_id: str | None = None,
-    require_seat: bool = False,
+    require_seat: bool = False, tell_seat_cap: bool = False,
 ) -> ResolveDecision:
     """Decide whether a sign-in that is COMPLETING may proceed.
 
@@ -2691,6 +2769,9 @@ async def resolve_for_signin(
             ``signin_and_joining.md`` §4.1). None keeps the older behaviour.
         require_seat: refuse an answer that gave no seat (:func:`_has_no_seat`).
             The landing sets it. False keeps the older behaviour.
+        tell_seat_cap: answer ``seat-waiting`` when no seat is free, and forget
+            an older admission after a 409 (SGN-7). The landing sets it for an
+            org in ``SEAT_WAITING_ORGS``. False keeps the older behaviour.
     """
     if not is_wired():
         # Ships dark. No call, no query, no write — byte-identical to the
@@ -2781,11 +2862,17 @@ async def resolve_for_signin(
         # ANSWERED and the answer was not an admission (400, 404, 422 — a
         # request this box built wrong). It is a refusal — the Console did not
         # admit this person — and it caches NOTHING, because an answer we do
-        # not understand proves nothing worth recording. `AccessDenied` is the
-        # honest code of the three that exist: at the cap the person genuinely
-        # holds no seat and *"ask your admin"* is exactly the remedy. A third
-        # code is deliberately not minted here; the ticket names two and adding
-        # a third is a decision for the owner, not for a build.
+        # not understand proves nothing worth recording.
+        #
+        # SGN-7 (owner answer on task 6610, question 3): the cap has a code of
+        # its own, `seat-waiting`, for a caller that sets `tell_seat_cap`. Every
+        # other answer here stays `AccessDenied`: a 409 with another reason or a
+        # body that we cannot read, a 400, a 404 and a 422. With the keyword off
+        # the cap is `AccessDenied` too, as it always was.
+        #
+        # A 409 also means that the Console refused a person whom an older
+        # record admits. That record would let them in at the next outage, so
+        # the caller of SGN-7 forgets it, as `_landing_refusal` does.
         #
         # ⚠️ This branch no longer covers "any status this box cannot READ"
         # (P1-1, 2026-08-18): 5xx, 401, 408 and 429 never reach it, because
@@ -2793,6 +2880,12 @@ async def resolve_for_signin(
         # is an outage and takes the degrade-bounded path; only a decision
         # arrives here.
         _log.warning("console_resolve.refused", status_code=status_code)
+        if tell_seat_cap and status_code == 409:
+            await _forget_all(key)
+            if _is_seat_cap(status_code, body):
+                return ResolveDecision(
+                    admit=False, code=SEAT_WAITING, source="console-seat-cap"
+                )
         return ResolveDecision(
             admit=False, code=ACCESS_DENIED, source="console-error"
         )
@@ -3045,6 +3138,57 @@ def _attribution_headers(
     return headers
 
 
+#: The organization of the session, by its CONSOLE slug (task 7058). The Console
+#: compares it with its own answer, and never selects with it.
+SESSION_ORG_HEADER = "X-CC-Session-Org"
+
+#: One model call must not cost one read. A person who changes organization
+#: waits this long at most.
+_SESSION_ORG_TTL_SECONDS = 60.0
+
+#: A slow directory must not hold a chat turn. A memory search has 2 seconds in
+#: all, so this is shorter.
+_SESSION_ORG_TIMEOUT_SECONDS = 1.0
+
+_session_orgs: dict[str, tuple[float, str | None]] = {}
+
+
+async def _session_org_headers(member: str | None) -> dict[str, str]:
+    """The header that names the organization where *member* works on THIS box.
+
+    🔴 **Read from our own directory, never from the request** (R11). The two
+    planes keep their own rows, so the Console compares.
+
+    With no answer it sends no header, and the Console decides alone, as it did
+    before. A directory that is down must not stop each AI call of the box.
+    """
+    key = (member or "").strip().lower()
+    if not key:
+        return {}
+    now = time.monotonic()
+    hit = _session_orgs.get(key)
+    if hit is None or hit[0] < now:
+        try:
+            from acb_auth.access import active_org_of
+
+            found = await asyncio.wait_for(
+                active_org_of(key), _SESSION_ORG_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            _log.warning("console_resolve.session_org_unread", error=type(exc).__name__)
+            return {}
+        slug = None
+        if found is not None:
+            org_id, slug = found
+            # The first org of a box can have another slug on the Console.
+            slug = next((c for c, t in console_org_aliases().items() if t == org_id), slug)
+        if len(_session_orgs) >= 10_000:
+            _session_orgs.clear()
+        hit = (now + _SESSION_ORG_TTL_SECONDS, slug)
+        _session_orgs[key] = hit
+    return {SESSION_ORG_HEADER: hit[1]} if hit[1] else {}
+
+
 def _require_proven_member_on_deployment(
     kind: str, member: str | None, member_proven: bool
 ) -> None:
@@ -3134,6 +3278,8 @@ async def chat_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)
@@ -3304,6 +3450,8 @@ async def decide_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_DECIDE_TIMEOUT_SECONDS)
@@ -3379,6 +3527,8 @@ async def embeddings_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(timeout)
@@ -3471,6 +3621,8 @@ async def images_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(IMAGES_TIMEOUT_SECONDS)
@@ -3578,6 +3730,8 @@ async def transcribe_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_TRANSCRIBE_TIMEOUT_SECONDS)
@@ -3637,6 +3791,8 @@ async def ai_allowed_on_console(
         member=member, agent=agent, module_slug=module_slug, run_id=None,
         member_proven=member_proven,
     ))
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
     try:
         async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
             response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
@@ -3729,6 +3885,8 @@ async def stream_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)

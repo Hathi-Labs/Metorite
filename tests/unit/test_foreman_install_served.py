@@ -7,7 +7,7 @@ The app serves ``/foreman/install.sh``, and a member runs it with one line:
 This file builds the served files with node, from the same module as the route
 (``workbench/control_plane/src/lib/foremanInstallBuild.mjs``). It serves them on
 127.0.0.1 and runs the line for real on a pseudo terminal, with a temp HOME.
-``foreman connect`` talks to ``fake-metorite.mjs``. ``systemctl``, ``claude`` and
+``foreman connect --code`` talks to ``fake-metorite.mjs``. ``systemctl``, ``claude`` and
 ``git`` are fakes, and the PATH holds the folder of the test ONLY. So no run can
 reach the real service manager. Two addresses in the text are the only change.
 
@@ -21,6 +21,8 @@ Mutations that turn this file red (R7):
 4. No ``set +x`` before the call: ``test_a_token_as_an_argument_is_not_printed``.
 5. No check of root, or one that comes after the download: ``test_root_gets_nothing``.
 6. No check of the Node version: ``test_no_node_of_the_right_version``.
+7. A setup code that saves one token, or that reaches an argument:
+   ``test_one_paste_then_a_folder_and_the_machine_is_ready``.
 
 The Windows script has no run here, because this box has no PowerShell. Its text
 is fenced in ``foremanInstallFiles.test.ts``.
@@ -35,6 +37,7 @@ import select
 import shutil
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -57,7 +60,7 @@ _BUILD = _ROOT / "workbench/control_plane/src/lib/foremanInstallBuild.mjs"
 _FOREMAN = _ROOT / "apps/connectors/foreman"
 _FAKE = _FOREMAN / "test/fixtures/fake-metorite.mjs"
 _HIDDEN = "Nothing shows while you paste. Then press Enter: "
-_KEEP = "to give new tokens: "
+_KEEP = "to give a new setup code: "
 
 _NODE = """
 const [build, root, mcp] = process.argv.slice(1);
@@ -118,15 +121,22 @@ class _Machine:
 
     def __init__(self, tmp: Path, app: _App, mcp: str) -> None:
         self.app, self.tmp = app, tmp
+        self.state = tmp / "state.json"
         self.home, self.bin, self.temp = tmp / "ho me", tmp / "bin", tmp / "t"
         for d in (self.home, self.bin, self.temp):
             d.mkdir()
         self.log = tmp / "spy.log"
         self.first, self.runner = _token(), _token()
-        for name in ("bash", "sh", "curl", "node", "uname", "id", "env", "rm"):
+        for name in ("bash", "sh", "curl", "uname", "id", "env", "rm"):
             real = shutil.which(name)
             assert real
-            (self.bin / name).symlink_to(os.path.realpath(real) if name == "node" else real)
+            (self.bin / name).symlink_to(real)
+        # A copy, not a link: a CI image keeps its Node in a folder that each user can
+        # write, and the service rightly refuses such a Node (FORGE-8d-2, P5 and P6).
+        node = shutil.which("node")
+        assert node
+        shutil.copy(os.path.realpath(node), self.bin / "node")
+        (self.bin / "node").chmod(0o755)
         for name in ("systemctl", "claude", "git"):
             self.fake(name, _SPY)
         run = subprocess.run([shutil.which("node") or "node", "--input-type=module", "-e", _NODE,
@@ -165,16 +175,25 @@ class _Machine:
         return self.tty(["bash", "-c", cmd], [(_HIDDEN, self.first), (_HIDDEN, self.runner)],
                         **extra)
 
+    def org(self, organization: str) -> None:
+        """The fake server names this organization in its ``whoami``."""
+        old = json.loads(self.state.read_text(encoding="utf-8"))
+        self.state.write_text(json.dumps({**old, "who": {"organization_id": organization}}),
+                              encoding="utf-8")
+
     def tty(self, cmd: list[str], replies: list[tuple[str, str]],
+            seen_replies: list[tuple[str, str]] | None = None,
             **extra: str) -> tuple[int, str]:
         """Run *cmd* on a pseudo terminal. Type each reply after its prompt, and only when the
-        echo is off. At each prompt, no process of this run holds a token."""
+        echo is off. *seen_replies* come after them, at prompts that show the text. At each
+        prompt, no process of this run holds a token."""
         master, slave = pty.openpty()
         proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=self.env(**extra),
                                 cwd=self.home, close_fds=True, start_new_session=True,
                                 preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
         os.close(slave)
-        seen, at, left = b"", 0, list(replies)
+        left = [(p, r, True) for p, r in replies] + [(p, r, False) for p, r in seen_replies or []]
+        seen, at = b"", 0
         deadline = time.monotonic() + 60
         try:
             while time.monotonic() < deadline:
@@ -188,7 +207,7 @@ class _Machine:
                     seen += chunk
                     continue
                 hit = seen.find(left[0][0].encode(), at) if left else -1
-                if hit >= 0 and not termios.tcgetattr(master)[3] & termios.ECHO:
+                if hit >= 0 and not (left[0][2] and termios.tcgetattr(master)[3] & termios.ECHO):
                     self.no_token_in_a_process()
                     at = hit + len(left[0][0])
                     os.write(master, left.pop(0)[1].encode() + b"\n")
@@ -243,10 +262,15 @@ def box(tmp_path: Path) -> Iterator[_Machine]:
     try:
         assert fake.stdout and fake.stdin
         port = fake.stdout.readline().strip()
-        machine = _Machine(tmp_path, app, f"http://127.0.0.1:{port}/mcp")
-        state.write_text(json.dumps({"token": machine.first, "runnerToken": machine.runner}),
-                         encoding="utf-8")
-        yield machine
+        # Not under tmp_path: a runner can put the pytest folder below one that each
+        # user can write, and the service then leaves the PATH of the test out.
+        # /tmp is sticky, so only the owner of a folder in it can move that folder.
+        with tempfile.TemporaryDirectory(prefix="foreman-served-", dir="/tmp") as own:
+            machine = _Machine(Path(own), app, f"http://127.0.0.1:{port}/mcp")
+            state.write_text(json.dumps({"token": machine.first, "runnerToken": machine.runner}),
+                             encoding="utf-8")
+            machine.state = state
+            yield machine
     finally:
         fake.stdin.close()
         try:
@@ -307,6 +331,37 @@ def test_the_one_command_installs_and_one_command_removes(box: _Machine, shell: 
     box.no_token(out, box.spied())
 
 
+PROJECT = "11111111-2222-4333-8444-555555555555"
+_FOLDER = "Press Enter to do this later: "
+_COMMANDS = "or press Enter for no: "
+_LINGER = "or type n for no: "
+
+
+def test_one_paste_then_a_folder_and_the_machine_is_ready(box: _Machine) -> None:
+    """FORGE-8f-1. One hidden code, then the folder and the command right in plain view."""
+    box.org(PROJECT)
+    work = box.home / "app"
+    work.mkdir()
+    spy = _SPY + '[ "$1" != show-user ] || echo Linger=no\n'
+    box.fake("loginctl", spy)
+    code = f"{box.first}.{box.runner}.{PROJECT}"
+    cmd = f"bash <(curl -fsSL {box.app.origin}/foreman/install.sh)"
+    rc, out = box.tty(["bash", "-c", cmd], [(_HIDDEN, code)],
+                      seen_replies=[(_FOLDER, "~/app"), (_COMMANDS, "y"), (_LINGER, "")])
+    assert (rc, box.unused) == (0, 0), out
+    assert out.count(_HIDDEN) == 1, "one paste"
+    assert "agents can start on this machine" in out
+    assert "One step is left" not in out
+    state = box.home / ".metorite/foreman"
+    for name, token in (("connection.json", box.first), ("connection-runner.json", box.runner)):
+        assert json.loads((state / name).read_text(encoding="utf-8"))["secret"] == token
+    assert json.loads((state / "bindings.json").read_text(encoding="utf-8")) == [
+        {"folder": str(work), "label": "app", "projectId": PROJECT, "organizationId": PROJECT}]
+    assert json.loads((state / "commands.json").read_text(encoding="utf-8")) == [str(work)]
+    assert f"RUN loginctl --no-ask-password enable-linger {os.getuid()}" in box.spied()
+    box.no_token(out, box.spied())
+
+
 def test_a_changed_download_runs_nothing(box: _Machine) -> None:
     good = box.app.files["/foreman/bundle.json"]
     for bad in (good.replace(b"foreman", b"foremaN", 1), good[: len(good) // 2], b""):
@@ -347,12 +402,24 @@ def test_a_cut_script_runs_nothing(box: _Machine) -> None:
 
 
 def test_root_gets_nothing(box: _Machine) -> None:
+    box.fake("id", "#!/bin/bash\necho 0\n")
+    rc, out = box.run()
+    assert rc == 1 and "useradd" not in out, "a system with no useradd gets no step that fails"
+    assert "Nothing was installed. Run it as an ordinary user." in out, "and it still says what to do"
+    for tool in ("useradd", "loginctl"):
+        box.fake(tool, "#!/bin/bash\nexit 1\n")
     for answer in ("echo 0", "exit 1"):  # no answer is no proof of an ordinary user
         box.fake("id", f"#!/bin/bash\n{answer}\n")
         rc, out = box.run()
         assert rc == 1
         assert out.startswith("Do not run this command as root or with sudo."), out
+        # A server with root only gets the steps. An unknown user gets no command to run.
+        assert ("useradd --create-home" in out) is (answer == "echo 0"), out
         box.nothing_written()
+    # With sudo, there is an ordinary user already.
+    box.fake("id", "#!/bin/bash\necho 0\n")
+    rc, out = box.run(SUDO_USER="ana")
+    assert rc == 1 and "useradd" not in out and "Run it as an ordinary user." in out
     assert "/foreman/bundle.json" not in box.app.paths
 
 

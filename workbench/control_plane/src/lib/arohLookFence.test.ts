@@ -147,7 +147,6 @@ const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; 
   "components/OrgBrandLockup.tsx": { uses: 2, kind: "skin", why: "picks the lockup (AROH-10c)" },
   "components/onboarding/OnboardingFrame.tsx": { uses: 5, kind: "skin", why: "picks the photographs and the lockup (§8.3)" },
   "lib/shell/RefreshHero.tsx": { uses: 1, kind: "skin", why: "picks the home photograph" },
-  "lib/icons.tsx": { uses: 3, kind: "skin", why: "picks the icon pack and the weight (§6)" },
   "lib/brandText.ts": { uses: 3, kind: "skin", why: "the sample company name and the email placeholder" },
   "lib/theme/storage.ts": { uses: 1, kind: "skin", why: "the default colour mode (§3)" },
   "lib/push.ts": { uses: 3, kind: "plumbing", why: "the service worker URL carries `?brand=`, and the title word follows it" },
@@ -158,8 +157,6 @@ const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; 
   "lib/connectBoxScripts.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build (task 6275)" },
   "lib/foremanInstallFiles.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build. A brand with another MCP address gets 404 (task 6829)" },
   "app/integrations/lib/connectorPairing.ts": { uses: 1, kind: "skin", why: "the default argument: the brand of this build" },
-  "lib/compileArtifact.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },
-  "lib/studio/frameBuild.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },
 };
 
 describe("a direct brand check is held to an allow-list (AROH-11 step 3b, task 6269)", () => {

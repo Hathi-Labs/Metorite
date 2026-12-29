@@ -653,27 +653,55 @@ export async function mintBoxToken(form: BoxForm): Promise<BoxResult<IssuedBoxTo
   return (await mintBoxTokenOutcome(form)).result;
 }
 
+/** The outcome of one rotation. `lost`: the token of the machine may have changed, and nobody saw the new one. */
+export type RotateOutcome = Pick<MintOutcome, "result" | "lost" | "status">;
+
+/**
+ * Check, then rotate with the ticket, and say if the answer was lost
+ * (FORGE-8d-3, P10). `now` kills the old token at once.
+ *
+ * ⚠️ NEVER SEND IT AGAIN BY ITSELF. `rotate_box_token` first revokes each token
+ * except the newest live one. After a lost answer the newest one is the token
+ * that nobody saw, so a second rotation kills the token that the machine uses.
+ */
+export async function rotateBoxTokenOutcome(
+  connectionId: string,
+  opts: { days?: number; now: boolean },
+): Promise<RotateOutcome> {
+  const days = opts.days ?? BOX_DAYS_DEFAULT;
+  const base = { days, now: opts.now };
+  let sent = false;
+  try {
+    const check = await post("/api/agent-access/box-tokens/check", { ...base, connection_id: connectionId });
+    const status = check.res.status;
+    if (!check.res.ok) return { result: refusal(check.res, check.json, "rotate"), lost: false, status };
+    if (typeof check.json.ticket !== "string") {
+      return { result: { ok: false, off: false, message: FAILED }, lost: false, status };
+    }
+    sent = true;
+    const rotate = await post(`/api/agent-access/box-tokens/${encodeURIComponent(connectionId)}/rotate`, {
+      ...base,
+      ticket: check.json.ticket,
+    });
+    if (!rotate.res.ok) {
+      const refused = rotate.res.status >= 400 && rotate.res.status < 500;
+      return { result: refusal(rotate.res, rotate.json, "rotate"), lost: !refused, status: rotate.res.status };
+    }
+    if (!isIssued(rotate.json)) {
+      return { result: { ok: false, off: false, message: FAILED }, lost: true, status: rotate.res.status };
+    }
+    return { result: { ok: true, value: rotate.json }, lost: false, status: rotate.res.status };
+  } catch {
+    return { result: { ok: false, off: false, message: BOX_UNREACHABLE }, lost: sent, status: null };
+  }
+}
+
 /** Check, then rotate with the ticket. `now` kills the old token at once. */
 export async function rotateBoxToken(
   connectionId: string,
   opts: { days?: number; now: boolean },
 ): Promise<BoxResult<IssuedBoxToken>> {
-  const days = opts.days ?? BOX_DAYS_DEFAULT;
-  const base = { days, now: opts.now };
-  try {
-    const check = await post("/api/agent-access/box-tokens/check", { ...base, connection_id: connectionId });
-    if (!check.res.ok) return refusal(check.res, check.json, "rotate");
-    if (typeof check.json.ticket !== "string") return { ok: false, off: false, message: FAILED };
-    const rotate = await post(`/api/agent-access/box-tokens/${encodeURIComponent(connectionId)}/rotate`, {
-      ...base,
-      ticket: check.json.ticket,
-    });
-    if (!rotate.res.ok) return refusal(rotate.res, rotate.json, "rotate");
-    if (!isIssued(rotate.json)) return { ok: false, off: false, message: FAILED };
-    return { ok: true, value: rotate.json };
-  } catch {
-    return { ok: false, off: false, message: BOX_UNREACHABLE };
-  }
+  return (await rotateBoxTokenOutcome(connectionId, opts)).result;
 }
 
 /** An admin revokes every box token. Stays live with the flag off. Gives the count. */

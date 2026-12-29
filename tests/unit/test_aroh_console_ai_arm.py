@@ -646,15 +646,18 @@ def test_check_key_reads_live_box_and_capabilities(engines):
     caps = ["resolve", "serve", "member_admin"]
     with cc.begin() as c:
         token = mint_deployment_key(c, deployment_id=dep, capabilities=caps)
-        wide = mint_deployment_key(c, deployment_id=dep, capabilities=[*caps, "provision"])
+        # `door_redeem` has the rule of `provision` (task 6975).
+        wides = {extra: mint_deployment_key(c, deployment_id=dep, capabilities=[*caps, extra])
+                 for extra in ("provision", "door_redeem")}
         narrow = mint_deployment_key(c, deployment_id=dep, capabilities=["resolve"])
         foreign = mint_deployment_key(c, deployment_id=other_dep, capabilities=caps)
     with cc.begin() as c:
         assert tool.check_key(c, token=token, deployment_label=label, capabilities=caps)
-        # An old key with provision is absent, so the box mints a narrow one.
-        assert not tool.check_key(c, token=wide, deployment_label=label, capabilities=caps)
-        assert tool.check_key(c, token=wide, deployment_label=label,
-                              capabilities=[*caps, "provision"])
+        # An old key with an unasked extra is absent, so the box mints a narrow one.
+        for extra, wide in wides.items():
+            assert not tool.check_key(c, token=wide, deployment_label=label, capabilities=caps)
+            assert tool.check_key(c, token=wide, deployment_label=label,
+                                  capabilities=[*caps, extra])
         assert not tool.check_key(c, token=narrow, deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token=foreign, deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token=token[:-2] + "xx", deployment_label=label, capabilities=caps)

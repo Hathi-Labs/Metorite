@@ -29,6 +29,7 @@ import {
   type SeatTier,
   type TierChange,
 } from "./seatRoster";
+import { WAITS_LABEL } from "./seatWaiting";
 
 /** The two tier lists of the overview. A missing or malformed list is empty. */
 export function readSeatTiers(payload: SeatOverviewPayload | null): {
@@ -77,17 +78,20 @@ function appName(slug: string): string | null {
  * The words of the badge on a row. An app seat is named: "Unassigned · Aroh" with
  * tiers. With one tier, "Seated · Aroh", or "Aroh" for a member with that seat only.
  */
-export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
+export function seatBadge(row: SeatRow, tiers: readonly SeatTier[], waits = false): string {
+  // SGN-7: a person who waits has no main seat, and "Unassigned" hides why.
+  const none = waits ? WAITS_LABEL : "Unassigned";
   if (!isTiered(tiers)) {
-    if (!isSeated(row)) return "Unassigned";
+    if (!isSeated(row)) return none;
     const apps = row.seats.flatMap((s) => appName(s) ?? []);
-    return [...(apps.length < row.seats.length ? ["Seated"] : []), ...apps].join(" · ");
+    const main = apps.length < row.seats.length ? ["Seated"] : waits ? [none] : [];
+    return [...main, ...apps].join(" · ");
   }
   const tier = tierOf(row, tiers);
   const more = row.seats
     .filter((s) => s !== tier?.plan_slug)
     .map((s) => appName(s) ?? s);
-  return [tier?.display_name ?? "Unassigned", ...more].join(" · ");
+  return [tier?.display_name ?? none, ...more].join(" · ");
 }
 
 /**
