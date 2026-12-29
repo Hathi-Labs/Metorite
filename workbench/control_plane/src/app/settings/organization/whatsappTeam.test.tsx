@@ -55,6 +55,11 @@ describe("the section", () => {
     expect(html({ ...TEAM, members: [row("a@x.test", true)] })).not.toContain("Invite");
   });
 
+  it("names the number of one request when more members wait", () => {
+    const many = Array.from({ length: 201 }, (_, n) => row(`m${n}@x.test`));
+    expect(html({ ...TEAM, members: many })).toContain("Invite the next 200");
+  });
+
   it("offers no invite while a member cannot link", () => {
     const page = html({ ...TEAM, open: false });
     expect(page).toContain("Members cannot link WhatsApp yet");

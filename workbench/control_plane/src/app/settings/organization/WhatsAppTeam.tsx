@@ -64,7 +64,9 @@ export function WhatsAppTeamCard({ team, busy, done, error, onInvite }: {
         </div>
         {team.open && free.length > 0 ? (
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAsking(free.slice(0, MAX_EMAILS))}>
-            {free.length === rows.length ? "Invite everyone" : `Invite the other ${free.length}`}
+            {free.length > MAX_EMAILS
+              ? `Invite the next ${MAX_EMAILS}`
+              : free.length === rows.length ? "Invite everyone" : `Invite the other ${free.length}`}
           </Button>
         ) : null}
       </div>

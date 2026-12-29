@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,8 +27,9 @@ from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import FastAPI
+from gateway.brief import gather
 from gateway.routes.admin import router
-from gateway.routes.shell import needs
+from gateway.routes.shell import feed, feed_rank, needs
 from gateway.routes.whatsapp_channel import team
 from sqlalchemy import text
 
@@ -57,7 +59,7 @@ OTHER = _mail("other")
 
 def _wipe(p: Any) -> None:
     with p.admin_engine.begin() as c:
-        c.execute(text("DELETE FROM whatsapp_member_links WHERE member_email LIKE :m"),
+        c.execute(text("DELETE FROM whatsapp_member_links WHERE lower(member_email) LIKE :m"),
                   {"m": f"%{TAG}@wn6.test"})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :m"), {"m": f"%{TAG}@wn6.test"})
 
@@ -132,7 +134,19 @@ async def _bell(w: Any, email: str, org: str | None = None) -> list[dict[str, An
     async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
         token = bind_tenant(org)
         try:
-            return (await needs._whatsapp_invite(_user(org, email, "feature:chat"))).rows
+            found = await needs._whatsapp_invite(_user(org, email, "feature:chat"))
+        finally:
+            release_tenant(token)
+    cards = [(c.signal_id, c.title, c.href) for c in (found.signals or list)()]
+    assert cards == [(r["id"], r["title"], r["href"]) for r in found.rows], "a row and no card"
+    return found.rows
+
+
+async def _card(w: Any, email: str) -> Any:
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        token = bind_tenant(w.a)
+        try:
+            return await needs._whatsapp_invite(_user(w.a, email, "feature:chat"))
         finally:
             release_tenant(token)
 
@@ -212,6 +226,22 @@ class TestTheInvite:
 
             assert sorted(await asyncio.gather(one(), one())) == [[], [CEE]]
 
+    def test_each_statement_holds_the_org_also_without_rls(self, world: Any) -> None:
+        """The superuser reads past RLS, so only the org clause is left. Mutation: drop
+        the clause of one statement, and this fails."""
+        _link(world, world.b, CEE)  # the same address in the other org
+        with world.p.admin_engine.begin() as c:
+            rows = c.execute(text(team._ROSTER_SQL), {"org": world.a}).mappings().all()
+            mine = {r["email"]: r["linked"] for r in rows if TAG in r["email"]}
+            assert mine == {ADMIN: False, BEE: False, CEE: False}
+            got = c.execute(text(team._INVITE_SQL), {
+                "org": world.a, "by": ADMIN, "everyone": False,
+                "emails": [OTHER, CEE]}).scalars().all()
+            assert got == [CEE]
+            bell = text(team._OPEN_SQL)
+            assert c.execute(bell, {"org": world.a, "email": CEE}).scalar() is not None
+            assert c.execute(bell, {"org": world.b, "email": CEE}).scalar() is None
+
     async def test_an_address_of_another_org_answers_as_an_unknown_one(self, world: Any) -> None:
         for email in (OTHER, _mail("nobody"), GONE):
             res = await _call(world, "POST", INVITE, {"emails": [email]})
@@ -252,6 +282,24 @@ class TestTheBell:
         assert await _bell(world, CEE, world.b) == []
         _link(world, world.a, CEE)
         assert await _bell(world, CEE) == []
+
+    async def test_my_day_has_a_card_with_one_act_and_the_brief_can_claim_it(
+            self, world: Any) -> None:
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        found = await _card(world, CEE)
+        [card] = found.signals()
+        assert [(a["label"], a["way"], a["href"]) for a in card.acts] == [
+            ("Link", "open", "/settings/notifications")]
+        now = datetime.now(UTC)
+        assert 0 < (datetime.fromisoformat(found.next_edge) - now).total_seconds() <= 60
+        assert feed_rank.group(card.kind, card.facts, now, now.date()) == "needs_you"
+        assert feed._whatsapp_invite_line(card.facts) == found.rows[0]["detail"]
+        assert gather.source_app(card.signal_id) == "whatsapp"
+        first = card.facts["waiting_since"]
+        _age(world, CEE, 8)
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        [again] = (await _card(world, CEE)).signals()
+        assert again.facts["waiting_since"] > first, "a new invite is a new card"
 
     async def test_the_row_goes_after_seven_days(self, world: Any) -> None:
         await _call(world, "POST", INVITE, {"emails": [CEE]})

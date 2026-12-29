@@ -1933,9 +1933,12 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
 # `team.link_open`, because a row must not open a page that cannot link. This file
 # writes no SQL, and the org comes from the session (R5). The client
 # `NEEDS_SOURCE_APP` does not map the source, so it adds to no count of an app.
-# Fence: `tests/unit/test_whatsapp_team.py`, and the R8 file beside it.
+# My Day shows a card for it with one act, "Link". A link bumps no version of the
+# feed, so `next_edge` ends a cached answer after 60 seconds, as for a Reconnect card.
+# Fence: `tests/unit/test_whatsapp_team_r8.py`.
 
 WHATSAPP_INVITE_KINDS = frozenset({"whatsapp_invite"})
+WHATSAPP_INVITE_WHY = "An admin invited you. Link your phone, then say yes or no to messages."
 
 
 async def _whatsapp_invite(user: UserContext) -> Found:
@@ -1950,11 +1953,18 @@ async def _whatsapp_invite(user: UserContext) -> Found:
     at = await team.open_invite(org, me) if "@" in me else None
     if at is None:
         return Found([], 0, capped=False)
+    title, href, when = "Link your WhatsApp", "/settings/notifications", _iso(at)
+    card = Signal(
+        signal_id="whatsapp:invite", app="integrations", kind="whatsapp_invite",
+        entity={"type": "connection", "id": "whatsapp", "label": title}, title=title,
+        # A new invite has a new time, so a card that the member hid comes back once.
+        facts={"waiting_since": when}, href=href,
+        acts=(link("link", "Link", href),), at=when)
     return Found([_item(
-        id="whatsapp:invite", app="integrations", kind="whatsapp_invite",
-        title="Link your WhatsApp",
-        detail="An admin invited you. Link your phone, then say yes or no to messages.",
-        href="/settings/notifications", at=at)], 1, capped=False)
+        id=card.signal_id, app=card.app, kind=card.kind, title=title,
+        detail=WHATSAPP_INVITE_WHY, href=href, at=when)], 1, capped=False,
+        signals=lambda: [card],
+        next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S)))
 
 
 # ── The member's own mail and calendar that need a new sign-in (OB-16a) ─────

@@ -1776,9 +1776,9 @@ def _provider_line(_facts: dict[str, Any]) -> str:
 
 
 def _whatsapp_invite_line(_facts: dict[str, Any]) -> str:
-    """The why line of ``whatsapp_invite`` (WN-6). The source gives no feed
-    signal today, so no card uses it. A fixed sentence."""
-    return "An admin invited you to link WhatsApp."
+    """The why line of the ``whatsapp_invite`` card (WN-6). A fixed sentence: it
+    names no admin and no number."""
+    return needs.WHATSAPP_INVITE_WHY
 
 
 def _ask_line(_facts: dict[str, Any]) -> str:

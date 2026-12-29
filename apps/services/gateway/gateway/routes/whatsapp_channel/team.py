@@ -17,8 +17,7 @@ number and no code, it gives no access, and it is never a yes.
 "Linked" is any active link of the member in the org. Each read and write names the
 org beside RLS (R5), and the org is the one of the session.
 
-Fences: ``tests/unit/test_whatsapp_team.py`` and
-``tests/unit/test_whatsapp_team_r8.py`` (R8).
+Fence: ``tests/unit/test_whatsapp_team_r8.py`` (R8).
 """
 
 from __future__ import annotations

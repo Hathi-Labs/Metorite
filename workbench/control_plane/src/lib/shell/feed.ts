@@ -1260,7 +1260,7 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
-  // WN-6: an admin invited me to link WhatsApp. No card holds it yet.
+  // WN-6: an admin invited me to link WhatsApp.
   whatsapp_invite: "Invited to WhatsApp",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",

@@ -13,8 +13,8 @@ invite. No phone, no yes or no, no setting and no message.
 body names addresses and no phone, and any other key is a 422. An address that is not
 an active member of the org matches nobody, and the answer does not say why.
 
-The SQL is in ``gateway.routes.whatsapp_channel.team``. Fences:
-``tests/unit/test_whatsapp_team.py`` and ``tests/unit/test_whatsapp_team_r8.py``.
+The SQL is in ``gateway.routes.whatsapp_channel.team``. Fence:
+``tests/unit/test_whatsapp_team_r8.py``.
 """
 
 from __future__ import annotations
