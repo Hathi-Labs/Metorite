@@ -690,6 +690,12 @@ BOTH_SERVICES = (
     "AGENT_EDGE_SIGNING_KEY",
 )
 
+#: The six that Ishaan named with agent access (D270, task 7195, criterion 2).
+SIX_WITH_AGENT_ACCESS = (
+    "AGENT_BOX_HEALTH_ORGS", "FOREMAN_MAP_ORGS", "FORGE_ORGS", "FORGE_CLI_ORGS",
+    "FORGE_PLACES_ORGS", "FORGE_PLAYBOOK_ORGS",
+)
+
 #: The switches of the next slices. This slice opens reads only.
 LATER_SWITCHES = ("AGENT_ACCESS_WRITES_ENABLED", "AGENT_RUNS_ENABLED", "AGENT_BOX_TOKENS_ENABLED")
 
@@ -731,6 +737,9 @@ def test_the_rendered_gateway_and_edge_open_the_same_orgs(
     for env in (gateway, edge):
         assert _orgs(env.get("AGENT_ACCESS_ORGS")) == (frozenset("*") if is_open else frozenset())
         assert env["AGENT_ACCESS_ENABLED"] == "true"
+    if parity == "on" and armed:
+        # The off switch closes agent access only, so the six stay on.
+        assert {n: gateway.get(n) for n in SIX_WITH_AGENT_ACCESS} == dict.fromkeys(SIX_WITH_AGENT_ACCESS, "*")
     if demo:
         # The demo org reached the render, so its lists are not empty by accident.
         assert gateway["COMPANY_MAP_ORGS"] != "" and gateway["STUDIO_ORGS"] == edge["STUDIO_ORGS"] != ""

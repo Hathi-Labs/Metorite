@@ -665,8 +665,15 @@ while the key is `off`.
   the older release, so a list that was open then is open again.
 
 ⚠️ **A rollback does not restart the edge.** The edge keeps the settings of the
-newer release in memory. After a rollback across a flip of this key, run
-`infra.sh restart acb-agent-edge`. Then check both lists before you trust them.
+newer release in memory. So after a rollback across a flip of this key, one
+service can be open and the other closed. No call passes then. Check first:
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`, and read
+   `AGENT_ACCESS_ORGS`. It shows the env file of the gateway. The edge file of
+   the same release holds the same list.
+2. If the line is what you want, run `infra.sh restart acb-agent-edge`.
+3. If it says `all` and you want agent access closed, do NOT restart the edge.
+   A restart loads the open list. Release a NEW commit while the key is `off`.
 
 A `flag_flip.sh` on the box lasts until the next render only (§5c).
 
