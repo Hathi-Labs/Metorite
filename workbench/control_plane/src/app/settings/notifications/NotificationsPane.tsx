@@ -9,7 +9,7 @@
 
 import { useState, type ReactNode } from "react";
 
-import { WhatsAppLinkSection } from "@/app/people/components/WhatsAppLinkSection";
+import { WhatsAppLinkSection, useWhatsAppLinks } from "@/app/people/components/WhatsAppLinkSection";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
@@ -87,8 +87,20 @@ function TimeInput({ label, value, onChange }: { label: string; value: string; o
   );
 }
 
+/** Why the switch of the messages is not here. Each sentence names what the member can do. */
+function noSwitch(links: ReturnType<typeof useWhatsAppLinks>): string {
+  if (links.kind === "hidden") return `Chat with ${productName()} on WhatsApp is not on for your company.`;
+  return links.links.some((l) => l.tone === "success")
+    ? "Messages go to your current phone, and none of your phones is the current one. Link one again."
+    : "Link your phone first. Then you choose if messages may start.";
+}
+
 export default function NotificationsPane({ settings }: { settings: NotificationSettings }) {
-  const { effective: now, chosen, whatsapp } = settings;
+  const links = useWhatsAppLinks();
+  // The read cache wakes the page a moment after a save. Until then the saved answer
+  // binds, so a second switch of one row never starts from the old value.
+  const [saved, setSaved] = useState<{ over: NotificationSettings; now: NotificationSettings } | null>(null);
+  const { effective: now, chosen, whatsapp } = saved?.over === settings ? saved.now : settings;
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ at: string; text: string } | null>(null);
   const [from, setFrom] = useDraft(now.quiet.from);
@@ -102,7 +114,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
     if (text) setFailed({ at, text });
     setBusy(null);
   };
-  const save = (at: string, patch: SettingsPatch) => void run(at, () => saveSettings(patch));
+  const save = (at: string, patch: SettingsPatch) => void run(at, () => saveSettings(patch, (got) => setSaved({ over: settings, now: got })));
   const errorOf = (at: string) => (failed?.at === at ? failed.text : null);
   const reset = (at: string, patch: SettingsPatch) => (
     <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => save(at, patch)}>
@@ -138,7 +150,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
             </Row>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">Link your phone first. Then you choose if messages may start.</p>
+          <p className="text-xs text-muted-foreground">{noSwitch(links)}</p>
         )}
         <WhatsAppLinkSection manage />
       </Section>
@@ -192,7 +204,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
 
       <Section title="How often and when" error={errorOf("when")}>
         <div className={`${CARD} divide-y divide-border`}>
-          <Row label="Interruptions" hint="The most messages in a day on each channel, without your brief.">
+          <Row label="Interruptions" hint="The most in a day on each channel. Your brief and the alerts of your mail rules do not count.">
             {chosen.cap !== null ? reset("when", { cap: null }) : null}
             <SelectButton
               label="Interruptions"
@@ -205,7 +217,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
           </Row>
           <Row
             label="Quiet hours"
-            hint={quietOk(quiet) ? "Only your own reminders and urgent alerts come in this time." : "Choose two different times."}
+            hint={quietOk(quiet) ? "Only your own reminders, urgent alerts and a brief that you set to this time come then." : "Choose two different times."}
           >
             {chosen.quiet !== null && !quietNew ? reset("when", { quiet: null }) : null}
             <TimeInput label="Quiet hours start" value={from} onChange={setFrom} />

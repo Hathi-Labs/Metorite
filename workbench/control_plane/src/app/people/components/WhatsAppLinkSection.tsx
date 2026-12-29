@@ -26,7 +26,7 @@ import {
   type IssuedCode,
   type LinkRow,
   clockTime,
-  fetchLinkState,
+  readLinkState,
   issueCode,
   qrDataUrl,
   sectionView,
@@ -36,9 +36,14 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { LINK_PATH, linkChanged, removeLink } from "@/lib/notificationSettings";
 import { useCachedResource } from "@/lib/useCachedResource";
 
+/** The links of the member, as the section draws them. One read for each user of it. */
+export function useWhatsAppLinks() {
+  return sectionView(useCachedResource(LINK_PATH, readLinkState).data ?? null);
+}
+
 /** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). */
 export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {}) {
-  const view = sectionView(useCachedResource(LINK_PATH, fetchLinkState).data ?? null);
+  const view = useWhatsAppLinks();
   const [leaving, setLeaving] = useState<LinkRow | null>(null);
   const [issued, setIssued] = useState<IssuedCode | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -177,7 +182,7 @@ export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {
         open={leaving !== null}
         title="Remove this phone?"
         subject={leaving?.detail}
-        body={`${productName()} sends no more messages to this phone, and does not answer it. You can link it again.`}
+        body={`This phone gets no more messages from this company, and it can no longer ask ${productName()} about your work here. You can link it again.`}
         confirmLabel="Remove"
         busy={busy}
         onConfirm={() => {
