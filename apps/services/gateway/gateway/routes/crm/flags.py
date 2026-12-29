@@ -1188,6 +1188,25 @@ def merge_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_merge_app_links_orgs() -> frozenset[str]:
+    """The organization ids whose merge moves the Studio links (BRAIN-12a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_merge_app_links_orgs or ""))
+
+
+def app_links_allowed(organization_id: str | None) -> bool:
+    """True when a merge of this org takes the links of the Studio apps with it
+    (BRAIN-12a, task 6846).
+
+    It needs the merge (:func:`merge_allowed`) AND a place on
+    ``CRM_MERGE_APP_LINKS_ORGS``, or ``*`` there. The Undo does not ask it. It reads
+    the settings and nothing else, so a SIGHUP reload applies a flip."""
+    if not merge_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_merge_app_links_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_lead_assign_orgs() -> frozenset[str]:
     """The organization ids that set the rules of a new lead's owner (CRX 10b)."""
     return _parse_orgs(str(get_settings().crm_lead_assign_orgs or ""))
