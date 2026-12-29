@@ -1868,7 +1868,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A `query` is 100 characters at most and matches a name or a number.
 - Each answer is compact JSON with `company`, `rows`, `count` and `more`.
 - An amount is a decimal as text with its currency code, never a float.
-- One answer is 20,000 bytes at most (`MAX_ANSWER_BYTES`). `tools/list` for all tools is 1,450 tokens at most (see "The budget of tools/list").
+- One answer is 20,000 bytes at most (`MAX_ANSWER_BYTES`). `tools/list` for all tools is 1,500 tokens at most (see "The budget of tools/list").
 
 | Tool | Inputs | Reads | Filter | Rows | Output of each row |
 |---|---|---|---|---|---|
@@ -1876,7 +1876,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | `contains(displayName,'<q>') or startswith(number,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
 | `bc_vendors` | `company`, `query`, `limit` | API `vendors` | As `bc_customers` | `limit` | `number`, `name`, `balance`, `currency`, `blocked` |
 | `bc_items` | `company`, `query`, `limit` | API `items` | As `bc_customers` | `limit` | `number`, `name`, `inventory`, `unit_price`, `unit_cost`, `base_unit` |
-| `bc_gl_entries` | `company`, `from_date` and `to_date`, or `document_no`. Optional: `accounts` (a list, 20 at most), `account`, `after` | API `generalLedgerEntries` | `postingDate` in the range, `documentNumber eq '<d>'`, and `accountNumber eq '<a>'` joined by `or` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
+| `bc_gl_entries` | `company`, `from_date` and `to_date`, or `document_no`. Optional: `accounts` (a list, 20 at most), `after` | API `generalLedgerEntries` | `postingDate` in the range, `documentNumber eq '<d>'`, and `accountNumber eq '<a>'` joined by `or` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
 | `bc_customer_ledger` | `company`, `customer`, `from_date`, `to_date`, `open_only`, `after` | OData V4 page 25 "Customer Ledger Entries" | `Customer_No`, `Posting_Date` in the range, and `Open eq true` | 200 | `entry`, `date`, `document_type`, `document_no`, `description`, `amount`, `remaining`, `due_date`, `open` |
 | `bc_vendor_ledger` | `company`, `vendor`, `from_date`, `to_date`, `open_only`, `after` | OData V4 page 29 "Vendor Ledger Entries" | As `bc_customer_ledger`, with `Vendor_No` | 200 | As `bc_customer_ledger` |
 | `bc_sales_documents` | `company`, `type` (`order`, `invoice` or `credit_memo`), and `from_date` with `to_date`, or `number`. Optional: `customer`, `after` | API `salesOrders`, `salesInvoices` or `salesCreditMemos` | The document date in the range, `number eq '<n>'`, and `customerNumber` | 200 | `number`, `date`, `customer_number`, `customer_name`, `status`, `amount_excl_tax`, `amount_incl_tax`, `currency`. An invoice adds `due_date` and `remaining` |
@@ -1930,7 +1930,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
-**A blank input (BC-FIX R1).** An input with only spaces is refused. It never means all accounts or all customers.
+**A blank input (BC-FIX R1).** An input with only spaces is refused. It never means all accounts or all customers. A blank `company` counts as not given, and the allow-list then decides.
 
 **GST and TDS (BC-FIX R1).** The API v2.0 pages of Microsoft for the six line types, read on 2026-12-29, hold `taxCode`, `taxPercent`, `totalTaxAmount` and `amountIncludingTax`. They hold no field for GST (CGST, SGST, IGST), TDS or TCS. The document pages hold none either.
 
@@ -1939,10 +1939,11 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A posted document posts its GST and its TDS to G/L accounts. `bc_gl_entries` with `document_no` shows those entries, and `bc_totals` with `gl` adds the tax accounts for a range.
 - OData V4 pages 25 and 29 hold no GST or TDS field that this plan knows. A tax page needs a web service that the BC admin publishes, and that is a later slice.
 
-**The budget of tools/list (BC-FIX R1).** All schemas of the twelve tools cost 1,450 tokens at most, with the count of the orchestrator. The old limit was 5,000 bytes.
+**The budget of tools/list (BC-FIX R1).** All schemas of the twelve tools cost 1,500 tokens at most, with the count of the orchestrator. The old limit was 5,000 bytes.
 
 - The reason: Metorite shows the tools of a server directly only with 12 tools or fewer and 1,500 tokens or fewer (`agent_architecture.md` items 23 and 24). Above that, the model sees loaders and 80 characters of each description.
-- 50 tokens stay free, for a change of the shape that Metorite counts.
+- Metorite puts the connector name before each tool name, and the name counts. The limit holds for the longest name, 50 characters.
+- The schema leaves out the defaults, and the old input `account` of `bc_gl_entries`. The program still accepts `account`.
 - Each description says in its first 80 characters which question the tool answers. A list tool names `bc_totals` there.
 - An input with a clear name has no description. A wrong date gets a sentence with the right form, and a cut answer says how to go on.
 - A thirteenth tool ends the direct view. So a new question goes into a tool that exists.

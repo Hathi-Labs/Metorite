@@ -119,11 +119,11 @@ log = logging.getLogger("tally_bridge.bc.tools")
 Company = str | None
 Day = str
 MaybeDay = str | None
-Query = Annotated[str | None, Field(description="Name part or number start.")]
+Query = str | None
 Limit = int
 DocType = Literal["order", "invoice", "credit_memo"]
 Account = Annotated[str | None, Field(description="G/L account.")]
-Accounts = Annotated[list[str] | None, Field(description="G/L accounts, 20 at most.")]
+Accounts = Annotated[list[str] | None, Field(description="20 at most.")]
 AfterEntry = int | None
 AfterNumber = str | None
 DocNumber = str | None
@@ -283,14 +283,14 @@ def _body(
         }
         if keys is not None:
             out["next_after"] = keys[kept - 1] if kept else None
-            out["hint"] = GO_ON
+            out["hint"] = GO_ON if kept else "Ask for a shorter range."
         elif hint:
             out["hint"] = hint
         return out
 
     # Each kept row adds its own JSON and one comma. 60 bytes spare cover the
     # longer digits of the counts and the longest cursor.
-    room = MAX_ANSWER_BYTES - _size(cut(0, page_cut)) - 60
+    room = MAX_ANSWER_BYTES - _size(cut(0, page_cut)) - len(GO_ON) - 60
     fits = 0
     for row in rows:
         room -= _size(row) + 1
@@ -396,10 +396,10 @@ def _limit(limit: int) -> int:
 
 
 def _search(query: str | None) -> str | None:
-    short(query)
-    if query is None or not query.strip():
+    wanted = _named(query)
+    if wanted is None:
         return None
-    return q.any_of([q.contains("displayName", query), q.startswith("number", query)])
+    return q.any_of([q.contains("displayName", wanted), q.startswith("number", wanted)])
 
 
 def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
@@ -413,7 +413,11 @@ def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
     _register_documents(mcp, client, settings, companies)
     _register_lines(mcp, client, settings, companies)
     _register_totals(mcp, client, settings, companies)
-    compact_schemas(mcp, null_defaults=False)
+    compact_schemas(mcp, defaults=False)
+    # ``accounts`` took the place of ``account``. The program still accepts the
+    # old input: a server ignores an unknown one, and that would read ALL accounts.
+    entries = next(t for t in mcp._tool_manager.list_tools() if t.name == "bc_gl_entries")
+    entries.parameters["properties"].pop("account")
     return mcp
 
 
@@ -473,7 +477,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
 
         return await guarded(settings, tool, work)
 
-    @mcp.tool(name="bc_customers", description="Finds customers: what each one owes now, and its credit limit.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_customers", description="Customers: what each one owes now, and its credit limit.", annotations=READ_ONLY)
     async def bc_customers(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -494,7 +498,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_vendors", description="Finds vendors: what we owe each one now (balance).", annotations=READ_ONLY)
+    @mcp.tool(name="bc_vendors", description="Vendors: what we owe each one now (balance).", annotations=READ_ONLY)
     async def bc_vendors(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -514,7 +518,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_items", description="Finds items: the stock now, the price and the cost.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_items", description="Items: stock now, price and cost.", annotations=READ_ONLY)
     async def bc_items(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -1142,9 +1146,8 @@ def _totals_body(
 def _register_totals(mcp: FastMCP, client: BcClient, settings: Any, companies: Companies) -> None:
     @mcp.tool(
         name="bc_totals",
-        description="How much did we sell or buy, how many documents, or the sum of G/L accounts. "
-        "Exact, over all rows of the range, only when complete is true. By currency and "
-        "status, drafts too. Invoices do not subtract credit memos: ask for both.",
+        description="How much we sold or bought, how many documents, or sums of G/L accounts. "
+        "Exact only when complete is true. Drafts count too. Credit memos are not subtracted.",
         annotations=READ_ONLY,
     )
     async def bc_totals(

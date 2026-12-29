@@ -187,7 +187,8 @@ async def test_metorite_shows_the_tools_directly(fake):
     """§3.8.15.5, "The budget of tools/list". Metorite hides the tools of a
     server behind loaders above ``SERVER_SCHEMA_TOKENS`` or 12 tools, and the
     model then reads 80 characters of each description. The count is the one
-    of the orchestrator. 50 tokens stay free, for a change of its shape."""
+    of the orchestrator. It puts the connector name before each tool name, so
+    the test uses the longest name that Metorite accepts."""
     from agent_framework import FunctionTool
     from orchestrator._maf_mcp import (
         DIRECT_TOOLS_MAX,
@@ -197,17 +198,31 @@ async def test_metorite_shows_the_tools_directly(fake):
     )
 
     tools = await _server(fake.url).list_tools()
+    longest = "bc-" + "desktop-" * 5 + "office7"
+    assert len(longest) == 50
     cost = schema_tokens([
-        FunctionTool(name=t.name, description=t.description, input_model=t.inputSchema)
+        FunctionTool(
+            name=f"{longest}_{t.name}", description=t.description, input_model=t.inputSchema
+        )
         for t in tools
     ])
-    assert cost <= SERVER_SCHEMA_TOKENS - 50, cost
-    assert cost > 500, "the count does not see the schemas"
+    assert 700 < cost <= SERVER_SCHEMA_TOKENS, cost
     assert len(tools) <= DIRECT_TOOLS_MAX
     # Many servers in one run can still bring the loaders. Then only the first
     # characters show, so each short description is whole there.
     for t in tools:
         assert len(t.description) <= INDEX_LINE_CHARS or t.name == "bc_totals", t.name
+
+
+async def test_the_old_account_input_works_and_the_schema_leaves_it_out(fake):
+    """An input that the program does not know is ignored, and the call would
+    then read all accounts."""
+    server = _server(fake.url)
+    tools = {t.name: t for t in await server.list_tools()}
+    assert "account" not in tools["bc_gl_entries"].inputSchema["properties"]
+    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
+    body = _ok(await _call(server, "bc_gl_entries", {**args, "account": "20100"}))
+    assert {r["account"] for r in body["rows"]} == {"20100"}
 
 
 async def test_no_tool_takes_a_url_a_path_or_a_filter(fake):

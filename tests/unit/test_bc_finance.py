@@ -141,6 +141,7 @@ async def test_more_than_20_accounts_are_refused(fake):
     ("bc_totals", {"type": "sales_order", "party": " "}),
     ("bc_sales_documents", {"type": "order", "customer": " "}),
     ("bc_sales_documents", {"type": "order", "number": " "}),
+    ("bc_sales_documents", {"type": "order", "after": " "}),
 ])
 async def test_a_blank_input_never_means_all(fake, tool, args):
     assert _err(await _call(_server(fake.url), tool, {**SPRING, **args})) == bc_server.BLANK
@@ -283,6 +284,11 @@ async def test_a_list_tool_past_its_limit_says_limit_and_a_hint(fake):
     body = _ok(await _call(_server(fake.url), "bc_customers", {"company": TRADING, "limit": 2}))
     assert body["cut_by"] == "limit" and body["kept"] == 2
     assert "next_after" not in body and "narrower query" in body["hint"]
+
+
+async def test_a_blank_query_is_refused(fake):
+    args = {"company": TRADING, "query": " "}
+    assert _err(await _call(_server(fake.url), "bc_customers", args)) == bc_server.BLANK
 
 
 async def test_the_trial_balance_cut_names_the_next_step(fake):
