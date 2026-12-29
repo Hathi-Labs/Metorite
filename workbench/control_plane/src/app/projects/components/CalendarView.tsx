@@ -90,6 +90,8 @@ interface Props {
   /** WS-64 OP-11 fix round. False hides the per-day quick add. Default true. */
   canQuickAdd?: boolean;
   onCreated: (task: TaskRow) => void;
+  /** WS-64 MW-2 — My tasks makes the task of a day itself, in its own list. */
+  onAdd?: (title: string, dueAt: string) => Promise<TaskRow>;
   onSelect: (task: TaskRow) => void;
   onMove: (task: TaskRow, patch: Record<string, string | null>) => void;
   /** Step one PERIOD — a month in month layout, a week in week layout. */
@@ -113,6 +115,7 @@ export function CalendarView({
   tags,
   taskTypes,
   onCreated,
+  onAdd,
   onSelect,
   onMove,
   onStep,
@@ -144,11 +147,13 @@ export function CalendarView({
    *  the same axis→payload mapping every other quick-add uses. */
   async function quickAdd(title: string, day: string) {
     const plan = quickAddPrefill("day", day);
-    const created = await projectsApi.createTask({
-      project_id: projectId,
-      title,
-      ...plan.create,
-    });
+    const created = onAdd
+      ? await onAdd(title, String(plan.create.due_at ?? day))
+      : await projectsApi.createTask({
+          project_id: projectId,
+          title,
+          ...plan.create,
+        });
     flash(created.id);
     onCreated(created);
   }

@@ -12,7 +12,7 @@ import { announceAssistantWrite } from "@/lib/assistantWrites";
 import { PausedRow } from "./NudgePause";
 import {
   PAUSE_LENGTHS, PAUSE_PATH, asPause, fetchPause, nextChange, runningUntil, savePause, untilWords,
-} from "./nudgePause";
+} from "./pauseRules";
 
 const NOW = Date.parse("2026-12-29T08:00:00Z"); // 13:30 in +05:30
 const END = "2026-12-29T15:30:00+05:30";

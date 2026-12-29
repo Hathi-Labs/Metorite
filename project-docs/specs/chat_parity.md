@@ -848,8 +848,9 @@ shell debt from 16 rows to 7. Five tools of the orchestrator do the shell acts
 from the chat (`acb_skills/home_tools.py`).
 
 `home_read` reads the Home feed, Needs you, the brief, the quick find, the
-Home settings and the setup steps (OB-5, task 1346). `home_card` changes how one Home card shows. `home_prefs` saves one
-Home setting. `home_layout` sets the default sidebar of a role.
+Home settings, the setup steps (OB-5, task 1346) and what waits on the member
+(AP-10b, task 2227). `home_card` changes how one Home card shows. `home_prefs`
+saves one Home setting. `home_layout` sets the default sidebar of a role.
 `home_test_push` sends a test notification.
 
 Each tool sends the route of the UI as the member of the run, with no org, so
@@ -887,9 +888,9 @@ says how many rows exist, and how to see the rest.
   exempts the four push rows as `device`, so the shell debt goes from 9 to 5.
   Only `POST /api/shell/intent` still waits. It is the model step of the
   command bar, and in the chat the turn of the member does that job. A ruling
-  on the intent row would take the shell debt to 4.
+  on the intent row would take the shell debt to 2.
 - **Decide (a): two rows wait for §7, item 6.** They are the approval queue
-  and its decision. With (a), (b) and AP-10, the shell debt goes to 0. The safety
+  and its decision. With (a) and (b), the shell debt goes to 0. The safety
   fence `test_no_person_present.py` refuses a tool that names
   `/actions/pending`, a read too. The decision waits for §7, item 6.
   `pending_actions` has no requester column, so a tool cannot tell an action
@@ -1047,7 +1048,8 @@ PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
-(ceiling 24 to 22) and E13b (22 to 18). PAR-8a (§6.4) paid the other 18. E13c
+(ceiling 24 to 22) and E13b (22 to 18). PAR-8a (§6.4) paid the other 18. FO-61a
+added Safe test, and task 6794 paid it (`workflows_app.md` §16.5 item 9). E13c
 owns the arm of one trigger, and its chat tool is open (STB-6, task 2134).
 
 **A new UI action needs a chat tool, or a row in the parity table.**
@@ -1087,18 +1089,18 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 4 | P-2 | 2182 (SG-6) pays the three rows of the signature form that SG-3b added (1 to 4). 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
+| email | 13 | 5 | P-2 | 2182 (SG-6) pays the four rows of the signature form. SG-3b added three (1 to 4), and SG-3c added "Fix it" (4 to 5). 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
 | people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
-| workflows | 24 | 1 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a) |
+| workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a and paid by this task) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
-| shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device`. STU-MAPS MAPS-2 added the road route of a screen, and MAPS-2b (task 6297) paid it with `map_route` |
+| shell | 15 | 3 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and AP-10b (task 2227) paid them with the view `waiting` of `home_read`. PAR-13a exempted four push rows as `device`. STU-MAPS MAPS-2 added the road route of a screen, and MAPS-2b (task 6297) paid it with `map_route` |
 | settings | 21 | 30 | P-8 | 3108, 4662. PAR-13b exempted the agent-access switch as `member-only`. PAR-14 (task 5117) paid the five profile deletes |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
@@ -1570,7 +1572,8 @@ they do not change.
 ACC-2 (task 3988) raised admin from 10 to 12, because the chat tool ACC-4
 waits on the PAR-6b decision (task 3932). Task 3990 pays the two rows.
 
-AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
+AP-2a raised shell from 7 to 9, and PAR-13a took it to 5. AP-10b (task 2227) took it
+to 3. SBX-1b raised studio from 3 to 4. PAR-11c
 (task 4014) took chat from 11 to 3.
 
 J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent screen is a

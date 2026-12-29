@@ -847,6 +847,9 @@ export type AssistantSettingsSave = AssistantSettings & {
   /** The same marker for the Insights switch (task 6933). Only
    *  `insightsChoiceBody` sets it. */
   insights_choice?: true;
+  /** Write-only (task 6954, D-EM-87): the settings that this save changes.
+   *  The server writes only these, and keeps each other stored value. */
+  changed?: string[];
 };
 
 export type DraftConfidence = "ALL_EMAILS" | "STANDARD" | "HIGH_CONFIDENCE";
