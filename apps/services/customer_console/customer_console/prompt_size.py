@@ -2,7 +2,8 @@
 
 The Console has no tokenizer, and each vendor counts in its own way. This
 number sizes the credit hold of a call. It is close enough to say "can this
-organization pay for the call", and no more.
+organization pay for the call". A stopped answer also bills by it (`cut_answer`),
+with the low picture size.
 
 🔴 **A picture is not text.** A picture travels as base64 inside the message.
 The first estimate counted those characters as words. A photo of 3 MB then
@@ -23,6 +24,10 @@ CHARS_PER_TOKEN = 4
 #: One picture. The vendors bill about 260 to 5,000 tokens for one, by its
 #: size. We cannot see the size here, so this is the high end.
 IMAGE_TOKENS = 5_000
+
+#: The same for the BILL of a stopped answer: the low end. An estimate that is
+#: wrong must cost us and not the customer.
+PICTURE_TOKENS_FOR_BILL = 260
 
 #: A document or a sound, as base64. One PDF page is about 50 KB (67,000
 #: characters) and about 2,500 tokens. So 25 characters for one token.
@@ -66,7 +71,7 @@ def _media_types(part: dict[str, Any]) -> list[str]:
     return [t for t in found if t]
 
 
-def _part(part: Any) -> int:
+def _part(part: Any, picture_tokens: int) -> int:
     """One part of a content list."""
     if not isinstance(part, dict):
         return _text(part)
@@ -80,14 +85,15 @@ def _part(part: Any) -> int:
     # The vendor goes by the media type and not by the name of the part, so a
     # PDF inside `image_url` is a PDF.
     if picture and all(t.startswith("image/") or "/" not in t for t in types):
-        return IMAGE_TOKENS
+        return picture_tokens
     if any(t.startswith("text/") for t in types):
         return max(1, _bytes(part) * 3 // 4 // CHARS_PER_TOKEN)
-    return min(MAX_MEDIA_TOKENS, max(IMAGE_TOKENS, _bytes(part) // MEDIA_CHARS_PER_TOKEN))
+    return min(MAX_MEDIA_TOKENS, max(picture_tokens, _bytes(part) // MEDIA_CHARS_PER_TOKEN))
 
 
 def estimate_prompt_tokens(
-    messages: list[Any], tools: Any = None, response_format: Any = None
+    messages: list[Any], tools: Any = None, response_format: Any = None,
+    *, picture: int = IMAGE_TOKENS,
 ) -> int:
     """The tokens of one request: its messages, its tools and its schema."""
     total = 1
@@ -98,7 +104,7 @@ def estimate_prompt_tokens(
             if not value or key == "role":
                 continue
             if key == "content" and isinstance(value, list):
-                total += sum(_part(p) for p in value)
+                total += sum(_part(p, picture) for p in value)
             else:
                 # The reasoning and the tool calls of earlier turns too.
                 total += _text(value)
