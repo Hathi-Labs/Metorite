@@ -26,6 +26,7 @@
  * Pure and DOM-guarded, so the node-env vitest holds it.
  */
 
+import { TEAM_PATH } from "@/app/settings/organization/lib/whatsappTeam";
 import { linkChanged } from "@/lib/notificationSettings";
 import { PAUSE_PATH } from "@/lib/shell/nudgePause";
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
@@ -228,6 +229,8 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   if (bareToolName(toolName) === "pause_nudges") invalidate(PAUSE_PATH);
   // WN-3: the settings and the linked phones of Settings → Notifications.
   if (bareToolName(toolName) === "reach_set_preferences") linkChanged();
+  // WN-6: an admin invited members to WhatsApp, on the Members tab of Organisation.
+  if (bareToolName(toolName) === "invite_to_whatsapp") invalidate(TEAM_PATH);
   const apps = appsForWrite(toolName);
   if (apps.length === 0) return apps;
   // STU-B2c-2c: a record write of Mira changes a request of the approval store.

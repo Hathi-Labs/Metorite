@@ -728,13 +728,14 @@ def _home_tools_enabled(org: str | None = None) -> bool:
         return False
 
 
-def _reach_enabled(rule: str, org: str | None) -> bool:
-    """The answer of *rule*, a gate of ``acb_skills.reach_tools``, for this
+def _reach_enabled(rule: str, org: str | None, module: str = "reach_tools") -> bool:
+    """The answer of *rule*, a gate of a module of ``acb_skills``, for this
     assistant's org. The org is found as :func:`_home_tools_enabled` finds it, and
     none fails closed. Never raises."""
     try:
-        from acb_skills import reach_tools
+        from importlib import import_module
 
+        gates = import_module(f"acb_skills.{module}")
         if not org:
             from acb_common.db import current_tenant
 
@@ -743,7 +744,7 @@ def _reach_enabled(rule: str, org: str | None) -> bool:
             from orchestrator.executor import _current_run_org
 
             org = _current_run_org()
-        return bool(getattr(reach_tools, rule)(org))
+        return bool(getattr(gates, rule)(org))
     except Exception:
         return False
 
@@ -758,6 +759,12 @@ def _reach_settings_enabled(org: str | None = None) -> bool:
     """True when ``REACH_SETTINGS_ORGS`` names this assistant's org (WN-3, task
     7154, ``proactive_reach.md`` §20.4)."""
     return _reach_enabled("settings_tools_on", org)
+
+
+def _whatsapp_team_enabled(org: str | None = None) -> bool:
+    """True when ``WHATSAPP_TEAM_INVITE_ORGS`` names this assistant's org (WN-6,
+    task 7157, ``proactive_reach.md`` §20.7)."""
+    return _reach_enabled("team_tools_on", org, "whatsapp_team_tools")
 
 
 def _find_enabled(org: str | None = None) -> bool:
@@ -1590,6 +1597,12 @@ def build_orchestrator_agent(
         from acb_skills.reach_tools import SETTINGS_TOOLS as _REACH_SETTINGS_TOOLS
 
         reach_tools += _REACH_SETTINGS_TOOLS
+    # WS-59 WN-6 (§20.7, task 7157): an admin invites the team to WhatsApp. Dark until
+    # WHATSAPP_TEAM_INVITE_ORGS names the org. Fence: tests/unit/test_whatsapp_team_tools.py.
+    if _whatsapp_team_enabled(organization_id):
+        from acb_skills.whatsapp_team_tools import WHATSAPP_TEAM_TOOLS as _WA_TEAM_TOOLS
+
+        reach_tools += _WA_TEAM_TOOLS
     core_tools: list[Any] = [
         *retrieval_tools,
         *profile_tools,

@@ -72,7 +72,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
                   "source_sync_failed"),
     # An admin or an owner gets these. None interrupts, and the brief names them.
     "connections": ("connection_ask", "connection_broken", "server_down",
-                    "provider_alert"),
+                    "provider_alert", "whatsapp_invite"),
 }
 #: The kinds that the member asked for one by one, so no group turns them off.
 UNGROUPED = frozenset({"notify_me", *classes.NOT_ON_WHATSAPP})

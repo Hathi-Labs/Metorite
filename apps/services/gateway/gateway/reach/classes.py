@@ -143,6 +143,10 @@ REACH_CLASS: dict[str, str] = {
     # holds an open form task of the member. The item stays in the bell: no
     # mail and no push. A wider class waits for an owner decision.
     "form_record": "none",
+    # WN-6 (proactive_reach.md §20.7): an admin invites the member to link WhatsApp.
+    # The row in the bell is the whole invite: no brief, no mail and no push. A
+    # message to a member who never said yes is the thing that §20.3 forbids.
+    "whatsapp_invite": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

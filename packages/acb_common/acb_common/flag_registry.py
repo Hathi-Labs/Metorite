@@ -3178,6 +3178,15 @@ class FlagRegistry(BaseSettings):
     # Spec: proactive_reach.md section 20.4. Fence: test_reach_settings_r8.py.
     reach_settings_orgs: str = ""
 
+    # WN-6 (task 7157): WHATSAPP_TEAM_INVITE_ORGS lists the org ids where an admin
+    # can invite the team to link WhatsApp, on the Members tab and from the chat.
+    # An invite is one bell row for the member, for 7 days. It sends no mail, no
+    # push and no WhatsApp message. `*` opens every org. Empty opens none, the
+    # default. The flip is the owner's. Reader: `gateway.routes.whatsapp_channel.
+    # flags.team_invite_on`. A SIGHUP reload applies a change. Spec:
+    # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
+    whatsapp_team_invite_orgs: str = ""
+
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -4450,6 +4459,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
+    whatsapp_team_invite_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
 

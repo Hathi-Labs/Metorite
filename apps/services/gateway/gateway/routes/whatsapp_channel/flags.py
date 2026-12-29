@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.1 and §7.
 
-This module is the ONE reader of the nine settings below. The webhook branch
+This module is the ONE reader of the ten settings below. The webhook branch
 of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
 
 * ``WHATSAPP_ASSISTANT_ENABLED`` — the kill switch, default OFF.
@@ -34,6 +34,9 @@ of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
 * ``WHATSAPP_GROUP_READBACK_ORGS`` — the orgs where a team group reads back
   its own messages (FO-74, ``front_office_apps.md`` §2.7, D250). Comma list,
   empty allows none, ``*`` allows every org. The flip is the owner's.
+* ``WHATSAPP_TEAM_INVITE_ORGS`` — the orgs where an admin may invite the team to
+  link WhatsApp (WN-6, ``proactive_reach.md`` §20.7). Comma list, empty allows
+  none, ``*`` allows every org. The flip is the owner's.
 
 The organization always comes from the caller, who takes it from
 ``current_tenant()``. It never comes from request input (R5, R11).
@@ -114,6 +117,19 @@ def group_readback_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     orgs = _parse_orgs(str(get_settings().whatsapp_group_readback_orgs or ""))
+    return "*" in orgs or str(organization_id).strip().lower() in orgs
+
+
+def team_invite_on(organization_id: str | None) -> bool:
+    """True when an admin of *organization_id* may invite the team (WN-6).
+
+    ``WHATSAPP_TEAM_INVITE_ORGS``, default empty. The admin routes, the bell row
+    of an invite and the two chat tools ask it. It reads the settings on each
+    call, so a SIGHUP reload applies a change. No org reads as off.
+    """
+    if not organization_id:
+        return False
+    orgs = _parse_orgs(str(get_settings().whatsapp_team_invite_orgs or ""))
     return "*" in orgs or str(organization_id).strip().lower() in orgs
 
 

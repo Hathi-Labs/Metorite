@@ -326,6 +326,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/org_admin_tools.py",
     # PAR-4a: the groups, roles, overrides and name of the org, in the same pack.
     "packages/acb_skills/acb_skills/org_admin_more_tools.py",
+    # WN-6 (task 7157): the invite of the team to WhatsApp sends its two admin routes.
+    "packages/acb_skills/acb_skills/whatsapp_team_tools.py",
     # PAR-6a: the org-admin pack sends the routes of the Integrations app.
     "packages/acb_skills/acb_skills/integrations_admin_tools.py",
     # P-5b-1: the people pack sends the People routes and the two Reach reads.
@@ -928,6 +930,10 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "PUT /api/admin/members/{}/roles": "set_member_roles",
     # The approve and the deny of a sign-in request: the last part is the verb.
     "POST /api/admin/members/requests/{}/{}": "answer_access_request",
+    # WN-6 (task 7157): who linked WhatsApp, and the invite. Core tools of the
+    # orchestrator behind WHATSAPP_TEAM_INVITE_ORGS. The invite shows ONE card first.
+    "GET /api/admin/whatsapp-team": "whatsapp_team",
+    "POST /api/admin/whatsapp-team/invites": "invite_to_whatsapp",
     # ── Admin, groups, roles, access and the org name (PAR-4a, task 3107) ──
     # The same pack and the same rule: each write reads GET /auth/me first and
     # shows ONE card. A role create and an overrides write give only rights
