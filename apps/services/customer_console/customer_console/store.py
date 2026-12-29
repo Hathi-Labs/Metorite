@@ -16,7 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -37,7 +37,7 @@ from customer_console.credits import (
     LEDGER_REASON_USAGE,
     quantize_credits,
 )
-from customer_console.operator_activity import BREAKGLASS_USE
+from customer_console.operator_activity import BREAKGLASS_USE, STAMP_ACTIONS
 from customer_console.operator_code import SETUP_WINDOW_HOURS
 
 __all__ = [
@@ -4359,6 +4359,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
             )
         summary.append(
             {
+                "id": org_id,
                 "slug": o["slug"],
                 "name": o["name"],
                 "status": o["status"],
@@ -5964,6 +5965,10 @@ def activity_page(
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """One page of ``control_audit``, newest first, across ALL organizations.
 
@@ -5989,7 +5994,8 @@ def activity_page(
     known and measured limitation (H-7).
 
     ⚠️ **The uses of the shared key are left out** unless *action* names them
-    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
+    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`), or
+    *target_kind* is ``route``, the kind of their target.
     :func:`breakglass_uses` counts them.
     """
     rows = (
@@ -6001,6 +6007,8 @@ def activity_page(
                    a.action,
                    a.detail,
                    a.created_at,
+                   a.target_kind,
+                   a.target_id,
                    o.slug AS org_slug,
                    o.name AS org_name
               FROM control_audit a
@@ -6008,9 +6016,18 @@ def activity_page(
              WHERE (CAST(:actor AS TEXT) IS NULL OR a.actor = CAST(:actor AS TEXT))
                AND (CAST(:action AS TEXT) IS NULL
                     OR a.action = CAST(:action AS TEXT))
-               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden)
+               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden
+                    OR CAST(:target_kind AS TEXT) = 'route')
                AND (CAST(:org_slug AS TEXT) IS NULL
                     OR o.slug = CAST(:org_slug AS TEXT))
+               AND (CAST(:target_kind AS TEXT) IS NULL
+                    OR a.target_kind = CAST(:target_kind AS TEXT))
+               AND (CAST(:target_id AS TEXT) IS NULL
+                    OR a.target_id = CAST(:target_id AS TEXT))
+               AND (CAST(:since AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at >= CAST(:since AS TIMESTAMPTZ))
+               AND (CAST(:until AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at < CAST(:until AS TIMESTAMPTZ))
                AND (CAST(:cursor_ts AS TIMESTAMPTZ) IS NULL
                     OR (a.created_at, a.id)
                        < (CAST(:cursor_ts AS TIMESTAMPTZ),
@@ -6024,6 +6041,10 @@ def activity_page(
                 "action": action,
                 "hidden": BREAKGLASS_USE,
                 "org_slug": org_slug,
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "since": since,
+                "until": until,
                 "cursor_ts": cursor_created_at,
                 "cursor_id": cursor_id,
                 "limit": limit,
@@ -6032,6 +6053,60 @@ def activity_page(
         .mappings()
         .all()
     )
+    return [dict(r) for r in rows]
+
+
+def last_changes(
+    conn: Connection, *, targets: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The newest CHANGE of each target, from ``control_audit_target_idx``.
+
+    Spec: ``operator_signin_and_record.md`` §6. A target with no record gives no
+    row. Four rows look like a change and are none, so the read passes over them:
+
+    * an act that :data:`~customer_console.operator_activity.STAMP_ACTIONS`
+      does not name for that kind: a refusal, a try call, a sign-in;
+    * a write that found the same values (``changed`` is false);
+    * a revoke that found nothing to revoke (``revoked`` is false or 0);
+    * a rename to the same name.
+
+    ⚠️ **The own vendor key of one customer is no change of OUR key.** Both rows
+    hold the same target, so only the empty ``organization_id`` tells them apart.
+    """
+    if not targets:
+        return []
+    acts = [(k, a) for k in sorted({k for k, _ in targets}) for a in sorted(STAMP_ACTIONS[k])]
+    rows = conn.execute(
+        text(
+            """
+            SELECT t.kind AS target_kind, t.id AS target_id,
+                   last.actor, last.actor_kind, last.action, last.created_at
+              FROM unnest(CAST(:kinds AS TEXT[]), CAST(:ids AS TEXT[])) AS t(kind, id)
+             CROSS JOIN LATERAL (
+                   SELECT a.actor, a.actor_kind, a.action, a.created_at
+                     FROM control_audit a
+                    WHERE a.target_kind = t.kind
+                      AND a.target_id = t.id
+                      AND (t.kind, a.action) IN (
+                          SELECT * FROM unnest(CAST(:act_kinds AS TEXT[]),
+                                               CAST(:acts AS TEXT[])))
+                      AND (t.kind <> 'provider_key' OR a.organization_id IS NULL)
+                      AND COALESCE(a.detail->>'changed', '') <> 'false'
+                      AND COALESCE(a.detail->>'revoked', '') NOT IN ('false', '0')
+                      AND (a.action <> 'org.rename'
+                           OR a.detail->>'name' IS DISTINCT FROM a.detail->>'previous_name')
+                    ORDER BY a.created_at DESC, a.id DESC
+                    LIMIT 1
+                   ) AS last
+            """
+        ),
+        {
+            "kinds": [k for k, _ in targets],
+            "ids": [i for _, i in targets],
+            "act_kinds": [k for k, _ in acts],
+            "acts": [a for _, a in acts],
+        },
+    ).mappings()
     return [dict(r) for r in rows]
 
 
