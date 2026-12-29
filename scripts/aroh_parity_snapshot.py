@@ -91,7 +91,7 @@ EXCLUDED: dict[str, str] = {
     ),
     "MAPS_ROUTE_ORGS": (
         "it sends map points to a hosted router, and Aroh has no MAPS_ORS_API_KEY: "
-        "it waits for a yes from Ishaan and a key (task 7192)"
+        "it goes on when the key is on the box (task 7196)"
     ),
 }
 
