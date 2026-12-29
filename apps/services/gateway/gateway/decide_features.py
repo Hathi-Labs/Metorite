@@ -121,6 +121,11 @@ WS-SEM SEM-13b (``project-docs/specs/semantic_model.md`` §10.7) adds the
 a 402 only. It adds no flag. SEM-20b (§10.13) adds ``connection.map_types``,
 the map of a source to the closed list of types, under the same prefix.
 
+WN-5 (Metorite task 7156, ``email_app_master_plan.md`` §28) adds
+``email.notify`` and the :class:`Rider`: a second feature puts its questions on
+the request that :func:`ask` sends anyway. The host answer never depends on it.
+With no rider, :func:`ask` is as before.
+
 Fences: ``tests/unit/test_decide_seam.py``,
 ``tests/unit/test_email_decide_shadow.py``,
 ``tests/unit/test_email_decide_questions.py`` and
@@ -171,6 +176,7 @@ __all__ = [
     "Comparison",
     "Feature",
     "Prefix",
+    "Rider",
     "ask",
     "chunk_requests",
     "clip",
@@ -187,6 +193,7 @@ __all__ = [
     "module_of",
     "org_listed",
     "prefix_of",
+    "rider_kw",
     "score_level",
     "shadow",
     "top_margin",
@@ -269,6 +276,10 @@ FEATURE_TABLE: tuple[Feature, ...] = (
     Feature("email.thread_status", "email", "choice", on=True),
     Feature("email.rule_match", "email", "mixed", on=True),
     Feature("email.insights_screen", "email", "boolean", on=True),
+    # WN-5 (task 7156): must the owner know now (`automation/notify_flag.py`).
+    # It has no old path, so it never calls `shadow`. In `shadow` and in `on` it
+    # asks and stores the answer.
+    Feature("email.notify", "email", "mixed", on=True),
     Feature("my_day.triage", "my_day_feed", "choice"),
     Feature("my_day.weight", "my_day_feed", "score"),
     Feature("my_day.reason", "my_day_feed", "choice"),
@@ -1048,6 +1059,77 @@ async def _ask_all(
     )
 
 
+@dataclass(frozen=True)
+class Rider:
+    """The questions of a second feature on the request of :func:`ask` (WN-5).
+
+    - ``feature``: the feature of the rider. In ``off`` it never rides.
+    - ``size``: how many questions it adds.
+    - ``questions``: builds them. It runs only when a request has room for
+      them, so the caller knows from it that the question is asked. An empty
+      answer means that the rider does not ride.
+    - ``read``: reads its own answers, keeps the result for its caller, and
+      returns the log fields (keys and numbers only).
+    """
+
+    feature: str
+    size: int
+    questions: Callable[[], Mapping[str, Any]]
+    read: Callable[[Any], Mapping[str, Any]]
+
+
+def rider_kw(rider: Rider | None) -> dict[str, Any]:
+    """The keyword of a rider for the next step, or ``{}``. With no rider each
+    call keeps its old arguments."""
+    return {} if rider is None else {"rider": rider}
+
+
+def _with_rider(
+    requests: list[Request], rider: Rider | None, ids: Mapping[str, Any],
+) -> list[Request] | None:
+    """``requests`` with the questions of ``rider`` on the first one that has
+    room under :data:`QUESTION_LIMIT`, or None when it does not ride. The given
+    requests stay as they are."""
+    if rider is None or mode_for(rider.feature) == "off":
+        return None
+    at = next((i for i, (_state, questions) in enumerate(requests)
+               if len(questions) + rider.size <= QUESTION_LIMIT), None)
+    if at is None:
+        return None
+    try:
+        extra = rider.questions()
+    except Exception as exc:  # a bad rider never stops the host
+        _log.warning("decide.rider_failed", **ids, rider=rider.feature,
+                     error_type=type(exc).__name__)
+        return None
+    if not extra:
+        return None
+    state, questions = requests[at]
+    return [*requests[:at], (state, {**questions, **extra}), *requests[at + 1:]]
+
+
+def _rider_may_be_the_cause() -> bool:
+    """Whether the last failure can come from the questions of a rider. The
+    Console and the facade both refuse a whole answer for one missing or bad
+    part. A timeout, a spent budget, a cool-down, a 402, a 403 and a disabled
+    switch say nothing about the questions, so they get no second request."""
+    reason = last_no_answer() or ""
+    return reason in ("request_invalid", "HTTP 502") or reason.startswith("unreadable")
+
+
+def _read_rider(rider: Rider, asked: _Asked, ids: Mapping[str, Any]) -> None:
+    """Read the answers of ``rider`` in its own try. A bad value gives no
+    result, and the host answer stands."""
+    try:
+        fields = dict(rider.read(asked.decision))
+        line = {**fields, **ids, "rider": rider.feature, "request_id": asked.request_ids[0]}
+    except Exception as exc:
+        _log.warning("decide.rider_failed", **ids, rider=rider.feature,
+                     error_type=type(exc).__name__)
+        return
+    _log.info("decide.rider_decided", **line)
+
+
 def _ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
@@ -1123,6 +1205,7 @@ async def ask[R](
     ids: Mapping[str, Any] | None = None,
     module_slug: str | None = None,
     bound_s: float | None = None,
+    rider: Rider | None = None,
 ) -> R | None:
     """In ``on``: ask ``decide``, and return what ``read`` makes of the answer.
 
@@ -1155,6 +1238,10 @@ async def ask[R](
     - ``bound_s`` (DEC-2b): a bound for THIS call, in seconds, in place of
       :data:`ON_BOUND_S`. None keeps :data:`ON_BOUND_S`. A step that sits in
       front of a bounded old call uses it, so the two waits stay short.
+    - ``rider`` (WN-5): the questions of a second feature (:class:`Rider`). They
+      go on one of these requests and add none. When the call with them gets a
+      refused request, an unreadable answer or an HTTP 502, it runs one more
+      time without them. Without a rider this function is as before.
 
     Returns None with no Router call while the organization is in the
     cool-down of the feature's area (:data:`REFUSAL_COOLDOWN_S` after a
@@ -1193,15 +1280,29 @@ async def ask[R](
         attribution["member_proven"] = True
     attribution["module_slug"] = attribution.get("module_slug") or "email"
 
-    asked = await _ask_all(feature, ids, requests, attribution, on=True, bound_s=bound_s)
-    if asked is None:
+    async def _attempt(sent: list[Request]) -> tuple[_Asked, R, Mapping[str, Any]] | None:
+        asked = await _ask_all(feature, ids, sent, attribution, on=True, bound_s=bound_s)
+        if asked is None:
+            return None
+        try:
+            return (asked, *read(asked.decision))
+        except Exception as exc:  # an answer we cannot read is no decision
+            _no_answer(ids, on=True, shadow_event="",
+                       reason=f"unreadable:{type(exc).__name__}")
+            return None
+
+    ridden = _with_rider(requests, rider, ids)
+    got = await _attempt(requests if ridden is None else ridden)
+    if got is None and ridden is not None and _rider_may_be_the_cause():
+        # One more request, and only here: the triage must not pay for a rider.
+        _log.warning("decide.rider_dropped", **ids, rider=rider.feature,
+                     decide_reason=last_no_answer())
+        _LAST_NO_ANSWER.set(None)
+        ridden = None
+        got = await _attempt(requests)
+    if got is None:
         return None
-    try:
-        result, fields = read(asked.decision)
-    except Exception as exc:  # an answer we cannot read is no decision
-        _no_answer(ids, on=True, shadow_event="",
-                   reason=f"unreadable:{type(exc).__name__}")
-        return None
+    asked, result, fields = got
     record: dict[str, Any] = dict(fields)
     record.update(
         ids,
@@ -1212,6 +1313,8 @@ async def ask[R](
         requests=asked.requests,
     )
     _log.info("decide.decided", **record)
+    if ridden is not None:
+        _read_rider(rider, asked, ids)
     return result
 
 

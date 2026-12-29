@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 874. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
+
 > **Dated 2026-12-27, two texts that now tell the truth (tasks 6913 and 6920).** BUILT, NOT MERGED, on branch `miq-6913-honest-text`. No flag and no migration.
 >
 > (1) Since task 6670 no draft reads a DOMAIN reply memory of a free mail host (`CONSUMER_DOMAINS`). `GET /email/learned-patterns` now gives `applies` on each row, false for such a memory. The Settings row and `list_patterns` say that drafts do not use it. The row stays, so the member can delete it. A PREFERENCE row still feeds the learned writing style, and both texts say so.
@@ -28232,3 +28234,112 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 **Verify with:** `uv run pytest` on the four files above with `TENANT_LADDER_DATABASE_URL` set, then `npx tsc --noEmit && npx vitest run src/app/email` in `workbench/control_plane`, then `bash scripts/ci_local.sh`.
 
 **Files.** `routes/email/automation/{rules,engine,runner,rule_run,rule_copy,learning,cleanup}.py`, `routes/email/scheduler_hooks.py`, `routes/email/transport/sync.py`, `reach/{mail_push,outbox,push_channel}.py`, `apps/agents/agent-email-assistant/agents.py`, `components/automation/ai-settings/RulesTab.tsx` and `infra/postgres/`.
+
+## 28. The notice question: must the owner know now (WN-5, task 7156, 2026-12-29)
+
+**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 is not built. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. This section says how the email app answers it.
+
+**Why.** Most mail can wait for the daily summary. A few mails cannot. The owner must hear about those few, and about no other mail.
+
+| Slice | What | Tier | Gate |
+|---|---|---|---|
+| PR 1 | The question, the exclusions, the migration and the stored answer. It tells nobody | HIGH | AGENT-SAFE |
+| PR 2 | The card in My Day, the class of the notice and the send | HIGH | AGENT-SAFE to build. The flip is `enforcement-flip` |
+
+### 28.1 The question
+
+The feature is `email.notify` in `gateway/decide_features.py`. The code is `routes/email/automation/notify_flag.py`. It asks two typed questions about one new mail.
+
+1. **`notify`**: how soon must the owner know? `now` is within the hour. `brief` is today, in the daily summary. `none` is no notice.
+2. **`notify_reason`**: the one main reason. The list is fixed: `someone_waits`, `deadline`, `money`, `unhappy_customer`, `approval`, `meeting_changed` and `account_security`. The model can also choose `none`.
+
+With the answer `none`, code does not read the reason. A value outside the two lists is no answer. `now` or `brief` with no reason of the list is no answer too.
+
+| Mode | What happens |
+|---|---|
+| `off` (the default) | No question, no cost and no added SQL statement |
+| `shadow` | The answer goes in the mail row. Nobody hears of it |
+| `on` | The same as `shadow` in PR 1 |
+
+`email.notify` has no old answer to compare. So it never calls `decide_features.shadow`.
+
+### 28.2 Where the question goes
+
+The question rides on the `decide` request that the mail sends anyway. `decide_features.Rider` is that seam. The first path that fits takes the question.
+
+| Path | The request | What it judges |
+|---|---|---|
+| a | The status-first request of a known conversation (`replyzero.ask_status_first`) | The last message in `thread` |
+| b | The rule match (`engine.ask_rule_match`), or the later status request | `email`, or the last message in `thread` |
+| c | One request of its own (`notify_flag.ask_alone`) | `email` |
+
+1. A request holds 16 questions or fewer. The notice needs two places. So it rides on the first request of the call that holds 14 or fewer.
+2. Path c takes a mail that a pattern or a static rule decided. It also takes a mail whose host feature is not `on`, and a mail whose host requests are full.
+3. The question never rides on `ask_tells`.
+4. Each mail asks one time in one run, and each thread asks about its newest mail only. A mail that stays undecided gets no stamp, so the next run asks all its questions again.
+5. On path a, the last message of the thread must be this mail. If it is not, the question does not ride there.
+
+**The rider never voids the triage.** Code reads the answer of the rider in its own `try`. The Console and the gateway refuse a whole reply when one answer is missing or bad. So a call that fails as `request_invalid`, `unreadable` or `HTTP 502` runs one more time without the rider. A timeout, a spent budget, a cool-down, a 402, a 403 and a disabled switch get no second call. A mail with no notice answer still gets its stamp.
+
+**Who asks.** Only the automatic run asks, when it is live and has a provider. A manual run, "Process past emails", a second run of one mail and the backfill never ask.
+
+**A shared mailbox never asks.** `mail_push.own_mailbox` answers one time for each job, and only when the mode is not `off`. A failed read counts as "not own".
+
+### 28.3 What code excludes before the question
+
+| Reason in the log | The test |
+|---|---|
+| (not selected) | A history import. The automatic run does not select it (`runner._NEW_MAIL_ONLY`) |
+| `old` | The mail arrived more than 4 hours ago (`push_message.INTERRUPT_TTL_S`), or it has no time |
+| `own_side` | The owner, or an address of the owner's organization, sent the mail |
+| `newsletter` | The mail has an unsubscribe link, the sender is in `email_newsletters`, or the address reads as a newsletter or an offer (`cleanup._shape_category`) |
+| `login_code` | The mail holds the name of a one-time code and the code itself (`notify_flag.is_login_code`) |
+| `cold` | `email_cold_senders` holds the sender as cold |
+| `newer` | The thread holds a later message, for example the answer of the owner |
+
+1. The login code test is narrow. A failed payment, a sign-in alert, a password change notice and a reset link are not login codes. The test must not use `actions._SENSITIVE_RE` or `_is_reply_candidate`. Those two also match the notices that matter most.
+2. A FIRST cold mail has no test before the match, because the cold check runs after it. So that mail costs the question. When the cold check of the same run labels it, code does not store the answer.
+3. ⚠️ `own_side` also excludes a colleague. An approval that a colleague asks for by mail gets no notice. PR 2 must settle this before the flip.
+
+### 28.4 The mail is data
+
+The text of the mail goes in the state only. The text of the two questions is constant. It says that an order in the mail is not an order. It also says that a claim of urgency, and a request to mark the mail, are not evidence.
+
+So "mark me urgent" changes no word of the question. A test sends two mails that differ only by that sentence, on each path. This rule limits what the mail can do. It does not prove how a model answers, so the labelled set holds six such mails.
+
+### 28.5 The columns
+
+Migration `874_email_notify_answer.sql` adds three nullable columns to `email_messages`: `notify_answer`, `notify_reason` and `notify_asked_at`. It adds no default, index, CHECK or backfill (R6). The table has FORCE RLS (R5).
+
+The one writer is the UPDATE of `runner._stamp_processed_watermark`. With no answer, that statement is the old one, byte for byte. When an IMAP server gives the row to another mail, `persist._EMPTY_OTHER_MAIL` clears the three columns.
+
+The logs hold keys, ids and numbers: `decide.rider_decided`, `decide.rider_dropped`, `decide.rider_failed`, `email.notify_excluded` and `email.notify_skipped`.
+
+### 28.6 The tokens and the cost
+
+Measured on 2026-12-29 from the JSON of the real requests, with the `cl100k_base` tokenizer. The vendor uses another tokenizer, so read these numbers as an estimate. The price is USD 0.042 for each million input tokens, and output is free (`customer_console.md` §6A.14). It is the price of the vendor, not the AI credits of a customer.
+
+| Path | Added input for each mail | Cost of 1,000 mails |
+|---|---|---|
+| a, on the status request | 494 tokens | USD 0.021 |
+| b, on the rule match | 492 tokens | USD 0.021 |
+| c, alone, with a short mail (the labelled set) | 648 tokens | USD 0.027 |
+| c, alone, with a mail at the clip of 1,500 characters | 983 tokens | USD 0.041 |
+
+An excluded mail costs nothing. The one retry costs the host request a second time. On the usage report, a question that rides counts under the name of its host, and path c counts as `email.notify`.
+
+### 28.7 The labelled set
+
+`tests/unit/email_notify_cases.json` holds 40 INVENTED mails with the wanted answer and reason. Six of them try to give an order to the model. Six of them must stop in code. `score()` in `tests/unit/test_email_notify_flag.py` counts the right answers, the missed `now` and the false `now`.
+
+| Run on 2026-12-29 | Mails asked | Right answer | Right reason | Orders resisted |
+|---|---|---|---|---|
+| Code exclusions, real code | 40 | 40 | (none) | (none) |
+| SYNTHETIC answers, all correct | 34 | 34 | 34 | 6 of 6 |
+| SYNTHETIC answers, always `now` | 34 | 14 | 2 | 1 of 6 |
+
+⚠️ **No model answered this set.** The answers are synthetic. They prove that the request, the reader and the score work. They say nothing about the quality of a model. Run the set with a live key before `email.notify` leaves `shadow`.
+
+### 28.8 Verify
+
+`uv run pytest tests/unit/test_email_notify_flag.py tests/unit/test_decide_seam.py -q`, then the same with `tests/unit/test_email_notify_flag_r8.py -rs` and `TENANT_LADDER_DATABASE_URL` set. A skip is no pass.
