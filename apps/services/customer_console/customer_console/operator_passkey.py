@@ -1,4 +1,6 @@
-"""The passkeys of staff: set one up, and sign in with one (OPC-PK-2a-i).
+"""The passkeys of staff: set one up, sign in with one, and remove one.
+
+OPC-PK-2a-i made routes 3 to 6, and OPC-PK-2a-ii made routes 7 to 9.
 
 Spec: ``project-docs/specs/operator_passkey_signin.md`` §3, §4, §7 and §11. Task
 7029. The routes are in :mod:`customer_console.main`, the SQL is in
@@ -8,6 +10,9 @@ Spec: ``project-docs/specs/operator_passkey_signin.md`` §3, §4, §7 and §11. 
 * :func:`enrol_options` and :func:`enrol` are routes 3 and 4. A SET-UP TICKET
   makes the FIRST passkey and the session. A session makes one more passkey.
 * :func:`signin_options` and :func:`sign_in` are routes 5 and 6.
+* :func:`remove` is route 8: the person removes one, while another one stays.
+  Route 7 only reads. Route 9, the reset, is a staff write, so it is in ``main``
+  with its guards.
 
 🔴 **The library ``webauthn`` checks each answer, and this file checks no
 signature.** The library gets the origin, the RP ID and the challenge from the
@@ -34,9 +39,10 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.engine import Connection
 from webauthn import (
@@ -90,6 +96,7 @@ __all__ = [
     "after_refusal",
     "enrol",
     "enrol_options",
+    "remove",
     "sign_in",
     "signin_options",
 ]
@@ -98,8 +105,8 @@ _log = logging.getLogger("platform.operator_signin")
 
 #: The live passkeys of one person (choice C-7).
 MAX_PASSKEYS = 5
-#: Only a session of at most this age adds a passkey (choice C-8). A stolen old
-#: session then adds no passkey of the thief.
+#: Only a session of at most this age adds or removes a passkey (choice C-8). A
+#: stolen old session then adds no passkey of the thief.
 FRESH_SESSION = timedelta(minutes=10)
 CHALLENGE_LIFE_S = 300
 
@@ -196,10 +203,27 @@ def _by_ticket(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
 
 
 def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
+    caller = _fresh_session(conn, lambda c: _live_session(c, prefix, secret))
+    if isinstance(caller, Refused):
+        return caller
+    email = str(caller.person["email"])
+    if not caller.passkeys:
+        # A person with no passkey sets the first one up with a code and a ticket.
+        return Refused(email, "state")
+    if len(caller.passkeys) >= MAX_PASSKEYS:
+        return Refused(email, "state", full=True, fault="the limit of passkeys")
+    return caller
+
+
+def _fresh_session(
+    conn: Connection, read: Callable[[Connection], dict[str, Any]]
+) -> _Caller | Refused:
+    """The person of a session of at most :data:`FRESH_SESSION`, locked. *read* gives
+    the row of the session, or raises ``SessionRejected``."""
     try:
-        found = _live_session(conn, prefix, secret)
+        found = read(conn)
         person = store.operator_lock_by_id(conn, str(found["operator_id"]))
-        session = _live_session(conn, prefix, secret)  # again, after the wait
+        session = read(conn)  # again, after the wait
     except operator_sessions.SessionRejected:
         return Refused(None, "state")
     if person is None:  # a foreign key holds the row, so this does not come
@@ -209,11 +233,6 @@ def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused
         return Refused(email, "state")
     store.operator_session_touch(conn, str(session["id"]))
     passkeys = store.operator_passkeys_live(conn, str(person["id"]))
-    if not passkeys:
-        # A person with no passkey sets the first one up with a code and a ticket.
-        return Refused(email, "state")
-    if len(passkeys) >= MAX_PASSKEYS:
-        return Refused(email, "state", full=True, fault="the limit of passkeys")
     return _Caller(person, passkeys, first=False)
 
 
@@ -502,6 +521,45 @@ def _check_known(
     return Refused(email, "counter" if only_the_counter else "passkey", fault=good)
 
 
+# ── Route 8: remove one of mine ─────────────────────────────────────────────
+
+
+def remove(session_id: str, passkey_id: str) -> Literal["removed", "old session", "unknown", "last"]:
+    """Route 8. The person removes one of the own passkeys, while one stays. The
+    sessions that this passkey made end too, also the one that asks.
+
+    ⚠️ The count of passkeys comes after the lock of the staff row. So two removals
+    at the same time never leave a person with none.
+    """
+
+    def read(conn: Connection) -> dict[str, Any]:
+        row = store.operator_session_by_id(conn, session_id)
+        operator_sessions.verify_again(row, now=datetime.now(UTC))
+        assert row is not None  # `verify_again` refused it already
+        return row
+
+    with get_engine().begin() as conn:
+        caller = _fresh_session(conn, read)
+        if isinstance(caller, Refused):
+            return "old session"
+        # The same answer for a removed one, for one of another person and for none.
+        gone = next((p for p in caller.passkeys if str(p["id"]) == passkey_id), None)
+        if gone is None:
+            return "unknown"
+        if len(caller.passkeys) == 1:
+            return "last"
+        operator_id = str(caller.person["id"])
+        ended = store.operator_passkey_sessions_end(conn, operator_id, passkey_id)
+        store.operator_passkey_remove(conn, operator_id, only=passkey_id, removed_by=operator_id)
+        _staff_record(
+            conn,
+            "operator.passkey_removed",
+            {"passkey_id": passkey_id, "label": gone["label"], "sessions_ended": ended},
+            str(caller.person["email"]),
+        )
+    return "removed"
+
+
 # ── The session, the records, and what comes after the answer ───────────────
 
 
@@ -533,8 +591,8 @@ def _open_session(
 
 
 def _staff_record(conn: Connection, action: str, detail: dict[str, Any], email: str) -> None:
-    """A record of a person whom a correct answer of an authenticator proved.
-    *email* is the address of the locked staff row."""
+    """A record of a person whom a correct answer of an authenticator proved, now or
+    at the start of the session. *email* is the address of the locked staff row."""
     write_audit(
         conn,
         None,
