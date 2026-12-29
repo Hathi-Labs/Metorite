@@ -125,9 +125,10 @@ API_BRIEF_PREFIX = "api:"
 #: MCP server, API connection and copy, under :data:`STANDING_RULE`. A pinned text.
 ANSWER_RULES = (
     "How to use each answer of a connected system:\n"
-    "- An answer that says more: true or truncated: true, or that gives a next cursor, is a "
-    "PART. Never give a part as a total, a count or all of the records. Read the rest, or "
-    "say that it is a part.\n"
+    "- An answer that says more: true or truncated: true, or that gives a next cursor, has only a "
+    "PART of the rows. Never give a part as a total, a count or all of the records. Read the "
+    "rest, or say that it is a part. A total that the tool itself gives is whole only when "
+    "the tool or a guide says so.\n"
     "- State a limit or a rule of a tool only when its answer or its description states it. "
     "Else say only what you saw, such as how many rows came back.\n"
     "- Before you ask the member for data, try the reads that you can do: a shorter date "
@@ -151,14 +152,20 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "For the total of a G/L account in a period, call bc_balance_at_date with the account "
          "two times: for the day BEFORE the first day, and for the last day. For each date, "
          "take balance_debit minus balance_credit. A side that is null counts as zero when "
-         "the other side has a number. When both are null, say that no balance came back. "
-         "Then subtract the first result from the last. A result below zero is a net credit, as a sales account has. It is a net "
-         "total: it does not give the debits and the credits apart. When the period starts "
-         "on the first day of a financial year, the closing entries of the year before can be "
-         "in it for an income or expense account, so say that."),
+         "the other side has a number. Then subtract the first result from the last. A "
+         "result below zero is a net credit, as a sales account has. It is a net total: it "
+         "does not give the debits and the credits apart. When both sides are null, or no row "
+         "comes back, for one date, say for which date no balance came back, and do not call "
+         "the total complete."),
         (("bc_gl_entries", "bc_balance_at_date"),
-         "Use bc_gl_entries to see single entries, and never to add up an account when more "
-         "is true."),
+         "Do NOT subtract two balances of an income or expense account, such as sales, when a "
+         "financial year starts on a day of the period, also on its first day. The closing "
+         "entries of the old year change that balance, so the result is wrong. Read "
+         "bc_gl_entries for the account in ranges so short that more is false, and add them. "
+         "If that is too many reads, say that you have no safe total. When you do not know "
+         "the first day of the financial year, say which day you took."),
+        (("bc_gl_entries", "bc_balance_at_date"),
+         "Use bc_gl_entries to see single entries. Never add them up when more is true."),
         (("bc_sales_documents", "bc_vendor_documents"),
          "For one document, call bc_sales_documents or bc_vendor_documents with its type, a "
          "date range of a few days and the party number. When more is true and the document "
@@ -173,16 +180,19 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("ledger_statement",),
          "For the total of a ledger in a period, call ledger_statement and subtract opening "
          "from closing, with their Dr and Cr sides. These two cover the whole range, also when "
-         "truncated is true. Do not add the rows then."),
+         "truncated is true. Do not add the rows then. When one of them is null, say that no "
+         "balance came back."),
         (("profit_and_loss",),
-         "For the income, the expenses or the net result of a period, call profit_and_loss."),
+         "For the income, the expenses or the net result of a period, call profit_and_loss. Its "
+         "net covers all groups, also when truncated is true."),
         (("trial_balance",),
          "For the totals of each group on one date, call trial_balance."),
         (("get_voucher", "list_vouchers"),
          "For one voucher, call get_voucher with its type and number. For a list, call "
          "list_vouchers, and send next_cursor back as cursor until truncated is false."),
         (("outstanding",),
-         "For the open bills of a party, call outstanding with the side and the party."),
+         "For open bills, call outstanding with the side, and with the party for one party. Its "
+         "total covers every bill, also when truncated is true."),
     ),
 }
 

@@ -258,6 +258,33 @@ async def test_two_balances_give_the_total_of_a_day_of_300_entries(fake) -> None
     assert nets[1] - nets[0] == -total  # a net credit, as the guide says
 
 
+async def test_a_year_start_makes_the_subtraction_wrong_and_the_guide_forbids_it(fake) -> None:  # noqa: F811
+    """The closing entry of the old year takes the balance of a sales account back to
+    zero. So the subtraction gives another number than the sales of the new year."""
+    old_year, new_sales = Decimal("9000"), Decimal("250")
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    for date, credit in (("2026-03-31", old_year), ("2026-04-10", new_sales)):  # closed: 9000 - 9000
+        by_date[date] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
+                          "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
+    server = _server(fake.url)
+    nets = [_net(_ok(await _call(server, "bc_balance_at_date", {
+        "company": TRADING, "date": d, "account": ACCOUNT}))) for d in ("2026-03-31", "2026-04-10")]
+    assert nets[1] - nets[0] != -new_sales
+    guide = sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
+    assert "Do NOT subtract two balances of an income or expense account" in guide
+    assert "also on its first day" in guide
+
+
+@pytest.mark.parametrize("said", [
+    "total covers every bill, also when truncated is true",
+    "net covers all groups, also when truncated is true",
+    "These two cover the whole range, also when truncated is true",
+])
+def test_the_tally_guide_names_each_total_that_is_whole(said: str) -> None:
+    assert said in sb.kind_guide(sb.KIND_TALLY, tally_tools())
+    assert "whole only when the tool or a guide" in sb.ANSWER_RULES
+
+
 # ── The whole run: the text reaches the model beside a cut answer ────────────
 
 
@@ -282,6 +309,6 @@ def test_the_model_reads_the_rules_beside_a_cut_answer(monkeypatch, on: bool) ->
     last = model.bodies[-1]["messages"]
     answers = [str(m["content"]) for m in last if m["role"] == "tool"]
     assert len(answers) == 1 and '"more": true' in answers[0].replace("\\", "")
-    said = [m for m in last if "is a PART. Never give a part" in json.dumps(m)]
+    said = [m for m in last if "PART of the rows. Never give a part" in json.dumps(m)]
     guided = [m for m in last if "the day BEFORE the first day" in json.dumps(m)]
     assert len(said) == len(guided) == (1 if on else 0)

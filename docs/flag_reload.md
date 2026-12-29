@@ -212,8 +212,9 @@ not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
 `AI_ACCOUNTING_TIER_ORGS` sends a question about the books to `tier-powerful`
 (`ai_tier_routing.md` §4.3b, task 7226). For each listed org, a turn that holds a
 Business Central or Tally tool and asks for its figures starts on
-`tier-powerful`. Each other turn keeps its tier. `*` lists every org, and the
-default is empty. Its one reader is
+`tier-powerful`. Each other turn keeps its tier. `AI_TIER_ROUTING` must also cover
+the agent. Without it, this flag does nothing. `*` lists every org, and the default
+is empty. Its one reader is
 `acb_skills.tier_policy.accounting_tier_on`. Each run asks it at its start, so a
 reload applies to the next run. Only the owner flips it, because it raises the
 cost of such a turn.

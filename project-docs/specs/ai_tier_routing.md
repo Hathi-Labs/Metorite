@@ -763,16 +763,23 @@ of them have fewer than 12 words, so the turn question never saw them (§4.3).
 - **The rule.** A turn is a books turn when both facts hold. The run holds a tool
   of an accounting connector (`business-central` or `tally`). The message asks
   for the figures (`tier_policy.asks_for_books`).
-- **The words decide, with no model.** A word such as "invoice" or "ledger" is
-  enough. A word such as "sales" or "order" also needs a measure or a digit. A
-  short follow-up, such as "and for 27 Dec?", counts after a message that asked
-  for the books.
+- **The words decide, with no model.** A word such as "invoice" or "profit" is
+  enough. A word such as "sales" or "balance" also needs a measure, a digit or a
+  period. A word such as "customer", or a document number, needs a measure word.
+  A clock time, a web address and a file path do not count as digits.
+- **A follow-up counts.** A short message, such as "and for 27 Dec?", goes on with
+  a message that asked for the books. So does a short reply to a question of the
+  assistant. The rule looks back over at most 6 messages of the member.
+- **The limit.** The rule reads the history that the request sends, as the web chat
+  does. A caller that sends no history gets no follow-up rule.
 - **The effect.** A `chat` turn reads as `analysis`. So it takes `tier-powerful`,
   and `reasoning_off` does not turn its thinking off. Each other kind stays.
 - **One model for each turn** still holds. The words are known before the first
   request, so the parallel start begins on that tier too.
-- **The cost.** A greeting, a thank-you or a mail question of the same chat keeps
-  its tier. So does each chat with no such connector.
+- **The cost.** A greeting, a thank-you and a question that names no figure of the
+  books keep their tier. So does each chat with no such connector. A wrong match
+  costs one turn on `tier-powerful`.
+- **It needs `AI_TIER_ROUTING`** for the agent. Without it, the flag does nothing.
 - **The log.** `ai_route.books_turn` holds the agent, the run and `source`
   (`words` or `follow_up`). It holds no word of the message.
 

@@ -22,12 +22,14 @@ pytest.importorskip("agent_framework", reason="agent_framework not installed")
 
 from orchestrator import _maf_mcp, executor
 
+from tests.unit._maf_mcp_fakes import RegistrySpy, local_mcp_server, row
 from tests.unit._native_maf_harness import (
     ScriptedModel,
     _a_tenant,  # noqa: F401 - a fixture, used by name
     drive_native,
     text_turn,
 )
+from tests.unit.test_mcp_server_instructions import _plain_client
 from tests.unit.test_tier_policy import (
     PA,
     PA_DIR,
@@ -65,7 +67,11 @@ def _on(monkeypatch, value: str = ORG) -> None:
     ASK,
     "gl balance of 40100",
     "sales orders for 28 Dec",
-    "How much did we sell? Give the sales total of yesterday",
+    "How much did we sell yesterday?", "How many units have we sold?", "sales yesterday",
+    "balance of 40100", "total of 40100 on 15 June", "bank balance today",
+    "What is the balance of Acme as on 31 March?", "what was our profit in June?",
+    "net profit this year", "top 10 debtors", "who owes us the most money?",
+    "G/L total for account 6110", "g/l 40100", "what is the total of customer 10000",
     "total sales yesterday",
     "show invoice SI-00123",
     "SO/2026/00123 amount",
@@ -88,6 +94,11 @@ def test_a_question_for_the_books_reads_as_one(message: str) -> None:
     "Take the credit for the launch in your note",
     "Move the task to next week",
     "In order to finish 3 tasks, plan my day",
+    "Move WS-39 to done", "Summarise the COVID-19 policy", "Tally the votes",
+    "Draft a mail to the customer about the meeting on 15 June",
+    "Remind me to call the vendor at 5 pm", "Order lunch for 5 people",
+    "Fix the bug in src/app/page-22", "Read https://example.com/2026/06/15/sales-orders-12",
+    "Give me the total", "It may rain on the balance",
 ])
 def test_every_other_message_keeps_its_tier(message: str | None) -> None:
     assert tier_policy.asks_for_books(message) == ""
@@ -96,7 +107,8 @@ def test_every_other_message_keeps_its_tier(message: str | None) -> None:
 BOOKS = [{"role": "user", "content": ASK}, {"role": "assistant", "content": "It is 10."}]
 
 
-@pytest.mark.parametrize("message", ["and for 14 June?", "And yesterday?", "what about last month", "same for May"])
+@pytest.mark.parametrize("message", ["and for 14 June?", "And yesterday?", "what about last month", "same for May", "yes",
+                                     "read the rest", "are you sure?", "break it down by day"])
 def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
     assert tier_policy.asks_for_books(message, BOOKS) == "follow_up"
     # The history can hold the message of this turn as its last item.
@@ -107,6 +119,7 @@ def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
 @pytest.mark.parametrize(("message", "history"), [
     ("thanks a lot", BOOKS),
     ("ok good", BOOKS),
+    ("call me at 5", BOOKS), ("and send it to Ravi", BOOKS), ("Acme Ltd", BOOKS),
     ("and for 14 June?", []),
     ("and for 14 June?", [{"role": "user", "content": "What is on my calendar?"}]),
     ("and for 14 June?", [{"role": "assistant", "content": ASK}]),
@@ -114,6 +127,30 @@ def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
 ])
 def test_other_short_messages_do_not_count(message: str, history: list[Any]) -> None:
     assert tier_policy.asks_for_books(message, history) == ""
+
+
+def _talk(*turns: str) -> list[dict[str, str]]:
+    """Member and assistant messages in turn, the member first."""
+    return [{"role": "assistant" if i % 2 else "user", "content": t} for i, t in enumerate(turns)]
+
+
+def test_a_chain_of_follow_ups_keeps_the_tier() -> None:
+    talk = _talk(ASK, "It is 10.", "and for 14 June?", "It is 9.", "and for 13 June?", "It is 8.")
+    assert tier_policy.asks_for_books("and for 12 June?", talk) == "follow_up"
+    # Another subject between them ends the chain.
+    left = _talk(ASK, "It is 10.", "What is on my calendar?", "Two meetings.")
+    assert tier_policy.asks_for_books("and for 14 June?", left) == ""
+    # The look back has a bound.
+    far = _talk(ASK, "10.", *["and for 14 June?", "9."] * tier_policy.BOOKS_LOOK_BACK)
+    assert tier_policy.asks_for_books("and for 12 June?", far) == ""
+
+
+def test_a_short_reply_to_a_question_of_the_assistant_counts() -> None:
+    asked = _talk("Show the outstanding", "Which customer do you mean?")
+    assert tier_policy.asks_for_books("Acme Ltd", asked) == "follow_up"
+    assert tier_policy.asks_for_books("thanks", asked) == ""
+    chain = [*asked, *_talk("Acme Ltd", "It is 10.")]
+    assert tier_policy.asks_for_books("and last month?", chain) == "follow_up"
 
 
 def test_a_books_turn_never_lowers_a_kind() -> None:
@@ -128,9 +165,10 @@ def test_a_books_turn_never_lowers_a_kind() -> None:
 def test_a_long_message_answers_in_time() -> None:
     import time
 
-    for text in ("a" * 200_000, "p & " * 50_000, "AB-" * 60_000, "sales " * 40_000):
+    for text in ("a" * 200_000, "p & " * 50_000, "AB-" * 60_000, "sales " * 40_000,
+                 "a-" * 100_000, "A-" * 100_000, "a/" * 100_000, "1 " * 100_000):
         start = time.monotonic()
-        tier_policy.asks_for_books(text, [{"role": "user", "content": text}])
+        tier_policy.asks_for_books(text, _talk(*[text] * 20))
         assert time.monotonic() - start < 2
 
 
@@ -215,6 +253,27 @@ def _run(monkeypatch, message: str, *, flag: bool, parallel: bool) -> tuple[Any,
     events, _ = drive_native(PA, PA_DIR, monkeypatch, model, message=message)
     _ok(events)
     return model, _routes(events), logs
+
+
+@pytest.mark.usefixtures("_routed", "_a_tenant")
+@pytest.mark.parametrize("parallel", [False, True])
+def test_the_tier_step_sees_the_server_that_the_run_attached(monkeypatch, parallel) -> None:
+    """The order of the run: the tier question comes AFTER the MCP attach. The agent
+    is real. Only the kind is set, for a server that a real attach put on it.
+    ``test_a_real_link_attach_keeps_the_kind`` proves the kind of a ``link`` row."""
+    with local_mcp_server() as srv:
+        _flags(monkeypatch, PA)
+        monkeypatch.setenv("AI_TURN_KIND_PARALLEL", PA if parallel else "")
+        monkeypatch.setenv("MAF_MCP_ORGS", ORG)
+        _on(monkeypatch)
+        RegistrySpy([row("books", org=ORG, url=srv.url)]).install(monkeypatch)
+        _plain_client(monkeypatch)
+        _wire(monkeypatch, _turn_reply("chat"))
+        monkeypatch.setattr(_maf_mcp, "server_connector_kind", lambda t: "business-central")
+        model = ScriptedModel([text_turn("done")])
+        events, _ = drive_native(PA, PA_DIR, monkeypatch, model, message=ASK)
+    _ok(events)
+    assert [b["model"] for b in model.bodies] == ["tier-powerful"]
 
 
 @pytest.mark.usefixtures("_routed", "_a_tenant")

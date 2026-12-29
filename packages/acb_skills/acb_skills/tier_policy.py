@@ -281,73 +281,140 @@ def asks_for_depth(message: str | None) -> bool:
             return True
     return False
 
+
 # ── The books of a company (task 7226, §4.3b) ───────────────────────────────
 
 #: The kind of a turn that asks for the figures of an accounting connector.
 BOOKS_KIND = "analysis"
 
+#: Text that holds digits and is no figure: a web address, a file path (not
+#: "g/l") and a clock time. The rule removes it first.
+_NO_FIGURE = re.compile(
+    r"\w{1,10}://\S+|\bwww\.\S+"
+    r"|\b(?![gp]/l\b)[a-z][\w.-]{0,60}/[\w./-]*"
+    r"|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\bat\s+\d{1,2}\b(?![/.-])",
+)
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+          r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+#: A period that a message names with no digit.
+_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|per|each)\s+(?:day|week|month|quarter|year)"
+           rf"|(?:in|for|of|since|until|till)\s+{_MONTH})\b")
 #: Words that ask for the books on their own.
 _BOOKS_STRONG = re.compile(
-    r"\bg\s*/\s*l\b|\bgl\s+(?:account|entr|balance|total)"
-    r"|\b(?:ledgers?|general\s+ledger|trial\s+balance|balance\s+sheet|profit\s+(?:and|&)\s+loss"
-    r"|p\s*&\s*l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
-    r"|payables?|outstandings?|turnover|revenue|business\s+central|tally(?:\s*prime)?"
+    r"\bg\s?/\s?l\b|\bgl\s+(?:account|entr|balance|total)"
+    r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|profits?|gross\s+margin"
+    r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
+    r"|payables?|outstandings?|turnover|revenue|debtors?|creditors?|owes?(?=\s+(?:us|me|to)\b)"
+    r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
+    r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)"
     r"|(?:sales|sale|purchase)\s+(?:orders?|bills?|returns?|registers?|reports?)|gst|tds)\b",
     re.IGNORECASE,
 )
-#: Words that ask for the books only beside a measure or a figure
-#: (:data:`_BOOKS_MEASURE`), such as "sales total" or "orders of 28 Dec".
+#: Words that ask for the books only beside a measure, a figure or a period,
+#: such as "sales yesterday" or "orders of 28 Dec".
 _BOOKS_WEAK = re.compile(
-    r"\b(?:sales?|purchases?|orders?(?!\s+to\b)|customers?|vendors?|suppliers?|part(?:y|ies)|accounts?"
-    r"|payments?|receipts?|expenses?|income|stock|inventory|bills?)\b"
-    r"|\b[A-Z]{1,8}[-/][A-Z0-9/-]*\d{2,}",
+    r"\b(?:sales?|sell|sold|purchases?|purchased|bought|orders|payments?|receipts?|paid"
+    r"|expenses?|income|stock|inventory|bills?|balances?|totals?)\b",
     re.IGNORECASE,
 )
+#: Words that ask for the books only beside a measure word: a mail or a reminder
+#: about a customer names a date too.
+_BOOKS_PARTY = re.compile(
+    r"\b(?:customers?|vendors?|suppliers?|part(?:y|ies)|accounts?|order(?!\s+to\b)|bank|cash)\b",
+    re.IGNORECASE,
+)
+#: The number of a document, such as SI-00123 or SO/2026/00123. The case counts.
+_BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
 _BOOKS_MEASURE = re.compile(
-    r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|how\s+(?:much|many)|kitn[aei])\b|\d",
+    r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
+    r"|kitn[aei]|top\s+\d+)\b",
     re.IGNORECASE,
 )
-#: A short message that goes on with the question before it: a date, a figure or
-#: words such as "and for yesterday".
+_BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
+#: How a short message goes on with the question before it.
 _BOOKS_FOLLOW_UP = re.compile(
-    r"\d|^\s*(?:and|also|only|same|again)\b"
-    r"|\b(?:what\s+about|how\s+about|the\s+same|today|yesterday"
-    r"|(?:this|last|next|per|each)\s+(?:day|week|month|quarter|year)"
-    r"|january|february|march|april|june|july|august|september|october|november|december)\b",
+    rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|ok(?:ay)?,?\s+(?:do|go)|why"
+    rf"|{_MONTH})\b"
+    r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest|next\s+page)|are\s+you\s+sure"
+    r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|by\s+(?:day|week|month|party))\b",
     re.IGNORECASE,
 )
+#: A short message that asks for another thing, or for nothing.
+_BOOKS_LEFT = re.compile(
+    r"\b(?:thanks?|thank\s+you|e?mails?|send|call|remind|draft|write|meetings?|calendar|tasks?)\b"
+    r"|^\s*(?:hi+|hello|hey|no|ok(?:ay)?|good\s+\w+)\W*$",
+    re.IGNORECASE,
+)
+#: The most messages of the member that one follow-up looks back over.
+BOOKS_LOOK_BACK = 6
 
 
 def _names_books(text: str) -> bool:
-    return bool(_BOOKS_STRONG.search(text)
-                or (_BOOKS_WEAK.search(text) and _BOOKS_MEASURE.search(text)))
+    text = _NO_FIGURE.sub(" ", text)
+    if _BOOKS_STRONG.search(text):
+        return True
+    measure = _BOOKS_MEASURE.search(text)
+    if measure and (_BOOKS_PARTY.search(text) or _BOOKS_DOCUMENT.search(text)):
+        return True
+    weak = {m.group().lower() for m in _BOOKS_WEAK.finditer(text)}
+    if not weak:
+        return False
+    if _BOOKS_FIGURE.search(text):
+        return True
+    # "total" and "balance" are a measure and a weak word. One alone is not two.
+    return bool(measure and (weak - {"total", "totals", "balance", "balances"}))
 
 
-def _last_member_message(history: Iterable[Any] | None, message: str) -> str:
-    """The member's message before *message*, or "". Only a dict item with the
-    role ``user`` and a text counts."""
-    said = [str(item["content"]) for item in history or ()
-            if isinstance(item, dict) and item.get("role") == "user"
-            and isinstance(item.get("content"), str)]
-    if said and said[-1].strip() == message.strip():
-        said.pop()  # the history can hold the message of this turn
-    return said[-1] if said else ""
+def _goes_on(text: str, answer: str) -> bool:
+    """True when the short *text* goes on with the talk before it. *answer* is the
+    assistant's text right before it: any short reply to its question goes on."""
+    if len(text.split()) >= SHORT_MESSAGE_WORDS or not text.strip() or _BOOKS_LEFT.search(text):
+        return False
+    return bool(_BOOKS_FOLLOW_UP.search(_NO_FIGURE.sub(" ", text))
+                or "?" in answer.rstrip()[-200:])
+
+
+def _member_messages(history: Iterable[Any] | None, message: str) -> list[tuple[str, str]]:
+    """``(text of the member, the assistant's text right before it)`` of the turns
+    before *message*, the newest first. Then the assistant's text before *message*
+    itself stands first with an empty member text. Only a dict item with a role and
+    a text counts, and only the last ones."""
+    out: list[tuple[str, str]] = []
+    answer = ""
+    items = [i for i in list(history or ())[-60:]
+             if isinstance(i, dict) and isinstance(i.get("content"), str)]
+    if items and items[-1].get("role") == "user" and items[-1]["content"].strip() == message.strip():
+        items.pop()  # the history can hold the message of this turn
+    for item in items:
+        if item.get("role") == "assistant":
+            answer = item["content"]
+        elif item.get("role") == "user":
+            out.append((item["content"][:TURN_MESSAGE_MAX], answer))
+            answer = ""
+    return [("", answer), *reversed(out[-BOOKS_LOOK_BACK:])]
 
 
 def asks_for_books(message: str | None, history: Iterable[Any] | None = ()) -> str:
     """How *message* asks for the figures of the books: ``words``, ``follow_up``
     or "" (task 7226). It uses no model.
 
-    The caller asks only for a turn that holds an accounting connector. So a
-    greeting, a thank-you and a mail question of such a chat stay on the
-    agent's default tier. ``follow_up`` is a short message, such as "and for 27
-    Dec?", after a message that asked for the books. Never raises."""
+    The caller asks only for a turn that holds an accounting connector.
+    ``follow_up`` is a short message, such as "and for 27 Dec?", that goes on with
+    a message that asked for the books, also over some short messages between
+    them (:data:`BOOKS_LOOK_BACK`)."""
     text = str(message or "")[:TURN_MESSAGE_MAX]
     if _names_books(text):
         return "words"
-    if (len(text.split()) < SHORT_MESSAGE_WORDS and _BOOKS_FOLLOW_UP.search(text)
-            and _names_books(_last_member_message(history, text)[:TURN_MESSAGE_MAX])):
-        return "follow_up"
+    if len(text.split()) >= SHORT_MESSAGE_WORDS:
+        return ""
+    turns = _member_messages(history, str(message or ""))
+    said, answer = text, turns[0][1]
+    for before, its_answer in turns[1:]:
+        if not _goes_on(said, answer):
+            return ""
+        if _names_books(before):
+            return "follow_up"
+        said, answer = before, its_answer
     return ""
 
 
