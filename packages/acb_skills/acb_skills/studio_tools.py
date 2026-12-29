@@ -16717,7 +16717,10 @@ def _ppl_rights(p: dict[str, Any]) -> str:
     """What the roles of a person let them do with the records, after "and" or "but".
     ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
     record. A role that saves nothing says so of the app, because the role has a name
-    such as «editor»."""
+    such as «editor». ``core`` says that no role changes a record of the app
+    (SHARE-3a-2b). An older gateway does not send it."""
+    if p.get("core") is True:
+        return "but only you can change records in this app, because it reads CRM records, tasks or another app"
     if p["roles"] and not p["can_save"] and not p["can_delete"]:
         return "but this app lets them add, edit or delete no records"
     return "and " + {(False, False): "cannot add, edit or delete records",

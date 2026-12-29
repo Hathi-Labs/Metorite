@@ -34,11 +34,14 @@ import pymupdf
 import pytest
 from acb_auth.permissions import EffectiveAccess
 from acb_auth.roles import UserContext, UserRole
+from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import HTTPException
 from gateway import signature_image as si
 from gateway.routes.email import AssistantSettingsModel
+from gateway.routes.email import signature as sig
 from gateway.routes.email import signature_images as routes
+from gateway.routes.email import signature_settings as settings_routes
 from gateway.routes.email.automation import assistant as assistant_mod
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -438,3 +441,158 @@ class TestTheSettingsSave:
         finally:
             release_tenant(token)
         assert put["signature"] == legacy
+
+
+@_DB_GATE
+class TestTheFixOfAnEmbeddedImage:
+    """WS-17 SG-3c (§23.3.10). "Fix it" hosts each ``data:`` image of the
+    stored signature, and one transaction puts the new text in its place. A
+    refusal changes no byte."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setenv("GATEWAY_PUBLIC_URL", _BASE)
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*",
+                            raising=False)
+
+    def _box(self, promoted, html: str | None) -> tuple[str, str]:  # noqa: F811
+        owner = f"owner-{uuid.uuid4().hex[:8]}@sig.test"
+        acc = _seed_account(promoted.admin_engine, org=promoted.org_b, owner=owner)
+        if html is not None:
+            with promoted.admin_engine.begin() as c:
+                c.execute(text(
+                    "INSERT INTO email_assistant_settings (account_id, signature, about, "
+                    "organization_id) VALUES (CAST(:a AS uuid), :s, 'my words', "
+                    "CAST(:o AS uuid))"), {"a": acc, "s": html, "o": promoted.org_b})
+        return owner, acc
+
+    def _uri(self) -> str:
+        return "data:image/png;base64," + b64encode(_png(30, 15, _colour())).decode("ascii")
+
+    def _stored(self, promoted, acc: str) -> tuple[str, str]:  # noqa: F811
+        with promoted.admin_engine.connect() as c:
+            return tuple(c.execute(text(
+                "SELECT signature, about FROM email_assistant_settings "
+                "WHERE account_id = CAST(:a AS uuid)"), {"a": acc}).one())
+
+    def _images(self, promoted, member: str) -> int:  # noqa: F811
+        with promoted.admin_engine.connect() as c:
+            return c.execute(text(
+                "SELECT count(*) FROM email_signature_images WHERE created_by = :m"),
+                {"m": member}).scalar_one()
+
+    async def _fix(self, promoted, acc: str, who: str, org: str | None = None):  # noqa: F811
+        org = org or promoted.org_b
+        token = bind_tenant(org)
+        try:
+            async with tenant_engine_scope(_app_dsn(promoted)):
+                return await settings_routes.fix_signature_images(
+                    settings_routes.SignatureFixRequest(account_id=acc), user=_member(who, org))
+        finally:
+            release_tenant(token)
+
+    @needs_child
+    async def test_the_image_becomes_a_hosted_address(self, promoted, app_engine):  # noqa: F811
+        _assert_non_priv(app_engine)
+        first, second = self._uri(), self._uri()
+        owner, acc = self._box(promoted, (
+            f'<p>Jane Doe</p><img src="{first}" width="30"><img src="{second}">'
+            f'<img src="{first}"><a href="http://old.example/x">Site</a>'))
+        out = await self._fix(promoted, acc, owner)
+        stored, about = self._stored(promoted, acc)
+        assert out["signature"] == stored and out["fixed"] == 2
+        assert "data:" not in stored and stored.count(
+            f'src="{_BASE}/email/signature-image/{promoted.org_b}/') == 3
+        assert stored.startswith("<p>Jane Doe</p><img ") and 'width="30"' in stored
+        assert out["signature_removed"] == [{"kind": "link", "value": "http://old.example/x"}]
+        assert about == "my words", "the fix changes the signature only"
+        assert self._images(promoted, owner) == 2
+        # A second click finds nothing to do.
+        again = await self._fix(promoted, acc, owner)
+        assert again == {**out, "signature_removed": [], "fixed": 0}
+
+    async def test_a_refusal_changes_nothing(self, promoted, app_engine):  # noqa: F811
+        bad = "data:image/png;base64," + b64encode(b"\x89PNG\r\n\x1a\nbroken").decode("ascii")
+        html = f'<p onclick="x()">Jane</p><img src="{self._uri()}"><img src="{bad}">'
+        owner, acc = self._box(promoted, html)
+        with pytest.raises(HTTPException) as caught:
+            await self._fix(promoted, acc, owner)
+        assert caught.value.detail.startswith("One image in your signature could not be saved.")
+        assert self._stored(promoted, acc)[0] == html
+        assert self._images(promoted, owner) == 0
+
+    async def test_a_save_in_between_wins(self, promoted, app_engine, monkeypatch):  # noqa: F811
+        owner, acc = self._box(promoted, f'<p>Jane</p><img src="{self._uri()}">')
+
+        async def _host(sources, *, member):
+            with promoted.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_assistant_settings SET signature = '<p>New</p>' "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": acc})
+            return {src: f"{_BASE}/x.png" for src in sources}
+
+        monkeypatch.setattr(settings_routes, "host_data_images", _host)
+        with pytest.raises(HTTPException) as caught:
+            await self._fix(promoted, acc, owner)
+        assert (caught.value.status_code, caught.value.detail) == (409, settings_routes.TRY_AGAIN)
+        assert self._stored(promoted, acc)[0] == "<p>New</p>"
+
+    async def test_a_failed_write_changes_nothing(self, promoted, app_engine, monkeypatch):  # noqa: F811
+        """``keep_pasted`` and the write are one transaction."""
+        html = f'<p>Jane</p><img src="{self._uri()}">'
+        owner, acc = self._box(promoted, html)
+
+        async def _host(sources, *, member):
+            return {src: f"{_BASE}/x.png" for src in sources}
+
+        real = sig.replace_stored
+
+        async def _then_fail(db, account_id, **kw):
+            assert await real(db, account_id, **kw)
+            raise RuntimeError("cut")
+
+        monkeypatch.setattr(settings_routes, "host_data_images", _host)
+        monkeypatch.setattr(sig, "replace_stored", _then_fail)
+        with pytest.raises(RuntimeError, match="cut"):
+            await self._fix(promoted, acc, owner)
+        assert self._stored(promoted, acc)[0] == html
+
+    @pytest.mark.parametrize("html", [None, "", "Jane Doe", "<p>Jane</p>"])
+    async def test_nothing_to_fix_writes_nothing(self, promoted, app_engine, html):  # noqa: F811
+        owner, acc = self._box(promoted, html)
+        out = await self._fix(promoted, acc, owner)
+        assert (out["signature"], out["fixed"]) == (html or "", 0)
+        if html is not None:
+            assert self._stored(promoted, acc)[0] == html
+
+    @pytest.mark.parametrize("role", ["send", "stranger", "other-org"])
+    async def test_only_a_manager_of_the_mailbox_may_fix_it(
+        self, promoted, app_engine, monkeypatch, role,  # noqa: F811
+    ):
+        monkeypatch.setattr(get_settings(), "email_shared_mailbox", True, raising=False)
+        html = f'<p>Jane</p><img src="{self._uri()}">'
+        _, acc = self._box(promoted, html)
+        who, org = f"m-{uuid.uuid4().hex[:8]}@sig.test", promoted.org_b
+        if role == "send":
+            with promoted.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                               "WHERE id = CAST(:a AS uuid)"), {"a": acc})
+                c.execute(text(
+                    "INSERT INTO email_mailbox_grants (organization_id, account_id, subject, "
+                    "level, created_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :s, "
+                    "'send', 'admin@sig.test')"), {"o": org, "a": acc, "s": who})
+        if role == "other-org":
+            org = promoted.org_a
+        with pytest.raises(HTTPException) as caught:
+            await self._fix(promoted, acc, who, org)
+        assert caught.value.status_code == 404
+        assert self._stored(promoted, acc)[0] == html
+        assert self._images(promoted, who) == 0
+
+    async def test_the_flag_off_is_404_and_reads_nothing(self, promoted, app_engine, monkeypatch):  # noqa: F811
+        html = f'<p>Jane</p><img src="{self._uri()}">'
+        owner, acc = self._box(promoted, html)
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "", raising=False)
+        with pytest.raises(HTTPException) as caught:
+            await self._fix(promoted, acc, owner)
+        assert (caught.value.status_code, caught.value.detail) == (404, "Not Found")
+        assert self._stored(promoted, acc)[0] == html

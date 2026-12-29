@@ -171,6 +171,10 @@ async def _call_copilot(messages: list[dict[str, str]]) -> dict[str, Any]:
         )
     except Exception as exc:
         _log.warning("workflows.copilot_failed", error=str(exc)[:200])
+        from acb_llm.run_errors import OUT_OF_CREDITS, credits_refused
+
+        if credits_refused(exc):
+            raise HTTPException(status_code=402, detail=OUT_OF_CREDITS) from exc
         raise HTTPException(status_code=502, detail="Copilot is unavailable") from exc
     try:
         content = resp.choices[0].message.content or ""

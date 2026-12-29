@@ -1340,6 +1340,25 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
         _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
 
 
+#: The write of :func:`replace_stored`. It names the signature that the caller
+#: read, so a save that ran in between is never lost.
+REPLACE_STORED_SQL = (
+    "UPDATE email_assistant_settings SET signature = :new, updated_at = now() "
+    "WHERE account_id = CAST(:aid AS uuid) AND signature = :old RETURNING account_id")
+
+
+async def replace_stored(db: Any, account_id: str, *, old: str, new: str) -> bool:
+    """Put ``new`` in the place of the pasted signature ``old`` (SG-3c).
+
+    ``POST /email/signature/fix-images`` is the one caller. It has checked the
+    flag and the mailbox. False means that the store holds another signature
+    now. Nothing changed then, and the caller leaves the transaction."""
+    await keep_pasted(db, account_id, new)
+    row = (await db.execute(text(REPLACE_STORED_SQL), {
+        "aid": account_id, "old": old, "new": new})).fetchone()
+    return row is not None
+
+
 def no_row_settings() -> dict[str, Any]:
     """What a mailbox with no row reads as: ``custom``, no layout, no fields
     and ``full`` (D-EM-64, D-EM-71, rule 7)."""
