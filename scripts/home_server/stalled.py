@@ -37,6 +37,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import sys
 import time
@@ -60,6 +61,7 @@ FILES_S = 2 * DAY
 COMMITS_S = 3 * DAY
 #: Work older than this has no session that remembers it.
 OLD_S = 14 * DAY
+DISK_FULL = 80  # per cent
 MAX_ROWS = 15  # of one kind, in the comment
 MAX_BODY = 18000  # the server refuses a comment of more than 20,000 characters
 PR_LIMIT = 500
@@ -75,6 +77,7 @@ KINDS = {
     "files": "Uncommitted files older than 2 days",
     "commits": "Commits with no PR for 3 days",
     "job": "Maintenance jobs that did not run",
+    "disk": "A disk that is 80 % full",
     "not read": "Not read, so not known",
 }
 #: The kinds of row that are not complete when this source is not read.
@@ -86,6 +89,7 @@ HIDES = {
     "the commits of the worktrees": ("commits",),
     "the branches": ("commits",),
     "the local branches": ("commits",),
+    "the disk": ("disk",),
 }
 CONTINUE, MERGE, ASK = "continue", "merge", "ask the owner"
 
@@ -343,6 +347,16 @@ def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> li
     return out
 
 
+def disk_rows(path: Path) -> list[Row]:
+    """The disk of the repo. The per cent is what `df` shows, so space that only root can use is not free."""
+    try:
+        d = shutil.disk_usage(path)
+    except OSError:
+        return not_read("the disk", "its size cannot be read")
+    full = 100 * d.used / max(d.used + d.free, 1)
+    return [Row("disk", "the disk of the repo", f"{full:.0f} % full, {d.free / 1e9:.0f} GB free", ASK)] if full >= DISK_FULL else []
+
+
 # --- the comment -----------------------------------------------------------------
 
 
@@ -429,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         lambda: run_rows(runs, f.agents(), machine, now, home),
         lambda: pr_rows(f, home),
         lambda: job_rows(maint.runs(), now, maint.is_on),
+        lambda: disk_rows(f.repo),
         lambda: local_rows(f, prs),
         lambda: branch_rows(f),
         lambda: tree_rows(f, prs),
