@@ -34,7 +34,7 @@ def test_each_fixture_that_makes_an_engine_closes_it():
     found = {}
     for path in sorted(_HERE.glob("test_*.py")):
         source = path.read_text(encoding="utf-8")
-        if "CUSTOMER_CONSOLE_DATABASE_URL" in source and (names := _left_open(source)):
+        if "customer_console" in source and (names := _left_open(source)):
             found[path.name] = names
     assert not found, "yield the engine, then call eng.dispose()"
 
