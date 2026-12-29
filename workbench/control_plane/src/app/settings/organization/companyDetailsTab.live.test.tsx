@@ -4,7 +4,7 @@
  * The real page, the real form and the real store run on the small DOM, with a
  * scripted gateway. All the values here are invented.
  */
-import { MiniElement, MiniEvent, miniDocument } from "@/lib/testing/miniDom";
+import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -33,14 +33,6 @@ vi.mock("@/lib/shell/phoneBarEvent", () => ({ usePhoneBar: () => {} }));
 
 import OrganizationAdmin from "./OrganizationAdmin";
 import { FIELDS, LOAD_FAILED, type DetailsDoc, type Group } from "./lib/documentDetails";
-
-// React reads the options of a select, and the small DOM holds none.
-Object.defineProperty(MiniElement.prototype, "options", {
-  configurable: true,
-  get(this: MiniElement) {
-    return this.querySelectorAll("option");
-  },
-});
 
 const RIGHTS = ["admin:members:read", "admin:settings:manage"];
 let access: { email: string; is_admin: boolean; capabilities: string[] };

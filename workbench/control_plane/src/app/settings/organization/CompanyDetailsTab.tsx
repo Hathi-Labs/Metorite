@@ -19,8 +19,9 @@ import { useEffect, useRef, type ReactNode } from "react";
 import Icon from "@/components/Icon";
 import UnsavedMark from "@/components/UnsavedMark";
 import Button from "@/components/ui/Button";
-import { Input, Select, Textarea } from "@/components/ui/Input";
+import { Input, Textarea } from "@/components/ui/Input";
 import SaveMark from "@/components/ui/SaveMark";
+import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
 import { useLeaveGuard } from "@/lib/studio/useLeaveGuard";
 import { useAction } from "@/lib/useAction";
 import {
@@ -63,6 +64,44 @@ function currencyName(code: string): string {
   }
 }
 
+interface FieldProps {
+  id: string;
+  className: string;
+  "aria-invalid"?: true;
+  "aria-describedby"?: string;
+}
+
+/** The house drop-down, as tall as the text fields beside it. */
+function Choice({
+  field,
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  field: FieldProps;
+  label: string;
+  value: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <SelectButton
+      id={field.id}
+      describedBy={field["aria-describedby"]}
+      invalid={field["aria-invalid"]}
+      label={label}
+      value={value}
+      options={options}
+      onChange={onChange}
+      filterAbove={10}
+      containFocus
+      widthClass="w-full"
+      className={`h-9 text-sm glass:h-9 glass:px-3.5 glass:text-sm ${field.className}`}
+    />
+  );
+}
+
 /** The label, the control, then the message or the help. */
 function Field({
   id,
@@ -73,7 +112,7 @@ function Field({
   id: string;
   text: Pick<FieldText, "label" | "help" | "wide">;
   error?: string;
-  children: (props: { id: string; className: string; "aria-invalid"?: true; "aria-describedby"?: string }) => ReactNode;
+  children: (props: FieldProps) => ReactNode;
 }) {
   const note = error ?? text.help;
   return (
@@ -123,13 +162,13 @@ function GroupCard({
             <Field key={f.name} id={`details-${group}-${f.name}`} text={f} error={state.errors[`${group}.${f.name}`]}>
               {(props) =>
                 f.name === "currency" ? (
-                  <Select {...props} inputSize="lg" value={value} onChange={(e) => set(e.target.value)}>
-                    {state.choices.currencies.map((code) => (
-                      <option key={code} value={code}>
-                        {currencyName(code)}
-                      </option>
-                    ))}
-                  </Select>
+                  <Choice
+                    field={props}
+                    label={f.label}
+                    value={value}
+                    options={state.choices.currencies.map((code) => ({ value: code, label: currencyName(code) }))}
+                    onChange={set}
+                  />
                 ) : f.lines ? (
                   <Textarea {...props} inputSize="lg" rows={3} value={value} onChange={(e) => set(e.target.value)} />
                 ) : (
@@ -224,19 +263,16 @@ function PremisesRow({
         </Field>
         <Field id={id("state")} text={{ label: "State" }} error={error("state")}>
           {(props) => (
-            <Select
-              {...props}
-              inputSize="lg"
+            <Choice
+              field={props}
+              label="State"
               value={row.state}
-              onChange={(e) => store.setPremises(row.key, "state", e.target.value)}
-            >
-              <option value="">Choose a state</option>
-              {state.choices.states.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.name}
-                </option>
-              ))}
-            </Select>
+              options={[
+                { value: "", label: "Choose a state" },
+                ...state.choices.states.map((s) => ({ value: s.code, label: s.name })),
+              ]}
+              onChange={(next) => store.setPremises(row.key, "state", next)}
+            />
           )}
         </Field>
       </div>
@@ -376,7 +412,7 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
             ref={conflictBox}
             tabIndex={-1}
             role="alert"
-            className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none"
+            className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <div className="flex items-start gap-2 text-xs text-foreground">
               <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0 text-warning" />
