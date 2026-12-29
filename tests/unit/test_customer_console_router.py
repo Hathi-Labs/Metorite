@@ -3975,6 +3975,8 @@ class TestTheHoldRefusalIsTheSameWall:
         tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
         with db.begin() as c:
             c.execute(text(
+                "INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": tier})
+            c.execute(text(
                 "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
                 " output_credits_per_1m, cached_input_credits_per_1m, "
                 " pricing_mode, effective_from) "
@@ -3984,6 +3986,7 @@ class TestTheHoldRefusalIsTheSameWall:
         finally:
             with db.begin() as c:
                 c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+                c.execute(text("DELETE FROM tier_catalog WHERE slug = :t"), {"t": tier})
         assert r.status_code == 402
         assert r.json()["detail"]["reason"] == "insufficient_credits"
         assert calls == []
@@ -4031,29 +4034,24 @@ class TestTheLastCredit:
         assert _complete(client, key).status_code == 200  # -0.29
         assert _complete(client, key).status_code == 402
 
-    def test_reserved_is_busy_and_not_used_up(
+    def test_a_running_answer_does_not_stop_a_colleague(
             self, db, client, org_key, org_id, gate_on, priced_card, calls):
         slug, key = org_key
         _grant(client, slug, "5")
         with db.begin() as c:
             store.place_hold(c, org_id=org_id, request_id="running",
                              credits=Decimal(72), to_last_credit=True)
-        r = _complete(client, key)
-        assert (r.status_code, r.json()["detail"]["reason"]) == (429, "credits_reserved")
-        assert r.headers["retry-after"] == "5"
-        assert calls == []
         bill = client.get("/me/billing", headers=key).json()
         assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, "low")
-        with db.begin() as c:
-            store.release_hold(c, org_id=org_id, request_id="running")
         assert _complete(client, key).status_code == 200
+        assert len(calls) == 1
 
-    def test_a_second_call_at_the_same_moment_is_refused(self, db, client, org_key, org_id):
+    def test_a_burst_on_the_last_credit_has_a_bound(self, db, client, org_key, org_id):
         import threading
 
         slug, _ = org_key
         _grant(client, slug, "5")
-        gate, done = threading.Barrier(2), []
+        gate, done = threading.Barrier(6), []
 
         def _go(name):
             gate.wait(10)
@@ -4065,11 +4063,14 @@ class TestTheLastCredit:
             except store.HoldRefused:
                 done.append("refused")
 
-        threads = [threading.Thread(target=_go, args=(n,)) for n in ("one", "two")]
+        threads = [threading.Thread(target=_go, args=(f"n{i}",)) for i in range(6)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(20)
-        assert sorted(done) == ["held", "refused"]
+        # 72 + 72 + 61 is all of the 5 credits and the 200 of overlap.
+        assert sorted(done) == ["held"] * 3 + ["refused"] * 3
         with db.begin() as c:
-            assert store.open_holds_by_org(c, org_id=org_id) == {org_id: Decimal(5)}
+            assert store.open_holds_by_org(c, org_id=org_id) == {
+                org_id: 5 + store.LAST_CREDIT_OVERLAP}
+            assert store.settled_balance(c, org_id=org_id) == 5
