@@ -366,7 +366,8 @@ for _ in 1 2 3; do
   case "$maps_code" in ""|400|403|404) break ;; esac
   sleep 2
 done
-if [[ "$maps_key" =~ ^[A-Za-z0-9._+/=-]+$ ]]; then
+# LC_ALL=C: in another locale, a range such as a-z can take an accented letter.
+if ( LC_ALL=C; [[ "$maps_key" =~ ^[A-Za-z0-9._+/=-]+$ ]] ); then
   maps_route_orgs="*"
   note "the map routes are ready: the secret $prefix-maps-ors-api-key has a good value"
 elif [ "$maps_code" = 404 ]; then

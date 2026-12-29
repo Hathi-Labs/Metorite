@@ -43,6 +43,7 @@ BAD = {
     "carriage-return": f"{HEX}\r",
     "command": f"{HEX}$(id)",
     "comment": f"{HEX}#x",
+    "accent": f"{HEX}\u00e9",
     "backslash": f"{HEX}\\",
 }
 CODES = ["400", "403", "404", "503"]
@@ -276,5 +277,9 @@ def test_the_runbook_puts_the_privacy_line_and_the_live_route_before_the_key() -
         f"gcloud secrets versions add {NAME}", "Release a NEW commit that holds task 7196")]
     assert steps == sorted(steps)
     # The key never goes on a command line, and never into the shell history.
+    # `read` stands alone in its block: a paste of two lines without bracketed
+    # paste (bash 3.2 of macOS) gives the next line to `read`, and the key to the prompt.
+    blocks = [[ln.strip() for ln in b.strip().splitlines()] for b in re.findall(r"```bash\n(.*?)```", part, re.S)]
+    assert [b for b in blocks if any("read -rs" in ln for ln in b)] == [["IFS= read -rs ORS_KEY; echo"]]
     assert "read -rs ORS_KEY" in part and "unset ORS_KEY" in part and "--data-file=-" in part
     assert "# For a person: the Google admin" in part

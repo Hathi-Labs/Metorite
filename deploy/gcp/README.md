@@ -689,7 +689,9 @@ gateway asks openrouteservice for it. HeiGIT runs that service. Ishaan, 2026-12-
 A bad or missing key never stops a deploy. The render prints one line that names
 the secret and never the value. A good value holds only `A-Z a-z 0-9 . _ - + / =`.
 
-- No conf file, no metadata key and no overlay holds the key or the flag.
+- No conf file, no metadata key and no overlay holds the key or the flag. Do not
+  run `flag_flip.sh` for `MAPS_ROUTE_ORGS` on the box: it can write `*` with no
+  key, until the next render.
 - A route needs the tiles too, and only the parity overlay opens them. While
   parity is off or waits for the deployment arm (§5c), no org gets a route.
 - The render checks the characters only. It does not ask openrouteservice. With
@@ -701,17 +703,27 @@ the secret and never the value. A good value holds only `A-Z a-z 0-9 . _ - + / =
 turns the routes on for every org by itself. Nobody gets a second question.
 
 1. **Ishaan:** publish the line in the Aroh privacy notice that names
-   openrouteservice (HeiGIT) as a processor of map points. Open the public page,
-   and read the line there.
+   openrouteservice (HeiGIT) as a processor of map points. The line also says
+   that HeiGIT keeps the points with two decimals, about 1 km, and that its
+   servers are in the EU. Check both on the page of HeiGIT first. Then open the
+   public page of Aroh, and read the line there.
 2. **Ishaan:** make an account at openrouteservice, and make a key in it. Use a
    key of its own for Aroh. Each gateway counts its own calls only, so a key on
    two boxes can go past the plan.
 3. **Ishaan:** prove the key with one live route. MAPS-2 done-when 11 asks for it
-   before the routes go on. Run this in `bash`, at the root of a checkout.
-   Paste the key at the empty prompt, and press Enter. The screen shows nothing:
+   before the routes go on. Use `bash`, at the root of a checkout.
+
+   ⚠️ Run the first line ALONE. A paste of two lines can give the second line to
+   `read`, and the key then lands on the screen and in the history.
 
    ```bash
    IFS= read -rs ORS_KEY; echo
+   ```
+
+   Now paste the key, and press Enter. The screen shows nothing. Then run the
+   test:
+
+   ```bash
    MAPS_ORS_API_KEY="$ORS_KEY" uv run python tests/live/live_maps_route.py
    ```
 
@@ -766,7 +778,8 @@ One key serves every Aroh customer together. The free plan gives 2,000 routes a
 day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
 
 - The gateway stops at 1,900 calls in a UTC day and at 40 in a minute, for all
-  orgs together. Past the day count, each member reads "Road routes are used up
+  orgs together. It counts in memory, so a restart or a release starts at 0
+  again. Then only the refusal of openrouteservice holds the plan. Past the day count, each member reads "Road routes are used up
   for today. Try again tomorrow."
 - One org may use 400 lookups a day, and one member 20 a minute. So five busy orgs
   can use the whole day.
@@ -783,8 +796,8 @@ day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
    ```
 
 2. Release a NEW commit. Until that render, the gateway keeps the old key and the
-   routes stay on. For the live commit, only `infra.sh redeploy <commit SHA>`
-   renders again. It resets the VM, so the app is down until the boot ends.
+   routes stay on. For the live commit, only a boot renders again, such as
+   `infra.sh redeploy <commit SHA>`. The app is down until the boot ends.
 3. Read `MAPS_ROUTE_ORGS off` in the output of `infra.sh flags`.
 4. **Ishaan:** delete the key in the openrouteservice account too.
 
