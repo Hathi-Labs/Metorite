@@ -216,6 +216,8 @@ async def _settings_body(org: str, email: str) -> dict[str, Any]:
         day = await member_day(db, email)
     wa_id, _ = await channel.reach_state(org, email)
     mine = settings.parse(chosen)
+    # The time of the brief as it goes: own quiet hours can move it.
+    brief = settings.morning_start(mine, day, datetime.now(day.tz).date())
     quiet = mine.quiet or (time(day.end_hour % 24), time(day.start_hour % 24))
     picked = chosen.get("channels") if isinstance(chosen.get("channels"), dict) else {}
     return {
@@ -230,7 +232,7 @@ async def _settings_body(org: str, email: str) -> dict[str, Any]:
             "cap": mine.daily_cap(flags.daily_cap()),
             "quiet": {"from": f"{quiet[0]:%H:%M}", "to": f"{quiet[1]:%H:%M}"},
             "brief": mine.brief,
-            "brief_at": f"{mine.brief_at or time(day.start_hour % 24):%H:%M}",
+            "brief_at": f"{brief.astimezone(day.tz):%H:%M}",
             "hide": mine.hide,
         },
     }
