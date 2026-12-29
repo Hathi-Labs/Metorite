@@ -206,6 +206,11 @@ credit, we should be able to give them more credits." This is for Aroh.
   credits, staff use "Free". The customer's admin sees a line above each page, and staff see "No
   credits" or "Low credits" in the customer list. A new company that got no free
   credits shows "No credits" too.
+- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the email address that a
+  customer writes to, until a customer can pay in the app.
+- **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
+  each customer whose usage rows, ledger, lots or reserves do not agree. An empty
+  list is good. `credit_check.py` owns the rules.
 - **Add credits.** Until a customer can pay in the app, the button sends a request.
   It charges nothing and adds nothing. A company has one open request, and staff
   see the person, the number and the time on the customer. A top-up closes it.
@@ -220,16 +225,12 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **The chat at zero.** It is a calm notice with no reference, no raw text and no
   copy button. The Billing page shows 0, and small text says how much the next
   top-up pays back.
-- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the address of the small
-  "Need help?" line.
-- **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
-  each customer whose usage rows, ledger, lots or reserves do not agree. An empty
-  list is good. `credit_check.py` owns the rules.
+- **The contact on the screen** shows only in a small "Need help?" line.
+  Fences: `test_customer_console_credit_ask.py` (R8), `test_billing_proxy_route.py`
+  and `outOfCreditsCard.test.ts`.
 
 Fences: `test_customer_console_credit_notice.py` (R8),
-`test_customer_console_credit_ask.py` (R8), `test_customer_console_credit_check.py`
-(R8), `test_billing_proxy_route.py`, `creditNotice.test.ts`, `outOfCreditsCard.test.ts`
-and `roster.test.ts`.
+`test_customer_console_credit_check.py` (R8), `creditNotice.test.ts` and `roster.test.ts`.
 
 ## 4. The slices
 
