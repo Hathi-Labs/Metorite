@@ -60,6 +60,11 @@ def test_work_that_moves_or_waits_on_a_person_or_is_elsewhere_does_not_show(st):
     assert rows_of(st, [run_of("lane-gone", 48 * H, host="aroh-dev-1")]) == []
 
 
+def test_a_hold_with_no_name_shows_after_24_h_and_not_as_a_stopped_lane(st):
+    assert rows_of(st, [run_of("", 3 * H), run_of("", 30 * H, status="awaiting")]) == []
+    assert rows_of(st, [run_of("", 25 * H)]) == [("hold", "continue")]
+
+
 def test_a_session_with_no_process_is_not_live(st):
     rows = st.run_rows([run_of("lane-a", 3 * H)], [{"name": "lane-a"}], "metorite-home", NOW)
     assert [r.kind for r in rows] == ["lane"]
@@ -72,6 +77,60 @@ def test_an_unread_source_is_a_row_and_never_silence(st):
     assert [r.kind for r in st.pr_rows(f, True)] == ["not read"]
     assert [r.kind for r in st.tree_rows(f)] == ["not read"]
     assert [r.kind for r in st.branch_rows(f)] == ["not read"]
+    assert [r.kind for r in st.local_rows(f)] == ["not read"]
+
+
+def test_a_failed_git_read_of_one_branch_or_tree_is_a_row(st, monkeypatch, tmp_path):
+    def broken(word):
+        def runner(argv, *_a, **_k):
+            line = " ".join(argv)
+            if word in line:
+                return 1, ""
+            if "ls-remote" in line:
+                return 0, "abc\trefs/heads/x\n"
+            if "for-each-ref" in line:
+                return 0, "" if "--merged" in line else "x\n"
+            return 0, "1\n" if "log" in argv or "rev-list" in line else ""
+        return finder(st, runner)
+
+    for word in ("for-each-ref --format", "log -1 --format=%ct"):
+        assert [r.kind for r in st.branch_rows(broken(word))] == ["not read"], word
+    f = finder(st, lambda *a, **k: (1, ""))  # the finder found it, and then git failed
+
+    def find():
+        f.branch_items["x"] = {"sha": "abc"}
+        f.add("S3", "x", None, "pushed, no PR")
+
+    monkeypatch.setattr(f, "find_branches", find)
+    assert [(r.kind, r.target) for r in st.branch_rows(f)] == [("not read", "x")]
+    assert "error" in broken("rev-list").tree_facts({"path": str(tmp_path)})
+    assert "error" not in broken("nothing").tree_facts({"path": str(tmp_path)})
+
+
+def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch):
+    refs = {"lost": ("s1", 4), "fresh": ("s2", 2), "merged": ("s3", 9), "after": ("s4", 9), "in-tree": ("s5", 9),
+            "pushed": ("s6", 9), "ishaan-x": ("s7", 9), "old": ("s8", 20)}
+
+    def runner(argv, *_a, **_k):
+        if "for-each-ref" in argv:
+            return 0, "".join(f"{n} {s} {int(NOW - d * D)}\n" for n, (s, d) in refs.items())
+        return 0, "\n".join(s for n, (s, _) in refs.items() if n != "pushed")
+
+    f = finder(st, runner)
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/a", "branch": "in-tree"}])
+    head = lambda name, sha: st.sweep.PR(1, "MERGED", name, sha, "main", 0.0, "me")  # noqa: E731
+    prs = st.sweep.PRs({"merged": [head("merged", "s3")], "after": [head("after", "s0")]}, set())
+    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: prs)
+    assert [(r.target, r.step) for r in st.local_rows(f)] == [
+        ("lost", "continue"), ("after", "continue"), ("old", "ask the owner")]
+    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: None)
+    assert [r.kind for r in st.local_rows(f)] == ["not read"]
+
+
+def test_a_pr_list_that_can_be_cut_is_not_read(st, monkeypatch):
+    monkeypatch.setattr(st, "PR_LIMIT", 2)
+    assert _prs(st, [pr(1, 3 * D)]) == [("#1", "merge")]
+    assert _prs(st, [pr(1, 3 * D), pr(2, 3 * D)]) == [("the open PRs", "continue")]
 
 
 def _prs(st, prs, home=True, local=("here",)):
@@ -144,6 +203,8 @@ def test_a_job_that_did_not_run_shows(st):
     assert "freeze" in late([_job("reaper", H), _job("sweep", 60 * H), _job("sweep", H, "freeze")])["sweep"]
     assert late([_job("reaper", H), _job("sweep", H, mode="dry")])["sweep"] == "no good run yet"
     assert late(good, on=lambda j: j != "sweep")["sweep"] == "its timer is off"
+    assert "stalled" not in late(good)  # its first run
+    assert "exit 1" in late([*good, _job("stalled", 40 * H, "exit 1")])["stalled"]
 
 
 def test_one_comment_a_day_and_only_when_the_rows_changed(st):
@@ -154,7 +215,7 @@ def test_one_comment_a_day_and_only_when_the_rows_changed(st):
 
     row = st.Row("PR", "#1", "x: green, 3 days", "merge")
     assert post([], NOW) == "no change, no comment"  # nothing stalled, and nothing was
-    assert post([row], NOW, ok=False) == "failed"
+    assert post([row], NOW, ok=False).startswith("failed")
     assert post([row], NOW) == "comment written"
     assert post([row, row._replace(target="#2")], NOW + H) == "one comment today already"
     assert post([row._replace(why="x: green, 4 days")], NOW + D) == "no change, no comment"
@@ -164,15 +225,37 @@ def test_one_comment_a_day_and_only_when_the_rows_changed(st):
     assert {t for t, _ in sent} == {st.TASK_ID}
 
 
+def test_a_source_that_fails_on_some_days_is_no_news_each_day(st):
+    sent = []
+
+    def day(n, *rows):
+        return st.post(list(rows), "box", NOW + n * D, lambda task, body: sent.append(body) or True)
+
+    files, slow = st.Row("files", "wt-a", "2 files", "continue"), st.Row("not read", "wt-a", "slow", "continue")
+    hold, no_runs = st.Row("hold", "a", "x", "continue"), st.Row("not read", "the task holds", "x", "continue")
+    day(0, files, hold)
+    for n in range(1, 7):
+        day(n, *((slow, no_runs) if n % 2 else (files, hold)))
+    assert len(sent) == 1
+    day(7, slow, hold)
+    assert len(sent) == 1
+    day(8, slow, hold)  # two days in a row
+    assert len(sent) == 2
+    day(9, hold)  # it was read, and the files are gone
+    assert len(sent) == 3
+
+
 def test_a_dry_run_writes_no_comment(st, monkeypatch, capsys):
     monkeypatch.setattr(st, "post", lambda *a: pytest.fail("a dry run wrote"))
-    monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: None)
+    monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: [])
     monkeypatch.setattr(st.idle_work, "run", lambda *a, **k: (1, ""))
     monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: None)
-    for name in ("tree_rows", "branch_rows", "pr_rows"):
+    for name in ("tree_rows", "branch_rows", "local_rows", "pr_rows"):
         monkeypatch.setattr(st, name, lambda *a, **k: [])
     assert st.main(["--dry"]) == 0
     assert "dry run, no comment" in capsys.readouterr().out
+    monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: None)
+    assert st.main(["--dry"]) == 1  # no way to the board, so `maint.py enable` must refuse
 
 
 def test_the_comment_is_short_plain_and_names_nobody(st):
@@ -182,6 +265,16 @@ def test_the_comment_is_short_plain_and_names_nobody(st):
     assert len(body) < 20000
     assert "185 more rows" in body
     assert not set("@<`[") & set(body.replace("`maint/stalled.log`", ""))
+    assert body.count("| b") == st.MAX_ROWS
+    links = st.body_of([st.Row("commits", "see https://evil.example/x or www.evil.example", "a", "continue")], "box")
+    assert "://" not in links and "www." not in links
+
+
+def test_a_comment_with_long_rows_of_each_kind_stays_under_the_limit_of_the_server(st):
+    rows = [st.Row(kind, f"{i} {'t' * 90}", "w" * 90, "ask the owner") for kind in st.KINDS for i in range(40)]
+    body = st.body_of(rows, "box")
+    assert len(body) < 20000
+    assert all(title in body for title in st.KINDS.values())
 
 
 def test_the_report_changes_nothing(st):

@@ -11,7 +11,7 @@ worktree. It adds at most one comment a day for this machine to the task of
 | hold | A live session holds a task, with no activity for 24 h |
 | PR | An open PR of this ``gh`` login, with no change for 2 days |
 | files | Uncommitted files in a worktree, with no change for 2 days |
-| commits | A worktree with commits on no remote, or a pushed branch with no PR, for 3 days |
+| commits | Commits on no remote, or a pushed branch with no PR, for 3 days |
 | job | A maintenance job of this machine with no good run in its time |
 | not read | A source that could not be read. It is never "nothing stalled" |
 
@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import os
 import re
@@ -49,6 +48,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import idle_work  # noqa: E402 - the path above first
 import maint  # noqa: E402
+import sweep  # noqa: E402
 
 HOUR, DAY = 3600.0, 86400.0
 HOLD_QUIET_S = DAY
@@ -59,6 +59,7 @@ COMMITS_S = 3 * DAY
 #: Work older than this has no session that remembers it.
 OLD_S = 14 * DAY
 MAX_ROWS = 15  # of one kind, in the comment
+MAX_BODY = 18000  # the server refuses a comment of more than 20,000 characters
 PR_LIMIT = 500
 TREE_JOBS = 4  # worktrees read at once, on a slow disk
 TASK_ID = os.environ.get("MAINT_TASK_ID") or "5b708d15-6bff-4519-aa33-6a4a77be95a3"
@@ -71,6 +72,15 @@ KINDS = {
     "commits": "Commits with no PR for 3 days",
     "job": "Maintenance jobs that did not run",
     "not read": "Not read, so not known",
+}
+#: The kinds of row that are not complete when this source is not read.
+HIDES = {
+    "the task holds": ("lane", "hold"),
+    "the sessions": ("lane", "hold"),
+    "the open PRs": ("PR",),
+    "the worktrees": ("files", "commits"),
+    "the branches": ("commits",),
+    "the local branches": ("commits",),
 }
 CONTINUE, MERGE, ASK = "continue", "merge", "ask the owner"
 
@@ -87,8 +97,9 @@ def age(s: float) -> str:
 
 
 def plain(v: object) -> str:
-    """One short line of plain text. A label or a branch name is text that other people wrote."""
-    return re.sub(r"[|`<>@\[\]\s]+", " ", idle_work._plain(v)).strip()[:90]
+    """One short line of plain text, with no link. A label or a branch name is text that other people wrote."""
+    text = re.sub(r"(?i)[a-z]*://|www\.", " ", idle_work._plain(v))
+    return re.sub(r"[|`<>@\[\]\s]+", " ", text).strip()[:90]
 
 
 def when(v: object) -> float | None:
@@ -140,12 +151,39 @@ def branch_rows(f: idle_work.Finder) -> list[Row]:
     out: list[Row] = []
     for state, target, _task, reason in f.lines[start:]:
         if state != "S3":
-            out += not_read("the branches", reason)
+            out += not_read("the branches" if state == "ERROR" else target, reason)
             continue
         rc, t = f.git("log", "-1", "--format=%ct", f.branch_items[target]["sha"], "--")
-        quiet = f.now - float(t) if rc == 0 and t.strip().isdigit() else 0.0
+        if rc != 0 or not t.strip().isdigit():
+            out += not_read(target, "git log failed")
+            continue
+        quiet = f.now - float(t)
         if quiet > COMMITS_S:
             out.append(Row("commits", target, f"a pushed branch with no PR, {age(quiet)}", step_of(quiet)))
+    return out
+
+
+def local_rows(f: idle_work.Finder) -> list[Row]:
+    """The local branches with commits on no remote, and with no worktree. A squash merge leaves the branch
+    of its PR on no remote too, so the head of a PR is no row. `sweep` has the PR list with each head."""
+    fail = not_read("the local branches", "gh or git failed")
+    rc, tips = f.git("log", "--branches", "--not", "--remotes", "--simplify-by-decoration", "--format=%H", timeout=600)
+    rc2, refs = f.git("for-each-ref", "--sort=-committerdate",
+                      "--format=%(refname:short) %(objectname) %(committerdate:unix)", "refs/heads")
+    trees, prs = f.worktrees(), sweep.load_prs(str(f.repo))
+    if rc != 0 or rc2 != 0 or not f.trees_ok or prs is None:
+        return fail
+    loose, out = set(tips.split()), []
+    seen = {t.get("branch") for t in trees}  # tree_rows has them
+    for line in refs.splitlines():
+        name, sha, when_s = line.rsplit(" ", 2)
+        plist = prs.by_head.get(name, [])
+        quiet = f.now - float(when_s or f.now)
+        if (sha not in loose or name in seen or quiet < COMMITS_S or idle_work.PERSON_HEAD_RE.match(name)
+                or any(p.head_oid == sha for p in plist)):
+            continue
+        what = "commits after the head of its PR" if plist else "commits with no PR"
+        out.append(Row("commits", name, f"{age(quiet)}, {what}, on this machine only", step_of(quiet)))
     return out
 
 
@@ -183,7 +221,7 @@ def pr_rows(f: idle_work.Finder, home: bool) -> list[Row]:
         if at is None or f.now - at < PR_QUIET_S or not (head in here or home):
             continue
         where = "" if head in here else ", its branch is not on this machine"
-        why = f"{plain(head)}: {pr_state(pr)}, {age(f.now - at)}{where}"
+        why = f"{pr_state(pr)}, {age(f.now - at)}{where}: {plain(head)}"
         rows.append(Row("PR", f"#{pr.get('number')}", why, pr_step(pr, f.now - at)))
     return rows
 
@@ -201,9 +239,14 @@ def run_rows(runs: list[dict] | None, agents: list[dict] | None, machine: str, n
         if idle_work._plain(r.get("agent_host")) != machine or at is None:
             continue
         label, quiet = idle_work._plain(r.get("agent_label")), now - at
+        if not label:  # nothing tells if its session lives
+            if quiet > HOLD_QUIET_S and r.get("status") != "awaiting":
+                out.append(Row("hold", f"no name, task mt-{str(r.get('task_id'))[:8]}",
+                               f"quiet for {age(quiet)}, its session is not known", step_of(quiet)))
+            continue
         # A lane sends its label with or without the prefix of its session name.
-        alive = bool(label) and bool(live & {label, f"lane-{label}", label.removeprefix("lane-")})
-        target = f"{plain(label) or 'no name'}, task mt-{str(r.get('task_id'))[:8]}"
+        alive = bool(live & {label, f"lane-{label}", label.removeprefix("lane-")})
+        target = f"{plain(label)}, task mt-{str(r.get('task_id'))[:8]}"
         if not alive and quiet > LANE_GONE_S:
             asks = ", it waits on an answer" if r.get("status") == "awaiting" else ""
             out.append(Row("lane", target, f"no live session, quiet for {age(quiet)}{asks}", step_of(quiet)))
@@ -213,10 +256,10 @@ def run_rows(runs: list[dict] | None, agents: list[dict] | None, machine: str, n
 
 
 def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> list[Row]:
-    """The jobs of ``maint.py`` that are late. The report does not name itself."""
+    """The jobs of ``maint.py`` that are late. The report itself is a row only after its runs failed."""
     out = []
     for name, job in maint.JOBS.items():
-        if name == "stalled":
+        if name == "stalled" and not any(r[2] == name and r[3] == "real" for r in runs):
             continue
         if not on(name):
             out.append(Row("job", name, "its timer is off", ASK))
@@ -235,7 +278,7 @@ def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> li
 # --- the comment -----------------------------------------------------------------
 
 
-def body_of(rows: list[Row], machine: str) -> str:
+def body_of(rows: list[Row], machine: str, most: int = MAX_ROWS) -> str:
     if not rows:
         return f"**Stalled work on {machine}: none now.**"
     parts = [f"**Stalled work on {machine}: {len(rows)} rows.** This report deletes nothing."]
@@ -243,17 +286,26 @@ def body_of(rows: list[Row], machine: str) -> str:
         some = [r for r in rows if r.kind == kind]
         if not some:
             continue
-        table = [f"| {plain(r.target)} | {plain(r.why)} | {r.step} |" for r in some[:MAX_ROWS]]
+        table = [f"| {plain(r.target)} | {plain(r.why)} | {r.step} |" for r in some[:most]]
         head = f"**{title} ({len(some)})**\n\n| What | State | Next step |\n|---|---|---|\n"
         parts.append(head + "\n".join(table))
-        if len(some) > MAX_ROWS:
-            parts.append(f"{len(some) - MAX_ROWS} more rows are in the log on {machine}: `maint/stalled.log`.")
-    return "\n\n".join(parts)
+        if len(some) > most:
+            parts.append(f"{len(some) - most} more rows are in the log on {machine}: `maint/stalled.log`.")
+    body = "\n\n".join(parts)
+    return body if len(body) <= MAX_BODY or most <= 1 else body_of(rows, machine, most // 2)
 
 
-def digest(rows: list[Row]) -> str:
-    """What the rows say, without the ages. An age changes each day, and that is no news."""
-    return hashlib.sha256(json.dumps(sorted([r.kind, r.target, r.step] for r in rows)).encode()).hexdigest()
+def keys_of(rows: list[Row], old: dict) -> dict[str, list]:
+    """What the rows say, without the ages. An age changes each day, and that is no news.
+
+    A slow disk makes a source unreadable on one day and not on the next. So an unread
+    source counts from its second day, and its old rows stay in the keys until it is read."""
+    unread = sorted({r.target for r in rows if r.kind == "not read"})
+    keys = {(r.kind, r.target, r.step) for r in rows if r.kind != "not read"}
+    keys |= {("not read", t, CONTINUE) for t in unread if t in old.get("unread", [])}
+    hidden = {k for t in unread for k in HIDES.get(t, ())}
+    keys |= {tuple(k) for k in old.get("keys", []) if k[0] in hidden or k[1] in unread}
+    return {"keys": sorted(map(list, keys)), "unread": unread}
 
 
 def read_state() -> dict:
@@ -267,15 +319,21 @@ def read_state() -> dict:
 def post(rows: list[Row], machine: str, now: float,
          comment: Callable[[str, str], bool] = idle_work.metorite_comment) -> str:
     """Write the comment, or say why not. The state changes only after a good write."""
-    day, state, new = time.strftime("%Y-%m-%d", time.gmtime(now)), read_state(), digest(rows)
-    if state.get("digest", digest([])) == new:
+    day, state = time.strftime("%Y-%m-%d", time.gmtime(now)), read_state()
+    new = keys_of(rows, state)
+
+    def save(**kw: object) -> None:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({**state, **kw}), encoding="utf-8")
+
+    if new["keys"] == state.get("keys", []):
+        save(unread=new["unread"])
         return "no change, no comment"
     if state.get("day") == day:
         return "one comment today already"
     if not comment(TASK_ID, body_of(rows, machine)):
-        return "failed"
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps({"day": day, "digest": new}), encoding="utf-8")
+        return "failed: Metorite did not take the comment. Read ~/.config/metorite/box.env and docs/home_box.md section 5.2"
+    save(day=day, **new)
     return "comment written"
 
 
@@ -286,15 +344,23 @@ def main(argv: list[str] | None = None) -> int:
     now, machine = time.time(), os.environ.get("IDLE_WORK_MACHINE") or socket.gethostname()
     idle_work.STATUS_TIMEOUT_S = 600  # a cold worktree on the slow disk
     f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO)
-    rows = run_rows(idle_work.metorite_open_runs(), f.agents(), machine, now)
-    rows += pr_rows(f, home=machine == idle_work.BOX_HOST)
-    rows += tree_rows(f) + branch_rows(f)
-    rows += job_rows(maint.runs(), now, maint.is_on)
-    for r in rows:
-        print("\t".join(r))
+    runs, rows = idle_work.metorite_open_runs(), []
+    for source in (  # the worktrees are slow, so they are last, and each source prints when it ends
+        lambda: run_rows(runs, f.agents(), machine, now),
+        lambda: pr_rows(f, home=machine == idle_work.BOX_HOST),
+        lambda: job_rows(maint.runs(), now, maint.is_on),
+        lambda: local_rows(f),
+        lambda: branch_rows(f),
+        lambda: tree_rows(f),
+    ):
+        some = source()
+        rows += some
+        for r in some:
+            print("\t".join(r), flush=True)
     said = "dry run, no comment" if a.dry else post(rows, machine, now)
     print(f"stalled: {len(rows)} rows on {machine}: {said}")
-    return 1 if said == "failed" else 0
+    # A dry run with no way to the board is a failed one, so `maint.py enable` refuses.
+    return 1 if said.startswith("failed") or runs is None else 0
 
 
 if __name__ == "__main__":

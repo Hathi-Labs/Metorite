@@ -268,7 +268,9 @@ class Finder:
         if rc == 0 and head_t.strip().isdigit():
             times.append(float(head_t.strip()))
         rc, cnt = self.git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=path)
-        unpushed = int(cnt.strip()) if rc == 0 and cnt.strip().isdigit() else 0
+        if rc != 0 or not cnt.strip().isdigit():
+            return {"error": "git rev-list failed"}  # 0 would say that every commit is safe
+        unpushed = int(cnt.strip())
         last = max(times) if times else 0.0
         return {"dirty": len(files), "unpushed": unpushed, "idle": self.now - last}
 
@@ -343,7 +345,10 @@ class Finder:
         rc, merged_out = self.git("for-each-ref", "--merged=origin/main", "--format=%(refname:short)", "refs/heads")
         merged = set(merged_out.split()) if rc == 0 else set()
         rc, local = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads")
-        for name in local.split() if rc == 0 else []:
+        if rc != 0:
+            self.add("ERROR", "local branches", None, "git for-each-ref failed, S3 skipped")
+            return
+        for name in local.split():
             if (name not in on_origin or name in with_pr or name in merged or name.startswith("rescue/")
                     or PROTECTED_HEAD_RE.match(name) or PERSON_HEAD_RE.match(name)):
                 continue
@@ -351,7 +356,8 @@ class Finder:
             # may go on with the branch, and a fetch moves only origin/<name>.
             rc, t = self.git("log", "-1", "--format=%ct", on_origin[name], "--")
             if rc != 0 or not t.strip().isdigit():
-                continue  # the origin tip is not fetched here: unknown, so no item
+                self.add("UNKNOWN", name, None, "pushed, no PR, and its origin tip is not fetched here")
+                continue
             age = self.now - float(t)
             if age > BRANCH_IDLE_S:
                 task = self.task_of(name, rev=on_origin[name])

@@ -72,7 +72,7 @@ JOBS = {
     # Never --include-closed: only the owner decides on a PR that closed with no merge.
     "sweep": Job(("sweep.py", "--mine", "--apply"), ("sweep.py", "--mine"), 2 * 3600, 24, no_freeze=True),
     # A report only. It writes one comment, and it deletes nothing.
-    "stalled": Job(("home_server/stalled.py",), ("home_server/stalled.py", "--dry"), 2 * 3600, 24),
+    "stalled": Job(("home_server/stalled.py",), ("home_server/stalled.py", "--dry"), 9000, 24),
 }
 
 
