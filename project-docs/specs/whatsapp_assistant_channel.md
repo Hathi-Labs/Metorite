@@ -3470,7 +3470,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
 9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
 10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
-11. When two projects, two teams or two groups show the same words, the tool shows no card and sends the admin to the page.
+11. When two projects, two teams, two groups or two people of one group show the same words, the tool shows no card and sends the admin to the page.
 12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
 
 

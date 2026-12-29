@@ -19,6 +19,7 @@ Mutation table (R7).
 | M7 | an answer holds the whole phone number | ``test_no_answer_holds_a_whole_phone`` |
 | M9 | a 503 of the route says "nothing changed" | ``test_a_refused_write_says_so`` |
 | M10 | no check that a card names one project | ``test_a_card_never_shows_two_things_in_one_way`` |
+| M11 | no check that a card names one person | ``test_two_people_who_look_the_same_get_no_card`` |
 | M8 | ``say_who_is`` takes a name for the person | ``test_a_name_is_no_person`` |
 """
 
@@ -448,6 +449,34 @@ async def test_the_card_says_what_stays(gw: Gateway, card: Any, marks: Any, word
     gw.people[0]["people"][2].update(marks)
     assert (await _ask("say_who_is", person_id="p3", who="not known"))["ok"] is True
     assert f"Then: {words}" in card.cards[0]["context"]
+
+
+@pytest.mark.parametrize("twin", [
+    {"name": "Kiran", "phone": None}, {"name": "kiran \U0001f600", "phone": None}])
+@pytest.mark.parametrize("who", ["member", "guest"])
+async def test_two_people_who_look_the_same_get_no_card(
+    gw: Gateway, card: Any, twin: dict[str, Any], who: str,  # noqa: F811
+) -> None:
+    args = {"person_id": "p4", "who": who, "member": "Arun Rao" if who == "member" else ""}
+    people = gw.people[0]["people"]
+    people += [_person("p4", "Kiran", phone=None), _person("p5", "x")]
+    people[-1].update(twin)
+    _no(await _ask("say_who_is", **args), "look the same")
+    assert not card.cards and not gw.writes()
+    people[-1]["name"] = "Kiran Shah"
+    assert (await _ask("say_who_is", **args))["ok"] is True
+
+
+async def test_two_people_with_no_name_get_no_card(gw: Gateway, card: Any) -> None:  # noqa: F811
+    gw.people[0]["people"] += [_person("p4", "", phone=None), _person("p5", "", phone=None)]
+    _no(await _ask("say_who_is", person_id="p5", who="guest"), "look the same")
+    assert not card.cards and not gw.writes()
+
+
+async def test_a_number_in_circled_digits_is_a_phone_too(gw: Gateway) -> None:
+    gw.people[0]["people"][2]["name"] = "\u2468\u2467" + "\u24ea" * 7 + "\u2462"
+    out = await _ask("whatsapp_people")
+    assert "(a phone number)" in out["groups"] and "\u2468" not in out["groups"]
 
 
 async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) -> None:  # noqa: F811

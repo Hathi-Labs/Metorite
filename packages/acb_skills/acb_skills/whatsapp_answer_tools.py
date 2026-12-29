@@ -37,6 +37,7 @@ Fences: ``tests/unit/test_whatsapp_answer_tools.py`` and
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -99,6 +100,7 @@ _BAD_TEAM = f"The company has no team with that name. {_NOTHING}"
 _TWO_TEAMS = f"More than one team of the company has that name. {_ON_THE_PAGE}"
 _NO_TASKS = f"People cannot ask for a task in this organization yet. {_NOTHING}"
 _NO_PERSON = f"No linked group holds a person with that id. Read whatsapp_people again. {_NOTHING}"
+_TWO_PERSONS = f"Two people of this group look the same here. {_ON_THE_PAGE}"
 _NO_MEMBER = (f"Ask the admin which member of the company this is. Never take it from the name in "
               f"WhatsApp. {_NOTHING}")
 _SAME = "It is so already. Nothing changed."
@@ -327,7 +329,8 @@ def _team_name(page: dict[str, Any], slug: str | None) -> str:
 def _name(person: dict[str, Any], width: int = 60) -> str:
     """The name that the person wrote, with no whole phone number. A person with no name in
     a file from WhatsApp has the number as the name."""
-    return _PHONE.sub("(a phone number)", _ct._line(person.get("name") or "", width))
+    plain = unicodedata.normalize("NFKC", str(person.get("name") or ""))  # circled digits
+    return _PHONE.sub("(a phone number)", _ct._line(plain, width))
 
 
 def _phone_end(person: dict[str, Any]) -> str:
@@ -354,6 +357,17 @@ def _find(groups: list[dict[str, Any]], pid: str) -> tuple[dict[str, Any], dict[
             if pid and p.get("id") == pid:
                 return g, p
     raise _Stop(_NO_PERSON)
+
+
+def _one_person(groups: list[dict[str, Any]], pid: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The group and the person for a card. It refuses a person who looks on the card like
+    another person of the group: the admin could give a stranger the rights of a member."""
+    group, person = _find(groups, pid)
+    look = (_tc.plain_words(_shown(_name(person))), _phone_end(person))
+    if any(p.get("id") != pid and (_tc.plain_words(_shown(_name(p))), _phone_end(p)) == look
+           for p in group.get("people") or ()):
+        raise _Stop(_TWO_PERSONS)
+    return group, person
 
 
 # ── The tools ───────────────────────────────────────────────────────────────
@@ -593,7 +607,7 @@ async def say_who_is(
         me = await _start()
         pid = str(person_id or "").strip()
         everyone = await _people(me)
-        group, person = _find(everyone, pid)
+        group, person = _one_person(everyone, pid)
         title = _one_title(everyone, group.get("title"))
         ends = _phone_end(person)
         rows = [
@@ -640,7 +654,7 @@ async def say_who_is(
             raise _Stop(f"who is member, guest or not known. {_NOTHING}")
         await _wg._approved("Is this right?", title,
                             "Approve to save who this person is. Reject to leave it as now.", rows)
-        if _find(await _people(me), pid)[1] != person:
+        if _one_person(await _people(me), pid)[1] != person:
             raise _Stop(_CHANGED)
         await _still_clear()
         await _post("who", path, me, body)
