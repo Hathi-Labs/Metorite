@@ -283,6 +283,10 @@ func TestTheLimitsHoldAfterARestart(t *testing.T) {
 			t.Fatal(why, err)
 		}
 	}
+	var his int
+	if err := s.db.QueryRow(`SELECT count(*) FROM direct_sent WHERE phone = ?`, phone(2)).Scan(&his); err != nil || his != personSends {
+		t.Errorf("one person got %d sends, not %d: %v", his, personSends, err)
+	}
 	try("one answer too many for a person", 2, kindAnswer, at.Add(time.Minute), "day_limit")
 	var all int
 	if err := s.db.QueryRow(`SELECT count(*) FROM direct_sent`).Scan(&all); err != nil {
@@ -497,18 +501,142 @@ func (l *directLine) waitingNow() int {
 	return len(l.waiting)
 }
 
-// The store and the process say the same after two mode calls at one time.
+// The store and the process say the same: one call changes the mark at a time.
 func TestTheModeIsOneThing(t *testing.T) {
 	b, _, _ := teamBench(t)
 	d := b.device(t, testOrg)
-	for range 30 {
-		done := make(chan struct{})
-		go func() { b.fleet.setDirectMode(context.Background(), testOrg, true); close(done) }()
-		b.fleet.setDirectMode(context.Background(), testOrg, false)
-		<-done
-		if d.relay.direct.on.Load() != d.store.isDirectOn(context.Background()) {
-			t.Fatal("the store says one thing and the process another")
+	line := &d.relay.direct
+	line.modes.Lock() // another call is at work
+	done := make(chan struct{})
+	go func() { b.fleet.setDirectMode(context.Background(), testOrg, true); close(done) }()
+	select {
+	case <-done:
+		t.Error("two calls change the mark at one time")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if line.on.Load() || d.store.isDirectOn(context.Background()) {
+		t.Error("the mark changed beside another call")
+	}
+	line.modes.Unlock()
+	<-done
+	if !line.on.Load() || !d.store.isDirectOn(context.Background()) {
+		t.Error("the mark is not set")
+	}
+}
+
+// The values of the spec (team_chats.md §7.12.8). A larger one can get the
+// number of a company blocked, so a change needs a change of this test too.
+func TestTheLimitsAreTheOnesOfTheSpec(t *testing.T) {
+	for name, c := range map[string][2]int64{
+		"sends of a device":        {deviceSends, 300},
+		"nudges of a device":       {deviceNudges, 60},
+		"sends to a person":        {personSends, 60},
+		"nudges to a person":       {personNudges, 8},
+		"gap of a nudge":           {int64(nudgeGap / time.Second), 20},
+		"gap of an answer":         {int64(answerGap / time.Second), 3},
+		"hours of a day":           {int64(oneDay / time.Hour), 24},
+		"days that an id is known": {int64(sentFor / oneDay), 30},
+		"link tries of a person":   {personTries, 5},
+		"link tries of a device":   {deviceTries, 60},
+		"minutes in the line":      {int64(waitingFor / time.Minute), 60},
+		"messages in the line":     {maxWaiting, 200},
+		"of one person":            {hisWaiting, 20},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s: %d, not %d", name, c[0], c[1])
 		}
+	}
+}
+
+// The windows themselves, on both sides of the edge.
+func TestTheEdgesOfTheWindows(t *testing.T) {
+	ctx := context.Background()
+	s, err := openStore(ctx, filepath.Join(t.TempDir(), storeFile), testKey, quietLog{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	t0 := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	if err := s.keepDirectPerson(ctx, "1000@lid", "919800001000", t0); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(id int, kind string, at time.Time, want string) {
+		t.Helper()
+		if _, why, err := s.markDirect(ctx, sendID(id), "919800001000", kind, at); why != want || err != nil {
+			t.Errorf("%d after %s: %q %v, not %q", id, at.Sub(t0), why, err, want)
+		}
+	}
+	for i := range personNudges {
+		mark(i, kindNudge, t0.Add(time.Duration(i)*time.Minute), "")
+	}
+	mark(100, kindNudge, t0.Add(24*time.Hour-time.Second), "day_limit")
+	mark(101, kindAnswer, t0.Add(24*time.Hour), "")
+	mark(102, kindAnswer, t0.Add(24*time.Hour+time.Minute), "no_message")
+	mark(103, kindNudge, t0.Add(24*time.Hour+30*time.Second), "") // the first nudge is a day old
+	mark(0, kindNudge, t0.Add(30*24*time.Hour), "sent")
+	mark(0, kindNudge, t0.Add(30*24*time.Hour+time.Minute), "") // and then the id is forgotten
+}
+
+// A store that fails sends nothing, and reads as off.
+func TestAStoreThatFailsSendsNothing(t *testing.T) {
+	b, _, posts := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("K1", linkMe))
+	s := b.device(t, testOrg).store
+	run := func(statement string) {
+		t.Helper()
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`CREATE TRIGGER no_mark BEFORE INSERT ON direct_sent BEGIN SELECT RAISE(ABORT, 'full'); END`)
+	wants(t, "a mark that the store refuses", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), refuse, "store")
+	run(`DROP TRIGGER no_mark`)
+	run(`DROP TABLE direct_on`)
+	if s.isDirectOn(context.Background()) {
+		t.Error("a store that does not answer reads as on")
+	}
+	got := b.callWith(t, pathDirectMode, testOrg, `{"on":false}`)
+	wants(t, "off with a store that fails", got, refuse, "store")
+	wants(t, "a send after that", b.direct(t, testOrg, ashaPhone.User, kindNudge, 2), refuse, "off")
+	if len(*posts) != 0 {
+		t.Errorf("%d sends", len(*posts))
+	}
+}
+
+// A person who guesses codes does not reach the gateway more than 5 times.
+func TestTheGatewayGetsFewGuesses(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	d.set(func() { d.person = "none" })
+	for i := range personTries + 3 {
+		if !b.on(t, testOrg, says(fmt.Sprint("Q", i), linkMe)) {
+			t.Error("a guess comes again")
+		}
+	}
+	if n := len(d.direct()); n != personTries {
+		t.Errorf("the door got %d guesses", n)
+	}
+}
+
+// While an older message waits, a newer one gets no first try.
+func TestANewerMessageDoesNotPassAnOlderOne(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("V0", linkMe))
+	r := b.device(t, testOrg).relay
+	gate := make(chan struct{})
+	r.pause = func(int) time.Duration { <-gate; return 0 }
+	d.set(func() { d.directGives = 503 })
+	b.on(t, testOrg, says("V1", "START"))
+	d.set(func() { d.directGives, d.directs = 0, nil })
+	if b.on(t, testOrg, says("V2", "STOP")) || len(d.direct()) != 0 {
+		t.Error("the newer message went first")
+	}
+	close(gate)
+	eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+	if got := d.direct(); len(got) != 2 || got[0].ID != "V1" || got[1].ID != "V2" {
+		t.Errorf("the door got %+v", got)
 	}
 }
 

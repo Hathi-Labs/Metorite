@@ -19,7 +19,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// The direct messages of the company number and its own team (WN-10, D285,
+// The direct messages of the company number and its own team (WN-10, D286,
 // team_chats.md section 7.12.8). Nothing here runs before an admin turned the
 // sending on: with no mark `direct_on` in the store of the device, each direct
 // message is dropped as before, and each send is refused.
