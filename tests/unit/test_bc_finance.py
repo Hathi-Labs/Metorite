@@ -545,7 +545,7 @@ async def test_the_lines_of_a_long_document_go_on(fake):
 
 async def test_the_descriptions_name_the_question_and_the_schemas_keep_the_lists(fake):
     tools = {t.name: t for t in await _server(fake.url).list_tools()}
-    assert "sell" in tools["bc_totals"].description
+    assert "sold" in tools["bc_totals"].description
     assert "complete" in tools["bc_totals"].description
     for name in ("bc_gl_entries", "bc_sales_documents", "bc_vendor_documents"):
         assert "bc_totals" in tools[name].description
