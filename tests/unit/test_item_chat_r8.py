@@ -17,6 +17,8 @@ Mutations, each red here (commit first, restore with git after):
   ``test_a_lost_grant_opens_nothing``;
 * in ``_SWEEP_SQL`` drop ``chat_session_id IS NULL``:
   ``test_the_sweep_keeps_a_row_while_its_chat_lives``;
+* in ``feed.read_item`` drop the second read:
+  ``test_an_item_past_the_row_cap_of_its_source_still_opens``;
 * in ``item_chat._linked`` drop the archived test:
   ``test_an_archived_or_full_chat_gives_a_new_one``.
 
@@ -145,9 +147,14 @@ async def test_the_first_tap_makes_a_chat_and_the_next_one_opens_it(ns):
     assert _chats(ns, ns.a) == 1
 
 
-@pytest.mark.parametrize("old_row", [False, True])
+@pytest.mark.parametrize("old_row", [False, True, "archived"])
 async def test_two_taps_at_once_make_one_chat(ns, monkeypatch, old_row):
-    if old_row:
+    before = 0
+    if old_row == "archived":
+        old = await _opened(ns, _user(ns.a, ns.p.org_a))
+        _q(ns, "UPDATE chat_session SET archived_at = now() WHERE id = :s", s=old)
+        before = 1
+    elif old_row:
         _q(ns, "INSERT INTO my_day_card_state (organization_id, member_email, signal_id, "
                "kind, state, fingerprint) VALUES (CAST(:o AS uuid), :m, :s, 'overdue', "
                "'dismissed', 'abc12345')", o=ns.p.org_a, m=ns.a, s=ns.sid)
@@ -162,15 +169,16 @@ async def test_two_taps_at_once_make_one_chat(ns, monkeypatch, old_row):
     assert [g.status_code for g in got] == [200] * 3, [g.text for g in got]
     assert len({g.json()["session_id"] for g in got}) == 1
     assert sorted(g.json()["created"] for g in got) == [False, False, True]
-    assert _chats(ns, ns.a) == 1
+    assert _chats(ns, ns.a) == before + 1
     row = _row(ns)
-    assert row.state == ("dismissed" if old_row else "seen")
+    assert row.state == ("dismissed" if old_row is True else "seen")
     assert row.chat_session_id == got[0].json()["session_id"]
 
 
 async def test_a_lost_grant_opens_nothing(ns):
     me = _user(ns.a, ns.p.org_a)
     await _opened(ns, me)
+    before = _counts(ns)
     # The member loses the project, and is no longer on the task.
     _q(ns, "DELETE FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)", p=ns.project)
     _q(ns, "DELETE FROM pm_task_assignees WHERE task_id = CAST(:t AS uuid)", t=ns.task)
@@ -180,6 +188,33 @@ async def test_a_lost_grant_opens_nothing(ns):
     # The member loses the app.
     got = await _call(ns, _user(ns.a, ns.p.org_a, ["feature:chat"]), ns.sid)
     assert got.status_code == 404, got.text
+    assert _counts(ns) == before
+
+
+def _counts(ns) -> list:
+    return [_q(ns, f"SELECT count(*) FROM {t}")[0][0]
+            for t in ("chat_session", "chat_message", "my_day_card_state")]
+
+
+async def test_an_item_past_the_row_cap_of_its_source_still_opens(ns):
+    """A member with many late tasks: the item is not in the first 15 rows."""
+    me = _user(ns.a, ns.p.org_a)
+    sid = await _opened(ns, me)
+    with ns.p.admin_engine.begin() as c:
+        lane = c.execute(text("SELECT status_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                         {"t": ns.task}).scalar_one()
+        for n in range(needs.PER_APP + 5):
+            _task(c, org=ns.p.org_a, project=ns.project, lane=str(lane), title=f"Later {n}",
+                  due=NOW - timedelta(days=30 + n), assignee=ns.a, number=100 + n)
+    assert await _opened(ns, me) == sid
+    # The close of an item is proven past the first 15 closes too.
+    _q(ns, "UPDATE pm_tasks SET status_id = CAST(:d AS uuid), completed_at = :n "
+           "WHERE project_id = CAST(:p AS uuid) AND id <> CAST(:t AS uuid)",
+       d=ns.done, n=NOW - timedelta(minutes=5), p=ns.project, t=ns.task)
+    _q(ns, "UPDATE pm_tasks SET status_id = CAST(:d AS uuid), completed_at = :n "
+           "WHERE id = CAST(:t AS uuid)", d=ns.done, n=NOW - timedelta(days=2), t=ns.task)
+    got = await _call(ns, me, ns.sid)
+    assert got.status_code == 200 and got.json()["closed"] is True, got.text
 
 
 async def test_the_tenant_wall(ns):
@@ -187,9 +222,13 @@ async def test_the_tenant_wall(ns):
     written, also when B holds a row with the same signal id."""
     chat_a = await _opened(ns, _user(ns.a, ns.p.org_a))
     b = _user(ns.b, ns.p.org_b)
+    _q(ns, "INSERT INTO my_day_card_state (organization_id, member_email, signal_id, "
+           "kind, state) VALUES (CAST(:o AS uuid), :m, :s, 'overdue', 'seen')",
+       o=ns.p.org_b, m=ns.b, s=ns.sid)
+    before = _counts(ns)
     got = await _call(ns, b, ns.sid)
     assert got.status_code == 404, got.text
-    assert _row(ns, ns.b) is None and _chats(ns, ns.b) == 0
+    assert _row(ns, ns.b).chat_session_id is None and _counts(ns) == before
     # The same person in both companies: the link of one never shows in the other.
     got = await _call(ns, _user(ns.a, ns.p.org_b), ns.sid)
     assert got.status_code == 404, got.text
@@ -203,8 +242,10 @@ async def test_the_tenant_wall(ns):
 
 async def test_another_member_of_the_company_gets_no_item_of_mine(ns):
     await _opened(ns, _user(ns.a, ns.p.org_a))
+    before = _counts(ns)
     got = await _call(ns, _user("other@ndg3.test", ns.p.org_a), ns.sid)
     assert got.status_code == 404, got.text
+    assert _counts(ns) == before
 
 
 @pytest.mark.parametrize("why", ["archived", "full"])

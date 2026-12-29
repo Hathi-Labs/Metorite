@@ -75,6 +75,7 @@ TITLE_MAX = 200
 WHY_MAX = 400
 
 GONE = "This item is closed, or you cannot open it any more."
+NOT_FOUND = "This item did not show up now. Open My Day to find it."
 TRY_AGAIN = "The item could not open now. Try again."
 
 
@@ -286,8 +287,9 @@ async def _closed(user: UserContext, signal_id: str, now: datetime) -> needs.Clo
     if provider is None or provider.handled is None or not provider.held_by(user):
         return None
     try:
-        rows = await asyncio.wait_for(provider.handled(user, now - CLOSED_WITHIN),
-                                      state.STATE_TIMEOUT_S)
+        with needs.item_lookup():  # the member can close more than 15 items a week
+            rows = await asyncio.wait_for(provider.handled(user, now - CLOSED_WITHIN),
+                                          state.STATE_TIMEOUT_S)
     except needs.SourceAbsent:
         return None
     found = [c for c in rows or [] if c.key == signal_id]
@@ -363,7 +365,7 @@ async def _open_item(user: UserContext, org: str, member: str,
             return answer
         if found.failed:  # a source did not answer, so the item may be open
             raise HTTPException(status_code=503, detail=TRY_AGAIN)
-        raise HTTPException(status_code=404, detail=GONE)
+        raise HTTPException(status_code=404, detail=NOT_FOUND if found.capped else GONE)
 
     carry = await _summary(org, member, old) if old is not None and not old.usable else ""
     item = state.StateItem(signal_id=signal_id, kind=card["kind"], action="seen",

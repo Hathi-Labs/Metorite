@@ -1055,6 +1055,12 @@ chat are two doors to it. One store holds the state: the My Day feed and
 - A chat that the member never wrote in stays out of the chat list. The server
   marks it with `isItemChat`.
 
+**As built (NDG-3, task 7005, dark).** `POST /shell/feed/open-chat` is in
+`routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
+the link. The route finds the item with the providers of the feed. When a source
+has more than 15 rows, it reads that item again with a cap of 500. No screen
+calls the route yet. NDG-4 and NDG-5 do.
+
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 
 - A chat that is idle for 2 hours still gives way to a new chat
@@ -1134,7 +1140,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
-| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |
+| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
 | **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
 | **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008 |
