@@ -8,6 +8,8 @@ Gate: AGENT-SAFE to build dark. The flip of `STUDIO_APP_ROLES_ORGS` is OWNER-GAT
 
 ## What
 
+🔨 **BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696).**
+
 **The ask and the spend of a member with a role (task 6696).** Verified against code on 2026-12-26 at `534cf6318e`. The door refuses each ask of a member who does not own the app. This slice opens a create, an update and a delete of an object.
 
 **The door.**

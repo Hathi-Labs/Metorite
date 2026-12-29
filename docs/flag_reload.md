@@ -2583,6 +2583,12 @@ holds the org too. The package read names what the member may do on each object
 (`package.can`). The screens of the app then draw New, Edit and Delete for that
 member. Each form leaves out the fields that the role does not set.
 
+SHARE-1c-1 (task 6696) opens the chat for such a member, while
+`APP_REQUESTS_ORGS` holds the org too. The member asks for a create, a change or
+a delete, and a card opens. The approved card writes the record. The door tests
+the roles again before the write. When the org leaves the flag, each ask is
+refused again. An approved request then stays approved until it expires.
+
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
 the flag, the stored maps stay and give no role. A reload applies a change, and
