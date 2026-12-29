@@ -32,12 +32,15 @@ def test_it_finds_a_402_wherever_the_failure_hides():
     assert credits_refused(refusal)
     assert credits_refused(wrapped)
     assert credits_refused(_RunError(wrapped))
-    assert credits_refused(HTTPException(status_code=402))
+    assert credits_refused(HTTPException(402, detail={"reason": "insufficient_credits"}))
+    assert credits_refused(HTTPException(402, detail=OUT_OF_CREDITS))
 
 
 @pytest.mark.parametrize("other", [
     RoutedRefusal(403, "run_ceiling_exceeded"), RoutedRefusal(400, "402"),
     RuntimeError("402"), HTTPException(status_code=502),
+    # A model vendor, or a connector of the customer, wants money. Not ours.
+    HTTPException(status_code=402), HTTPException(402, detail="Insufficient Balance"),
 ])
 def test_no_other_failure_reads_as_credits(other):
     assert not credits_refused(other)

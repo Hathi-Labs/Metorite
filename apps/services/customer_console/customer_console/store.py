@@ -1092,7 +1092,8 @@ def place_hold(
     *to_last_credit* (task 7139): a call may start while any credit is left. The
     hold is then at most what is left, so a second call at the same moment finds
     nothing and is refused. The charge is still the real price, so the last
-    answer can end below the floor.
+    answer can end below the floor. A refusal here can mean "reserved" and not
+    "used up": :func:`settled_balance` tells the two apart.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1125,6 +1126,18 @@ def place_hold(
         },
     )
     return True
+
+
+def settled_balance(conn: Connection, *, org_id: str) -> Decimal:
+    """The credits of one org with each open reserve given back (task 7139)."""
+    return Decimal(conn.execute(
+        text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "  AND reason NOT IN ('hold', 'release')"
+        ),
+        {"org": org_id},
+    ).scalar_one())
 
 
 def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
@@ -3022,13 +3035,18 @@ def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[st
 
     The balance includes them. The low warning must not: during a long answer it
     would say "no credits" to a customer who has some.
+
+    It reads the last 3 hours only. The sweeper closes each older reserve.
     """
     rows = conn.execute(
         text(
-            "SELECT organization_id, -SUM(delta) AS held FROM credit_ledger "
-            "WHERE reason IN ('hold', 'release') "
-            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
-            "GROUP BY organization_id HAVING SUM(delta) <> 0"
+            "SELECT h.organization_id, -SUM(h.delta) AS held FROM credit_ledger h "
+            "WHERE h.reason = 'hold' AND h.created_at > now() - interval '3 hours' "
+            "  AND (CAST(:o AS uuid) IS NULL OR h.organization_id = CAST(:o AS uuid)) "
+            "  AND NOT EXISTS (SELECT 1 FROM credit_ledger r "
+            "      WHERE r.organization_id = h.organization_id "
+            "        AND r.ref = h.ref AND r.reason = 'release') "
+            "GROUP BY h.organization_id"
         ),
         {"o": org_id},
     )

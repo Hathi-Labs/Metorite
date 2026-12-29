@@ -4021,6 +4021,33 @@ class TestTheLastCredit:
         _grant(client, slug, "10")
         assert _complete(client, key).status_code == 200
 
+    def test_a_paid_company_stops_at_zero_too(
+            self, db, client, org_key, org_id, gate_on, priced_card):
+        slug, key = org_key
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' WHERE id = :o"),
+                      {"o": org_id})
+        _grant(client, slug, "1")
+        assert _complete(client, key).status_code == 200  # -0.29
+        assert _complete(client, key).status_code == 402
+
+    def test_reserved_is_busy_and_not_used_up(
+            self, db, client, org_key, org_id, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "5")
+        with db.begin() as c:
+            store.place_hold(c, org_id=org_id, request_id="running",
+                             credits=Decimal(72), to_last_credit=True)
+        r = _complete(client, key)
+        assert (r.status_code, r.json()["detail"]["reason"]) == (429, "credits_reserved")
+        assert r.headers["retry-after"] == "5"
+        assert calls == []
+        bill = client.get("/me/billing", headers=key).json()
+        assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, "low")
+        with db.begin() as c:
+            store.release_hold(c, org_id=org_id, request_id="running")
+        assert _complete(client, key).status_code == 200
+
     def test_a_second_call_at_the_same_moment_is_refused(self, db, client, org_key, org_id):
         import threading
 

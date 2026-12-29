@@ -1041,6 +1041,30 @@ class TestTheTally:
         tally.add(TEXT_1 + TEXT_2)
         assert tally.chars == 12 + len("Sixteen pumps")
 
+    def test_one_hindi_letter_counts_as_the_prompt_counts_it(self):
+        from customer_console.cut_answer import AnswerTally
+
+        tally = AnswerTally()
+        tally.add({"choices": [{"delta": {"content": "नमस्ते"}}]})
+        assert tally.tokens == 5  # 18 bytes
+
+    def test_a_provider_that_hangs_in_the_middle_is_free(self, monkeypatch):
+        from customer_console import cut_answer, main
+
+        now = [100.0]
+        monkeypatch.setattr(cut_answer.time, "monotonic", lambda: now[0])
+        rows = []
+        monkeypatch.setattr(main, "_record_completion", lambda usage, **kw: rows.append(kw["cut"]))
+        tally = cut_answer.AnswerTally()
+        tally.add(TEXT_1)
+        for wait in (10, 31):
+            now[0] = 100.0 + wait
+            main._meter_stream(
+                main.ExtractedUsage(), True, True, org_id="o", caller=None, resolved=None,
+                client_ref=None, prompt_estimate=50, tally=tally)
+        assert rows[0].prompt_tokens == 50
+        assert rows[1] is None
+
     @pytest.mark.parametrize("odd", [b"data: {", b"", DONE, None, 7, {}, {"choices": [None]}])
     def test_an_odd_chunk_never_raises(self, odd):
         from customer_console.cut_answer import AnswerTally

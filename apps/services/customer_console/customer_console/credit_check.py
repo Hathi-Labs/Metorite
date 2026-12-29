@@ -28,9 +28,15 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from customer_console.clean_start import ACTION as CLEAN_START
+from customer_console.store import SANDBOX_REF_PATTERN
 
 #: The sweeper gives a hold back after 30 minutes, and it runs each 10 minutes.
+#: A sandbox step can run for an hour, so its hold lives longer.
 STALE_HOLD_MINUTES = 45
+STALE_SANDBOX_HOLD_MINUTES = 120
+
+#: The check reads two full tables, so a slow one stops and never piles up.
+CHECK_TIMEOUT = "20s"
 
 #: The ledger holds 4 places, so a smaller difference is only rounding.
 TOLERANCE = Decimal("0.0001")
@@ -75,7 +81,8 @@ stale AS (
     SELECT h.organization_id AS org, count(*) AS holds, -sum(h.delta) AS credits
     FROM credit_ledger h
     WHERE h.reason = 'hold'
-      AND h.created_at < now() - make_interval(mins => :stale)
+      AND h.created_at < now() - make_interval(mins =>
+          CASE WHEN h.ref ~ :sbx_ref THEN :sbx_stale ELSE :stale END)
       AND NOT EXISTS (
           SELECT 1 FROM credit_ledger r
           WHERE r.organization_id = h.organization_id
@@ -102,9 +109,11 @@ ORDER BY o.slug
 
 def check_credits(conn: Connection) -> dict[str, Any]:
     """Each customer whose numbers do not agree. Empty ``differences`` is good."""
+    conn.execute(text(f"SET LOCAL statement_timeout = '{CHECK_TIMEOUT}'"))
     rows = conn.execute(
         text(_SQL),
-        {"clean_start": CLEAN_START, "tolerance": TOLERANCE, "stale": STALE_HOLD_MINUTES},
+        {"clean_start": CLEAN_START, "tolerance": TOLERANCE, "stale": STALE_HOLD_MINUTES,
+         "sbx_ref": SANDBOX_REF_PATTERN, "sbx_stale": STALE_SANDBOX_HOLD_MINUTES},
     ).all()
     found = []
     for r in rows:
