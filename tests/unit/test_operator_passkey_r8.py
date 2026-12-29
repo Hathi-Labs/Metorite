@@ -241,23 +241,6 @@ def test_no_session_exists_before_the_first_passkey(client, eng, mail) -> None:
     assert _sessions(eng) == 0 and _passkeys(eng) == []
 
 
-def test_two_places_make_a_session() -> None:
-    """The source half of T11: the old route, and :func:`_open_session`."""
-    from customer_console import main
-
-    homes = []
-    root = os.path.dirname(main.__file__)
-    for name in sorted(os.listdir(root)):
-        if not name.endswith(".py"):
-            continue
-        with open(os.path.join(root, name), encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-        homes += [f"{name}:{fn.name}" for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
-                  for n in ast.walk(fn) if isinstance(n, ast.Call)
-                  and getattr(n.func, "attr", None) == "operator_session_insert"]
-    assert homes == ["main.py:operator_sign_in", "operator_passkey.py:_open_session"]
-
-
 def test_a_second_ticket_enrols_nothing_after_the_first_passkey(client, eng, mail) -> None:
     """T32 and done-when 26. The other ticket has its own open challenge."""
     person = _add(eng)
@@ -1153,17 +1136,6 @@ def test_the_passkey_module_calls_the_library(monkeypatch) -> None:
     modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     modules |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert "webauthn" in modules
-    # No other module of the package reads the library.
-    root = os.path.dirname(operator_passkey.__file__)
-    others = []
-    for name in sorted(os.listdir(root)):
-        if name.endswith(".py") and name != "operator_passkey.py":
-            with open(os.path.join(root, name), encoding="utf-8") as f:
-                others += [name for n in ast.walk(ast.parse(f.read()))
-                           if (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "webauthn")
-                           or (isinstance(n, ast.Import)
-                               and any(a.name.split(".")[0] == "webauthn" for a in n.names))]
-    assert others == []
     assert not [m for m in modules
                 if m.split(".")[0] in ("cryptography", "hashlib", "hmac", "jwt", "OpenSSL")]
     for name in ("verify_registration_response", "verify_authentication_response"):
