@@ -1450,16 +1450,29 @@ the answer of the owner (`OWNER_ONLY_FLAGS`).
 request of the thread status also asks whether the mail asks the owner to
 approve a thing. A decided status write then stores the answer in
 `email_thread_status.approval_ask`. `*` lists every org, and the default is
-empty. Empty keeps the request, the stored row and each route answer as
-before, and no write names the column. The mark needs `email.thread_status`
-in `on` of `DECIDE_FEATURE_MODES`.
+empty. The Aroh gateway env sets `*` (task 6428, 2026-12-29). Empty keeps the
+request, the stored row and each route answer as before, and no write names
+the column. The mark needs `email.thread_status` in `on` of
+`DECIDE_FEATURE_MODES`.
 
 ⚠️ A switch-off does not clear the column. A mark from the time that the
 flag was on stays on the row. It can be old when the flag goes on again. So
 before you switch the flag on again for an org after a switch-off,
-run this statement for that org. APR-5 owns this step.
+run this transaction for that org.
 
-    UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>';
+    BEGIN;
+    SELECT set_config('app.tenant_id', '<org>', true);
+    SELECT count(*) FROM email_thread_status WHERE organization_id = '<org>' AND approval_ask IS NOT NULL;
+    UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>' AND approval_ask IS NOT NULL;
+    COMMIT;
+
+The `UPDATE <n>` line must show the same number as the count. Run the
+transaction for each org when the flag is `*`.
+
+⚠️ Bind the org first, in the same transaction. On Aroh the table has FORCE
+ROW LEVEL SECURITY, and the login has no BYPASSRLS. A bare `UPDATE` there
+shows `UPDATE 0` and no error, and each old mark stays. A count of 0 can also
+mean a wrong org id, so check the id.
 
 Its one reader is
 `gateway.routes.email.automation.approval_ask.approval_ask_on`. Each status
