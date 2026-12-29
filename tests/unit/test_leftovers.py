@@ -22,6 +22,7 @@ ANON = "a" * 64
 @pytest.fixture
 def lo(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.delenv("MAINT_DOCKER_ALONE", raising=False)
     monkeypatch.delenv("METORITE_DEADLINE", raising=False)
     monkeypatch.syspath_prepend(str(BOX.parent))
@@ -96,6 +97,28 @@ def test_a_job_folder_with_a_file_of_the_session_stays(lo, monkeypatch, path):
     # The same look comes again right before the removal: a file can arrive after the list.
     monkeypatch.setattr(lo, "run", lambda *a, **k: pytest.fail("it removed"))
     assert "job folder" in lo.remove(lo.Item("session", "0000000a", True, "x"))
+
+
+def test_a_job_folder_with_a_link_as_its_tmp_stays(lo, monkeypatch, tmp_path):
+    row = record(lo)
+    tmp = lo.jobs_dir() / "0000000a" / "tmp"
+    tmp.rmdir()
+    tmp.symlink_to(tmp_path / "away")
+    assert not sessions(lo, monkeypatch, row)["0000000a"]
+
+
+def test_the_record_of_an_open_foreman_job_stays(lo, monkeypatch):
+    """Foreman closes a session by the state of its record. With no record it never closes."""
+    job = Path.home() / ".metorite" / "foreman" / "jobs" / "j1"
+    job.mkdir(parents=True)
+    (job / "job.json").write_text(json.dumps({"bgId": "0000000a"}), encoding="utf-8")
+    row = record(lo)
+    assert not sessions(lo, monkeypatch, row)["0000000a"]
+    (job / "closed").touch()
+    assert sessions(lo, monkeypatch, row)["0000000a"]
+    (job / "closed").unlink()
+    (job / "job.json").write_text("{cut", encoding="utf-8")
+    assert lo.session_items(NOW) is None  # a job that cannot be read keeps each record
 
 
 def test_a_job_folder_that_cannot_be_read_stays(lo, monkeypatch):
@@ -282,6 +305,16 @@ def test_the_job_fails_only_when_every_removal_fails(lo, monkeypatch, capsys, co
     monkeypatch.setattr(lo, "run", lambda argv, timeout=0: (next(left), "volume is in use"))
     assert lo.main(["--apply"]) == result
     assert "\tvolume is in use" in capsys.readouterr().out
+
+
+def test_failures_count_when_the_time_ends_first(lo, monkeypatch):
+    """Each removal hangs until its own limit, so the run never gets to the end of the list."""
+    monkeypatch.setattr(lo, "session_items", lambda now: [])
+    monkeypatch.setattr(lo, "volume_items", lambda now, user, alone: [lo.Item("volume", c * 64, True, "x") for c in "ab"])
+    monkeypatch.setattr(lo, "run", lambda argv, timeout=0: (1, "TimeoutExpired"))
+    left = iter([100.0, -1.0])
+    monkeypatch.setattr(lo, "time_left", lambda: next(left))
+    assert lo.main(["--apply"]) == 1
 
 
 def test_a_run_has_a_limit_and_says_so(lo, monkeypatch, capsys):

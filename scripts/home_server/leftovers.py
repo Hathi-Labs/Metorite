@@ -4,11 +4,12 @@
 ``maint.py`` starts it each day (task 7194). With no ``--apply`` it lists, and removes nothing.
 
 **Session records.** ``claude rm <id>`` clears the record of a background session.
-The conversation stays, and ``claude --resume`` lists it. A record stays when:
+The conversation stays, and ``claude --resume`` lists it. The timeline of the record goes. A record stays when:
 - its session is live, blocked, idle or waiting, or its state is not known
 - it is the newest record of its name: the lane keeper starts a lane from it
 - it changed in the last 24 hours, or its age cannot be read
 - its session has a worktree, because ``claude rm`` also deletes that
+- Foreman has not closed its session: ``job.json`` names the record, and Foreman reads its state
 - its job folder holds a file of the session. ``claude rm`` deletes that folder, and a
   session keeps clones, worktrees and notes in its ``tmp``
 It never passes ``--discard-unpushed`` or ``--force-remove-worktree``.
@@ -99,6 +100,18 @@ def jobs_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
 
 
+def foreman_ids() -> set[str] | None:
+    """The records of the Foreman jobs with no `closed` file. None when a job cannot be read."""
+    out = set()
+    try:
+        for f in (Path.home() / ".metorite" / "foreman").rglob("job.json"):
+            if not (f.parent / "closed").exists():
+                out.add(str(json.loads(f.read_text(encoding="utf-8")).get("bgId") or ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return out
+
+
 def newest_ids(sessions: list[dict]) -> set[str]:
     """The id of the newest record of each name. A lane that stopped starts again from it."""
     best: dict[str, tuple[float, str]] = {}
@@ -124,7 +137,7 @@ def folder_keeps(sid: str, now: float) -> str:
     return ""
 
 
-def session_item(s: dict, newest: set[str], live: set[str], primary: str, now: float) -> Item:
+def session_item(s: dict, newest: set[str], live: set[str], foreman: set[str], primary: str, now: float) -> Item:
     sid = str(s.get("id") or "")
 
     def stay(why: str) -> Item:
@@ -136,6 +149,8 @@ def session_item(s: dict, newest: set[str], live: set[str], primary: str, now: f
         return stay("no id or no name")
     if sid in newest:
         return stay("the newest record of its name")
+    if sid in foreman:
+        return stay("a Foreman job that is not closed names it")
     if str(s.get("sessionId") or "") in live:
         return stay("its conversation is live in another record")
     path = jobs_dir() / sid / "state.json"
@@ -154,12 +169,13 @@ def session_item(s: dict, newest: set[str], live: set[str], primary: str, now: f
 
 def session_items(now: float) -> list[Item] | None:
     sessions, trees = sweep.load_sessions(True), sweep.list_worktrees(os.getcwd())
-    if sessions is None or not trees:
+    foreman = foreman_ids()
+    if sessions is None or not trees or foreman is None:
         return None
     live = {str(s.get("sessionId") or "") for s in sessions
             if s.get("pid") or str(s.get("state") or "").lower() not in sweep.ENDED_STATES}
     newest, primary = newest_ids(sessions), sweep.norm(trees[0].path)
-    return [session_item(s, newest, live, primary, now) for s in sessions]
+    return [session_item(s, newest, live, foreman, primary, now) for s in sessions]
 
 
 # --- the volumes ------------------------------------------------------------------
@@ -290,16 +306,16 @@ def main(argv: list[str] | None = None) -> int:
         can = [i for i in items if i.go]
         go = can[:MAX_REMOVALS]
         print(f"{kind}s: {len(can)} can go, {len(items) - len(can)} stay. This run takes {len(go)}")
-        failed, room = 0, VOLUMES_S if kind == "session" else 0
+        tried, failed, room = 0, 0, VOLUMES_S if kind == "session" else 0
         for n, i in enumerate(go):
             if a.apply and time_left() < room:
                 print(f"  the time ends, so {len(go) - n} wait for the next run")
                 break
             error = remove(i) if a.apply else ""
-            failed += bool(error)
+            tried, failed = tried + 1, failed + bool(error)
             word = "go" if not a.apply else "FAILED" if error else "removed"
             print(f"  {word}\t{i.target}\t{error or i.why}", flush=True)
-        if go and failed == len(go):
+        if tried and failed == tried:
             bad = 1  # one refusal is normal. All of them is a broken tool, and the stalled report shows it
         for why, n in Counter(i.why for i in items if not i.go).most_common():
             print(f"  stay\t{n}\t{why}")
