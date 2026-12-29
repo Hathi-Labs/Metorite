@@ -6,7 +6,7 @@
 
 import { BarChart } from "../../ui/BarChart";
 import { Icon } from "../../ui/Icon";
-import { Card, Notice, Stack } from "../../ui/Layout";
+import { Card, Stack } from "../../ui/Layout";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { actWords, minutesWords, shareWords, type ActiveUse } from "@/lib/activeUse";
@@ -15,6 +15,7 @@ import { moduleIcon, moduleWords, peopleWords } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
 import { activeFigures, activeSince, daysWords, stateWords, totalTime } from "@/lib/realUse";
 import type { Got } from "./load";
+import { Lost } from "./Lost";
 import u from "./usage.module.css";
 
 const count = (n: number): string => n.toLocaleString("en-IN");
@@ -39,7 +40,7 @@ export default function RealUse({
         {state && <Toned tone={use.value?.tracking === "stopped" ? "warn" : "muted"}>{state}</Toned>}
       </h2>
       {use.value === null ? (
-        <Notice tone="warn">The real use did not load. {use.error}</Notice>
+        <Lost what="Real use" />
       ) : (
         use.value.since !== null && <Cards use={use.value} range={range} now={now} />
       )}
@@ -63,6 +64,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
             <div key={f.days}>
               <dt data-tip={f.tip}>{f.label}</dt>
               <dd className={f.value === null ? u.unknown : undefined}>{f.value ?? NONE}</dd>
+              {f.note && <dd className={u.change}>{f.note}</dd>}
               {f.change && (
                 <dd className={u.change} data-way={f.change.way} data-tip={f.change.tip}>
                   {f.change.way !== "same" && <Icon name={f.change.way} size={14} />}
@@ -81,7 +83,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
               name="Active people per day"
               bars={use.days.map((d) => {
                 const label = formatDay(d.day, now);
-                return { key: d.day, label, value: d.people, tip: `${label}: ${d.people === null ? NONE : peopleWords(d.people)}` };
+                return { key: d.day, label, value: d.people, tip: `${label}: ${peopleWords(d.people ?? 0)}` };
               })}
               // Half a person is no mark of an axis.
               format={(n) => (Number.isInteger(n) ? count(n) : "")}
@@ -100,7 +102,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
               cols={[
                 { label: "Module" },
                 { label: "People", num: true, tip: "People who opened it" },
-                { label: "Share", tip: "Of the time. An estimate" },
+                { label: "Share of time", tip: "An estimate" },
                 { label: "Time, about", num: true, tip: "An estimate" },
               ]}
               empty={empty(use.modules)}

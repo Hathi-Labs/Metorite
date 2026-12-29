@@ -99,6 +99,13 @@ function got<T>(res: Res, read: (body: unknown) => T | null, missing = "This Con
   }
 }
 
+/** The page says only "did not load", so the reason goes in the log. It is one
+ *  of the fixed sentences above, with no customer in it. */
+function noted<T>(read: string, answer: Got<T>): Got<T> {
+  if (answer.error !== null) console.warn(`operator.usage_read_failed read=${read} why="${answer.error}"`);
+  return answer;
+}
+
 export async function loadCustomer(
   slug: string,
   authToken: string | undefined,
@@ -203,19 +210,19 @@ export async function loadCustomer(
       peopleUse:
         !onUsage || !hasUsage
           ? null
-          : peopleRes === null
+          : noted("people", peopleRes === null
             ? { value: null, error: "The Console did not answer." }
             : got(peopleRes, (b) => {
                 const use = readPeopleUse(b);
                 return use && { ...use, before: past };
-              }),
+              })),
       // Each of the two reads fails alone.
       activeUse:
         !onUsage || !hasUsage || (activeRes && notServed(activeRes))
           ? null
-          : activeRes === null
+          : noted("active", activeRes === null
             ? { value: null, error: "The Console did not answer." }
-            : got(activeRes, readActiveUse),
+            : got(activeRes, readActiveUse)),
     },
     error: null,
   };

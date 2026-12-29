@@ -8,6 +8,9 @@
 .next .section { margin: 0; }
 .section > span { font-size: 14px; line-height: 20px; font-weight: 500; letter-spacing: 0; }
 
+.line { margin: -8px 0 16px; color: var(--muted); font-size: 14px; line-height: 20px; }
+.foot { margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 20px; }
+.lost { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .end { margin-right: 4px; color: var(--muted); font-size: 13px; font-weight: 500; }
 
 .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }

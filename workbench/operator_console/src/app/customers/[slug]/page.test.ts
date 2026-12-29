@@ -160,8 +160,11 @@ describe("the Usage tab", () => {
     expect(asked).toContain("/admin/usage/active?days=30&org_slug=kite");
     await tab({ older: "1" });
     expect(asked).toContain("/admin/usage/active?days=30&older=true&org_slug=kite");
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     useActive = saying(500, "{}");
     expect(await tab()).toMatchObject({ use: { error: null }, active: { value: null, error: "The Console answered 500." } });
+    // The page has no status code, so the log says it, with no customer in it.
+    expect(log.mock.calls).toEqual([['operator.usage_read_failed read=active why="The Console answered 500."']]);
     useActive = () => { throw new Error("reset"); };
     expect(await tab()).toMatchObject({ use: { error: null }, active: { value: null, error: "The Console did not answer." } });
     useActive = saying(404, '{"detail":"Not Found"}');
@@ -169,6 +172,7 @@ describe("the Usage tab", () => {
     useActive = () => new Response(JSON.stringify(ACTIVE));
     usePeople = saying(500, "{}");
     expect(await tab()).toMatchObject({ use: { value: null }, active: { error: null } });
+    log.mockRestore();
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
     for (const tab of ["overview", "billing", "people"]) {
