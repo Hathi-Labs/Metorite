@@ -578,6 +578,9 @@ test('P3-4: plain masks first and cuts after, so no start of a local part is lef
   assert.doesNotMatch(plain('x '.repeat(999) + 'alice@corp.example', 5000), /alic/);
   assert.equal(maskDeep({ a: ['x@y.zz', { b: 'q@r.ss' }], folder: '/x/@types/y' }).a[1].b, 'q...@r.ss');
   assert.equal(maskDeep({ folder: '/x/@types/y' }).folder, '/x/@types/y');
+  const command = '/home/a@b.cc/.local/bin/foreman open';
+  assert.equal(maskDeep({ setup: [{ command }] }).setup[0].command, command, 'a command that a person copies must run');
+  assert.notEqual(maskDeep({ machines: { setup: command } }).machines.setup, command);
 });
 
 test('the mask is applied once to the whole state: a limit text and a key of an add-on', { timeout: 60000 }, () => {

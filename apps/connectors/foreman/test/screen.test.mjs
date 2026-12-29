@@ -81,9 +81,10 @@ test('G2 the set-up list names the one next thing for each state, and done steps
   assert.equal(next({ watching: false }).command, 'foreman service install');
   assert.equal(next({ watching: false, runner: false }).command, 'foreman watch');
   assert.equal(next({ watching: false, on: false }).command, 'foreman watch --on');
-  const refused = setupSteps({ ...all, refused: true });
+  const refused = setupSteps({ ...all, refused: 'revoked' });
   assert.deepEqual(refused.filter((s) => !s.done).map((s) => s.id), ['metorite', 'watch'], 'a revoked machine is not ready');
-  assert.equal(next({ refused: true }).command, 'foreman connect --code');
+  assert.equal(next({ refused: 'revoked' }).command, 'foreman connect --code');
+  assert.equal(next({ refused: 'later' }).command, undefined, 'a refusal that can pass asks for no new code');
   assert.equal(next({ watching: false, command: '& "C:\\x\\foreman.cmd"' }).command, '& "C:\\x\\foreman.cmd" service install', 'the command that runs here');
   assert.match(next({ watching: false, platform: 'win32' }).note, /^Open PowerShell/);
   for (const s of setupSteps(all)) assert.deepEqual(Object.keys(s), ['id', 'title', 'done']);

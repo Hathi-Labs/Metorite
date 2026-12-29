@@ -11,9 +11,9 @@
 const typeIt = (platform) => (platform === 'win32' ? 'open PowerShell from the Start menu, paste this line and press Enter.' : platform === 'darwin' ? 'open the Terminal app, paste this line and press Enter.' : 'open a terminal, paste this line and press Enter.');
 
 /**
- * `refused`: Metorite does not take the sign-in of this machine. `command`: what a person types for `foreman` here.
+ * `refused`: Metorite does not take the sign-in of this machine. Only `revoked` needs a new code at once. `command`: what a person types for `foreman` here.
  * @typedef {{id:string,title:string,done:boolean,note?:string,command?:string,link?:{text:string,url:string}}} Step
- * @param {{claude:{found:boolean,signedIn:string},connected:boolean,refused?:boolean,runner:boolean,folder:boolean,on:boolean,watching:boolean,agentsUrl:string,command?:string,platform?:string}} f
+ * @param {{claude:{found:boolean,signedIn:string},connected:boolean,refused?:'revoked'|'later'|null,runner:boolean,folder:boolean,on:boolean,watching:boolean,agentsUrl:string,command?:string,platform?:string}} f
  * @returns {Step[]}
  */
 export function setupSteps(f) {
@@ -26,9 +26,10 @@ export function setupSteps(f) {
   return [
     step('claude', 'Claude Code is on this machine and signed in', f.claude.found && f.claude.signedIn !== 'no', f.claude.found
       ? { note: `${Type} Then sign in.`, command: 'claude' }
-      : { note: `Foreman did not find Claude Code. Install it, and sign in. If you have it already, ${type} Then open Foreman again.`, command: `${me} screen --stop` }),
-    step('metorite', 'This machine is connected to Metorite', f.connected && !f.refused, f.connected
-      ? { note: `Metorite does not accept this machine now, so no agent can start. In Metorite, set up the machine again to get a new code. Then ${type} Paste the code when it asks.`, command: `${me} connect --code`, link }
+      : { note: `Foreman did not find Claude Code. Install it, and sign in. If you have it already, ${type} Then run this in the same window: ${me} open`, command: `${me} screen --stop` }),
+    step('metorite', 'This machine is connected to Metorite', f.connected && !f.refused, f.connected && f.refused !== 'revoked'
+      ? { note: 'Metorite did not accept this machine at the last check, so no agent can start. Foreman tries again by itself. If this stays for an hour, look at this machine in Metorite, under My connected agents.', link }
+      : f.connected ? { note: `A person revoked this machine in Metorite, so no agent can start. In Metorite, set up the machine again to get a new code. Then ${type} Paste the code when it asks.`, command: `${me} connect --code`, link }
       : { note: 'In Metorite, open Integrations, then AI agents, and press "Set up a machine". Metorite then shows one line to run on this machine, and one code to paste when that line asks for it.', link }),
     step('folder', 'Agents have a folder to work in', f.folder, f.runner
       ? {

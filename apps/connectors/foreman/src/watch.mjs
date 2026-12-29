@@ -606,8 +606,8 @@ export async function watchCommand(values, rest, out) {
   };
   let told = false;
   const tell = () => { const w = reading(); if (!told) { told = true; say(`The watcher starts ${w.agent} in ${w.folder}. Press Ctrl+C to end it.`); } return w; };
-  // `refused`: Metorite does not take the sign-in, so no agent can start until a person signs in again.
-  const save = (state, waitS = 0, loop = true, trouble = [], refused = false) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble, refused }); } catch { /* disk */ } };
+  // `refused`: Metorite does not take the sign-in, so no agent can start.
+  const save = (state, waitS = 0, loop = true, trouble = [], /** @type {'revoked'|'later'|null} */ refused = null) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble, refused }); } catch { /* disk */ } };
   if (!hasRunner()) reading();
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
   const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused) });
@@ -644,7 +644,7 @@ export async function watchCommand(values, rest, out) {
       wait = backoffMs(e, fails);
       if (failing !== text) say(text); // one time, and not at each tick
       failing = text;
-      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : [], e instanceof MetoriteError && refusedKind(e.kind));
+      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : [], e instanceof MetoriteError ? refusedKind(e.kind) : null);
     };
     if (hasRunner()) {
       let s = null;

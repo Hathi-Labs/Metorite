@@ -27,7 +27,7 @@ function watcher() {
   return {
     on: !fs.existsSync(path.join(dir, 'off')),
     watching: age !== null && s.loop === true && age < (s.waitS ?? 0) + 60,
-    refused: s?.refused === true && s.loop === true && age !== null && age < (s.waitS ?? 0) + 60,
+    refused: s && ['revoked', 'later'].includes(s.refused) && s.loop === true && age !== null && age < (s.waitS ?? 0) + 60 ? s.refused : null,
     lastLookSeconds: age,
     state: s ? clean(s.state) : null,
   };

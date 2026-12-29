@@ -110,7 +110,7 @@ function renderHome(s) {
     const w = s.watcher; const all = s.setup.every((x) => x.done);
     box.append(w.refused ? row('State', 'Not accepted now', 'bad') : row('State', 'Connected', 'ok'), row('Account', s.metorite.email || '-'), row('This machine', s.metorite.machine || '-'),
       row('New agents', !w.on ? 'Turned off' : all ? 'Can start here' : 'Cannot start yet', all ? 'ok' : 'warn'));
-    if (w.state) box.append(row('Last check', w.state));
+    if (w.state && !w.refused) box.append(row('Last check', w.state));
   } else box.append(row('State', 'Not connected', 'warn'));
   const a = $('account'); a.replaceChildren();
   const acc = s.account;
