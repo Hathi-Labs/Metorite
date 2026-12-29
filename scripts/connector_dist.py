@@ -44,14 +44,22 @@ def link_url(brand: str) -> str:
     return "https://" + brands[brand].mcp_host
 
 
-def refuse_reused_version(brand: str, version: str, sha256: str, pin_file: Path) -> None:
+#: The file ending of each artifact. A pin holds one of them.
+ARTIFACTS = {"windows": ".exe", "macos": ".pkg"}
+
+
+def refuse_reused_version(
+    brand: str, version: str, sha256: str, pin_file: Path, artifact: str = "windows"
+) -> None:
     """A published version names one file. Refuse the version of *pin_file*
-    when the SHA-256 is another one (task 6758)."""
+    when the SHA-256 is another one (task 6758). It compares only the kind of
+    file that the pin holds: a .pkg never has the SHA-256 of the .exe."""
     pinned = json.loads(pin_file.read_text(encoding="utf-8"))
     if (
         pinned.get("brand") == brand
         and pinned.get("state") == "published"
         and pinned.get("version") == version
+        and str(pinned.get("asset_url")).lower().endswith(ARTIFACTS[artifact])
         and str(pinned.get("sha256")).lower() != sha256.lower()
     ):
         raise SystemExit(
@@ -90,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("brand")
     rec = sub.add_parser("dist-json")
     rec.add_argument("--brand", required=True)
+    # The default is the kind that the pins hold today, so it refuses the most.
+    rec.add_argument("--artifact", choices=sorted(ARTIFACTS), default="windows")
     rec.add_argument("--link-url", required=True)
     rec.add_argument("--version", required=True)
     rec.add_argument("--sha256", required=True)
@@ -113,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.link_url != want:
         raise SystemExit(f"The link URL {args.link_url} is not {want} for brand {args.brand}")
     for pin_file in sorted(PIN_DIR.glob("*/connector_dist.json")):
-        refuse_reused_version(args.brand, args.version, args.sha256, pin_file)
+        refuse_reused_version(args.brand, args.version, args.sha256, pin_file, args.artifact)
     record = {
         "brand": args.brand,
         "link_url": args.link_url,

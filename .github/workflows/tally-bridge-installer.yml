@@ -133,7 +133,7 @@ jobs:
           $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
           # LF, not CRLF: the checksums job reads this file with sha256sum -c.
           [IO.File]::WriteAllText("$($item.FullName).sha256", "$sha  $($item.Name)`n")
-          uv run --no-project python scripts/connector_dist.py dist-json --brand $env:BRIDGE_BRAND --link-url $env:BRIDGE_LINK_URL --version $env:BRIDGE_VERSION --sha256 $sha --size $item.Length --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --out "$($item.DirectoryName)/dist-windows.json"
+          uv run --no-project python scripts/connector_dist.py dist-json --artifact windows --brand $env:BRIDGE_BRAND --link-url $env:BRIDGE_LINK_URL --version $env:BRIDGE_VERSION --sha256 $sha --size $item.Length --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --out "$($item.DirectoryName)/dist-windows.json"
           if (-not $?) { throw "dist-windows.json failed" }
           @(
             "### Connector installer, Windows (unsigned)",
@@ -218,7 +218,7 @@ jobs:
           grep -q "Contents/MacOS/tally_bridge_tray" payload.txt
           shasum -a 256 "$pkg" > "$pkg.sha256"
           uv run --no-project python ../../../../scripts/connector_dist.py dist-json \
-            --brand "$BRIDGE_BRAND" --link-url "$BRIDGE_LINK_URL" --version "$BRIDGE_VERSION" \
+            --artifact macos --brand "$BRIDGE_BRAND" --link-url "$BRIDGE_LINK_URL" --version "$BRIDGE_VERSION" \
             --sha256 "$(cut -d ' ' -f 1 "$pkg.sha256")" --size "$(stat -f %z "$pkg")" \
             --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --out dist-macos.json
           {
