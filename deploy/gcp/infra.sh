@@ -127,7 +127,8 @@ AROH_START_CREDITS="${AROH_START_CREDITS:-}"
 AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
 # The credit limit (task 7139): on or off. `on` stops AI at the last credit of a
 # company, and it charges a stopped answer by an estimate. It needs a contact
-# address on the VM first (`infra.sh credit-contact`). The address is never in a
+# address on the VM first (`infra.sh credit-contact`). A NEW VM needs it too, or
+# its first boot stops at the render. The address is never in a
 # file, because this repository is public.
 # This is a money setting. Ishaan approves each flip.
 AROH_CREDIT_LIMIT="${AROH_CREDIT_LIMIT:-}"
