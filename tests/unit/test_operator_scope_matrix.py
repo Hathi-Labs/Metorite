@@ -176,8 +176,8 @@ PLAIN_DATA = frozenset({
     "action", "actor", "amount_paise", "api_base", "app", "confirm", "credits", "days",
     "display_name", "enabled", "end", "expires_at", "export_window_days", "form", "kind",
     "label", "limit", "max_redemptions", "mode", "name", "note", "older", "percent_bp", "plan_slug",
-    "price_paid_inr", "provider", "reason", "seat_tier", "seats", "secret", "source", "start",
-    "step", "target", "term_months",
+    "price_paid_inr", "provider", "reason", "seat_tier", "seats", "secret", "since", "source", "start",
+    "step", "target", "target_kind", "term_months", "until",
     "actor_email", "email", "member_email", "new_owner_email",
     # The body itself, which FastAPI also names.
     "req",
@@ -188,6 +188,7 @@ PLAIN_DATA = frozenset({
 SECOND_HANDLES = {
     ("POST", "/keys/revoke", "prefix"): "store.revoke_key matches the customer and the prefix",
     ("GET", "/activity", "cursor"): "a place in the order. The statement still filters each row",
+    ("GET", "/activity", "target_id"): "one more condition of store.activity_page, which still filters each row",
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
     ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
@@ -323,7 +324,7 @@ def test_each_statement_of_a_list_takes_the_filter():
             else:
                 assert call.func.attr in {"margin_by_tier", "breakglass_uses", "operator_customer_scope"}, (
                     f"{fn.name}: store.{call.func.attr} takes no held_by")
-    assert seen == 12
+    assert seen == 13
 
 
 #: A statement or a call of a list in ``store`` with no filter, and why.
@@ -361,6 +362,18 @@ def test_each_statement_of_the_store_with_held_by_has_the_filter():
     from customer_console import store
 
     assert _unfiltered(pathlib.Path(store.__file__).read_text(encoding="utf-8")) == set(NO_FILTER_NEEDED)
+
+
+def test_the_scan_sees_each_filter_that_is_lost():
+    """🔴 A merge can drop one filter with no conflict. Each filter goes, one at a time."""
+    from customer_console import store
+
+    source = pathlib.Path(store.__file__).read_text(encoding="utf-8")
+    filters = list(re.finditer(r"\{(customers_held_sql|acts_visible_sql)\('[a-z_.]+', held_by\)\}", source))
+    assert len(filters) >= 15
+    unseen = [source[:f.start()].count("\n") + 1 for f in filters
+              if _unfiltered(source[:f.start()] + "TRUE" + source[f.end():]) == set(NO_FILTER_NEEDED)]
+    assert not unseen, f"the filter of these lines can go with no sign of it: {unseen}"
 
 
 def test_the_scan_sees_a_statement_with_no_filter():

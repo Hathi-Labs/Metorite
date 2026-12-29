@@ -353,6 +353,12 @@ def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, e
     assert len(read(wide, other.slug)["activity"]) == 1
     assert len(read(who, mine.slug)["activity"]) == 1
     assert read(who, other.slug) == {"activity": [], "next_cursor": None, "breakglass_uses_7d": None}
+    # The id of the other customer as a target opens nothing (OPC-ID-5).
+    target = {"target_kind": "org", "target_id": other.id}
+    ask = lambda p, **more: client.get("/activity", headers=p.auth, params=target | more)  # noqa: E731
+    assert len(ask(wide).json()["activity"]) == 1
+    assert ask(who).status_code == 403
+    assert ask(who, org_slug=mine.slug).json()["activity"] == []
 
 
 def test_a_scope_change_is_live_at_once(client, eng, person, org, enforce):
@@ -961,6 +967,7 @@ LISTS: dict[tuple[str, str], list[dict]] = {
     ("GET", "/activity"): [{}, {"limit": "2"}, {"action": "key.issue"}, {"action": "refused"},
                            {"actor": "boss@staff.example"}],
     ("GET", "/activity/actions"): [{}],
+    ("GET", "/activity/last"): [{"target": ["tier:tier-fast", "org_key:cc_live_x"]}],
     ("GET", "/admin/usage/orgs"): [{}, {"days": "7"}, {"older": "true"}, {"from": "2026-01-01", "to": "2026-01-05"}],
     ("GET", "/admin/usage/daily"): [{}, {"days": "3"}, {"older": "true"}, {"org_slug": ""}],
     ("GET", "/catalog/models"): [{}],
@@ -1047,6 +1054,72 @@ def test_data_outside_the_scope_changes_no_byte(client, eng, person, org, busy, 
     assert other.slug not in said and other.id not in said
     # The same reads of a person with all customers do move. So the test can fail.
     assert other.slug in b"".join(_lists(client, person("viewer")).values()).decode()
+
+
+#: The four statements of ``store`` that take the start date AND the customers of a
+#: person, and what each one gives for the own customer: with ``older``, and without.
+JOINED = {
+    "draws_by_org": (lambda got: {k: int(v["unbacked_credits"]) for k, v in got["rows"].items()}, {"mine": 11}, {"mine": 1}),
+    "unbilled_fleet_total": (lambda got: (got["orgs"], got["calls"]), (1, 2), (1, 1)),
+    "usage_by_org": (lambda got: ({r["slug"]: int(r["credits"]) for r in got["rows"]}, got["total"]),
+                     ({"mine": 11}, 1), ({"mine": 1}, 1)),
+    "usage_daily": (lambda got: sum(int(r["credits"]) for r in got), 11, 1),
+}
+
+
+@pytest.mark.parametrize("name", JOINED)
+def test_the_start_date_and_the_customers_of_a_person_bind_together(eng, person, org, name):
+    """🔴 A read that loses one of the two shows the totals of all customers, or the
+    use of the time before the clean start."""
+    from customer_console import store
+
+    mine, other = org(), org()
+    who, (read, all_, kept) = person("viewer", mine), JOINED[name]
+    with eng.begin() as conn:
+        # The other customers of the database have no use, so a lost filter shows `other` only.
+        for one, now_, before in ((mine, 1, 10), (other, 100, 1000)):
+            conn.execute(text("UPDATE organization SET counts_from = now() - interval '2 days' WHERE id = :o"), {"o": one.id})
+            for credits, ago in ((now_, 1), (before, 5)):
+                values = {"o": one.id, "c": credits, "d": ago}
+                conn.execute(text("INSERT INTO credit_draw (organization_id, credits, created_at) "
+                                  "VALUES (:o, :c, now() - make_interval(days => :d))"), values)
+                conn.execute(text(
+                    "INSERT INTO usage_event (organization_id, model, tier, billed_credits, metering_fault, request_id, "
+                    "created_at) VALUES (:o, 'm', 'tier-fast', :c, 'usage_partition', gen_random_uuid()::text, now() - make_interval(days => :d))"), values)
+    with eng.connect() as conn:
+        for older, want in ((True, all_), (False, kept)):
+            got = read(getattr(store, name)(conn, days=30, held_by=who.id, older=older))
+            said = json.dumps(got).replace(mine.slug, "mine")
+            assert said == json.dumps(want), (older, said)
+            # With no filter of the person the other customer counts too. So the test can fail.
+            assert read(getattr(store, name)(conn, days=30, older=older)) != got
+
+
+def test_the_last_change_is_the_newest_one_that_the_person_can_read(client, eng, person, org, enforce):
+    """OPC-ID-5 meets part B. The row of another customer hides no own row under it."""
+    mine, other = org(), org()
+    who, key, tier = person("viewer", mine), f"cc_live_{uuid.uuid4().hex[:8]}", f"t-{uuid.uuid4().hex[:8]}"
+
+    def act(kind: str, id_: str, action: str, actor: str, one: Org | None, ago: int) -> None:
+        with eng.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO control_audit (organization_id, actor, actor_kind, action, target_kind, target_id, detail, "
+                "created_at) VALUES (:o, :a, 'staff', :n, :k, :i, '{}', now() - make_interval(mins => :m))"),
+                {"o": one and one.id, "a": actor, "n": action, "k": kind, "i": id_, "m": ago})
+
+    act("org_key", key, "key.issue", "own@staff.example", mine, 9)
+    act("org_key", key, "key.revoke", "else@staff.example", other, 1)
+    act("org", other.id, "org.lifecycle", "else@staff.example", other, 1)
+    act("tier", tier, "catalog.binding", who.email, None, 9)
+    act("tier", tier, "catalog.unbind", "else@staff.example", None, 1)
+    asked = {"target": [f"org_key:{key}", f"org:{other.id}", f"tier:{tier}"]}
+
+    def last(p: Person) -> set[tuple[str, str]]:
+        return {(r["target_kind"], r["action"]) for r in client.get(
+            "/activity/last", headers=p.auth, params=asked).json()["last"]}
+
+    assert last(who) == {("org_key", "key.issue"), ("tier", "catalog.binding")}
+    assert last(person("viewer")) == {("org_key", "key.revoke"), ("org", "org.lifecycle"), ("tier", "catalog.unbind")}
 
 
 def test_a_list_holds_the_whole_row_of_each_own_customer(client, person, org, busy, enforce):
