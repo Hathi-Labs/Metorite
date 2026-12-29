@@ -80,6 +80,7 @@ def _schema():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -106,7 +107,9 @@ def client(monkeypatch, calls):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -2961,6 +2964,7 @@ def _binding_watch(_schema):
         "rows escaped this module — route the write through `bound_tier`, or "
         f"delete what the test wrote: {escaped}"
     )
+    engine.dispose()
 
 
 def test_the_binding_watch_over_this_file_is_armed(_binding_watch) -> None:
