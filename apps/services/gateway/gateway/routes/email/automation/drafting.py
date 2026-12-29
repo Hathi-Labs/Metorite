@@ -17,8 +17,9 @@ from weakref import WeakValueDictionary
 
 import httpx
 from acb_auth import UserContext, get_current_user
-from acb_common import db_busy, honorifics, member_actions
+from acb_common import honorifics, member_actions
 from acb_common.brand import branded
+from acb_common.db_busy import is_db_outage
 from acb_llm.context import StreamTimeout
 from acb_llm.voice import voice_prompt
 from acb_skills.card_revise import draft_digest, draft_files_digest
@@ -4620,7 +4621,7 @@ def _store_again(exc: BaseException) -> bool:
     the sync committed the new id of the draft after ``_DROP_SYNC_COPY_SQL`` ran
     (a unique violation), and the next run drops that copy. A mailbox that is
     gone is a foreign key error, and it does not run again."""
-    return (db_busy.is_db_outage(exc)
+    return (is_db_outage(exc)
             or getattr(getattr(exc, "orig", None), "sqlstate", None) == "23505")
 
 
