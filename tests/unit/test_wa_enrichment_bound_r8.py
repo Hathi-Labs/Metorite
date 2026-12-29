@@ -10,10 +10,12 @@ non-privileged app role. The model, the speech-to-text, the media download and
 the embedder are fakes. Each fake records the bound tenant of its call.
 
 Fences (R7): ``wa-enrich-own-org``, ``wa-enrich-keeps-done-work``,
-``wa-enrich-owner-pays``, ``wa-enrich-pays-once``. Mutations that turn it red: the
+``wa-enrich-owner-pays``, ``wa-enrich-pays-once``, ``wa-enrich-closed-org``
+(task 6836 slice 1b, ``customer_console.md`` §6A.10d). Mutations that turn it red: the
 unbound session back in a read, the ``bind_tenant`` of the cycle removed, one
 session around a whole pass, a batch that stops at the first fault, the owner check removed, the wait after a paid call
-with no summary removed, and ``last_message_at`` back in the staleness rule.
+with no summary removed, ``last_message_at`` back in the staleness rule, the
+question to the Console removed, and one question for the whole pass.
 
 Without the database every test here SKIPS. A skip is not a pass.
 """
@@ -299,3 +301,93 @@ async def test_a_sent_message_does_not_make_a_group_stale(world) -> None:
         c.execute(text("UPDATE wa_chats SET last_message_at = now() + interval '1 hour'"))
     assert (await _cycle(world))["summarized"] == 0
     assert world.calls == []
+
+
+# ── wa-enrich-closed-org (task 6836 slice 1b) ────────────────────────────────
+
+_OPEN = (200, {"use_ai": True})
+_SHUT = (403, {"detail": "organization is suspended"})
+
+
+@pytest.fixture
+def console(world, monkeypatch):
+    """A box with a Console. ``answers`` holds the next answers for each owner, and
+    the last one stays. ``asked`` holds each question and the paid calls before it."""
+    from acb_auth import console_resolve
+
+    c = SimpleNamespace(answers={a.owner: [_OPEN] for a in world.acc.values()}, asked=[])
+
+    async def _allowed(**kw: Any) -> Any:
+        c.asked.append((kw["member"], kw["member_proven"], kw["agent"], kw["module_slug"],
+                        sum(k in ("media", "stt") for k, _t in world.calls)))
+        queue = c.answers[kw["member"]]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(console_resolve, "router_is_wired", lambda: True)
+    monkeypatch.setattr(console_resolve, "ai_allowed_on_console", _allowed)
+    return c
+
+
+def _note_state(world: Any, message: str) -> str:
+    return _rows(world.p, "SELECT transcription_status AS s FROM wa_media WHERE "
+                 "message_id = CAST(:m AS uuid)", m=message)[0].s
+
+
+def _spent(world: Any, org: str) -> list[str]:
+    return [k for k, t in world.calls if t == org and k in ("media", "stt")]
+
+
+@pytest.mark.parametrize("answer", [
+    _SHUT, (403, {"detail": "organization is deleted"}),
+    (403, {"detail": "no organization for this member"}), (409, {}), (500, {}),
+    (200, {}), TimeoutError("no answer"),
+], ids=["suspended", "deleted", "other-403", "409", "500", "no-yes", "timeout"])
+async def test_only_a_clear_yes_spends_on_a_voice_note(world, console, answer) -> None:
+    """🔴 Org A is closed, or its state is unknown. It downloads and pays nothing,
+    its note waits, and org B in the same cycle gets its transcript."""
+    a, b = world.p.org_a, world.p.org_b
+    console.answers[world.acc[a].owner] = [answer]
+    assert (await _cycle(world))["transcribed"] == 1
+    assert _spent(world, a) == [] and _spent(world, b) == ["media", "stt"]
+    assert _note_state(world, world.acc[a].voice) == "pending"
+    assert _note_state(world, world.acc[b].voice) == "done"
+    # The organization is open again, so a later cycle takes the note.
+    console.answers[world.acc[a].owner] = [_OPEN]
+    assert (await _cycle(world))["transcribed"] == 1
+    assert _note_state(world, world.acc[a].voice) == "done"
+
+
+async def test_the_question_names_the_owner_of_the_number_before_any_download(
+    world, console,
+) -> None:
+    await _cycle(world)
+    assert {q[:4] for q in console.asked} == {
+        (a.owner, True, "whatsapp.automation", "whatsapp") for a in world.acc.values()}
+    # The first org paid for one download and one transcript before the second question.
+    assert [q[4] for q in console.asked] == [0, 2]
+
+
+async def test_an_organization_that_closes_in_the_middle_stops_at_the_next_note(
+    world, console,
+) -> None:
+    acc = world.acc[world.p.org_a]
+    for _ in range(2):
+        _message(world.p, world.p.org_a, acc.id, acc.chat, kind="voice", body="")
+    console.answers[acc.owner] = [_OPEN, _SHUT]
+    assert (await _cycle(world))["transcribed"] == 2, "one note of each organization"
+    assert _spent(world, world.p.org_a) == ["media", "stt"]
+    states = sorted(r.s for r in _rows(
+        world.p, "SELECT md.transcription_status AS s FROM wa_media md JOIN wa_messages m "
+        "ON m.id = md.message_id WHERE m.account_id = CAST(:a AS uuid)", a=acc.id))
+    assert states == ["done", "pending", "pending"]
+    assert len([q for q in console.asked if q[0] == acc.owner]) == 2
+
+
+async def test_a_cycle_with_no_waiting_note_asks_nothing(world, console) -> None:
+    await _cycle(world)
+    console.asked.clear()
+    await _cycle(world)
+    assert console.asked == []
