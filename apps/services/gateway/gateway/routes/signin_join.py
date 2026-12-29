@@ -54,6 +54,7 @@ from acb_auth.public_mail import domain_of
 from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.db import tenant_session as _tenant_session
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     AddressHeld,
     find_member,
@@ -289,6 +290,9 @@ async def _take_back(org_id: str, email: str, reason: str) -> None:
     try:
         async with _tenant_session(org_id) as db:
             await org_integration_rules(db, org_id, lock="update")
+            # The install lock comes before the member row, as in each admin
+            # writer. The other order can deadlock with an admin act.
+            await _run_as.end_lost_run_as(db, member=email, actor_email=None)
             # Lock the row before its status is read. The promotion of a sign-in
             # takes no lock on the company, and an active member must stay.
             await db.execute(text(

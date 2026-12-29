@@ -36,6 +36,7 @@ from acb_auth.roles import UserContext, UserRole
 from acb_common.db import tenant_session
 from acb_common.settings import get_settings
 from fastapi import HTTPException
+from gateway.package_host.store import _LOCK_SQL
 from gateway.routes import signin as route
 from gateway.routes import signin_join
 from gateway.routes.admin import members
@@ -697,6 +698,28 @@ async def test_a_take_back_waits_for_a_promotion_and_keeps_an_active_member(box)
         await back
     assert box.row(co, who)[:2] == ("active", ["member"])
     assert box.audits(co) == []
+
+
+async def test_a_take_back_takes_the_locks_in_the_order_of_an_admin_act(box) -> None:
+    """An admin act holds the install lock and then writes the member row. The
+    take-back must wait at the first lock, or Postgres ends one of the two."""
+    co = box.company()
+    who = co.person()
+    box.member(co, who, status="invited")
+    async with tenant_engine_scope(box.dsn):
+        with box.ns.admin_engine.connect() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": co.org})
+            c.execute(text(_LOCK_SQL), {"key": f"package_install:{co.org}"})
+            back = asyncio.create_task(signin_join._take_back(co.org, who, "a test"))
+            await asyncio.sleep(1)
+            assert not back.done(), "it waits for the install lock"
+            await asyncio.to_thread(
+                c.execute, text("UPDATE app_user SET updated_at = now() WHERE lower(email) = :e"),
+                {"e": who})
+            c.commit()
+        await back
+    assert box.row(co, who)[0] == "removed"
+    assert [a[1] for a in box.audits(co)] == ["org.domain_join_taken_back"]
 
 
 async def test_a_plus_tag_of_a_person_whom_only_the_console_remembers(box) -> None:
