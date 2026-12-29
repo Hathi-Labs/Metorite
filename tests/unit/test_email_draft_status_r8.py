@@ -3,7 +3,8 @@
 A member starts a reply, saves it and stops. The draft lands in
 ``email_messages`` with the time of the save, so it is the newest row of the
 thread. The mail still waits for the answer. So the draft is no news for the
-Reply Zero backfill, and it is no message for the status question.
+Reply Zero backfill, and it is no message for the status question. The same is true after
+a discard, which moves the row to the trash on Outlook and IMAP.
 
 Against a REAL Postgres, under FORCE RLS, as the non-privileged app role. With
 no ``TENANT_LADDER_DATABASE_URL`` the suite skips, and a skip is not a pass.
@@ -51,7 +52,15 @@ async def _save_draft(box: str, thread: str) -> str:
             subject="Re: s", body="Yes, I approve")
 
 
-async def test_a_saved_draft_keeps_the_thread_in_needs_reply(db) -> None:
+def _trash(db, message_id: str) -> None:
+    """The local write of a discard (``transport.messages.delete_message``)."""
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_messages SET folder = 'trash' "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": message_id})
+
+
+@pytest.mark.parametrize("discard", [False, True])
+async def test_a_saved_draft_keeps_the_thread_in_needs_reply(db, discard) -> None:
     from gateway.routes.email.automation import replyzero
 
     box = _account(db.admin_engine, org=db.org_b, owner=ME)
@@ -62,10 +71,15 @@ async def test_a_saved_draft_keeps_the_thread_in_needs_reply(db) -> None:
         c.execute(text("UPDATE email_thread_status SET approval_ask = true "
                        "WHERE thread_id = :t"), {"t": thread})
     async with _as_member(db, db.org_b):
-        await _save_draft(box, thread)
+        draft = await _save_draft(box, thread)
+        if discard:
+            _trash(db, draft)
         await replyzero._maybe_classify_threads(box)
     row = _row(db, box, thread)
     assert (row.status, row.reason, row.mid) == ("NEEDS_REPLY", "Asks to approve", ask)
+    with db.admin_engine.connect() as c:
+        assert c.execute(text("SELECT approval_ask FROM email_thread_status "
+                              "WHERE thread_id = :t"), {"t": thread}).scalar() is True
 
 
 async def _selected(box: str) -> set[str]:
@@ -94,6 +108,16 @@ async def test_only_a_new_mail_selects_a_thread_with_a_draft(db) -> None:
     _status_row(db, box, names_draft, "NEEDS_REPLY", draft, reason="Set by you",
                 days_ago=2)
     _mail(db, box, only_draft, days_ago=2, folder="drafts")
+    # An old row can name an undated draft, with no date of its own.
+    undated = f"undated-{uuid.uuid4().hex[:8]}"
+    _mail(db, box, undated, days_ago=3)
+    bare = _mail(db, box, undated, days_ago=None, folder="drafts")
+    _status_row(db, box, undated, "NEEDS_REPLY", bare, reason="Asks", days_ago=3)
+    # The send wrote the row with its own time. The sent copy came later, with
+    # an earlier date, and it must be read.
+    sent = f"sent-{uuid.uuid4().hex[:8]}"
+    answered = _mail(db, box, sent, days_ago=3)
+    _status_row(db, box, sent, "AWAITING", answered, reason="Sent", days_ago=1)
     with db.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO email_rules (account_id, name, enabled, created_at, "
@@ -101,13 +125,20 @@ async def test_only_a_new_mail_selects_a_thread_with_a_draft(db) -> None:
             "now() - interval '9 days', CAST(:o AS uuid))"), {"a": box, "o": db.org_b})
     async with _as_member(db, db.org_b):
         assert await _selected(box) == set()
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_thread_status SET last_message_at = NULL "
+                           "WHERE thread_id = :t"), {"t": undated})
         _mail(db, box, names_mail, days_ago=1)
         _mail(db, box, names_draft, days_ago=1)
-        assert await _selected(box) == {names_mail, names_draft}
+        _mail(db, box, undated, days_ago=1)
+        _mail(db, box, sent, days_ago=1.1, folder="sent")
+        assert await _selected(box) == {names_mail, names_draft, undated, sent}
 
 
 @pytest.mark.parametrize("leftover", [True, False])
 async def test_an_archived_thread_still_becomes_fyi(db, leftover) -> None:
+    """A mail came and was archived before the backfill read it. A leftover
+    draft changes nothing."""
     from gateway.routes.email.automation import replyzero
 
     box = _account(db.admin_engine, org=db.org_b, owner=ME)
@@ -123,7 +154,8 @@ async def test_an_archived_thread_still_becomes_fyi(db, leftover) -> None:
     assert (row.status, row.mid) == ("FYI", last)
 
 
-async def test_the_status_question_does_not_read_a_draft(db) -> None:
+@pytest.mark.parametrize("discard", [False, True])
+async def test_the_status_question_does_not_read_a_draft(db, discard) -> None:
     """With the draft in it, the thread reads as answered by the owner."""
     from gateway.routes.email.automation import replyzero
 
@@ -131,7 +163,9 @@ async def test_the_status_question_does_not_read_a_draft(db) -> None:
     thread = f"t-{uuid.uuid4().hex[:8]}"
     ask = _mail(db, box, thread, days_ago=1)
     async with _as_member(db, db.org_b):
-        await _save_draft(box, thread)
+        draft = await _save_draft(box, thread)
+        if discard:
+            _trash(db, draft)
         async with replyzero._tenant_session() as s:
             ctx = await replyzero.build_thread_context(s, box, thread, "me@example.in")
     assert ctx is not None
