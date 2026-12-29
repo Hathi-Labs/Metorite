@@ -188,6 +188,9 @@ SECOND_HANDLES = {
     ("POST", "/keys/revoke", "prefix"): "store.revoke_key matches the customer and the prefix",
     ("GET", "/activity", "cursor"): "a place in the order. The statement still filters each row",
     ("GET", "/activity", "target_id"): "one more condition of store.activity_page, which still filters each row",
+    ("GET", "/admin/usage/calls", "tier"): "one more condition of store.usage_calls_page, which binds each row to the customer",
+    ("GET", "/admin/usage/calls", "model"): "one more condition of store.usage_calls_page, which binds each row to the customer",
+    ("GET", "/admin/usage/calls", "cursor"): "store.usage_calls_page finds the row of the cursor inside the customer only",
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
     ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
@@ -318,24 +321,43 @@ NO_CUSTOMER_IN_IT = {
 }
 
 
+def _only_with_no_filter(fn: ast.AST) -> set[int]:
+    """The nodes that run only when ``held_by`` is None: ``y`` of ``x if held_by else y``,
+    and ``x`` of ``x if held_by is None else y``, also with more conditions by ``and``."""
+    out = set()
+    for e in (n for n in ast.walk(fn) if isinstance(n, ast.IfExp)):
+        tests = e.test.values if isinstance(e.test, ast.BoolOp) and isinstance(e.test.op, ast.And) else [e.test]
+        if ast.unparse(e.test) == "held_by":
+            out |= {id(n) for n in ast.walk(e.orelse)}
+        elif {ast.unparse(t) for t in tests} & {"held_by is None", "not held_by"}:
+            out |= {id(n) for n in ast.walk(e.body)}
+    return out
+
+
+def _takes_conn(call: ast.Call) -> bool:
+    return "conn" in {ast.unparse(a) for a in (*call.args, *(k.value for k in call.keywords))}
+
+
 def _reads_past_the_scope(fn: ast.AST) -> list[str]:
     """Each read of a LIST handler that does not keep to the customers of the person.
 
-    A read is safe with ``held_by=held_by``, or in ``x if held_by else y``, or when it
-    names the tables of our catalog only.
+    A read is safe with ``held_by=held_by`` to a function of ``store``, or when it runs
+    only for a person with all customers, or when it names the tables of our catalog only.
+    ⚠️ ``store`` alone, because :func:`_unfiltered` reads the statements of that file.
     """
     if not any(isinstance(a, ast.Assign) and "held_by" in {ast.unparse(t) for t in a.targets}
                and "_held_by" in {c.func.id for c in _calls(a.value)} for a in ast.walk(fn)):
         return ["it never asks _held_by"]
-    guarded = {id(n) for e in ast.walk(fn) if isinstance(e, ast.IfExp)
-               and "held_by" in {n.id for n in ast.walk(e.test) if isinstance(n, ast.Name)} for n in ast.walk(e)}
+    guarded = _only_with_no_filter(fn)
     bad, bound = [], bool(guarded)
     for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
         direct = ast.unparse(call.func) in {"conn.execute", "conn.scalar", "conn.scalars"}
-        if id(call) in guarded or not (direct or "conn" in {ast.unparse(a) for a in call.args}):
+        if id(call) in guarded or not (direct or _takes_conn(call)):
             continue
         if any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords):
             bound = True
+            if not ast.unparse(call.func).startswith("store."):
+                bad.append(f"line {call.lineno} gives held_by to {ast.unparse(call.func)}, outside store")
         elif direct:
             words = " ".join(n.value for n in ast.walk(call) if isinstance(n, ast.Constant) and isinstance(n.value, str))
             words = re.sub(r"FROM provider_credential\s+WHERE organization_id IS NULL", "", words)  # our own keys
@@ -377,9 +399,21 @@ def test_the_scan_sees_each_read_that_loses_the_filter():
     "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = usage_days.all(conn)",
     "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n conn.execute(text('SELECT 1 FROM usage_event'))",
     "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n conn.execute(_ALL)",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = store.b(conn) if held_by else []",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = [] if held_by is None else store.b(conn)",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = store.b(conn) if held_by is None or x else []",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = store.b(conn=conn)",
+    "held_by = _held_by(conn, staff, 'x')\n b = usage_days.a(conn, held_by=held_by)",
 ])
 def test_the_scan_sees_a_list_with_no_filter(body):
     assert _reads_past_the_scope(ast.parse(f"def f(conn, staff):\n {body}").body[0])
+
+
+def test_the_scan_passes_a_list_with_the_filter():
+    """The other half: a scan that is red for each handler says nothing."""
+    body = ("held_by = _held_by(conn, staff, 'x')\n a = store.a(conn=conn, held_by=held_by)\n"
+            " b = [] if held_by else store.b(conn)\n c = store.c(conn) if x and held_by is None else None")
+    assert _reads_past_the_scope(ast.parse(f"def f(conn, staff):\n {body}").body[0]) == []
 
 
 #: A statement or a call of a list in ``store`` with no filter, and why.
@@ -407,7 +441,7 @@ def _unfiltered(source: str) -> set[tuple[str, str]]:
                 given = [c for c in _calls(call) if c.func.id in filters]
                 if not given or any(ast.unparse(c.args[1]) != "held_by" for c in given):
                     out.add((fn.name, f"statement {ast.unparse(call.args[0])[:60]}"))
-            elif call.args and ast.unparse(call.args[0]) == "conn":
+            elif _takes_conn(call):
                 if not any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords):
                     out.add((fn.name, call.func.id))
     return out
@@ -438,6 +472,7 @@ def a(conn, *, held_by=None):
     conn.execute(text("SELECT count(*) FROM x"))
     conn.execute(text(f"SELECT 2 FROM x WHERE {customers_held_sql('x.o', None)}"))
     more(conn)
+    other(conn=conn)
     more(conn, held_by=held_by)
     conn.execute(_COUNT)
     conn.execute(_TOTAL)
@@ -449,7 +484,7 @@ _PAGE = 50
 """
     assert {name for _, name in _unfiltered(source)} == {
         "statement 'SELECT count(*) FROM x'",
-        'statement f"SELECT 2 FROM x WHERE {customers_held_sql(\'x.o\', None)}"', "more", "_COUNT", "_TOTAL"}
+        'statement f"SELECT 2 FROM x WHERE {customers_held_sql(\'x.o\', None)}"', "more", "other", "_COUNT", "_TOTAL"}
 
 
 def test_the_record_replaces_each_sign_that_postgres_cannot_hold():
