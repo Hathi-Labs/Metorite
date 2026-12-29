@@ -713,10 +713,16 @@ def active_use(
 
 def _people_since(conn: Connection, *, org_id: str, first: date | None, last: date) -> int:
     """The different people from the named rows. For a window that a clean start
-    cuts, because the stored counts are of whole windows."""
+    cuts, because the stored counts are of whole windows.
+
+    ⚠️ A person whom somebody forgot is in the stored counts only. So the figure is
+    never under the busiest day, the same rule as :data:`_KEYS_SQL`.
+    """
     return conn.execute(
         text(
-            "SELECT count(DISTINCT user_identity_id) FROM usage_person_day "
+            "SELECT GREATEST((SELECT count(DISTINCT user_identity_id) FROM usage_person_day "
             "WHERE organization_id = :org AND day BETWEEN :first AND :last "
-            f"AND user_identity_id <> ALL({_STAFF_IDS})"
+            f"AND user_identity_id <> ALL({_STAFF_IDS})), "
+            "(SELECT COALESCE(max(active_1), 0) FROM usage_company_active "
+            "WHERE organization_id = :org AND day BETWEEN :first AND :last))"
         ), {"org": org_id, "first": first, "last": last}).scalar_one()

@@ -501,7 +501,8 @@ not look alike. With the capture off and the push on, `tracking` is `stopped` af
 A count is null when its window has no measured day, and never 0. With some days
 missing it stays a number, and `unmeasuredDays` says how many. The window before is
 null unless each day of both windows is measured. The people of a module are never fewer than on
-its busiest day, because a forgotten person is in the totals only.
+its busiest day, because a forgotten person is in the totals only. The three
+active counts keep the same rule when the start date cuts their window.
 
 The read counts from the start date of the customer (`organization.counts_from`), and
 `older=true` counts the days before it too.
@@ -615,6 +616,12 @@ Each one is off by default. Task 7039 is the dated flip task, 2027-01-29.
 **Each flag stays off for every live customer** (Ishaan, 2026-12-29). Shaurrya
 stays off too. Ishaan gives a yes for each switch, one at a time. The code is
 shared, so it ships on Metorite too, with each flag off.
+
+⚠️ **No switch for a customer on two boxes** (advisory, task 7039). One customer can
+have an `org_placement` on a Metorite box and an `org_app` on the Aroh box. The
+report of a day has no box in it. So the second box replaces the rows of the first
+one, and it can turn a day that is not measured into 0. Look for such a customer
+before each switch. A switch there needs a box in the four tables first.
 
 | Flag | Where | What it opens |
 |---|---|---|
