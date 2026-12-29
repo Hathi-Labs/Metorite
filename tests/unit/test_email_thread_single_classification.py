@@ -126,6 +126,7 @@ def _authority_env(status="REPLY", our_side_last=True, confident=True):
     """Patches for a bare recompute_thread_status run."""
     ctx = SimpleNamespace(thread_id="t1", last_message_id="m9",
                           last_message_at=None, our_side_last=our_side_last,
+                          colleague_last=False,
                           has_external=True, thread_text="thread…")
     return (
         # The thread has a participant outside the member's own mailboxes, so
@@ -190,7 +191,7 @@ _DONE_RULE = {"id": "r-done", "name": "Done", "system_type": "DONE",
 def _resolver_env(status="DONE", target=_DONE_RULE, conversation=True):
     """Patches for a resolver run: gate answer, thread context, LLM, rule."""
     ctx = SimpleNamespace(thread_id="t1", last_message_id="m9",
-                          last_message_at=None, our_side_last=True,
+                          last_message_at=None, our_side_last=True, colleague_last=False,
                           has_external=True, thread_text="thread…")
     return (
         patch.object(_rz, "_thread_is_conversation",

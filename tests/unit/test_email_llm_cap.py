@@ -1101,6 +1101,7 @@ async def test_a_spent_budget_raises_from_the_status_call_and_writes_nothing(
     ctx = SimpleNamespace(
         thread_text="t",
         our_side_last=False,
+        colleague_last=False,
         last_message_id="m1",
         last_message_at=None,
         messages=None,

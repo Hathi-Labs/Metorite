@@ -1691,7 +1691,7 @@ async def _determine_status_of(
         move_keys=move_keys,
         **approval_ask.carry(await approval_ask.read_ask(
             db, account_id, our_side_last=ctx.our_side_last,
-            colleague_last=getattr(ctx, "colleague_last", False))))
+            colleague_last=ctx.colleague_last)))
 
 
 async def _determined_matches(
@@ -2204,7 +2204,7 @@ class ThreadContext:
     value: it is ``now()`` when a pending reply is folded in.
 
     ``colleague_last`` (APR-6, §26.2 item 8) is True when a colleague of the
-    owner sent the last message, and no reply of the owner is pending.
+    owner sent the last message, and the owner did not just reply.
     ``our_side_last`` is then True too, and nothing that reads it changes.
     Only the approval mark reads this field."""
     thread_id: str
@@ -2223,6 +2223,7 @@ async def build_thread_context(
     extra_domains: frozenset[str] | set[str] | None = None,
     pending_reply: tuple[str, str] | None = None,
     self_addresses: frozenset[str] | set[str] | None = None,
+    owner_replied: bool = False,
 ) -> ThreadContext | None:
     """Load a thread and render it for the determiner, once, for every caller.
 
@@ -2237,7 +2238,12 @@ async def build_thread_context(
     ``pending_reply`` is ``(body, subject)`` of a reply the owner JUST sent that
     isn't mirrored into ``email_messages`` yet — it's appended as the final
     ``(you sent)`` message so the determination is accurate immediately (and
-    ``our_side_last`` becomes True). Returns None when the thread has no rows."""
+    ``our_side_last`` becomes True). Returns None when the thread has no rows.
+
+    ``owner_replied`` (APR-6) is the fact of the caller that the owner just
+    sent mail in this thread. A sent mail with no text (HTML only, or only a
+    file) gives no ``pending_reply``, so the text cannot carry that fact. It
+    keeps ``colleague_last`` False, and it changes nothing else."""
     if extra_domains is None:
         extra_domains = await resolve_org_domains(db, account_id)
     if self_addresses is None:
@@ -2271,8 +2277,9 @@ async def build_thread_context(
             f"From: {self_email} (you sent)\n"
             f"Subject: {subject or latest.subject or ''}\n{body[:1500]}")
         our_side_last = True
-    # APR-6: a pending reply is newer than the colleague's mail.
-    colleague_last = scopes[-1] == "internal" and not reply_pending
+    # APR-6: the owner's own reply is newer than the colleague's mail, also
+    # when its text is empty and `reply_pending` is False.
+    colleague_last = scopes[-1] == "internal" and not (owner_replied or reply_pending)
 
     # The thread as facts serves `decide`, in `shadow` and `on` (EM-T5b-1 and
     # EM-T5b-2). In `off` it is not built, so the live path does exactly what
@@ -2393,7 +2400,9 @@ async def read_thread_status(
     ctx = await build_thread_context(
         db, account_id, thread_id, acc_email,
         extra_domains=extra_domains, pending_reply=pending_reply,
-        self_addresses=self_addresses)
+        self_addresses=self_addresses,
+        # Only `_mark_thread_replied` reads with this trigger: the owner sent.
+        owner_replied=trigger == "outbound")
     if ctx is None:
         return None
     facts: dict[str, Any] = {
@@ -2412,7 +2421,7 @@ async def read_thread_status(
         # a colleague can ask the owner for an approval, so ask the mark.
         approval=await approval_ask.read_ask(
             db, account_id, our_side_last=ctx.our_side_last,
-            colleague_last=getattr(ctx, "colleague_last", False)))
+            colleague_last=ctx.colleague_last))
 
 
 async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
