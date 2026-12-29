@@ -27,7 +27,7 @@
 #   bash deploy/gcp/infra.sh report NAME   one fixed read-only report, counts and org ids
 #                                          only (signin_landing, task 6733)
 #   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
-#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
+#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env and the fixed Console settings, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
