@@ -1673,8 +1673,16 @@ async def test_a_purge_in_a_split_leaves_no_0(w, n) -> None:
         if len(w.console.calls) == 2:
             async with tenant_session(w.a) as db:
                 await w.purge_in(db, bo)
+        if len(w.console.calls) == 3:  # A process that is killed here loses nothing.
+            during_call.extend(w.run(w.a, "SELECT day, told FROM usage_push_refused"))
+            raise httpx.ReadTimeout("no answer")
 
+    during_call: list[dict] = []
     w.console.during = during
+    if n == 4:
+        with pytest.raises(usage_push.UsagePushFailed):
+            await w.push()
+        assert during_call == [{"day": TODAY, "told": False}]
     for _ in range(2):
         assert await w.push() is True
         assert w.console.measured == set()

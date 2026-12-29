@@ -625,38 +625,27 @@ def sweep_orphans(conn: Connection) -> int:
 
 #: The people of a module or an act over the period. ⚠️ A person whom somebody
 #: forgot is in the totals only. So the count is never under the busiest day.
-#: ``at_least``: on some day the total has more people than the named rows, our staff
-#: included. A forget did that, so the count over the period can be too low.
+#: ``at_least``: the totals hold more people than the named rows, our staff included. A
+#: forget did that, so the count over the period can be too low. A total of a day is
+#: never under its named rows, so the sum over the days says the same as each day.
 #: ⚠️ A person has one row of a key and day, so ``named`` counts the rows. Only a key of
-#: ``APP_ID_KEYS`` has more, one for each app (a CHECK of 051). A distinct count of each
-#: key took 4 s more for 90 days of 500 people.
-#: ⚠️ ``MATERIALIZED``: on a new table with no statistics, Postgres read the named rows
-#: again for each day and key, and the read did not end in 8 minutes.
+#: ``APP_ID_KEYS`` has more, one for each app (a CHECK of 051).
 _KEYS_SQL = f"""
-WITH named AS MATERIALIZED (
-    SELECT u.day, u.kind, u.key, count(*) AS people FROM usage_person_day u
-    WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
-      AND u.key <> ALL(:app_keys)
-    GROUP BY u.day, u.kind, u.key
-    UNION ALL
-    SELECT u.day, u.kind, u.key, count(DISTINCT u.user_identity_id) FROM usage_person_day u
-    WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
-      AND u.key = ANY(:app_keys)
-    GROUP BY u.day, u.kind, u.key
-)
 SELECT t.kind, t.key, t.count, t.minutes,
        CASE WHEN r.known THEN GREATEST(t.busiest, COALESCE(p.people, 0)) END AS people,
-       r.known AND t.at_least AS at_least
-FROM (SELECT d.kind, d.key, max(d.people) AS busiest, sum(d.count) AS count,
-             sum(d.minutes) AS minutes, bool_or(d.people > COALESCE(n.people, 0)) AS at_least
-      FROM usage_company_day d
-      LEFT JOIN named n USING (day, kind, key)
-      WHERE d.organization_id = :org AND d.day BETWEEN :first AND :last
-      GROUP BY d.kind, d.key) t
-LEFT JOIN (SELECT u.kind, u.key, count(DISTINCT u.user_identity_id) AS people
+       r.known AND t.people_days > COALESCE(p.named, 0) AS at_least
+FROM (SELECT kind, key, max(people) AS busiest, sum(people) AS people_days,
+             sum(count) AS count, sum(minutes) AS minutes
+      FROM usage_company_day
+      WHERE organization_id = :org AND day BETWEEN :first AND :last GROUP BY kind, key) t
+LEFT JOIN (SELECT u.kind, u.key,
+                  count(DISTINCT u.user_identity_id)
+                      FILTER (WHERE u.user_identity_id <> ALL({_STAFF_IDS})) AS people,
+                  count(*) FILTER (WHERE u.key <> ALL(:app_keys))
+                  + count(DISTINCT (u.day, u.user_identity_id))
+                      FILTER (WHERE u.key = ANY(:app_keys)) AS named
            FROM usage_person_day u
            WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
-             AND u.user_identity_id <> ALL({_STAFF_IDS})
            GROUP BY u.kind, u.key) p USING (kind, key)
 CROSS JOIN (SELECT CAST(:first AS date) >= CAST(:today AS date) - interval '{NAMED_LIFE}' AS known) r
 """
@@ -677,8 +666,9 @@ def active_use(
     ⚠️ The window before is there only when each day of both windows is measured. If
     not, the page would show a growth or a fall that did not happen.
 
-    ``at_least`` is true when a forget can make ``people`` too low. A whole window is
-    exact, because its stored count keeps the person.
+    ``at_least`` is true when ``people`` can be too low. A forget does that, but not to a
+    whole window, because its stored count keeps the person. A day of
+    ``usage_refused_day`` does it to each figure: somebody was active and not counted.
 
     The figures of 1, 7 and 30 days always end today. The lists hold *first* to
     *last*. *begins* is the clean start of a customer (task 7048).
@@ -704,6 +694,12 @@ def active_use(
     }
     if report.first is None:
         return out
+    refused = set(conn.execute(
+        text("SELECT day FROM usage_refused_day WHERE organization_id = :org "
+             "AND day BETWEEN :floor AND :now"),
+        {"org": org_id, "floor": floor, "now": now}).scalars())
+    # Of the days that the page asked for, also before the first measured one.
+    refused_here = any(first <= d <= last for d in refused)
     first, last = max(first, report.first), min(last, now)
     measured = set(conn.execute(
         text("SELECT day FROM usage_report WHERE organization_id = :org AND day >= :from"),
@@ -740,6 +736,7 @@ def active_use(
             figure["at_least"] = since_start[1]
         else:
             figure["people"] = people(now, n)
+        figure["at_least"] = figure["at_least"] or bool(window(n) & refused)
         shorter = figure["people"]
         if window(2 * n) <= measured:
             figure["before"] = people(now - timedelta(days=n), n)
@@ -754,14 +751,15 @@ def active_use(
                           "app_keys": sorted(usage_keys.APP_ID_KEYS)}).all()
     total = out["minutes"] = sum(int(k.minutes) for k in keys)
     for k in sorted(keys, key=lambda k: (-k.minutes, -k.count, k.key)):
+        at_least = k.people is not None and (k.at_least or refused_here)
         if k.kind == "module":
             out["modules"].append({
                 "module": k.key, "people": k.people, "minutes": int(k.minutes), "visits": int(k.count),
                 "share": round(int(k.minutes) / total, 4) if total else None,
-                "at_least": k.at_least})
+                "at_least": at_least})
         else:
             out["acts"].append({"act": k.key, "people": k.people, "count": int(k.count),
-                                "at_least": k.at_least})
+                                "at_least": at_least})
     return out
 
 

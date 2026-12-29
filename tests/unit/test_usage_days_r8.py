@@ -1325,6 +1325,36 @@ def test_a_count_says_when_a_deleted_person_can_be_missing(eng, box, read, event
     assert acts == {"app_made": gone, "workflow_made": False}
 
 
+@pytest.mark.parametrize(("back", "low", "here"), [
+    # The windows of 1, 7 and 30 days, and the period of 7 days.
+    (0, [True, True, True], True), (3, [False, True, True], True),
+    (10, [False, False, True], False), (34, [False, False, False], False),
+])
+def test_a_refused_day_makes_each_count_of_it_at_least(box, read, back, low, here):
+    """The Console refused somebody on a day, so that person is in no total. The totals
+    equal the named rows, and still a person is missing."""
+    one, other = box.org(), box.org()
+    who = one.member()
+    box.report(one, range(12))
+    box.push(one, {who: [module(), act()]})
+    box.push(other, {other.member(): [module(), act()]})
+    _not_measured(box, one, TODAY - timedelta(days=back))
+    windows, modules, acts = _at_least(read(one, days=7))
+    assert (windows, modules, acts) == (low, {"crm": here}, {"app_made": here})
+    assert _at_least(read(other)) == ([False] * 3, {"crm": False}, {"app_made": False})
+
+
+def test_a_refused_day_before_the_start_date_counts_only_with_the_older_records(eng, box, read):
+    one = box.org()
+    who = one.member()
+    box.report(one, range(12))
+    box.push(one, {who: [module()]})
+    _not_measured(box, one, TODAY - timedelta(days=5))
+    _start(eng, one, 3)
+    assert _at_least(read(one)) == ([False] * 3, {"crm": False}, {})
+    assert _at_least(read(one, older=True)) == ([False, True, True], {"crm": True}, {})
+
+
 def test_two_apps_of_one_person_do_not_hide_a_deleted_person(box, read):
     """A key with an app has one row for each app, so the rows are not the people."""
     one = box.org()
@@ -1344,10 +1374,13 @@ def test_a_day_before_the_named_rows_has_no_count_and_no_at_least(eng, box, read
 
     one = box.org()
     box.push(one, {one.member(): [module()]})
+    _not_measured(box, one)
     old = date(2025, 3, 3)
     _age(eng, one, old)
     with eng.begin() as conn:
         conn.execute(text("INSERT INTO usage_report VALUES (:o, :d, now())"), {"o": one.id, "d": old})
+        conn.execute(text("UPDATE usage_refused_day SET day = :d WHERE organization_id = :o"),
+                     {"o": one.id, "d": old})
     main._sweep_usage_days_once()
     [got] = read(one, **{"from": "2025-01-01", "to": "2025-12-01"})["modules"]
     assert not one.held() and (got["people"], got["at_least"]) == (None, False)

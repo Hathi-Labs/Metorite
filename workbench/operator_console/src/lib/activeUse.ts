@@ -29,7 +29,7 @@ export type ActiveUse = {
    *  period. `before` is the window before it, or null when a day of one of
    *  the two windows has no report. `unmeasured` is the days of the window from
    *  `since` to today with no report, also today before its first one.
-   *  `atLeast`: a deleted person can be missing, so say "At least 12 people". */
+   *  `atLeast`: a person can be missing in the count, so say "At least 12 people". */
   active: { days: number; people: Known; before: Known; unmeasured: Known; atLeast: boolean }[];
   /** Each day of the period from `since`. 0 is a day with nobody, and null is a day
    *  with no report. 🔴 Never draw null as 0. */

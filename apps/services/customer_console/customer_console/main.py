@@ -17103,7 +17103,8 @@ class ActivePeople(BaseModel):
     #: The days of this window from ``since`` to today with no report. None: no
     #: day is measured.
     unmeasured: int | None
-    #: A deleted person can be missing in ``people``. It never says who or how many.
+    #: A deleted or a refused person can be missing in ``people``. It never says who or
+    #: how many.
     at_least: bool
 
 

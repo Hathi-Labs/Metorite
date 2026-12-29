@@ -572,7 +572,7 @@ counts in their windows. So a day with no push has its counts.
 **The size of a push.** Measured on 2026-12-29 on a real Postgres, with 500 people
 of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
 2,268,000 named rows. The box waits 10 s. The read of the tab for 90 days
-of 500 such people takes 3.2 s, and `at_least` is 1.8 s of that.
+of 500 such people takes 2.8 s, and of 50 people 0.4 s.
 
 **A push never slows an AI call.** Each AI call takes the row of the customer `FOR
 UPDATE`. So a push holds no lock on that row, and the five tables have no foreign
@@ -602,7 +602,7 @@ empty an old day. A repaired person with no rows also leaves the day null.
 | `days` | The active people of each day of the period. Null when the day is not measured |
 | `minutes`, `modules` | All minutes. For each module: people, minutes, visits, share |
 | `acts` | For each act: people and count |
-| `at_least` | On each entry of `active`, `modules` and `acts`. True when `people` can be too low, because a person was deleted. On some day the stored total has more people than the named rows, our staff included. A whole window of `active` is exact, so it is false there. It never says who or how many |
+| `at_least` | On each entry of `active`, `modules` and `acts`. True when `people` can be too low, for one of two reasons. A person was deleted: the stored totals have more people than the named rows, our staff included. That leaves a whole window of `active` exact. Or the days hold one of `usage_refused_day`: somebody was active and not counted. That one stays, also after a repair. False when `people` is null. It never says who or how many |
 
 A count is null when its window has no measured day, and never 0. With some days
 missing it stays a number, and `unmeasuredDays` says how many. The window before is
