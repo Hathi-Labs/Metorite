@@ -764,6 +764,31 @@ NOTICE_REASON_WORDS: dict[str, str] = {
 }
 
 
+#: The most characters of the sender in the title of a notice.
+NOTICE_WHO_CHARS = 40
+#: Each double quote of a sender or a subject becomes a single one, so the text
+#: of a stranger cannot end its own quotation.
+_ONE_QUOTE = str.maketrans(dict.fromkeys("\"\u201c\u201d\u201e\u201f\uff02", "'"))
+
+
+def _quotable(value: Any) -> str:
+    """A text of the mail on one line, with no double quote in it."""
+    return " ".join(str(value or "").split()).translate(_ONE_QUOTE)
+
+
+def _notice_title(who: Any, subject: str) -> str:
+    """``Mail from {who}: "{subject}"``, or ``Mail: "{subject}"``.
+
+    The subject is the text of a stranger. ``reach/plan.line`` gives the title
+    as the line of the brief, and a tap on that line in the chat sends it as the
+    member's own message. So the title says that it quotes a mail."""
+    sender = _quotable(who)
+    if len(sender) > NOTICE_WHO_CHARS:
+        sender = sender[:NOTICE_WHO_CHARS - 1].rstrip() + "\u2026"
+    return f'Mail from {sender}: "{_quotable(subject)}"' if sender else (
+        f'Mail: "{_quotable(subject)}"')
+
+
 def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:
     """``email_notify``, from one row of ``notify_card.open_notices``."""
     account_id, message_id = str(row["account_id"]), str(row["message_id"])
@@ -774,7 +799,8 @@ def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:
     ends = min(t for t in (_instant(row["received_at"]), _instant(row.get("asked_at"))) if t)
     return Signal(
         signal_id=f"email:{account_id}:{thread_id}", app="email", kind="email_notify",
-        entity={"type": "thread", "id": thread_id, "label": subject}, title=subject,
+        entity={"type": "thread", "id": thread_id, "label": subject},
+        title=_notice_title(row.get("who"), subject),
         facts={"who": str(row.get("who") or "").strip() or None, "waiting_since": came,
                "account": account_id, "message_id": message_id,
                "notify": row["answer"], "notify_reason": row["reason"]},
@@ -1701,12 +1727,9 @@ def _notice_reason(facts: dict[str, Any]) -> str:
 
 
 def _notice_line(facts: dict[str, Any], at: Any, tz: ZoneInfo, today: date) -> str:
-    """The why line of ``email_notify`` (WN-5): the reason, then the sender
-    and the time. The sender is the one text from the mail, as in the source
-    line of the other mail cards."""
-    who = facts.get("who")
-    when = f"{_when(at, tz, today)} at {_clock(at, tz)}"
-    return f"{_notice_reason(facts)} " + (f"{who} wrote {when}." if who else f"It came {when}.")
+    """The why line of ``email_notify`` (WN-5): the reason, then the time. It
+    holds no text of the mail. The title names the sender."""
+    return f"{_notice_reason(facts)} It came {_when(at, tz, today)} at {_clock(at, tz)}."
 
 
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,

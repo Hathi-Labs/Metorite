@@ -570,7 +570,7 @@ catalogue in the PR that promotes Notes (H-21). Its link is
 | `reply_drafted` | `needs_reply` and a draft in `email_ai_drafts` (card B) | Template, plus the promise when the email app holds one for the thread | The full draft and its attachments. For a thread of 6 messages or more, the gist above it | "Review and send" (B), "Edit draft" | The draft is the email app's. The gist is a text composition (MD-6c) | MD-4 |
 | `promise_due` | A promise I made in sent mail falls due (card B's "You said you would send it by Friday") | Template from the promise | — | Done (A), Open thread | **None in My Day.** The email app's own detector found the promise and filed it as a task (`capture_email.py:1007`, `:1176`). The provider reads the open ones through `digest.promise_tasks`, which reads only a commitment task (§5.9 rule 10.1) | MD-3d, built |
 | `no_answer` | A mail I sent has waited longer than the mailbox's follow-up wait, 3 business days by default, and less than 30 days | Template | — | "Follow up" (opens the thread), Snooze | None. It reads the email app's AWAITING threads through `digest.awaiting_threads` | MD-3d, built |
-| `email_notify` | A mail in my OWN mailbox got the answer `now` or `brief` from the notice question, and it still waits (`email_app_master_plan.md` §28.9) | Template from the fixed reason: "Money is at risk. Dana Fox wrote today at 09:12." | — | Open thread | None in My Day. The email app asked `decide` when the mail came | WN-5 PR 2. Source `email_notify`. Built dark on a branch, 2026-12-29 |
+| `email_notify` | A mail in my OWN mailbox got the answer `now` or `brief` from the notice question, and it still waits (`email_app_master_plan.md` §28.9) | Template from the fixed reason: "Money is at risk. It came today at 09:12." The title quotes the mail: `Mail from Dana Fox: "The payment failed"` | — | Open thread | None in My Day. The email app asked `decide` when the mail came | WN-5 PR 2. Source `email_notify`. Built dark on a branch, 2026-12-29 |
 
 **The gist of a long thread is not a card.** It is part of the body of the
 thread's one card (§4.5).
@@ -792,7 +792,7 @@ needs kind still starts above it.
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
-| `email_notify` | 42 (WN-5, below `needs_reply`, so that kind leads the card of the same thread) |
+| `email_notify` | 42 (WN-5, below `needs_reply`, so that kind leads the card of the same thread). The answer `now` adds 8 to the weight |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -1058,7 +1058,7 @@ slice gives these facts and no others:
 | `absent_on_due` | `absence_day`, the local date |
 | `promise_due` | `due_at` |
 | `no_answer` | `waiting_since`, `who` |
-| `email_notify` | `notify_reason`, `who` and the time of the mail. `notify` sets the group |
+| `email_notify` | `notify_reason` and the time of the mail. `notify` sets the group and the weight |
 | `crm_followup_due` | `due_at`, `subject`, and `all_day` for a task |
 | `deal_quiet` | `stage`, `stage_days`, `stage_limit` |
 | `deal_close_passed` | `due_at` |

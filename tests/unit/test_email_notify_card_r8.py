@@ -304,9 +304,9 @@ def test_the_statement_walks_an_index_of_the_mailbox(world) -> None:
         try:
             c.execute(text(
                 "INSERT INTO email_messages (account_id, provider_message_id, thread_id, folder, "
-                "from_address, subject, received_at, is_read, organization_id) "
+                "from_address, to_addresses, subject, received_at, is_read, organization_id) "
                 "SELECT CAST(:a AS uuid), 'pm-x-' || i, 'tx-' || i, 'inbox', "
-                "'{\"email\": \"x@client.example\"}', 'x', now() - i * interval '10 minutes', "
+                "'{\"email\": \"x@client.example\"}', '[]', 'x', now() - i * interval '10 minutes', "
                 "i % 3 > 0, CAST(:o AS uuid) FROM generate_series(1, 6000) i"),
                 {"a": box.acc, "o": box.org})
             c.execute(text("ANALYZE email_messages"))

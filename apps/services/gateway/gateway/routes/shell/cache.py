@@ -88,7 +88,9 @@ COUNTDOWN_WHY_KEYS = frozenset({"starts_in", "record_late", "email_notify"})
 #: A folded kind that adds a countdown clause to the why line of its card
 #: ("Its block starts in 20 min."). Item 3 names only the why keys, and a
 #: folded ``block_soon`` counts down too.
-COUNTDOWN_FOLDED = frozenset({"block_soon"})
+#: WN-5: ``email_notify`` too, because its clause must go when the member read
+#: the mail, also while ``needs_reply`` leads the card.
+COUNTDOWN_FOLDED = frozenset({"block_soon", "email_notify"})
 #: Seconds the read waits for Redis. Past it, the read runs the providers.
 READ_TIMEOUT_S = 0.25
 #: Seconds the store waits for Redis. Past it, the answer is served unstored.

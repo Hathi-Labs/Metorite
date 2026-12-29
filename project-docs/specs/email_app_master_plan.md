@@ -28378,7 +28378,7 @@ A separate mailbox stays out too (D-EM-30).
 | The mail is 24 hours old | `notify_card.MAX_AGE`, from the mail time and from the ask time |
 | The sender is cold | `email_cold_senders` holds the sender as `AI_LABELED_COLD` |
 
-The read cache of My Day keeps this card for 60 seconds at most. No event says that the owner read a mail.
+No event says that the owner read a mail. So the read cache of My Day keeps an answer with this card for 60 seconds at most. The same limit holds when `needs_reply` leads the card. An open page shows the change at its next read.
 
 ⚠️ The model of the thread status can also write `DONE`. Then a mail with the answer `now` shows no card. Count these rows in `shadow` before the flip.
 
@@ -28386,9 +28386,13 @@ The read cache of My Day keeps this card for 60 seconds at most. No event says t
 
 A dismissed card stays away for the same mail, and a new mail in the thread brings it back.
 
-**The words.** `NOTICE_REASON_WORDS` in `feed.py` maps each reason key to one fixed sentence. The card also shows the subject and the sender, as the other mail cards do. It shows no text of the body and no text of a model.
+⚠️ **A known limit.** The owner dismisses a card that `needs_reply` leads, for the newest mail of the thread. Then the needs source fails for one read. An older open `now` mail of the thread gives a card of its own, with other state facts. So the thread can come back until the next good read.
 
-**The place.** `now` is in the group Now, and `brief` is in Needs you. The source gives 15 cards at most, and `now` comes first.
+**The words.** `NOTICE_REASON_WORDS` in `feed.py` maps each reason key to one fixed sentence. The title is `Mail from Dana Fox: "The payment failed"`. It shows no text of the body and no text of a model.
+
+**The subject is the text of a stranger.** The title is also the line of the brief, and a tap on that line in the chat sends it as the owner's own message. So the title says that it quotes a mail. Code puts the sender and the subject on one line, and it changes each double quote in them to a single quote. It cuts the sender at 40 characters.
+
+**The place.** `now` is in the group Now, and `brief` is in Needs you. The source gives 15 cards at most, and it reads the `now` mails before the `brief` mails. My Day shows 15 email cards at most, with the highest score first. A `now` notice adds 8 to its base (`feed_rank.NOTICE_WEIGHT`). So its score is 50, and a plain `needs_reply` of 47 never cuts it. A `brief` notice stays at 42, so 15 threads that wait for a reply can cut it. With an approval mark on the same card, the larger of the two weights counts.
 
 **The class.** `reach/classes.py` holds one row: `email_notify` is `brief`. The answer is in `facts.notify`, and the reason is in `facts.notify_reason`. Reach alone decides the time and the channel. With this row, a `now` answer interrupts nobody. The step to an alert for `now` belongs to `proactive_reach.md`.
 
