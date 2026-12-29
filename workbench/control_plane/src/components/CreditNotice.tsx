@@ -53,7 +53,7 @@ export default function CreditNotice() {
   useEffect(() => {
     if (!admin) return;
     let live = true;
-    let again = false;
+    let again = true; // until one read says that the limit is off
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
       try {
@@ -68,7 +68,7 @@ export default function CreditNotice() {
       } catch {
         // A notice that cannot load is no news. The page stays as it is.
       }
-      // A failed read does not end the reads of a company with the limit on.
+      // A failed read does not end the reads.
       clearTimeout(timer);
       if (live && again) timer = setTimeout(() => void read(), AGAIN_MS);
     };
