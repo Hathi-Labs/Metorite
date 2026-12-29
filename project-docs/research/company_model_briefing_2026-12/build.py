@@ -1,5 +1,7 @@
 """Builds index.html, the management briefing. Run: python build.py"""
-import pathlib, re
+import pathlib
+import re
+
 here = pathlib.Path(__file__).resolve().parent
 logo = (here.parents[2] / "brand" / "aroh-logo.svg").read_text(encoding="utf-8")
 logo = re.sub(r"<\?xml.*?\?>", "", logo)
@@ -31,7 +33,7 @@ def slide(html, notes, cls=""):
 slide(f'''<div class="logo">{logo}</div>
 <h1>Aroh learns how a company works, and speaks up before a problem grows</h1>
 <p class="sub">The company model and proactive intelligence</p>
-<p class="foot">Management briefing · 29 December 2026</p>''',
+<p class="foot">Management briefing · 29 December 2026 · This is the plan. Slide 12 shows what exists today.</p>''',
 "Two ideas in this talk. First, the company model: Aroh's picture of how a company works. Technical people call it an ontology. Second, what that picture makes possible: Aroh tells the right person about a risk or an opportunity before they ask.", "title")
 
 slide('''<h2>Each system knows one fact. No system sees the risk.</h2>
@@ -64,8 +66,8 @@ slide('''<h2>Aroh drafts the map, your people correct it, then Aroh watches</h2>
 <li><h3>Approve</h3><p>A named person approves each part. Nothing changes in silence.</p></li>
 <li><h3>Watch</h3><p>Aroh follows the links, and tells the right person what it finds.</p></li>
 </ol>
-<p class="big">When the company changes, Aroh sees it in the data and asks. The map stays current.</p>''',
-"The important point is that nobody starts from a blank page. Aroh brings a draft. People are much better at correcting a draft than at describing their work from nothing. And because Aroh re-reads the data, the map does not go stale like a process document.")
+<p class="big">When the company changes, Aroh sees it in the data and asks, so the map keeps up.</p>''',
+"The important point is that nobody starts from a blank page. Aroh brings a draft. People are much better at correcting a draft than at describing their work from nothing. And because Aroh re-reads the data each week, it can ask when something no longer fits.")
 
 slide('''<h2>The people who do the work teach it, a few minutes at a time</h2>
 <div class="two"><div class="card q">
@@ -82,14 +84,14 @@ slide('''<h2>The people who do the work teach it, a few minutes at a time</h2>
 <li><b>No question rates a person.</b> It asks how work flows.</li>
 </ul></div></div>
 <p class="ex">Example screen and figures</p>''',
-"This is what makes our approach different. Large vendors build this kind of model with data teams or consultants. In our research we found none that builds it by interviewing the people who do the work, and then checks the answers against the data.")
+"This is what makes our approach different. Large vendors build this kind of model from data, from reports or with consultants. In our research we found no large vendor that builds it by interviewing the people who do the work. Two young companies interview people, but they produce reports and process maps, not a working model.")
 
 slide('''<h2>Each role gets answers that used to need three phone calls</h2>
 <table><thead><tr><th>Role</th><th>What they can ask</th><th>What changes for them</th></tr></thead><tbody>
 <tr><td>Owner</td><td>Which risks can cost us the most this week?</td><td>Sees the whole company, not one report at a time</td></tr>
 <tr><td>Sales</td><td>Which of my orders will ship late?</td><td>Calls the customer before the customer calls</td></tr>
 <tr><td>Purchasing</td><td>Which late deliveries hold up customer orders?</td><td>Chases the ones that matter first</td></tr>
-<tr><td>Stores</td><td>What runs out before the next delivery?</td><td>Orders in time, with less stock kept “just in case”</td></tr>
+<tr><td>Stores</td><td>What runs out before the next delivery?</td><td>Orders before the shelf is empty</td></tr>
 <tr><td>Service</td><td>Which product version gets the most complaints?</td><td>Fixes the cause, not only the ticket</td></tr>
 <tr><td>Finance</td><td>Who owes us money and is about to buy again?</td><td>Collects at the right moment</td></tr>
 </tbody></table>''',
@@ -105,10 +107,10 @@ slide('''<h2>One late delivery becomes one clear warning</h2>
 </ol>
 <div class="finding"><p class="who">To the person who owns the Meridian order</p>
 <p class="qq">The Meridian order will probably miss 14&nbsp;January. The motors are 9&nbsp;days late.</p>
-<p>Aroh drafted a note to the customer, and a message to the supplier. <b>You decide what to send.</b></p></div>
+<p>Aroh shows each step behind this warning, so you can check it. <b>You decide what to do.</b></p></div>
 <p class="big">One message for one cause, to the person who can act. It is not five alerts to everyone.</p>
 <p class="ex">Example figures and names</p>''',
-"This is the same example as the start, now joined. Aroh walks the map from the supplier to the customer. If the late delivery touches three customer orders, each order owner gets one message about their own order. Aroh prepares the next step, and the person decides.")
+"This is the same example as the start, now joined. Aroh walks the map from the supplier to the customer. If the late delivery touches three customer orders, each order owner gets one message about their own order. Aroh shows the proof, and the person decides. This warning comes in the sixth stage of the plan.")
 
 slide('''<h2>The warning finds the person, and it does not get lost</h2>
 <div class="screens">
@@ -116,10 +118,10 @@ slide('''<h2>The warning finds the person, and it does not get lost</h2>
 <div class="arr">→</div>
 <figure><div class="pane"><h4>My Day · Needs you</h4><div class="it on"><b>Meridian order at risk</b><p>Motors 9 days late</p></div><div class="it"><b>Approve a purchase</b><p>Asked by Ravi</p></div><div class="it"><b>Reply to Kaveri Motors</b><p>Draft ready</p></div></div><figcaption><b>My Day</b> keeps it until it is done</figcaption></figure>
 <div class="arr">→</div>
-<figure><div class="pane chat"><h4>Meridian order at risk</h4><p class="m">The motors come 9 days late. We have 12 and need 40.</p><p class="m me">Can we split the delivery?</p><p class="m">Yes. The 12 in stock cover the first units. I drafted a note for you.</p><div class="btns"><span class="b p">Review the note</span></div></div><figcaption><b>A chat</b> about this one item</figcaption></figure>
+<figure><div class="pane chat"><h4>Meridian order at risk</h4><p class="m">The motors come 9 days late. We have 12 and need 40.</p><p class="m me">Can we split the delivery?</p><p class="m">The 12 in stock can cover the first units. Here is the order, with the supplier's date.</p><div class="btns"><span class="b p">Open the order</span></div></div><figcaption><b>A chat</b> about this one item</figcaption></figure>
 </div>
 <p class="big">Miss the notification or close the chat, and the item still waits in My Day.</p>
-<p class="ex">Example screens. This part is approved, and we build it first.</p>''',
+<p class="ex">Example screens. We build this path first. Warnings like this one come in a later stage.</p>''',
 "Most alert systems fail here: you miss the message and it is gone. In Aroh the item has one home, My Day. The notification and the chat are two doors to it. Open it tomorrow, and the same conversation continues.")
 
 slide('''<h2>The first ten things Aroh will watch for in a manufacturer</h2>
@@ -128,12 +130,12 @@ slide('''<h2>The first ten things Aroh will watch for in a manufacturer</h2>
 <div><h3 class="o">Opportunities</h3><ul>
 <li>A customer is due to order again</li><li>A warranty or service contract is about to end</li><li>A customer's machine is ready for an upgrade</li></ul>
 <p class="note">Companies can add their own. Any question that a person asks often can become something that Aroh watches.</p></div></div>''',
-"The customer slipping away is first on our list. It joins three weak signs: an overdue invoice, open service tickets and a deal that went quiet. Each sign alone means little. Together they are worth a phone call.")
+"We build the slipping customer first. It joins three weak signs: an overdue invoice, open service tickets and a deal that went quiet. Each sign alone means little. Together they are worth a phone call.")
 
 slide('''<h2>The goal: a company that sees what is coming</h2>
 <div class="lev">
 <div class="l1"><h3>It answers</h3><p class="qq">“Which orders need the part that is short?”</p><p>One answer across departments, and it shows how it got there.</p></div>
-<div class="l2"><h3>It warns</h3><p class="qq">“This late delivery puts two customer orders at risk.”</p><p>It speaks first, to the person who can act, with the next step prepared.</p></div>
+<div class="l2"><h3>It warns</h3><p class="qq">“This late delivery puts two customer orders at risk.”</p><p>It speaks first, to the person who can act, and it shows the proof.</p></div>
 <div class="l3"><h3>It forecasts</h3><p class="qq">“At this rate, motors run out in 11 days. Delivery takes 20.”</p><p>Each forecast shows how often forecasts of its kind were right.</p></div>
 </div>
 <p class="big">Aroh always says how sure it is: a known fact, a pattern, or a forecast.</p>
@@ -144,9 +146,9 @@ slide('''<h2>People stay in control</h2>
 <div class="trust">
 <div><h3>A person approves the map</h3><p>Aroh proposes. A named person approves each part.</p></div>
 <div><h3>A person sends the message</h3><p>Nothing goes to a customer or supplier until someone approves it.</p></div>
-<div><h3>You see only what you may see</h3><p>A warning goes only to a person who can open the records behind it.</p></div>
+<div><h3>You see only what you may see</h3><p>A warning goes only to a person who can open its records. At first, only the admin who connected the books sees figures from them.</p></div>
 <div><h3>Each company stays separate</h3><p>What Aroh learns in one company never reaches another.</p></div>
-<div><h3>It does not nag</h3><p>At most three interruptions a day, with quiet hours. The rest waits in My Day.</p></div>
+<div><h3>It does not nag</h3><p>Three interruptions a day, with quiet hours. Only one urgent item and your own reminders can add to that.</p></div>
 <div><h3>It learns what is useful</h3><p>People mark a warning as useful or not. Aroh proposes to stop the ones nobody uses.</p></div>
 </div>''',
 "If somebody asks about AI making decisions: it does not. It prepares, and people decide. If somebody asks about privacy: a warning never shows a person a record that they could not open themselves.")
@@ -167,7 +169,7 @@ slide('''<h2>We build it in stages, and each stage ends in something you can use
 
 slide('''<h2>What we need from you</h2>
 <div class="asks">
-<div><h3>A name for each area</h3><p>Sales, purchasing, stores, production, design, service and finance. This person teaches Aroh and approves the map of that area.</p></div>
+<div><h3>A name for each area</h3><p>Sales, purchasing, stores, production, design, service and finance. This person teaches Aroh and approves that area. Finance starts with the admin who connected the books.</p></div>
 <div><h3>Access to the systems</h3><p>The books, the CRM, and the places where purchase orders, stock and parts lists live today.</p></div>
 <div><h3>Your first three questions</h3><p>The questions that you wish the company could answer today. They become the test that the system must pass.</p></div>
 <div><h3>The next industry</h3><p>Manufacturers come first. Which should follow: distribution or service companies?</p></div>
