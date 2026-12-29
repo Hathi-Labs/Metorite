@@ -36,7 +36,8 @@ Without the database every R8 test SKIPS. A skip is not a pass.
   ``test_a_machine_that_comes_back_gets_a_stop``.
 * K9. ``S`` :func:`restart_silent_job` drops :data:`_LOCK_LAST_ORDER_SQL`.
   ``test_a_sync_that_reports_the_job_first_refuses_the_press``.
-* K10. A second statement stores ``lost``. ``TestOneWriter``.
+* K10. A second statement stores ``lost``. ``test_forge_silent_writer.py``, which
+  reads the source and needs no database.
 * K11. A route drops ``_GATES``. ``test_the_flag_off_is_404``.
 """
 
@@ -46,7 +47,6 @@ import asyncio
 import contextlib
 import json
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -87,7 +87,6 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 
 CAROL_B = "forge4c-carol@answer.test"
-GATEWAY = Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway"
 READ = "/projects/agent-seats/silent-jobs"
 SECRET = "Yes, drop the blue table."
 
