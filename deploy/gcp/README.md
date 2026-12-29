@@ -853,7 +853,8 @@ key in the older folder too.
 1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` ONCE. It takes
    back the whole release, not only the routes.
 2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It must show
-   `MAPS_ROUTE_ORGS off`. If not, use the steps below.
+   `MAPS_ROUTE_ORGS off`, or no such line. Both mean off. If it shows `all`, use
+   the steps below.
 3. Disable the secret at once (step 1 below). Without that, the next boot or
    release turns the routes on again.
 
