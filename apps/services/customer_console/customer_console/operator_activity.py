@@ -126,9 +126,13 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "catalog.vision_try",
     "credits.starter",  # a part of `org.provision`
     "credits.starter_skipped",
+    "operator.code_limited",
+    "operator.code_send_failed",
+    "operator.code_sent",
     "operator.elevate",
     "operator.elevate_close",
     "operator.signin",
+    "operator.signin_refused",
     "operator.signout",
     # The steps of a ticket (OPC-ID-6). A rename and a purge write their own row.
     "org.act_asked",

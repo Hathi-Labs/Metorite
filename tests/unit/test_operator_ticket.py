@@ -397,7 +397,7 @@ class TestTheRedeem:
         assert _why(_redeem(client, key, r["ticket"], org)) == "ticket_closed"
         box = _box(db)
         with db.begin() as conn:
-            assert not store.operator_ticket_use(conn, r["record"], deployment_id=box)
+            assert not store.act_ticket_use(conn, r["record"], deployment_id=box)
 
     @pytest.mark.parametrize("change, why", [
         ("status = 'deactivated'", "ticket_operator_not_active"),
@@ -595,14 +595,14 @@ class TestTheRecord:
         with db.begin() as conn:
             conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
                          {"o": org["id"]})
-        real, reached, go_on = store.operator_ticket_close, threading.Event(), threading.Event()
+        real, reached, go_on = store.act_ticket_close, threading.Event(), threading.Event()
 
         def slow(conn, *args, **kwargs):
             reached.set()
             go_on.wait(20)
             return real(conn, *args, **kwargs)
 
-        monkeypatch.setattr(store, "operator_ticket_close", slow)
+        monkeypatch.setattr(store, "act_ticket_close", slow)
         quiet = TestClient(app, raise_server_exceptions=False)
         with ThreadPoolExecutor(2) as pool:
             close = pool.submit(quiet.post, "/orgs/tickets/close", headers=ada["auth"],
