@@ -1328,18 +1328,37 @@ the exception, because they belong to the link of one phone.
 | Setting | Values | Store | Chat tool | Slice |
 |---|---|---|---|---|
 | WhatsApp nudges | Yes or no. No until the member says yes | `whatsapp_member_links.opted_in_at`, `stopped_at` | `reach_set_preferences` | WN-1, tool in WN-3 |
-| What may reach me | For each kind group: WhatsApp, app, both or neither. The default is the one main channel of §8.3 | `reach_prefs.channels` | `reach_set_preferences` | WN-2, WN-3 |
-| Daily limit | 0 to 6. The default is 3 (D103.3) | `reach_prefs.cap` | `reach_set_preferences` | WN-2, WN-3 |
+| What may reach me | For each of the 8 kind groups: `whatsapp`, `app`, `both` or `none`. With no choice, each channel follows its own rules, as before | `reach_prefs.channels` | `reach_set_preferences` | WN-2, WN-3 |
+| Daily limit | 0 to 6, for each channel alone. The default is `REACH_DAILY_CAP`, which is 3 (D103.3) | `reach_prefs.cap` | `reach_set_preferences` | WN-2, WN-3 |
 | Quiet hours | From and to. The default follows `work_schedule` | `reach_prefs.quiet` | `reach_set_preferences` | WN-2, WN-3 |
-| Morning brief | On or off (§14) | `reach_prefs` | `reach_set_preferences` | WN-2, WN-3 |
-| Day-end note | On or off (§14) | `reach_prefs` | `reach_set_preferences` | WN-2, WN-3 |
+| Morning brief | On or off (§14) | `reach_prefs.brief` | `reach_set_preferences` | WN-2, WN-3 |
+| Day-end note | On or off (§14). No code sends this note today, so it has no setting | None | None | With its sender |
 | Brief time | A local time. The default follows `work_schedule` | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
 | Pause | §19.4 | `reach_prefs.paused_until` | The tool of NDG-6 | NDG-6 (task 7008) |
-| Hide details | On or off. The default is off (Q2) | `reach_prefs.hide_details` | `reach_set_preferences` | WN-2, WN-3 |
-| My number | Link, change or remove. No route removes a link today, and WN-2 adds it | `whatsapp_member_links` | None. The member does it in the app | WN-2, WN-3 |
+| Hide details | On or off. The default is off (Q2) | `reach_prefs.hide` | `reach_set_preferences` | WN-2, WN-3 |
+| My number | Link, change or remove. `DELETE /me/whatsapp-link/{link_id}` removes the member's own link | `whatsapp_member_links` | None. The member does it in the app | WN-2, WN-3 |
 
 `reach_get_preferences` reads all of them. WN-3 builds the two tools, so their
 names are plans until then. A null reads as the default.
+
+**As built (WN-2, task 7153, dark).** `reach/settings.py` gives each key its
+meaning, and `reach/prefs.py` stays the one reader and writer.
+`GET` and `PUT /reach/settings` serve the signed-in member only.
+
+- **`REACH_SETTINGS_ORGS`** gates the write, the read of the pane and the "seen"
+  rule. It is empty. A stored setting still binds after a flip back, so a
+  rollback never shows a subject line that the member hid.
+- **The app** means a web push. My Day and the bell always show the item, so
+  `none` loses nothing.
+- **No setting gives consent.** A choice of WhatsApp only takes a channel away.
+  The yes of §20.3 still decides.
+- **What the member asked for** is not bound: a reminder, and "Tell me on
+  WhatsApp".
+- **A failed read sends nothing.** The next tick tries again.
+- **An item that the member already saw** sends no interrupt. This rule does not
+  apply to the morning brief.
+- **Fence (R7):** `test_reach_settings.py`, `test_reach_settings_r8.py` and
+  `test_reach_settings_wa_r8.py`.
 
 ⚠️ **The chat never makes a link code.** The code is a credential, and the owner
 ruled on task 4920 (answer 144a6c64) that only the member makes it, in the app.
@@ -1392,7 +1411,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 |---|---|---|---|---|---|---|
 | **WN-0** | This section | This spec | LOW | The docs fences pass | The docs fences | 7151 |
 | **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py`, `test_reach_consent.py` | 7152 |
-| **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
+| **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | `test_reach_settings_r8.py`, `test_reach_settings_wa_r8.py`. Built, dark | 7153 |
 | **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py` | 7154 |
 | **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |
 | **WN-5** | The email question of §20.5 | `decide_features.py`, the email triage, `reach/classes.py` | HIGH | The seven points of its task. No flip | New, with the slice | 7156 |
