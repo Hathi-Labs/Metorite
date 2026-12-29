@@ -28362,7 +28362,9 @@ For the card, run `tests/unit/test_email_notify_card.py`, and `tests/unit/test_e
 2. `email.notify` must be `on` for the organization. In `off` and in `shadow` the source is `absent`, before any session or statement.
 3. The member must hold `feature:email`.
 
-**A shared mailbox never flags to one person.** PR 1 never asks about a shared mailbox. The card checks again at each read, in the same statement as the mail. The mailbox must belong to the member, and `shared_since` must be NULL (`mailbox_access.private_predicate`). So a mailbox that became shared after the answer shows nothing. A separate mailbox stays out too (D-EM-30).
+**A shared mailbox never flags to one person.** PR 1 never asks about a shared mailbox. The card checks again at each read, in the same statement as the mail. The mailbox must belong to the member, and `shared_since` must be NULL (`mailbox_access.private_predicate`). So a mailbox that became shared after the answer shows nothing.
+
+A separate mailbox stays out too (D-EM-30).
 
 **When the card goes.** Nothing stores "closed". The statement tests the state of the mail each time.
 
@@ -28380,7 +28382,9 @@ The read cache of My Day keeps this card for 60 seconds at most. No event says t
 
 ⚠️ The model of the thread status can also write `DONE`. Then a mail with the answer `now` shows no card. Count these rows in `shadow` before the flip.
 
-**One card for each thread.** The newest open notice of the thread gives the card. The signal id is `email:<account>:<thread>`, the id of `needs_reply`. So the two kinds give one card. `needs_reply` leads it, because its base is 47 and this base is 42. The reason then follows the line of `needs_reply`. A dismissed card stays away for the same mail, and a new mail in the thread brings it back.
+**One card for each thread.** The newest open notice of the thread gives the card. The signal id is `email:<account>:<thread>`, the id of `needs_reply`. So the two kinds give one card. `needs_reply` leads it, because its base is 47 and this base is 42. The reason then follows the line of `needs_reply`.
+
+A dismissed card stays away for the same mail, and a new mail in the thread brings it back.
 
 **The words.** `NOTICE_REASON_WORDS` in `feed.py` maps each reason key to one fixed sentence. The card also shows the subject and the sender, as the other mail cards do. It shows no text of the body and no text of a model.
 
