@@ -1,7 +1,8 @@
 "use client";
 
-// The acts on the whole customer, in the head of its page: the name, the paid
-// plan, the account state, the purge and the credits.
+// The acts on the whole customer. The head of its page holds the name, the paid
+// plan, the acts that give access back, and the credits. `AccountDanger` is at
+// the bottom of the page, and it holds the acts that take something away.
 //
 // The Console decides each one, and its refusal shows word for word. The rules
 // are in `lib/lifecycle.ts` and `lib/customerForms.ts`.
@@ -36,6 +37,7 @@ import { planLabel } from "@/lib/seatAssign";
 import { send } from "@/lib/send";
 import styles from "../../customers.module.css";
 import { Acts, Button, IconButton } from "../../ui/Button";
+import { Danger } from "../../ui/Danger";
 import { Dialog } from "../../ui/Dialog";
 import { Field, SelectField } from "../../ui/Form";
 import { Notice } from "../../ui/Layout";
@@ -47,6 +49,7 @@ export function HeadActs({
   plans,
   plansError,
   price,
+  canMove,
 }: {
   org: Org;
   plans: CatalogPlan[];
@@ -54,6 +57,8 @@ export function HeadActs({
   plansError: string | null;
   /** The saved credit price, for the worth of a grant. */
   price: Price | null;
+  /** This staff role may move the state of the account. */
+  canMove: boolean;
 }) {
   const [open, setOpen] = useState<HeadAct | "plan" | "credits" | null>(null);
   const router = useRouter();
@@ -67,8 +72,9 @@ export function HeadActs({
         {!gone && canActivate(org.subscription) && (
           <IconButton framed icon="plan" label="Start a paid plan" onClick={() => setOpen("plan")} />
         )}
-        {headActs(org).map((a) => (
-          <IconButton key={a.target} framed icon={a.icon} label={a.label} danger={a.danger} onClick={() => setOpen(a)} />
+        {/* 🔴 Never an act that takes something away (task 7049). */}
+        {headActs(org).filter((a) => canMove && !a.danger).map((a) => (
+          <IconButton key={a.target} framed icon={a.icon} label={a.label} onClick={() => setOpen(a)} />
         ))}
       </Acts>
       {!gone && (
@@ -78,11 +84,23 @@ export function HeadActs({
       )}
       {open === "plan" && <PlanDialog {...shared} plans={plans} plansError={plansError} />}
       {open === "credits" && <CreditsDialog {...shared} price={price} />}
-      {typeof open === "object" && open !== null && (open.target === "purge" ? (
-        <PurgeDialog {...shared} act={open} />
-      ) : (
-        <StateDialog {...shared} act={open} />
-      ))}
+      {typeof open === "object" && open !== null && <StateDialog {...shared} act={open} />}
+    </>
+  );
+}
+
+/** Suspend, cancel, mark deleted and purge: the last thing on the page. */
+export function AccountDanger({ org, canMove }: { org: Org; canMove: boolean }) {
+  const [open, setOpen] = useState<HeadAct | null>(null);
+  const router = useRouter();
+  const shared = { org, onClose: () => setOpen(null), onDone: () => router.refresh() };
+  const rows = headActs(org)
+    .filter((a) => canMove && a.danger)
+    .map((a) => ({ name: a.label, label: a.label, line: [a.line, a.undo].filter(Boolean).join(" "), run: () => setOpen(a) }));
+  return (
+    <>
+      <Danger rows={rows} />
+      {open !== null && (open.target === "purge" ? <PurgeDialog {...shared} act={open} /> : <StateDialog {...shared} act={open} />)}
     </>
   );
 }

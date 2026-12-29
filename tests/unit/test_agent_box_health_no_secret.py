@@ -333,7 +333,7 @@ def _read(member: str) -> dict[str, Any]:
 
 
 #: The keys that the gate of the flag changes on a row of another person.
-_GATED = ("accounts", "accounts_at", "last_switch", "limits")
+_GATED = ("accounts", "accounts_at", "accounts_hidden", "last_switch", "limits")
 
 
 def test_person_only_blanks_the_accounts_of_another_person() -> None:
@@ -352,11 +352,19 @@ def test_person_only_blanks_the_accounts_of_another_person() -> None:
     for me in ("other@x.test", "", "m@x.tes"):
         out = box_health._person_only(_read("m@x.test"), me)
         assert out["accounts"] is None and out["accounts_at"] is None, me
+        assert out["accounts_hidden"] is True, me
         assert out["last_switch"] == {**own["last_switch"], "from": None, "to": None}, me
         assert out["limits"] == [{**own["limits"][0], "account_masked": None}], me
         assert "***@" not in json.dumps(out), me
         rest = {k: v for k, v in out.items() if k not in _GATED}
         assert rest == {k: v for k, v in own.items() if k not in _GATED}
+    assert "accounts_hidden" not in own
+    # FORGE-W10c. A machine that sent no list hides nothing, so the panel keeps
+    # "Not reported". An empty list ("no login") is a list, so it is hidden.
+    # Mutation: set the key on each row, or only on a list with an item.
+    unsent = box_health._person_only({**own, "accounts": None}, "x@x.test")
+    assert unsent["accounts"] is None and "accounts_hidden" not in unsent
+    assert box_health._person_only({**own, "accounts": []}, "x@x.test")["accounts_hidden"] is True
     # No switch, and limits that are null or absent, stay as they are.
     bare = {**own, "last_switch": None, "limits": None}
     assert box_health._person_only(bare, "x@x.test")["last_switch"] is None
