@@ -51,7 +51,7 @@ describe("the real-use cards", () => {
     const html = ok({ unmeasuredDays: 1, days: [...lost(26), ...USE.days] });
     expect(html).toContain('data-tip="26 Dec: Not measured"');
     expect(html).toContain('data-tip="27 Dec: 0 people"');
-    expect(html.match(/<i style="height/g)).toHaveLength(2);
+    expect(html.match(/<i [^>]*style="height/g)).toHaveLength(2);
     // The words of the band are the words of a screen reader too.
     expect(html).toContain('3 days. Highest 28 Dec: 4 people. Not measured: 26 Dec"');
     expect(words(html)).toMatch(/^Real use 1 day not measured /);
