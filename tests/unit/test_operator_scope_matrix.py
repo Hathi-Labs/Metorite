@@ -124,6 +124,8 @@ def test_the_classes_that_let_an_assigned_person_in_are_these():
     assert let_in == {
         ("GET", "/operators/session"), ("DELETE", "/operators/session"),
         ("GET", "/operators/elevate"), ("POST", "/operators/elevate"), ("DELETE", "/operators/elevate"),
+        # The caller's own ticket. It answers with an id and a word.
+        ("POST", "/orgs/tickets/close"),
         ("GET", "/admin/usage/status"), ("GET", "/billing/catalog"), ("GET", "/catalog/providers"),
     }
 

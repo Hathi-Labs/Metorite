@@ -136,6 +136,11 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "operator.signin",
     "operator.signin_refused",
     "operator.signout",
+    # The steps of a ticket (OPC-ID-6). A rename and a purge write their own row.
+    "org.act_asked",
+    "org.act_done",
+    "org.act_failed",
+    "org.act_unconfirmed",
     "provider.health.check",
 })
 

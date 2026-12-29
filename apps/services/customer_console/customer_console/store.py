@@ -7196,3 +7196,136 @@ def provider_health_set_alert(
         {"p": provider, "s": state},
     )
     return True, prev
+
+
+def act_ticket_insert(conn: Connection, **row: Any) -> str:
+    """Keep one new ticket (OPC-ID-6). Its id, which opens nothing."""
+    return str(conn.execute(
+        text(
+            "INSERT INTO operator_ticket (prefix, key_hash, kind, operator_id, "
+            "organization_id, act, target, value, label, expires_at) "
+            "VALUES (:prefix, :key_hash, :kind, CAST(:operator_id AS UUID), "
+            "CAST(:organization_id AS UUID), :act, :target, :value, :label, "
+            "now() + :ttl) RETURNING id"
+        ),
+        row,
+    ).scalar_one())
+
+
+def act_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
+    """The ticket, and the person behind it as they are NOW.
+
+    It locks the ticket until the commit, so two redeems of one ticket wait for
+    each other. It does not lock the person.
+    """
+    row = conn.execute(
+        text(
+            "SELECT t.*, o.email AS operator_email, o.role AS operator_role, "
+            "o.status AS operator_status FROM operator_ticket t "
+            "LEFT JOIN operator o ON o.id = t.operator_id "
+            "WHERE t.prefix = :p FOR UPDATE OF t"
+        ),
+        {"p": prefix},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def hold_organization(conn: Connection, organization_id: str, *, slug: str) -> bool:
+    """Keep ``/orgs/purge`` out until this transaction ends. It waits for a purge
+    that runs. False when that purge took the slug away."""
+    return conn.execute(
+        text(
+            "SELECT 1 FROM organization WHERE id = CAST(:i AS UUID) AND slug = :s "
+            "FOR KEY SHARE"
+        ),
+        {"i": organization_id, "s": slug},
+    ).first() is not None
+
+
+def act_ticket_use(conn: Connection, ticket_id: str, *, deployment_id: str) -> bool:
+    """Use the ticket. False when it was used or closed, or its time is over."""
+    return conn.execute(
+        text(
+            "UPDATE operator_ticket SET redeemed_at = now(), "
+            "redeemed_by = CAST(:d AS UUID) WHERE id = CAST(:i AS UUID) "
+            "AND redeemed_at IS NULL AND closed_at IS NULL "
+            "AND expires_at > clock_timestamp()"
+        ),
+        {"i": ticket_id, "d": deployment_id},
+    ).rowcount == 1
+
+
+def act_ticket_for_close(
+    conn: Connection, ticket_id: str, *, operator_id: str | None
+) -> dict[str, Any] | None:
+    """The ticket that THIS operator asked for, locked, or ``None``.
+
+    ``None`` for *operator_id* is the shared key, and it closes only a ticket
+    of the shared key. The customer comes first: the purge locks the customer
+    and then deletes the tickets, so the other order would deadlock.
+    """
+    conn.execute(
+        text(
+            "SELECT 1 FROM organization WHERE id = (SELECT organization_id "
+            "FROM operator_ticket WHERE id = CAST(:i AS UUID)) FOR KEY SHARE"
+        ),
+        {"i": ticket_id},
+    )
+    row = conn.execute(
+        text(
+            "SELECT * FROM operator_ticket WHERE id = CAST(:i AS UUID) "
+            "AND operator_id IS NOT DISTINCT FROM CAST(:o AS UUID) "
+            # After that time `act_ticket_sweep` takes the words of the record.
+            # The real time, because a wait for the lock can cross that moment.
+            "AND (closed_at IS NOT NULL "
+            "OR expires_at > clock_timestamp() - interval '1 day') FOR UPDATE"
+        ),
+        {"i": ticket_id, "o": operator_id},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def act_ticket_close(conn: Connection, ticket_id: str, *, result: str) -> None:
+    """Keep what came of the act. The caller holds the lock of the row.
+
+    The address and the words that a person typed go. No redeem reads them after
+    this, and the record holds the words with each API key taken out.
+    """
+    conn.execute(
+        text(
+            "UPDATE operator_ticket SET closed_at = now(), result = :r, "
+            "target = '', value = '', label = '' WHERE id = CAST(:i AS UUID)"
+        ),
+        {"i": ticket_id, "r": result},
+    )
+
+
+def act_ticket_sweep(conn: Connection) -> None:
+    """Take the address and the typed words out of a ticket that nobody closed.
+
+    The Console has no scheduler, so each ask does it, one day after the expiry.
+    It skips a locked row, so an ask never waits for another act.
+    """
+    conn.execute(text(
+        # MATERIALIZED, as in `operator_signin_sweep`: the limit holds for the statement.
+        "WITH old AS MATERIALIZED (SELECT id FROM operator_ticket "
+        "WHERE expires_at <= now() - interval '1 day' "
+        "AND (target <> '' OR value <> '' OR label <> '') LIMIT 200 FOR UPDATE SKIP LOCKED) "
+        "UPDATE operator_ticket t SET target = '', value = '', label = '' "
+        "FROM old WHERE t.id = old.id"
+    ))
+
+
+def organization_placed_here(
+    conn: Connection, *, slug: str, deployment_id: str
+) -> str | None:
+    """The id of the organization, when it is placed on this deployment."""
+    found = conn.execute(
+        text(
+            "SELECT o.id FROM organization o "
+            "JOIN org_placement p ON p.organization_id = o.id "
+            "WHERE o.slug = :s AND p.deployment_id = CAST(:d AS UUID)"
+        ),
+        {"s": slug, "d": deployment_id},
+    ).scalar_one_or_none()
+    return None if found is None else str(found)
