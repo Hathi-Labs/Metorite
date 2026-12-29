@@ -11,8 +11,13 @@ export async function answerOf<T>(res: Response): Promise<Said<T>> {
 
 export const NO_ANSWER = "No answer from the server. Check the network, then try again.";
 
-export const asPost = (body: object = {}) => ({
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify(body),
-});
+/** It never throws, so no step can stay in "Working…" when the network drops. */
+export async function post<T>(path: string, body: object = {}): Promise<Said<T>> {
+  try {
+    return await answerOf<T>(
+      await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    );
+  } catch {
+    return { ok: false, error: NO_ANSWER, again: false };
+  }
+}

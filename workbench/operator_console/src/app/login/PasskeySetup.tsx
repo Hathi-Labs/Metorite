@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { answerOf, asPost, NO_ANSWER } from "@/lib/signinPost";
+import { NO_ANSWER, post } from "@/lib/signinPost";
 import { type CreateJson, makePasskey, promptWords } from "@/lib/webauthn";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
@@ -19,9 +19,7 @@ export default function PasskeySetup({ email }: { email: string }) {
 
   /** The refusal, or null when the person is in. */
   async function attempt(): Promise<{ error: string; again: boolean } | null> {
-    const asked = await answerOf<{ options: CreateJson }>(
-      await fetch("/api/operator/signin/passkey/register/options", asPost()),
-    );
+    const asked = await post<{ options: CreateJson }>("/api/operator/signin/passkey/register/options");
     if (!asked.ok) return asked;
     let credential: object;
     try {
@@ -29,14 +27,14 @@ export default function PasskeySetup({ email }: { email: string }) {
     } catch (e) {
       return { error: promptWords(e, "make"), again: false };
     }
-    const said = await answerOf(await fetch("/api/operator/signin/passkey/register/verify", asPost({ credential })));
+    const said = await post("/api/operator/signin/passkey/register/verify", { credential });
     return said.ok ? null : said;
   }
 
   async function go() {
     setBusy(true);
     setError(null);
-    const refused = await attempt().catch(() => ({ error: NO_ANSWER, again: false }));
+    const refused = await attempt();
     // The button stays off while the next page loads.
     if (refused === null) return void (window.location.href = "/");
     setError(refused.error);

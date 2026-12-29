@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { answerOf, asPost, NO_ANSWER } from "@/lib/signinPost";
+import { post } from "@/lib/signinPost";
 import { type GetJson, hasPasskeys, promptWords, usePasskey } from "@/lib/webauthn";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
@@ -28,7 +28,7 @@ export default function PasskeyIn() {
 
   /** The words of a refusal, or null when the person is in. */
   async function attempt(): Promise<string | null> {
-    const asked = await answerOf<{ options: GetJson }>(await fetch("/api/operator/signin/passkey/options", asPost()));
+    const asked = await post<{ options: GetJson }>("/api/operator/signin/passkey/options");
     if (!asked.ok) return asked.error;
     let credential: object;
     try {
@@ -36,14 +36,14 @@ export default function PasskeyIn() {
     } catch (e) {
       return promptWords(e, "use");
     }
-    const said = await answerOf(await fetch("/api/operator/signin/passkey/verify", asPost({ credential })));
+    const said = await post("/api/operator/signin/passkey/verify", { credential });
     return said.ok ? null : said.error;
   }
 
   async function go() {
     setBusy(true);
     setError(null);
-    const refused = await attempt().catch(() => NO_ANSWER);
+    const refused = await attempt();
     // The button stays off while the next page loads.
     if (refused === null) return void (window.location.href = "/");
     setError(refused);

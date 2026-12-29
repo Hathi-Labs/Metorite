@@ -36,7 +36,7 @@ import { proxy } from "@/proxy";
 import { callConsole } from "./console";
 import { gate } from "./route";
 import { staffSession } from "./session";
-import { answerOf } from "./signinPost";
+import { answerOf, NO_ANSWER, post as send } from "./signinPost";
 import { CODE_FLOW_COOKIE, clientHeaders, passkeyWord, PASSKEY_FLOW_COOKIE, SETUP_COOKIE, SETUP_FOR_COOKIE, consoleOrigin, waitWords, WORDS } from "./passkeySignin";
 
 const ORIGIN = "https://operator.example.test";
@@ -481,6 +481,10 @@ describe("the page", () => {
 
   it("reads a refusal, also one that is not JSON", async () => {
     expect(await answerOf(new Response('{"kind":"again","error":"E"}', { status: 401 }))).toEqual({ ok: false, error: "E", again: true });
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("network");
+    });
+    expect(await send("/x")).toEqual({ ok: false, error: NO_ANSWER, again: false });
     expect(await answerOf(new Response("<html>", { status: 502 }))).toEqual({ ok: false, error: "Sign-in failed (502).", again: false });
   });
 });

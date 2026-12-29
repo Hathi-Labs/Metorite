@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { answerOf, asPost, NO_ANSWER } from "@/lib/signinPost";
+import { post } from "@/lib/signinPost";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Form";
 import { Notice } from "../ui/Layout";
@@ -26,21 +26,21 @@ export default function CodeIn() {
   async function run(work: () => Promise<string | null | "gone">) {
     setBusy(true);
     setError(null);
-    const said = await work().catch(() => NO_ANSWER);
+    const said = await work();
     // The button stays off while the next page loads.
     if (said === "gone") return;
     setError(said);
     setBusy(false);
   }
   const send = async () => {
-    const said = await answerOf(await fetch("/api/operator/signin/code", asPost({ email })));
+    const said = await post("/api/operator/signin/code", { email });
     if (!said.ok) return said.error;
     setSent("sent");
     setCode("");
     return null;
   };
   const check = async () => {
-    const said = await answerOf(await fetch("/api/operator/signin/code/verify", asPost({ email, code })));
+    const said = await post("/api/operator/signin/code/verify", { email, code });
     if (!said.ok) return said.error;
     // The page draws the passkey step, because the ticket is in its cookie now.
     window.location.href = "/login";
