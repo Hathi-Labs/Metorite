@@ -61,9 +61,9 @@ Five rules change what arrives:
    IMAP provider has no folder create, no move and no label write, so the
    rule could never do what it says there.
 
-7. A rule with a "Notify me" push is left out whole when the target is a shared
-   mailbox, as ``notify_not_own_mailbox`` (task 6997). It could never ring there
-   (``mail_push.own_mailbox``).
+7. A rule with a "Notify me" action is left out whole when the target is a
+   shared mailbox, as ``notify_not_own_mailbox`` (tasks 6997 and 7046). It could
+   never tell anybody there (``mail_push.own_mailbox``).
 
 The answer names each folder or label that Metorite has no record of in the
 target, in ``will_create`` (EM-S10, D-EM-60). The copy still copies the rule.
@@ -402,9 +402,7 @@ def _left_out_reason(
     if refuses_a_move(rule, refuses):
         return LEFT_OUT_FOLDER_NOT_IN_TARGET
     if not target_is_own and any(
-            a.get("type") == "NOTIFY_ME"
-            and str(a.get("label") or "").strip().lower() == "push"
-            for a in rule.get("actions") or []):
+            a.get("type") == "NOTIFY_ME" for a in rule.get("actions") or []):
         return LEFT_OUT_NOTIFY_NOT_OWN
     if reply_held and _is_reply_rule(rule):
         return LEFT_OUT_REPLY_EXISTS
