@@ -5,7 +5,7 @@ The rules (R7):
 1. ``aroh-start-credits`` and ``aroh-trial-ends-on`` render their value, and no
    key or ``none`` renders blank, which keeps the normal start.
 2. ``infra.sh`` and the render refuse a value of another shape.
-3. No conf file names a value, until Ishaan approves the release.
+3. Only Aroh production names a value, and it is the one that Ishaan approved.
 """
 from __future__ import annotations
 

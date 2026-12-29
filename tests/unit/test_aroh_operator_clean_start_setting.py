@@ -5,7 +5,7 @@ The rules (R7):
 1. The metadata key ``aroh-operator-clean-start`` renders ``1`` or an empty value in
    the env of the Customer Console. A missing key is off.
 2. ``infra.sh`` refuses a value that is not ``on`` or ``off``.
-3. No box has it on, until Ishaan approves the flip.
+3. Only Aroh production has it on, by the yes of Ishaan on task 7048.
 """
 from __future__ import annotations
 
