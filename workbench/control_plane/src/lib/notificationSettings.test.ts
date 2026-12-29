@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { announceAssistantWrite } from "./assistantWrites";
-import { bindIdentity, clearAll, peek, put } from "./dataCache";
+import { bindIdentity, clearAll, peek, put, read } from "./dataCache";
 import {
   GROUPS,
   LINK_PATH,
@@ -83,6 +83,17 @@ describe("the save", () => {
     expect(await saveSettings({ brief_at: "08:00" })).toBeNull();
     expect(sent).toEqual([{ url: SETTINGS_PATH, method: "PUT", body: { brief_at: "08:00" } }]);
     expect(peek(SETTINGS_PATH)?.data).toEqual(BODY);
+  });
+
+  it("wins over a read that left before it and lands after it", async () => {
+    let land = (_: unknown) => {};
+    const late = read(SETTINGS_PATH, () => new Promise((done) => { land = done; }));
+    await saveSettings({ cap: 1 });
+    const saved = peek(SETTINGS_PATH)?.data;
+    land({ old: true });
+    await late;
+    expect(saved).toBeDefined();
+    expect(peek(SETTINGS_PATH)?.data).toEqual(saved);
   });
 
   it("gives the reason of a refusal, and keeps the cache", async () => {

@@ -32,7 +32,8 @@ def gw(monkeypatch) -> Any:
     from acb_auth import get_current_user
 
     ns = SimpleNamespace(kept={}, linked=True, yes=False, removed=[], asked=[], must=False,
-                         decision="approved", broken=False, while_open=None)
+                         decision="approved", broken=False, breaks=False,
+                         while_open=None)
     app = FastAPI()
     app.include_router(routes.router)
 
@@ -48,6 +49,7 @@ def gw(monkeypatch) -> Any:
                 both = {**(ns.kept.get(key) or {}), **value}
                 value = {g: c for g, c in both.items() if c is not None} or None
             ns.kept[key] = value
+        ns.broken = ns.broken or ns.breaks
 
     async def body(org: str, email: str) -> dict[str, Any]:
         if ns.broken:
@@ -194,6 +196,14 @@ async def test_a_part_that_went_through_is_never_called_nothing(gw) -> None:
     out = await reach_set_preferences(whatsapp="on", brief="off")
     assert gw.kept["brief"] is False and gw.yes is False and out["ok"] is False
     assert out["message"] == "The settings are saved. " + reach_tools.PARTIAL_NO_LINK
+
+
+async def test_a_save_with_a_lost_answer_is_never_called_nothing(gw) -> None:
+    """The store takes the change, and the read back of the same route fails."""
+    gw.breaks = True
+    out = await reach_set_preferences(brief="off")
+    assert gw.kept["brief"] is False
+    assert (out["ok"], out["message"]) == (False, reach_tools.UNSURE)
 
 
 async def test_a_switch_on_the_page_while_the_card_waits_wins(gw) -> None:
