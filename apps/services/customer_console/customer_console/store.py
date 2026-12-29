@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -1348,9 +1349,13 @@ def open_lots(conn: Connection, *, org_id: str) -> list[Any]:
                 """
                 SELECT id, source, credits, credits_used, price_paid_inr,
                        expires_at,
-                       (credits - credits_used) AS remaining
+                       (credits - credits_used - credits_retired) AS remaining
                 FROM credit_lot
                 WHERE organization_id = CAST(:org AS uuid)
+                  -- A clean start takes credits out of a lot (migration 052).
+                  AND credits_used + credits_retired < credits
+                  -- Redundant for the result. The partial index of migration
+                  -- 028 needs these exact words, and each charge runs this.
                   AND credits_used < credits
                 ORDER BY expires_at ASC NULLS LAST,
                          (source = ANY(:free)) DESC,
@@ -1448,6 +1453,7 @@ def draws_by_org(
     days: int,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """Paid and free credits each organization SPENT in the window. Operator-only.
 
@@ -1478,7 +1484,7 @@ def draws_by_org(
     """
     window = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug AS slug,
                    COALESCE(SUM(d.credits) FILTER
                        (WHERE l.source = ANY(:paid)), 0)        AS paid_credits,
@@ -1498,10 +1504,11 @@ def draws_by_org(
             LEFT JOIN credit_lot l ON l.id = d.lot_id
             WHERE d.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND d.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {_since_start("d")}
             GROUP BY o.slug
             """
         ),
-        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES)},
+        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES), "older": older},
     ).all()
     lifetime = conn.execute(
         text(
@@ -1596,6 +1603,78 @@ def add_credit_lot(
                 "expires": expires_at,
             },
         ).scalar_one()
+    )
+
+
+def restart_credits(
+    conn: Connection,
+    *,
+    org_id: str,
+    credits: Decimal,
+    delta: Decimal,
+    reason: str,
+    ref: str,
+) -> None:
+    """Close every open lot, open one free lot, and write one ledger row.
+
+    The clean start of a customer (``clean_start.py``, migration 052). After it,
+    the balance and what is left in the lots are both ``credits``.
+
+    🔴 **Not** :func:`add_credit`, because the lot and the ledger row differ here.
+    A customer at -300 needs +5,300 to reach 5,000. A lot of 5,300 would hold 300
+    credits that the balance does not have. And a negative adjustment closes no
+    lot, so the lots would hold more than the balance.
+
+    ⚠️ The credits that leave a lot go to ``credits_retired``. Nobody spent them,
+    so ``credits_used`` stays and no draw is written. A draw would read as a
+    charge on the money pages.
+
+    ⚠️ The caller holds the row lock on the organization.
+    """
+    conn.execute(
+        text(
+            "UPDATE credit_lot SET credits_retired = credits - credits_used "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "AND credits_used + credits_retired < credits AND credits_used < credits"
+        ),
+        {"org": org_id},
+    )
+    lot_id = (
+        add_credit_lot(conn, org_id=org_id, source="grant", credits=credits)
+        if credits > 0
+        else None
+    )
+    # A row of zero is noise in the table that a customer reads in a dispute.
+    if delta:
+        conn.execute(
+            text(
+                "INSERT INTO credit_ledger (organization_id, delta, reason, ref, lot_id) "
+                "VALUES (CAST(:org AS uuid), :delta, :reason, :ref, :lot)"
+            ),
+            {"org": org_id, "delta": delta, "reason": reason, "ref": ref, "lot": lot_id},
+        )
+
+
+def counts_from(conn: Connection, *, org_id: str) -> datetime | None:
+    """When the operator reads of this customer start, or None for the beginning."""
+    return conn.execute(
+        text("SELECT counts_from FROM organization WHERE id = CAST(:org AS uuid)"),
+        {"org": org_id},
+    ).scalar_one()
+
+
+def _since_start(alias: str) -> str:
+    """Keep the rows from the start date of their customer (migration 052).
+
+    ``:older`` true keeps every row. Each read defaults to true, so a customer's
+    own page never changes. The operator routes send false.
+
+    ⚠️ The query joins ``organization o``. A subquery here ran once for each usage
+    row, and it made the fleet reads ten times slower (400,000 rows, 2026-12-29).
+    """
+    return (
+        f"(CAST(:older AS boolean) OR {alias}.created_at "
+        ">= COALESCE(o.counts_from, '-infinity'::timestamptz))"
     )
 
 
@@ -2270,6 +2349,7 @@ def ai_people(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """How many people of one customer started AI. **Counts only, operator-only.**
 
@@ -2290,11 +2370,14 @@ def ai_people(
     midnight = lambda d: datetime.combine(d, datetime.min.time(), tzinfo=tz)  # noqa: E731
     tomorrow = midnight(today + timedelta(days=1))
     known = ai_known_from(conn, org_id=org_id)
+    # The start date of the customer (migration 052), always a midnight in India.
+    begins = None if older else counts_from(conn, org_id=org_id)
     # With a call of today that has no proof, no window has a known day.
     known_today = known is None or known <= today
 
     def since(at: datetime) -> datetime:
-        return at if known is None else max(at, midnight(known))
+        floors = [f for f in (None if known is None else midnight(known), begins) if f]
+        return max([at, *floors])
 
     lo = since(start or tomorrow - timedelta(days=days))
     hi = end or tomorrow
@@ -2307,9 +2390,10 @@ def ai_people(
     out: dict[str, Any] = {
         "people": None, "people7": None, "people30": None,
         "known_from": None if known is None else known.isoformat(),
+        "counts_from": None if begins is None else begins.astimezone(tz).date().isoformat(),
         "days": [], "modules": [],
     }
-    if not known_today:
+    if not known_today or (begins is not None and begins >= tomorrow):
         return out
     recent = conn.execute(
         text(
@@ -2320,7 +2404,7 @@ def ai_people(
             """  # the fragment is a literal, and each value is a parameter
         ),
         {**fixed, "start": since(tomorrow - timedelta(days=30)), "end": tomorrow,
-         "week": tomorrow - timedelta(days=7)},
+         "week": since(tomorrow - timedelta(days=7))},
     ).one()
     out.update(people7=int(recent.people7), people30=int(recent.people30))
     if lo >= hi:
@@ -2439,6 +2523,7 @@ def unbilled_fleet_total(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, int]:
     """Consumption we served and did not bill, over EVERY organization.
 
@@ -2464,7 +2549,7 @@ def unbilled_fleet_total(
     """
     row = conn.execute(
         text(
-            """
+            f"""
             SELECT COUNT(DISTINCT organization_id) FILTER
                        (WHERE metering_fault <> :client_left) AS orgs,
                    COUNT(*) FILTER
@@ -2473,13 +2558,15 @@ def unbilled_fleet_total(
                        (WHERE metering_fault <> :client_left), 0) AS tokens,
                    COUNT(*) FILTER
                        (WHERE metering_fault = :client_left) AS client_left_calls
-            FROM usage_event
+            FROM usage_event u
+            JOIN organization o ON o.id = u.organization_id
             WHERE metering_fault IS NOT NULL
-              AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
-              AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND u.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
+              AND u.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {_since_start("u")}
             """
         ),
-        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT},
+        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT, "older": older},
     ).one()
     return {
         "orgs": int(row.orgs),
@@ -2520,6 +2607,7 @@ def usage_by_org(
     end: datetime | None = None,
     limit: int = SPEND_PAGE_SIZE,
     slug: str | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """Per-organization AI usage over the window. **Operator-only.**
 
@@ -2574,7 +2662,7 @@ def usage_by_org(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug                                AS slug,
                    o.name                                AS name,
                    -- 🔴 **A FILTER clause, never a WHERE clause** (migration
@@ -2585,22 +2673,22 @@ def usage_by_org(
                    -- `MAX(u.created_at)`, which makes a customer at a wall
                    -- read as SILENT to A3.
                    COUNT(u.id) FILTER
-                       (WHERE u.refusal_reason IS NULL)  AS calls,
-                   COALESCE(SUM(u.billed_credits), 0)    AS credits,
+                       (WHERE k.kept AND u.refusal_reason IS NULL)  AS calls,
+                   COALESCE(SUM(u.billed_credits) FILTER (WHERE k.kept), 0) AS credits,
                    -- The COSTED slice: SUM skips NULL cost rows, so a ratio
                    -- of all-calls credits over some-calls cost overstates
                    -- the margin. These two keep the numerator honest.
                    COUNT(u.id) FILTER
-                       (WHERE u.provider_cost_usd IS NOT NULL)
+                       (WHERE k.kept AND u.provider_cost_usd IS NOT NULL)
                                                          AS costed_calls,
                    COALESCE(SUM(u.billed_credits) FILTER
-                       (WHERE u.provider_cost_usd IS NOT NULL), 0)
+                       (WHERE k.kept AND u.provider_cost_usd IS NOT NULL), 0)
                                                          AS costed_credits,
                    -- The same FILTER, for the same reason: a member who only
                    -- hit a wall this month made no call, and counting them
                    -- here would report activity nobody had.
                    COUNT(DISTINCT u.user_email) FILTER
-                       (WHERE u.refusal_reason IS NULL) AS members,
+                       (WHERE k.kept AND u.refusal_reason IS NULL) AS members,
                    -- 🔴 **A5's whole point, on the operator's page.** Without
                    -- this the refusal column is written and read by nobody:
                    -- a walled customer loses `silent` (their `last_seen`
@@ -2608,7 +2696,7 @@ def usage_by_org(
                    -- to find than silence did. The inverted FILTER, over the
                    -- same window, so `calls` and `refusals` are comparable.
                    COUNT(u.id) FILTER
-                       (WHERE u.refusal_reason IS NOT NULL) AS refusals,
+                       (WHERE k.kept AND u.refusal_reason IS NOT NULL) AS refusals,
                    -- 🔴 **Calls this customer RECEIVED and we did not bill**
                    -- (migrations 023 and 025). The meter failed, so we chose
                    -- to absorb the cost rather than send a number we could
@@ -2623,9 +2711,9 @@ def usage_by_org(
                    -- ⚠️ `client_left` is counted apart (migration 046). A NULL
                    -- fault gives NULL here, so a metered call is never in it.
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault <> :client_left) AS unbilled_calls,
+                       (WHERE k.kept AND u.metering_fault <> :client_left) AS unbilled_calls,
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault = :client_left)
+                       (WHERE k.kept AND u.metering_fault = :client_left)
                                                          AS client_left_calls,
                    -- The tokens those calls consumed, so the size of the leak
                    -- is legible rather than just its count. ⚠️ Zero on an
@@ -2634,18 +2722,23 @@ def usage_by_org(
                    -- itself the signal that the shape, not the arithmetic, is
                    -- what broke.
                    COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER
-                       (WHERE u.metering_fault <> :client_left), 0)
+                       (WHERE k.kept AND u.metering_fault <> :client_left), 0)
                                                          AS unbilled_tokens,
-                   COALESCE(SUM(u.provider_cost_usd), 0) AS cost_usd,
+                   COALESCE(SUM(u.provider_cost_usd) FILTER (WHERE k.kept), 0) AS cost_usd,
                    -- ⚠️ `last_seen` takes NO filter, on purpose. A refusal
                    -- MUST move it — a customer at a wall is a customer who is
                    -- trying, and hiding that makes them read as silent.
+                   -- The start date does not cut it either: a clean start made
+                   -- each customer read as silent until their next call.
                    MAX(u.created_at)                     AS last_seen
             FROM organization o
             LEFT JOIN usage_event u
                    ON u.organization_id = o.id
                   AND u.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND u.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+            -- Kept by the start date (migration 052). It is in each FILTER and not
+            -- in the join, because `last_seen` must see the older rows too.
+            CROSS JOIN LATERAL (SELECT {_since_start("u")} AS kept) k
             -- 🔴 **A WHERE on `o`, and it does NOT undo the LEFT JOIN.** The
             -- rule this file repeats is about the RIGHT-hand table: a WHERE on
             -- `u` drops the rows the join exists to keep. `o.slug` is the LEFT
@@ -2664,7 +2757,7 @@ def usage_by_org(
         {
             "days": days, "start": start, "end": end,
             "lim": max(1, int(limit)), "slug": slug,
-            "client_left": FAULT_CLIENT_LEFT,
+            "client_left": FAULT_CLIENT_LEFT, "older": older,
         },
     )
     out = [
@@ -2714,6 +2807,7 @@ def usage_daily(
     start: datetime | None = None,
     end: datetime | None = None,
     org_id: str | None = None,
+    older: bool = True,
 ) -> list[dict[str, Any]]:
     """AI usage per day. One series, two callers.
 
@@ -2734,7 +2828,7 @@ def usage_daily(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             WITH span AS (
               -- WS-50 slice 7: a chosen range draws its own days, cut at
               -- midnight in :tz. With no range, the last :days days, as before.
@@ -2758,15 +2852,17 @@ def usage_daily(
                        (WHERE u.refusal_reason IS NULL) AS calls,
                    COALESCE(SUM(u.billed_credits), 0) AS credits
             FROM span s
-            LEFT JOIN usage_event u
+            -- The inner pair keeps the empty days: the join to `span` is still LEFT.
+            LEFT JOIN (usage_event u JOIN organization o ON o.id = u.organization_id)
                    ON date_trunc('day', u.created_at AT TIME ZONE :tz) = s.day
                   AND (CAST(:org AS UUID) IS NULL
                        OR u.organization_id = CAST(:org AS UUID))
+                  AND {_since_start("u")}
             GROUP BY s.day
             ORDER BY s.day
             """
         ),
-        {"days": days, "start": start, "end": end, "org": org_id,
+        {"days": days, "start": start, "end": end, "org": org_id, "older": older,
          "tz": "UTC" if start is None else RANGE_TZ},
     )
     return [
@@ -4196,7 +4292,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
             text(
                 """
             SELECT o.id, o.slug, o.name, o.status, o.export_until,
-                   o.created_at,
+                   o.created_at, o.counts_from,
                    s.status AS sub_status, s.trial_ends_at, s.provider,
                    s.current_period_end,
                    COALESCE(c.balance, 0) AS credit_balance
@@ -4271,6 +4367,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
                 "trial_ends_at": o["trial_ends_at"],
                 "current_period_end": o["current_period_end"],
                 "credit_balance": o["credit_balance"],
+                "counts_from": o["counts_from"],
                 "seats": seats,
             }
         )
@@ -4588,9 +4685,9 @@ def lock_org_activation(conn: Connection, *, org_id: str) -> None:
     ``org_subscription`` row to lock — which is why this is an advisory lock.
 
     ``POST /credits/grant`` takes it too (task 6972), so the old and the new
-    balance in its record hold each grant before it. Only these two operator
-    routes take it, and both take it before any other lock. No customer request
-    waits on it.
+    balance in its record hold each grant before it. So does ``POST
+    /orgs/clean-start`` (task 7048). Only these three operator routes take it, and
+    each one takes it before any other lock. No customer request waits on it.
 
     Taken as the FIRST statement of the route's transaction, **before** the
     status read: a lock acquired after the read protects nothing, because the
@@ -5052,7 +5149,8 @@ def lock_staff_list(conn: Connection) -> None:
     So two admins who demote each other at once would both pass.
 
     ⚠️ **The order, for each writer of an ``operator`` row:** this lock first,
-    then the row ``FOR UPDATE``, then the sessions. Read the writer and the old
+    then the row ``FOR NO KEY UPDATE``, then the sessions. The write of a scope
+    goes on with the customers (:func:`lock_customers`) and then the links. Read the writer and the old
     role AFTER this lock. It ends with the transaction, and it takes no other
     lock. A sign-in takes it only for the first row of an empty list.
     """
@@ -5249,7 +5347,8 @@ def operator_by_id(
     row = (
         conn.execute(
             text(
-                "SELECT id, email, role, status, directory_subject, created_at "
+                "SELECT id, email, role, status, directory_subject, created_at, "
+                "customer_scope, named_usage "
                 "FROM operator WHERE id = CAST(:id AS UUID)"
                 + (" FOR NO KEY UPDATE" if for_update else "")
             ),
@@ -5314,6 +5413,141 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 
 
 # ── Operator elevation (CP-12e) ─────────────────────────────────────────────
+
+
+# ── The customers of a person (OPC-ID-9b, task 7018) ────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.4.
+
+#: Does the person *op* hold the customer *o*? One text for each reader.
+_IN_SCOPE_SQL = (
+    "(op.customer_scope = 'all' OR EXISTS (SELECT 1 FROM operator_customer c "
+    "WHERE c.operator_id = op.id AND c.organization_id = o.id))"
+)
+
+
+def organization_in_scope(
+    conn: Connection, *, slug: str, operator_id: str | None
+) -> dict[str, Any] | None:
+    """The customer of *slug*, and ``in_scope`` for this person. ONE statement, so
+    no change can come between the two answers.
+
+    ``None`` for *operator_id* means that no scope binds: the flag is off, or the
+    call has the shared key. A person whose row is gone holds nothing.
+    """
+    if operator_id is None:
+        sql = "SELECT id, TRUE AS in_scope FROM organization WHERE slug = :slug"
+    else:
+        sql = (
+            f"SELECT o.id, COALESCE((SELECT {_IN_SCOPE_SQL} FROM operator op "
+            "WHERE op.id = CAST(:op AS UUID)), FALSE) AS in_scope "
+            "FROM organization o WHERE o.slug = :slug"
+        )
+    row = conn.execute(text(sql), {"slug": slug, "op": operator_id}).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_customer_scope(conn: Connection, operator_id: str) -> str | None:
+    """``all`` or ``assigned``, or ``None`` when no such person exists."""
+    return conn.execute(
+        text("SELECT customer_scope FROM operator WHERE id = CAST(:id AS UUID)"),
+        {"id": operator_id},
+    ).scalar()
+
+
+def operator_customers(conn: Connection, operator_id: str) -> list[dict[str, Any]]:
+    """The customers that this person was given, by name. Empty with ``all``."""
+    rows = conn.execute(
+        text(
+            "SELECT o.id, o.slug, o.name FROM operator_customer c "
+            "JOIN organization o ON o.id = c.organization_id "
+            "WHERE c.operator_id = CAST(:id AS UUID) ORDER BY o.name, o.slug"
+        ),
+        {"id": operator_id},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def lock_customers(conn: Connection, slugs: Collection[str]) -> list[dict[str, Any]]:
+    """The customers of *slugs*, held ``FOR SHARE`` until the commit.
+
+    Two holders pass each other. The purge of a customer does not: it takes the
+    same row ``FOR NO KEY UPDATE`` before its deletes. ``FOR KEY SHARE`` lets it pass. ⚠️ The order of the id is the
+    order of the locks. A slug that a purge took away during the wait is no longer
+    in the answer, because Postgres reads the row again after the lock.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT id, slug FROM organization WHERE slug = ANY(CAST(:slugs AS text[])) "
+            "ORDER BY id FOR SHARE"
+        ),
+        {"slugs": sorted(slugs)},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def operator_set_scope(
+    conn: Connection,
+    *,
+    operator_id: str,
+    scope: str,
+    organization_ids: Collection[str],
+    added_by: str | None,
+) -> None:
+    """Write the scope and make the links equal to *organization_ids*.
+
+    ⚠️ The caller holds the staff list, the row of the person and each customer.
+    A link that stays keeps the person who added it.
+    """
+    ids = sorted(organization_ids)
+    conn.execute(
+        text(
+            "UPDATE operator SET customer_scope = :scope, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "scope": scope},
+    )
+    conn.execute(
+        text(
+            "DELETE FROM operator_customer WHERE operator_id = CAST(:id AS UUID) "
+            "AND organization_id <> ALL(CAST(:ids AS uuid[]))"
+        ),
+        {"id": operator_id, "ids": ids},
+    )
+    conn.execute(
+        text(
+            "INSERT INTO operator_customer (operator_id, organization_id, added_by) "
+            "SELECT CAST(:id AS UUID), o, CAST(:by AS UUID) "
+            "FROM unnest(CAST(:ids AS uuid[])) AS o ON CONFLICT DO NOTHING"
+        ),
+        {"id": operator_id, "ids": ids, "by": added_by},
+    )
+
+
+def operator_set_named_usage(conn: Connection, *, operator_id: str, allowed: bool) -> None:
+    """Give or take the right to read the named use of a customer."""
+    conn.execute(
+        text(
+            "UPDATE operator SET named_usage = :allowed, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "allowed": allowed},
+    )
+
+
+def operator_named_usage(
+    conn: Connection, *, operator_id: str, organization_id: str
+) -> dict[str, Any] | None:
+    """What ``operators.named_usage_allowed`` judges, in one read."""
+    row = conn.execute(
+        text(
+            f"SELECT op.role, op.status, op.named_usage, {_IN_SCOPE_SQL} AS in_scope "
+            "FROM operator op JOIN organization o ON o.id = CAST(:org AS UUID) "
+            "WHERE op.id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "org": organization_id},
+    ).mappings().first()
+    return dict(row) if row else None
 
 
 def operator_elevation_open(

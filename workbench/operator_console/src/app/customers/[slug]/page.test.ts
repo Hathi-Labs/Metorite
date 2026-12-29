@@ -36,6 +36,8 @@ const SUMMARY = {
 
 let orgSeats: object[];
 let asked: string[];
+/** Another answer for the window before, when a test sets one. */
+let useBefore: (() => Response) | null = null;
 const USE = {
   windowDays: 30, people: 2, people7: 1, people30: 2, knownFrom: null,
   days: [{ day: "2026-12-28", people: 2 }], modules: [{ module: "crm", people: 2, calls: 9 }],
@@ -63,6 +65,7 @@ beforeEach(() => {
         paidCredits: "0", paidValueInr: "0", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
         costedShare: "1", lastSeen: null }] });
     }
+    if (path === "/admin/usage/people" && useBefore && asked.at(-1)!.includes("?from=")) return useBefore();
     if (path === "/admin/usage/people" || path === "/admin/usage/status") return usePeople();
     return say({}, 404);
   });
@@ -76,9 +79,9 @@ function elements(node: unknown): El[] {
   const el = node as El;
   return [el, ...Object.values(el.props).flatMap(elements)];
 }
-const page = async (tab: string) =>
+const page = async (tab: string, more: Record<string, string> = {}) =>
   elements(await CustomerDetailPage({
-    params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab }),
+    params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab, ...more }),
   }));
 
 describe("the customer page", () => {
@@ -117,7 +120,31 @@ describe("the Usage tab", () => {
     const els = await page("usage");
     expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
     expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage"]);
-    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({
+      value: { ...USE, before: { people: 2, perDay: 2, calls: 9 } }, error: null,
+    });
+    // The same read for the window before, of the same length.
+    expect(asked.filter((a) => a.startsWith("/admin/usage/people?from="))).toHaveLength(1);
+  });
+  it("🔴 compares with nothing when the start date cuts the window before", async () => {
+    const change = async (more = {}) =>
+      ((await page("usage", more)).find((e) => e.type === Usage)!.props.use as { value: { before: unknown } }).value.before;
+    useBefore = () => new Response(JSON.stringify({ ...USE, countsFrom: "2026-12-29" }));
+    expect(await change()).toBeNull();
+    // With the older records counted, both windows ask for them.
+    useBefore = () => new Response(JSON.stringify({ ...USE, countsFrom: null }));
+    expect(await change({ older: "1" })).toMatchObject({ people: 2 });
+    expect(asked.filter((a) => a.startsWith("/admin/usage/people?") && a.includes("older=true"))).toHaveLength(2);
+  });
+  it.each([
+    ["an error", saying(500, "{}")],
+    ["a page of a proxy", saying(200, "<html>")],
+    ["no answer", () => { throw new Error("reset"); }],
+  ])("🔴 %s for the window before shows no change, and the counts stay", async (_n, answer) => {
+    useBefore = answer;
+    const els = await page("usage");
+    useBefore = null;
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: { ...USE, before: null }, error: null });
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
     for (const tab of ["overview", "billing", "people"]) {

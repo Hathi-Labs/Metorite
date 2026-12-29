@@ -19,6 +19,7 @@ Console, and the Usage pages of the operator console.
 | The report that a customer admin reads | `launch_surface.md` §12 (D273) |
 | Staff roles and assigned customers | `operator_signin_and_record.md` §11 (D277) |
 | The look of the console | `operator_console_redesign.md` |
+| The look of the Usage tab | The lane opglass, task 7053. This file owns the data |
 
 **Intent page:** `../research/aroh_usage_2026-12/README.md`.
 
@@ -38,6 +39,15 @@ they are using
 People will have access control over who can see what organisation
 ```
 
+On 2026-12-29 he added:
+
+```text
+Don't add literally what they are searching for. Don't put top searches, related
+question, and AI score for each. Let's just build what is required only to
+improve the product and does not infringe on too much privacy.
+```
+
+
 ### 1.1 In scope
 
 - Which modules a person opens, on which days, and for about how many minutes.
@@ -48,6 +58,9 @@ People will have access control over who can see what organisation
 ### 1.2 Not in scope
 
 - The content of any work. §3 holds the hard rule.
+- **Dropped by Ishaan on 2026-12-29:** groups made from searches or chat text, top
+  searches, questions that a person repeats, and an AI score of an answer.
+- Chat with the usage data, and the effect on revenue. Neither is planned.
 - A score or a rank of a person (D192.5 stands).
 - Work that a person does outside the platform. No page may imply it.
 - A new view for the customer. D273 keeps its own report, with no unit below a
@@ -111,7 +124,8 @@ day of the first row with one does not move `knownFrom`.
 
 The record holds keys from a closed list, ids, counts and minutes. It never
 holds a URL, a page title, a search text, a chat text, a prompt, a file name or
-a record name. No code classifies the text of a chat.
+a record name. No code reads a chat or a search to put it in a group, and no AI
+model reads one for this purpose.
 
 **One exception, for slice USG-4 only: the department name.** Ishaan approved
 it in the plan. It is the `people.department` value, cut to 60 characters. The
@@ -231,6 +245,43 @@ One row for each customer, person, day, kind and key.
 | `minutes` | integer, 0 to 1440 | 0 for an act |
 | `department` | text or null, 60 characters | From USG-4. Null before it |
 | `role` | `owner`, `head`, `manager`, `member`, `unknown` | From USG-4. `unknown` before it |
+
+### 4.4 The health totals (USG-6)
+
+One row for each customer, India day, kind, key and department. No row holds a
+person. The box counts, and only the count leaves it.
+
+| Kind | Closed keys | Source on the box | Split |
+|---|---|---|---|
+| `answer` | `ok`, `failed`, `slow` | `agent_run.status`, and `duration_ms` over 30,000 | Module |
+| `error` | The values of `failure_events.surface` | `failure_events` | None |
+| `vote` | `up`, `down` | `audit_event`, action `message_feedback`, `payload.vote`. The last vote on a message counts | None: chat only |
+| `input` | `typed`, `voice`, `whatsapp` | `chat_message.member_typed`, `usage_event` with the agent `chat.voice`, `whatsapp_bot_messages.direction` = `in` | None |
+| `record` | `task`, `crm_activity`, `app_record` | `created_by` and `created_at` of each table | Department |
+| `record` | `crm_lead`, `crm_deal`, `crm_contact`, `crm_company` | `created_at`. No column names the maker, and an owner is not the maker | None |
+| `fill` | The same four CRM kinds | `crm_field_fill.filled` and `total`, as the two sums | None |
+
+**The rules.**
+
+- **The module of an answer.** `agent_run` has no module. A closed list maps each
+  built-in agent to a key of §4.1. Each other agent is Unknown, and its name
+  never leaves the box.
+- **A cell with fewer than 5 makers has no number.** The box sends the number of
+  makers with each `record` cell of a department. The Console folds a small cell
+  as §7.1 does. One busy person can be the whole total of a day.
+- **No code selects** `chat_message.content`, `error_message`, `trace`,
+  `tool_name`, `crm_field_fill.key` or the name of an app object.
+- **`fill` is a state of today and not of a day.** It counts imported records too.
+  The page says so. It is a mean of all records, and not "6 of 6" for one record.
+- **Two sources are behind a flag:** `failure_events` (`TOOL_FAILURE_LOG_ORGS`)
+  and `crm_field_fill` (`CRM_FILL_RANK_ORGS`). With the flag off, the answer is
+  "not measured" and never 0.
+- **`voice` is counted on the Console,** because `usage_event` is there.
+- **Mobile is left out.** No table says if a person works on a phone.
+- **The slow limit of 30 seconds is a default.** Ishaan can change it (task 7037).
+- **The cost.** The builder runs `EXPLAIN` on a real Postgres with one large
+  customer. A count that reads the whole of `audit_event` or `agent_run` needs an
+  index first, in its own migration.
 
 ## 5. The path
 
@@ -513,9 +564,49 @@ says "None". A read that failed says so. The two never look alike.
 **The follow-up note (USG-5).** A staff person picks a reason from a closed list
 and can type a note. The act goes in Activity.
 
+### 7.1 The wider list of 2026-12-29
+
+Ishaan's rule: keep an item only when it helps to improve the product. When in
+doubt, show the total of a company or a department, and not a person. Each number
+is a count of a closed list. None of it needs a chat, a search or a field value.
+
+| Item | How it shows | Slice |
+|---|---|---|
+| Apps made, and apps that somebody opened in the 30 days after | Company total | USG-3 |
+| Habit: people with 20 or more active days in the last 30 | Count and share, by department | USG-4 |
+| Adoption: people who used the platform, of people with a seat | Count and share, company only. The Console knows no department of a person who never used it | USG-4 |
+| Days from the invitation to the first use | Median of the company, of people invited after the first measured day. Under 5 people shows nothing | USG-4 |
+| People who stopped: active in the 30 days before, and not in the last 30 | Count, by department | USG-4 |
+| Errors, failed answers and slow answers | Company total, by module | USG-6 |
+| Thumbs up and thumbs down | Company total, by module | USG-6 |
+| How people give input: typing, voice, WhatsApp | Company total. The list is closed | USG-6 |
+| Records made through the platform, by kind of record | Department total for each day | USG-6 |
+| Fields filled, such as 6 of 6 | Company mean, by kind of record. Never a value | USG-6 |
+| AI credits and tokens | By department and app. `ai_metering_and_analytics.md` owns the numbers | USG-6 |
+
+**Left out, because each one measures a person and not the product:** errors for
+each person, records for each person, records of each sales person before and after
+a date, and an estimate of saved time. Ishaan can put one back.
+
+**A small department.** A department with fewer than 5 people shows in the row
+"Small departments". If not, its total is the record of one person. A reader with
+the right `named_usage` sees each department.
+
+**The row "Small departments" has 5 people too.** When it has fewer, the next
+smallest department folds in, until it has 5. The same holds for Unknown and for
+the roles. A customer with fewer than 5 people has no split at all.
+
+**Fixed windows only.** A split and a named read take 7, 30 or 90 days, and no
+free dates. Two free ranges give one person by subtraction. No page shows a
+department by module.
+
 ## 8. Flags
 
 Each one is off by default. Task 7039 is the dated flip task, 2027-01-29.
+
+**Each flag stays off for every live customer** (Ishaan, 2026-12-29). Shaurrya
+stays off too. Ishaan gives a yes for each switch, one at a time. The code is
+shared, so it ships on Metorite too, with each flag off.
 
 | Flag | Where | What it opens |
 |---|---|---|
@@ -548,6 +639,7 @@ No agent publishes this text. Counsel writes it.
 | USG-3 the push and the full tab | 7036 | HIGH | 1. Active people of a test customer | USG-2 |
 | USG-4 departments, roles, person drawer | 7037 | HIGH | 2. Open a person, then see it in Activity | USG-3, 7018 |
 | USG-5 all customers, alerts, notes | 7038 | STANDARD | 3. The customers to call today | USG-3, 7018 |
+| USG-6 how well each module works, in totals | 7054 | HIGH | 3. The module with the most failed answers | USG-4 |
 
 All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
@@ -598,22 +690,52 @@ the tab equals a count by SQL of the tenant rows.
 
 ### USG-4
 
-**Files.** `gw/usage_roles.py` (the title map), one migration in each ladder if
-needed, `cc/usage_days.py`, `cc/operator_roles.py`, `Usage.tsx`, a new
-`PersonDrawer.tsx`.
+**Two parts, and the Console part deploys first.** Its door refuses a department
+and a role until then, and each batch of the box would fail.
+
+- **4a, Console:** a migration for the staff correction of a role,
+  `cc/usage_days.py`, `cc/operator_roles.py`, `cc/main.py`, and a new
+  `oc/lib/departmentUse.ts`.
+- **4b, box:** a new `gw/usage_roles.py`, `gw/usage_totals.py` and
+  `gw/usage_push.py`. The department is `people.department`. The role comes from
+  `people.title` by a closed word list, and an empty title is `unknown`.
+
+**A named read is a POST,** so a prefetch by the browser writes no record. In one
+transaction it checks the flag, the scope and the right, writes the record, and
+then reads the names. With no record, it gives no names.
 
 **Done when.** The named fences of §11 pass. A staff correction of a role stays
-after the next push. The job title is in no request to the Console.
+after the next push. The job title is in no request to the Console. Departments of
+4 and 6, of 1 and 9, and of 1, 1 and 8 people never show one person.
 
 ### USG-5
 
-**Files.** `oc/lib/roster.ts`, `oc/lib/nav.ts`, a new page `oc/app/customers/usage/`,
-`cc/usage_days.py`, one migration for the notes.
+**Files.** One read in `cc/usage_days.py` and `cc/main.py`, and a new
+`oc/lib/usageAlerts.ts`. No migration: a note is a row of the audit with the act
+`usage.followup` and a reason from a closed list. The page takes the path
+`/usage`, because a customer can have the slug `usage`. It starts after 4a.
 
 **Done when.** Each alert has a test at its limit, one row under and one row
-over. A person with 1 customer reads 1 row.
+over. A person with 1 customer reads 1 row. A day that was not measured gives no
+alert.
 
-**Before the first edit,** tell the lane opconsole. Task 7014 edits `roster.ts`.
+**Before the first edit,** tell the lane opconsole. It owns `roster.ts` and
+`nav.ts`.
+
+### USG-6
+
+**Two parts.** 6a is the AI credits and tokens by department and app, on the
+Console only, after USG-5. 6b is §4.4: one door and one table on the Console
+first, then the counts on the box.
+
+**Done when.** Each number equals a count by SQL on a real Postgres. A test shows
+that no answer holds a person, a field value or a text. Two votes on one message
+count once.
+
+### The look
+
+The lane opglass owns the look of the tab (task 7053). Agree with it before an
+edit of `Usage.tsx`, `ui/BarChart` or `oc/app/ui/`.
 
 ## 11. The fences (R7)
 
@@ -668,6 +790,7 @@ cd workbench/operator_console && npm run typecheck && npm test && npm run build
 ## 12. Before production
 
 1. Named sign-in (7027 to 7031) and the scope (7018) are live on that console.
-2. A lawyer and Ishaan approved the notice of §9, and it is public.
+2. A lawyer and Ishaan approved the notice of §9, and it is public. Ishaan postponed
+   the check by the lawyer on 2026-12-29. It stays a step before each live switch.
 3. Ishaan says yes for each switch and each Aroh customer.
 4. The Metorite release goes through Vijay.

@@ -29,7 +29,7 @@ import {
   type CustomerMoney,
   type Price,
 } from "./money";
-import { presetHref, type UsageRange } from "./range";
+import { presetHref, rangeKeep, type UsageRange } from "./range";
 import { hasUnbilled, isWalled, runwayTone, type OrgUsageRow, type OrgUsageView, type UsageDay } from "./usage";
 
 export type FleetRow = {
@@ -391,7 +391,7 @@ export function spikeWords(spikes: string[], show = 3): string | null {
 /** The address of one tab. It keeps the period, a custom one too. */
 export function moneyHref(range: UsageRange, by: "customer" | "vendor"): string {
   return presetHref("/money", range.key, {
-    ...(range.key === "custom" ? { from: range.from ?? "", to: range.to ?? "" } : {}),
+    ...rangeKeep(range),
     ...(by === "vendor" ? { by } : {}),
   });
 }

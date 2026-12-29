@@ -610,7 +610,6 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/people/me": "people_me",
     "GET /api/people/me/work": "people_work",
     "GET /api/people/{}/work": "people_work",
-    "GET /api/me/reach/status": "reach_preview",
     "GET /api/me/reach/preview": "reach_preview",
     # P-5b-5 (task 3946, OD7 A): send my brief now, on one card each time. The
     # tool sends the route as the verified member of the run, with no body.
@@ -1186,6 +1185,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "chat",
         "The Discard button of the chat's own reply card, which compose_reply raised. The member "
         "answers that card. The gateway route says that the model never calls it.",
+    ),
+    "GET /api/email/rules/notify-channels": (
+        "stream",
+        "The rule editor reads which channels of Notify me can deliver, to draw its choices "
+        "(task 6997). No member click sends it. In chat, create_rule makes the rule.",
     ),
     "GET /api/email/reply-card/draft-state": (
         "stream",
