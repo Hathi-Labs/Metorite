@@ -131,10 +131,12 @@ export async function startScreen(o = {}) {
   return { server, port, newCode, close };
 }
 
+// Each call has its own connection (`agent: false`). A busy screen closes a reused one, and that reads as "no screen".
+
 /** Does a Foreman screen answer at this address? One loopback call. Null when something is there and gives no answer in time. @returns {Promise<boolean|null>} */
 export function screenAnswers(port = PORT, ms = 1500) {
   return new Promise((resolve) => {
-    const r = http.get({ host: HOST, port, path: '/api/health', timeout: ms, headers: { host: `${HOST}:${port}` } }, (res) => {
+    const r = http.get({ host: HOST, port, path: '/api/health', agent: false, timeout: ms, headers: { host: `${HOST}:${port}` } }, (res) => {
       let t = '';
       res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { resolve(JSON.parse(t).foreman === true); } catch { resolve(false); } });
@@ -162,7 +164,7 @@ export async function ownScreen(port = PORT) {
 export function launchCode(f, ms = 3000) {
   return new Promise((resolve) => {
     const o = `http://${HOST}:${f.port}`;
-    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', method: 'POST', timeout: ms, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
+    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', agent: false, method: 'POST', timeout: ms, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
       let t = ''; res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { const c = JSON.parse(t).code; resolve(typeof c === 'string' ? c : null); } catch { resolve(null); } });
     });

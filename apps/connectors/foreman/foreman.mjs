@@ -91,7 +91,7 @@ export async function main(argv) {
     case 'help': console.log(HELP); return 0;
     case 'open': { await offerApp({ json: values.json === true }); const r = await openScreen({ app: values.app === true }); out(r, `The screen is at ${r.url}`); return 0; }
     case 'screen': {
-      if (values.stop) { const s = await stopScreen(); if (s === null) throw new Error('The Foreman screen is busy and did not stop. Wait a moment, then run the command again.'); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
+      if (values.stop) { const s = await stopScreen(); if (s === null) throw new Error('The Foreman screen gives no answer, so Foreman could not stop it. Wait a moment, then run the command again.'); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
       return runScreen({ log: (t) => { if (!values.json) console.log(t); } });
     }
     case 'app': {

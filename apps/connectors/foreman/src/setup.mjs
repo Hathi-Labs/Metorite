@@ -243,7 +243,6 @@ export async function install({ from, ...o }) {
     fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
   } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
   c.say(`Metorite Foreman is in ${c.app}`);
-  if (shown === null) c.say(staysText(type));
 
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
   const child = (args) => {
@@ -292,6 +291,7 @@ Metorite Foreman is installed. One step is left: choose a folder where agents ma
   ${type} allow "<folder>" --project ${projectId ?? '<project id>'} --label "<short name>"
 ${projectId ? '' : 'The project id is the long id with 4 dashes in the address of the project in Metorite. '}Add --commands if agents may run commands there.
 ${show}To remove Foreman later, run: ${type} uninstall`);
+  if (shown === null) c.say(staysText(type)); // last, so that no question scrolls it away
   return { app: c.app, command: type };
 }
 
@@ -351,7 +351,7 @@ export async function uninstallCommand(out, o = {}) {
   out(r, [
     gone.length ? `Removed from this machine: ${gone.join(', ')}.` : 'Nothing of Metorite Foreman was set up here.',
     ...(r.removed.tokens ? ['To end a token itself, revoke it in Metorite, under Integrations, AI agents.'] : [`No token was in ${r.state}. If you installed with another FOREMAN_HOME, delete connection.json and connection-runner.json in that folder.`]),
-    ...(r.screenStays ? ['The Foreman screen is busy and did not stop. It ends when you restart this computer.'] : []),
+    ...(r.screenStays ? ['The Foreman screen gives no answer, so Foreman could not stop it. If it still runs, it ends when you restart this computer.'] : []),
     ...r.tokensLeftIn.map((d) => `A token stays in another Foreman home: ${d}. Delete connection.json and connection-runner.json there if you do not need it.`),
     ...(r.program ? [`This Foreman did not come from the install command, so its own program stays in ${r.program}. If npm installed it, run: npm uninstall -g metorite-foreman`] : []),
     ...(r.copies.length ? [`These copies of projects stay:\n${r.copies.join('\n')}`] : []),

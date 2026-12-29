@@ -292,6 +292,20 @@ test('foreman screen --stop waits for a screen that is busy with a slow Claude C
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });
 
+test('stopScreen uses a new connection for each call, because a busy screen closes an old one', { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  // A screen that closes the connection of a second call, as Node does after its keep-alive time.
+  const fake = spawn(process.execPath, ['-e', `const seen = new WeakSet(); const s = require('node:http').createServer((q, r) => { if (seen.has(q.socket)) return q.socket.destroy(); seen.add(q.socket); r.end(JSON.stringify({ foreman: true, code: 'c' })); }); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    const port = Number(await new Promise((r) => fake.stdout.once('data', (d) => r(String(d)))));
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: fake.pid, port, secret: 'x' }));
+    const c = spawn(process.execPath, ['--input-type=module', '-e', `import { stopScreen } from ${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}; console.log(await stopScreen(3000)); process.exit(0);`], { env: { ...sb.env, FOREMAN_SCREEN_PORT: String(port) } });
+    let t = ''; c.stdout.on('data', (d) => { t += d; });
+    await new Promise((r) => c.on('close', r));
+    assert.equal(t.trim(), 'true');
+  } finally { fake.kill(); sb.cleanup(); }
+});
+
 test('stopScreen says that a screen with no answer did not stop, and it ends nothing', { timeout: 60000 }, async () => {
   const silent = net.createServer(() => {}); // it takes each call and never answers
   await new Promise((r) => silent.listen(0, '127.0.0.1', r));

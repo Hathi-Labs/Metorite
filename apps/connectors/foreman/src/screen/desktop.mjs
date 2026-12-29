@@ -244,25 +244,27 @@ export async function runScreen({ log = () => {} } = {}) {
 const BUSY_MS = 20000;
 
 /** What a person reads when a new Foreman is there and the old screen did not stop. */
-export const staysText = (command = 'foreman') => `The Foreman screen is busy and did not stop, so it can still be the old version. Wait a moment, then run: ${command} screen --stop\nAfter that, run: ${command} open`;
+export const staysText = (command = 'foreman') => `The Foreman screen gives no answer, so Foreman could not stop it, and it can still be the old version. Wait a moment, then run: ${command} screen --stop\nAfter that, run: ${command} open`;
 
 /**
  * `foreman screen --stop`. Stops only the screen of this person.
- * @returns {Promise<boolean|null>} true: it is stopped. false: no screen of this person runs. null: it is busy and did not stop.
+ * @returns {Promise<boolean|null>} true: it is stopped. false: no screen of this person runs. null: it gives no answer in time, or it did not stop.
  */
 export async function stopScreen(ms = BUSY_MS) {
   // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
   const f = savedScreen();
   if (!f) return false;
-  const answers = await screenAnswers(f.port, ms);
-  const code = answers && await launchCode(f, ms);
+  const until = performance.now() + ms; // one limit for all the steps
+  const left = () => Math.max(500, until - performance.now());
+  const answers = await screenAnswers(f.port, left());
+  const code = answers && await launchCode(f, left());
   if (answers === null || code === undefined) return null;
   if (!code) return false;
-  try { process.kill(f.pid, 'SIGTERM'); } catch { return false; }
+  try { process.kill(f.pid, 'SIGTERM'); } catch (e) { return /** @type {any} */ (e)?.code === 'ESRCH' ? false : null; }
   // The port must be free before a new screen starts. A busy screen reads the signal after its call.
-  for (const until = performance.now() + ms; performance.now() < until;) {
+  do {
     if (await screenAnswers(f.port) === false) return true;
     await new Promise((r) => setTimeout(r, 100));
-  }
+  } while (performance.now() < until);
   return null;
 }
