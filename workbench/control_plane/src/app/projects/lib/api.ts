@@ -1,4 +1,11 @@
-import { type StartAgainResult, type StoppedAgent, parseStartAgain, parseStopped } from "./stoppedAgents";
+import {
+  type SilentAgent,
+  type StartAgainResult,
+  type StoppedAgent,
+  parseSilent,
+  parseStartAgain,
+  parseStopped,
+} from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
@@ -3761,6 +3768,33 @@ export const agentRunsApi = {
         body: JSON.stringify({ run_ids: runIds }),
       }),
     ),
+
+  /**
+   * FORGE-4c. The own agents that a silent machine holds while a saved answer
+   * waits, over all machines. `null` means that the notice draws nothing: 404
+   * while `FORGE_ORGS` is off, and 403 for a caller that is no person.
+   */
+  silentAgents: async (): Promise<SilentAgent[] | null> => {
+    try {
+      return parseSilent(await call<unknown>("agent-seats/silent-jobs"));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && (err.status === 404 || err.status === 403)) return null;
+      throw err;
+    }
+  },
+
+  /**
+   * FORGE-4c. One press: the agent of `runId` is given up, and a new one goes
+   * on with the saved answer at the machine `connectionId`. The id of the new
+   * session comes back.
+   */
+  restartSilent: async (runId: string, connectionId: string): Promise<string | null> => {
+    const order = await call<{ run_id?: string } | null>(`agent-runs/${encodeURIComponent(runId)}/restart-silent`, {
+      method: "POST",
+      body: JSON.stringify({ connection_id: connectionId }),
+    });
+    return order?.run_id ?? null;
+  },
 
   /**
    * EA-14a. Give a task up: the run becomes `released`. The task keeps its
