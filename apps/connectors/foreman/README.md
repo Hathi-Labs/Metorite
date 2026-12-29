@@ -323,7 +323,7 @@ That is more than this slice needs, so the table uses each CLI's own headless mo
 
 On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
 
-The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the Claude account, the version, the allowed folders and the agents of this PC. It also holds the commands to update and to remove the program. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
+The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the Claude account, the version, the allowed folders and the agents of this PC. It also holds the commands to update and to remove the program. A link at the top right, "See all agents in Metorite", opens the map in Metorite.
 
 | Command | What it does |
 |---|---|
@@ -346,7 +346,7 @@ While a step is left, the page shows a list of four steps. They are Claude Code,
 
 - **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 agents"). It also says how many agents wait for you ("1 agent waits for your answer"). The **Answer** button opens that task in Metorite.
 - **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
-- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
+- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N agents, on A and B" and "Led by X on Y". The view draws no line and no graph.
 - Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.
 - A session of this PC with no task shows as one quiet line. The line comes from the jobs of Foreman itself.
 - **The data** is ONE read: `GET /foreman/map` on the host of the sync, with the token of this machine. Foreman reads it at most once in 15 seconds. The page shows the last good answer with "Updated N min ago". After 2 minutes the list reads as old.

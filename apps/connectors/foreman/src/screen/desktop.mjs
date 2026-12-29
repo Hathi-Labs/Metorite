@@ -16,6 +16,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
 import { ICON } from './icon.mjs';
+import { lastingNode } from '../service.mjs';
 import { launchCode, ownScreen, screenAnswers, startScreen } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
@@ -111,6 +112,7 @@ export function plan(c) {
  */
 export function installApp(o) {
   const c = context(o);
+  if (!o || !o.node) c.node = lastingNode(c);
   const p = plan(c);
   const todo = o && o.part ? [p[o.part]] : [p.entry, p.login];
   /** @type {string[]} */ const files = [];
@@ -201,7 +203,7 @@ export async function openScreen({ show = true, app = false } = {}) {
   if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
   if (show && process.env.FOREMAN_NO_BROWSER !== '1') {
     const code = await launchCode(up);
-    if (!code) throw new Error('The screen did not give a code. Run: foreman screen --stop, then foreman open');
+    if (!code) throw new Error('The screen did not give a code. Run: foreman screen --stop, then foreman open. If that does not help, set FOREMAN_SCREEN_PORT to another port.');
     const b = browser(context(), `${url()}?c=${code}`, app);
     if (b) { const ch = spawn(b.cmd, b.args, { detached: true, stdio: 'ignore', windowsHide: true }); ch.on('error', () => {}); ch.unref(); }
   }
@@ -237,11 +239,11 @@ export async function runScreen({ log = () => {} } = {}) {
   return 0;
 }
 
-/** `foreman screen --stop`. Stops only a process that answered as a Foreman screen. */
+/** `foreman screen --stop`. Stops only the screen of this person. */
 export async function stopScreen() {
-  // The pid comes from screen.json, which only this person can write, and the port must answer. Never from the port alone.
+  // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
   const up = await ownScreen();
-  if (!up) return false;
+  if (!up || !await launchCode(up)) return false;
   try { process.kill(up.pid, 'SIGTERM'); } catch { return false; }
   // The port must be free before a new screen starts.
   for (const until = performance.now() + 5000; performance.now() < until && await screenAnswers();) await new Promise((r) => setTimeout(r, 100));

@@ -261,6 +261,19 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });
 
+test('foreman screen --stop leaves a program alone that got the process id of an old screen', { timeout: 60000 }, async () => {
+  const env = { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(28600 + (process.pid % 500)) };
+  const [other, sb] = [sandbox({ extraEnv: env }), sandbox({ extraEnv: env })];
+  const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    assert.equal(other.run(['open', '--json']).code, 0); // the screen of another person holds the port
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: stranger.pid, port: Number(env.FOREMAN_SCREEN_PORT), secret: 'old' }));
+    assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(stranger.signalCode, null, 'the other program still runs');
+  } finally { stranger.kill(); other.run(['screen', '--stop']); other.cleanup(); sb.cleanup(); }
+});
+
 test('a screen that ends at once is reported without the long wait', { timeout: 60000 }, async () => {
   // Another program holds the port and closes each call, so the new screen cannot listen.
   const blocker = net.createServer((s) => s.destroy());

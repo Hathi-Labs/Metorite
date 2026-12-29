@@ -23,7 +23,7 @@ import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
-import { LINGER, serviceHome, serviceStatus, uninstallService } from './service.mjs';
+import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
 import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
 import { isOff } from './watch.mjs';
@@ -207,7 +207,7 @@ async function offerLinger(c) {
  */
 async function offerEntry(c) {
   const desktop = /** @type {any} */ ({
-    platform: c.platform, home: c.home, env: withoutTokens(c.env), node: c.node, foreman: path.join(c.app, 'foreman.mjs'),
+    platform: c.platform, home: c.home, env: withoutTokens(c.env), node: lastingNode(c), foreman: path.join(c.app, 'foreman.mjs'),
     run: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ env) => c.run(cmd, args, { env, shell: false, windowsHide: true, stdio: 'ignore', timeout: 30000 }),
   });
   // An entry that is there is written again, because it can name the program or the Node of before.
@@ -360,6 +360,6 @@ export async function uninstallCommand(out, o = {}) {
 
 /** True for a Foreman that the install command put here. `foreman update` cannot renew it. */
 export function fromInstaller() {
-  const c = context({ run: spawnSync });
-  try { return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
+  // The Node of this process can be gone after an upgrade, and the page asks this at each read. So it takes no real path of it.
+  try { const c = context({ run: spawnSync, node: process.execPath }); return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
 }

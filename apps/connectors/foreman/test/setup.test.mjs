@@ -13,8 +13,8 @@ import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { memory } from '../src/screen/offer.mjs';
 import { plan } from '../src/screen/desktop.mjs';
-import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
-import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
+import { installService, lastingNode, serviceHome, UNIT, LABEL } from '../src/service.mjs';
+import { fromInstaller, install, uninstall, uninstallCommand } from '../src/setup.mjs';
 import { LINGER } from '../src/service.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, saveBindings, saveCopy } from '../src/store.mjs';
 
@@ -437,6 +437,28 @@ for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer off
   await uninstall({ ...o, env, run });
   assert.ok(files.remove.every((f) => !fs.existsSync(f)));
 }));
+
+for (const p of SYSTEMS) test(`G1 ${p}: the entry names the Node of the PATH, so an upgrade of Homebrew does not break it`, { skip, timeout: 60000 }, () => world(p, async ({ root, home, m, o }) => {
+  const real = path.join(root, 'Cellar', '22.1.0', 'node'); // the upgrade deletes this one
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.writeFileSync(real, '', { mode: 0o755 });
+  const name = path.join(o.env.PATH, p === 'win32' ? 'node.exe' : 'node');
+  fs.symlinkSync(real, name);
+  const run = (cmd, args, opt) => (opt && opt.env && opt.env.FM_LNK ? { status: 0 } : o.run(cmd === real ? '/opt/n ode/node' : cmd, args, opt));
+  const go = () => { m.lines = ['']; return install({ ...o, env: { ...o.env, DISPLAY: ':0', FOREMAN_SCREEN: undefined }, node: real, run, from: program(root) }); };
+  const text = () => plan({ platform: p, home, env: o.env, node: 'n', foreman: 'f', run }).entry.files.map((f) => fs.readFileSync(f.file, f.file.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n');
+  await go();
+  assert.ok(text().includes(name) && !text().includes(real), text());
+  // A name in a folder where an agent works can change. Then the entry takes the real path.
+  allowFolder(o.env.PATH);
+  fs.rmSync(memory(), { force: true });
+  assert.equal(lastingNode({ platform: p, env: o.env, node: real }), real);
+}));
+
+test('the screen still answers after an upgrade deleted the Node that started it', () => {
+  const was = process.execPath;
+  try { process.execPath = '/nowhere/22.1.0/node'; assert.equal(fromInstaller(), false); } finally { process.execPath = was; }
+});
 
 each('G1 an install stops a screen that runs, and starts the new one after the program and its command are there', async (p, { root, base, m, o }) => {
   const order = [];

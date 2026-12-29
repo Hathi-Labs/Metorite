@@ -75,6 +75,8 @@ describe("the entry (D1)", () => {
       "bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)",
       "foreman uninstall",
     ]);
+    // The page cannot know the PATH of the machine. On a new Mac, the plain name is not found.
+    expect(words(renderToStaticMarkup(createElement(MachineCommands, { initialSystem: "macos" })))).toContain("If the terminal does not find foreman, use its full path.");
   });
 
   it("takes FORGE_ORGS from the list of the member, and stays beside Connect a box", () => {
