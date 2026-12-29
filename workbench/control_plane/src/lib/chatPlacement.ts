@@ -294,6 +294,8 @@ const WRITE: readonly string[] = [
   "stop_agent",
   // FORGE-10b: the member starts the stopped agents again, one card.
   "restart_agents",
+  // FORGE-4c-2: and the one agent of a silent machine, one card.
+  "restart_silent_agent",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",
