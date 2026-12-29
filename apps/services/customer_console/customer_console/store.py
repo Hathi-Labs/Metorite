@@ -38,6 +38,7 @@ from customer_console.credits import (
     quantize_credits,
 )
 from customer_console.operator_activity import BREAKGLASS_USE, STAMP_ACTIONS
+from customer_console.operator_code import SETUP_WINDOW_HOURS
 
 __all__ = [
     "activate_subscription",
@@ -2278,6 +2279,122 @@ def usage_cost_by(
         key = (r.k0, r.k1) if by == "app_agent" else r.k0
         out[key] = Decimal(r.cost)
     return out
+
+
+# ── The calls of one customer, by tier and by vendor model (task 156) ───────
+
+#: One served model call of a customer in a window. A refusal is no call, and a
+#: step of the code sandbox (``credits.SANDBOX_TASK``) has no model.
+_CALLS_WHERE = """
+    organization_id = :org
+      AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
+      AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+      AND refusal_reason IS NULL
+      AND task IS DISTINCT FROM 'sandbox'
+"""
+
+
+def usage_call_totals(
+    conn: Connection,
+    *,
+    org_id: str,
+    by: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """The calls, the credits and our cost for each ``tier`` or each ``model``.
+
+    🔴 **OPERATOR ONLY** (D66). ``test_usage_breakdown.py`` fails if a customer
+    route calls it. A key of None is a call that recorded none, and it stays in
+    the list, so the totals of the two lists agree.
+    A cost of None is a group with no cost on record, and never a free one.
+    """
+    column = {"tier": "tier", "model": "model"}[by]
+    return [
+        {"key": r.key, "calls": int(r.calls), "credits": Decimal(r.credits),
+         "cost": None if r.cost is None else Decimal(r.cost)}
+        for r in conn.execute(
+            text(
+                f"""
+                SELECT {column} AS key, COUNT(*) AS calls,
+                       COALESCE(SUM(billed_credits), 0) AS credits,
+                       SUM(provider_cost_usd) AS cost
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                GROUP BY 1
+                ORDER BY 2 DESC, 1 NULLS LAST
+                """  # both fragments are literals of this module
+            ),
+            {"org": org_id, "days": days, "start": start, "end": end},
+        )
+    ]
+
+
+def usage_calls_page(
+    conn: Connection,
+    *,
+    org_id: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    tier: str | None = None,
+    model: str | None = None,
+    before: str | None = None,
+    limit: int = 50,
+) -> list[Any]:
+    """Single calls of one customer, the newest first. **OPERATOR ONLY** (D66).
+
+    🔴 **It never selects the person.** An operator reads what a call cost and
+    which model served it. Who made the call is not in this read. The app is a
+    key of ``usage_keys``, so the name of a customer's own app does not leave.
+
+    🔴 **The time is the HOUR, in India.** In a company of one person, the exact
+    time of each call shows what that person did. So the page starts after the
+    call *before*, an id, and no exact time leaves in a cursor.
+
+    ``backup`` is true when an earlier model of the tier failed. ⚠️ A rank above
+    1 alone does not say that (H-82, ``list_tiers``): an image call skips the
+    models that read no images, and then its pair is bound to no tier.
+    """
+    return list(
+        conn.execute(
+            text(
+                f"""
+                SELECT id, tier, model, task, served_rank,
+                       date_trunc('hour', created_at, :tz) AS hour,
+                       (served_rank > 1 AND EXISTS (
+                           SELECT 1 FROM tier_binding b
+                           WHERE b.model IS NOT NULL
+                             AND b.tier = usage_event.tier AND b.task = usage_event.task
+                       )) AS backup,
+                       CASE WHEN starts_with(module_slug, CAST(:app_prefix AS text))
+                                 THEN CAST(:custom_app AS text)
+                            WHEN module_slug = ANY(CAST(:modules AS text[]))
+                                 THEN module_slug
+                       END AS module,
+                       billed_credits, provider_cost_usd, cost_source, byok_served,
+                       prompt_tokens, completion_tokens, cached_tokens, quantity, unit
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                  AND (CAST(:tier AS text) IS NULL OR tier = :tier)
+                  AND (CAST(:model AS text) IS NULL OR model = :model)
+                  AND (CAST(:before AS uuid) IS NULL
+                       OR (created_at, id) < (
+                           SELECT p.created_at, p.id FROM usage_event p
+                           WHERE p.id = CAST(:before AS uuid) AND p.organization_id = :org))
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit
+                """  # the fragment is a literal of this module
+            ),
+            {
+                "org": org_id, "days": days, "start": start, "end": end,
+                "tier": tier, "model": model, "before": before, "limit": limit, "tz": RANGE_TZ,
+                "app_prefix": usage_keys.APP_SLUG_PREFIX, "custom_app": usage_keys.CUSTOM_APP,
+                "modules": sorted(usage_keys.MODULE_KEYS),
+            },
+        )
+    )
 
 
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
@@ -5173,18 +5290,28 @@ def operator_insert(
     ``ON CONFLICT DO NOTHING`` plus a re-read, so adding somebody who is
     already there is not an error and not a duplicate. The caller that
     cares about which one happened compares the returned id.
+
+    ⚠️ **A NEW row opens the set-up window**, also on a box whose passkey
+    sign-in is off (``operator_passkey_signin.md`` §3.1). The window is data of
+    the person. A row that was there opens nothing.
     """
     normalised = (email or "").strip().lower()
     row = conn.execute(
         text(
             """
-            INSERT INTO operator (email, role, added_by)
-            VALUES (:email, :role, CAST(:added_by AS UUID))
+            INSERT INTO operator (email, role, added_by, setup_opened_at, setup_open_until)
+            VALUES (:email, :role, CAST(:added_by AS UUID), statement_timestamp(),
+                    statement_timestamp() + make_interval(hours => :window))
             ON CONFLICT (email) DO NOTHING
             RETURNING id
             """
         ),
-        {"email": normalised, "role": role, "added_by": added_by},
+        {
+            "email": normalised,
+            "role": role,
+            "added_by": added_by,
+            "window": SETUP_WINDOW_HOURS,
+        },
     ).first()
     if row is not None:
         return str(row[0])
@@ -5411,6 +5538,332 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
         ),
         {"id": operator_id, "status": status},
     )
+
+
+# ── The sign-in with a code by mail (OPC-PK-1b) ─────────────────────────────
+#
+# Spec: operator_passkey_signin.md §3.4, §4.1, §6.1 and §10. The rules are in
+# `customer_console.operator_code`, which calls each function here.
+#
+# 🔴 **One lock order for each route.** Take only what you need, in this order:
+#
+#   1. the address lock (`operator_signin_lock`). Only the two code routes.
+#   2. the staff list (`lock_staff_list`). Each staff write takes it, and of the
+#      sign-in routes only the one that makes the FIRST row.
+#   3. the `operator` row.
+#   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
+#   8. the challenges.
+#
+# ⚠️ **The same statements for each address.** A stranger's row takes the same
+# reads and the same writes as a staff row, so the time shows nobody who is
+# staff. That is why some functions take a `None` id and then change no row. Do
+# not skip a call for a stranger.
+#
+# `clock_timestamp()` and never `now()`: a route can wait for a lock, and
+# `now()` is the time before the wait.
+
+
+def operator_signin_lock(conn: Connection, address_hash: str) -> None:
+    """One route at a time for one address, until the transaction ends.
+
+    It makes a count and the write after it one act. A new address has no row
+    to lock, so it is an advisory lock, as :func:`lock_org_provision`.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"operator-signin:{address_hash}"},
+    )
+
+
+def operator_lock_by_email(conn: Connection, email: str) -> dict[str, Any] | None:
+    """The staff row of *email*, LOCKED until the commit, or ``None``.
+
+    A sign-in that races a deactivation then ends before it, or sees it. The
+    form of the lock is the one of :func:`operator_by_id`: no code changes ``id``
+    or ``email``, so a child row, such as a session, does not wait.
+    """
+    row = (
+        conn.execute(
+            text(
+                """
+            SELECT id, email, role, status, setup_opened_at,
+                   COALESCE(setup_open_until > clock_timestamp(), FALSE) AS window_open
+              FROM operator
+             WHERE lower(email) = :email
+               FOR NO KEY UPDATE
+            """
+            ),
+            {"email": email},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_code_sends(conn: Connection, address_hash: str, *, window_s: int) -> int:
+    """The sends of one address in the window. A ``try`` row is not a send."""
+    return int(
+        conn.execute(
+            text(
+                """
+            SELECT count(*) FROM operator_signin_code
+             WHERE address_hash = :address AND kind = 'send'
+               AND created_at > clock_timestamp() - make_interval(secs => :window)
+            """
+            ),
+            {"address": address_hash, "window": window_s},
+        ).scalar_one()
+    )
+
+
+def operator_code_insert(
+    conn: Connection,
+    *,
+    kind: str,
+    address_hash: str,
+    operator_id: str | None,
+    salt: str,
+    code_hash: str,
+    flow_hash: str,
+    life_s: int,
+    tries: int = 0,
+) -> None:
+    """One row for a send, or for a try on a dead code (``tries=1``)."""
+    conn.execute(
+        text(
+            """
+            INSERT INTO operator_signin_code
+                (kind, address_hash, operator_id, salt, code_hash, flow_hash,
+                 expires_at, tries, last_try_at)
+            VALUES (:kind, :address, CAST(:op AS UUID), :salt, :hash, :flow,
+                    clock_timestamp() + make_interval(secs => :life), :tries,
+                    CASE WHEN :tries > 0 THEN clock_timestamp() END)
+            """
+        ),
+        {
+            "kind": kind,
+            "address": address_hash,
+            "op": operator_id,
+            "salt": salt,
+            "hash": code_hash,
+            "flow": flow_hash,
+            "life": life_s,
+            "tries": tries,
+        },
+    )
+
+
+def operator_code_of_flow(
+    conn: Connection, address_hash: str, *, flow_hash: str, window_s: int
+) -> dict[str, Any] | None:
+    """The newest send of this address with this flow id, or ``None``."""
+    row = (
+        conn.execute(
+            text(
+                """
+            SELECT id, salt, code_hash, created_at,
+                   (consumed_at IS NULL AND expires_at > clock_timestamp()) AS live
+              FROM operator_signin_code
+             WHERE address_hash = :address AND kind = 'send' AND flow_hash = :flow
+               AND created_at > clock_timestamp() - make_interval(secs => :window)
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1
+            """
+            ),
+            {"address": address_hash, "flow": flow_hash, "window": window_s},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_code_tries(
+    conn: Connection,
+    address_hash: str,
+    *,
+    window_s: int,
+    total_window_s: int,
+    opened_at: datetime | None,
+) -> tuple[int, int]:
+    """The tries of one address: in the short window, and since the start.
+
+    The start is *opened_at*, the opening of the set-up window. With ``None``
+    it is *total_window_s* back.
+    """
+    row = conn.execute(
+        text(
+            """
+            SELECT COALESCE(sum(tries) FILTER (
+                       WHERE last_try_at > clock_timestamp()
+                                           - make_interval(secs => :window)), 0),
+                   COALESCE(sum(tries) FILTER (
+                       WHERE last_try_at >= COALESCE(
+                           CAST(:opened AS TIMESTAMPTZ),
+                           clock_timestamp() - make_interval(secs => :total))), 0)
+              FROM operator_signin_code
+             WHERE address_hash = :address
+            """
+        ),
+        {
+            "address": address_hash,
+            "window": window_s,
+            "total": total_window_s,
+            "opened": opened_at,
+        },
+    ).one()
+    return int(row[0]), int(row[1])
+
+
+def operator_code_charge(conn: Connection, code_id: str) -> None:
+    """Count one try on the row of a live code."""
+    conn.execute(
+        text(
+            "UPDATE operator_signin_code SET tries = tries + 1, "
+            "last_try_at = clock_timestamp() WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": code_id},
+    )
+
+
+def operator_code_use(conn: Connection, code_id: str) -> bool:
+    """Use a code, one time. ``False`` when it was used or ended before.
+
+    It takes the charge of this try back, because a correct code is no guess.
+    """
+    row = conn.execute(
+        text(
+            """
+            UPDATE operator_signin_code
+               SET consumed_at = clock_timestamp(), tries = tries - 1
+             WHERE id = CAST(:id AS UUID) AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+            RETURNING id
+            """
+        ),
+        {"id": code_id},
+    ).first()
+    return row is not None
+
+
+def operator_codes_end(conn: Connection, address_hash: str, *, when: bool = True) -> None:
+    """End each open code of one address, when *when* is true."""
+    conn.execute(
+        text(
+            "UPDATE operator_signin_code SET consumed_at = clock_timestamp() "
+            "WHERE address_hash = :address AND consumed_at IS NULL "
+            "AND CAST(:when AS BOOLEAN)"
+        ),
+        {"address": address_hash, "when": when},
+    )
+
+
+def operator_window_close(
+    conn: Connection, operator_id: str | None, *, when: bool = True
+) -> None:
+    """Close the set-up window of one person, when *when* is true."""
+    conn.execute(
+        text(
+            "UPDATE operator SET setup_open_until = NULL, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID) AND setup_open_until IS NOT NULL "
+            "AND CAST(:when AS BOOLEAN)"
+        ),
+        {"id": operator_id, "when": when},
+    )
+
+
+def operator_window_open(conn: Connection, operator_id: str) -> None:
+    """Open the set-up window of one person. It starts a new count of tries."""
+    conn.execute(
+        text(
+            """
+            UPDATE operator
+               SET setup_opened_at = statement_timestamp(),
+                   setup_open_until = statement_timestamp() + make_interval(hours => :hours),
+                   updated_at = now()
+             WHERE id = CAST(:id AS UUID)
+            """
+        ),
+        {"id": operator_id, "hours": SETUP_WINDOW_HOURS},
+    )
+
+
+def operator_signin_stop(
+    conn: Connection, operator_id: str, *, address_hash: str | None = None
+) -> None:
+    """End each open code and each open ticket of one person.
+
+    *address_hash* also ends a code that the address got before it had a row: the
+    code of the first admin has no ``operator_id``. ``None`` is for a box with no
+    code secret. ``operator_code.check`` refuses such a code too, by its time.
+
+    The caller holds the ``operator`` row and has ended the sessions. Slice
+    OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
+    """
+    conn.execute(
+        text(
+            "UPDATE operator_signin_code SET consumed_at = clock_timestamp() "
+            "WHERE (operator_id = CAST(:id AS UUID) OR address_hash = CAST(:address AS TEXT)) "
+            "AND consumed_at IS NULL"
+        ),
+        {"id": operator_id, "address": address_hash},
+    )
+    conn.execute(
+        text(
+            "UPDATE operator_setup_ticket SET consumed_at = clock_timestamp() "
+            "WHERE operator_id = CAST(:id AS UUID) AND consumed_at IS NULL"
+        ),
+        {"id": operator_id},
+    )
+
+
+def operator_ticket_insert(
+    conn: Connection, *, operator_id: str, prefix: str, key_hash: str, life_s: int
+) -> datetime:
+    """Store a set-up ticket. Returns its end. Only the HASH comes here."""
+    return conn.execute(
+        text(
+            """
+            INSERT INTO operator_setup_ticket (operator_id, prefix, key_hash, expires_at)
+            VALUES (CAST(:op AS UUID), :prefix, :hash,
+                    clock_timestamp() + make_interval(secs => :life))
+            RETURNING expires_at
+            """
+        ),
+        {"op": operator_id, "prefix": prefix, "hash": key_hash, "life": life_s},
+    ).scalar_one()
+
+
+def operator_signin_sweep(
+    conn: Connection, *, code_days: int, ticket_hours: int, rows: int
+) -> None:
+    """Delete the oldest old rows, at most *rows* of each table. ``SKIP LOCKED``,
+    so it waits for no route.
+
+    ⚠️ Keep the ``MATERIALIZED`` list. As ``id IN (SELECT ...)`` the planner can
+    run the subquery again for each row, and each run skips the locked rows and
+    finds *rows* more.
+    """
+    for table, age in (
+        ("operator_signin_code", {"days": code_days, "hours": 0}),
+        ("operator_setup_ticket", {"days": 0, "hours": ticket_hours}),
+    ):
+        conn.execute(
+            text(
+                f"""
+                WITH old AS MATERIALIZED (
+                    SELECT id FROM {table}
+                     WHERE created_at < clock_timestamp()
+                                        - make_interval(days => :days, hours => :hours)
+                     ORDER BY created_at
+                     LIMIT :rows
+                       FOR UPDATE SKIP LOCKED)
+                DELETE FROM {table} AS t USING old WHERE t.id = old.id
+                """
+            ),
+            {**age, "rows": rows},
+        )
 
 
 # ── Operator elevation (CP-12e) ─────────────────────────────────────────────

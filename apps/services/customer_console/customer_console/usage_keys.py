@@ -5,14 +5,15 @@ USG-1 (task 7034).
 
 This is a COPY. The Console does not import tenant code, so it cannot read
 ``packages/acb_common``. ``tests/unit/test_operator_usage_people.py`` compares
-``MODULE_KEYS`` with the shell manifests. USG-3 compares the two copies.
+``MODULE_KEYS`` with the shell manifests, and
+``tests/unit/test_usage_days_door.py`` compares the two copies.
 """
 
 from __future__ import annotations
 
 __all__ = [
-    "ACT_KEYS", "APP_SLUG_PREFIX", "AUTOMATIC_AGENT", "CUSTOM_APP", "MODULE_KEYS",
-    "PERSON_FEATURES",
+    "ACT_KEYS", "APP_ID_KEYS", "APP_SLUG_PREFIX", "AUTOMATIC_AGENT", "CUSTOM_APP",
+    "MODULE_KEYS", "PERSON_FEATURES", "ROLE_LABELS",
 ]
 
 #: The key of every app that a customer made. The name of the app never shows.
@@ -69,3 +70,9 @@ ACT_KEYS = frozenset({
     "app_made", "app_published", "app_shared", "person_invited",
     "tool_connected", "assistant_connected", "workflow_made", "workflow_run",
 })
+
+#: The keys whose row can carry the id of an app (§4.3).
+APP_ID_KEYS = frozenset({CUSTOM_APP, "app_made", "app_published", "app_shared"})
+
+#: The role labels of a person (§4.3). Until USG-4, each row holds ``unknown``.
+ROLE_LABELS = frozenset({"owner", "head", "manager", "member", "unknown"})

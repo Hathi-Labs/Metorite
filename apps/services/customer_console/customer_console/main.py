@@ -57,8 +57,16 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
-from contextlib import asynccontextmanager, suppress
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+)
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -80,10 +88,17 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.routing import Match
+from starlette.types import Message, Scope
 
 from customer_console import (
     analytics,
@@ -97,7 +112,9 @@ from customer_console import (
     key_check,
     operator_activity,
     operator_breakglass,
+    operator_code,
     operator_elevation,
+    operator_passkey_config,
     operator_roles,
     operator_sessions,
     operator_signin,
@@ -109,6 +126,7 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    usage_days,
     vertex_identity,
 )
 from customer_console import router as router_mod
@@ -383,6 +401,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     sweeper = asyncio.create_task(_hold_sweeper())
     # Always on too. With no scheduled downgrade it reads one empty table.
     tiers = asyncio.create_task(_tier_change_sweeper())
+    # Always on, also with the Usage flag off. A named row lives 13 months.
+    named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
     try:
         yield
@@ -391,6 +411,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         sweeper.cancel()
         tiers.cancel()
+        named_use.cancel()
         watch.cancel()
 
 
@@ -2159,6 +2180,12 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     which the code, the tests and the UI never did; the split discloses
     only what the signed-in human is told anyway.
     """
+    # ⚠️ With `OPERATOR_PASSKEY_SIGNIN` on, this door is SHUT for each token
+    # (`operator_passkey_signin.md` §4.2). Else a token of Google or Supabase
+    # goes round the passkey.
+    if operator_passkey_config.signin_word() != "off":
+        _signin_config()  # a wrong word or a missing part answers 503
+        raise HTTPException(status_code=403, detail="signin_moved")
     try:
         identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
@@ -2213,6 +2240,7 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # A refusal means the registry already holds a row, so the
                 # normal path applies and `admit` below refuses on the
                 # registry check.
+                # `bootstrap` takes the lock of the staff list for an empty list.
                 with suppress(operators.BootstrapRefused):
                     if operators.bootstrap(conn) is not None:
                         # Who came in, and which address got the row. The same
@@ -2276,6 +2304,222 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             "role": operator.role,
         },
     }
+
+
+# ── The sign-in with a code by mail (OPC-PK-1b, task 7028) ──────────────────
+#
+# Spec: operator_passkey_signin.md §4. The two steps are in `operator_code`,
+# and the settings are in `operator_passkey_config`.
+
+
+class _PasskeySigninRoute(APIRoute):
+    """A route that does not EXIST while ``OPERATOR_PASSKEY_SIGNIN`` is off.
+
+    It then matches nothing. So a box with the setting off answers as it did
+    before the route was here: 404 for each method, with no read of the body.
+
+    It also answers two errors itself, with one fixed body for each. The 422 of
+    FastAPI repeats the input, and the error line of SQLAlchemy holds each
+    parameter. Here that is an address, a code or a flow id.
+
+    A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
+    longer body, and a body that no parser takes, get the same 422.
+    """
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if operator_passkey_config.signin_word() == "off":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+            body = await _small_body(request)
+            if body is None:
+                # The server then stops reading the rest of it.
+                refusal.headers["Connection"] = "close"
+                return refusal
+            unread = [body]
+
+            async def receive() -> Message:
+                if unread:
+                    return {"type": "http.request", "body": unread.pop(), "more_body": False}
+                return await request.receive()
+
+            try:
+                return await inner(Request(request.scope, receive))
+            except RequestValidationError:
+                return refusal
+            except StarletteHTTPException as exc:
+                # Deep JSON, a very long number and a byte that is not UTF-8.
+                # FastAPI raises the class of Starlette for them. No step of these
+                # routes raises a 400 of its own.
+                if exc.status_code == 400:
+                    return refusal
+                raise
+            except SQLAlchemyError as exc:
+                operator_code.log_fault(exc)
+                return JSONResponse({"detail": _SIGNIN_BROKEN}, status_code=503)
+
+        return handler
+
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+
+
+async def _small_body(request: Request) -> bytes | None:
+    """The body, or ``None`` when it is too long or the caller went away. It stops
+    at the limit, so a long body never fills the memory."""
+    said = request.headers.get("content-length", "")
+    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
+        return None
+    body = bytearray()
+    try:
+        async for part in request.stream():
+            body += part
+            if len(body) > SIGNIN_BODY_BYTES:
+                return None
+    except ClientDisconnect:
+        return None
+    return bytes(body)
+
+
+def _signin_config() -> operator_passkey_config.SigninConfig:
+    """The settings of the sign-in, or **503** with the name of the bad one."""
+    try:
+        return operator_passkey_config.signin_config()
+    except operator_passkey_config.SigninNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@dataclass(frozen=True)
+class _SigninCall:
+    """One call that passed the settings and the limit of its client address."""
+
+    config: operator_passkey_config.SigninConfig
+    client: str
+
+
+def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
+    """The first two checks of a sign-in route.
+
+    FastAPI runs them before it checks the FIELDS of the body, so a call with a
+    wrong field counts too. A body that is too long, or that is not JSON, answers
+    422 before them. It counts in no limit, and it reads no row.
+    """
+
+    def door(request: Request) -> _SigninCall:
+        config = _signin_config()
+        client = operator_code.client_group(request)
+        if not operator_code.call_allowed(step, client):
+            raise HTTPException(
+                status_code=429, detail=_SIGNIN_WAIT, headers={"Retry-After": "60"}
+            )
+        return _SigninCall(config, client)
+
+    return door
+
+
+#: One text for each 429, so it does not say which limit it was.
+_SIGNIN_WAIT = "Too many requests. Wait, then try again."
+#: The one text of a 422. It repeats nothing of the body.
+_SIGNIN_NOT_VALID = "the request is not valid"
+#: The one text of a database fault, for each address.
+_SIGNIN_BROKEN = "the sign-in does not work now"
+
+
+class _SigninAddress(BaseModel):
+    """422 for a body with no address. The answer is the same for each person."""
+
+    email: str = Field(max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def _one_address(cls, value: str) -> str:
+        value = value.strip()
+        name, _, domain = value.rpartition("@")
+        # A control character or a lone surrogate would fail in the database.
+        if not name or not domain or not value.isprintable() or " " in value:
+            raise ValueError("this is not an address")
+        return value
+
+
+class SigninCodeRequest(_SigninAddress):
+    #: The random id that the console app gave this browser. ⚠️ Necessary: a
+    #: code with no flow id works for nobody (§4.1).
+    flow: str = Field(min_length=1, max_length=200)
+
+
+class SigninCodeCheck(_SigninAddress):
+    #: A missing code or flow id is a REFUSED TRY (401), and not a 422.
+    code: str | None = None
+    flow: str | None = None
+
+
+def request_signin_code(
+    req: SigninCodeRequest,
+    call: Annotated[_SigninCall, Depends(_signin_door("code"))],
+) -> JSONResponse:
+    """Route 1. The same 202 for each address, staff or not.
+
+    ⚠️ **Deliberately UNAUTHENTICATED**, as ``POST /operators/session``. What
+    guards it is the limits, and the mail goes to the address of the staff row.
+    """
+    asked = operator_code.ask(call.config, email=req.email, flow=req.flow)
+    after = BackgroundTask(operator_code.run_after_ask, call.config, asked, call.client)
+    if not asked.allowed:
+        return _signin_wait(operator_code.SEND_WINDOW_S, after)
+    return JSONResponse({"ok": True}, status_code=202, background=after)
+
+
+def verify_signin_code(
+    req: SigninCodeCheck,
+    call: Annotated[_SigninCall, Depends(_signin_door("verify"))],
+) -> JSONResponse:
+    """Route 2. A correct code gives a SET-UP TICKET, and never a session.
+
+    ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the code. Each
+    refusal has one body, and the log says why.
+    """
+    checked = operator_code.check(
+        call.config, email=req.email, code=(req.code or "").strip(), flow=req.flow or ""
+    )
+    after = BackgroundTask(operator_code.after_check, checked, call.client)
+    if checked.ticket is not None:
+        return JSONResponse(
+            {"setup_token": checked.ticket, "expires_at": _iso(checked.expires_at)},
+            background=after,
+        )
+    if checked.limited == "try":
+        return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
+    return JSONResponse({"detail": "not accepted"}, status_code=401, background=after)
+
+
+def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
+    return JSONResponse(
+        {"detail": _SIGNIN_WAIT},
+        status_code=429,
+        headers={"Retry-After": str(seconds)},
+        background=after,
+    )
+
+
+for _path, _endpoint in (
+    ("/operators/signin/code", request_signin_code),
+    ("/operators/signin/code/verify", verify_signin_code),
+):
+    app.router.add_api_route(
+        _path,
+        _endpoint,
+        methods=["POST"],
+        response_model=None,
+        route_class_override=_PasskeySigninRoute,
+        include_in_schema=False,  # the schema of a box does not change either
+    )
 
 
 @app.delete("/operators/session")
@@ -2544,6 +2788,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
 
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
+        if operator_passkey_config.signin_word() != "off" and store.operator_count(conn) == 0:
+            # R-6: only the bootstrap address starts an empty list, also for the
+            # shared key and for the `add` act of `operator_rescue`.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the staff list is empty, and only the address in "
+                    "OPERATOR_BOOTSTRAP_EMAIL can start it. That person signs in with a code"
+                ),
+            )
         try:
             # Again, because the flag can go off while this call waits.
             operators.guard_known_role(req.role)
@@ -2647,9 +2901,18 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
+            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # The order of the calls is the lock order of `store`.
+                store.operator_window_close(conn, operator_id)
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
+            elif target["status"] != "active":
+                # Only a CHANGE to `active` opens the set-up window. A PATCH
+                # that leaves the status as it was opens nothing.
+                store.operator_window_open(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
@@ -7396,6 +7659,10 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
+    # Migration 051 (USG-3). The use of each person, and the days of the reports.
+    # The purge takes `usage_days.lock_use` first, so no push comes after it.
+    "usage_person_day",
+    "usage_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -7420,6 +7687,10 @@ _ORG_PURGE_KEEPS_TABLES: tuple[str, ...] = (
     "payment_order",
     "usage_event",
     "usage_rollup",
+    # Migration 051 (USG-3). Totals of the customer. They name nobody. They stay
+    # as long as the tombstone row, with no end date.
+    "usage_company_day",
+    "usage_company_active",
     "control_audit",
     "discount_code",
     "discount_redemption",
@@ -7434,6 +7705,8 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
+    "usage_company_day (totals of a day, no person)",
+    "usage_company_active (how many people were active, no person)",
     "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
@@ -7598,6 +7871,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                     "window), then mark deleted, then purge."
                 ),
             )
+        usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
         for table in _ORG_PURGE_DELETES:
             deleted[table] = conn.execute(
@@ -10021,6 +10295,35 @@ async def _tier_change_sweeper() -> None:
         except Exception as exc:  # the loop outlives any single failure
             _log.warning("seats.tier_sweep_failed error=%s", type(exc).__name__)
         await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
+
+
+USAGE_DAYS_SWEEP_EVERY_SECONDS = 86_400
+
+
+def _sweep_usage_days_once() -> int:
+    """Delete each named usage row of more than 13 months, in small transactions,
+    and each usage row of a customer that is gone."""
+    with get_engine().begin() as conn:
+        gone = usage_days.sweep_orphans(conn)
+    while True:
+        with get_engine().begin() as conn:
+            batch = usage_days.sweep_batch(conn)
+        if not batch:
+            return gone
+        gone += batch
+
+
+async def _usage_days_sweeper() -> None:
+    """The 13 months of ``usage_person_day``, for all customers. It runs at the
+    start and then once a day. It asks no flag and needs no push (USG-3)."""
+    while True:
+        try:
+            gone = await asyncio.to_thread(_sweep_usage_days_once)
+            if gone:
+                _log.info("usage_days.swept rows=%s", gone)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("usage_days.sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(USAGE_DAYS_SWEEP_EVERY_SECONDS)
 
 
 @app.post("/registry/seats/release")
@@ -16559,6 +16862,125 @@ def admin_usage_breakdown(
     )
 
 
+# ── Each model call of one customer (task 156) ──────────────────────────────
+
+
+class OpCallTotal(BaseModel):
+    #: The tier slug, or the vendor model. NULL: the call recorded none.
+    key: str | None
+    calls: int
+    credits: str
+    #: NULL: no call of the group has a cost on record.
+    costUsd: str | None
+
+
+class OpCallRow(BaseModel):
+    """One call. 🔴 It holds no person and no text of the customer."""
+
+    id: str
+    #: The hour of the call, and not its exact time. `usage_calls_page` says why.
+    hour: datetime
+    tier: str | None
+    #: The vendor model that served the call, as the tier held it at that time.
+    model: str | None
+    task: str | None
+    #: The place of the model in the tier. 1 is the first. NULL: not known.
+    rank: int | None
+    #: An earlier model of the tier failed, and this one served.
+    backup: bool
+    module: str | None
+    credits: str
+    #: NULL: no cost is on record. That is not a free call.
+    costUsd: str | None
+    costSource: str | None
+    byok: bool
+    inputTokens: int
+    outputTokens: int
+    cachedTokens: int
+    quantity: str | None
+    unit: str | None
+
+
+class OrgCallsView(BaseModel):
+    orgSlug: str
+    windowDays: int
+    #: The totals of the whole period. NULL on a later page, which has them already.
+    tiers: list[OpCallTotal] | None
+    models: list[OpCallTotal] | None
+    calls: list[OpCallRow]
+    nextCursor: str | None
+
+
+@app.get("/admin/usage/calls")
+def admin_usage_calls(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    tier: str | None = None,
+    model: str | None = None,
+    cursor: uuid.UUID | None = None,
+    limit: int | None = None,
+    older: bool = False,
+) -> OrgCallsView:
+    """Which tier and which vendor model served each call of one customer.
+
+    🔴 **The history does not move with the tier.** The row holds the model that
+    served it, so a new model on a tier changes no old call.
+
+    ⚠️ The filters narrow the list and not the totals. The page puts the two
+    side by side, and a total that follows a filter would read as the period's.
+
+    ``cursor`` is the id of the last call of the page before. With ``older``
+    false, the calls count from the start date of the customer (migration 052),
+    as they do on Usage and on Money.
+    """
+    days, lo, hi = _usage_window(days, start, end)
+    size = operator_activity.clamp_limit(limit)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
+        window = {"days": days, "start": lo, "end": hi}
+        totals = {
+            by: None if cursor else [
+                OpCallTotal(key=t["key"], calls=t["calls"],
+                            credits=str(t["credits"]),
+                            costUsd=None if t["cost"] is None else str(t["cost"]))
+                for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
+            ]
+            for by in ("tier", "model")
+        }
+        # One more than the page, to know if there is a next one.
+        rows = store.usage_calls_page(
+            conn, org_id=org_id, tier=tier or None, model=model or None,
+            before=None if cursor is None else str(cursor),
+            limit=size + 1, **window,
+        )
+    page = rows[:size]
+    return OrgCallsView(
+        orgSlug=org_slug,
+        windowDays=days,
+        tiers=totals["tier"],
+        models=totals["model"],
+        calls=[
+            OpCallRow(
+                id=str(r.id), hour=r.hour, backup=bool(r.backup), tier=r.tier, model=r.model, task=r.task,
+                rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
+                costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
+                costSource=r.cost_source, byok=bool(r.byok_served),
+                inputTokens=r.prompt_tokens or 0, outputTokens=r.completion_tokens or 0,
+                cachedTokens=r.cached_tokens or 0,
+                quantity=None if r.quantity is None else str(r.quantity), unit=r.unit,
+            )
+            for r in page
+        ],
+        nextCursor=str(page[-1].id) if len(rows) > size else None,
+    )
+
+
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: Opens the Usage reads. Default OFF.
@@ -16645,6 +17067,193 @@ def admin_usage_people(
         days=[AiPeopleDay(**d) for d in use["days"]],
         modules=[AiPeopleModule(**m) for m in use["modules"]],
     )
+
+
+# ── Aroh Usage, slice USG-3: the push of the box, and the read of it ────────
+#
+# Spec: `operator_usage_analytics.md` §5.3 and §5.4. `usage_days.py` holds the
+# bodies and each statement.
+#
+# 🔴 The key decides which customers a box may write. The body names one, and
+# `usage_days.placed_org` finds it only on the box of the key. An unknown slug and
+# a slug of another box give the SAME 404.
+#
+# Neither door writes `control_audit`: a box that sends on a timer is no event.
+
+
+class ActivePeople(BaseModel):
+    #: 1, 7 or 30. The window ends today.
+    days: int
+    #: None is "not known", and never 0.
+    people: int | None
+    #: The same count for the window before. None unless each day of both windows
+    #: is measured.
+    before: int | None
+    #: The days of this window from ``since`` to today with no report. None: no
+    #: day is measured.
+    unmeasured: int | None
+
+
+class ActiveDay(BaseModel):
+    day: date
+    #: 0 is a measured day with nobody. None is a day with no report of the box.
+    people: int | None
+
+
+class ActiveModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``.
+    module: str
+    #: None when the period starts before the 13 months of the named rows.
+    people: int | None
+    #: An estimate, so the page says "about".
+    minutes: int
+    visits: int
+    #: The part of all minutes, 0 to 1. None when there are no minutes.
+    share: float | None
+
+
+class ActiveAct(BaseModel):
+    #: A key of ``usage_keys.ACT_KEYS``.
+    act: str
+    people: int | None
+    count: int
+
+
+class ActiveUseView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+
+    windowDays: int
+    #: ``never``: no day is measured. ``on``: the newest one is today or yesterday,
+    #: with a report in the last 26 hours. ``stopped``: each other case.
+    tracking: Literal["never", "on", "stopped"]
+    #: The first and the last day with a report of the box.
+    since: date | None
+    lastDay: date | None
+    #: The days of the period from ``since`` to today with no report.
+    unmeasuredDays: int | None
+    active: list[ActivePeople]
+    days: list[ActiveDay]
+    minutes: int | None
+    modules: list[ActiveModule]
+    acts: list[ActiveAct]
+
+
+@app.get("/admin/usage/active")
+def admin_usage_active(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
+) -> ActiveUseView:
+    """How the people of one customer used the platform, in counts. With ``older``
+    false it counts from the start date of the customer (migration 052)."""
+    _usage_served()
+    days, lo, _hi = _usage_window(days, start, end)
+    last = usage_days.today()
+    first = last - timedelta(days=days - 1)
+    if lo is not None:
+        first = lo.date()
+        last = first + timedelta(days=days - 1)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        use = usage_days.active_use(
+            conn, org_id=org_id, first=first, last=last,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
+                         unmeasuredDays=use.pop("unmeasured"), **use)
+
+
+def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
+    if caller is None:
+        raise HTTPException(status_code=403, detail="only a box may call this door")
+    return caller
+
+
+def _usage_body(model: type[BaseModel]) -> Any:
+    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
+    key makes the process read and parse nothing."""
+    async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
+        _box_only(caller)
+        return await usage_days.read_body(request, model)
+
+    return Depends(read)
+
+
+@contextmanager
+def _usage_door(
+    request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
+) -> Iterator[tuple[Any, str]]:
+    """The connection and the customer of one call of a box, in one transaction.
+
+    ⚠️ Each fault becomes a 503 with a word of ours. A database error holds the
+    parameters of the statement, so its text can hold an address. A call that waited
+    too long is a fault too, and nothing of it commits.
+    """
+    try:
+        with get_engine().begin() as conn:
+            usage_days.set_lock_wait(conn)
+            org_id = usage_days.placed_org(
+                conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
+            if org_id is None:
+                raise HTTPException(status_code=404, detail="no such organization")
+            yield conn, org_id
+            usage_days.check_deadline(request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _log.error("usage_days.door_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="the usage record failed") from None
+
+
+def usage_days_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageDaysRequest = _usage_body(usage_days.UsageDaysRequest),
+) -> dict[str, list[int]]:
+    """Replace the rows of each person for one India day. With no people it is the
+    report of a box that has nothing to send. The answer is the positions of the
+    people with no membership, and never an address. ``not_measured`` takes the mark
+    of a day away, after the Console refused a batch of it.
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
+    then keeps no mark, so it sends the same days again.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    age = (usage_days.today() - req.day).days
+    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        if req.not_measured:
+            usage_days.unmark(conn, org_id=org_id, day=req.day)
+            return {"dropped": []}
+        dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
+    return {"dropped": dropped}
+
+
+def usage_forget_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageForgetRequest = _usage_body(usage_days.UsageForgetRequest),
+) -> dict[str, bool]:
+    """Delete each named row of these people. ⚠️ It asks no flag, and it works while
+    the app of the customer is off: a person who is gone must go here too. The box
+    sends each forget twice."""
+    with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
+        usage_days.forget(conn, org_id=org_id, emails=req.emails)
+    return {"forgotten": True}
+
+
+# ``QuietRoute`` is not an argument of ``app.post``.
+for _path, _door in (
+    ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/forget", usage_forget_of_box),
+):
+    app.router.add_api_route(
+        _path, _door, methods=["POST"], route_class_override=usage_days.QuietRoute)
 
 
 @app.get("/my/tiers")
