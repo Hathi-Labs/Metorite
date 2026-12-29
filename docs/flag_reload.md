@@ -2289,6 +2289,12 @@ The same list shows a chat question that got too old to answer, with "Ask again"
 (NDG-2). That part also needs `CHAT_DURABLE_ASKS`, `MY_DAY_CHAT_ORGS`, and `chat`
 in `MY_DAY_PROVIDERS`. Each feed read asks it, and the read cache keys on it.
 
+⚠️ Read the limits of "Ask again" before a flip (`proactive_reach.md` §19.2). An
+open question can leave My Day with no word, when the member settles another
+card in the same chat. In a rare case, the item offers an act that already ran.
+A second run always needs a new yes. WAIT-2 (task 7254) names the chat on the
+card, and it comes first.
+
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
 `GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip

@@ -639,8 +639,8 @@ _EXPIRED_COLUMNS = "p.request_id, p.thread_id, p.actor_email, p.asked_at, p.expi
 #:   the member, or a newer question of the member's own run. The run of that
 #:   act has the conversation, so the item ends for good, as a message closes a
 #:   parked question (ASK-1);
-#: * another card of the chat was settled AFTER this question came, before or
-#:   after the expiry. ⚠️ Either card can hold the same act, changed by the
+#: * another card that asked the same member in this chat was settled AFTER
+#:   this question came, before or after the expiry. ⚠️ Either card can hold the same act, changed by the
 #:   member's words. After the yes to one the act is done, so "Ask again" on
 #:   the other could run it twice.
 #:
@@ -654,6 +654,7 @@ _EXPIRED_COLUMNS = "p.request_id, p.thread_id, p.actor_email, p.asked_at, p.expi
 #: ⚠️ Known limit: :func:`prune` deletes an older card up to 7 days before the
 #: newer one. So where the member said yes to the older card only, the item of
 #: the newer card can come back for those days (``proactive_reach.md`` §19.2).
+#: The same act on a card in another chat does not end the item either.
 #:
 #: The org and the member predicates stand beside RLS, as in ``move_ask``.
 _EXPIRED_SQL = (

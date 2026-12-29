@@ -1089,9 +1089,8 @@ chat are two doors to it. One store holds the state: the My Day feed and
 - A chat question stops at 7 days, because its stored call goes at
   `expires_at` (`chat_run_continuity.md` §4.12). The item then shows "Ask
   again" for the 7 days that the row still lives. The act makes the assistant
-  ask on a new card. The old call never runs. NDG-2 builds the read, because no
-  reader takes an expired row today. When the
-  prune hook deletes the row, the item leaves My Day. The question stays in its
+  ask on a new card. The old call never runs. NDG-2 built the read
+  (`pending_ask.expired_asks`). When the prune hook deletes the row, the item leaves My Day. The question stays in its
   chat. No count of it is kept.
 - **As built (NDG-2).** The `chat` source gives the kind `agent_ask_expired`.
   Its title is "This question is too old to answer". It holds no text of the
@@ -1100,8 +1099,8 @@ chat are two doors to it. One store holds the state: the My Day feed and
 - **One chat, one item.** A live question of the chat always wins. The item
   leaves for good when the member writes in the chat after the expiry, or when a
   question comes after it.
-- **Another card of the chat that is settled after the question came ends it,**
-  before or after the expiry. The member can change an approval in words, and
+- **Another card that asked the same member in this chat ends it,** when it is
+  settled after the question came, before or after the expiry. The member can change an approval in words, and
   Mira then shows a new card. After the yes on one of the two cards, "Ask again"
   on the other could run the act twice. A `closed` row does not say who closed
   it: a decline, a Stop or a timeout. So each settled card counts.
