@@ -125,18 +125,21 @@ def _path_key(key: Any) -> str:
 def _hidden(text: str) -> bool:
     """True when *text* holds a character that a reader cannot see.
 
-    A joiner is legal between two letters of a script that is not Latin. It is
-    also legal at the end of a word after a virama, as older Malayalam writes it."""
+    A joiner is legal between two letters of a script that is not Latin. Marks can
+    stand on each side, as in the Bengali ra, ZWJ, virama, ya. It is also legal at
+    the end of a word after a virama, as older Malayalam writes it."""
     for i, char in enumerate(text):
         if unicodedata.category(char) not in _HIDDEN_CATEGORIES:
             continue
         if char not in _JOINERS or not _joinable(text[:i]):
             return True
-        after = text[i + 1:i + 2]
-        ends_word = not after or after.isspace()
+        after = text[i + 1:]
+        ends_word = not after or unicodedata.category(after[0])[0] in "ZP"
         if ends_word and unicodedata.combining(text[i - 1]) == _VIRAMA:
             continue
-        if not _joinable(after):
+        while after and unicodedata.category(after[0])[0] == "M":
+            after = after[1:]
+        if not _joinable(after[:1]):
             return True
     return False
 

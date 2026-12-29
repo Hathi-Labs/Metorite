@@ -290,10 +290,17 @@ def test_a_name_holds_no_hidden_character(mark: str) -> None:
 JOINED = ["\u0915\u094d\u200d\u0937\u0924\u094d\u0930\u093f\u092f",
           "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
           # Older Malayalam writes the last letter of a word as a virama and a ZWJ.
-          "\u0d05\u0d35\u0d28\u0d4d\u200d"]
+          "\u0d05\u0d35\u0d28\u0d4d\u200d",
+          "\u0915\u094d\u200d \u0915", "(\u0915\u094d\u200d)",
+          # Bengali and Kannada put the joiner before the virama: "RAB" and "rack".
+          "\u09b0\u200d\u09cd\u09af\u09be\u09ac",
+          "\u0cb0\u200d\u0ccd\u0caf\u0cbe\u0c95\u0ccd",
+          "\u0995\u200c\u09cd\u09b7", "\u09b0\u200c\u09c3\u09b7"]
 
 
-@pytest.mark.parametrize("name", JOINED, ids=["devanagari", "persian", "malayalam_word_end"])
+@pytest.mark.parametrize("name", JOINED, ids=["devanagari", "persian", "malayalam_word_end",
+                                              "before_a_space", "before_a_bracket", "bengali",
+                                              "kannada", "zwnj_virama", "zwnj_vowel_sign"])
 def test_a_name_of_an_indic_or_persian_script_keeps_its_joiner(name: str) -> None:
     """Mutation: refuse each Cf character -> red. Mutation: compare with the joiner -> red."""
     assert _paths(_body(types=[_type("item", name=name)])) == []
@@ -305,10 +312,15 @@ def test_a_name_of_an_indic_or_persian_script_keeps_its_joiner(name: str) -> Non
 @pytest.mark.parametrize("name", ["\u200d\u0915", "\u0915\u200d", "\u0915\u200d\u200d\u0937",
                                   "\u0915\u200d \u0937", "Caf\u00e9\u200ds", "\u0142\u200ca",
                                   "Cafe\u0301\u200ds", "\uff30\u200d\uff41", "\u0915\u200dA",
-                                  "\u20b9\u200d\u0915", "\u0915\u200d\u20b9"],
+                                  "\u20b9\u200d\u0915", "\u0915\u200d\u20b9",
+                                  "\u0915\u202e\u0937", "\u0915\u200b\u0937",
+                                  "\u0915\u094d\u200dA", "\u0915\u20b9\u200d\u0915",
+                                  "\u0915\u200d\u094d", "\u0915\u200d\u094dA"],
                          ids=["first", "last", "two", "before_a_space", "latin", "latin_zwnj",
                               "latin_with_a_mark", "full_width", "before_latin", "after_a_sign",
-                              "before_a_sign"])
+                              "before_a_sign", "bidi_override", "zero_width_space",
+                              "virama_before_latin", "after_a_letter_and_a_sign",
+                              "only_a_mark_after", "a_mark_then_latin"])
 def test_a_joiner_that_joins_nothing_is_hidden(name: str) -> None:
     assert _paths(_body(types=[_type("item", name=name)])) == ["types[0].name"]
 
