@@ -190,6 +190,8 @@ h2.gap { margin-top: 22px; }
 .switch { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; font-size: 15px; cursor: pointer; }
 .switch input { margin: 3px 0 0; accent-color: var(--accent); width: 16px; height: 16px; }
 code { font-family: var(--mono); }
+/* Task 6758: a long host wraps. A clipped end hides the real domain. */
+#link-host { overflow-wrap: anywhere; }
 
 /* Buttons */
 .actions { margin-top: auto; padding-top: 22px; display: flex; flex-direction: column; gap: 8px; }
