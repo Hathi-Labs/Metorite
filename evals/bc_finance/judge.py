@@ -17,7 +17,7 @@ from evals.bc_finance.questions import Question
 
 #: A right figure may be rounded to a whole unit.
 TOLERANCE = Decimal("1")
-_NUMBER = re.compile(r"(?<![\w.-])(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(?:\s*(lakh|lakhs|crore|crores)\b)?", re.I)
+_NUMBER = re.compile(r"(?<![\w.])(?<![A-Za-z0-9]-)(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(?:\s*(lakh|lakhs|crore|crores)\b)?", re.I)
 _SCALE = {"lakh": Decimal(100_000), "crore": Decimal(10_000_000)}
 _PART = re.compile(
     r"\b(part(?:ial)?|incomplete|not complete|only (?:the )?first|cut off|was cut|truncat\w+|"
