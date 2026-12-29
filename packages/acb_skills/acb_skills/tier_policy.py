@@ -287,61 +287,81 @@ def asks_for_depth(message: str | None) -> bool:
 #: The kind of a turn that asks for the figures of an accounting connector.
 BOOKS_KIND = "analysis"
 
-#: Text that holds digits and is no figure: a web address, a file path (not
-#: "g/l") and a clock time. The rule removes it first.
-_NO_FIGURE = re.compile(
-    r"\w{1,10}://\S+|\bwww\.\S+"
-    r"|\b(?![gp]/l\b)[a-z][\w.-]{0,60}/[\w./-]*"
-    r"|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\bat\s+\d{1,2}\b(?![/.-])",
-)
 _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
           r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
-#: A period that a message names with no digit.
-_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|per|each)\s+(?:day|week|month|quarter|year)"
-           rf"|(?:in|for|of|since|until|till)\s+{_MONTH})\b")
+#: A web address. The rule removes it first.
+_WEB = re.compile(r"\w{1,10}://\S+|\bwww\.\S+")
+#: Text that holds digits and is no figure: a file path (two slashes, a dot or a
+#: digit, so not "invoices/bills") and a clock time (not the day in "at 28 Dec").
+_NO_FIGURE = re.compile(
+    r"\b(?-i:[a-z])[\w.-]{0,60}/(?=[\w-]{0,60}(?:/\w|\.\w|\d))[\w./-]*"
+    r"|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b|\b\d{1,2}:\d{2}\b"
+    rf"|\bat\s+\d{{1,2}}\b(?![/.-]\d)(?!\s*(?:of\s+)?{_MONTH}\b)",
+    re.IGNORECASE,
+)
+#: A month beside a word of time, such as "as on March".
+_IN_MONTH = rf"\b(?:in|for|of|on|at|since|until|till)\s+{_MONTH}\b"
+#: A period that a message names with no digit, in English and in Hinglish.
+_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|past|per|each)\s+(?:financial\s+|fiscal\s+)?"
+           r"(?:day|week|month|quarter|year)|aaj|kal|(?:is|pichh?le)\s+(?:mahine|hafte|saal))\b"
+           rf"|{_IN_MONTH}")
 #: Words that ask for the books on their own.
 _BOOKS_STRONG = re.compile(
-    r"\bg\s?/\s?l\b|\bgl\s+(?:account|entr|balance|total)"
-    r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|profits?|gross\s+margin"
+    r"\bg\s?/\s?l\b|\bgl\s+(?:account|entr|balance|total)|(?<!non-)(?<!non )\bprofits?\b"
+    r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|gross\s+margin"
     r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
-    r"|payables?|outstandings?|turnover|revenue|debtors?|creditors?|owes?(?=\s+(?:us|me|to)\b)"
+    r"|payables?|outstandings?|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
+    r"|debtors?|creditors?|ow(?:es?|ed)|udha+r|bikri"
     r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
-    r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)"
+    r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)|(?:sales?|purchases?)\s+by"
+    rf"|{_MONTH}\s+(?:sales|purchases|expenses)"
+    r"|(?:customer|vendor|supplier|account|order)\s+(?:no\.?\s+|number\s+)?[a-z]{0,3}\d{3,}"
     r"|(?:sales|sale|purchase)\s+(?:orders?|bills?|returns?|registers?|reports?)|gst|tds)\b",
     re.IGNORECASE,
 )
 #: Words that ask for the books only beside a measure, a figure or a period,
-#: such as "sales yesterday" or "orders of 28 Dec".
+#: such as "sales yesterday" or "orders of 28 Dec". "Bill" alone is a name.
 _BOOKS_WEAK = re.compile(
-    r"\b(?:sales?|sell|sold|purchases?|purchased|bought|orders|payments?|receipts?|paid"
-    r"|expenses?|income|stock|inventory|bills?|balances?|totals?)\b",
+    r"\b(?:sales?|sell|sold|purchases?|orders|payments?|receipts?"
+    r"|expenses?|income|stock|inventory|kharcha|(?-i:bills?|Bills)|bill\s+(?:no|number))\b",
     re.IGNORECASE,
 )
 #: Words that ask for the books only beside a measure word: a mail or a reminder
 #: about a customer names a date too.
 _BOOKS_PARTY = re.compile(
-    r"\b(?:customers?|vendors?|suppliers?|part(?:y|ies)|accounts?|order(?!\s+to\b)|bank|cash)\b",
+    r"\b(?:customers?|vendors?|suppliers?|parties|party(?=\s+(?:name|ledger|balance|wise))"
+    r"|accounts?|order(?!\s+to\b)|bank|cash|paid|bought|purchased|pais[ae]|ba+ki)\b",
     re.IGNORECASE,
 )
+#: "total" and "balance" need a figure or a month: "total of 40100".
+_BOOKS_SUM = re.compile(r"\b(?:totals?|balances?)\b", re.IGNORECASE)
+_BOOKS_SUM_OF = re.compile(rf"\d|{_IN_MONTH}", re.IGNORECASE)
 #: The number of a document, such as SI-00123 or SO/2026/00123. The case counts.
 _BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
 _BOOKS_MEASURE = re.compile(
     r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
-    r"|kitn[aei]|top\s+\d+)\b",
+    r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+)\b",
     re.IGNORECASE,
 )
 _BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
-#: How a short message goes on with the question before it.
-_BOOKS_FOLLOW_UP = re.compile(
-    rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|ok(?:ay)?,?\s+(?:do|go)|why"
-    rf"|{_MONTH})\b"
-    r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest|next\s+page)|are\s+you\s+sure"
-    r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|by\s+(?:day|week|month|party))\b",
+#: Another subject. Only a word of :data:`_BOOKS_STRONG` wins over it.
+_BOOKS_OTHER = re.compile(
+    r"\b(?:tasks?|issues?|tickets?|leaves?|holidays?|weather|people|rooms?|meetings?"
+    r"|calendar|schedules?|e?mails?|remind|attention)\b",
     re.IGNORECASE,
 )
-#: A short message that asks for another thing, or for nothing.
+#: How a short message goes on with the question before it.
+_BOOKS_FOLLOW_UP = re.compile(
+    rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|aur|ok(?:ay)?,?\s+(?:do|go)|why"
+    rf"|continue|more|details?|{_MONTH})\b"
+    r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest)|next\s+page|are\s+you\s+sure"
+    r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|(?:show|give)\s+(?:me\s+)?more"
+    r"|by\s+(?:day|week|month|party)|(?:day|week|month|party)[\s-]*wise)\b",
+    re.IGNORECASE,
+)
+#: A short message that asks for nothing, or for another act.
 _BOOKS_LEFT = re.compile(
-    r"\b(?:thanks?|thank\s+you|e?mails?|send|call|remind|draft|write|meetings?|calendar|tasks?)\b"
+    r"\b(?:thanks?|thank\s+you|send|call|draft|write|book\s+an?)\b"
     r"|^\s*(?:hi+|hello|hey|no|ok(?:ay)?|good\s+\w+)\W*$",
     re.IGNORECASE,
 )
@@ -350,27 +370,28 @@ BOOKS_LOOK_BACK = 6
 
 
 def _names_books(text: str) -> bool:
-    text = _NO_FIGURE.sub(" ", text)
+    text = _WEB.sub(" ", text)
     if _BOOKS_STRONG.search(text):
         return True
-    measure = _BOOKS_MEASURE.search(text)
-    if measure and (_BOOKS_PARTY.search(text) or _BOOKS_DOCUMENT.search(text)):
-        return True
-    weak = {m.group().lower() for m in _BOOKS_WEAK.finditer(text)}
-    if not weak:
+    if _BOOKS_OTHER.search(text):
         return False
-    if _BOOKS_FIGURE.search(text):
+    text = _NO_FIGURE.sub(" ", text)
+    if _BOOKS_WEAK.search(text) and (_BOOKS_MEASURE.search(text) or _BOOKS_FIGURE.search(text)):
         return True
-    # "total" and "balance" are a measure and a weak word. One alone is not two.
-    return bool(measure and (weak - {"total", "totals", "balance", "balances"}))
+    if _BOOKS_SUM.search(text) and _BOOKS_SUM_OF.search(text):
+        return True
+    return bool(_BOOKS_MEASURE.search(text)
+                and (_BOOKS_PARTY.search(text) or _BOOKS_DOCUMENT.search(text)))
 
 
 def _goes_on(text: str, answer: str) -> bool:
     """True when the short *text* goes on with the talk before it. *answer* is the
     assistant's text right before it: any short reply to its question goes on."""
-    if len(text.split()) >= SHORT_MESSAGE_WORDS or not text.strip() or _BOOKS_LEFT.search(text):
+    if len(text.split()) >= SHORT_MESSAGE_WORDS or not text.strip():
         return False
-    return bool(_BOOKS_FOLLOW_UP.search(_NO_FIGURE.sub(" ", text))
+    if _BOOKS_LEFT.search(text) or _BOOKS_OTHER.search(text):
+        return False
+    return bool(_BOOKS_FOLLOW_UP.search(_NO_FIGURE.sub(" ", _WEB.sub(" ", text)))
                 or "?" in answer.rstrip()[-200:])
 
 

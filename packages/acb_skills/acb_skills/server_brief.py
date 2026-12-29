@@ -162,6 +162,8 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "financial year starts on a day of the period, also on its first day. The closing "
          "entries of the old year change that balance, so the result is wrong. Read "
          "bc_gl_entries for the account in ranges so short that more is false, and add them. "
+         "Read and give the old year and the new year apart. A closing entry at the end of "
+         "the old year is not a sale or a cost: leave it out, and say that you did. "
          "If that is too many reads, say that you have no safe total. When you do not know "
          "the first day of the financial year, say which day you took."),
         (("bc_gl_entries", "bc_balance_at_date"),

@@ -837,8 +837,9 @@ no tool has. Two texts in the block of §3.2 repair that.
 
 **The year start.** Closing entries change the balance of an income or expense
 account. So the guide forbids the subtraction when a financial year starts in the
-period. **Before the flip,** a recorded answer must prove the filter operator of
-`bc_balance_at_date` (`BALANCE_DATE_OPERATOR`), because this guide depends on it.
+period. **Before the flip,** two recorded answers must prove what this guide
+depends on. One is the filter operator of `bc_balance_at_date`
+(`BALANCE_DATE_OPERATOR`). The other is how `bc_gl_entries` shows a closing entry.
 
 **To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
 The fence fails on a name that the connector program does not have.

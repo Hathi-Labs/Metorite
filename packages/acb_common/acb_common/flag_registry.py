@@ -1222,16 +1222,6 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_connected_systems_block.py.
     connected_systems_orgs: str = ""
 
-    # `CONNECTOR_ANSWER_RULES_ORGS` (task 7226, chat_connected_systems.md §3.9)
-    # lists the organization ids whose "Connected systems" block also says how
-    # to use an answer (a cut answer is a part), and which tool of an accounting
-    # connector fits which question. Comma list, `*` for all, empty (default)
-    # for none. It needs `CONNECTED_SYSTEMS_ORGS`. Off, the block keeps its
-    # bytes. The one reader is `orchestrator._maf_mcp.answer_rules_org_allowed`.
-    # A SIGHUP reload applies a change. Flip: `enforcement-flip`.
-    # Fence: tests/unit/test_connector_answer_rules.py.
-    connector_answer_rules_orgs: str = ""
-
     # `connection_model_orgs` (WS-SEM SEM-12, task 3742, 2026-11-19) lists
     # the organization ids that may write and read the semantic model of a
     # connection (`semantic_model.md` §10.4), in the grammar of `crm_orgs`,
@@ -1250,6 +1240,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connection_semantic_model_r8.py,
     # tests/unit/test_flag_reload.py.
     connection_model_orgs: str = ""
+
+    # `CONNECTOR_ANSWER_RULES_ORGS` (task 7226, chat_connected_systems.md §3.9)
+    # lists the organization ids whose "Connected systems" block also says how
+    # to use an answer (a cut answer is a part), and which tool of an accounting
+    # connector fits which question. Comma list, `*` for all, empty (default)
+    # for none. It needs `CONNECTED_SYSTEMS_ORGS`. Off, the block keeps its
+    # bytes. The one reader is `orchestrator._maf_mcp.answer_rules_org_allowed`.
+    # A SIGHUP reload applies a change. Flip: `enforcement-flip`.
+    # Fence: tests/unit/test_connector_answer_rules.py.
+    connector_answer_rules_orgs: str = ""
 
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens

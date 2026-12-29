@@ -258,21 +258,33 @@ async def test_two_balances_give_the_total_of_a_day_of_300_entries(fake) -> None
     assert nets[1] - nets[0] == -total  # a net credit, as the guide says
 
 
-async def test_a_year_start_makes_the_subtraction_wrong_and_the_guide_forbids_it(fake) -> None:  # noqa: F811
-    """The closing entry of the old year takes the balance of a sales account back to
-    zero. So the subtraction gives another number than the sales of the new year."""
-    old_year, new_sales = Decimal("9000"), Decimal("250")
+async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noqa: F811
+    """Why the guide forbids it. The balances here come from entries, with the closing
+    entry of the old year among them. The filter of the day before does not hold it."""
+    new_sales = Decimal("-250")
+    entries = [("2026-03-10", Decimal("-9000"), False), ("2026-03-31", Decimal("9000"), True),
+               ("2026-04-05", new_sales, False)]
+
+    def balance(on: str) -> Decimal:
+        return sum((a for d, a, closing in entries if d < on or (d == on and not closing)), Decimal(0))
+
     by_date = fake.api_rows["trialBalances"]["by_date"]
-    for date, credit in (("2026-03-31", old_year), ("2026-04-10", new_sales)):  # closed: 9000 - 9000
+    for date in ("2026-03-31", "2026-04-10"):
         by_date[date] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
-                          "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
+                          "balanceAtDateDebit": "", "balanceAtDateCredit": f"{-balance(date):,.2f}"}]
     server = _server(fake.url)
-    nets = [_net(_ok(await _call(server, "bc_balance_at_date", {
+    before, last = [_net(_ok(await _call(server, "bc_balance_at_date", {
         "company": TRADING, "date": d, "account": ACCOUNT}))) for d in ("2026-03-31", "2026-04-10")]
-    assert nets[1] - nets[0] != -new_sales
-    guide = sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
-    assert "Do NOT subtract two balances of an income or expense account" in guide
-    assert "also on its first day" in guide
+    assert (before, last) == (Decimal("-9000"), new_sales)
+    assert last - before == Decimal("8750")  # a debit of 8,750, and the sales are 250
+
+
+@pytest.mark.parametrize("said", [
+    "Do NOT subtract two balances of an income or expense account", "also on its first day",
+    "the old year and the new year apart", "leave it out, and say that you did",
+])
+def test_the_guide_covers_the_year_start(said: str) -> None:
+    assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
 
 
 @pytest.mark.parametrize("said", [

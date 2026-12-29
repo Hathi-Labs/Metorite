@@ -71,6 +71,12 @@ def _on(monkeypatch, value: str = ORG) -> None:
     "balance of 40100", "total of 40100 on 15 June", "bank balance today",
     "What is the balance of Acme as on 31 March?", "what was our profit in June?",
     "net profit this year", "top 10 debtors", "who owes us the most money?",
+    "stock at 31 March", "sales at 28 Dec", "What is the balance at 31 March?",
+    "receivables/payables as of today", "invoices/bills of Acme", "ledger/voucher list.",
+    "profit/loss for June", "income/expense this year", "customer 10000", "account 40100 in June",
+    "sales by customer", "March sales", "sales this financial year", "sales for the past month",
+    "overdue customers", "how much does Acme owe", "aaj ki sales", "is mahine ka sales",
+    "Acme se kitna paisa aana hai", "Acme ka udhaar kitna hai",
     "G/L total for account 6110", "g/l 40100", "what is the total of customer 10000",
     "total sales yesterday",
     "show invoice SI-00123",
@@ -98,6 +104,11 @@ def test_a_question_for_the_books_reads_as_one(message: str) -> None:
     "Draft a mail to the customer about the meeting on 15 June",
     "Remind me to call the vendor at 5 pm", "Order lunch for 5 people",
     "Fix the bug in src/app/page-22", "Read https://example.com/2026/06/15/sales-orders-12",
+    "How many tasks total this week?", "total tasks due this week", "my leave balance this year",
+    "I bought 2 chairs", "How many open issues are in WS-39?",
+    "How many people come to the party?", "Write a mail to Bill about 3 things",
+    "Bill is free on 28 Dec", "I paid attention today", "Give me 3 non-profit ideas",
+    "party mein kitne log aayenge", "order kitne baje aayega",
     "Give me the total", "It may rain on the balance",
 ])
 def test_every_other_message_keeps_its_tier(message: str | None) -> None:
@@ -108,7 +119,9 @@ BOOKS = [{"role": "user", "content": ASK}, {"role": "assistant", "content": "It 
 
 
 @pytest.mark.parametrize("message", ["and for 14 June?", "And yesterday?", "what about last month", "same for May", "yes",
-                                     "read the rest", "are you sure?", "break it down by day"])
+                                     "read the rest", "are you sure?", "break it down by day",
+                                     "show more", "next page", "continue", "details please",
+                                     "month wise", "aur kal ka?"])
 def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
     assert tier_policy.asks_for_books(message, BOOKS) == "follow_up"
     # The history can hold the message of this turn as its last item.
@@ -120,6 +133,8 @@ def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
     ("thanks a lot", BOOKS),
     ("ok good", BOOKS),
     ("call me at 5", BOOKS), ("and send it to Ravi", BOOKS), ("Acme Ltd", BOOKS),
+    ("who is on leave today?", BOOKS), ("what is the weather today", BOOKS),
+    ("Book a room for 3 people", BOOKS),
     ("and for 14 June?", []),
     ("and for 14 June?", [{"role": "user", "content": "What is on my calendar?"}]),
     ("and for 14 June?", [{"role": "assistant", "content": ASK}]),
@@ -169,7 +184,10 @@ def test_a_long_message_answers_in_time() -> None:
     for text in ("a" * 200_000, "p & " * 50_000, "AB-" * 60_000, "sales " * 40_000,
                  "a-" * 100_000, "A-" * 100_000, "a/" * 100_000, "1 " * 100_000):
         start = time.monotonic()
-        tier_policy.asks_for_books(text, _talk(*[text] * 20))
+        tier_policy.asks_for_books(text)
+        # One long word with a digit goes on, so the rule looks back over each message.
+        word = "1" + text.replace(" ", "-")
+        tier_policy.asks_for_books(word, _talk(*[word] * 60))
         assert time.monotonic() - start < 2
 
 
