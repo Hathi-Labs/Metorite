@@ -12,10 +12,14 @@ Mutations, each one red here:
 * drop ``_types_unmoved`` of ``_run_spend``: the spend of the moved type writes;
 * drop the ``types`` of ``open_studio_request``: the second ask gives the old card;
 * give each title in ``_link_name``: the id of the record with no title shows.
+
+The sensitive name stays out in ``objects_store.record_titles``, for each viewer. That
+rule is not of this task. The test here holds that the card adds no way around it.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from typing import Any
@@ -24,6 +28,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
 from gateway import app_requests
@@ -79,8 +84,8 @@ MANIFEST: dict[str, Any] = {
 }
 
 
-async def _quotes(w: Any) -> str:
-    status, got = await _route("create_package", w.a, OWEN, payload=MANIFEST)
+async def _quotes(w: Any, manifest: Any = MANIFEST) -> str:
+    status, got = await _route("create_package", w.a, OWEN, payload=manifest)
     assert status == 200, got
     pid = str(got["package"]["id"])
     status, got = await _route("publish", w.a, OWEN, pid, payload={})
@@ -158,6 +163,28 @@ def test_r8_the_card_names_each_linked_record_and_holds_no_id(world, cards) -> N
     assert "names" not in alone["fields"]
     for one in ids:
         assert one not in json.dumps([card, alone]).lower()
+
+
+def test_r8_a_sensitive_name_of_a_linked_record_stays_off_the_card(
+        world, cards, monkeypatch) -> None:  # noqa: F811
+    """The store gives no sensitive title (SHARE-2b), so the card holds no name and no id."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+    manifest = copy.deepcopy(MANIFEST)
+    manifest["objects"].insert(0, {"name": "patient", "fields": [
+        {"key": "name", "type": "text", "sensitivity": "personal"}]})
+    manifest["objects"][2]["fields"].append({"key": "patient", "type": "relation", "to": "patient"})
+    manifest["actions"].append({"id": "patients", "uses": "object:patient.list"})
+
+    async def go() -> Any:
+        pid = await _quotes(world, manifest)
+        who = await _record(world.a, OWEN, pid, "patient", {"name": "Secret Patient"})
+        one = await _record(world.a, OWEN, pid, "customer", {"name": "Lotus"})
+        _, card = await _ask(world, "add", {"data": {"patient": {"id": who}, "customer": {"id": one}}})
+        return card, who
+
+    card, who = _run(world, go)
+    assert card["fields"]["names"] == [{"field": "customer", "names": ["Lotus"]}]
+    assert "Secret" not in json.dumps(card) and who not in json.dumps(card)
 
 
 def test_r8_a_blank_that_the_store_drops_is_named_and_stays_unwritten(world, cards) -> None:  # noqa: F811

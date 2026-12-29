@@ -3709,7 +3709,7 @@ def _place_types(places: list[_FilePlace]) -> list[dict[str, Any]]:
     return out
 
 
-async def _ask_fields(db: Any, member: str, package: packages_store.Package, obj: Any,
+async def _ask_fields(db: Any, org: str, member: str, package: packages_store.Package, obj: Any,
                       body: Mapping[str, Any],
                       split: tuple[Any, list[_Line]]) -> dict[str, Any] | None:
     """Task 6775. What the card says of the fields of the write, or None for a
@@ -3726,7 +3726,7 @@ async def _ask_fields(db: Any, member: str, package: packages_store.Package, obj
     places = await _field_places(db, package, obj, split)
     if not places:
         return None
-    viewer = _row_viewer(member, package, surface=SURFACE_CHAT)
+    viewer = _row_viewer(member, package, org, SURFACE_CHAT)
     names: list[dict[str, Any]] = []
     blanks: list[dict[str, Any]] = []
     for place in places:
@@ -3887,7 +3887,7 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                 out.asked = await _open_or_find(db, org=org, member=member, package=package,
                                                 ref=ref, call=call, binding=binding, out=out,
                                                 files=files, fields=await _ask_fields(
-                                                    db, member, package, obj, body, split))
+                                                    db, org, member, package, obj, body, split))
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)
