@@ -5327,7 +5327,7 @@ def _stop_outside(user: UserContext, ref: UsesRef | None, out: _Outcome) -> None
     """SHARE-1c-1. An outside agent of a member who does not own the app writes no record
     of it, so the check that opened the write, or named the approval, says ``read_only``.
     It asks for no card and it spends none."""
-    if (user.agent is not None and out.viewer and ref is not None
+    if (out.viewer and user.agent is not None and ref is not None
             and (ref.source, ref.op) in DELEGATED_EXECUTORS
             and out.refusal in (None, APPROVAL_REQUIRED)):
         out.refusal = READ_ONLY
