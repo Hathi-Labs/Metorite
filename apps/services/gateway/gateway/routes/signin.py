@@ -281,6 +281,6 @@ async def join_company(
     if word is None:
         after = await resolve_landing(
             user.email, req.display_name, claims=claims, finish=False)
-        word = signin_join.word_of(after, raced=pressed.raced)
+        word = await signin_join.settle(pressed, after, user.email)
     _log.info("signin.join_pressed", word=word.value)
     return {"join": word.value}

@@ -64,6 +64,7 @@ from gateway.routes.admin._common import (
 )
 from gateway.routes.admin.access_requests import close_request_of_joiner
 from gateway.routes.admin.members import remove_member_rows
+from sqlalchemy import text
 
 _log = get_logger("gateway.signin_join")
 
@@ -100,6 +101,9 @@ class Pressed:
     word: JoinWord | None = None
     #: Another request wrote the row first, such as a second press or an invite.
     raced: bool = False
+    #: The company whose door said "already active". The next landing tells what
+    #: that means: see :func:`settle`.
+    already_active_in: str | None = None
 
 
 def word_of(landing: Landing, *, raced: bool = False) -> JoinWord:
@@ -188,6 +192,11 @@ async def _write(
         if barred is not None:
             _log.warning("signin_join.barred", org=org_id, reason=barred)
             return JoinWord.ASK_ADMIN
+        if await find_member(db, org_id, email) is not None:
+            # Another press or an invite committed first. Look BEFORE the count:
+            # the row of this person can be the tenth join, and then a member
+            # would get a request in the queue.
+            raise AddressHeld
         if await joins_today(db, org_id) >= JOINS_A_DAY:
             _log.warning("signin_join.limit", org=org_id)
             return JoinWord.REQUESTED
@@ -243,11 +252,31 @@ async def _tell(org_id: str, email: str, display_name: str) -> Pressed:
             return Pressed(JoinWord.TRY_AGAIN)
         # A setting of this box, or an answer that nobody can read.
         return Pressed(JoinWord.ASK_ADMIN)
+    if told.outcome == "already" and told.status == "active":
+        return Pressed(already_active_in=org_id)
     if told.reason != "org_locked":
-        # `already` with `active` for a person who had no row here, or an admin
-        # took the mailbox out on the Console. Neither is a yes.
+        # An admin took the mailbox out on the Console.
         await _take_back(org_id, email, told.reason or f"console_{told.status}")
     return Pressed(JoinWord.ASK_ADMIN)
+
+
+async def settle(pressed: Pressed, after: Landing, email: str) -> JoinWord:
+    """The word for a press that needed a second landing.
+
+    "Already active" from the door has two meanings, and only the landing tells
+    them apart. The first landing found no company on the Console.
+
+    * The Console lists the person NOW: a sign-in in another tab finished this
+      join first. The landing gives the word, and the row stays.
+    * The Console still lists nobody: the door found an old row, of a person whom
+      an admin purged while the Console did not hear. That is never a yes, so the
+      row goes back.
+    """
+    if pressed.already_active_in is not None and after.unlisted:
+        await _take_back(
+            pressed.already_active_in, joinable_address(email) or email, "console_active")
+        return JoinWord.ASK_ADMIN
+    return word_of(after, raced=pressed.raced)
 
 
 async def _take_back(org_id: str, email: str, reason: str) -> None:
@@ -260,6 +289,12 @@ async def _take_back(org_id: str, email: str, reason: str) -> None:
     try:
         async with _tenant_session(org_id) as db:
             await org_integration_rules(db, org_id, lock="update")
+            # Lock the row before its status is read. The promotion of a sign-in
+            # takes no lock on the company, and an active member must stay.
+            await db.execute(text(
+                "SELECT 1 FROM app_user WHERE organization_id = CAST(:org AS uuid) "
+                "AND lower(email) = lower(:email) FOR UPDATE"),
+                {"org": org_id, "email": email})
             member = await find_member(db, org_id, email)
             if member is None or member["status"] != "invited":
                 return

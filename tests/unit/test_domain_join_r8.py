@@ -429,6 +429,29 @@ async def test_the_press_that_lost_never_calls_the_door(box) -> None:
     assert box.doors == 0 and box.audits(co) == []
 
 
+@pytest.mark.parametrize("writer", ["press", "invite"])
+async def test_the_person_of_the_tenth_place_never_becomes_a_request(box, writer) -> None:
+    """The other press took the last place of the day. The count then holds the
+    row of this same person, and a member must not get a request."""
+    co = box.company()
+    for _ in range(9 if writer == "press" else 10):
+        box.member(co, co.person())
+    box.sql(co.org, "UPDATE app_user SET joined_by = 'domain' WHERE lower(email) <> :o", o=co.owner)
+    who = co.person()
+    real = signin_join.barred_from_company
+
+    async def then_held(db: Any, org: str, email: str) -> str | None:
+        barred = await real(db, org, email)
+        box.member(co, who, status="invited")
+        if writer == "press":
+            box.sql(co.org, "UPDATE app_user SET joined_by = 'domain' WHERE lower(email) = :e", e=who)
+        return barred
+
+    box.patch.setattr(signin_join, "barred_from_company", then_held)
+    assert await box.press(who, co) == "try-again"
+    assert box.requests(co.org) == [] and box.doors == 0
+
+
 @pytest.mark.parametrize("sent", ["another-company", "approved-before", "fault"])
 async def test_a_request_that_no_admin_sees_is_never_called_sent(box, sent) -> None:
     co, other = box.company(), box.company()
@@ -621,6 +644,59 @@ async def test_a_door_that_knows_the_person_takes_the_row_back(box, said) -> Non
     assert (await box.sign_in(who))["landing"] == "left"
     assert await box.press(who, co) == "ask-admin"
     assert box.doors == 1
+
+
+@pytest.mark.parametrize("tab", ["finished", "console-only"])
+async def test_a_sign_in_that_finished_the_join_first_keeps_the_person(box, tab) -> None:
+    """🔴 The door says "already active" here too. The person is in, and the row
+    must not go back."""
+    co = box.company()
+    who = co.person()
+    real = signin_join.tell_console
+
+    async def after_the_other_tab(org: str, email: str) -> Any:
+        if tab == "console-only":
+            box.console_member(co, who, "active", seated=True)
+        else:
+            out = await route.resolve_sign_in(
+                route.SignInResolveRequest(display_name="Pat", landing=PROVED),
+                UserContext(email=who, role=UserRole.EMPLOYEE))
+            assert out["landing"] == "open"
+        told = await real(org, email)
+        assert (told.outcome, told.status) == ("already", "active")
+        return told
+
+    box.patch.setattr(signin_join, "tell_console", after_the_other_tab)
+    assert await box.press(who, co) == "open"
+    assert (box.row(co, who), box.there(co, who)) == (IN, IN_THERE)
+    assert [a[1] for a in box.audits(co)] == ["org.member_joined_by_domain"]
+
+
+async def test_an_outage_after_already_active_keeps_the_row(box) -> None:
+    """The second landing knows nothing, so it takes nothing back."""
+    co = box.company()
+    who = co.person()
+    box.script[DOOR] = [NOW_ACTIVE]
+    box.script[RESOLVE] = [True, None]
+    assert await box.press(who, co) == "try-again"
+    assert box.row(co, who) == WAITS
+
+
+async def test_a_take_back_waits_for_a_promotion_and_keeps_an_active_member(box) -> None:
+    co = box.company()
+    who = co.person()
+    box.member(co, who, status="invited")
+    async with tenant_engine_scope(box.dsn):
+        with box.ns.admin_engine.connect() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": co.org})
+            c.execute(text("UPDATE app_user SET status = 'active' WHERE lower(email) = :e"), {"e": who})
+            back = asyncio.create_task(signin_join._take_back(co.org, who, "a test"))
+            await asyncio.sleep(1)
+            assert not back.done(), "it waits for the lock of the row"
+            c.commit()
+        await back
+    assert box.row(co, who)[:2] == ("active", ["member"])
+    assert box.audits(co) == []
 
 
 async def test_a_plus_tag_of_a_person_whom_only_the_console_remembers(box) -> None:

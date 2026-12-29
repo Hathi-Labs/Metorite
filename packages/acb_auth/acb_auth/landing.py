@@ -45,7 +45,7 @@ Fences: ``tests/unit/test_signin_landing_r8.py`` (R8),
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from acb_common import get_logger, get_settings
@@ -134,6 +134,9 @@ class Landing:
     #: lists no company for it. Only such a person can join by the domain
     #: (SGN-4c). A person with a company on EITHER plane is never one.
     may_join: bool = False
+    #: True for a refused MEMBER whom the Console lists in no company. A press on
+    #: **Join** reads it (``signin_join.settle``). No caller admits on it.
+    unlisted: bool = False
 
 
 def landing_is_on() -> bool:
@@ -185,7 +188,8 @@ async def _refused_member(
         email=email, org_id=person.org_id,
     ):
         return _refused(CONSOLE_UNAVAILABLE, "waiting-write-failed")
-    return _refused(decision.code, decision.source)
+    return replace(
+        _refused(decision.code, decision.source), unlisted=decision.signup_eligible)
 
 
 async def _seat_step(
