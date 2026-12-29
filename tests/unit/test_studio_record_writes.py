@@ -573,7 +573,9 @@ def _door_codes() -> set[str]:
     door = {invoke.APPROVAL_REQUIRED, invoke.STORE_BUSY, invoke.BAD_INPUT,
             invoke.OBJECT_MISSING, invoke.BODY_TOO_LARGE,
             # F10b-2b: the refusals of a declared set (F10b-2a).
-            invoke.SET_CONFLICT, invoke.BAD_SET}
+            invoke.SET_CONFLICT, invoke.BAD_SET,
+            # SHARE-1c-1: the refusals of a member who does not own the app.
+            invoke.READ_ONLY, invoke.APP_CHANGED}
     return spend | ask | door
 
 

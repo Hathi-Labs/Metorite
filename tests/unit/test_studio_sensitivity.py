@@ -185,6 +185,8 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/data_restore.py", "follow_ledgers"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
+    # SHARE-1c-1: it asks for the right only, and no value of it leaves the store.
+    ("routes/studio/invoke.py", "_ask_access"): ["none"],
     ("routes/studio/invoke.py", "_ask_fields"): ["SURFACE_CHAT"],
     ("routes/studio/invoke.py", "_check"): ["none"],
     ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
