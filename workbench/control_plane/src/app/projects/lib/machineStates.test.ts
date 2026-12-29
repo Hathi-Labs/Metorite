@@ -15,7 +15,9 @@ import {
   parseMachineStates,
   seeTarget,
   stateWords,
+  stoppedWith,
 } from "./machineStates";
+import { readsAgain } from "./useAgentMachines";
 
 const NOW = new Date(2026, 11, 29, 12, 0).getTime();
 const at = (h: number, m = 0) => new Date(2026, 11, 29, h, m).toISOString();
@@ -127,5 +129,22 @@ describe("the rows of the panel", () => {
     expect(maySetAside(DOWN, "ben@x.test", true)).toBe(true);
     expect(maySetAside(DOWN, null, false)).toBe(false);
     expect(maySetAside(st(null), "ana@x.test", true)).toBe(false);
+  });
+});
+
+describe("what the reads and the cards do with a state", () => {
+  it("reads the panel again while the server speaks of states", () => {
+    const ready = (states?: MachineState[]) => ({ kind: "ready", data: { machines: [], states } }) as never;
+    expect(readsAgain(ready([]))).toBe(true);
+    expect(readsAgain(ready())).toBe(false);
+  });
+  it("counts no agent that a Claude limit paused before the outage", () => {
+    const paused = { ...(s("a", "home") as object), pausedLimit: "usage_limit" } as never;
+    expect(stoppedWith(DOWN, s("a", "home"))).toBe(true);
+    expect(stoppedWith(DOWN, paused)).toBe(false);
+  });
+  it("counts an agent at the exact edge of the live window, as the server does", () => {
+    expect(stoppedWith(DOWN, s("a", "home", "idle", "ana@x.test", at(9, 30)))).toBe(true);
+    expect(stoppedWith(DOWN, s("a", "home", "idle", "ana@x.test", at(9, 29)))).toBe(false);
   });
 });
