@@ -1131,6 +1131,34 @@ def test_chat_topics_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert not topics_allowed(None)
 
 
+def test_ai_accounting_tier_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, ai_tier_routing.md §4.3b."""
+    from acb_skills.tier_policy import accounting_tier_on
+
+    assert fr.reloadable("AI_ACCOUNTING_TIER_ORGS")
+    monkeypatch.setenv("AI_ACCOUNTING_TIER_ORGS", "")
+    get_settings.cache_clear()
+    assert not accounting_tier_on("acme")
+    env(**{**_START, "AI_ACCOUNTING_TIER_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AI_ACCOUNTING_TIER_ORGS",)
+    assert accounting_tier_on("ACME ")
+    assert not accounting_tier_on("globex")
+
+
+def test_connector_answer_rules_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, chat_connected_systems.md §3.9."""
+    from orchestrator._maf_mcp import answer_rules_org_allowed
+
+    assert fr.reloadable("CONNECTOR_ANSWER_RULES_ORGS")
+    monkeypatch.setenv("CONNECTOR_ANSWER_RULES_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_rules_org_allowed("acme")
+    env(**{**_START, "CONNECTOR_ANSWER_RULES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CONNECTOR_ANSWER_RULES_ORGS",)
+    assert answer_rules_org_allowed("ACME ")
+    assert not answer_rules_org_allowed("globex")
+
+
 def test_ai_turn_kind_nowait_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """Task 3592, ai_tier_routing.md §4.3. The reload list holds the key, and
     the one reader of the delegated wait sees a change with no restart."""

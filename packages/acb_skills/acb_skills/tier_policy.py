@@ -58,6 +58,14 @@ The wait of a delegated run (chat speed, task 3592), dark behind
   run asks no question (``ask=False``): the source is ``nowait`` and the kind
   is ``chat``. The cheap sources (``max``, ``short``, ``pinned``) stay.
 
+The books of a company (task 7226, §4.3b), dark behind
+``AI_ACCOUNTING_TIER_ORGS`` (:func:`accounting_tier_on`):
+
+* A turn that holds an accounting connector and asks for its figures
+  (:func:`asks_for_books`) reads as ``analysis``, so it starts on
+  ``tier-powerful`` with the model's thinking on. The words decide, with no
+  model, before the first request. So the turn still has one model.
+
 🔴 **One home for the policy.** §4.1 puts the table here, and nothing else
 holds a second copy. Add a rung here, never at a call site.
 
@@ -273,6 +281,83 @@ def asks_for_depth(message: str | None) -> bool:
             return True
     return False
 
+# ── The books of a company (task 7226, §4.3b) ───────────────────────────────
+
+#: The kind of a turn that asks for the figures of an accounting connector.
+BOOKS_KIND = "analysis"
+
+#: Words that ask for the books on their own.
+_BOOKS_STRONG = re.compile(
+    r"\bg\s*/\s*l\b|\bgl\s+(?:account|entr|balance|total)"
+    r"|\b(?:ledgers?|general\s+ledger|trial\s+balance|balance\s+sheet|profit\s+(?:and|&)\s+loss"
+    r"|p\s*&\s*l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
+    r"|payables?|outstandings?|turnover|revenue|business\s+central|tally(?:\s*prime)?"
+    r"|(?:sales|sale|purchase)\s+(?:orders?|bills?|returns?|registers?|reports?)|gst|tds)\b",
+    re.IGNORECASE,
+)
+#: Words that ask for the books only beside a measure or a figure
+#: (:data:`_BOOKS_MEASURE`), such as "sales total" or "orders of 28 Dec".
+_BOOKS_WEAK = re.compile(
+    r"\b(?:sales?|purchases?|orders?(?!\s+to\b)|customers?|vendors?|suppliers?|part(?:y|ies)|accounts?"
+    r"|payments?|receipts?|expenses?|income|stock|inventory|bills?)\b"
+    r"|\b[A-Z]{1,8}[-/][A-Z0-9/-]*\d{2,}",
+    re.IGNORECASE,
+)
+_BOOKS_MEASURE = re.compile(
+    r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|how\s+(?:much|many)|kitn[aei])\b|\d",
+    re.IGNORECASE,
+)
+#: A short message that goes on with the question before it: a date, a figure or
+#: words such as "and for yesterday".
+_BOOKS_FOLLOW_UP = re.compile(
+    r"\d|^\s*(?:and|also|only|same|again)\b"
+    r"|\b(?:what\s+about|how\s+about|the\s+same|today|yesterday"
+    r"|(?:this|last|next|per|each)\s+(?:day|week|month|quarter|year)"
+    r"|january|february|march|april|june|july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+
+
+def _names_books(text: str) -> bool:
+    return bool(_BOOKS_STRONG.search(text)
+                or (_BOOKS_WEAK.search(text) and _BOOKS_MEASURE.search(text)))
+
+
+def _last_member_message(history: Iterable[Any] | None, message: str) -> str:
+    """The member's message before *message*, or "". Only a dict item with the
+    role ``user`` and a text counts."""
+    said = [str(item["content"]) for item in history or ()
+            if isinstance(item, dict) and item.get("role") == "user"
+            and isinstance(item.get("content"), str)]
+    if said and said[-1].strip() == message.strip():
+        said.pop()  # the history can hold the message of this turn
+    return said[-1] if said else ""
+
+
+def asks_for_books(message: str | None, history: Iterable[Any] | None = ()) -> str:
+    """How *message* asks for the figures of the books: ``words``, ``follow_up``
+    or "" (task 7226). It uses no model.
+
+    The caller asks only for a turn that holds an accounting connector. So a
+    greeting, a thank-you and a mail question of such a chat stay on the
+    agent's default tier. ``follow_up`` is a short message, such as "and for 27
+    Dec?", after a message that asked for the books. Never raises."""
+    text = str(message or "")[:TURN_MESSAGE_MAX]
+    if _names_books(text):
+        return "words"
+    if (len(text.split()) < SHORT_MESSAGE_WORDS and _BOOKS_FOLLOW_UP.search(text)
+            and _names_books(_last_member_message(history, text)[:TURN_MESSAGE_MAX])):
+        return "follow_up"
+    return ""
+
+
+def books_kind(kind: str, books: str) -> str:
+    """The kind of the turn: :data:`BOOKS_KIND` for a ``chat`` turn that asks for
+    the books. A ``plan``, ``code`` or ``analysis`` turn keeps its kind, as each one
+    is at least as strong (:data:`KIND_TIERS`)."""
+    return BOOKS_KIND if books and KIND_TIERS.get(kind) is None else kind
+
+
 #: The ``ai.route`` AG-UI custom event (§7.2). S3 folds these into a label.
 ROUTE_EVENT = "ai.route"
 
@@ -378,6 +463,26 @@ def turn_kind_nowait_on(org: object = None) -> bool:
         except Exception:
             return False
     return str(org or "").strip().lower() in entries
+
+
+def _org_listed(raw: str, org: object) -> bool:
+    """True when the comma list *raw* names *org* or holds ``*``."""
+    entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    key = str(org or "").strip().lower()
+    return bool(key) and (ALL_AGENTS in entries or key in entries)
+
+
+def accounting_tier_on(org: object) -> bool:
+    """True when ``AI_ACCOUNTING_TIER_ORGS`` names *org*. THE reader (task 7226).
+
+    The value is a comma list of org ids, or ``*``. Empty is off, the default.
+    No org and any fault read as off. A flag reload applies a change."""
+    try:
+        from acb_common import get_settings
+
+        return _org_listed(str(getattr(get_settings(), "ai_accounting_tier_orgs", "") or ""), org)
+    except Exception:  # a broken settings read keeps the tier of before
+        return False
 
 
 def tier_routing_on(agent: str | None) -> bool:

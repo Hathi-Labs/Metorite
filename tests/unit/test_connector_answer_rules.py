@@ -1,0 +1,287 @@
+"""Task 7226: how the chat uses an answer of a connected system.
+
+Spec: ``project-docs/specs/chat_connected_systems.md`` §3.9. The rules (R7):
+
+1. With ``CONNECTOR_ANSWER_RULES_ORGS`` on, the block says that a cut answer is a
+   part, that a limit needs a source, that the chat tries the other reads first,
+   and that a number names its source.
+2. The brief of an accounting connector ends with the guide of its kind, and each
+   tool that the guide names is a tool that the server gives.
+3. Off, or for no org, the block keeps its bytes.
+4. The guide is true: on a day of 300 sales entries, the two balances give the
+   total, and the list of the same day is a part.
+
+A test cannot prove what a model answers. The eval set of task 7229 does that.
+"""
+from __future__ import annotations
+
+import json
+import re
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from acb_skills import server_brief as sb
+
+pytest.importorskip("agent_framework", reason="agent_framework not installed")
+pytest.importorskip("mcp", reason="mcp not installed")
+
+from acb_common import get_settings
+from orchestrator import _maf_mcp, _tool_injection, executor
+
+from tests.unit._maf_mcp_fakes import (
+    RegistrySpy,
+    local_mcp_server,
+    native_agent,
+    row,
+    set_flag,
+)
+from tests.unit._native_maf_harness import (
+    ScriptedModel,
+    _a_tenant,  # noqa: F401 - a fixture, used by name
+    drive_native,
+    text_turn,
+    tool_turn,
+)
+from tests.unit.test_bc_tools import TRADING, _call, _ok, _server, fake  # noqa: F401
+from tests.unit.test_connector_link_injection import _member
+from tests.unit.test_connector_link_transport import (  # noqa: F401 - fixtures
+    ORG,
+    Program,
+    _registry_answers,
+    lnk,
+    redis,
+    store,
+)
+from tests.unit.test_connector_link_transport import _server as _link_row
+from tests.unit.test_mcp_server_instructions import _ORG, _plain_client
+
+RULES_FLAG = "connector_answer_rules_orgs"
+PROGRAM = Path(__file__).resolve().parents[2] / "apps/connectors/tally_bridge/tally_bridge"
+
+
+def _names(folder: Path) -> list[str]:
+    """The tool names that the connector program registers under *folder*."""
+    found: set[str] = set()
+    for path in folder.glob("*.py"):
+        found |= set(re.findall(r'@mcp\.tool\(\s*name="([a-z_]+)"', path.read_text(encoding="utf-8")))
+    assert len(found) >= 5, folder
+    return sorted(found)
+
+
+def bc_tools() -> list[str]:
+    return _names(PROGRAM / "bc" / "tools")
+
+
+def tally_tools() -> list[str]:
+    return _names(PROGRAM / "tools")
+
+
+KINDS = {sb.KIND_BUSINESS_CENTRAL: bc_tools, sb.KIND_TALLY: tally_tools}
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    sb.set_attached(())
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "", raising=False)
+    yield
+    sb.set_attached(())
+
+
+def _tool(name: str, tools: list[str], kind: str = "") -> Any:
+    tool = type("T", (), {})()
+    tool.name = name
+    tool.__dict__["_ws8c_tool_meta"] = dict.fromkeys(tools)
+    if kind:
+        tool.__dict__[_maf_mcp._LINK_KEY] = True
+        tool.__dict__[_maf_mcp._CONNECTOR_KIND_KEY] = kind
+    return tool
+
+
+def _note(monkeypatch, *tools: Any, org: str = "org-a") -> str:
+    monkeypatch.setattr(executor, "_current_run_org", lambda: org)
+    monkeypatch.setattr(get_settings(), "connected_systems_orgs", "*", raising=False)
+    rows = [SimpleNamespace(name=t.name, label=t.name, description="") for t in tools]
+    _tool_injection._note_mcp_briefs(rows, [t.name for t in tools], list(tools))
+    return executor._connected_systems_block()
+
+
+# ── The flag ─────────────────────────────────────────────────────────────────
+
+
+def test_the_flag_ships_off_and_fails_closed(monkeypatch) -> None:
+    from acb_common.settings import Settings
+
+    assert Settings.model_fields[RULES_FLAG].default == ""
+    assert not _maf_mcp.answer_rules_org_allowed("org-a")
+    monkeypatch.setattr(get_settings(), RULES_FLAG, " ORG-A ,org-b", raising=False)
+    assert _maf_mcp.answer_rules_org_allowed("org-a")
+    assert not _maf_mcp.answer_rules_org_allowed("org-c")
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "*", raising=False)
+    assert _maf_mcp.answer_rules_org_allowed("org-c")
+    assert not _maf_mcp.answer_rules_org_allowed(None)
+
+
+def test_with_the_flag_off_the_block_keeps_its_bytes(monkeypatch) -> None:
+    tool = _tool("books", bc_tools(), sb.KIND_BUSINESS_CENTRAL)
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "org-other", raising=False)
+    text = _note(monkeypatch, tool)
+    assert text.endswith(sb.STANDING_RULE)
+    assert sb.GUIDE_HEADER not in text and "PART" not in text
+    assert text == sb.block([("books", sb.server_brief("books", "books", "", bc_tools()))])
+
+
+# ── Rule 1: how to use an answer ─────────────────────────────────────────────
+
+
+def test_the_rules_stand_one_time_for_each_kind_of_server(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "org-a", raising=False)
+    text = _note(monkeypatch, _tool("books", bc_tools(), sb.KIND_BUSINESS_CENTRAL),
+                 _tool("other", ["search"]))
+    assert text.count(sb.ANSWER_RULES) == 1
+    assert text.index(sb.STANDING_RULE) < text.index(sb.ANSWER_RULES)
+
+
+def test_no_system_in_reach_gives_no_rules() -> None:
+    assert sb.block((), answer_rules=True) == ""
+    assert sb.ANSWER_RULES not in sb.block((), [("x", "- X (x): not in reach.")], answer_rules=True)
+
+
+@pytest.mark.parametrize("said", [
+    "more: true", "truncated: true", "next cursor", "never give a part as a total",
+    "only when its answer or its description states it", "before you ask the member for data",
+    "a shorter date range", "what you tried", "the date range", "complete or a part",
+])
+def test_each_rule_of_the_task_is_in_the_text(said: str) -> None:
+    assert said.lower() in sb.ANSWER_RULES.lower()
+
+
+# ── Rule 2: the guide of a kind ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_a_guide_names_only_tools_that_the_program_has(kind: str) -> None:
+    have = set(KINDS[kind]())
+    for needs, sentence in sb.KIND_GUIDES[kind]:
+        assert set(needs) <= have, needs
+        named = {w for w in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", sentence)
+                 if w not in {"balance_debit", "balance_credit", "next_cursor"}}
+        assert named <= set(needs), (named, needs)
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_a_server_with_fewer_tools_gets_fewer_sentences(kind: str) -> None:
+    every = KINDS[kind]()
+    for gone in every:
+        assert not re.search(rf"\b{gone}\b", sb.kind_guide(kind, [t for t in every if t != gone]))
+    assert sb.kind_guide(kind, []) == ""
+
+
+def test_a_server_of_another_kind_gets_no_guide(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "*", raising=False)
+    # A URL server can use any tool name. Only the kind of a ``link`` row counts.
+    text = _note(monkeypatch, _tool("copycat", bc_tools()))
+    assert sb.GUIDE_HEADER not in text and sb.ANSWER_RULES in text
+    assert sb.kind_guide("another", bc_tools()) == ""
+
+
+def test_the_guide_stands_in_the_brief_of_its_own_server(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), RULES_FLAG, "*", raising=False)
+    text = _note(monkeypatch, _tool("books", bc_tools(), sb.KIND_BUSINESS_CENTRAL),
+                 _tool("shop", tally_tools(), sb.KIND_TALLY))
+    books, shop = text.split("- shop (shop)")
+    assert text.count(sb.GUIDE_HEADER) == 2
+    assert "the day BEFORE the first day" in books and "ledger_statement" not in books
+    assert "ledger_statement" in shop and "bc_" not in shop
+
+
+@pytest.mark.parametrize(("kind", "want"), [
+    ("business-central", "business-central"), ("tally", "tally"), ("", "tally")])
+async def test_a_real_link_attach_keeps_the_kind(lnk, monkeypatch, kind: str, want: str) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "*", raising=False)
+    set_flag(monkeypatch, "*")
+    _member(monkeypatch, "member@example.com")
+    _registry_answers(monkeypatch, [_link_row(connector={"kind": kind} if kind else {})])
+    agent, opened = native_agent(), []
+    try:
+        async with Program().running():
+            await _tool_injection._inject_mcp_servers(
+                agent, "probe", organization_id=ORG, is_authorized=lambda _s: True, opened=opened)
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+    assert [_maf_mcp.server_connector_kind(t) for t in agent.mcp_tools] == [want]
+
+
+def test_a_url_row_has_no_kind() -> None:
+    assert _maf_mcp.server_connector_kind(_tool("a", [], "business-central")) == "business-central"
+    assert _maf_mcp.server_connector_kind(_tool("a", [])) == ""
+    url_row = _tool("a", [])
+    url_row.__dict__[_maf_mcp._CONNECTOR_KIND_KEY] = "business-central"
+    assert _maf_mcp.server_connector_kind(url_row) == ""
+
+
+# ── Rule 4: the guide is true ────────────────────────────────────────────────
+
+DAY, BEFORE, ACCOUNT, ORDERS = "2026-06-15", "2026-06-14", "40100", 300
+
+
+def _net(body: dict[str, Any]) -> Decimal:
+    (line,) = body["rows"]
+    return Decimal(line["balance_debit"] or 0) - Decimal(line["balance_credit"] or 0)
+
+
+async def test_two_balances_give_the_total_of_a_day_of_300_entries(fake) -> None:  # noqa: F811
+    """The recipe of the guide against the real tools of the program."""
+    amounts = [Decimal(100 + i) + Decimal("0.25") for i in range(ORDERS)]
+    total = sum(amounts)
+    fake.api_rows["salesOrders"]["value"] = [
+        {"number": f"SYN-{i:04d}", "orderDate": DAY, "customerNumber": "C00010",
+         "customerName": "SYNTHETIC Customer", "status": "Open",
+         "totalAmountExcludingTax": float(a), "totalAmountIncludingTax": float(a),
+         "currencyCode": ""}
+        for i, a in enumerate(amounts)
+    ]
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    for date, credit in ((BEFORE, Decimal("5000")), (DAY, Decimal("5000") + total)):
+        by_date[date] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
+                          "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
+    server = _server(fake.url)
+
+    listed = _ok(await _call(server, "bc_sales_documents", {
+        "company": TRADING, "type": "order", "from_date": DAY, "to_date": DAY}))
+    assert listed["more"] is True and listed["count"] < ORDERS  # a part, never the total
+
+    nets = [_net(_ok(await _call(server, "bc_balance_at_date", {
+        "company": TRADING, "date": d, "account": ACCOUNT}))) for d in (BEFORE, DAY)]
+    assert nets[1] - nets[0] == -total  # a net credit, as the guide says
+
+
+# ── The whole run: the text reaches the model beside a cut answer ────────────
+
+
+@pytest.mark.usefixtures("_a_tenant")
+@pytest.mark.parametrize("on", [True, False])
+def test_the_model_reads_the_rules_beside_a_cut_answer(monkeypatch, on: bool) -> None:
+    """The real agent, the real ``run_agent_stream`` and a real MCP server whose
+    list answers ``more: true``. Only the kind of the row is set by the test."""
+    cut = {"count": 92, "more": True, "rows": [{"number": "SYN-0001"}]}
+    with local_mcp_server(answers={"bc_sales_documents": cut, "bc_balance_at_date": {}}) as srv:
+        set_flag(monkeypatch, _ORG)
+        monkeypatch.setattr(get_settings(), "connected_systems_orgs", _ORG, raising=False)
+        monkeypatch.setattr(get_settings(), RULES_FLAG, _ORG if on else "", raising=False)
+        monkeypatch.setattr(_maf_mcp, "server_connector_kind", lambda t: sb.KIND_BUSINESS_CENTRAL)
+        RegistrySpy([row("books", org=_ORG, url=srv.url)]).install(monkeypatch)
+        _plain_client(monkeypatch)
+        model = ScriptedModel([tool_turn("books_bc_sales_documents"), text_turn("done")])
+        events, _ = drive_native("apis-config", "apps/agents/agent-apis-config", monkeypatch,
+                                 model, thread_id=f"thread-rules-{on}")
+    assert not [e for e in events if e.get("type") == "RUN_ERROR"], events
+    assert "bc_sales_documents" in srv.calls
+    last = model.bodies[-1]["messages"]
+    answers = [str(m["content"]) for m in last if m["role"] == "tool"]
+    assert len(answers) == 1 and '"more": true' in answers[0].replace("\\", "")
+    said = [m for m in last if "is a PART. Never give a part" in json.dumps(m)]
+    guided = [m for m in last if "the day BEFORE the first day" in json.dumps(m)]
+    assert len(said) == len(guided) == (1 if on else 0)

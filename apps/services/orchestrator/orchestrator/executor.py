@@ -2907,11 +2907,13 @@ def _connected_systems_block() -> str:
     try:
         from acb_skills.server_brief import attached_block
 
-        from orchestrator._maf_mcp import connected_systems_org_allowed
+        from orchestrator._maf_mcp import answer_rules_org_allowed, connected_systems_org_allowed
 
-        if not connected_systems_org_allowed(_current_run_org()):
+        org = _current_run_org()
+        if not connected_systems_org_allowed(org):
             return ""
-        return attached_block()
+        # Task 7226: how to use an answer, for each kind of connected system.
+        return attached_block(answer_rules=answer_rules_org_allowed(org))
     except Exception:
         return ""
 
@@ -13395,6 +13397,10 @@ async def _tier_policy_for_run(
         waited_ms=(wait.ms() if wait is not None
                    else round((time.monotonic() - called) * 1000)),
     )
+    # Task 7226: a question for the books of an accounting connector.
+    books = _books_turn(agent, event_payload)
+    if books:
+        _log.info("ai_route.books_turn", agent=agent_name, run_id=run_id, source=books)
     effort = tier_policy.normalise_effort(think_mode)
     if effort_from_text and turn.effort and effort == "auto":
         effort = tier_policy.normalise_effort(turn.effort)
@@ -13412,12 +13418,41 @@ async def _tier_policy_for_run(
         agent=agent_name,
         run_id=run_id,
         default=default,
-        kind=turn.kind,
+        kind=tier_policy.books_kind(turn.kind, books),
         effort=effort,
         emit=None if (is_copilot or not emit) else _emit_to_run(thread_id),
         context_tokens=context_tokens,
         **({"packs": tuple(turn.packs)} if getattr(turn, "packs", ()) else {}),
     )
+
+
+def _books_turn(agent: Any, event_payload: Any) -> str:
+    """How this turn asks for the books of an accounting connector (task 7226,
+    ``ai_tier_routing.md`` §4.3b): ``words``, ``follow_up`` or "".
+
+    "" when `AI_ACCOUNTING_TIER_ORGS` does not name the run's org, or when the
+    agent holds no Business Central or Tally tool. The org comes from the run
+    boundary (R5). ONE copy, for :func:`_tier_policy_for_run` and
+    :func:`_provisional_tier_policy`. Never raises.
+    """
+    try:
+        from acb_skills import tier_policy
+        from acb_skills.handoff import task_of
+        from acb_skills.server_brief import KIND_GUIDES
+
+        from orchestrator._maf_mcp import server_connector_kind
+
+        if not tier_policy.accounting_tier_on(_current_run_org()):
+            return ""
+        if not any(server_connector_kind(t) in KIND_GUIDES
+                   for t in getattr(agent, "mcp_tools", None) or []):
+            return ""
+        payload = event_payload if isinstance(event_payload, dict) else {}
+        message = task_of(str(payload.get("message") or payload.get("user_query") or ""))
+        return tier_policy.asks_for_books(message, payload.get("messages") or [])
+    except Exception as exc:  # the rule never breaks a turn
+        _log.warning("ai_route.books_check_failed", error_type=type(exc).__name__)
+        return ""
 
 
 def _turn_size(event_payload: Any) -> tuple[str, int]:
@@ -13538,7 +13573,9 @@ def _provisional_tier_policy(
         agent=agent_name,
         run_id=run_id,
         default=_agent_default_tier(agent, config, agent_md_model, is_copilot=False),
-        kind="chat",
+        # Task 7226: the words are known now, so this start is on the tier of
+        # the answer, and the answer does not start the turn again.
+        kind=tier_policy.books_kind("chat", _books_turn(agent, event_payload)),
         effort=tier_policy.normalise_effort(think_mode),
         emit=_emit_to_run(thread_id),
         context_tokens=context_tokens,

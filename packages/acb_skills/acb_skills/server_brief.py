@@ -20,6 +20,12 @@ third-party text, so it sits under :data:`DOCUMENT_HEADER` and gets the rule of
 (:func:`set_api_attached`), so the MCP step and the API step never replace each
 other's lines, and :func:`attached_block` shows both in one block.
 
+Task 7226 (``chat_connected_systems.md`` §3.9): :data:`ANSWER_RULES` says how to
+use an answer of any connected system, and :func:`kind_guide` says which tool of
+an accounting connector fits which question. Metorite wrote both texts. The
+caller reads the flag ``CONNECTOR_ANSWER_RULES_ORGS``, so this module stays pure.
+Fence: ``tests/unit/test_connector_answer_rules.py``.
+
 MIR-4 (task 4709, ``crm_connectors.md`` §7.4 MR15): :data:`MIRROR_LINE` is the
 one fixed Metorite line of the Salesforce copy. It names no object, no host
 and no count. It has a slot of its own too (:func:`set_mirror_attached`).
@@ -113,6 +119,81 @@ RECORDS_RULE = (
 #: Task 5533: the name prefix of an API connection brief
 #: (``orchestrator.api_tools.attach`` names each one ``api:<connection>``).
 API_BRIEF_PREFIX = "api:"
+
+
+#: Task 7226: the rules for each answer of a connected system. One text for each
+#: MCP server, API connection and copy, under :data:`STANDING_RULE`. A pinned text.
+ANSWER_RULES = (
+    "How to use each answer of a connected system:\n"
+    "- An answer that says more: true or truncated: true, or that gives a next cursor, is a "
+    "PART. Never give a part as a total, a count or all of the records. Read the rest, or "
+    "say that it is a part.\n"
+    "- State a limit or a rule of a tool only when its answer or its description states it. "
+    "Else say only what you saw, such as how many rows came back.\n"
+    "- Before you ask the member for data, try the reads that you can do: a shorter date "
+    "range, the party, the next page, or another tool that gives the same fact. Ask only "
+    "for what no tool can give, and say in one line what you tried.\n"
+    "- With each number, name the system and the tool that gave it, the date range, and "
+    "whether the data is complete or a part."
+)
+#: Task 7226: the kinds of a local connector that hold the books of a company
+#: (``connector.kind`` of the registry row).
+KIND_BUSINESS_CENTRAL = "business-central"
+KIND_TALLY = "tally"
+#: The header of the guide of one connector.
+GUIDE_HEADER = branded("Metorite's guide to these tools:")
+#: Task 7226: for each kind, ``(the tools that the sentence names, the sentence)``.
+#: A sentence shows only when the server gives each of its tools, so an older
+#: program never gets the name of a tool that it does not have. Pinned texts.
+KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
+    KIND_BUSINESS_CENTRAL: (
+        (("bc_balance_at_date",),
+         "For the total of a G/L account in a period, call bc_balance_at_date with the account "
+         "two times: for the day BEFORE the first day, and for the last day. For each date, "
+         "take balance_debit minus balance_credit. A side that is null counts as zero when "
+         "the other side has a number. When both are null, say that no balance came back. "
+         "Then subtract the first result from the last. A result below zero is a net credit, as a sales account has. It is a net "
+         "total: it does not give the debits and the credits apart. When the period starts "
+         "on the first day of a financial year, the closing entries of the year before can be "
+         "in it for an income or expense account, so say that."),
+        (("bc_gl_entries", "bc_balance_at_date"),
+         "Use bc_gl_entries to see single entries, and never to add up an account when more "
+         "is true."),
+        (("bc_sales_documents", "bc_vendor_documents"),
+         "For one document, call bc_sales_documents or bc_vendor_documents with its type, a "
+         "date range of a few days and the party number. When more is true and the document "
+         "is not in the rows, use a shorter range and read again."),
+        (("bc_customers", "bc_vendors"),
+         "bc_customers and bc_vendors give the number of a party from its name."),
+        (("bc_sales_documents", "bc_balance_at_date"),
+         "A list of documents that is a part has no total. The sales G/L account gives the "
+         "POSTED sales of the period, not the orders. Say which of the two you give."),
+    ),
+    KIND_TALLY: (
+        (("ledger_statement",),
+         "For the total of a ledger in a period, call ledger_statement and subtract opening "
+         "from closing, with their Dr and Cr sides. These two cover the whole range, also when "
+         "truncated is true. Do not add the rows then."),
+        (("profit_and_loss",),
+         "For the income, the expenses or the net result of a period, call profit_and_loss."),
+        (("trial_balance",),
+         "For the totals of each group on one date, call trial_balance."),
+        (("get_voucher", "list_vouchers"),
+         "For one voucher, call get_voucher with its type and number. For a list, call "
+         "list_vouchers, and send next_cursor back as cursor until truncated is false."),
+        (("outstanding",),
+         "For the open bills of a party, call outstanding with the side and the party."),
+    ),
+}
+
+
+def kind_guide(kind: str, tools: Iterable[str]) -> str:
+    """Task 7226: the guide line of a connector of *kind* that gives *tools* (the
+    remote names), or "" for another kind or for no tool that it knows. Pure."""
+    held = {str(t) for t in tools}
+    said = [text for needs, text in KIND_GUIDES.get(str(kind or "").strip().lower(), ())
+            if held.issuperset(needs)]
+    return f"  {GUIDE_HEADER} {' '.join(said)}" if said else ""
 
 
 def escape(text: object) -> str:
@@ -536,12 +617,14 @@ def api_attention_line(label: str, name: str, reasons: Iterable[str], *, link: s
     return f"- {shown} ({escape(name)}): This system is not in reach. {need} {act}"
 
 
-def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = ()) -> str:
+def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = (), *,
+          answer_rules: bool = False) -> str:
     """The per-turn block, from ``(server name, brief)`` pairs and ``(server name,
     reason line)`` pairs. Empty for none.
 
     The briefs and the notes go in name order, so the same set gives the same bytes.
-    The standing rule comes only when a system is in reach."""
+    The standing rule comes only when a system is in reach. *answer_rules* (task
+    7226) adds :data:`ANSWER_RULES` after it. False, the default, keeps the bytes."""
     if not briefs and not notes:
         return ""
     lines = [BLOCK_HEADER]
@@ -551,6 +634,8 @@ def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = 
         lines.append(STANDING_RULE)
     if any(str(name).startswith(API_BRIEF_PREFIX) for name, _text in briefs):
         lines.append(RECORDS_RULE)
+    if briefs and answer_rules is True:
+        lines.append(ANSWER_RULES)
     return "\n".join(lines)
 
 
@@ -620,12 +705,13 @@ def set_mirror_attached(briefs: Iterable[tuple[str, str]]) -> None:
     _MIRROR_RUN.set(_run_id())
 
 
-def attached_block() -> str:
+def attached_block(*, answer_rules: bool = False) -> str:
     """The block of the servers and the API connections of this run, or "".
 
     A part that ANOTHER run set gives nothing (a delegated run copies its parent's
     context). A run with no bound id reads them, as the id is then unknown on both
-    sides. With no API line, the bytes are those of CSY-1."""
+    sides. With no API line, the bytes are those of CSY-1. *answer_rules* goes to
+    :func:`block` (task 7226)."""
     now = _run_id()
 
     def _own(owner: str) -> bool:
@@ -639,4 +725,4 @@ def attached_block() -> str:
         briefs, notes = briefs + _API_ATTACHED.get(), notes + _API_NOTES.get()
     if _own(_MIRROR_RUN.get()):
         briefs = briefs + _MIRROR_ATTACHED.get()
-    return block(briefs, notes)
+    return block(briefs, notes, answer_rules=answer_rules)

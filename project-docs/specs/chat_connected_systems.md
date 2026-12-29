@@ -816,6 +816,34 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
   label, never from tool output.
 - **The tool row.** The chat's tool row shows the same label.
 
+### 3.9 How the chat uses an answer
+
+Task 7226, built dark on 2026-12-29 behind `CONNECTOR_ANSWER_RULES_ORGS`. The
+chat gave a part of a list as if it was all of it, and it stated a row limit that
+no tool has. Two texts in the block of §3.2 repair that.
+`acb_skills/server_brief.py` holds both.
+
+- **`ANSWER_RULES`**, one time in the block, after the standing rule. It covers
+  each MCP server, API connection and copy. A cut answer is a part. State a
+  limit only when the tool states it. Try the other reads before you ask the
+  member. Name the source, the date range, and "complete" or "a part" with each
+  number.
+- **`KIND_GUIDES`**, one line in the brief of an accounting connector (the kinds
+  `business-central` and `tally`). It says which tool fits which question. For
+  the total of a G/L account in a period, it is `bc_balance_at_date` on two dates
+  and a subtraction. A sentence shows only when the server gives each tool that
+  the sentence names. So an older program never gets the name of a tool that it
+  does not have.
+
+**To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
+The fence fails on a name that the connector program does not have.
+
+The text is Metorite's own, so it stands under `GUIDE_HEADER`. No text of a
+server, a customer or a row goes in it. The route of such a turn is
+`ai_tier_routing.md` §4.3b. Fence: `tests/unit/test_connector_answer_rules.py`.
+A text in the prompt cannot prove the model's answer. The eval set of task 7229
+measures that.
+
 ## 4. Privacy and tenancy
 
 - **R5.** The block reads the run's attached servers, which the org binding
@@ -850,11 +878,12 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 | Flag | What it turns on | Default | Gate |
 |---|---|---|---|
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
+| `CONNECTOR_ANSWER_RULES_ORGS` | The two texts of §3.9 in the block. It needs `CONNECTED_SYSTEMS_ORGS` | empty | `enforcement-flip` |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
 | `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All four are `*_ORGS` flags, so they reload with no restart
+All five are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line

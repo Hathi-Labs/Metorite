@@ -9500,12 +9500,18 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
     (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
     holds the approved model body of a server (:func:`_mcp_models`). CSY-12:
     *since* holds the first failed turn of each server whose breaker is open,
-    so its line says since when it has not answered. A fault never blocks the
+    so its line says since when it has not answered. Task 7226: with
+    ``CONNECTOR_ANSWER_RULES_ORGS`` on, the brief of an accounting connector ends
+    with its guide (``server_brief.kind_guide``). A fault never blocks the
     run."""
     try:
         from acb_skills import server_brief
 
-        from orchestrator._maf_mcp import server_instructions
+        from orchestrator._maf_mcp import (
+            answer_rules_org_allowed,
+            server_connector_kind,
+            server_instructions,
+        )
 
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
@@ -9527,6 +9533,13 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # Task 7226: which tool of the books fits which question. The kind comes
+        # from the tool that THIS run attached.
+        if briefs and answer_rules_org_allowed(_run_org_or_none()):
+            guides = {str(getattr(t, "name", "")): server_brief.kind_guide(
+                server_connector_kind(t), remote.get(str(getattr(t, "name", "")), []))
+                for t in tools or []}
+            briefs = [(n, f"{b}\n{guides[n]}" if guides.get(n) else b) for n, b in briefs]
         # LCJ-3+4: a live Tally row asks the model to end its answer with the source line.
         sources = _LINK_SOURCES.get() or {}
         briefs = [(n, f"{b}\n{server_brief.source_rule(sources[n])}" if n in sources else b)
