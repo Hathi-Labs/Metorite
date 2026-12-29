@@ -140,7 +140,7 @@ export default function Tabs({
   const CONTAINER =
     chrome === "inline"
       ? ""
-      : "px-4 sm:px-6 pt-3 border-b border-border glass:border-(color:--frame-line)";
+      : "px-4 sm:px-6 pt-3 border-b border-border";
   if (variant === "underline") {
     // Arrow keys, Home and End move the selection (panelId only).
     const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

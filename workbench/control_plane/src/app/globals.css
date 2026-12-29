@@ -458,10 +458,16 @@ html[data-look="glass"] {
      · --page-rail: the ground of a rail inside the page.
      · --side-panel, --side-panel-shadow: the main sidebar at rest.
      · --choice-line, --choice-fill: a choice button that is not chosen.
-     · --tick-line: an empty tick circle. */
+     · --control-line: an empty tick circle, and a field with a plain line.
+     · --side-line: the line at the foot of the sidebar.
+     · --peek-edge: the ring of the folded sidebar when it peeks.
+     · --forced-edge: the line of a surface in forced colours. */
   --choice-line: var(--border);
   --choice-fill: transparent;
-  --tick-line: var(--border);
+  --control-line: var(--border);
+  --side-line: var(--sidebar-border);
+  --peek-edge: 0 0 0 0 transparent;
+  --forced-edge: 0px;
   --surface-edge: var(--border);
   --surface-lift: 0 0 0 0 transparent;
   --frame-line: var(--border);
@@ -723,7 +729,11 @@ html[data-look="glass"][data-brand="aroh"] {
      empty tick has no text, so it takes the control edge. */
   --choice-line: transparent;
   --choice-fill: var(--secondary);
-  --tick-line: var(--input);
+  --control-line: var(--input);
+  --side-line: transparent;
+  /* A peek floats over a page of its own tone, so it keeps a ring. */
+  --peek-edge: 0 0 0 1px var(--border);
+  --forced-edge: 1px;
   /* A menu or a sheet: the raised surface and one tight shadow. The
      wide glass shadows are too heavy for this dark look. */
   --elevation: var(--aroh-shadow-raised);
@@ -3077,6 +3087,7 @@ html[data-look="glass"] .sidebar-rail[data-peek] {
 html[data-look="glass"] .sidebar-rail[data-peek] {
   box-shadow:
     inset 0 0.5px 0 0 var(--glass-highlight),
+    var(--peek-edge),
     var(--glass-float-shadow);
 }
 html[data-look="glass"] .sidebar-rail[data-peek]::before {
@@ -4007,34 +4018,47 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
    in the brand layer. A clear edge is `transparent` and never `none`: a
    forced-colours page then draws it.
    · The sidebar at rest. A peek floats, so it keeps its own surface.
-   · A title bar and the foot of the sidebar take the frame line.
+   · A title bar and a tab bar take the frame line. The foot of the sidebar has
+     its own.
    · A rail in the page takes the page's ground. A panel that floats or that
      names its own glass fill keeps its surface.
-   · A choice button that is not chosen, and an empty tick circle.
+   · A choice button that is not chosen, a raw field and an empty tick circle.
    · A plain card (`border border-border bg-card`) takes the surface edge. A
      card that lifts its line on hover still does. */
 html[data-look="glass"] .sidebar-rail:not([data-peek]) {
   background-color: var(--side-panel);
   box-shadow: var(--side-panel-shadow);
 }
-html[data-look="glass"] :is([data-app-bar], .sidebar-rail .border-sidebar-border) {
+html[data-look="glass"] .sidebar-rail .border-sidebar-border {
+  border-color: var(--side-line);
+}
+html[data-look="glass"] [data-app-bar],
+html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
   border-color: var(--frame-line);
 }
-html[data-look="glass"] main :is(nav, aside).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"]) {
+html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
   border-color: var(--frame-line);
   background-color: var(--page-rail);
 }
-html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, [class*="border-l-"], [class*="border-t-"], [class*="glass:border-"], [class*="hover:border-"]:hover) {
-  border-color: var(--surface-edge);
+/* Each rule below leaves alone an element that names its own glass edge, and
+   an element in a hover or a focus state that names a colour for it. */
+html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+  border-top-color: var(--surface-edge);
+  border-right-color: var(--surface-edge);
+  border-bottom-color: var(--surface-edge);
 }
-html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, .bg-card) {
+html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+  border-left-color: var(--surface-edge);
+}
+html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
   border-color: var(--choice-line);
 }
-html[data-look="glass"] main .rounded-full.border-2.border-border {
-  border-color: var(--tick-line);
+html[data-look="glass"] main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
+html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
+  border-color: var(--control-line);
 }
 @layer components {
-  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea) {
+  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
     box-shadow: var(--surface-lift);
   }
   html[data-look="glass"] main button.border.border-border[aria-pressed="false"] {
@@ -4045,8 +4069,8 @@ html[data-look="glass"] main .rounded-full.border-2.border-border {
    back there by itself. A surface with a shadow and no border takes a line. */
 @media (forced-colors: active) {
   html[data-look="glass"] :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
-    outline: 1px solid CanvasText;
-    outline-offset: -1px;
+    outline: var(--forced-edge) solid CanvasText;
+    outline-offset: calc(-1 * var(--forced-edge));
   }
 }
 
@@ -4681,7 +4705,8 @@ div[data-design-refresh] #my-day-capture-hint {
 }
 /* A row's acts show on hover and on keyboard focus, so a list of rows is not
    a wall of buttons. At rest the acts take no room, so a title uses the full
-   row (task 7095): they lie over the end of the row and fade into the card.
+   row (task 7095). On hover and on focus they come back into the row, so they
+   never lie over a title, a time or a draft.
    A touch screen and a phone always show them: the media query needs a mouse,
    and the phone acts are a separate set. */
 @media (hover: hover) and (min-width: 640px) {
@@ -4690,20 +4715,11 @@ div[data-design-refresh] #my-day-capture-hint {
     opacity: 0;
     transition: opacity var(--motion-duration) var(--motion-easing);
   }
-  .rf-home [data-feed-row] {
-    position: relative;
-  }
-  .rf-home [data-feed-row] > div:has(> [data-feed-act]) {
-    position: absolute;
-    top: 50%;
-    right: 3.25rem;
-    transform: translateY(-50%);
-    padding-left: 2.5rem;
-    background: linear-gradient(to right, transparent, var(--rf-card) 2rem);
+  .rf-home [data-feed-row]:not(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]) {
+    width: 0;
+    margin-left: -0.75rem;
+    overflow: hidden;
     pointer-events: none;
-  }
-  .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]) {
-    pointer-events: auto;
   }
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]),
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > span:has(> [data-feed-menu]) {

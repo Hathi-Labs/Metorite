@@ -79,7 +79,7 @@ copy the word from the pictures.
 | 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture. Withdrawn with the Aroh header: the shell bar is Metorite's (AROH-11c) |
 | 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 | 24 | Icons (2026-12-28, task 7015) | **The same icons as Metorite:** the Lucide outline glyphs, in the sizes, the strokes and the colour rules of Metorite. Ishaan, 28 Dec 2026: "can we use the same icon packs Metorite uses on Aroh? I see the Aroh icon packs are bold and coloured, and they are not really looking good. Metorite is looking nice." It replaces decisions 10 and 17, and the glyph colour of decision 20 |
-| 25 | Lines (2026-12-29, task 7095) | **No line round a card, a panel or a list.** Ishaan, 29 Dec 2026: "can we better this ui, these thin lines", then "okay lets go ahead with option b". The sidebar, the title bar, the rails and the page are one ground. Only the cards and the chat stand out, by a white surface and a soft shadow. It replaces the card line of decision 18. The page is a step darker, so a card is easy to see. A control keeps its edge. A page with no card puts its content on one (§6) |
+| 25 | Lines (2026-12-29, task 7095) | **No line round a card, a panel or a list.** Ishaan, 29 Dec 2026: "can we better this ui, these thin lines", then "okay lets go ahead with option b". The sidebar, the title bar, the rails and the page are one ground. Only the cards and the chat stand out, by a white surface and a soft shadow. It replaces the card line of decision 18. The page is a step darker, so a card is easy to see. A control keeps its edge. Step 2 of the task puts the content of a page with no card on one |
 
 ## 3. Colour
 
@@ -182,7 +182,11 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
   - `--border` divides the parts inside one surface. It is faint. `--row-line`
     (the rows of My Day and of the mail list) and `--frame-line` (a title bar,
     a rail) are clear.
-  - `--input` is the edge of a control. It keeps 3:1.
+  - `--input` is the edge of a field, a checkbox and a tick. It keeps 3:1. A
+    choice button that is not chosen has a soft fill and its words, with no
+    edge. The chosen one has the accent edge.
+  - A menu, the Ask bar and a sidebar that peeks float, so each keeps a hair
+    of an edge.
 - **One ground:** the sidebar, the title bar, the rails and the page have no
   panel. Text on the bare ground is for heads, tabs and filters. The content
   of a page sits on a card.
@@ -190,8 +194,11 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
   `0 1px 3px rgb(23 33 28 / .06), 0 12px 30px -12px rgb(23 33 28 / .18)`. Dark
   mode uses a lighter surface step and a faint light on the top edge.
 - **No page rule:** a page sets no edge of its own. The tokens and the block
-  "The edges of the page" in `globals.css` hold every rule. Fence: test 6 of
-  `src/lib/brandLayer.test.ts`.
+  "The edges of the page" in `globals.css` hold every rule. Fence for the
+  tokens and the block: `src/lib/brandLayer.test.ts`. No test reads each page,
+  so for a page this rule is advisory.
+- **The operator console** keeps its own page, card and line for now. A digest in
+  the same test holds them.
 - **Icons: Lucide, the same as Metorite** (decision 24). `lib/icons.tsx` is the
   one icon seam, and it reads no brand. Each brand draws the same glyph, stroke
   and size.
