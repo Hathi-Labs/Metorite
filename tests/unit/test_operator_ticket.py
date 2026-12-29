@@ -30,7 +30,7 @@ from customer_console import (
 )
 from customer_console.auth import DOOR_REDEEM_CAPABILITY
 from customer_console.db import get_engine
-from customer_console.main import _ORG_PURGE_DELETES, app
+from customer_console.main import app
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
@@ -91,11 +91,6 @@ def test_the_acts_are_the_writes_of_the_door() -> None:
 def test_an_ask_that_binds_nothing_clear_is_refused(act, target, value) -> None:
     with pytest.raises(operator_tickets.TicketInvalid):
         operator_tickets.bound(act, target, value)
-
-
-def test_the_tickets_are_the_last_delete_of_the_purge() -> None:
-    """The purge locks the customer before it. A later table would deadlock."""
-    assert _ORG_PURGE_DELETES[-1] == "operator_ticket"
 
 
 @pytest.fixture(scope="module")
@@ -677,6 +672,8 @@ class TestTheRecord:
         r = client.post("/orgs/purge", headers=SHARED,
                         json={"org_slug": org["slug"], "confirm": org["slug"]})
         assert r.status_code == 200, r.text
+        # The purge locks the customer before this delete. A later table would deadlock.
+        assert list(r.json()["deleted"])[-1] == "operator_ticket"
         with db.begin() as conn:
             assert conn.execute(text("SELECT count(*) FROM operator_ticket WHERE "
                                      "organization_id = :o"), {"o": org["id"]}).scalar_one() == 0

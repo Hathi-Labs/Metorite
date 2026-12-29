@@ -64,7 +64,6 @@ from collections.abc import (
     Callable,
     Collection,
     Coroutine,
-    Mapping,
 )
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -7497,7 +7496,7 @@ def _window_is_open(conn, operator_id: str) -> bool:
     return True
 
 
-def _audit_ticket(conn, ticket: Mapping[str, Any], step: str, *, actor: Actor) -> None:
+def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, actor: Actor) -> None:
     """One record of a ticket. ``ticket_id`` opens nothing.
 
     ⚠️ The field is not ``ticket``: `audit.SECRET_FIELDS` refuses that name, because
@@ -7881,6 +7880,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     "member_ai_cap",
     # Migration 049 (OPC-ID-9b). Which staff person holds this customer.
     "operator_customer",
+    # Migration 055 (OPC-ID-6). A ticket can hold the address of a member. The
+    # record of the act is in the kept `control_audit`. The purge takes it last.
+    "operator_ticket",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -7892,10 +7894,6 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
-    # Migration 055 (OPC-ID-6). A ticket can hold the address of a member. The
-    # record of the act is in the kept `control_audit`. ⚠️ Keep it the last one:
-    # the purge locks the customer before this delete.
-    "operator_ticket",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -8099,7 +8097,8 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 ),
             )
         deleted: dict[str, int] = {}
-        for table in _ORG_PURGE_DELETES:
+        # The tickets last, at any place in the list. The lock below says why.
+        for table in sorted(_ORG_PURGE_DELETES, key=lambda t: t == "operator_ticket"):
             if table == "operator_ticket":
                 # Wait for each open ask and close, so that this delete sees its
                 # ticket. ⚠️ Not before the deletes above: another writer locks
