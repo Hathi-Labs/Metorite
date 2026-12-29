@@ -160,6 +160,7 @@ from customer_console.auth import (
     check_session_org,
     require_operator,
 )
+from customer_console.credit_check import check_credits
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
@@ -178,6 +179,7 @@ from customer_console.credits import (
     UnpricedModel,
     UsagePartitionError,
     balance_of,
+    credit_notice,
     decide_build_cap,
     decide_run_ceiling,
     decide_spend,
@@ -188,6 +190,14 @@ from customer_console.credits import (
     run_ceiling_for,
     sandbox_hold_credits,
     sandbox_step_credits,
+)
+from customer_console.cut_answer import (
+    AnswerTally,
+    bill_cut_answers,
+    cached_share,
+    note_restart,
+    restarting,
+    watch_own_stop,
 )
 from customer_console.db import get_engine
 from customer_console.decide import (
@@ -229,6 +239,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
+from customer_console.prompt_size import PICTURE_TOKENS_FOR_BILL, estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -403,6 +414,7 @@ def _chain_watch(
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    watch_own_stop()
     hours = _feed_sync_hours()
     task = asyncio.create_task(_feed_autosync(hours)) if hours else None
     # Always on. An abandoned hold is a customer's credits held for nothing.
@@ -415,6 +427,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await _wait_for_open_streams()
         if task is not None:
             task.cancel()
         sweeper.cancel()
@@ -1306,6 +1319,11 @@ class OrgSummaryView(BaseModel):
     live_keys: int = 0
     export_until: str | None
     credit_balance: str
+    #: ``out``, ``low`` or None. None while the spend gate is off (task 7139).
+    credit_notice: str | None = None
+    #: The open request of an admin: ``credits``, ``at`` and ``by``. A top-up
+    #: closes it. None with the gate off.
+    credit_request: dict[str, Any] | None = None
     #: The usage pages count from here (migration 052). None: from the beginning.
     counts_from: str | None = None
     mrr_paise: int
@@ -1956,6 +1974,79 @@ def _spend_gate_enabled() -> bool:
     return os.environ.get(_SPEND_GATE_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 7139. A customer reads the rupee value of credits from the price that staff
+#: saved (`credit_price`). Off, no price is sent, and the app keeps its own ₹10.
+_SHOW_PRICE_ENV = "CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE"
+
+
+def _shown_price(conn) -> dict[str, str | None]:
+    """The price of one credit for a customer page. ``None``: nobody saved one."""
+    if os.environ.get(_SHOW_PRICE_ENV, "").strip().lower() not in _TRUTHY:
+        return {}
+    row = conn.execute(_CREDIT_PRICE_AT, {"at": datetime.now(UTC)}).first()
+    return {"inrPerCredit": None if row is None else str(row.inr_per_credit)}
+
+
+#: Who a customer writes to for more credits, until they can pay by themselves.
+_CREDIT_CONTACT_ENV = "CUSTOMER_CONSOLE_CREDIT_CONTACT"
+
+
+def _credit_notice_fields(conn, org_id: str) -> dict[str, Any]:
+    """The warning on the customer's page (task 7139). Empty with the gate off.
+
+    With no limit nothing stops at zero, so a warning would not be true.
+    """
+    if not _spend_gate_enabled():
+        return {}
+    top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+    asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
+    # The reserve of a running answer is not spent, with each of the settings.
+    balance = store.settled_balance(conn, org_id=org_id)
+    return {
+        "creditNotice": credit_notice(balance, _topped_up_to(top_ups, org_id)),
+        "creditRequest": _credit_request(asks, with_person=False),
+        # A number and no name: each member of the company can read this answer.
+        "creditAsks": len({a.actor for a in asks if a.action == store.CREDITS_ASKED}),
+        "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
+    }
+
+
+def _topped_up_to(top_ups: dict[str, store.TopUp], org_id: str) -> Decimal:
+    top_up = top_ups.get(org_id)
+    return Decimal(0) if top_up is None else top_up.balance
+
+
+def _credit_request(
+    asks: list[store.CreditAsk], *, with_person: bool
+) -> dict[str, Any] | None:
+    """The newest open request of an admin. Only staff read who sent it."""
+    found = next((a for a in asks if a.action == store.CREDITS_REQUESTED), None)
+    if found is None:
+        return None
+    body: dict[str, Any] = {"credits": found.credits, "at": _iso(found.at)}
+    return {**body, "by": found.actor} if with_person else body
+
+
+def _overdraft() -> OverdraftPolicy:
+    """The grace below zero. None with the last-credit rule (Ishaan, 2026-12-29).
+
+    One source for the gate, the reserve and the staff read, so the three agree.
+    """
+    return OverdraftPolicy(grace_credits=Decimal(0)) if _to_last_credit() else OverdraftPolicy()
+
+
+def _balance(conn, org_id: str) -> Decimal:
+    """The credits of one organization, for the gate and for each page.
+
+    With the last-credit rule, each open reserve is given back. The reserves can
+    then go past the credits, and a raw sum would show a customer below zero who
+    is not.
+    """
+    if _to_last_credit():
+        return store.settled_balance(conn, org_id=org_id)
+    return balance_of(store.credit_deltas(conn, org_id=org_id))
+
+
 def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     """Pre-flight: may this organization spend on this call? (§4.4)
 
@@ -1973,12 +2064,15 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     against the tokens actually consumed. §4.4's soft-block does the rest: at
     zero a paying organization keeps working into the grace overdraft and only
     stops at the floor.
+
+    With the last-credit rule, the credits that a running answer reserves still
+    count here (:func:`_balance`).
     """
-    balance = balance_of(store.credit_deltas(conn, org_id=caller.organization_id))
+    balance = _balance(conn, caller.organization_id)
     decision = decide_spend(
         balance,
         CREDIT_QUANTUM,
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(caller.organization_status == "trial"),
     )
     if not decision.allowed:
@@ -6730,6 +6824,20 @@ def provider_health_for_box(caller: ServeReadCaller) -> dict[str, Any]:
     return {"providers": provider_balance.alert_rows(report)}
 
 
+@app.post("/registry/serving/stops")
+def serving_box_stops(caller: ServeReadCaller) -> Response:
+    """The gateway of a box says that it stops now (task 7069).
+
+    The answers that this stop cuts are then free (:mod:`cut_answer`). It writes
+    nothing and names no organization. The notice holds for each box of this
+    Console, for :data:`cut_answer.RESTART_SECONDS`.
+    """
+    if caller is None:
+        raise HTTPException(status_code=400, detail="only a box that serves AI says this")
+    note_restart()
+    return Response(status_code=204)
+
+
 @app.post("/providers/health/check")
 def provider_health_check(staff: Operator) -> dict[str, Any]:
     """Probe every vendor NOW, then answer as `GET /providers/health` does.
@@ -8958,7 +9066,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
         seats = _seat_grid(conn, org_id)
         tiers, tier_changes = _tier_lists(conn, org_id, seats)
         tier_offers = store.seat_tier_offers(conn)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
         # 🔴 What the balance CANNOT say (`credit_pricing.md` §6): what these
@@ -9026,9 +9134,15 @@ def list_organizations(_: Operator) -> OrgListView:
         # the seat-and-money shape several callers share, and widening it for
         # one page's question is how a shared read grows a tail nobody needs.
         live_keys = store.live_key_count_by_org(conn)
+        gate_on = _spend_gate_enabled()
+        top_ups = store.last_top_up_by_org(conn) if gate_on else {}
+        asks = store.open_credit_asks(conn, top_ups=top_ups) if gate_on else {}
+        held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
+        # The reserve of a running answer is not spent (`_balance`).
+        balance = Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0))
         seats: list[SeatPlanView] = []
         mrr_inr = Decimal(0)
         for line in r["seats"]:
@@ -9056,7 +9170,13 @@ def list_organizations(_: Operator) -> OrgListView:
                 trial_ends_at=_iso(r["trial_ends_at"]),
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
-                credit_balance=str(r["credit_balance"]),
+                credit_balance=str(balance),
+                credit_notice=(
+                    credit_notice(balance, _topped_up_to(top_ups, str(r["id"])))
+                    if gate_on
+                    else None
+                ),
+                credit_request=_credit_request(asks.get(str(r["id"]), []), with_person=True),
                 counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
@@ -9288,7 +9408,7 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         # balance is `balance_of(credit_deltas)`.
         sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {
         "organization_id": org_id,
@@ -11668,6 +11788,61 @@ def billing_summary_for_member(
     return _billing_summary(org_id)
 
 
+class CreditRequestBody(AdminSchemeRequest):
+    """How many credits an admin asks for. It names no member and no org (R11)."""
+
+    credits: int = Field(ge=1, le=1_000_000)
+
+    model_config = {"extra": "forbid"}
+
+
+def _ask_for_credits(
+    req: AdminSchemeRequest, caller: DeploymentCaller | None, *, credits: int | None = None
+) -> dict[str, Any]:
+    """Record one ask for credits, or keep the open one. It moves no credit.
+
+    With *credits*, an admin asks us, and the company has one such open request.
+    Without, a member asks their admin, at most once a day. The lock on the
+    organization makes a double press one record.
+    """
+    with get_engine().begin() as conn:
+        org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
+        if not _spend_gate_enabled():
+            raise HTTPException(status_code=409, detail="no credit limit is on")
+        store.locked_balance(conn, org_id=org_id)
+        top_ups = store.last_top_up_by_org(conn, org_id=org_id)
+        asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
+        if credits is not None:
+            sent = _credit_request(asks, with_person=False) is not None
+        else:
+            day_ago = datetime.now(UTC) - timedelta(days=1)
+            sent = any(
+                a.action == store.CREDITS_ASKED and a.actor == actor and a.at > day_ago
+                for a in asks)
+        if not sent:
+            _audit(conn, org_id,
+                   "credits.requested" if credits is not None else "credits.asked",
+                   {} if credits is None else {"credits": credits},
+                   actor=Actor(actor, "member"), target_kind="org", target_id=org_id)
+    return {"sent": True, "already": sent}
+
+
+@app.post("/registry/billing/credit-request")
+def request_credits(req: CreditRequestBody, caller: BillingReadCaller) -> dict[str, Any]:
+    """An admin asks us for credits, until they can pay by themselves (task 7139).
+
+    ⚠️ The gateway decides who may spend (`billing:purchase`), as for the
+    checkout. The door needs only the read capability, because it moves no credit and no money.
+    """
+    return _ask_for_credits(req, caller, credits=req.credits)
+
+
+@app.post("/registry/billing/credit-ask")
+def ask_for_credits(req: BillingReadRequest, caller: BillingReadCaller) -> dict[str, Any]:
+    """A member asks the admins of their own company to get credits (task 7139)."""
+    return _ask_for_credits(req, caller)
+
+
 @app.post("/registry/billing/seats")
 def billing_seats_for_member(
     req: BillingReadRequest, caller: BillingReadCaller
@@ -11798,7 +11973,7 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                     "reference - never a second grant."
                 ),
             ) from None
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         # Quantized to paise, the precision the lot stores, so the two agree.
         paid_inr = (
             None if req.price_paid_inr is None else str(req.price_paid_inr.quantize(Decimal("0.01")))
@@ -11857,11 +12032,21 @@ def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, 
     }
 
 
+@app.get("/credits/check")
+def credits_check(_: Operator) -> dict[str, Any]:
+    """Each customer whose credit numbers do not agree (task 7139). Read-only.
+
+    Cross-tenant by design, as ``GET /orgs`` is, so it takes staff only.
+    """
+    with get_engine().begin() as conn:
+        return check_credits(conn)
+
+
 @app.get("/credits/balance")
 def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug, staff)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -11869,7 +12054,7 @@ def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     decision = decide_spend(
         balance,
         Decimal(0),
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(status == "trial"),
     )
     return {
@@ -11966,7 +12151,7 @@ def whoami(caller: KeyCaller) -> dict[str, Any]:
     """
     org_id = caller.organization_id
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT slug, status FROM organization WHERE id = :i"),
             {"i": org_id},
@@ -12136,6 +12321,15 @@ def _vendor_per_unit(conn, model: str, *, unit: str | None) -> Decimal | None:
 #: cap, which is NOT in this slice.
 MAX_OUTPUT_FOR_HOLD = 4096
 
+#: Task 7139. A call may start while any credit is left. Off, a call needs its
+#: worst price in the balance, and a chat stops with 25 to 55 credits left.
+_LAST_CREDIT_ENV = "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT"
+
+
+def _to_last_credit() -> bool:
+    return os.environ.get(_LAST_CREDIT_ENV, "").strip().lower() in _TRUTHY
+
+
 #: How far back the per-tier margin monitor looks (`credit_pricing.md` §4.3).
 #:
 #: ⚠️ Seven days, matching the design document's own query. Long enough that a
@@ -12216,6 +12410,10 @@ def _place_call_hold(
     task: str,
     messages: list[Any],
     max_tokens: int | None,
+    tools: list[Any] | None = None,
+    response_format: Any = None,
+    completions: int = 1,
+    is_trial: bool = True,
 ) -> HTTPException | None:
     """Reserve the worst case for one completion. Returns a refusal or None.
 
@@ -12226,10 +12424,17 @@ def _place_call_hold(
     the same posture the meter takes.
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
-    Four characters per token is the usual rough figure, and it is an ESTIMATE
-    used only to size a reservation that is released minutes later — never to
-    bill. `credit_pricing.md` §10.1 records that tokenizers differ by vendor,
-    which is exactly why this number may not reach a charge.
+    `prompt_size` holds the estimate. It sizes a reservation that is released
+    minutes later. Only a stopped answer bills by it, at a low picture size
+    (`cut_answer`).
+
+    🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
+    paying organization go to -100. The hold stopped it at 0, so the grace
+    never worked on a chat call. A trial has no grace at either of them.
+
+    🔴 **The refusal is the 402 body of `decide_spend`.** It was a sentence, so
+    no refusal row was written, and the app could not see that the credits
+    are the reason.
     """
     try:
         card = router_mod.resolve_tier_rate(conn, tier, task)
@@ -12237,16 +12442,9 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
-    # ⚠️ A rough character count, deliberately generous. Under-reserving is
-    # the failure that matters: it lets a call through that the settle cannot
-    # cover. Over-reserving costs a customer headroom for the length of one
-    # request, and the release gives it straight back.
-    chars = sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
-    prompt_estimate = chars // 4 + 1
-
     estimate = estimate_hold(
         card,
-        prompt_tokens=prompt_estimate,
+        prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
         # ⚠️ No `max_tokens` means the provider's own ceiling, which we cannot
         # see from here. `MAX_OUTPUT_FOR_HOLD` stands in for it — a number
         # chosen to be larger than any real completion rather than accurate.
@@ -12255,20 +12453,42 @@ def _place_call_hold(
         # `_kwargs_for` sends the provider. Unclamped, `max_tokens=10_000_000`
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
-        max_output_tokens=min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS),
+        max_output_tokens=(
+            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
+        ),
     )
     if estimate.credits <= 0:
         return None
 
     try:
-        store.place_hold(conn, org_id=org_id, request_id=request_id, credits=estimate.credits)
+        store.place_hold(
+            conn,
+            org_id=org_id,
+            request_id=request_id,
+            credits=estimate.credits,
+            floor=_overdraft().grace_for(is_trial=is_trial),
+            to_last_credit=_to_last_credit(),
+        )
     except store.HoldRefused as refused:
+        # The same policy and the same floor, so it refuses here too.
+        decision = decide_spend(
+            refused.balance, refused.needed, policy=_overdraft(), is_trial=is_trial)
+        top_up = decision.top_up
+        if top_up and _to_last_credit():
+            # The credits that are left, and not the sum under the open reserves.
+            left = _balance(conn, org_id)
+            top_up = {
+                **top_up,
+                "balance_credits": str(left),
+                "credits_required": str(max(Decimal(0), refused.needed - left)),
+            }
         return HTTPException(
             status_code=402,
-            detail=(
-                f"insufficient credits: this call reserves {refused.needed} "
-                f"credits and the balance is {refused.balance}"
-            ),
+            detail={
+                "reason": "insufficient_credits",
+                "hold_credits": str(refused.needed),
+                "top_up": top_up,
+            },
         )
     except Exception:
         # See the docstring. A broken reserve must not break a completion.
@@ -12289,6 +12509,7 @@ def _record_completion(
     started_at: datetime | None = None,
     request_id: str | None = None,
     client_left: bool = False,
+    cut: ExtractedUsage | None = None,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -12333,10 +12554,16 @@ def _record_completion(
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
 
-    ⚠️ **``client_left`` names the fault, and it never changes the bill**
-    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
-    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
-    Both bill zero. When the counts did arrive, the call bills as each other.
+    ⚠️ **``client_left`` names the fault** (task 3638, `credit_pricing.md`
+    §3.2a). It is read only when no usage arrived. The row then says
+    ``client_left`` and not ``usage_unreadable``. When the counts did arrive,
+    the call bills as each other.
+
+    ⚠️ **``cut`` is the estimate of a stopped answer** (task 7139,
+    :mod:`customer_console.cut_answer`). The route sends it only with
+    ``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on. Then a ``client_left`` row bills
+    it. Without it, the row bills zero. ``usage_unreadable`` always bills zero,
+    because there the provider broke and the caller did not stop.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -12411,8 +12638,14 @@ def _record_completion(
             },
         )
 
+    estimated = cut is not None and metering_fault == store.FAULT_CLIENT_LEFT
+
     try:
         with get_engine().begin() as conn:
+            if estimated:
+                share = cached_share(conn, org_id=org_id, tier=resolved.tier)
+                usage = replace(cut, cached_tokens=int(cut.prompt_tokens * share))
+
             # CP-6: the draw. `record_usage` negates this into `credit_ledger`
             # in the SAME transaction as the usage row, so a retried write that
             # inserts nothing also charges nothing. Zero while the card is
@@ -12422,7 +12655,7 @@ def _record_completion(
             # already has their completion, so the row is the evidence — and it
             # still COUNTS as a served call, which is why the fault is not a
             # `refusal_reason` (migration 023).
-            if metering_fault:
+            if metering_fault and not estimated:
                 billed, unit = Decimal(0), None
             else:
                 billed, unit = _rate_completion(
@@ -12439,7 +12672,7 @@ def _record_completion(
             # the same in a report.
             cost_source: str | None = None
 
-            if metering_fault:
+            if metering_fault and not estimated:
                 # ⚠️ NULL, not zero. A broken partition breaks OUR cost sum by
                 # the same arithmetic it breaks the charge with, and zero would
                 # read as "this call cost us nothing" in every margin query.
@@ -13065,6 +13298,23 @@ def _stream_unavailable() -> HTTPException:
 #: the WAIT, and not on the close: see :func:`_release_and_close`.
 STREAM_CLOSE_SECONDS = 5.0
 
+#: The streams that are not settled yet. A stop of the app waits for them.
+_OPEN_STREAMS: set[object] = set()
+
+#: How long the stop waits. uvicorn cancels an open answer first, and then the
+#: app stops. The service manager kills the process 10 s after that cancel.
+STREAM_SETTLE_SECONDS = 6.0
+
+
+async def _wait_for_open_streams() -> None:
+    """Let each cancelled answer write its row before the process ends (7069)."""
+    with anyio.move_on_after(STREAM_SETTLE_SECONDS):
+        while _OPEN_STREAMS:
+            await asyncio.sleep(0.05)
+    if _OPEN_STREAMS:
+        _log.error("router.streams_unsettled count=%s", len(_OPEN_STREAMS))
+
+
 #: The closes that run now. The loop holds a task by a weak reference only, so
 #: a close that outlives its wait needs an owner here.
 _STREAM_CLOSES: set[asyncio.Task[None]] = set()
@@ -13090,6 +13340,8 @@ def _meter_stream(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    prompt_estimate: int | None = None,
+    tally: AnswerTally | None = None,
 ) -> None:
     """Write the one row of a stream. A stream with no chunk writes none.
 
@@ -13098,6 +13350,10 @@ def _meter_stream(
     """
     if not started:
         return
+    ours = client_left and restarting()
+    if ours and prompt_estimate is not None and not usage.prompt_tokens:
+        # A warning, because it reaches the journal: this is how we count them.
+        _log.warning("router.restart_cut org=%s request=%s", org_id, request_id)
     _record_completion(
         usage,
         org_id=org_id,
@@ -13115,6 +13371,16 @@ def _meter_stream(
         # (`credit_pricing.md` §4.1 clause 6).
         started_at=started_at,
         client_left=client_left,
+        cut=(
+            None
+            # No text, or a long silence before the end: the provider hung, and
+            # the caller gave up. That one is free. So is one that our restart cut.
+            if ours or prompt_estimate is None or tally is None
+            or not tally.chars or tally.stalled
+            else ExtractedUsage(
+                prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
+            )
+        ),
     )
 
 
@@ -13186,15 +13452,20 @@ async def _streamed_completion(
     :class:`_StreamedResponse` settles that call (§8.6).
     """
 
+    tally = AnswerTally()
+
     def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
         _meter_stream(
-            usage, started, client_left, org_id=org_id, request_id=request_id, **call
+            usage, started, client_left,
+            org_id=org_id, request_id=request_id, tally=tally, **call,
         )
 
     async def _replayed() -> AsyncIterator[Any]:
         for chunk in head:
+            tally.add(chunk)
             yield chunk
         async for chunk in source:
+            tally.add(chunk)
             yield chunk
 
     # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
@@ -13242,6 +13513,7 @@ async def _settle_unstarted_stream(
                 usage = one.usage
         # The database call runs off the loop.
         client_left = not any(one.done for one in read)
+        # No tally: the customer got no text, so an estimate has nothing to bill.
         await asyncio.to_thread(
             lambda: _meter_stream(
                 usage, bool(head), client_left,
@@ -13286,14 +13558,18 @@ class _StreamedResponse(StreamingResponse):
         self._settle_unstarted = settle_unstarted
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        _OPEN_STREAMS.add(self)
         try:
             await super().__call__(scope, receive, send)
         finally:
-            with anyio.CancelScope(shield=True):
-                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
-                await self._body.aclose()
-                if unstarted:
-                    await self._settle_unstarted()
+            try:
+                with anyio.CancelScope(shield=True):
+                    unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                    await self._body.aclose()
+                    if unstarted:
+                        await self._settle_unstarted()
+            finally:
+                _OPEN_STREAMS.discard(self)
 
 
 def _stream_response(
@@ -13367,10 +13643,16 @@ def _preflight_gates(
             conn,
             org_id=org_id,
             request_id=request_id,
-            tier=req.model,
-            task=req.task,
+            # The pair that the call BILLS. A picture question can bill the chat
+            # price of its tier, and (tier, vision) then has no price at all.
+            tier=chain[0].tier if chain else req.model,
+            task=chain[0].task if chain else req.task,
             messages=req.messages,
             max_tokens=req.max_tokens,
+            tools=req.tools,
+            response_format=req.response_format,
+            completions=req.n or 1,
+            is_trial=(caller.organization_status == "trial"),
         )
 
     return credentials, refusal, hold_refusal
@@ -13722,6 +14004,12 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             declared_task=req.task,
             started_at=started_at,
             request_id=request_id,
+            # Made here, on a worker thread, and not on the loop at the end.
+            prompt_estimate=(
+                estimate_prompt_tokens(req.messages, req.tools, picture=PICTURE_TOKENS_FOR_BILL)
+                if bill_cut_answers()
+                else None
+            ),
             # What DSML text may run: offered tools, no echoed input.
             dsml_policy=_dsml_policy(req),
             headers=headers,
@@ -16004,7 +16292,7 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
     two doors can never report two balances for one organization.
     """
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
         # Burn over a NAMED window, so the UI can say what it is measuring.
         # A figure whose window is unstated reads as authoritative and is not.
@@ -16030,8 +16318,10 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
+        notice = _credit_notice_fields(conn, org_id) | _shown_price(conn)
 
     return {
+        **notice,
         "credits": {
             # ⚠️ floats — the one outlier from the strings-for-money rule.
             # Exact for NUMERIC(14,4) magnitudes (≤14 significant digits
@@ -16098,6 +16388,8 @@ class MemberSpendRow(BaseModel):
 class MemberSpendView(BaseModel):
     rows: list[MemberSpendRow]
     windowDays: int
+    #: Left out while the setting is off (`_shown_price`).
+    inrPerCredit: str | None = None
 
 
 class AgentSpendRow(BaseModel):
@@ -16229,6 +16521,8 @@ class OrgUsageRow(BaseModel):
     costedShare: str | None = None
     #: NULL means "no burn to extrapolate from", never "forever".
     runwayDays: int | None = None
+    #: The credit limit is on (task 7139). Then "below zero" is not "still served".
+    aiStopsAtZero: bool = False
     silent: bool = False
     #: How many times we REFUSED this organization over the same window
     #: (§8.1, A5). A plain int, because it is a count and not money.
@@ -16395,7 +16689,7 @@ def admin_usage_by_org(
     with get_engine().begin() as conn:
         page = store.usage_by_org(conn, days=days, start=lo, end=hi, older=older)
         rows = page["rows"]
-        balances = store.credit_balance_by_org(conn)
+        balances = store.credit_balance_by_org(conn, settled=_to_last_credit())
         # The burn window is its own read rather than a slice of the first —
         # a 30-day total cannot answer "what is the recent rate".
         # ⚠️ Uncapped on purpose: this dict is a FACT the page's rows are
@@ -16462,6 +16756,7 @@ def admin_usage_by_org(
                 marginRatio=(None if r["margin_ratio"] is None else str(r["margin_ratio"])),
                 costedShare=(None if r["costed_share"] is None else str(r["costed_share"])),
                 runwayDays=r["runway_days"],
+                aiStopsAtZero=_spend_gate_enabled() and _to_last_credit(),
                 silent=r["silent"],
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],
@@ -16574,7 +16869,7 @@ def _activity_spend_view(
     )
 
 
-@app.get("/my/usage/members")
+@app.get("/my/usage/members", response_model_exclude_unset=True)
 def my_usage_by_member(caller: KeyCaller) -> MemberSpendView:
     """Per-member cost inside this organization. **D66 (b).**
 
@@ -16604,7 +16899,9 @@ def _member_spend_view(
             conn, org_id=org_id, days=days, start=lo, end=hi,
             every_member=lo is not None,
         )
+        price = _shown_price(conn)
     return MemberSpendView(
+        **price,
         rows=[
             MemberSpendRow(
                 member=r["member"],
@@ -16692,7 +16989,7 @@ def usage_apps_for_member(
     return _app_spend_view(org_id, _usage_member(req, actor))
 
 
-@app.post("/registry/usage/members")
+@app.post("/registry/usage/members", response_model_exclude_unset=True)
 def usage_members_for_member(
     req: UsageMembersRequest, caller: BillingReadCaller
 ) -> MemberSpendView:
@@ -16968,7 +17265,7 @@ def _sandbox_admit_gates(
     try:
         store.place_hold(
             conn, org_id=caller.organization_id, request_id=request_id,
-            credits=hold,
+            credits=hold, to_last_credit=_to_last_credit(), whole=True,
         )
     except store.HoldRefused as refused:
         # A dict with the gate's own word, so the refusal row says
@@ -16978,7 +17275,8 @@ def _sandbox_admit_gates(
             detail={
                 "reason": "insufficient_credits",
                 "hold_credits": str(refused.needed),
-                "balance_credits": str(refused.balance),
+                "balance_credits": str(
+                    _balance(conn, caller.organization_id) if _to_last_credit() else refused.balance),
             },
         )
     return hold, None
@@ -17074,7 +17372,9 @@ def _sandbox_billed(conn, card: TierRate | None, *, org_id: str,
         return billed
     if store.release_hold(conn, org_id=org_id, request_id=request_id) > 0:
         return billed
-    balance = store.locked_balance(conn, org_id=org_id)
+    # The lock first. Then the credits, because other open reserves are not spent.
+    store.locked_balance(conn, org_id=org_id)
+    balance = _balance(conn, org_id)
     late = min(billed, max(balance, Decimal(0)))
     _sandbox_log("sandbox.meter.late_record", org_id=org_id, kind=kind,
                  priced=str(billed), billed=str(late))
@@ -18766,6 +19066,6 @@ def record_usage(req: UsageRequest, _: Internal) -> dict[str, Any]:
             completion_tokens=req.completion_tokens,
             cached_tokens=req.cached_tokens,
         )
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {"recorded": recorded, "balance": str(balance)}

@@ -25,6 +25,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from customer_console import router as router_mod
+from customer_console import store
 from sqlalchemy import create_engine, text
 
 from tests.unit._customer_console_ladder import (  # noqa: E402
@@ -3900,3 +3901,248 @@ class TestPromptCachePerStep:
             assert self.BREAK in sent["messages"][0]["content"]
             assert "cache_control" not in str(sent)
 
+
+
+class TestTheHoldRefusalIsTheSameWall:
+    """Task 7139. The hold is a balance refusal, so it speaks as one.
+
+    It answered 402 with a sentence. No refusal row was written, the app could
+    not read the reason, and a paying organization never got its grace.
+    The hold of `_complete` is about 24.6 credits: 4,096 output tokens at 6
+    credits for each 1,000, and one word.
+    """
+
+    def _activate(self, db, org_id):
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+
+    def test_it_names_the_reason_and_writes_one_refusal_row(
+            self, client, org_key, org_id, db, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "10")
+
+        r = _complete(client, key)
+
+        assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert detail["reason"] == "insufficient_credits"
+        assert Decimal(detail["top_up"]["balance_credits"]) == 10
+        assert detail["top_up"]["is_trial"] is True
+        assert Decimal(detail["hold_credits"]) > 10
+        assert _refusal_row(db, org_id)["refusal_reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_paying_organization_uses_its_grace_and_a_trial_does_not(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 402
+
+        self._activate(db, org_id)
+        assert _complete(client, key).status_code == 200
+
+        # 10 - 1.29 - 85 = -76.29. The hold would pass -100, so it stops.
+        _charge(client, org_id, "85")
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert Decimal(r.json()["detail"]["top_up"]["grace_credits"]) == 100
+
+    def test_a_top_up_opens_the_door_at_once(
+            self, client, org_key, gate_on, priced_card):
+        slug, key = org_key
+        assert _complete(client, key).status_code == 402
+        _grant(client, slug, "100")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_picture_does_not_read_as_a_million_words(
+            self, client, org_key, gate_on, priced_card):
+        # 3 MB of base64. As text it is 750,000 tokens, or 1,500 credits.
+        slug, key = org_key
+        _grant(client, slug, "100")
+        picture = "data:image/png;base64," + "A" * 3_000_000
+        r = _complete(client, key, messages=[{"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": picture}}]}])
+        assert r.status_code == 200
+
+    def test_a_picture_question_that_the_chat_model_answers_is_held(
+            self, client, org_key, db, gate_on, calls, bound_tier):
+        # It bills (tier, chat), and (tier, vision) has no price. The hold
+        # looked at the second pair, so it reserved nothing.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
+        with db.begin() as c:
+            c.execute(text(
+                "INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": tier})
+            c.execute(text(
+                "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
+                " output_credits_per_1m, cached_input_credits_per_1m, "
+                " pricing_mode, effective_from) "
+                "VALUES (:t, 'chat', 2000, 6000, 500, 'priced', now())"), {"t": tier})
+        try:
+            r = _complete(client, key, model=tier, task="vision")
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+                c.execute(text("DELETE FROM tier_catalog WHERE slug = :t"), {"t": tier})
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_the_hold_counts_tools_a_schema_and_each_answer(
+            self, client, org_key, gate_on, priced_card):
+        # Each part reaches the provider, so each part raises the hold.
+        slug, key = org_key
+        _grant(client, slug, "1")
+
+        def hold(**more):
+            r = _complete(client, key, **more)
+            assert r.status_code == 402
+            return Decimal(r.json()["detail"]["hold_credits"])
+
+        plain, words = hold(), "x" * 4000
+        assert hold(tools=[{"type": "function", "function": {
+            "name": "f", "description": words, "parameters": {}}}]) > plain + 1
+        assert hold(response_format={"type": "json_schema", "json_schema": {
+            "name": "s", "schema": {"description": words}}}) > plain + 1
+        # The output of four answers. The one prompt is sent one time.
+        assert plain * 3 < hold(n=4) <= plain * 4
+
+    def test_a_company_with_a_late_payment_keeps_the_grace(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        # Both gates know two groups only: a trial, and each other company
+        # that may use AI at all.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'past_due' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+        assert _complete(client, key).status_code == 200
+
+
+class TestTheLastCredit:
+    """Task 7139, ``CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT``. Off elsewhere here."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT", "1")
+
+    def test_a_trial_uses_its_last_credit_and_then_stops(
+            self, client, org_key, gate_on, priced_card, calls):
+        # One call costs 1.29 here, and its worst price is about 72.
+        slug, key = org_key
+        _grant(client, slug, "2")
+        assert _complete(client, key).status_code == 200  # 0.71 left
+        assert _complete(client, key).status_code == 200  # -0.58
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert len(calls) == 2
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_paid_company_stops_at_zero_too(
+            self, db, client, org_key, org_id, gate_on, priced_card):
+        slug, key = org_key
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' WHERE id = :o"),
+                      {"o": org_id})
+        _grant(client, slug, "1")
+        assert _complete(client, key).status_code == 200  # -0.29
+        assert _complete(client, key).status_code == 402
+
+    def test_a_running_answer_does_not_stop_a_colleague(
+            self, db, client, org_key, org_id, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "5")
+        with db.begin() as c:
+            store.place_hold(c, org_id=org_id, request_id="running",
+                             credits=Decimal(72), to_last_credit=True)
+        bill = client.get("/me/billing", headers=key).json()
+        assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, None)
+        assert _complete(client, key).status_code == 200
+        assert len(calls) == 1
+
+    def test_one_large_call_leaves_room_for_the_colleagues(
+            self, db, client, org_key, org_id, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "50")
+
+        with db.begin() as c:
+            store.place_hold(c, org_id=org_id, request_id="large",
+                             credits=Decimal(900), to_last_credit=True)
+            # The first call takes 80 and not the whole room of 850.
+            assert store.open_holds_by_org(c, org_id=org_id)[org_id] == 80
+        assert _complete(client, key).status_code == 200
+        assert len(calls) == 1
+
+    def test_a_large_call_reserves_in_full_while_the_credits_cover_it(
+            self, db, client, org_key, org_id):
+        slug, _ = org_key
+        _grant(client, slug, "1000")
+        with db.begin() as c:
+            for name, want in (("a", 900), ("b", 1000)):
+                store.place_hold(c, org_id=org_id, request_id=name,
+                                 credits=Decimal(900), to_last_credit=True)
+                assert store.open_holds_by_org(c, org_id=org_id)[org_id] == want
+
+    def test_a_refusal_at_the_bound_counts_from_the_credits_that_are_left(
+            self, db, client, org_key, org_id, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            for i, size in enumerate([75] * 10 + [60]):  # the 10 and all of the 800
+                store.place_hold(c, org_id=org_id, request_id=f"n{i}",
+                                 credits=Decimal(size), to_last_credit=True)
+        r = _complete(client, key)
+        assert r.status_code == 402
+        d = r.json()["detail"]
+        assert Decimal(d["top_up"]["balance_credits"]) == 10
+        assert Decimal(d["top_up"]["credits_required"]) == Decimal(d["hold_credits"]) - 10
+
+    def test_ten_large_calls_at_once_do_not_all_start(self, db, client, org_key, org_id):
+        """A call of 850 reserves 80 near the end, so ten of them could cost 8,500."""
+        slug, _ = org_key
+        _grant(client, slug, "50")
+        held = 0
+        for i in range(10):
+            try:
+                with db.begin() as c:
+                    store.place_hold(c, org_id=org_id, request_id=f"big{i}",
+                                     credits=Decimal(850), to_last_credit=True)
+                held += 1
+            except store.HoldRefused:
+                pass
+        assert held == 1
+
+    def test_a_burst_on_the_last_credit_has_a_bound(self, db, client, org_key, org_id):
+        import threading
+
+        slug, _ = org_key
+        _grant(client, slug, "5")
+        gate, done = threading.Barrier(14), []
+
+        def _go(name):
+            gate.wait(10)
+            try:
+                with db.begin() as c:
+                    store.place_hold(c, org_id=org_id, request_id=name,
+                                     credits=Decimal(72), to_last_credit=True)
+                done.append("held")
+            except store.HoldRefused:
+                done.append("refused")
+
+        threads = [threading.Thread(target=_go, args=(f"n{i}",)) for i in range(14)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        # 11 of 72 fit in the 5 credits and the 800 of overlap. So the 10 helpers
+        # of one agent run together at any balance above zero.
+        assert sorted(done) == ["held"] * 11 + ["refused"] * 3
+        with db.begin() as c:
+            assert store.open_holds_by_org(c, org_id=org_id) == {
+                org_id: Decimal(11 * 72)}
+            assert store.settled_balance(c, org_id=org_id) == 5

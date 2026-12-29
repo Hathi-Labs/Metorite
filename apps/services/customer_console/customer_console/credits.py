@@ -54,6 +54,7 @@ __all__ = [
     "TokenUsage",
     "UnpricedModel",
     "balance_of",
+    "credit_notice",
     "decide_build_cap",
     "decide_member_cap",
     "decide_run_ceiling",
@@ -579,6 +580,12 @@ class OverdraftPolicy:
     #: turns into unrecoverable cost.
     grace_for_trial: bool = False
 
+    def grace_for(self, *, is_trial: bool) -> Decimal:
+        """The credits below zero that this organization may use."""
+        if is_trial and not self.grace_for_trial:
+            return Decimal(0)
+        return self.grace_credits
+
 
 @dataclass(frozen=True)
 class RunCeiling:
@@ -636,7 +643,7 @@ def decide_spend(
     of AI credits will not top up, they will churn.
     """
     policy = policy or OverdraftPolicy()
-    grace = policy.grace_credits if (not is_trial or policy.grace_for_trial) else Decimal(0)
+    grace = policy.grace_for(is_trial=is_trial)
     projected = balance - cost
 
     if projected < -grace:
@@ -904,3 +911,20 @@ def sandbox_hold_credits(card: TierRate, budget_s: int) -> Decimal:
     past what the balance could cover, so the hold is the worst case.
     """
     return sandbox_step_credits(card, int(budget_s) + SANDBOX_RECORD_SLACK_S)
+
+
+# ── The warning before zero (task 7139) ─────────────────────────────────────
+
+#: A company is low when 80% is used (Ishaan, 2026-12-29).
+LOW_SHARE_LEFT = Decimal("0.2")
+
+
+def credit_notice(balance: Decimal, topped_up_to: Decimal) -> str | None:
+    """``out``, ``low`` or None. The ONE rule for the customer and for staff.
+
+    *topped_up_to* is the balance just after the last time that credits were
+    added. A one-time grant has no month, so the 80% is of that number.
+    """
+    if balance <= 0:
+        return "out"
+    return "low" if balance <= topped_up_to * LOW_SHARE_LEFT else None

@@ -63,12 +63,14 @@ Fence: ``tests/unit/test_gateway_drain.py``.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from acb_auth.deps import require_internal_auth
-from fastapi import APIRouter, Depends
+from acb_common import get_logger
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 router = APIRouter(prefix="/internal", tags=["meta"])
+_log = get_logger("gateway.drain")
 
 #: Requests that sent their whole response and have not returned yet.
 _after_response = [0]
@@ -178,3 +180,26 @@ async def drain_park() -> dict[str, int]:
     except ImportError:
         return {"tried": 0, "parked": 0}
     return await park_at_stop()
+
+
+@router.post("/drain/cut", dependencies=[Depends(require_internal_auth)])
+async def drain_cut(
+    stop_step: Annotated[str | None, Header(alias="X-Gateway-Stop")] = None,
+) -> dict[str, bool]:
+    """The last call of the stop step: the stop signal comes next (task 7069).
+
+    It tells the Console, so an AI answer that this stop cuts costs the customer
+    nothing. Aroh only, because only Aroh bills a cut answer.
+
+    It takes the internal token and the header that ``gateway-drain.sh`` sends."""
+    from acb_auth.console_resolve import serving_stops_on_console
+    from acb_common.brand import current_brand
+
+    if stop_step != "1":
+        raise HTTPException(status_code=404, detail="Not Found")
+    if current_brand().key != "aroh":
+        return {"told": False}
+    told = await serving_stops_on_console()
+    if not told:
+        _log.warning("gateway.stop_notice_not_taken")
+    return {"told": told}

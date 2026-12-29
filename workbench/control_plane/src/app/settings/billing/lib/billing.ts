@@ -26,11 +26,20 @@ export interface CreditSummary {
   isByok: boolean;
 }
 
-/** A credit is the ₹10 purchase and display unit (D19.2). */
+/** A credit is the ₹10 purchase and display unit (D19.2). A deployment that
+ *  sends its saved price (`inrPerCredit`, task 7139) uses that one. */
 export const RUPEES_PER_CREDIT = 10;
 
-export function creditsToRupees(credits: number): number {
-  return credits * RUPEES_PER_CREDIT;
+export function creditsToRupees(credits: number, rate = RUPEES_PER_CREDIT): number {
+  return credits * rate;
+}
+
+/** The price to show: the one that the server sent, or ₹10 when it sent none.
+ *  Null means that the server has no saved price, so show no rupee value. */
+export function shownRate(sent: string | null | undefined): number | null {
+  if (sent === undefined) return RUPEES_PER_CREDIT;
+  const n = Number(sent);
+  return sent !== null && Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /**
@@ -52,6 +61,15 @@ export function formatCredits(credits: number): string {
   return new Intl.NumberFormat("en-IN", {
     maximumFractionDigits: digits,
   }).format(credits);
+}
+
+/**
+ * The balance as the headline of the page. With the credit limit on it is what a
+ * person can use, so it stops at 0. `owed` is the part below zero, for small
+ * text: the next top-up pays it back. With no limit the balance shows as it is.
+ */
+export function headline(balance: number, limited: boolean): { shown: number; owed: number } {
+  return limited && balance < 0 ? { shown: 0, owed: -balance } : { shown: balance, owed: 0 };
 }
 
 export type RunwayState =

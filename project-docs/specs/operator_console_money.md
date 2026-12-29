@@ -108,7 +108,8 @@ credit price and labelled the same way.
 
 **Decided for Aroh by Ishaan, 2026-12-29.** No Aroh customer has a real paid plan
 now. Each one is a free test customer, so each one gets a clean start. The act on
-a Metorite customer is Vijay's. The code is dark behind `OPERATOR_CLEAN_START`.
+a Metorite customer is Vijay's. The page opens only with `OPERATOR_CLEAN_START`.
+`deploy/gcp/gcp.prod.conf` holds the value of Aroh production, and Metorite has none.
 
 `POST /orgs/clean-start` takes a list of customers, and only an admin may send it.
 For each customer, in one transaction:
@@ -172,6 +173,71 @@ those.
 - A repeat of a create, and a customer that exists, change nothing.
 
 Fences: `test_customer_console_new_company_start.py` and `test_aroh_new_company_start_setting.py`.
+
+## 3c. The credit limit (task 7139)
+
+Ishaan, 2026-12-29: "AI stops after 5,000 credits." and "If someone goes out of
+credit, we should be able to give them more credits." This is for Aroh.
+
+- `CUSTOMER_CONSOLE_SPEND_GATE` turns the limit on. Off, nothing in this section shows.
+- **The last credit.** With `CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT` on, a call may
+  start while any credit is left. The last answer
+  pays its real price, so it can end a little below zero. No company has the grace
+  of 100 credits then, paid or trial. Ishaan decided this on 2026-12-29.
+- **Answers side by side at the end.** A reserve does not count as spent, on a page
+  or at the gate. While credits are left, the running answers of a company may
+  reserve up to 800 credits more than is left (`store.LAST_CREDIT_OVERLAP`), so 10
+  helpers of one agent run together at the usual reserve of 80 or less. After that
+  a call is refused.
+  The first call that does not fit in what is left reserves what is left, or 80
+  credits when that is more (`store.LAST_CREDIT_CALL`). So one large document can
+  start near the end, and it does not block a colleague. The next calls must fit
+  in the 800 with their full reserve, so ten large documents cannot start at once.
+  That one large answer can cost more than its reserve, and the company then ends
+  further below zero. A sandbox step always reserves its full price, because its
+  bill stops at its reserve. It uses none of the 800, so a long step never stops the
+  chats of a company. The other doors (speech, pictures, search)
+  reserve nothing, and they stop when the credits are used.
+- **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
+  below is `out`. When 80% is used, it is `low`. A one-time grant has no month, so
+  the 80% is of the balance just after the last top-up (`store.last_top_up_by_org`).
+  A clean start counts as a top-up, and a correction does not.
+  So a company that got credits only by a correction gets no `low`. For goodwill
+  credits, staff use "Free". The customer's admin sees a line above each page, and staff see "No
+  credits" or "Low credits" in the customer list. A new company that got no free
+  credits shows "No credits" too.
+- **The price.** With `CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE` on, each customer page
+  shows the price in `credit_price`, the one that "We charged" reads. With no saved
+  price, no page shows rupees. Ishaan, 2026-12-29: "Rs 1 per credit" on Aroh.
+  Metorite sends no price, so its pages keep ₹10.
+- **The switch.** On Aroh, `AROH_CREDIT_LIMIT` turns on the gate, the last credit and
+  the estimate of a stopped answer together. It refuses to go on with no contact.
+- **Add credits.** Until a customer can pay in the app, the button sends a request.
+  It charges nothing and adds nothing. A company has one open request, and staff
+  see the person, the number and the time on the customer. A top-up closes it.
+  With no top-up it ends after 7 days, so staff can also leave it. When a top-up and
+  a request come in the same second, the request can stay open. Staff read the
+  history before they add credits a second time.
+  When payment comes, the same button opens the payment. So the right to spend
+  (`billing:purchase`) shows it. A Manager without that right sees no button.
+- **Ask an admin.** A member asks at most once a day. The admins see how many
+  people asked in the line above each page. The answer names nobody. Both asks are rows of `control_audit`
+  (`credits.requested`, `credits.asked`), so they need no table of their own.
+- **The chat at zero.** It is a calm notice with no reference, no raw text and no
+  copy button. The Billing page shows 0, and small text says how much the next
+  top-up pays back.
+- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the address of the small
+  "Need help?" line.
+  The repository is public, so no file holds the address. `deploy/gcp/infra.sh credit-contact` reads it from the keyboard
+  and stores it on the VM. With no address, a page shows none.
+- **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
+  each customer whose usage rows, ledger, lots or reserves do not agree. An empty
+  list is good. `credit_check.py` owns the rules.
+
+Fences: `test_customer_console_credit_notice.py` (R8),
+`test_customer_console_credit_ask.py` (R8), `test_customer_console_credit_check.py`
+(R8), `test_aroh_credit_limit_setting.py`, `test_billing_proxy_route.py`,
+`creditNotice.test.ts`, `outOfCreditsCard.test.ts` and `roster.test.ts`.
 
 ## 4. The slices
 

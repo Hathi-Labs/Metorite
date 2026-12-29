@@ -12,6 +12,9 @@
 #
 # Then it polls GET /internal/drain until `runs` is 0, or until the bound
 # passes. The bound starts before the park call, so the park time is inside it.
+# Last, on each way out, it calls POST /internal/drain/cut ONCE (task 7069). The
+# gateway then tells the Console that it stops, so an answer that is cut is free.
+#
 # It ALWAYS exits 0. A stop that this script cannot read goes ahead at once:
 # no answer, a refused port, a 404 from a gateway older than the route, or a
 # body it cannot parse. A crashed gateway is the common case of the first one.
@@ -22,6 +25,7 @@ set -u
 
 url="${GATEWAY_DRAIN_URL:-http://127.0.0.1:8080/internal/drain}"
 park_url="${GATEWAY_DRAIN_PARK_URL:-${url}/park}"
+cut_url="${GATEWAY_DRAIN_CUT_URL:-${url}/cut}"
 wait_s="${GATEWAY_DRAIN_WAIT_SECONDS:-60}"
 poll_s="${GATEWAY_DRAIN_POLL_SECONDS:-1}"
 park_s="${GATEWAY_DRAIN_PARK_SECONDS:-8}"
@@ -32,7 +36,7 @@ token="${GATEWAY_INTERNAL_TOKEN:-}"
 # stdin, never on the command line, so `ps` on the box cannot show it.
 call() {
   local body
-  body="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+  body="$(printf 'header = "Authorization: Bearer %s"\nheader = "X-Gateway-Stop: 1"\n' "$token" \
     | curl -s -m "$3" -f -X "$1" -K - "$2" 2>/dev/null)" || return 0
   printf '%s' "$body"
 }
@@ -49,6 +53,15 @@ now_ms() {
   local t="${EPOCHREALTIME//[.,]/}"
   echo $(( t / 1000 ))
 }
+
+last_call() {
+  case "$(call POST "$cut_url" 3)" in
+    *'"told":true'*) echo "gateway-drain: the Console knows that this box stops" ;;
+  esac
+}
+trap 'last_call; exit 0' EXIT
+# With `cut`, only that last call: release.sh stops the front ends first.
+[ "${1:-}" != cut ] || exit 0
 
 start=$(now_ms)
 

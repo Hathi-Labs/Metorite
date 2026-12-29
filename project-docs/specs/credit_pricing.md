@@ -168,6 +168,39 @@ before that frame, so no count exists. Rules 1 to 3 above bind this call too.
 
 Fence: `tests/unit/test_customer_console_stream_left.py` (R8).
 
+**The one exception: a stopped answer on Aroh (Ishaan, 2026-12-29, tasks 7069 and
+7139).** The setting `CUSTOMER_CONSOLE_BILL_CUT_ANSWERS` is off by default, and
+Metorite keeps rule 1. With it on, a `client_left` row bills an estimate:
+
+- The prompt, by `prompt_size.py`. A part of it takes the cached price: the share
+  that this customer had on this tier in the last 200 calls, 7 days at most. A
+  picture counts as 260 tokens, the low end.
+- The text, the reasoning and the tool calls that we relayed, at 4 bytes for one
+  token. Text that never came costs nothing.
+- An answer with no text at all stays free, because a provider can hang.
+  So does one that stood still for 30 seconds before the end.
+- **An answer that our own restart cut is free** (Ishaan, 2026-12-29, task 7069).
+  It looks the same here, so the stop tells the Console. The Console sees its own
+  stop signal. The gateway says it through `POST /registry/serving/stops`, as the last
+  act of its stop step. A release asks for it before it stops the front ends, and
+  before it restarts Caddy.
+  For 180 seconds after each notice, an answer with no counts bills zero. That is
+  longer than each wait of a stop, so a cut in the last second of a wait is free.
+  A new notice starts the time again. After a release that goes back, it just ends.
+  - A person who stops an answer in that time pays nothing too.
+  - The Console takes it only with the key of a box. The gateway takes it only from
+    its stop step.
+  - A notice that the Console does not take is a warning in the journal and a
+    line in the release log.
+  - A crash is not seen, and neither is a restart of a front end by hand. An answer
+    that those cut takes the estimate.
+  - The journal has one line `router.restart_cut` for each such answer. It
+    also counts one that was free anyway, so read it as an upper bound.
+- The row keeps `client_left`. With a charge above zero, that word says that the
+  number is an estimate. `cut_answer.py` owns the rule.
+
+When the app stops, it waits at most 6 seconds for the open answers to settle.
+
 ### 3.2b The surface (added 2026-09-05)
 
 **Owner directive, 2026-09-05: make it very visible that this is not built and
@@ -485,6 +518,15 @@ charge at settle time.
    strands credits until somebody runs it.
 3. The prompt-token estimate is a character count divided by four. It sizes a
    reservation and never a charge.
+
+**Changed 2026-12-29 (task 7139).** `prompt_size.py` owns the estimate of item 3.
+It counts a picture as 5,000 tokens and not as text. A PDF counts by its size,
+also inside an `image_url` part. It counts the tool schemas, the earlier
+reasoning and the answer schema too. The hold uses the tier and the task that the
+call bills, so a picture question on a chat model has a hold. The hold uses the same floor as `decide_spend`: a trial stops at 0, and each
+other organization that may use AI stops at -100, `past_due` too. Its 402 has the reason `insufficient_credits`
+and the `top_up` body, so the meter writes a refusal row. Fence:
+`test_customer_console_router.py::TestTheHoldRefusalIsTheSameWall`.
 
 ### 5.4 `MIN_CHARGE`
 

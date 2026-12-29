@@ -31,9 +31,11 @@ import {
   type CreditSummary,
   type InvoiceRow,
   balanceTone,
+  headline,
   creditsToRupees,
   formatCredits,
   formatRupees,
+  shownRate,
   invoiceKindLabel,
   runway,
   sortInvoices,
@@ -56,9 +58,12 @@ import {
   readMembers,
   releaseBody,
 } from "./lib/manage";
+import AddCredits, { NeedHelp } from "@/components/AddCredits";
 import { AppTopBar } from "@/components/AppTopBar";
+import { CREDITS_CHANGED, limitOn, type CreditState } from "@/lib/creditAsk";
 
-interface BillingPayload {
+/** The fields of `CreditState` are absent on Metorite. */
+interface BillingPayload extends CreditState {
   credits: CreditSummary;
   invoices: InvoiceRow[];
   /** Absent until CP-8/SC-4a ships checkout; the page must not assume it. */
@@ -150,6 +155,8 @@ export default function BillingPage() {
       await loadMembers();
     };
     void run();
+    window.addEventListener(CREDITS_CHANGED, load);
+    return () => window.removeEventListener(CREDITS_CHANGED, load);
   }, [load, loadSeats, loadMembers]);
 
   if (!access?.is_admin) {
@@ -192,7 +199,7 @@ export default function BillingPage() {
           </div>
         ) : data ? (
           <div className="flex flex-col gap-6">
-            <CreditPanel data={data} />
+            <CreditPanel data={data} canBuy={canManage} />
             {Array.isArray(seats?.plans) && seats.plans.length > 0 ? (
               <SeatsPanel payload={seats} />
             ) : null}
@@ -217,10 +224,13 @@ export default function BillingPage() {
   );
 }
 
-function CreditPanel({ data }: { data: BillingPayload }) {
+function CreditPanel({ data, canBuy }: { data: BillingPayload; canBuy: boolean }) {
   const { credits } = data;
   const tone = balanceTone(credits);
   const left = runway(credits);
+  const rate = shownRate(data.inrPerCredit);
+  const limited = limitOn(data);
+  const { shown, owed } = headline(credits.balanceCredits, limited);
 
   return (
     <section className={`rounded-xl border p-4 sm:p-5 ${TONE_WRAP[tone]}`}>
@@ -228,10 +238,12 @@ function CreditPanel({ data }: { data: BillingPayload }) {
         <div>
           <p className="text-xs text-muted-foreground">AI credit balance</p>
           <p className={`mt-1 text-2xl font-bold ${TONE_CLASS[tone]}`}>
-            {formatCredits(credits.balanceCredits)}
-            <span className="ml-2 text-sm font-normal text-muted-foreground">
-              ≈ {formatRupees(creditsToRupees(credits.balanceCredits))}
-            </span>
+            {formatCredits(shown)}
+            {rate !== null ? (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                ≈ {formatRupees(creditsToRupees(shown, rate))}
+              </span>
+            ) : null}
           </p>
 
           {/* SC-4c: the figure that actually prompts a purchase. A balance
@@ -241,11 +253,18 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             {left.kind === "days"
               ? `About ${left.days} ${left.days === 1 ? "day" : "days"} left at your recent rate`
               : left.kind === "empty"
-                ? "Out of credits — top up to resume AI features"
+                ? limited
+                  ? canBuy ? "Add credits to use AI again" : "Ask an admin to add credits"
+                  : "Out of credits — top up to resume AI features"
                 : left.reason === "no usage yet"
                   ? "No usage yet — we cannot estimate how long this will last"
                   : "More than 90 days at your recent rate"}
           </p>
+          {owed > 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              You used {formatCredits(owed)} credits more than you had. Your next top-up pays them back.
+            </p>
+          ) : null}
         </div>
 
         <div className="text-right">
@@ -278,6 +297,11 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             being true. */}
         {data.purchaseEnabled ? (
           <Checkout />
+        ) : limited ? (
+          <>
+            <AddCredits state={data} canBuy={canBuy} />
+            <NeedHelp contact={data.creditContact} />
+          </>
         ) : (
           // Honest placeholder rather than a dead button. Self-serve checkout
           // is SC-4a and is deliberately sequenced after metering (D37.1);

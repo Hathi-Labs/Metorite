@@ -5,7 +5,7 @@ The rules (R7):
 1. The metadata key ``aroh-operator-clean-start`` renders ``1`` or an empty value in
    the env of the Customer Console. A missing key is off.
 2. ``infra.sh`` refuses a value that is not ``on`` or ``off``.
-3. No box has it on, until Ishaan approves the flip.
+3. Only Aroh production has it on, by the yes of Ishaan on task 7048.
 """
 from __future__ import annotations
 
@@ -42,7 +42,8 @@ def test_the_console_env_names_the_value_and_the_other_env_files_do_not() -> Non
     assert _env_of(GCP.parent / "hostinger" / "customer_console.env.example")["OPERATOR_CLEAN_START"] == ""
 
 
-def test_infra_always_writes_the_key_and_no_box_has_it_on_yet() -> None:
+def test_infra_always_writes_the_key_and_no_file_has_it_on() -> None:
     assert 'm="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"' in _read(GCP / "infra.sh")
     for conf in GCP.glob("*.conf"):
+        # The clean start is done, so the page is closed (task 7139).
         assert _env_of(conf).get("AROH_OPERATOR_CLEAN_START", "off") == "off", conf.name

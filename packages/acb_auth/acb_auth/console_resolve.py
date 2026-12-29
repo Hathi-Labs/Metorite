@@ -198,6 +198,7 @@ __all__ = [
     "ConsoleTicketUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
+    "ask_credits_on_console",
     "assign_seat_on_console",
     "billing_read_on_console",
     "chat_completion_on_console",
@@ -225,6 +226,7 @@ __all__ = [
     "sandbox_meter_credential",
     "sandbox_record_on_console",
     "seat_overview_on_console",
+    "serving_stops_on_console",
     "transcribe_on_console",
 ]
 
@@ -1499,6 +1501,27 @@ async def provider_health_on_console() -> list[dict[str, Any]]:
     return [row for row in (_alert_row(r) for r in rows) if row is not None]
 
 
+#: The Console door that hears a stop of this box. Capability ``serve``.
+SERVING_STOPS_DOOR = "/registry/serving/stops"
+
+
+async def serving_stops_on_console() -> bool:
+    """Tell the Console that this box stops now, so a cut answer is free (7069).
+
+    True when the Console took it. It never raises: a stop goes on in each case.
+    """
+    if not is_wired():
+        return False
+    try:
+        status, _body = await _post_deployment_door(
+            SERVING_STOPS_DOOR, {}, unavailable=ConsoleProviderHealthUnavailable,
+            # Below the 3 s that the stop step gives this call.
+            timeout=2.0)
+    except ConsoleProviderHealthUnavailable:
+        return False
+    return status == 204
+
+
 # ── The customer CHECKOUT client (H-152, the checkout half) ─────────────────
 #
 # The same transport and the same R11 shape as the reads above, on the
@@ -1550,6 +1573,25 @@ async def read_order_on_console(
     return await _post_deployment_door(
         _order_path(order_id),
         {"actor_email": actor_email},
+        unavailable=ConsoleBillingUnavailable,
+    )
+
+
+async def ask_credits_on_console(
+    *, actor_email: str, credits: int | None = None
+) -> tuple[int, dict[str, Any]]:
+    """Ask for credits (task 7139). It moves no credit.
+
+    With *credits*, an admin asks us. With none, a member asks their admins. The
+    gateway route decides who is an admin. The answer and the raise are those of
+    :func:`create_order_on_console`.
+    """
+    if not is_wired():
+        raise ConsoleBillingUnavailable("unwired")
+    asked = credits is not None
+    return await _post_deployment_door(
+        "/registry/billing/credit-request" if asked else "/registry/billing/credit-ask",
+        {"actor_email": actor_email, **({"credits": credits} if asked else {})},
         unavailable=ConsoleBillingUnavailable,
     )
 

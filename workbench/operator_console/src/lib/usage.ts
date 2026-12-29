@@ -26,6 +26,8 @@ export type OrgUsageRow = {
   marginRatio: string | null;
   /** NULL means "no burn to extrapolate", never "forever". */
   runwayDays: number | null;
+  /** The credit limit is on, so nobody is served below zero. Absent: off. */
+  aiStopsAtZero?: boolean;
   silent: boolean;
   /** How many times the Router REFUSED this org in the window (A5, §8.1).
    *
@@ -195,7 +197,7 @@ export function orgFlags(
   // 🔴 Ahead of the runway chip, and it REPLACES it. "Past zero" and "out of
   // credit" are the same row seen twice, and the expensive reading leads.
   if (isOwing(row)) {
-    out.push({ label: "below zero — still served", tone: "danger" });
+    out.push({ label: row.aiStopsAtZero ? "below zero, AI stopped" : "below zero — still served", tone: "danger" });
   } else if (row.runwayDays !== null && row.runwayDays <= SHORT_RUNWAY_DAYS) {
     out.push({ label: runwayLabel(row.runwayDays), tone: "danger" });
   }
