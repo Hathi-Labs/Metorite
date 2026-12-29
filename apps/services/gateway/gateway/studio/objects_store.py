@@ -4504,6 +4504,20 @@ def _move_core_links_sql(target: str) -> str:
     )
 
 
+@asynccontextmanager
+async def _core_link_time(db: Any, budget: float) -> AsyncIterator[_Timed]:
+    """The time limit, with nested loops off for the statements inside.
+
+    ⚠️ After a large import, the statistics of ``studio_records`` are old. Postgres then
+    expects one record and takes a nested loop over thousands of them, so 2,500 links ran
+    past 15 seconds. A hash join or a merge join reads each table once, with any
+    statistics. A failure rolls the SAVEPOINT back, and the setting with it."""
+    async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
+        await timed.execute(text("SET LOCAL enable_nestloop = off"), {})
+        yield timed
+        await timed.execute(text("SET LOCAL enable_nestloop TO DEFAULT"), {})
+
+
 def _crm_target(target: str) -> str:
     if target not in CORE_CRM_TARGETS:
         raise ObjectStoreError("target must be a CRM record kind")
@@ -4516,7 +4530,7 @@ async def count_core_links(db: Any, target: str, ident: str) -> tuple[int, int]:
     only, over all apps, so it is for a CRM admin. Raises ``QueryError`` at
     :data:`CORE_LINK_BUDGET_S`."""
     sql, args = _count_core_links_sql(_crm_target(target)), {"hex": uuid.UUID(ident).hex}
-    async with _time_limit(db, _clock() + CORE_LINK_BUDGET_S, _CORE_LINK_TIMEOUT) as timed:
+    async with _core_link_time(db, CORE_LINK_BUDGET_S) as timed:
         row = (await timed.execute(text(sql), args)).one()
     return int(row[0]), int(row[1])
 
@@ -4540,7 +4554,7 @@ async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, 
         for m in only for rid, n in Counter(m["ids"]).items()])
     budget = CORE_LINK_BUDGET_S * (1 if only is None else 2)
     await _lock_org(db)
-    async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
+    async with _core_link_time(db, budget) as timed:
         rows = (await timed.execute(text(sql), {
             "hex": uuid.UUID(old).hex, "new": str(uuid.UUID(new)), "actor": who,
             "only": wanted, "every": only is None})).all()

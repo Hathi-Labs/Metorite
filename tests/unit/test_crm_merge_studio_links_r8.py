@@ -257,6 +257,22 @@ async def test_r8_a_record_that_can_never_change_stays_and_the_screen_says_it(ap
     assert _data(apps, plain)["customer"] == _one(kept)
 
 
+async def test_r8_the_app_records_count_under_the_bound(apps, monkeypatch) -> None:
+    """Mutation: no app records in the count of the compare read, or of the merge."""
+    from gateway.routes.crm import merge
+
+    o = apps.org_a
+    app, kept, gone = await _app(apps, o, _name()), _co(apps, o), _co(apps, o)
+    rid = await _put(app, customer=_one(gone))
+    monkeypatch.setattr(merge, "MAX_MOVES", 0)
+    shown = await _compare(apps, o, "organizations", kept, gone)
+    assert "too large to merge" in shown["refusal"]
+    r = await _call(apps, _admin(o), "POST", f"/crm/organizations/{kept}/merge",
+                    {"other": gone, "seen": shown["seen"]})
+    assert r.status_code == 409 and "too large" in r.text, r.text
+    assert _data(apps, rid)["customer"] == _one(gone)
+
+
 async def test_r8_off_the_flag_no_statement_reads_an_app(apps, monkeypatch) -> None:
     from sqlalchemy.engine import Engine
 
@@ -327,15 +343,31 @@ async def test_r8_a_busy_or_slow_store_gives_409_and_nothing_changes(apps, monke
 
 
 @pytest.mark.parametrize("every", [80, 10])
-async def test_r8_two_hundred_thousand_records_fit_the_budget(apps, monkeypatch, every) -> None:
+@pytest.mark.parametrize("old_statistics", [True, False])
+async def test_r8_two_hundred_thousand_records_fit_the_budget(
+        apps, monkeypatch, old_statistics, every) -> None:
     """5 objects with 40,000 records each. 2,500 records, and then 20,000 (``MAX_MOVES``),
     link to the record that goes, in a hot field. The budget is wide here, because other
-    jobs share the box. Mutation: a step that joins ``hit`` to ``rec``. Its time grows with
-    the square of the links, and 20,000 of them then take more than a minute."""
-    monkeypatch.setattr(objects_store, "CORE_LINK_BUDGET_S", 40.0)
+    jobs share the box. Mutations: a step that joins ``hit`` to ``rec``; nested loops on,
+    with the statistics of the time before the records came.
+
+    The Undo has its own transaction, as in the product. In one transaction, Postgres
+    checks the foreign key of each hot row again, and that check is slow here."""
+    monkeypatch.setattr(objects_store, "CORE_LINK_BUDGET_S", 20.0)
     o = apps.org_a
     made = [await _app(apps, o, _name()) for _ in range(5)]
     kept, gone = _co(apps, o), _co(apps, o)
+    tables = ("studio_records", "studio_record_hot")
+
+    def analyze() -> None:
+        with apps.admin_engine.begin() as c:
+            for table in tables:
+                c.execute(text(f"ANALYZE {table}"))
+
+    with apps.admin_engine.begin() as c:
+        for table in tables:
+            c.execute(text(f"ALTER TABLE {table} SET (autovacuum_enabled = false)"))
+    analyze()
     with apps.admin_engine.begin() as c:
         for app in made:
             args = {"o": o, "c": app.claim, "g": gone, "every": every}
@@ -345,21 +377,29 @@ async def test_r8_two_hundred_thousand_records_fit_the_budget(apps, monkeypatch,
                 "'title', repeat('x', 60), 'customer', jsonb_build_object('id', "
                 "CASE WHEN n % :every = 0 THEN :g ELSE gen_random_uuid()::text END)), "
                 "'a@x.test', 'a@x.test' FROM generate_series(1, 40000) n"), args)
-            c.execute(text(
-                "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, "
-                "v_text) SELECT organization_id, object_id, id, 'customer', "
-                "data -> 'customer' ->> 'id' FROM studio_records WHERE object_id = "
-                "CAST(:c AS uuid) AND data -> 'customer' ->> 'id' = :g"), args)
+        # No foreign key check here. With old statistics, each check reads the table.
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        c.execute(text(
+            "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, "
+            "v_text) SELECT organization_id, object_id, id, 'customer', data -> 'customer' ->> "
+            "'id' FROM studio_records WHERE organization_id = CAST(:o AS uuid) "
+            "AND data -> 'customer' ->> 'id' = :g"), args)
+    if not old_statistics:
+        analyze()
     n, spans = 200_000 // every, []
+    t = time.monotonic()
     async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
-        t = time.monotonic()
         assert await objects_store.count_core_links(db, "crm.company", gone) == (n, 0)
         spans.append(time.monotonic() - t)
         done = await objects_store.move_core_links(db, ANA, "crm.company", gone, kept)
         spans.append(time.monotonic() - t)
-        assert sum(len(m["ids"]) for m in done) == n
+        assert (await db.execute(text("SHOW enable_nestloop"))).scalar_one() == "on"
+    assert sum(len(m["ids"]) for m in done) == n
+    async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
         back = await objects_store.move_core_links(db, ANA, "crm.company", kept, gone, only=done)
         spans.append(time.monotonic() - t)
-    print(f"links {n}: count, move and Undo end at", [round(x, 2) for x in spans])
+    print(f"links {n}, old statistics {old_statistics}: count, move and Undo end at",
+          [round(x, 2) for x in spans])
+    analyze()  # The cleanup deletes each record, and it checks the same keys.
     assert sum(len(m["ids"]) for m in back) == n
     assert _run(apps, "SELECT count(*) FROM studio_record_hot WHERE v_text = :g", g=gone) == [(n,)]

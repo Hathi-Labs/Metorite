@@ -39,7 +39,7 @@ Task: 6846
 6. An append-only record keeps its data, the merge passes, and the compare read says it.
 7. With the flag off, the merge runs no statement on a Studio table.
 8. A merge while a Studio write holds the org lock gives 409, and nothing changes. The Undo gives 409 too.
-9. The count and the move over 200,000 records in 5 objects each stay under 5 seconds. Measured on a busy box with 2,500 links: 0.4 and 0.6 seconds. With 20,000 links: 0.7 and 3.4 seconds, and 4.1 for the Undo.
+9. With 200,000 records in 5 objects and 2,500 links, the count and the move each stay under 5 seconds. This holds with old table statistics too, for example after a large import. Measured on a busy box: 0.4 to 0.9 seconds, and 1.8 to 2.5. With 20,000 links, the move took 4.2 to 5.2 seconds, so a merge at that limit can be refused.
 
 There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out of scope.
 

@@ -1177,16 +1177,6 @@ Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
 
-`CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
-(`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
-Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
-duplicates and on the merge. An org needs a place on `CRM_RECYCLE_BIN_ORGS` too,
-because the record that goes waits in the bin. A flip back changes no record, and the
-Change history still undoes an earlier merge.
-
-Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
-a reload applies a change. The flip is `enforcement-flip`.
-
 `CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
 Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
 of an app record that names the record that goes then names the one that stays. `*`
@@ -1195,6 +1185,16 @@ org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an
 still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
+`CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
+(`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
+Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
+duplicates and on the merge. An org needs a place on `CRM_RECYCLE_BIN_ORGS` too,
+because the record that goes waits in the bin. A flip back changes no record, and the
+Change history still undoes an earlier merge.
+
+Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
 a reload applies a change. The flip is `enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
