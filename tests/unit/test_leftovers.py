@@ -185,3 +185,13 @@ def test_the_job_fails_only_when_every_removal_fails(lo, monkeypatch, codes, res
     left = iter(codes)
     monkeypatch.setattr(lo, "run", lambda argv, timeout=0: (next(left), ""))
     assert lo.main(["--apply"]) == result
+
+
+def test_a_run_has_a_limit_and_says_so(lo, monkeypatch, capsys):
+    monkeypatch.setattr(lo, "MAX_REMOVALS", 1)
+    monkeypatch.setattr(lo, "session_items", lambda now: [])
+    monkeypatch.setattr(lo, "volume_items", lambda now, user, alone: [lo.Item("volume", c * 64, True, "x") for c in "ab"])
+    assert lo.main([]) == 0
+    out = capsys.readouterr().out
+    assert "2 can go, 0 stay. This run takes 1" in out
+    assert out.count("  go\t") == 1

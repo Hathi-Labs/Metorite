@@ -45,7 +45,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import sweep  # noqa: E402 - the path above first. The session list lives there
 
 DAY = 86400.0
-MAX_SESSIONS = 200  # of one run. The next run goes on
+MAX_REMOVALS = 200  # of one kind in one run. The next run goes on
 MAX_LOOKS = 150  # volumes that one run reads
 LOOK_BATCH = 25
 IMAGE = "pgvector/pgvector:pg16"  # dev_db.sh has it on each machine that has such a volume
@@ -233,8 +233,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{kind}s: the list cannot be read, so nothing goes")
             bad = 1
             continue
-        go = [i for i in items if i.go][:MAX_SESSIONS]
-        print(f"{kind}s: {len(go)} can go, {len(items) - len(go)} stay")
+        can = [i for i in items if i.go]
+        go = can[:MAX_REMOVALS]
+        print(f"{kind}s: {len(can)} can go, {len(items) - len(can)} stay. This run takes {len(go)}")
         failed = 0
         for i in go:
             word = "go" if not a.apply else "removed" if remove(i) else "FAILED"
