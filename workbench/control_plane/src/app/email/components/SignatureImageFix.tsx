@@ -7,7 +7,7 @@ import Button from "@/components/ui/Button";
 
 import { fixSignatureImages, getSignatureSettings } from "../lib/api";
 import { fixError } from "../lib/signatureForm";
-import { embeddedImages, embeddedWords } from "../lib/signatureImages";
+import { embeddedImages, embeddedWords, fixedWords } from "../lib/signatureImages";
 import { UPLOAD_OFF, removedLine, runSave } from "../lib/signatureSave";
 import type { AssistantSettings } from "../lib/types";
 
@@ -45,9 +45,8 @@ export function SignatureImageFix({ settings, onFixed }: {
     setBusy(true);
     setError(null);
     try {
-      const { signature_removed } = await runSave(accountId, fixSignatureImages(accountId));
-      setDone(["Your signature is repaired. Each picture has its own web address now.",
-        removedLine(signature_removed)].filter(Boolean).join(" "));
+      const { fixed, signature_removed } = await runSave(accountId, fixSignatureImages(accountId));
+      setDone([fixedWords(fixed), removedLine(signature_removed)].filter(Boolean).join(" "));
       onFixed();
     } catch (e) {
       setError(fixError(e));

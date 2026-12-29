@@ -264,8 +264,8 @@ export interface PictureUploads {
   start: (kind: PictureKind, file: File) => Promise<void>;
   /** "Add a white background": the member's own file again, on white. */
   whiten: (kind: PictureKind) => Promise<void>;
-  /** Drop the error of an upload that ended. */
-  clearErrors: () => void;
+  /** Drop the error of an upload that ended: of one picture, or of both. */
+  clearErrors: (only?: PictureKind) => void;
 }
 interface PictureState {
   busy: boolean;
@@ -304,7 +304,9 @@ export function usePictureUploads(accountId: string, onChange: Change): PictureU
       const image = await uploadSignatureImage(accountId, file, kind);
       const { url, width, height } = image;
       onChange({ [kind]: { url, width, height } });
-      put(kind, { busy: false, error: null, dark: isDarkLogo(image) ? { url, file } : undefined });
+      // The row that the picture goes to decides, and not `image.kind`. The
+      // server answers the same bytes with the kind of their first upload.
+      put(kind, { busy: false, error: null, dark: isDarkLogo({ ...image, kind }) ? { url, file } : undefined });
     } catch (e) {
       put(kind, {
         busy: false,
@@ -320,8 +322,8 @@ export function usePictureUploads(accountId: string, onChange: Change): PictureU
       const dark = state[kind]?.dark;
       if (dark) await send(kind, () => onWhite(dark.file));
     },
-    clearErrors: () => setState((s) => Object.fromEntries(
-      Object.entries(s).map(([kind, u]) => [kind, { ...u, error: null }]))),
+    clearErrors: (only) => setState((s) => Object.fromEntries(
+      Object.entries(s).map(([kind, u]) => [kind, only && only !== kind ? u : { ...u, error: null }]))),
   };
 }
 
@@ -344,7 +346,7 @@ function PictureRow({ kind, fields, onChange, uploads, available }: {
         </Button>
         {fields[kind] && (
           <Button variant="ghost" size="sm" icon="X" disabled={busy}
-            onClick={() => { uploads.clearErrors(); onChange({ [kind]: null }); }}>
+            onClick={() => { uploads.clearErrors(kind); onChange({ [kind]: null }); }}>
             Remove
           </Button>
         )}

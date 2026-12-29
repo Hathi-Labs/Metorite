@@ -26709,6 +26709,9 @@ already holds each column and CHECK.
   makes the settings row ask for `GET /email/signature/settings` once. Other mailboxes ask nothing.
 - `lib/signatureImages.ts` holds the numbers of the dark logo and the white canvas. The canvas is at
   most 960 px wide or high, because the server stores 480 px.
+- The proxy waits 120 s for "Fix it", because it can host five images one after the other.
+- The row of the upload decides if a picture is a logo. The server answers the same bytes with
+  the kind of their first upload.
 - **Known limit.** A logo that the member uploads in the HTML editor gets no dark warning.
 - **Known limit.** Each white logo is one more image of the 20 that a member may upload.
 
@@ -26716,7 +26719,7 @@ SG-3c also repairs three findings of the SG-3b review:
 
 - A window that opens during a save of the last one waits for that save. Before, the old title
   could come back at the next save.
-- An upload error ends with "Remove" and with a new layout.
+- An upload error ends with "Remove" of that picture and with a new layout.
 - An error with no picture row names the logo or the photo.
 
 **SG-3d, the field-change fix.** `SignatureForms.for_body` looks for `full` and `stored` in a

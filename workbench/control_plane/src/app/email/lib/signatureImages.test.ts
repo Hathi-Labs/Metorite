@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  DARK_LOGO, NO_WHITE, WHITE_EDGE, embeddedImages, embeddedWords, fitEdge, isDarkLogo, onWhite,
+  DARK_LOGO, NO_WHITE, WHITE_EDGE, embeddedImages, embeddedWords, fitEdge, fixedWords, isDarkLogo, onWhite,
 } from "./signatureImages";
 import { fixError, openSignature } from "./signatureForm";
 import { runSave, savesDone } from "./signatureSave";
@@ -23,6 +23,15 @@ describe("a picture inside the signature", () => {
       '<img src="https://example.com/a.png">', '<img data-src="data:image/png;base64,AA" src="https://a.b/c">']) {
       expect(embeddedImages(html), String(html)).toBe(0);
     }
+  });
+  it("skips a comment, and reads past a > in a quoted value, as the server does", () => {
+    expect(embeddedImages(`<!-- <img src="${PNG}"> --><p>x</p>`)).toBe(0);
+    expect(embeddedImages(`<!--a--><img alt="a > b" src="${PNG}"><!--b-->`)).toBe(1);
+    expect(embeddedImages(`<img alt="x src=${PNG}">`)).toBe(0);
+  });
+  it("says that nothing changed when the server found no picture", () => {
+    expect(fixedWords(1)).toContain("is repaired");
+    expect(fixedWords(0)).toContain("Nothing changed.");
   });
   it("says one image, or how many", () => {
     expect(embeddedWords(1)).toBe("One image in your signature may not show in Gmail.");

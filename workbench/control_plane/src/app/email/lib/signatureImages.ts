@@ -5,8 +5,11 @@
 // `onWhite`, which takes its canvas as an argument for the test.
 import type { SignatureImage } from "./api";
 
-/** One `src` of an `<img>`, in each form of a quote. */
-const IMG_SRC = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+/** One `src` of an `<img>`, in each form of a quote. A quoted value before it
+ *  may hold a `>`. */
+const IMG_SRC = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+/** The server skips a comment, such as the ones that Outlook writes. */
+const COMMENT = /<!--[\s\S]*?-->/g;
 /** The pictures that the server can host. `signature.py` `_DATA_IMAGE` is the
  *  same rule. */
 const EMBEDDED = /^data:image\/[a-z0-9.+-]+;base64,/i;
@@ -14,7 +17,7 @@ const EMBEDDED = /^data:image\/[a-z0-9.+-]+;base64,/i;
 /** How many different pictures the signature holds inside its text. */
 export function embeddedImages(html: string | null | undefined): number {
   const found = new Set<string>();
-  for (const m of (html ?? "").matchAll(IMG_SRC)) {
+  for (const m of (html ?? "").replace(COMMENT, "").matchAll(IMG_SRC)) {
     const src = (m[1] ?? m[2] ?? m[3] ?? "").trim();
     if (EMBEDDED.test(src)) found.add(src);
   }
@@ -24,6 +27,12 @@ export function embeddedImages(html: string | null | undefined): number {
 export const embeddedWords = (n: number): string =>
   n === 1 ? "One image in your signature may not show in Gmail."
     : `${n} images in your signature may not show in Gmail.`;
+
+/** The answer of "Fix it". The server finds none when another window repaired
+ *  the signature first. */
+export const fixedWords = (n: number): string =>
+  n ? "Your signature is repaired. Each picture has its own web address now."
+    : "Your signature holds no picture inside its text now. Nothing changed.";
 
 /** The owner accepted these numbers (SG-Q5). A logo gets the warning when 10%
  *  or more of it is clear and 50% or more of it is dark. */

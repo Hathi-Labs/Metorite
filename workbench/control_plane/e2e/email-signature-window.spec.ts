@@ -38,6 +38,7 @@ async function openWindow(page: Page, row: Row, own = "", open = true) {
   const sent: Buffer[] = [];
   const fixes: string[] = [];
   let fixFails = false;
+  let storedKind = "logo";
 
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
@@ -66,7 +67,7 @@ async function openWindow(page: Page, row: Row, own = "", open = true) {
     await gates.upload;
     if (uploadFails) return json(r, { detail: "This image is too large. Use a smaller one." }, 422);
     sent.push(r.request().postDataBuffer()!);
-    const answer = { id: "i", url: `https://api.example.com/a${sent.length}.png`, width: 300, height: 120, kind: "logo", ...shares };
+    const answer = { id: "i", url: `https://api.example.com/a${sent.length}.png`, width: 300, height: 120, kind: storedKind, ...shares };
     shares = { dark_share: 0, clear_share: 0 };
     return json(r, answer);
   });
@@ -95,9 +96,10 @@ async function openWindow(page: Page, row: Row, own = "", open = true) {
     await expect(view(page)).toBeVisible({ timeout: 15_000 });
   }
   return {
-    hold, puts, sent, fixes, failUploads: () => { uploadFails = true; },
+    hold, puts, sent, fixes, failUploads: (fails = true) => { uploadFails = fails; },
     failFixes: (fails: boolean) => { fixFails = fails; },
-    darkLogo: () => { shares = { dark_share: 0.9, clear_share: 0.4 }; },
+    /** `kind` is the kind of the first upload of the same bytes. */
+    darkLogo: (kind: "logo" | "photo" = "logo") => { shares = { dark_share: 0.9, clear_share: 0.4 }; storedKind = kind; },
   };
 }
 
@@ -296,6 +298,27 @@ test("the warning goes with the logo, and a failed white keeps it", async ({ pag
   await button(page, "Remove").click();
   await expect(darkWarning(page)).toHaveCount(0);
   await expect(page.getByText("This image is too large.")).toHaveCount(0);
+});
+
+test("the row of the upload decides the warning, and Remove clears only its own error", async ({ page }) => {
+  const { darkLogo, failUploads } = await openWindow(page, NO_ROW);
+  await layout(page, "photo").click();
+  const photo = page.locator('[data-signature-picture="photo"]');
+  const pickPhoto = () => photo.locator('input[type="file"]')
+    .setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: DARK_LOGO });
+  darkLogo("photo");
+  await pickLogo(page);
+  await expect(darkWarning(page)).toBeVisible();
+  darkLogo("logo");
+  await pickPhoto();
+  await expect(button(page, "Change the photo")).toBeEnabled();
+  await expect(photo.locator("[data-signature-dark-logo]")).toHaveCount(0);
+  failUploads();
+  await pickPhoto();
+  const error = photo.getByRole("alert").filter({ hasText: "This image is too large." });
+  await expect(error).toBeVisible();
+  await page.locator('[data-signature-picture="logo"]').getByRole("button", { name: "Remove" }).click();
+  await expect(error).toBeVisible();
 });
 
 test("Fix it repairs an old signature on the settings row", async ({ page }) => {
