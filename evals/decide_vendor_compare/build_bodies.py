@@ -19,8 +19,8 @@ comes from ``email.name`` of each case. As in ``approval_ask.read_ask``, a
 thread whose last message is from the OWNER gets ``CLEAR``: its request asks no
 mark and is the request of ``bodies.jsonl``. A thread whose last message is
 from a colleague (``owner_organisation``) asks the mark (APR-6, §26.2 item 8).
-Only that request holds the recipients of a colleague message, as
-``replyzero.build_thread_context`` builds it.
+Only that request holds the recipients of a colleague message, and only on the
+newest message, as ``replyzero.build_thread_context`` builds it.
 """
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ for p in [REPO / "apps" / "services" / "gateway", *sorted((REPO / "packages").it
         sys.path.insert(0, str(p))
 
 from acb_llm.decide import _wire_questions  # noqa: E402
+from gateway.decide_features import clip_fact  # noqa: E402
 from gateway.routes.email.automation import approval_ask, engine, replyzero  # noqa: E402
 
 
@@ -59,14 +60,21 @@ def thread_status_body(case: dict, *, approval: bool = False) -> dict:
 
     def recipients(m: dict) -> bool:
         return m["side"] == "other_party" or (
-            colleague_ask and m["side"] == "owner_organisation")
+            colleague_ask and m is case["thread"][-1])
+
+    def names(m: dict, key: str) -> str:
+        if not recipients(m):
+            return ""
+        clip = (1000 if m["side"] == "other_party"
+                else replyzero._COLLEAGUE_RECIPIENTS_CLIP)
+        return clip_fact(m.get(key, ""), clip)
 
     messages = [
         {
             "side": m["side"],
             "from": m["from"],
-            "to": m.get("to", "") if recipients(m) else "",
-            "cc": m.get("cc", "") if recipients(m) else "",
+            "to": names(m, "to"),
+            "cc": names(m, "cc"),
             "owner_cc_only": m.get("owner_cc_only", False) if recipients(m) else False,
             "date": m.get("date", ""),
             "subject": m["subject"],

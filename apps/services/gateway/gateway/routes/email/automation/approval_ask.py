@@ -18,7 +18,7 @@ This module holds the parts that the status path shares:
   owner sent last, it asks the mark (APR-6, task 6430, §26.2 item 8).
 - :func:`mark_is_asked` is the gate of the mark: the flag and the mode. The
   read step uses it, and ``replyzero.build_thread_context`` uses it for the
-  recipients of a colleague message.
+  recipients of a colleague's newest message.
 - :class:`Verdict` is the decided ``(status, reaches_bar)`` with the mark
   beside it. It equals the plain tuple, so each caller that unpacks two
   values reads it as before.

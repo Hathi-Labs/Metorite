@@ -743,7 +743,7 @@ _APPROVAL_GUIDANCE = (
 )
 #: APR-6 (task 6430, §26.2 item 8): the clauses for a thread whose newest
 #: message is from a colleague of the owner. The state then holds the
-#: recipients of each colleague message (`build_thread_context`). A thread
+#: recipients of that newest message (`build_thread_context`). A thread
 #: with the other party last keeps the clauses above, byte for byte.
 _COLLEAGUE_STATUS_CLAUSE = (
     "- When a colleague of the owner sent the newest message, and it asks the "
@@ -1242,6 +1242,12 @@ def _fmt_thread_msg(
     return "\n".join(lines)
 
 
+#: The clip of ``to`` and of ``cc`` of a colleague message (APR-6). Those facts
+#: count in ``_THREAD_PROMPT_BUDGET``. With 1,000 characters each, one long
+#: recipient list pushed older messages out, such as a customer's question.
+_COLLEAGUE_RECIPIENTS_CLIP = 200
+
+
 def _thread_message(
     r: Any, self_email: str = "",
     extra_domains: frozenset[str] | set[str] = frozenset(),
@@ -1257,13 +1263,16 @@ def _thread_message(
 
     APR-6: with ``colleague_recipients``, a message of a colleague holds its
     recipients and the Cc-only flag too, so the question can see who is
-    asked. :func:`build_thread_context` alone sets it.
+    asked. :func:`build_thread_context` alone sets it, for the newest message.
+    The two lists are then short (``_COLLEAGUE_RECIPIENTS_CLIP``). The flag
+    comes from the full lists.
     """
     frm = r.from_address if isinstance(r.from_address, dict) \
         else json.loads(r.from_address or "{}")
     scope = _msg_scope(r, self_email, extra_domains, self_addresses)
     to = cc = ""
     cc_only = False
+    clip = 1000 if scope == "external" else _COLLEAGUE_RECIPIENTS_CLIP
     if scope == "external" or (colleague_recipients and scope == "internal"):
         to = _fmt_addr_list(getattr(r, "to_addresses", None))
         cc = _fmt_addr_list(getattr(r, "cc_addresses", None))
@@ -1280,8 +1289,8 @@ def _thread_message(
     return {
         "side": _SIDE.get(scope, "other_party"),
         "from": fact(frm.get("name") or frm.get("email") or "?", 320),
-        "to": fact(to, 1000),
-        "cc": fact(cc, 1000),
+        "to": fact(to, clip),
+        "cc": fact(cc, clip),
         "owner_cc_only": cc_only,
         "date": dt.isoformat() if hasattr(dt, "isoformat") else "",
         "subject": fact(getattr(r, "subject", None), 500),
@@ -2289,13 +2298,15 @@ async def build_thread_context(
     if decide_features.mode_for("email.thread_status") != "off":
         try:
             # The recipients of a colleague go only into a request that asks
-            # the mark of a colleague ask (APR-6). `shadow`, the flag off and
-            # each other newest sender keep the facts of before.
+            # the mark of a colleague ask (APR-6), and only on the newest
+            # message, which is that ask. `shadow`, the flag off, each other
+            # newest sender and each older message keep the facts of before.
             with_recipients = colleague_last and approval_ask.mark_is_asked()
             messages = [_thread_message(r, self_email, extra_domains,
                                         attach.get(str(r.id), ""),
                                         self_addresses,
-                                        colleague_recipients=with_recipients)
+                                        colleague_recipients=(
+                                            with_recipients and r is rows[-1]))
                         for r in rows]
             if reply_pending:
                 fact = decide_features.clip_fact

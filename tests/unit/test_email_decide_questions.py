@@ -1908,7 +1908,7 @@ async def test_flag_on_and_the_other_party_last_keeps_the_request_of_apr2(
 
 async def test_flag_on_and_a_colleague_last_asks_the_mark(monkeypatch, tenant) -> None:
     """§26.7 APR-6 item 2: one request, both questions, the recipients of
-    each colleague message, and the colleague clauses."""
+    the newest message only, and the colleague clauses."""
     gold = FROM_ROWS["colleague_last"]
     read, verdict, sent = await _ask_rows(monkeypatch, gold["input"], flag=ORG)
     assert read.ctx.our_side_last is True and read.ctx.colleague_last is True
@@ -1922,12 +1922,12 @@ async def test_flag_on_and_a_colleague_last_asks_the_mark(monkeypatch, tenant) -
     facts = [(m["side"], m["to"], m["cc"], m["owner_cc_only"]) for m in sent["state"]["thread"]]
     assert facts == [
         ("other_party", "rohit@example.in", "owner@example.in", True),
-        ("owner_organisation", "Suresh Pillai <suresh@example.in>", "owner@example.in", True),
+        ("owner_organisation", "", "", False),
         ("owner", "", "", False),
         ("owner_organisation", "Meera Iyer <owner@example.in>", "accounts@example.in", False)]
-    # Only the recipients of the colleague messages differ from main.
-    blank = [{**m, "to": "", "cc": "", "owner_cc_only": False}
-             if m["side"] == "owner_organisation" else m for m in sent["state"]["thread"]]
+    # Only the recipients of the newest message differ from main.
+    *older, newest = sent["state"]["thread"]
+    blank = [*older, {**newest, "to": "", "cc": "", "owner_cc_only": False}]
     assert _bytes(blank) == _bytes(gold["off"]["state"]["thread"])
     status = sent["questions"]["status"]["instructions"]
     assert status == "\n".join((gold["off"]["questions"]["status"]["instructions"],
@@ -1936,6 +1936,65 @@ async def test_flag_on_and_a_colleague_last_asks_the_mark(monkeypatch, tenant) -
     assert "- Weigh the newest message that the owner did not send." in mark
     assert "- An ask to another person, with the owner on Cc, is not an ask to the owner." in mark
     assert "is not from the owner's side" not in mark
+
+
+def _long_thread(*, body: int, to: int, cc: int) -> dict[str, Any]:
+    """A customer's question, then nine replies of a colleague. The owner is
+    the last person on Cc, behind *cc* - 1 colleagues."""
+    def people(n: int) -> list[dict[str, str]]:
+        return [{"name": f"Colleague Name {i:02d}", "email": f"colleague.name{i:02d}@example.in"}
+                for i in range(n)]
+
+    given = json.loads(json.dumps(FROM_ROWS["colleague_last"]["input"]))
+    row = given["rows"][-1]
+    given["rows"] = [{
+        **row, "id": f"m{i}", "to_addresses": people(to),
+        "cc_addresses": [*people(cc - 1), {"name": "Meera Iyer", "email": "owner@example.in"}],
+        "from_address": row["from_address"] if i else {
+            "name": "Asha Verma", "email": "asha@customer.example"},
+        "received_at": f"2026-12-28T{8 + i:02d}:00:00+00:00",
+        "body_text": f"Message {i}. ".ljust(body, "x"),
+    } for i in range(10)]
+    return given
+
+
+@pytest.mark.parametrize(("body", "to", "cc", "main", "now"), [
+    (300, 1, 15, 10, 10), (300, 1, 25, 10, 10), (300, 25, 25, 10, 10),
+    (600, 1, 25, 9, 9), (1000, 25, 25, 6, 6), (1500, 25, 25, 4, 4),
+])
+async def test_a_long_cc_list_costs_no_older_message(
+    monkeypatch, tenant, body, to, cc, main, now,
+) -> None:
+    """§26.7 APR-6 item 12. The recipients count in the fixed budget of the
+    thread. So only the newest message holds them, and each list is short.
+    The request then keeps the messages of main, with the customer's question
+    where main keeps it. With the flag off, the request IS the one of main."""
+    given = _long_thread(body=body, to=to, cc=cc)
+    _read, _verdict, off = await _ask_rows(monkeypatch, given, flag="")
+    read, _verdict, on = await _ask_rows(monkeypatch, given, flag=ORG)
+    before, thread = off["state"]["thread"], on["state"]["thread"]
+    assert (len(before), len(thread)) == (main, now)
+    held = [m["side"] for m in before].count("other_party")
+    assert [m["side"] for m in thread].count("other_party") == held == (main == 10)
+    assert on["state"]["earlier_messages_omitted"] == 10 - now
+
+    *older, newest = thread
+    assert older == before[len(before) - now:-1]
+    assert not [m for m in older if m["side"] == "owner_organisation"
+                and (m["to"] or m["cc"] or m["owner_cc_only"])]
+    # The clip drops the owner from the text. The flag reads the full lists.
+    assert newest["to"].startswith("Colleague Name 00 <") and len(newest["to"]) <= 200
+    assert newest["cc"].startswith("Colleague Name 00 <") and len(newest["cc"]) == 200
+    assert "owner@example.in" not in newest["cc"] and newest["owner_cc_only"] is True
+
+    # The eval builder makes the same thread from the full lists.
+    build = _eval_module(monkeypatch, "build_bodies")
+    full = [{**m, "to": rz._fmt_addr_list(r["to_addresses"]),
+             "cc": rz._fmt_addr_list(r["cc_addresses"]), "owner_cc_only": True}
+            for m, r in zip(read.ctx.messages, given["rows"], strict=True)]
+    case = {"id": "long", "thread": full,
+            "email": {"self": given["user_email"], "name": OWNER_NAME, "about": given["about"]}}
+    assert _bytes(build.thread_status_body(case, approval=True)["state"]) == _bytes(on["state"])
 
 
 @pytest.mark.parametrize("body", [None, "", "I will check it today."])
@@ -2104,6 +2163,10 @@ def test_the_eval_bodies_are_the_requests_of_the_code(monkeypatch, approval) -> 
             assert not [m for m in rows[cid]["state"]["thread"]
                         if m["side"] == "owner_organisation"
                         and (m["to"] or m["cc"] or m["owner_cc_only"])], cid
+    # The long thread keeps the customer's question, with 25 people on Cc.
+    long = rows["ap23"]["state"]
+    assert len(long["thread"]) == 10 and long["earlier_messages_omitted"] == 0
+    assert long["thread"][0]["side"] == "other_party"
 
 
 def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -> None:
@@ -2113,7 +2176,7 @@ def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -
     cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
     colleague = [c for c in cases if str(c.get("apr_kind", "")).startswith("internal")
                  and c["feature"] == "email.thread_status"]
-    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 6 + [True] * 4
+    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 7 + [True] * 4
 
     def answers(wrong: str = "", *, off: bool = False, status: dict | None = None) -> dict:
         """A perfect run. *wrong* gets the wrong mark, and *status* names
@@ -2133,8 +2196,8 @@ def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -
     text = score.approval_report(cases, off, answers())
     assert "mark right on the new cases   12/12" in text
     assert "colleague asks: mark right   4/4" in text
-    assert "colleague mail with no ask: mark right   6/6" in text
-    assert "status right with the flag off 11/11, on 11/11" in text
+    assert "colleague mail with no ask: mark right   7/7" in text
+    assert "status right with the flag off 12/12, on 12/12" in text
     assert "APR-6 pass bar (§26.7 APR-6 item 11): MET" in text
 
     def not_met(run: dict, *lines: str, before: dict = off) -> None:
@@ -2146,7 +2209,7 @@ def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -
     # Each part of the bar can fail on its own. A false mark on a labelled
     # case, and on th09, which has no approval label.
     not_met(answers("ap15"), "mark right on the new cases   12/12",
-            "colleague mail with no ask: mark right   5/6   a false mark: ap15",
+            "colleague mail with no ask: mark right   6/7   a false mark: ap15",
             "    a mark on a case with no ask: ap15")
     not_met(answers("th09"), "    a mark on a case with no ask: th09",
             "a mark on an old status case (no approval label): th09")
