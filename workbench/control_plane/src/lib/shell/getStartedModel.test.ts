@@ -345,6 +345,24 @@ describe("the save queue", () => {
     await queue.push([unhideIt]);
     expect(sent).toEqual([hideIt, unhideIt]);
   });
+  it("sends a change that the server did not take again with the next push", async () => {
+    const other = { field: "done_seen_at", value: null } as const;
+    const sent: unknown[] = [];
+    // `saveSetupChange` answers null for a failed save, and never throws.
+    const queue = createSaveQueue(async (change) => {
+      sent.push(change);
+      return sent.length === 1 ? null : {};
+    });
+    await queue.push([hideIt]);
+    await queue.push([other]);
+    await queue.push([]);
+    expect(sent).toEqual([hideIt, hideIt, other]);
+  });
+  it("saves the Undo of a hide, so the list also comes back after a reload", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    const undo = text.slice(text.indexOf("const undoHide"), text.indexOf("const hideList"));
+    expect(undo).toMatch(/const next = unhide\(from\);[\s\S]*commit\(from, next\);/);
+  });
   it("is the only path of a save in the card", () => {
     const text = code(src("GetStartedCard.tsx"));
     expect(text).toContain("queue.current?.push(setupChanges(from, next))");

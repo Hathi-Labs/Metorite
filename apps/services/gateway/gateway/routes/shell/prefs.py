@@ -213,6 +213,10 @@ def _prompt_time(value: Any) -> datetime | None:
     """A time with an offset, or None when the value is not one."""
     if not isinstance(value, str) or len(value) > 64:
         return None
+    # `fromisoformat` takes ANY character between the date and the time, a NUL
+    # too, and jsonb refuses a NUL. So a client gets a 422 and not a 503.
+    if not value.isprintable():
+        return None
     try:
         when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
@@ -508,8 +512,10 @@ def _object(value: str) -> str:
 _STORED = "user_settings.my_day_prefs"
 _STORED_SETUP = _object(f"{_STORED}->'setup'")
 
-#: A whole-key PUT of ``setup`` replaces the fields that it sends, and keeps
-#: ``snoozed_until``, which an old browser tab never sends (SH-12a).
+#: A whole-key PUT of ``setup`` replaces ``hidden_at``, ``done_seen_at`` and
+#: ``skipped``: ``_setup`` fills the ones that the body does not send. It keeps
+#: ``snoozed_until`` and each later field, which an old browser tab never
+#: sends (SH-12a).
 _MERGE_SETUP_PREFS = (
     f"jsonb_set({_object(_STORED)}, ARRAY[CAST(:pkey AS text)], "
     f"({_STORED_SETUP}) || CAST(:pval AS jsonb), true)"
@@ -542,9 +548,22 @@ def _setup_change_sql(change: SetupChange) -> tuple[str, str]:
     return new_row, merge
 
 
-#: A skip or a snooze cleared under every OTHER spelling of the address, in the
+#: The rows of every spelling of the address, locked in ONE order, before a
+#: write that touches more than one of them. Without it, two writes from two
+#: spellings each lock the row of the other first, and Postgres stops one of
+#: them with a deadlock (SH-12a). A write of one row takes one lock, so it needs
+#: no order.
+_LOCK_SPELLINGS_SQL = (
+    "SELECT user_id FROM user_settings "
+    "WHERE organization_id = {org} AND lower(user_id) = lower(:uid) "
+    "ORDER BY user_id FOR UPDATE"
+)
+
+
+#: A skip cleared, or a snooze set or cleared, under every OTHER spelling of the address, in the
 #: BOUND tenant. ``setup_status`` reads each spelling, so a mark left under one
-#: would keep the step skipped or snoozed.
+#: would keep the step skipped or snoozed. The latest snooze of the spellings
+#: wins there, so a new, shorter snooze also clears the others.
 _CLEAR_OTHER_SPELLINGS_SQL = (
     "UPDATE user_settings SET my_day_prefs = my_day_prefs "
     "#- ARRAY['setup', CAST(:field AS text), CAST(:item AS text)], updated_at = now() "
@@ -575,9 +594,9 @@ _HIDE_ANY_CASE_SQL = (
 #: The read of the switch fails closed on any ``true``, so a stale ``true``
 #: under another spelling kept the switch on after the member turned it off.
 #: The key is the bind ``:okey``, one of :data:`_ALL_SPELLINGS_KEYS`. The own
-#: row is written by ``_write``. The shape is EA-6i's ``_SET_ALL_SQL``. It
-#: runs first, so two PUTs of two spellings wait on each other in one order
-#: and cannot deadlock.
+#: row is written by ``_write``. The shape is EA-6i's ``_SET_ALL_SQL``.
+#: ``_LOCK_SPELLINGS_SQL`` runs first, so two PUTs of two spellings wait on each
+#: other in one order.
 _SET_OTHER_SPELLINGS_SQL = (
     "UPDATE user_settings SET my_day_prefs = jsonb_set("
     "CASE WHEN jsonb_typeof(my_day_prefs) = 'object' "
@@ -750,6 +769,7 @@ async def _write(db: Any, uid: str, key: str, value: Any) -> Any:
         from gateway.routes.tasks.settings import _BOUND_ORG as _org
         from sqlalchemy import text
 
+        await db.execute(text(_LOCK_SPELLINGS_SQL.format(org=_org)), {"uid": uid})
         await db.execute(
             text(_SET_OTHER_SPELLINGS_SQL.format(org=_org)),
             {"uid": uid, "okey": key, "pval": params["pval"]})
@@ -765,7 +785,8 @@ async def _write_setup_change(db: Any, uid: str, change: SetupChange) -> Any:
     params: dict[str, Any] = {"field": change.field, "val": json.dumps(change.value)}
     if change.field in SETUP_ITEM_FIELDS:
         params["item"] = change.item
-        if change.value is None:
+        if change.value is None or change.field == "snoozed_until":
+            await db.execute(text(_LOCK_SPELLINGS_SQL.format(org=_BOUND_ORG)), {"uid": uid})
             await db.execute(
                 text(_CLEAR_OTHER_SPELLINGS_SQL.format(org=_BOUND_ORG)),
                 {"uid": uid, "field": change.field, "item": change.item})

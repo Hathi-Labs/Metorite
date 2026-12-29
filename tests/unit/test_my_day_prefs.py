@@ -786,9 +786,9 @@ class TestSetupOneChange:
         assert (params["field"], json.loads(params["val"])) == (field, value)
         assert params["uid"] == "ana@alpha.example"
         assert params.get("item") == item
-        # Only a clear of an item reaches the other spellings of the address.
+        # A clear of an item, and each snooze, reach the other spellings of the address.
         others = [s for s, _ in _writes(fake) if s.startswith("UPDATE")]
-        assert len(others) == (1 if clear and item else 0)
+        assert len(others) == (1 if item and (clear or field == "snoozed_until") else 0)
 
     @pytest.mark.parametrize("change", [
         {},
@@ -803,6 +803,8 @@ class TestSetupOneChange:
         {"field": "hidden_at", "value": 5},
         {"field": "hidden_at", "value": None, "extra": 1},
         {"field": "snoozed_until", "item": "first_project", "value": "2020-01-01T00:00:00Z"},
+        # Python reads this as a time, and jsonb refuses it.
+        {"field": "hidden_at", "value": "2027-01-05\x0010:00:00+00:00"},
         "hide",
     ])
     def test_a_bad_change_is_refused(self, fake: _FakeDB, change: Any) -> None:

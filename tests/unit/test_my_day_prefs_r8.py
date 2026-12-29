@@ -600,7 +600,9 @@ async def _waits_on_lock(ns, task: asyncio.Task) -> None:
         with ns.admin_engine.connect() as c:
             waiting = c.execute(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                "AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO user_settings%'"
+                "AND wait_event_type = 'Lock' AND query LIKE '%FROM user_settings%FOR UPDATE%' "
+                "OR datname = current_database() AND wait_event_type = 'Lock' "
+                "AND query LIKE '%INSERT INTO user_settings%'"
             )).scalar()
         if waiting:
             return
@@ -750,3 +752,67 @@ async def test_an_old_whole_put_keeps_a_field_it_does_not_name(db) -> None:
     assert stored["setup"] == {**_LATER, **empty}
     # The read still shows only the fields that it knows.
     assert answer["setup"] == empty
+
+
+async def test_a_clear_of_one_item_keeps_the_others(db) -> None:
+    """Mutation: a clear that empties the whole map."""
+    email = _address()
+    db.made.append(email)
+    at = _ahead(7)
+    both = {"know_me": at, "phone_push": at}
+    _seed_prefs(db, db.org_a, email, {"setup": {"skipped": both, "snoozed_until": both}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _change(db.org_a, _member(email), "skipped", None, "know_me")
+        await _change(db.org_a, _member(email), "snoozed_until", None, "phone_push")
+    [(_, stored)] = _stored(db, email)
+    assert stored["setup"] == {"skipped": {"phone_push": at}, "snoozed_until": {"know_me": at}}
+
+
+async def test_writes_from_two_spellings_do_not_deadlock(db) -> None:
+    """Each round clears one item from both spellings at once. Without the
+    ordered lock, Postgres stops one write of a pair, and the route gives 503.
+    ``hide_push_details`` writes every spelling too, so it takes the same lock."""
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    at = _ahead(7)
+    for email in (low, mixed):
+        _seed_prefs(db, db.org_a, email, {"setup": {"skipped": {"know_me": at}}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        for _ in range(12):
+            await asyncio.gather(*(
+                _change(db.org_a, _member(email), "skipped", None, "know_me")
+                for email in (low, mixed)))
+            await asyncio.gather(*(
+                _put(db.org_a, _member(email), "hide_push_details", True)
+                for email in (low, mixed)))
+    for email in (low, mixed):
+        [(_, stored)] = _stored(db, email)
+        assert stored == {"setup": {"skipped": {}}, "hide_push_details": True}
+
+
+async def test_the_newest_snooze_wins_over_the_spellings(db) -> None:
+    """Two stored spellings: the read takes the latest end. A new snooze then
+    replaces both, also when it is shorter. A done step shows no snooze."""
+    from gateway import setup_status
+
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    _seed_prefs(db, db.org_a, low, {"setup": {"snoozed_until": {"know_me": _ahead(7)}}})
+    _seed_prefs(db, db.org_a, mixed, {"setup": {
+        "snoozed_until": {"know_me": _ahead(90), "phone_push": _ahead(90)},
+        "skipped": {"phone_push": _ahead(1)}}})
+
+    async def _steps() -> dict:
+        return {s["id"]: s for s in await setup_status.setup_status(db.org_a, low)}
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        steps = await _steps()
+        assert steps["know_me"]["snoozed_until"][:10] == _ahead(90)[:10]
+        # Only an open step can wait. This one is skipped.
+        assert steps["phone_push"]["status"] == "skipped"
+        assert "snoozed_until" not in steps["phone_push"]
+        shorter = _ahead(3)
+        await _change(db.org_a, _member(low), "snoozed_until", shorter, "know_me")
+        assert (await _steps())["know_me"]["snoozed_until"] == shorter
