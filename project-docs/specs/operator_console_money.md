@@ -173,6 +173,26 @@ those.
 
 Fences: `test_customer_console_new_company_start.py` and `test_aroh_new_company_start_setting.py`.
 
+## 3c. The credit limit (task 7139)
+
+Ishaan, 2026-12-29: "AI stops after 5,000 credits." and "If someone goes out of
+credit, we should be able to give them more credits." This is for Aroh.
+
+- `CUSTOMER_CONSOLE_SPEND_GATE` turns the limit on. Off, nothing in this section shows.
+- **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
+  below is `out`. A balance under 500 credits, or under 3 days of recent use, is
+  `low`. The customer's admin sees a line above each page, and staff see "No
+  credits" or "Low credits" in the customer list. A new company that got no free
+  credits shows "No credits" too.
+- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the email address that a
+  customer writes to, until a customer can pay in the app.
+- **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
+  each customer whose usage rows, ledger, lots or reserves do not agree. An empty
+  list is good. `credit_check.py` owns the rules.
+
+Fences: `test_customer_console_credit_notice.py` (R8),
+`test_customer_console_credit_check.py` (R8), `creditNotice.test.ts` and `roster.test.ts`.
+
 ## 4. The slices
 
 Every slice is **AGENT-SAFE**. None flips a flag, moves money or writes a live

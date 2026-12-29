@@ -160,6 +160,7 @@ from customer_console.auth import (
     check_session_org,
     require_operator,
 )
+from customer_console.credit_check import check_credits
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
@@ -11892,6 +11893,16 @@ def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, 
     }
 
 
+@app.get("/credits/check")
+def credits_check(_: Operator) -> dict[str, Any]:
+    """Each customer whose credit numbers do not agree (task 7139). Read-only.
+
+    Cross-tenant by design, as ``GET /orgs`` is, so it takes staff only.
+    """
+    with get_engine().begin() as conn:
+        return check_credits(conn)
+
+
 @app.get("/credits/balance")
 def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
@@ -13198,7 +13209,8 @@ def _meter_stream(
         client_left=client_left,
         cut=(
             None
-            if prompt_estimate is None or tally is None
+            # No text arrived: the provider may have hung, so this one is free.
+            if prompt_estimate is None or tally is None or not tally.chars
             else ExtractedUsage(
                 prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
             )

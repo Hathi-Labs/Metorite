@@ -978,6 +978,18 @@ class TestAStoppedAnswerIsNotFree:
         row = _rows(db, org)[0]
         assert (row.metering_fault, row.billed_credits) == ("usage_unreadable", 0)
 
+    def test_a_provider_that_said_nothing_is_free(self, serve, org, db):
+        role = (b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n')
+        source = _Source([role, None, TEXT_1, USAGE, DONE])
+        _provide(source)
+        shim, port = serve("2.3")
+        sock = _ask(port, org["token"])
+        assert source.waiting.wait(15)
+        sock.close()
+        assert shim.ended.wait(15)
+        row = _rows(db, org)[0]
+        assert (row.metering_fault, row.billed_credits) == ("client_left", 0)
+
     def test_the_prompt_takes_the_usual_cached_share(self, org, db):
         from customer_console.cut_answer import cached_share
 

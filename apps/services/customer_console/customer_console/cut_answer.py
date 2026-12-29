@@ -13,6 +13,9 @@ With ``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on, the row takes an estimate:
 * **Answer:** the text, the reasoning and the tool calls that we already
   relayed, at 4 characters for one token. Nothing for text that never came.
 
+⚠️ An answer with no text at all stays free. A provider that hangs also ends as
+"the caller left", and nobody should pay for silence.
+
 ⚠️ The row keeps ``metering_fault = 'client_left'``. With a charge above zero,
 that word says "this number is an estimate". No other row has the two together.
 

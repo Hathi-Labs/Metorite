@@ -96,6 +96,12 @@ describe("the facts", () => {
     expect(words(null)).toEqual(["Credits below zero"]);
     expect(words(USE({ balance: "-20" }))).toEqual(["Below zero, still served"]);
   });
+  it("does not say No credits beside Blocked at zero", () => {
+    const org = ORG({ credit_balance: "0", credit_notice: "out" });
+    expect(needs(org, NOW, null).map((n) => n.text)).toEqual(["No credits"]);
+    const walled = USE({ balance: "0", refusals: 3, calls: 0 });
+    expect(needs(org, NOW, walled).map((n) => n.text)).toEqual(["Blocked at zero"]);
+  });
   it("names the day that matters next", () => {
     expect(dateFact(ORG(), NOW)).toEqual({ label: "Renews", value: "15 Jan", small: null });
     expect(dateFact(ORG({ status: "trial", trial_ends_at: "2026-12-30T00:00:00Z", current_period_end: null }), NOW)).toEqual({ label: "Ends", value: "30 Dec", small: null });

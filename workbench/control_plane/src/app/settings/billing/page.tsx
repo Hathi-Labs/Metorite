@@ -63,6 +63,8 @@ interface BillingPayload {
   invoices: InvoiceRow[];
   /** Absent until CP-8/SC-4a ships checkout; the page must not assume it. */
   purchaseEnabled: boolean;
+  /** Who sells credits until a customer can pay here. Absent on Metorite. */
+  creditContact?: string | null;
 }
 
 const TONE_CLASS = {
@@ -241,7 +243,7 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             {left.kind === "days"
               ? `About ${left.days} ${left.days === 1 ? "day" : "days"} left at your recent rate`
               : left.kind === "empty"
-                ? "Out of credits — top up to resume AI features"
+                ? "Out of credits. Get more credits to use AI again"
                 : left.reason === "no usage yet"
                   ? "No usage yet — we cannot estimate how long this will last"
                   : "More than 90 days at your recent rate"}
@@ -278,6 +280,14 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             being true. */}
         {data.purchaseEnabled ? (
           <Checkout />
+        ) : data.creditContact ? (
+          <p className="text-xs text-muted-foreground">
+            To add credits, write to{" "}
+            <a className="underline underline-offset-2" href={`mailto:${data.creditContact}`}>
+              {data.creditContact}
+            </a>
+            . Give the name of your company and how many credits you need.
+          </p>
         ) : (
           // Honest placeholder rather than a dead button. Self-serve checkout
           // is SC-4a and is deliberately sequenced after metering (D37.1);

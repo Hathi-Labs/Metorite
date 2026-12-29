@@ -1,0 +1,102 @@
+"""The low-credit word: one rule for the customer and for staff (task 7139)."""
+from __future__ import annotations
+
+import os
+import uuid
+from decimal import Decimal
+
+import pytest
+
+pytest.importorskip("fastapi")
+from customer_console import store
+from customer_console.credits import credit_notice
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from tests.unit._customer_console_ladder import (
+    DEFAULT_DEPLOYMENT_LABEL,
+    apply_ladder,
+    ensure_deployment,
+)
+
+_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+r8 = pytest.mark.skipif(
+    not _URL, reason="CUSTOMER_CONSOLE_DATABASE_URL unset — R8 requires a REAL Postgres.")
+OP = {"Authorization": "Bearer test-operator-token"}
+
+
+@pytest.mark.parametrize(("balance", "burn", "word"), [
+    ("-1", "0", "out"), ("0", "0", "out"), ("0.01", "0", "low"),
+    ("499.99", "0", "low"), ("500", "0", None),
+    # 7,000 in 7 days is 1,000 a day, so 2,999 lasts less than 3 days.
+    ("2999", "7000", "low"), ("3000", "7000", None),
+])
+def test_the_rule(balance, burn, word):
+    assert credit_notice(Decimal(balance), Decimal(burn)) == word
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "test-operator-token")
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", "test-internal-token")
+    monkeypatch.delenv("CUSTOMER_CONSOLE_SPEND_GATE", raising=False)
+    monkeypatch.delenv("CUSTOMER_CONSOLE_CREDIT_CONTACT", raising=False)
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+        ensure_deployment(conn)
+    from customer_console.main import app
+    c = TestClient(app)
+    c.eng = eng
+    yield c
+    eng.dispose()
+
+
+def _customer(client, credits):
+    slug = f"low-{uuid.uuid4().hex[:8]}"
+    made = client.post("/orgs/provision", headers=OP, json={
+        "slug": slug, "name": "N", "owner_email": f"o@{slug}.com",
+        "deployment_label": DEFAULT_DEPLOYMENT_LABEL})
+    made.raise_for_status()
+    key = {"Authorization": "Bearer " + client.post(
+        "/keys", headers=OP, json={"org_slug": slug}).json()["token"]}
+    org_id = _row(client, slug)["id"]
+    with client.eng.begin() as conn:
+        store.add_credit(conn, org_id=org_id, delta=Decimal(credits), reason="grant", ref=slug)
+    return slug, key, org_id
+
+
+def _row(client, slug):
+    rows = client.get("/orgs", headers=OP).json()["organizations"]
+    return next(r for r in rows if r["slug"] == slug)
+
+
+@r8
+def test_with_the_limit_off_nobody_reads_a_word(client):
+    slug, key, _ = _customer(client, 10)
+    body = client.get("/me/billing", headers=key).json()
+    assert "creditNotice" not in body and "creditContact" not in body
+    assert _row(client, slug)["credit_notice"] is None
+
+
+@r8
+def test_with_the_limit_on_both_sides_read_the_same_word(client, monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_GATE", "1")
+    monkeypatch.setenv("CUSTOMER_CONSOLE_CREDIT_CONTACT", "credits@example.com")
+    slug, key, org_id = _customer(client, 4000)
+
+    def words():
+        body = client.get("/me/billing", headers=key).json()
+        assert body["creditContact"] == "credits@example.com"
+        return body["creditNotice"], _row(client, slug)["credit_notice"]
+
+    assert words() == (None, None)
+    with client.eng.begin() as conn:  # 2,800 left after 1,200: 5.4 days, not low
+        store.record_usage(conn, org_id=org_id, request_id="a", billed_credits=Decimal(1200))
+    assert words() == (None, None)
+    with client.eng.begin() as conn:  # 1,000 left at 428 a day
+        store.record_usage(conn, org_id=org_id, request_id="b", billed_credits=Decimal(1800))
+    assert words() == ("low", "low")
+    with client.eng.begin() as conn:
+        store.record_usage(conn, org_id=org_id, request_id="c", billed_credits=Decimal(1000))
+    assert words() == ("out", "out")
