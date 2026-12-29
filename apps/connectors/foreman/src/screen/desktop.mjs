@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
 import { ICON } from './icon.mjs';
 import { lastingNode } from '../service.mjs';
-import { launchCode, ownScreen, screenAnswers, startScreen } from './server.mjs';
+import { launchCode, ownScreen, savedScreen, screenAnswers, startScreen } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
 
@@ -240,13 +240,29 @@ export async function runScreen({ log = () => {} } = {}) {
   return 0;
 }
 
-/** `foreman screen --stop`. Stops only the screen of this person. */
-export async function stopScreen() {
+/** The screen answers nothing while it asks Claude Code for the account, and that call can take 15 seconds (`runShort`). */
+const BUSY_MS = 20000;
+
+/** What a person reads when a new Foreman is there and the old screen did not stop. */
+export const staysText = (command = 'foreman') => `The Foreman screen is busy and did not stop, so it can still be the old version. Wait a moment, then run: ${command} screen --stop\nAfter that, run: ${command} open`;
+
+/**
+ * `foreman screen --stop`. Stops only the screen of this person.
+ * @returns {Promise<boolean|null>} true: it is stopped. false: no screen of this person runs. null: it is busy and did not stop.
+ */
+export async function stopScreen(ms = BUSY_MS) {
   // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
-  const up = await ownScreen();
-  if (!up || !await launchCode(up)) return false;
-  try { process.kill(up.pid, 'SIGTERM'); } catch { return false; }
-  // The port must be free before a new screen starts.
-  for (const until = performance.now() + 5000; performance.now() < until && await screenAnswers();) await new Promise((r) => setTimeout(r, 100));
-  return true;
+  const f = savedScreen();
+  if (!f) return false;
+  const answers = await screenAnswers(f.port, ms);
+  const code = answers && await launchCode(f, ms);
+  if (answers === null || code === undefined) return null;
+  if (!code) return false;
+  try { process.kill(f.pid, 'SIGTERM'); } catch { return false; }
+  // The port must be free before a new screen starts. A busy screen reads the signal after its call.
+  for (const until = performance.now() + ms; performance.now() < until;) {
+    if (await screenAnswers(f.port) === false) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
 }

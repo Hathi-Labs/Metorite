@@ -21,7 +21,7 @@ import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
-import { NAME, appStatus, hasScreen, installApp, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
 import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
 import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
@@ -35,7 +35,7 @@ const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: fore
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,program?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string)=>string|null,ask?:(prompt:string)=>Promise<string>,
  *   line?:(prompt:string)=>Promise<string|null>,cwd?:string,
- *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
+ *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean|null>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -243,6 +243,7 @@ export async function install({ from, ...o }) {
     fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
   } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
   c.say(`Metorite Foreman is in ${c.app}`);
+  if (shown === null) c.say(staysText(type));
 
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
   const child = (args) => {
@@ -327,7 +328,7 @@ export async function uninstall(o = {}) {
   const service = uninstallService(o).there;
   busy = working();
   if (busy) throw new Error(`An agent started a moment ago, so Foreman removed only the service. Wait for the agent, or run foreman stop --all. Then run this command again.${where(busy)}`);
-  await c.stopScreen();
+  const screenStays = await c.stopScreen() === null;
   const desktop = /** @type {any} */ ({ platform: c.platform, home: c.home, env: c.env });
   const entries = uninstallApp(desktop).removed.length;
   const left = appStatus(desktop).files;
@@ -340,7 +341,7 @@ export async function uninstall(o = {}) {
   const elsewhere = path.resolve(c.program) !== realOr(c.app);
   for (const d of [`${c.app}.new`, `${c.app}.old`, c.app]) drop(d);
   for (const d of [path.join(c.base, 'bin'), c.base]) { try { fs.rmdirSync(d); } catch { /* it holds something else, or it is gone */ } }
-  return { removed: { service, entries, tokens: had, program }, copies: kept, state, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
+  return { removed: { service, entries, tokens: had, program }, copies: kept, state, screenStays, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
 }
 
 /** @param {(data:any,text:string)=>void} out @param {Parameters<typeof context>[0]} [o] */
@@ -350,6 +351,7 @@ export async function uninstallCommand(out, o = {}) {
   out(r, [
     gone.length ? `Removed from this machine: ${gone.join(', ')}.` : 'Nothing of Metorite Foreman was set up here.',
     ...(r.removed.tokens ? ['To end a token itself, revoke it in Metorite, under Integrations, AI agents.'] : [`No token was in ${r.state}. If you installed with another FOREMAN_HOME, delete connection.json and connection-runner.json in that folder.`]),
+    ...(r.screenStays ? ['The Foreman screen is busy and did not stop. It ends when you restart this computer.'] : []),
     ...r.tokensLeftIn.map((d) => `A token stays in another Foreman home: ${d}. Delete connection.json and connection-runner.json there if you do not need it.`),
     ...(r.program ? [`This Foreman did not come from the install command, so its own program stays in ${r.program}. If npm installed it, run: npm uninstall -g metorite-foreman`] : []),
     ...(r.copies.length ? [`These copies of projects stay:\n${r.copies.join('\n')}`] : []),

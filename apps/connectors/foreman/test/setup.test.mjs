@@ -474,6 +474,10 @@ each('G1 an install stops a screen that runs, and starts the new one after the p
   order.length = 0;
   await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
   assert.deepEqual(order, [], 'with no screen before, none starts');
+  assert.doesNotMatch(m.said.join('\n'), /did not stop/);
+  await install({ ...o, stopScreen: async () => null, startScreen, from: program(root) });
+  assert.deepEqual(order, [], 'the old screen still has the port');
+  assert.ok(m.said.some((t) => /The Foreman screen is busy and did not stop/.test(t) && t.includes(`${r.command} screen --stop`)), 'the person knows what to run');
 });
 
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
@@ -506,6 +510,9 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   assert.ok(said.includes(copy) && said.includes(state), 'it names what stays');
   assert.doesNotMatch(said, /npm uninstall/);
   assert.ok(m.sys.includes('screen'), 'the screen stops');
+  assert.doesNotMatch(said, /did not stop/);
+  await uninstallCommand((d, t) => { said = t; }, { ...o, stopScreen: async () => null, program: path.join(base, 'app') });
+  assert.match(said, /The Foreman screen is busy and did not stop/);
 });
 
 test('uninstall from a checkout or an npm install never deletes that program, and says so', { skip }, () => world('linux', async ({ o }) => {
