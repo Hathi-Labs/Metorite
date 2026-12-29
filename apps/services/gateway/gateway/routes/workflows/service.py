@@ -1003,6 +1003,14 @@ _LIVE_KEY_SQL = """SELECT id FROM workflow_runs WHERE conversation_key = :ck
    AND status IN ('queued', 'running', 'paused')"""
 
 
+#: BRAIN-5f-3b. Two sweeps wait for each other here, and the second one finds no waiting row.
+_TAKE_WAITING_SQL = """UPDATE workflow_runs SET status = 'running', error = NULL,
+       started_at = now(), started_by = :by, version = :v, workflow_name = :name,
+       trigger_payload = CAST(:tp AS jsonb)
+ WHERE id = CAST(:id AS uuid) AND workflow_id = CAST(:wid AS uuid) AND status = 'queued'
+RETURNING id"""
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -1021,6 +1029,7 @@ async def start_run(
     change_id: int | None = None,
     conversation: convo.Conversation | None = None,
     run_mode: str | None = None,
+    waiting_id: str | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -1066,6 +1075,12 @@ async def start_run(
 
     *run_mode* is ``RUN_MODE_SAFE`` for a safe test (FO-61a), and only
     ``safe_test.py`` passes it. Its run gets no seam that acts.
+
+    *waiting_id* is the row of a record change that waited for a free place
+    (BRAIN-5f-3b). Only ``record_queue`` passes it. The start takes that row and
+    writes no second one. Each refusal comes first, so a refused start leaves the
+    row in the line. When the row waits no longer, another sweep started it, and
+    the call raises :class:`DuplicateDelivery`.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
@@ -1085,9 +1100,12 @@ async def start_run(
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
         raise RunRejected("this workflow already has the maximum concurrent runs")
 
-    run_id = str(uuid.uuid4())
+    run_id = waiting_id or str(uuid.uuid4())
     async with _run_session(organization_id) as db:
-        result = await db.execute(
+        result = await db.execute(text(_TAKE_WAITING_SQL), {
+            "id": waiting_id, "wid": workflow_id, "name": workflow_name, "v": version,
+            "tp": json.dumps(trigger_payload, default=str), "by": started_by,
+        }) if waiting_id is not None else await db.execute(
             text(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
@@ -1119,6 +1137,8 @@ async def start_run(
         # Only a set key can conflict: the partial unique indexes of the
         # migrations 420 and 816 skip NULL, and the id is a new UUID. So a run
         # with no key never reads the result.
+        if waiting_id is not None and result.fetchone() is None:
+            raise DuplicateDelivery(waiting_id)
         keyed = delivery_key is not None or conversation is not None
         if keyed and result.fetchone() is None:
             # The index refused the row, so this is a replayed delivery.

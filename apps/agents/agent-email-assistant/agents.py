@@ -6305,7 +6305,7 @@ async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> st
         return None
     if not isinstance(got, dict):
         return None
-    if "push" in wanted and got.get("own_mailbox") is False:
+    if got.get("own_mailbox") is False:
         return (f"{unchanged} This is a shared mailbox. A notification works only in a "
                 "mailbox of the user's own.")
     if got.get("auto_run") is False:

@@ -116,9 +116,11 @@ async def list_workflows(
                     """SELECT w.*,
                       (SELECT status FROM workflow_runs r
                         WHERE r.workflow_id = w.id AND r.run_mode IS NULL
+                          AND r.status <> 'queued'
                         ORDER BY r.started_at DESC LIMIT 1) AS last_run_status,
                       (SELECT started_at FROM workflow_runs r
                         WHERE r.workflow_id = w.id AND r.run_mode IS NULL
+                          AND r.status <> 'queued'
                         ORDER BY r.started_at DESC LIMIT 1) AS last_run_at,
                       (SELECT count(*) FROM workflow_triggers t
                         WHERE t.workflow_id = w.id AND t.enabled) AS trigger_count
