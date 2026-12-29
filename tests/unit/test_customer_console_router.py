@@ -3964,3 +3964,36 @@ class TestTheHoldRefusalIsTheSameWall:
             {"type": "text", "text": "what is this"},
             {"type": "image_url", "image_url": {"url": picture}}]}])
         assert r.status_code == 200
+
+    def test_a_picture_question_that_the_chat_model_answers_is_held(
+            self, client, org_key, db, gate_on, calls, bound_tier):
+        # It bills (tier, chat), and (tier, vision) has no price. The hold
+        # looked at the second pair, so it reserved nothing.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
+        with db.begin() as c:
+            c.execute(text(
+                "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
+                " output_credits_per_1m, cached_input_credits_per_1m, "
+                " pricing_mode, effective_from) "
+                "VALUES (:t, 'chat', 2000, 6000, 500, 'priced', now())"), {"t": tier})
+        try:
+            r = _complete(client, key, model=tier, task="vision")
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_company_with_a_late_payment_keeps_the_grace(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        # Both gates know two groups only: a trial, and each other company
+        # that may use AI at all.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'past_due' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+        assert _complete(client, key).status_code == 200
