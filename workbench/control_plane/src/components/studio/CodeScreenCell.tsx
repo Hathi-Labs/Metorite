@@ -18,8 +18,9 @@
  * STU-L1c D4. A `cc.door.run` of the screen opens ONE request through the door (`ask=1`), and
  * the cell draws the one card, `AppRequestCard`, under the frame (`useScreenAsk`). Approve
  * spends the request once, and the screen gets the answer. A viewer of an install gets
- * `read_only` from the gateway, as a built-in block does. SHARE-1f-2: with `can`, a click write of a role runs, and no
- * card opens for a viewer, because the gateway refuses each ask of one.
+ * `read_only` from the gateway for a write of the app's own store, as a built-in block does. SHARE-1f-2: with `can`, a
+ * click write of a role runs, and no card opens for an object write of a viewer, because the gateway refuses that ask. A
+ * core write (BRAIN-8c) opens the card for a viewer too, and the CRM or Projects decides with the viewer's own access.
  */
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";

@@ -166,7 +166,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "list_tasks": [{"project_id": UUID, "status_category": "todo"}],
     "task_detail": [{"task_id": UUID}],
     # WS-46 P7: "what landed on my plate" reads the inbox with `untriaged`.
-    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True}],
+    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True},
+                {"view": "waiting"}, {"view": "health"}],
     "people_for": [{"query": "pri"}, {"emails": "a@x.io,b@x.io"}],
     # Task 3865: with a task_id, a 404 on the project reads the task's own lanes.
     "vocabulary": [{"project_id": UUID}, {"project_id": HIDDEN, "task_id": UUID}],
@@ -233,6 +234,7 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # FORGE-W4: the machines and the sessions of the member's own agents.
     "agent_places": [{}],
     "agent_sessions": [{}, {"offset": 25}],
+    "stopped_agents": [{}],
     # SW-121c: who answers for the member, and with `candidates` the picker.
     "answer_stand_ins": [{}, {"candidates": True}],
     "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],
@@ -1640,7 +1642,7 @@ async def test_an_inbox_with_no_personal_project_is_empty_not_failed(monkeypatch
     monkeypatch.setattr(c, "current_user_email", lambda: "pm@fracktal.in")
     out = await skill_projects.my_work(view="inbox")
     assert "No personal project yet" in out
-    assert "My task inbox: nothing." in out
+    assert "To sort: nothing." in out
 
 
 # ── S7a — team_capacity ──────────────────────────────────────────────────────

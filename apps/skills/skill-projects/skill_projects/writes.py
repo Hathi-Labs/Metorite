@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import re
+import weakref
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -377,15 +378,16 @@ def _not_confirmed() -> str:
     On WhatsApp, ``create_task``'s card is parked for the member's Confirm
     (``acb_skills.whatsapp_acts``, WS-47 WAC-4). Nothing was written, as with a
     decline, but the model must not tell the member that it was declined, so
-    the WhatsApp line comes first.
+    the WhatsApp line comes first. When another act of the run already waits,
+    the second one says so (``whatsapp_acts.busy_line``, RSA-3 row E).
     """
     from acb_skills.ask_tools import card_not_done_text
 
     try:
-        from acb_skills.whatsapp_acts import parked_line
+        from acb_skills.whatsapp_acts import busy_line, parked_line
     except Exception:  # pragma: no cover — platform package absent in isolation
         return card_not_done_text()
-    return parked_line() or card_not_done_text()
+    return parked_line() or busy_line() or card_not_done_text()
 
 
 def _act_ran(when: bool = True) -> None:
@@ -2646,6 +2648,8 @@ async def assign(task_id: str, assignees: str) -> str:
     agent:<name>, or people's names (resolved through the picker, one match
     each). This REPLACES the set; pass every holder you want to keep. An
     empty string unassigns. The card shows the old set and the new one.
+    When the member then waits for that person, also call set_my_overlay with
+    disposition WAITING and waiting_on, so the task is in their Waiting list.
     Assigning agent:<name> starts an agent run on the task (§6.4)."""
     tid, task = await _task(task_id)
     who = [await _resolve_assignee(a) for a in _split(assignees)]
@@ -4934,35 +4938,42 @@ _DEFER_DISPOSITION = "SOMEDAY"
 def _defer_scope(task: dict[str, Any]) -> str:
     """The defer card's scope, chosen the way `_overlay_card` chooses its own.
 
-    F2: the card must not promise "your inbox only" when the write would
-    move the board. A defer writes SOMEDAY, and under D77 choice 3 SOMEDAY
-    does not reopen a finished task, so today this answers "your inbox only"
-    every time. It reads `completed_at` and `_REOPENING` anyway, so the card
-    stays honest if the reopen rule ever changes.
+    F2: the card says only what `personal.defer_task` does. It writes SOMEDAY
+    and the date in the member's own overlay, so an open task shows in their
+    Maybe later. A finished task reads as Done whatever the overlay says
+    (`personal.effective_disposition`), and SOMEDAY does not reopen it (D77
+    choice 3). Nothing moves the task on the date, so no text here promises a
+    return. The reopen arm keeps the card honest if that rule ever changes.
     """
-    if task.get("completed_at") and _DEFER_DISPOSITION in _REOPENING:
-        return "reopens the task on the board, then hides it from your inbox"
-    return "your inbox only"
+    if task.get("completed_at"):
+        if _DEFER_DISPOSITION in _REOPENING:
+            return "reopens the task on the board, and puts it in Maybe later in your own view"
+        return "your own view only: the task stays Done, and the board does not change"
+    return "your own view only: the task goes to Maybe later, and the board does not change"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
 async def defer(task_id: str, until: str) -> str:
-    """Hide a task from the member's own inbox until a date (YYYY-MM-DD).
-    Mine only: the team's board does not change, even on a finished task."""
+    """Put a task in Maybe later in the member's own view, with a defer date
+    (YYYY-MM-DD). Nothing moves the task on that date. The board and other
+    people see no change, and a finished task stays Done."""
     when = str(until or "").strip()
     if len(when) != 10:
         return "until is a date, YYYY-MM-DD."
     tid, task = await _task(task_id)
+    done = bool(task.get("completed_at")) and _DEFER_DISPOSITION not in _REOPENING
     if not await _confirm(
-        title=f"Defer until {when}?",
+        title="Set a defer date on this task?" if done else "Move this task to Maybe later?",
         detail=_ref(task),
         context=_fields_block({
-            "task": _ref(task), "until": when, "scope": _defer_scope(task),
+            "task": _ref(task), "defer date": when, "scope": _defer_scope(task),
         }),
     ):
         return _not_confirmed()
     await post(f"/projects/tasks/{tid}/defer", {"until": when})
-    return f"Deferred {_ref(task)} until {when} in your inbox.\n  full_id: {tid}"
+    said = (f"Set the defer date of {_ref(task)} to {when}. The task stays Done." if done
+            else f"Moved {_ref(task)} to Maybe later, with the defer date {when}.")
+    return f"{said} This is in your own view only.\n  full_id: {tid}"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
@@ -4994,6 +5005,10 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
     Names compare without case and without outer spaces. An archived node
     does not count. A folder counts: a folder and a project of one name under
     one parent confuse the member just the same.
+
+    Task 4096: under a parent, the member's own tree counts too (``personal``,
+    which ``rows`` does not hold). At the top it does not, because a new node
+    there is a team space, and a personal root is no sibling of it.
     """
     want = str(name or "").strip().casefold()
     payload = (await get("/projects/tree")) or {}
@@ -5015,7 +5030,36 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
             walk(node.get("children") or [])
 
     walk(payload.get("rows") or [])
+    if parent_id:
+        walk(payload.get("personal") or [])
     return found[0] if found else None
+
+
+#: Task 4096: one lock for each name under one parent, so two ``create_project``
+#: calls of one process cannot both pass the second check before a POST. The
+#: running loop is in the key, because an ``asyncio.Lock`` serves one loop. An
+#: entry goes when no call holds its lock.
+_CREATE_LOCKS: weakref.WeakValueDictionary[tuple[Any, ...], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _create_lock(name: str, parent_id: Any) -> asyncio.Lock:
+    """The lock of one new node: its parent and its name, as the check reads them."""
+    key = (asyncio.get_running_loop(), parent_id or None, name.strip().casefold())
+    lock = _CREATE_LOCKS.get(key)
+    if lock is None:
+        lock = _CREATE_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
+def _twin_answer(twin: dict[str, Any], parent_label: str) -> str:
+    """The answer of ``create_project`` when the node is there already."""
+    return (
+        f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
+        f"second one.\n  full_id: {twin.get('id')}\n"
+        "Use it, or ask for a different name."
+    )
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=False, card_write=True)
@@ -5063,20 +5107,24 @@ async def create_project(
     # HRD-16 / task 3596: one turn never makes two nodes of one name under
     # one parent. The first create is already in the tree, so a repeat finds
     # it and points to it, before any card.
-    twin = await _same_name_sibling(label, payload.get("parent_project_id"))
+    parent_id = payload.get("parent_project_id")
+    twin = await _same_name_sibling(label, parent_id)
     if twin:
-        return (
-            f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
-            f"second one.\n  full_id: {twin.get('id')}\n"
-            "Use it, or ask for a different name."
-        )
+        return _twin_answer(twin, parent_label)
     if not await _confirm(
         title=f"Create this {which}?",
         detail=f"{data(label)} under {parent_label}",
         context=_fields_block({**payload, "under": parent_label}),
     ):
         return _not_confirmed()
-    row = await post("/projects/nodes", payload)
+    # Task 4096: two calls of one response both pass the check above before
+    # either card. So check again after the approval, and hold the lock of
+    # this name until the POST answers.
+    async with _create_lock(label, parent_id):
+        twin = await _same_name_sibling(label, parent_id)
+        if twin:
+            return _twin_answer(twin, parent_label)
+        row = await post("/projects/nodes", payload)
     _act_ran(when=bool(row.get("id")))  # Task 3595: the node exists, with its id.
     return (
         f"Created {which} {data(row.get('name'))} under {parent_label}.\n  full_id: {row.get('id')}"

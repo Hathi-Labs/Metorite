@@ -218,6 +218,9 @@ export const LEFT_OUT_WORDS: Readonly<Record<string, (source: string) => string>
   // EM-S10 fix round 1: an IMAP mailbox makes no folder and adds no label.
   not_supported_by_target: () =>
     `It moves mail to a folder or adds a label, and ${productName()} cannot do that in this mailbox.`,
+  // Task 6997: a push goes only to the owner of a mailbox.
+  notify_not_own_mailbox: () =>
+    "It sends you a notification, and that works only in a mailbox of your own.",
   // P1-b: the dialog read the target and sent the name in `skip_names`.
   already_in_target: () => "This mailbox has a rule with this name already, or a copy of it.",
 };

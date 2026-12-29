@@ -6,10 +6,12 @@
 2026-12-17 tests/unit/test_aroh_edge_connector.py
 2026-12-23 tests/unit/test_aroh_metorite_parity.py
 2026-12-22 tests/unit/test_aroh_my_day_followups.py
+2026-12-24 tests/unit/test_board_index.py
 2026-12-24 tests/unit/test_brand_in_app.py
+2026-12-25 tests/unit/test_brand_layer.py
 2026-12-17 tests/unit/test_calendar_invite_sender_auth.py
-2026-12-22 tests/unit/test_calendar_sync_tasks.py
-2026-12-22 tests/unit/test_data_query_r8.py
+2026-12-24 tests/unit/test_chat_thread_tools.py
+2026-12-24 tests/unit/test_company_search_vector_read_r8.py
 2026-12-24 tests/unit/test_deploy_pipeline.py
 2026-12-23 tests/unit/test_email_duplicates.py
 2026-12-23 tests/unit/test_find_related.py
@@ -25,9 +27,10 @@
 2026-12-23 tests/unit/test_mcp_servers_org_scope.py
 2026-12-23 tests/unit/test_number_check.py
 2026-12-22 tests/unit/test_operator_org_alias.py
+2026-12-24 tests/unit/test_order_nulls_last.py
 2026-12-23 tests/unit/test_org_admin_more_tools.py
-2026-12-23 tests/unit/test_r8_files_build_their_schema.py
-2026-12-17 tests/unit/test_read_hold_sites.py
+2026-12-24 tests/unit/test_r8_files_build_their_schema.py
+2026-12-24 tests/unit/test_read_hold_sites.py
 2026-12-23 tests/unit/test_read_tool_paging.py
 2026-12-23 tests/unit/test_sort_fence_lists.py
 2026-12-21 tests/unit/test_steer_user_turn.py
@@ -40,5 +43,6 @@
 2026-12-23 tests/unit/test_studio_route_gate_scan.py
 2026-12-24 tests/unit/test_studio_sensitivity.py
 2026-12-23 tests/unit/test_studio_skill_share.py
+2026-12-24 tests/unit/test_studio_workflow_write_tools.py
 2026-12-23 tests/unit/test_subagent_worker.py
 2026-12-23 tests/unit/test_team_channel_audience.py

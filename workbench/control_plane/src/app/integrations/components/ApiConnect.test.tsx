@@ -12,11 +12,13 @@ import {
   SALESFORCE_STEPS,
   parseBooksStatus,
   parseSalesforceStatus,
+  pickCopy,
   pickErrorText,
   pickIsOver,
   startErrorText,
   type ResultCard,
 } from "../lib/apiConnect";
+import { connectionAct, type Attention } from "../lib/connectionActs";
 import {
   ApiConnectorRow,
   BooksPickBody,
@@ -28,6 +30,7 @@ import {
 } from "./ApiConnect";
 
 const noop = () => {};
+const act = (attention: Attention, exists = true) => connectionAct({ attention }, "Zoho Books", exists)!;
 const books = connector(BOOKS_PROVIDER)!;
 const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el);
 
@@ -47,50 +50,29 @@ const CARD: ResultCard = {
 
 describe("the row of a T1 API", () => {
   it("shows Connect and no state chip before a connect", () => {
-    const out = html(createElement(ApiConnectorRow, { connector: books, state: "not_connected", onConnect: noop }));
+    const out = html(createElement(ApiConnectorRow, { connector: books, act: act("none", false), onConnect: noop }));
     expect(out).toContain("Zoho Books");
     expect(out).toContain(books.unlocks);
-    expect(out).toContain('data-api-connect="not_connected"');
+    expect(out).toContain('data-api-connect="connect"');
     expect(out).toContain(">Connect<");
     expect(out).not.toContain("Connected");
   });
 
   it("says no later-release line for Zoho Books, which the chat reads since 2026-12-05 (task 5230)", () => {
-    const out = html(createElement(ApiConnectorRow, { connector: books, state: "not_connected", onConnect: noop }));
+    const out = html(createElement(ApiConnectorRow, { connector: books, act: act("none", false), onConnect: noop }));
     expect(out).not.toContain("data-chat-later");
     expect(out).not.toContain("cannot read Zoho Books");
   });
 
-  it("shows Connected only for the connected row, with Reconnect", () => {
-    const out = html(createElement(ApiConnectorRow, { connector: books, state: "connected", onConnect: noop }));
+  it("shows Connected only for the connected row, with Manage", () => {
+    const out = html(createElement(ApiConnectorRow, { connector: books, act: act("none"), onConnect: noop }));
     expect(out).toContain("Connected");
-    expect(out).toContain("Reconnect");
-  });
-
-  it("names the new approval on a row whose template gained ops (API-10a)", () => {
-    const body = (changed: boolean) =>
-      html(
-        createElement(ConnectApiBody, {
-          apis: [books],
-          status: parseBooksStatus({ connected: true, status: "connected", operations_changed: changed }),
-          busyId: null,
-          error: null,
-          onConnect: noop,
-          onCustom: noop,
-        }),
-      );
-    const out = body(true);
-    expect(out).toContain("data-approve-again");
-    expect(out).toContain("Zoho Books has new reads. Connect again to approve them.");
-    expect(out).not.toContain("no read works");
-    expect(out).toContain('data-api-connect="needs_reconnect"');
-    expect(out).toContain("Connect again");
-    expect(body(false)).not.toContain("data-approve-again");
+    expect(out).toContain(">Manage<");
   });
 
   it("shows the error of a refused start next to the row", () => {
     const out = html(
-      createElement(ApiConnectorRow, { connector: books, state: "not_connected", error: "Zoho Books is not on.", onConnect: noop }),
+      createElement(ApiConnectorRow, { connector: books, act: act("none", false), error: "Zoho Books is not on.", onConnect: noop }),
     );
     expect(out).toContain('role="alert"');
     expect(out).toContain("Zoho Books is not on.");
@@ -102,10 +84,11 @@ describe("Connect an API", () => {
     const out = html(
       createElement(ConnectApiBody, {
         apis: [books],
-        status: parseBooksStatus({ connected: true, status: "connected" }),
+        status: parseBooksStatus({ connected: true, status: "connected", attention: "none" }),
         busyId: null,
         error: null,
         onConnect: noop,
+        onManage: noop,
         onCustom: noop,
       }),
     );
@@ -116,9 +99,9 @@ describe("Connect an API", () => {
 
   it("draws a status of null (no flag, or no right) as not connected", () => {
     const out = html(
-      createElement(ConnectApiBody, { apis: [books], status: null, busyId: null, error: null, onConnect: noop, onCustom: noop }),
+      createElement(ConnectApiBody, { apis: [books], status: null, busyId: null, error: null, onConnect: noop, onManage: noop, onCustom: noop }),
     );
-    expect(out).toContain('data-api-connect="not_connected"');
+    expect(out).toContain('data-api-connect="connect"');
     expect(out).not.toContain("Connected");
   });
 });
@@ -128,10 +111,36 @@ describe("the pick sheet", () => {
     { id: "60001", name: "Acme India" },
     { id: "60002", name: "Acme Global" },
   ];
+  const copy = pickCopy({ choices, previous_organization_id: null, attention: "none" });
+
+  it("marks the organization that the connection holds, and no other one (FLOW-4)", () => {
+    const sheet = (attention: Attention, previous: string | null, over = false) =>
+      html(
+        createElement(BooksPickBody, {
+          choices, copy: pickCopy({ choices, previous_organization_id: previous, attention }),
+          pickingId: null, error: null, over, onPick: noop, onStartAgain: noop,
+        }),
+      );
+    const rowOf = (out: string, id: string) => out.split("data-books-choice=").find((p) => p.startsWith(`"${id}"`))!;
+    const live = sheet("none", "60002");
+    expect(rowOf(live, "60002")).toContain("In use now");
+    expect(rowOf(live, "60001")).not.toContain("In use now");
+    expect(live).not.toContain("data-books-previous");
+    expect(sheet("reconnect", "60002")).toContain("Used before");
+    // The old one is not in this account: no mark, and a note with its id.
+    const gone = sheet("reconnect", "70009");
+    expect(gone).toContain("data-books-previous");
+    expect(gone).toContain("ID 70009");
+    expect(gone).not.toContain("Used before");
+    // A refused pick ends the pick, so the note with the old step goes.
+    expect(sheet("reconnect", "70009", true)).not.toContain("data-books-previous");
+    // The flag is off: the sheet of today.
+    expect(sheet("none", null)).not.toMatch(/In use now|Used before|data-books-previous/);
+  });
 
   it("lists each organization with one button, and saves nothing by itself", () => {
     const out = html(
-      createElement(BooksPickBody, { choices, pickingId: null, error: null, over: false, onPick: noop, onStartAgain: noop }),
+      createElement(BooksPickBody, { choices, copy, pickingId: null, error: null, over: false, onPick: noop, onStartAgain: noop }),
     );
     expect(out).toContain("2 Zoho Books organizations");
     expect(out).toContain("Acme India");
@@ -144,6 +153,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: pickErrorText("test_read_failed"),
         over: pickIsOver("test_read_failed"),
@@ -166,6 +176,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: pickErrorText("invalid_pick"),
         over: true,
@@ -183,6 +194,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: "This choice expired or belongs to another session. Connect Zoho Books again.",
         over: true,
@@ -239,6 +251,7 @@ describe("Salesforce in Connect an API", () => {
         busyId: null,
         error: null,
         onConnect: noop,
+        onManage: noop,
         onCustom: noop,
       }),
     );
@@ -256,8 +269,8 @@ describe("Salesforce in Connect an API", () => {
   });
 
   it("marks a connected Salesforce row", () => {
-    const out = body(parseSalesforceStatus({ connected: true, status: "connected" }));
-    expect(out).toContain("Reconnect");
+    const out = body(parseSalesforceStatus({ connected: true, status: "connected", attention: "none" }));
+    expect(out).toContain(">Manage<");
   });
 
   const form = (over: Partial<Parameters<typeof SalesforceConnectForm>[0]> = {}) =>
@@ -308,6 +321,7 @@ describe("the intro of Connect an API (API-11 review)", () => {
         busyId: null,
         error: null,
         onConnect: noop,
+        onManage: noop,
         onCustom: noop,
       }),
     );
@@ -339,6 +353,7 @@ describe("the start error of Connect an API", () => {
         error: zohoError,
         ...(errorFor ? { errorFor } : {}),
         onConnect: noop,
+        onManage: noop,
         onCustom: noop,
       }),
     );

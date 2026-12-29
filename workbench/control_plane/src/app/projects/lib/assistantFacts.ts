@@ -35,7 +35,7 @@ const MY_TASKS_APP = "my-tasks";
  */
 export const MY_TASKS_FACT =
   "They are on their My tasks roll-up (everything assigned to them), not a project. " +
-  "Creating a task here goes to their task inbox unless they name a project.";
+  "Creating a task here goes to To sort, their task inbox, unless they name a project.";
 
 export function projectsAssistantFacts(input: Omit<PersonaInput, "today" | "timezone"> & {
   /** The Projects destination open instead of a canvas: Reports or Settings. */

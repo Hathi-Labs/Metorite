@@ -104,6 +104,7 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "spare-parts": {"code"},
     "shipments": {"code"},
     "visits": {"code"},
+    "surveys": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -215,7 +216,7 @@ OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
 NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting",
-           "spare-parts", "shipments", "visits")
+           "spare-parts", "shipments", "visits", "surveys")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -363,8 +364,11 @@ _NO_LOOK = re.compile(
 
 def test_the_reference_apps_are_the_folders_and_come_first() -> None:
     folders = {p.name.replace("_", "-") for p in DIR.iterdir()
-               if p.is_dir() and p.name not in ("store", "__pycache__")}
+               if p.is_dir() and p.name not in ("store", "_checks", "__pycache__")}
     assert folders == reg.CODE_TEMPLATE_IDS
+    # `_checks/<id>/` holds the tests that would take the room of an app. No install takes them.
+    checks = {p.name.replace("_", "-") for p in (DIR / "_checks").iterdir() if p.is_dir()}
+    assert checks and checks <= reg.CODE_TEMPLATE_IDS
     assert set(IDS) >= reg.CODE_TEMPLATE_IDS
     # The gallery shows the reference apps before the block templates.
     assert set(IDS[:len(CODE_IDS)]) == reg.CODE_TEMPLATE_IDS
@@ -466,7 +470,7 @@ def test_the_back_field_of_each_lines_relation_is_hot() -> None:
                 if field.get("lines"):
                     seen.add(tid)
                     assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
-    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts", "visits"}
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts", "surveys", "visits"}
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
@@ -537,7 +541,7 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
 def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
     assert reg.REPLACED_BY == {"purchase-requests": "purchasing", "expense-claims": "expenses", "support-desk": "helpdesk",
                                "hiring": "recruiting", "spares": "spare-parts", "shipment-tracker": "shipments",
-                               "field-visits": "visits"}
+                               "field-visits": "visits", "site-survey": "surveys"}
     for old, new in reg.REPLACED_BY.items():
         assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
         assert new in reg.CODE_TEMPLATE_IDS, new
@@ -559,4 +563,5 @@ def test_a_code_first_org_gets_the_reference_app_in_place_of_the_block_template(
         assert not packages._template_listed(new, None) and packages._template_listed(old, None)
         # The publish of a package made from the block template stays open for both orgs.
         assert packages._template_served(old, "acme") and packages._template_served(old, "globex")
-    assert packages._template_listed("site-survey", "acme")
+    # Each block template has its reference app now. Only the listing of the Operations apps has none.
+    assert set(reg.REPLACED_BY) | set(reg.CODE_TEMPLATE_IDS) | set(reg.OPS_TEMPLATE_IDS) == set(IDS)

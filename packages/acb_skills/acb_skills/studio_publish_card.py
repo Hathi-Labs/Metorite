@@ -36,7 +36,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from acb_common.studio_consent import consent, widens
-from acb_common.studio_sensitivity import Levels
+from acb_common.studio_sensitivity import (
+    NO_ROLE_LOSES,
+    Levels,
+    closed_objects,
+    raw_levels,
+    with_levels,
+)
 
 from acb_skills.hidden_text import strip_hidden
 
@@ -539,9 +545,16 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
     m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to the role `([^`]*)`\.", line)
     if m:
         return f"The role {_plain(m.group(3))} can now read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` in the AI chat of (?:the role `([^`]*)`|a member with more than one role)\.", line)
+    if m:
+        who = f"the role {_plain(m.group(3))}" if m.group(3) else "a member with more than one role"
+        return f"In the AI chat, {who} can now read the sensitive field {_field(m, names)} too"
     m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to every member who reaches the app\.", line)
     if m:
         return f"Every member who reaches the app can read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Lets the role `([^`]*)` change the records of `([^`]*)`\.", line)
+    if m:
+        return f"The role {_plain(m.group(1))} can now change the records of {names.of('table', m.group(2))}"
     m = re.fullmatch(r"Lowers the level of the field `([^`.]*)\.([^`]*)` from (\w+) to (\w+)\.", line)
     if m:
         return f"The field {_field(m, names)} is less protected: it goes from {m.group(3)} to {m.group(4)}"
@@ -665,6 +678,10 @@ def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mappi
     wide = _Widened(before, new, names, workflows, levels)
     code = code_rows(old_files, new_files, names)
     data = _data_rows(ch, names, wide.tables)
+    # SHARE-2c-2c. A loss is no line of ``widens``. It is a row that no count hides, so the member reads it.
+    was = with_levels(before, levels or {})
+    data = [_row(f"{names.of('table', t)}: {NO_ROLE_LOSES}", reach=True)
+            for t in closed_objects(was, with_levels(new, raw_levels(was)))] + data
     rows: dict[str, list[dict[str, Any]]] = {
         "code": code,
         "pages": _page_rows(ch, names, _new_screen_views(new, code, names)),

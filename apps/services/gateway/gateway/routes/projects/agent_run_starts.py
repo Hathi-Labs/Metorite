@@ -93,16 +93,34 @@ machine, the Foreman reports a dead job as ``ended`` with the result ``lost``.
     GET  /projects/agent-seats/{connection_id}/lost-jobs   the jobs to start again
     POST /projects/agent-seats/{connection_id}/lost-jobs   one press starts them
 
+FORGE-10b: the press names the runs that the person saw, and it starts no other
+one. A job with no sign of life for :data:`RECOVER_MAX_AGE_DAYS` days is too old.
+
 The press makes each new run through :func:`start_answer_run` too, with the
 seat, the CLI and the kind of the old order and the reason ``restarted``.
 Fence: ``tests/unit/test_forge_recover_r8.py``.
+
+**One press gets the job of a silent machine out (FORGE-4c-1, task 6139,
+§14.2).** A person answered, and the machine of the agent is silent, so no
+agent reads the answer.
+
+    GET  /projects/agent-seats/silent-jobs              the silent jobs of the caller
+    POST /projects/agent-runs/{run_id}/restart-silent   one press starts one again
+
+:func:`declare_order_lost` is the ONE place where Metorite stores ``lost`` by
+itself, and only this press calls it. Then :func:`start_answer_run` makes the
+new run in the same transaction. No code acts on silence with no press.
+Fences: ``tests/unit/test_forge_silent_r8.py`` and
+``tests/unit/test_forge_silent_writer.py``.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Annotated, Any
+from uuid import UUID
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
@@ -130,7 +148,11 @@ from gateway.routes.projects.core import (
     resolve_visibility_for,
     router,
 )
-from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES, task_closed_sql
+from gateway.routes.projects.filters import (
+    AGENT_RUN_OPEN_STATUSES,
+    BOUND_ORG_SQL,
+    task_closed_sql,
+)
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
     FIX_NEEDS_PINNED_CONNECTION,
@@ -471,6 +493,46 @@ _CHILD_PROJECTS_SQL = (
 )
 
 
+#: FORGE-8c (§11.4). Each box connection that claimed an order of each seat,
+#: for the one row of a machine. A machine can hold more than one agent token,
+#: such as an old one that nobody revoked.
+#: ⚠️ FORGE-8e (task 6999): it never reads ``r.connection_id``. Each agent
+#: write moves that column (``agent_runs._move_run``), so one write from
+#: another machine of the member hid that machine for 30 days. The claim sets
+#: the stamp ``client_via`` (``agent_runs.take_seat_run``), and no later write
+#: moves it. The last 8 characters of a box stamp are the start of the
+#: connection id (``agent_oauth._box_stamp``), so a new box name keeps the pair.
+#: ``pm_agent_runs_member`` (organization, member, created_at) serves it.
+_SEAT_AGENTS_SQL = (
+    "SELECT DISTINCT CAST(s.seat_connection_id AS text) AS seat,"
+    "       CAST(b.id AS text) AS agent"
+    "  FROM pm_agent_runs r JOIN pm_agent_run_starts s ON s.run_id = r.id"
+    "  JOIN unnest(CAST(:boxes AS uuid[])) AS b(id)"
+    "    ON right(r.client_via, 8) = left(CAST(b.id AS text), 8)"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND s.member_email = :me"
+    "   AND r.created_at >= :since AND r.task_id IS NOT NULL"
+    "   AND s.seat_connection_id = ANY(CAST(:seats AS uuid[]))"
+    "   AND starts_with(r.client_via, :box_stamp)"
+)
+
+
+async def seat_agents(
+    me: str, seats: list[str], boxes: list[str], since: Any,
+) -> dict[str, frozenset[str]]:
+    """FORGE-8c. For each of *seats*, those of *boxes* that claimed an order
+    of it on a run made since *since*. *me* is the member of the session.
+    Display data only: it hides a second row, and it opens nothing."""
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
+            "me": me.strip().lower(), "seats": seats, "boxes": boxes,
+            "since": since, "box_stamp": agent_oauth.BOX_STAMP_PREFIX})).fetchall()
+    found: dict[str, set[str]] = {}
+    for row in rows:
+        found.setdefault(row.seat, set()).add(row.agent)
+    return {seat: frozenset(agents) for seat, agents in found.items()}
+
+
 def one_starter_clause(user: UserContext) -> str | None:
     """FORGE-5 (§4.9). :data:`ONE_STARTER_SQL` while ``FORGE_ORGS`` holds the
     org of the session, else ``None``, and the list is as before."""
@@ -617,9 +679,10 @@ _STALE_WAITING_SQL = (
     f" AND ({_STATE_SQL}) = 'cancelled'"
 )
 
-#: The writer of one answer of the run. A withdraw reads it.
+#: The writer of one answer of the run, and its age. A withdraw reads it.
 _ANSWER_WRITER_SQL = (
-    "SELECT a.actor, a.actor_via FROM pm_agent_run_activities a"
+    "SELECT a.actor, a.actor_via, a.created_at,"
+    " EXTRACT(EPOCH FROM now() - a.created_at) AS age_s FROM pm_agent_run_activities a"
     " WHERE a.id = CAST(:aid AS uuid) AND a.run_id = CAST(:rid AS uuid)"
 )
 
@@ -763,8 +826,20 @@ class _NoNewRun(Exception):
     """Rolls the savepoint of :func:`start_answer_run` back."""
 
 
+@dataclass(frozen=True)
+class _Target:
+    """FORGE-4c. Where a press sends the new run of a silent job: the *seat*,
+    the CLI (``None``: the machine picks one), and the fixed system *line* on
+    the old run. The caller checked the seat."""
+
+    seat: str
+    agent: str | None
+    line: str
+
+
 async def start_answer_run(db: Any, run_id: str, *, member: str,
-                           lost_at: str | None = None) -> str | None:
+                           lost_at: str | None = None,
+                           to: _Target | None = None) -> str | None:
     """FORGE-6b (§4.9 item 2, §14.2 FORGE-6b). The ONE maker of the new run
     of an answer. The id of the new run, or ``None`` when it makes nothing.
 
@@ -791,7 +866,12 @@ async def start_answer_run(db: Any, run_id: str, *, member: str,
     seat of the press. After the lock, :data:`_LOST_ONE_SQL` tests again that
     the job is still a lost one of that seat and *member*. The new order
     keeps the kind of the old one and has the reason :data:`RESTARTED`, and
-    the line on the old run is :data:`RESTARTED_TEXT`."""
+    the line on the old run is :data:`RESTARTED_TEXT`.
+
+    FORGE-4c. The press on a silent machine is the fourth caller, after
+    :func:`declare_order_lost` in the same transaction. *to* then gives the
+    seat, the CLI and the line, in place of those of the newest order. All
+    the rest is the rule of an answer."""
     what = "answer" if lost_at is None else "restart"
     await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": run_id})
     run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
@@ -807,7 +887,7 @@ async def start_answer_run(db: Any, run_id: str, *, member: str,
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": run_id})).fetchone()
     if last is None or last.state != ORDER_ENDED or last.seat_connection_id is None:
         return None
-    seat = str(last.seat_connection_id)
+    seat = str(last.seat_connection_id) if to is None else to.seat
     # The seat, live and of the run's member, read as the member start reads
     # it. A revoked or an expired seat gives no row.
     conn, via = await agent_runs.member_connection_stamp(db, seat, run.member_email)
@@ -818,11 +898,12 @@ async def start_answer_run(db: Any, run_id: str, *, member: str,
         kind, reason, line = last.kind, RESTARTED, RESTARTED_TEXT
     else:
         kind = KIND_FIX if last.kind == KIND_FIX else KIND_ANSWER
-        reason, line = None, ANSWER_MOVED_TEXT
+        reason, line = None, ANSWER_MOVED_TEXT if to is None else to.line
     try:
         async with agent_runs._savepoint(db):
-            made = await _hand_over(db, run, seat=seat, via=via, agent=last.agent, kind=kind,
-                                    reason=reason, line=line)
+            made = await _hand_over(db, run, seat=seat, via=via,
+                                    agent=last.agent if to is None else to.agent,
+                                    kind=kind, reason=reason, line=line)
     except _NoNewRun:
         _log.info(f"forge.{what}_run_skipped", run_id=run_id, reason="task_held")
         return None
@@ -854,33 +935,36 @@ async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | Non
     return new
 
 
-async def _answer_after_end(db: Any, run_id: str) -> None:
-    """FORGE-6b (§4.9 item 3). The Foreman reported ``ended`` on an order of
-    the LOCKED run *run_id*. When the live answer of the run is unread
-    (``agent_runs._live_unread``) and the run's member wrote it with no
-    client, the answer starts a new run (:func:`start_answer_run`).
+async def _unread_answer(db: Any, run: Any) -> Any | None:
+    """The row of :data:`_ANSWER_WRITER_SQL` of the live answer of *run*, when
+    a person wrote it with no client and no agent read it. Else ``None``. The
+    ONE test, for the report ``ended`` (FORGE-6b) and for a silent machine
+    (FORGE-4c). The caller tests that the writer is the member of the run.
 
     "Unread" needs no flag: no activity of an agent (a row with
     ``actor_via``) follows the answer on the run (:data:`_AGENT_AFTER_SQL`).
     The SW-43 stamp ``read_at`` exists only while
     ``AGENT_ANSWER_CHANGE_ENABLED`` is on. When it is present, it counts as a
-    read too. :func:`start_answer_run` holds every other vet."""
-    run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
-        "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
-    if run is None:
-        return
+    read too."""
     live = await agent_runs._live_unread(db, run)
     if live is None:
-        return
-    acted = (await db.execute(text(_AGENT_AFTER_SQL),
-                              {"aid": str(live.id), "rid": run_id})).scalar()
-    if acted:
-        return
-    writer = (await db.execute(text(_ANSWER_WRITER_SQL),
-                               {"aid": str(live.id), "rid": run_id})).fetchone()
-    if writer is None or writer.actor_via is not None:
-        return
-    await start_answer_run(db, run_id, member=str(writer.actor))
+        return None
+    binds = {"aid": str(live.id), "rid": str(run.id)}
+    if (await db.execute(text(_AGENT_AFTER_SQL), binds)).scalar():
+        return None
+    writer = (await db.execute(text(_ANSWER_WRITER_SQL), binds)).fetchone()
+    return None if writer is None or writer.actor_via is not None else writer
+
+
+async def _answer_after_end(db: Any, run_id: str) -> None:
+    """FORGE-6b (§4.9 item 3). The Foreman reported ``ended`` on an order of
+    the LOCKED run *run_id*. An unread answer (:func:`_unread_answer`) then
+    starts a new run. :func:`start_answer_run` holds every other vet."""
+    run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
+        "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
+    answer = None if run is None else await _unread_answer(db, run)
+    if answer is not None:
+        await start_answer_run(db, run_id, member=str(answer.actor))
 
 
 # ── The routes ──────────────────────────────────────────────────────────────
@@ -1305,7 +1389,7 @@ async def sync_orders(
 RESTARTED = "restarted"
 #: The fixed system line on the old run of a recover press (§14.2 C7).
 RESTARTED_TEXT = branded(
-    "The agent stopped when its machine restarted. A new run goes on with this work."
+    "The agent stopped before it finished. A new run goes on with this work."
     " Metorite closed this run.")
 #: The result of a job whose process is gone after a restart (§4.10). Only the
 #: Foreman reports it. Silence of a machine is never this word.
@@ -1316,28 +1400,57 @@ RECOVER_RUN_STATUSES: tuple[str, ...] = tuple(
     s for s in ANSWER_RUN_STATUSES if s != "awaiting")
 #: The most jobs of one read or one press: the most jobs of one report (§4.2).
 RECOVER_MAX = 64
+#: The age limit of a lost job (FORGE-10b, §14.2 C10). The age counts from the
+#: last sign of life: the last act of an agent on the run, else the order.
+#: ``ended_at`` is the time of the report, so a machine that was off for a month
+#: reports an old job with a new ``ended_at``.
+RECOVER_MAX_AGE_DAYS = 7
 
 _RECOVER_STATUSES_SQL = ", ".join(f"'{s}'" for s in RECOVER_RUN_STATUSES)
+
+#: The order *s* is the newest of its run: the order of :data:`_LAST_ORDER_SQL`.
+_NEWEST_SQL = (
+    "NOT EXISTS (SELECT 1 FROM pm_agent_run_starts n WHERE n.run_id = s.run_id"
+    "        AND (n.made_at > s.made_at OR (n.made_at = s.made_at AND n.id < s.id)))"
+)
 
 #: The ONE rule of a lost job (§14.2 C3 and C4), for the read and for the test
 #: under the lock. The order *s* is the newest of its run (the order of
 #: :data:`_LAST_ORDER_SQL`), of this seat and member, and stored ``ended`` with
 #: the result ``lost``. The run is of the member, and its status is in
 #: :data:`RECOVER_RUN_STATUSES`. No agent acted on it after the end, and its
-#: task is not closed (the rule of Resume).
+#: task is not closed (the rule of Resume). It is not older than
+#: :data:`RECOVER_MAX_AGE_DAYS`. ``GREATEST`` leaves a null out.
 _LOST_SQL = (
-    "SELECT s.id, s.run_id, s.task_id, s.agent, s.kind, s.ended_at"
+    "SELECT s.id, s.run_id, s.task_id, s.agent, s.kind, s.ended_at,"
+    "       t.title, t.task_number"
     "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    "  JOIN pm_tasks t ON t.id = r.task_id"
     f" WHERE {_MINE_SQL} AND s.state = '{ORDER_ENDED}' AND s.result = '{RESULT_LOST}'"
     "   AND r.task_id IS NOT NULL AND lower(r.member_email) = s.member_email"
     f"  AND r.status IN ({_RECOVER_STATUSES_SQL})"
     "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at)"
+    "   AND GREATEST(s.made_at, r.last_agent_activity_at)"
+    f"      > now() - interval '{RECOVER_MAX_AGE_DAYS} days'"
     f"  AND NOT {task_closed_sql('r')}"
-    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_starts n WHERE n.run_id = s.run_id"
-    "        AND (n.made_at > s.made_at OR (n.made_at = s.made_at AND n.id < s.id)))"
+    f"  AND {_NEWEST_SQL}"
 )
 _LOST_JOBS_SQL = f"{_LOST_SQL} ORDER BY s.run_id LIMIT {TAKE_READ_MAX}"
 _LOST_ONE_SQL = f"{_LOST_SQL} AND s.run_id = CAST(:rid AS uuid)"
+#: The lost jobs among the runs that the press names (§14.2 C9).
+_LOST_NAMED_SQL = (f"{_LOST_SQL} AND s.run_id = ANY(CAST(:rids AS uuid[]))"
+                   f" ORDER BY s.run_id LIMIT {RECOVER_MAX}")
+
+
+class RestartLostIn(BaseModel):
+    """``POST /projects/agent-seats/{id}/lost-jobs`` (FORGE-10b, §14.2 C9). The
+    member and the tenant never come from this body (R5). A run id opens
+    nothing: the press starts it only when the read of the seat would list it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The runs that the person saw. The press starts no other one.
+    run_ids: Annotated[list[UUID], Field(min_length=1, max_length=RECOVER_MAX)]
 
 
 async def _recover_seat(db: Any, user: UserContext, seat: str) -> str:
@@ -1351,12 +1464,18 @@ async def _recover_seat(db: Any, user: UserContext, seat: str) -> str:
     return me
 
 
-async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str) -> list[Any]:
+async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str,
+                     named: list[UUID] | None = None) -> list[Any]:
     """At most :data:`RECOVER_MAX` lost jobs of *seat*, in the order of the run
-    ids. Each task passes the visibility of the person, and its project is not
-    archived (``forge_checks.member_sees_project``)."""
+    ids. With *named*, only those among these runs. Each task passes the
+    visibility of the person, and its project is not archived
+    (``forge_checks.member_sees_project``)."""
     out: list[Any] = []
-    for row in (await db.execute(text(_LOST_JOBS_SQL), {"seat": seat, "me": me})).fetchall():
+    binds: dict[str, Any] = {"seat": seat, "me": me}
+    if named is not None:
+        binds["rids"] = [str(n) for n in named]
+    sql = _LOST_JOBS_SQL if named is None else _LOST_NAMED_SQL
+    for row in (await db.execute(text(sql), binds)).fetchall():
         if len(out) >= RECOVER_MAX:
             break
         if await member_sees_project(db, vis, str(row.task_id)) is not None:
@@ -1368,8 +1487,9 @@ async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str) -> list[Any]:
 async def list_lost_jobs(
     connection_id: str, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The jobs that ended when the machine of an own seat restarted, and that
-    one press starts again (FORGE-10a). It writes nothing.
+    """The agents of an own seat that stopped before they finished, and that one
+    press starts again (FORGE-10a). It writes nothing. A person must see what
+    they start, so each row names its task (FORGE-10b).
 
     404 with the flag off. 403 ``member_only`` for a signed agent, and
     ``not_your_machine`` for a seat that is not a live seat of the caller.
@@ -1384,14 +1504,19 @@ async def list_lost_jobs(
     return {"jobs": [{
         "start_id": str(r.id), "run_id": str(r.run_id), "task_id": str(r.task_id),
         "agent": r.agent, "kind": r.kind, "ended_at": _iso(r.ended_at),
+        "title": r.title, "task_number": r.task_number,
     } for r in rows]}
 
 
 @router.post("/agent-seats/{connection_id}/lost-jobs", dependencies=_GATES)
 async def restart_lost_jobs(
-    connection_id: str, user: UserContext = Depends(get_current_user),
+    connection_id: str, body: RestartLostIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """One press starts each lost job of an own seat again (FORGE-10a).
+    """One press starts the lost jobs that the person saw again (FORGE-10a).
+
+    ``run_ids`` names them (FORGE-10b). A job that got lost after the person
+    looked stays, and ``left`` counts it. A named run that is not a lost job of
+    this seat gets nothing, and the answer does not name it.
 
     :func:`start_answer_run` makes each new run and its order. It locks the
     run first and tests the job again, so a second press at the same moment
@@ -1410,10 +1535,234 @@ async def restart_lost_jobs(
     async with _tenant_session() as db:
         me = await _recover_seat(db, user, seat)
         vis = await resolve_visibility(db, user)
-        for row in await _lost_jobs(db, vis, seat=seat, me=me):
+        for row in await _lost_jobs(db, vis, seat=seat, me=me, named=body.run_ids):
             new = await start_answer_run(db, str(row.run_id), member=me, lost_at=seat)
             order = await order_of_run(db, new, on=True) if new is not None else None
             if order is not None:
                 made.append(order)
         left = len(await _lost_jobs(db, vis, seat=seat, me=me))
     return {"starts": made, "left": left}
+
+
+# ── One press gets the job of a silent machine out (FORGE-4c, task 6139) ────
+
+#: The age of an answer, in seconds, before the press is offered. It is the
+#: time after which a machine is silent, so a live agent had its chance to read.
+SILENT_ANSWER_AGE_S = agent_oauth.BOX_OFFLINE_AFTER_S
+#: The fixed system line on the old run. With it, a reader tells a ``lost`` of
+#: a person from a ``lost`` that a Foreman reported.
+DECLARED_LOST_TEXT = branded(
+    "A person said that this agent is gone, because its machine was silent."
+    " The answer went to a new run. Metorite closed this run.")
+
+NOT_SILENT_JOB = "not_silent_job"
+NOT_SILENT_JOB_TEXT = (
+    "This agent cannot start again from here now. Its machine or its run changed."
+    " Read the task again.")
+NOT_YOUR_RUN = "not_your_run"
+NOT_YOUR_RUN_TEXT = "Only the person of this agent starts it again."
+MACHINE_SILENT = "machine_silent"
+MACHINE_SILENT_TEXT = "This machine does not answer now. Pick another one."
+NO_FOLDER = "no_folder"
+NO_FOLDER_TEXT = "This machine has no folder for the project of the task."
+
+#: The stored states of an order *s* whose process nobody can hear: it runs, or
+#: its lease ended with no word. Never the derived state: a read makes
+#: ``cancelled`` from the age, and that proves nothing about a process.
+_UNHEARD_SQL = "(s.state = 'running' OR (s.state = 'taken' AND s.lease_until <= now()))"
+
+#: The part of the rule of a silent job that is in the rows of the job, for the
+#: read and for the test under the locks. The rest is in :func:`_silent_jobs`.
+#: ⚠️ It never reads ``r.connection_id``: a claim moves that column from the
+#: seat to the connection of the agent (``agent_runs.take_seat_run``).
+_SILENT_SQL = (
+    "SELECT CAST(s.id AS text) AS order_id, CAST(s.run_id AS text) AS run_id,"
+    "       CAST(s.task_id AS text) AS task_id,"
+    "       CAST(s.seat_connection_id AS text) AS seat, s.agent, t.title, t.task_number"
+    "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    "  JOIN pm_tasks t ON t.id = r.task_id"
+    " WHERE s.member_email = :me AND lower(r.member_email) = s.member_email"
+    f"  AND s.seat_connection_id IS NOT NULL AND {_UNHEARD_SQL}"
+    f"  AND r.task_id IS NOT NULL AND r.status IN ({_RECOVER_STATUSES_SQL})"
+    f"  AND NOT {task_closed_sql('r')}"
+    f"  AND {_NEWEST_SQL}"
+)
+_SILENT_JOBS_SQL = f"{_SILENT_SQL} ORDER BY s.made_at DESC, s.id LIMIT {TAKE_READ_MAX}"
+_SILENT_ONE_SQL = f"{_SILENT_SQL} AND s.run_id = CAST(:rid AS uuid)"
+
+#: The lock of the newest order, after the lock of its run. A sync that reports
+#: the job holds this row, and its machine record committed before. So the
+#: press waits here, and its next read sees that the machine is back.
+_LOCK_LAST_ORDER_SQL = (
+    "SELECT s.id FROM pm_agent_run_starts s WHERE s.run_id = CAST(:rid AS uuid)"
+    " ORDER BY s.made_at DESC, s.id LIMIT 1 FOR NO KEY UPDATE"
+)
+
+#: ⚠️ The ONE statement of the gateway that stores ``lost`` by itself (K10).
+#: :data:`_JOB_ENDED_SQL` stores the word of the Foreman.
+_DECLARE_LOST_SQL = (
+    f"UPDATE pm_agent_run_starts AS s SET state = '{ORDER_ENDED}', result = '{RESULT_LOST}',"
+    " ended_at = clock_timestamp(), lease_until = NULL, reason = NULL"
+    " WHERE s.id = CAST(:oid AS uuid) AND s.run_id = CAST(:rid AS uuid)"
+    f"  AND {_UNHEARD_SQL}"
+    " RETURNING s.id"
+)
+
+
+class RestartSilentIn(BaseModel):
+    """``POST /projects/agent-runs/{id}/restart-silent`` (FORGE-4c). The member
+    and the tenant never come from this body (R5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The seat of the new job: a live own seat. It can be the old one.
+    connection_id: str = Field(min_length=1, max_length=64)
+
+
+@dataclass(frozen=True)
+class _SilentJob:
+    """One job that :func:`_silent_jobs` found: its row, its project, the last
+    call of its machine and the time of the answer."""
+
+    row: Any
+    project_id: str
+    last_seen_at: Any
+    answered_at: Any
+
+
+async def _silent_jobs(db: Any, vis: Any, *, me: str,
+                       run_id: str | None = None) -> list[_SilentJob]:
+    """The ONE rule of a silent job (§14.2 FORGE-4c), for the read and for the
+    test of the press under its locks. At most :data:`RECOVER_MAX`, newest
+    first. With *run_id*, that run only. All of these hold:
+
+    * the rows of the job (:data:`_SILENT_SQL`);
+    * the Foreman of the seat of the order is silent (``box_health.seat_facts``);
+    * the member of the run wrote the live answer, no agent read it
+      (:func:`_unread_answer`), and it is :data:`SILENT_ANSWER_AGE_S` old;
+    * the person still sees the task, and its project is not archived."""
+    # The one channel of the machine record (SW-77a). Imported here, because
+    # box_health imports this package.
+    from gateway.routes.box_health import seat_facts
+
+    sql, binds = _SILENT_JOBS_SQL, {"me": me}
+    if run_id is not None:
+        sql, binds = _SILENT_ONE_SQL, {"me": me, "rid": run_id}
+    rows = (await db.execute(text(sql), binds)).fetchall()
+    facts = await seat_facts(db, me, sorted({row.seat for row in rows}))
+    out: list[_SilentJob] = []
+    for row in rows:
+        if len(out) >= RECOVER_MAX:
+            break
+        seat = facts.get(row.seat)
+        if seat is None or not seat.silent:
+            continue
+        run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
+            "rid": row.run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
+        answer = None if run is None else await _unread_answer(db, run)
+        if (answer is None or not _runs_member(run, answer.actor)
+                or answer.age_s < SILENT_ANSWER_AGE_S):
+            continue
+        project = await member_sees_project(db, vis, row.task_id)
+        if project is not None:
+            out.append(_SilentJob(row=row, project_id=project, last_seen_at=seat.seen_at,
+                                  answered_at=answer.created_at))
+    return out
+
+
+async def _silent_target(db: Any, me: str, seat: str, job: _SilentJob) -> _Target:
+    """The target of the press. The caller proved that *seat* is a live own seat
+    (:func:`_recover_seat`). 409 :data:`NO_FOREMAN` when its machine never
+    reported a Foreman. Another seat than the old one must answer now and must
+    have a folder for the project. On the old seat, the order waits for the
+    machine. The CLI stays when the target can run it (:func:`pick_agent`)."""
+    from gateway.routes.box_health import seat_facts
+
+    facts = (await seat_facts(db, me, [seat])).get(seat)
+    if facts is None:
+        raise _refusal(409, NO_FOREMAN, NO_FOREMAN_TEXT)
+    if seat != job.row.seat:
+        if facts.silent:
+            raise _refusal(409, MACHINE_SILENT, MACHINE_SILENT_TEXT)
+        if not any(f.get("project_id") == job.project_id for f in facts.folders):
+            raise _refusal(409, NO_FOLDER, NO_FOLDER_TEXT)
+    wanted = job.row.agent
+    agent = None if wanted is None else pick_agent(wanted, facts.agents)[0]
+    return _Target(seat=seat, agent=agent, line=DECLARED_LOST_TEXT)
+
+
+async def declare_order_lost(db: Any, *, run_id: str, order_id: str) -> bool:
+    """A PERSON declares the job of *order_id* dead: the order goes to ``ended``
+    with the result ``lost``. True when it did.
+
+    ⚠️ The ONE function where Metorite stores ``lost`` by itself, and FORGE-20
+    must call it too (K10). Silence proves no death (§4.10), so only a press of
+    a person calls it. The caller holds the lock of the run, tested the rule
+    under that lock, and starts the new run in the SAME transaction. When no
+    new run starts, the caller raises, so no order reads ``lost`` alone."""
+    return (await db.execute(text(_DECLARE_LOST_SQL), {
+        "oid": order_id, "rid": run_id})).fetchone() is not None
+
+
+@router.get("/agent-seats/silent-jobs", dependencies=_GATES)
+async def list_silent_jobs(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The own agents that a silent machine holds while a saved answer waits,
+    over all seats of the caller (FORGE-4c). It writes nothing, and it holds no
+    text of the answer. 404 with the flag off, and 403 ``member_only`` for a
+    signed agent."""
+    _require_forge(user)
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, MEMBER_ONLY, MEMBER_ONLY_TEXT)
+    async with _tenant_session() as db:
+        jobs = await _silent_jobs(db, await resolve_visibility(db, user), me=_member(user))
+    return {"jobs": [{
+        "run_id": j.row.run_id, "task_id": j.row.task_id, "title": j.row.title,
+        "task_number": j.row.task_number, "seat_connection_id": j.row.seat,
+        "agent": j.row.agent, "last_seen_at": _iso(j.last_seen_at),
+        "answered_at": _iso(j.answered_at),
+    } for j in jobs]}
+
+
+@router.post("/agent-runs/{run_id}/restart-silent", status_code=201, dependencies=_GATES)
+async def restart_silent_job(
+    run_id: str, body: RestartSilentIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One press: the agent of *run_id* is gone, and a new one goes on with the
+    saved answer at the seat *connection_id* (FORGE-4c). 201 with the new order.
+
+    The refusals: 404 with the flag off, and for a run that the caller cannot
+    see. 403 ``member_only`` for a signed agent, ``not_your_run`` for a run of
+    another member, and ``not_your_machine`` for a seat that is not a live seat
+    of the caller. 409 ``not_silent_job`` when the rule does not hold under the
+    locks, and ``no_foreman``, ``machine_silent`` or ``no_folder`` for a bad
+    target.
+
+    The press locks the run and then its newest order, as each other path does.
+    A second press waits, and then the run is ``abandoned``. All writes are in
+    one transaction, and each refusal rolls all of them back."""
+    _require_forge(user)
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, MEMBER_ONLY, MEMBER_ONLY_TEXT)
+    run_id = _parse_uuid(run_id, "Agent run")
+    seat = _parse_uuid(body.connection_id, "Connection")
+    async with _tenant_session() as db:
+        run = await agent_runs._load_visible_run(db, user, run_id)
+        if not _runs_member(run, _member(user)):
+            raise _refusal(403, NOT_YOUR_RUN, NOT_YOUR_RUN_TEXT)
+        me = await _recover_seat(db, user, seat)
+        await _lock_run(db, run_id)
+        await db.execute(text(_LOCK_LAST_ORDER_SQL), {"rid": run_id})
+        found = await _silent_jobs(db, await resolve_visibility(db, user), me=me, run_id=run_id)
+        if not found:
+            raise _refusal(409, NOT_SILENT_JOB, NOT_SILENT_JOB_TEXT)
+        old = found[0].row
+        target = await _silent_target(db, me, seat, found[0])
+        new = None
+        if await declare_order_lost(db, run_id=run_id, order_id=old.order_id):
+            new = await start_answer_run(db, run_id, member=me, to=target)
+        order = await order_of_run(db, new, on=True) if new is not None else None
+        if order is None:
+            raise _refusal(409, NOT_SILENT_JOB, NOT_SILENT_JOB_TEXT)
+    _log.info("forge.silent_job_declared_lost", run_id=run_id, start_id=old.order_id,
+              seat=old.seat, new_run_id=new, new_seat=seat)
+    return order

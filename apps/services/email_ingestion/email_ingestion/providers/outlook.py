@@ -32,6 +32,7 @@ from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
     SAVE_CHUNK,
+    USER_FOLDERS_NAME,
     Attachment,
     BaseEmailProvider,
     DeltaShadowReport,
@@ -291,6 +292,13 @@ _OPTIONAL_SYSTEM_FOLDERS = frozenset({"archive"})
 #: (EM-T6b fix round 1). Graph sends them for throttling and for a short
 #: outage.
 _RETRY_STATUSES = frozenset({429, 503, 504})
+#: The seconds that one read of the folder list can wait for throttled
+#: subtrees. The sync holds the mailbox lock in that time (task 6952).
+_LIST_WAIT_SECS = 60.0
+#: The error of an import that could not list the user folders (task 6952).
+FOLDERS_NOT_LISTED = (
+    "Outlook did not give the full list of your folders. "
+    "Try again in a few minutes.")
 
 
 def _status(exc: BaseException) -> int | None:
@@ -885,6 +893,15 @@ class OutlookProvider(BaseEmailProvider):
         # HTTP status of each ``childFolders`` read that failed twice in the
         # last ``list_folders`` (0 = no HTTP answer, e.g. a network error).
         self._folder_list_failures: list[int] = []
+        # The error of the last failed ``list_folders`` of a sweep.
+        self._folder_list_error: Exception | None = None
+        # The seconds that a throttled subtree can still wait before its
+        # second try. It is 0 outside ``_folders_with_retry``, so the folder
+        # list of a member does not wait.
+        self._list_wait_left = 0.0
+        #: The scheduler sets it after ``CATCH_UP_MAX_MISSES`` loop cycles with
+        #: folders missing. The import then goes on without them (task 6952).
+        self.take_short_folder_list = False
         #: The account id, set by the gateway. It scopes the shared cache.
         self.folder_cache_scope: str | None = None
 
@@ -1148,6 +1165,7 @@ class OutlookProvider(BaseEmailProvider):
                                 self._folder_list_failures.append(
                                     resp.status_code if resp is not None else 0)
                                 raise
+                            await self._wait_in_a_sync(exc)
                     for child in children or []:
                         out.extend(await _descend(child, raw["id"]))
                 except Exception:  # noqa: BLE001
@@ -2150,6 +2168,17 @@ class OutlookProvider(BaseEmailProvider):
         patch = await self._retry_on_412(attempt)
         patch.raise_for_status()
 
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """See the base. ⚠️ Graph gives a moved message a new id, so None can
+        also mean that it moved (:attr:`REKEYS_MESSAGE_IDS`)."""
+        resp = await self._graph_send(
+            "GET", f"/me/messages/{provider_message_id}",
+            params={"$select": "categories"})
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return set(resp.json().get("categories") or [])
+
     # Recurring polls stay shallow (newest pages only) — cheap and enough to
     # catch new mail + recent inbound changes. The one-time deep initial sync
     # pages until the $filter(since) window is exhausted, capped for safety.
@@ -2235,6 +2264,13 @@ class OutlookProvider(BaseEmailProvider):
                 break
             if read >= pages and not short:
                 break
+            if short and read == cap and catch_up is not None:
+                # A named limit (EM-T6i): the older mail of the pause stays
+                # out, because the next cycle has no resume point.
+                logger.warning(
+                    "outlook.catch_up_capped folder=%s count=%d",
+                    folder if folder in SWEEP_SYSTEM_FOLDERS else "user",
+                    len(out))
         return out
 
     async def _user_sweep_folder_list(self) -> tuple[list[tuple[str, str]], bool]:
@@ -2252,9 +2288,11 @@ class OutlookProvider(BaseEmailProvider):
         delta keeps the links of the folders it left out (review round 1
         F2). The sweep reads only the folders, so its result stays the same.
         """
+        self._folder_list_error = None
         try:
-            folders = await self.list_folders()
-        except Exception:
+            folders = await self._folders_with_retry()
+        except Exception as exc:
+            self._folder_list_error = exc
             return [], False
         out: list[tuple[str, str]] = []
         for f in folders:
@@ -2266,10 +2304,62 @@ class OutlookProvider(BaseEmailProvider):
             out.append((f.provider_folder_id, canon))
         return out, not self._folder_list_partial
 
+    async def _wait_in_a_sync(self, exc: BaseException) -> None:
+        """The wait before the second read of a throttled subtree, inside the
+        budget of this list."""
+        if self._list_wait_left > 0 and _status(exc) in _RETRY_STATUSES:
+            wait = min(_retry_after(exc), self._list_wait_left)
+            self._list_wait_left -= wait
+            await asyncio.sleep(wait)
+
+    async def _folders_with_retry(self) -> list[EmailFolder]:
+        """``list_folders``, with the one more try of ``_page_with_retry``."""
+        self._list_wait_left = _LIST_WAIT_SECS
+        try:
+            try:
+                return await self.list_folders()
+            except Exception as exc:
+                if _status(exc) not in _RETRY_STATUSES:
+                    raise
+                await self._wait_in_a_sync(exc)
+            return await self.list_folders()
+        finally:
+            self._list_wait_left = 0.0
+
+    def _folders_missing(self) -> bool:
+        """True when the last ``_user_sweep_folder_list`` left out a folder
+        that a later read can give (task 6952).
+
+        A failed list leaves out each user folder. A ``childFolders`` read
+        that failed leaves out a subtree, but a 403 or a 404 there skips it
+        with no harm, as ``_skips_folder`` does for one folder."""
+        return self._folder_list_error is not None or any(
+            status not in _ABSENT_STATUSES
+            for status in self._folder_list_failures)
+
+    def _missing_statuses(self) -> list[int | None]:
+        """The statuses behind ``_folders_missing``, for the log."""
+        if self._folder_list_error is not None:
+            return [_status(self._folder_list_error)]
+        return list(self._folder_list_failures)
+
     async def _user_sweep_folders(self) -> list[tuple[str, str]]:
-        """The user folders of a full sweep: (folder id, canonical name). A
-        failed folder list gives no user folder."""
-        return (await self._user_sweep_folder_list())[0]
+        """The user folders of an import: (folder id, canonical name).
+
+        A list with a folder missing raises (task 6952). Else the import
+        ends as done without that folder, and nothing reads it later. The
+        next cycle resumes the import, and a member act shows the error.
+
+        A folder that never answers must not stop the import for good. After
+        ``CATCH_UP_MAX_MISSES`` such cycles, ``take_short_folder_list`` is
+        true, and the import reads the folders that the list gave."""
+        folders, _ = await self._user_sweep_folder_list()
+        if self._folders_missing() and self.take_short_folder_list:
+            logger.warning("outlook.import_folders_missing statuses=%s",
+                           self._missing_statuses())
+        elif self._folders_missing():
+            raise RuntimeError(FOLDERS_NOT_LISTED) from self._folder_list_error
+        return folders
 
     async def sync_messages(
         self,
@@ -2346,6 +2436,12 @@ class OutlookProvider(BaseEmailProvider):
         user_folders, listed = await self._user_sweep_folder_list()
         for folder_id, canon in user_folders:
             await _sweep(folder_id, canon)
+        if self._folders_missing():
+            # The sweep did not read these folders, so the cycle is no good
+            # sync, and it keeps its watermark (task 6952).
+            incomplete.append(USER_FOLDERS_NAME)
+            logger.warning("sync.sweep_folder_list_failed statuses=%s",
+                           self._missing_statuses())
 
         new_history_id: str | None = None
         report: DeltaShadowReport | None = None

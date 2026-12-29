@@ -23,7 +23,8 @@ import type { McpCatalogEntry } from "@/lib/connectors";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import * as api from "../lib/api";
-import { chatLaterLine, type BooksStatus } from "../lib/apiConnect";
+import { chatLaterLine, type BooksStatus, type SalesforceStatus } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, connectionAct } from "../lib/connectionActs";
 import {
   ADDED_LABEL,
   API_BUTTON,
@@ -37,6 +38,7 @@ import {
   apiWay,
   appLink,
   buildCards,
+  cardApiKeys,
   cardState,
   entryRows,
   filterKind,
@@ -65,29 +67,29 @@ import { KEY_SERVICES_KEY, getKeyServices, type KeyService } from "../lib/keySer
 import { kindHref, viewHref, type KindFilter } from "../lib/views";
 import { ConnectApiModal } from "./ApiConnect";
 import { BOOKS_STATUS_KEY } from "./ApiKeysView";
-import { ConnectionState } from "./ConnectionList";
+import { ActChip, ConnectionState } from "./ConnectionList";
 import { CONNECTIONS_KEY, invalidateConnections } from "./ConnectionsView";
 import McpConnectPanel from "./McpConnectPanel";
 import ServiceLogo from "./ServiceLogo";
 
-const SALESFORCE_STATUS_KEY = "integrations:api-salesforce";
+export const SALESFORCE_STATUS_KEY = "integrations:api-salesforce";
 
 export const SEARCH_LABEL = "Search tools";
 
 /** The word before the two cards for a tool that the catalog does not hold. */
 export const NOT_LISTED = "Not on the list?";
 
-/** Task 5232: the button of an API row that needs a reconnect. */
-export const API_AGAIN_BUTTON = "Connect again";
-
 export const ONLY_A_MANAGER_CONNECTS = "Only an admin who manages integrations can connect a tool.";
 
-function StateChip({ state }: { state: CardState | "disconnected" | null }) {
+function StateChip({ state }: { state: CardState | null }) {
   if (state === null) return null;
   if (state === "added") return <Badge size="md">{ADDED_LABEL}</Badge>;
   if (state === "no_key") return <Badge size="md">{NO_KEY_NEEDED}</Badge>;
   if (state === "saved") return <Badge size="md">{SAVED_NOT_IN_CHAT}</Badge>;
   if (state === "untested" || state === "failed") return <ConnectionState status="connected" test={state} />;
+  if (state === "finishing" || state === "more_access") {
+    return <ActChip chip={connectionAct({ attention: state }, "")!.chip!} />;
+  }
   return <ConnectionState status={state} />;
 }
 
@@ -96,6 +98,8 @@ export interface CardActions {
   canConnect: boolean;
   salesforce: ApiWay;
   books: ApiWay;
+  /** The status answers of the two APIs, when they are here. */
+  apiStatus?: { salesforce?: SalesforceStatus | null; zoho_books?: BooksStatus | null };
   onMcp: (entry: McpCatalogEntry) => void;
   onApi: (provider: "salesforce" | "zoho_books") => void;
   onGo: (href: string) => void;
@@ -157,13 +161,10 @@ function ApiWayBlock({ card, rows, actions }: { card: CatalogCard; rows: readonl
   const row = card.api!;
   const provider = apiProviders(card);
   const way: ApiWay = provider === "salesforce" ? actions.salesforce : provider === "zoho_books" ? actions.books : "off";
-  // Task 5232 (owner 2026-12-05): a row that is disconnected or needs a
-  // reconnect is no live connection. "Manage API" led to a side panel with no
-  // connect act, so an admin who disconnected by mistake could not connect
-  // again. Such a row now offers the connect dialog, as no row does.
-  const mine = (rows ?? []).filter((r) => r.kind !== "mcp" && r.provider === row.id);
-  const connected = mine.some((r) => r.status !== "disconnected" && r.status !== "needs_reconnect");
-  const again = !connected && mine.some((r) => r.status === "needs_reconnect");
+  // FLOW-3: the state and the act come from the one table. A row that asks for
+  // an act opens the connect dialog, which shows the same act (task 5232).
+  const keys = apiKeysOf(card, rows, actions);
+  const act = keys ? connectionAct(keys, row.label) : null;
   const later = chatLaterLine(row);
   return (
     <div className="flex flex-col gap-1" data-way="api">
@@ -173,7 +174,7 @@ function ApiWayBlock({ card, rows, actions }: { card: CatalogCard; rows: readonl
         </p>
       ) : (
         <div>
-          {connected ? (
+          {act?.kind === "manage" ? (
             <Button variant="secondary" size="sm" icon="Settings2" onClick={() => actions.onGo(viewHref("connections", {}, true))}>
               Manage API
             </Button>
@@ -186,13 +187,37 @@ function ApiWayBlock({ card, rows, actions }: { card: CatalogCard; rows: readonl
               disabled={way === "waiting" || provider === null}
               onClick={() => provider && actions.onApi(provider)}
             >
-              {again ? API_AGAIN_BUTTON : API_BUTTON}
+              {act?.label ?? API_BUTTON}
             </Button>
           )}
         </div>
       )}
+      {act?.line ? (
+        <p className="break-words text-[11px] text-muted-foreground" data-act-line="">
+          {act.line}
+        </p>
+      ) : null}
       {later && (way === "open" || way === "waiting") ? <p className="text-[11px] text-muted-foreground">{later}</p> : null}
     </div>
+  );
+}
+
+/** What the gateway says of the API way of a card (`cardApiKeys`). */
+function apiKeysOf(card: CatalogCard, rows: readonly Connection[] | null, actions: CardActions) {
+  const provider = apiProviders(card);
+  return cardApiKeys(card, rows, provider ? actions.apiStatus?.[provider] : null);
+}
+
+/** FLOW-3: the state of an API for a member who cannot connect it. Words only. */
+function ApiAsk({ card, rows, actions }: { card: CatalogCard; rows: readonly Connection[] | null; actions: CardActions }) {
+  const keys = apiKeysOf(card, rows, actions);
+  const act = keys ? connectionAct(keys, card.api!.label) : null;
+  if (!act?.asks) return null;
+  return (
+    <p className="mt-auto break-words text-[11px] text-muted-foreground" data-api-reconnect="ask">
+      {act.line ? `${act.line} ` : ""}
+      {ASK_ADMIN_LINE}
+    </p>
   );
 }
 
@@ -210,7 +235,7 @@ export function ProviderCard({
   /** The connections list still loads: the card holds the place of its buttons. */
   waiting?: boolean;
 }) {
-  const state = cardState(card, rows, tested);
+  const state = cardState(card, rows, tested, apiKeysOf(card, rows, actions));
   const connected = state === "connected" || state === "configured";
   // WhatsApp stays for each owner of a number, also with no right to manage (D241.18).
   // With no number there is nothing to manage, so its panel has no button.
@@ -237,6 +262,7 @@ export function ProviderCard({
           <Skeleton className="h-7 w-24 rounded-full" />
         </div>
       ) : null}
+      {!waiting && !actions.canConnect && card.api ? <ApiAsk card={card} rows={rows} actions={actions} /> : null}
       {actions.canConnect || links.some(Boolean) ? (
         <div className="mt-auto flex flex-col gap-2">
           {actions.canConnect && card.mcp ? <McpWay card={card} rows={rows} tested={tested} actions={actions} /> : null}
@@ -386,6 +412,7 @@ export default function CatalogView({
     canConnect,
     salesforce: apiWay(salesforce.data, Boolean(salesforce.error)),
     books: apiWay(books.data, Boolean(books.error)),
+    apiStatus: { salesforce: salesforce.data, zoho_books: books.data },
     onMcp: setMcpEntry,
     onApi: setApiOpen,
     onGo: go,

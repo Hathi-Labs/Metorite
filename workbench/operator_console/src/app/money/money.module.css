@@ -1,0 +1,21 @@
+/* Money: the card of figures and the daily chart. */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.series {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 24px 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.tables { margin-top: 20px; }
+.marks { font-size: 13px; }
+.marks > * { margin-left: 8px; }
+.link { text-decoration: underline; }

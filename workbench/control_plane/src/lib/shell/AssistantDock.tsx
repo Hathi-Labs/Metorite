@@ -51,6 +51,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 
+import { AppHeading } from "@/components/AppTopBar";
 import { useAccess } from "@/components/AccessProvider";
 import AgentChat from "@/components/AgentChat";
 import ArtifactSidebar, { type FileEntry } from "@/components/ArtifactSidebar";
@@ -165,6 +166,7 @@ import {
   consumeHello,
   draftFor,
   consumeReminder,
+  assistantCovers,
   effectiveMode,
   focusAssistant,
   markBriefAsked,
@@ -793,11 +795,17 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
 function ChatTitle({ session, build }: { session: ChatSession | null; build?: string | null }) {
   const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
-    <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
-      {title}
-    </h2>
+    // The full view covers the page, so its title is the heading of the page (QA-1).
+    <AppHeading className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">
+      <span title={title}>{title}</span>
+    </AppHeading>
   );
 }
+
+/** A label of the chat's head row. It shows in a side panel of the default width (400 px), and hides below about 385 px. */
+const WIDE_ROW_LABEL = "hidden @[22.5rem]:inline";
+/** The same button with no label in the row: the padding of an icon button. */
+const NARROW_ROW_BUTTON = "@max-[22.5rem]:px-1.5 glass:@max-[22.5rem]:px-1.5";
 
 /**
  * The title as the chat switcher (owner, 2026-11-01): the chat's name with a
@@ -1441,6 +1449,9 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       data-panel-phase={phase}
       data-shown={shown ? "" : undefined}
       data-moving={moving ? "" : undefined}
+      // The page under the full view is inert, `<main>` too. So the view is the main area (QA-1).
+      // On a phone the page's `<main>` stays reachable, and a page has one main area.
+      role={!phone && assistantCovers(st) ? "main" : undefined}
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}
@@ -1475,8 +1486,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
-          files, and the window controls sit apart, after a rule. */}
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
+          files, and the window controls sit apart, after a rule. In a row
+          with no room, "New" and "Files" show only their icon: the title keeps
+          its room, and its arrow stays off the next button (task 7088). */}
+      <header className="@container flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
         {columnForm ? (
           // The full view lists the chats in a column: this shows or hides it.
           <Button
@@ -1501,13 +1514,13 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           aria-label={chat.build ? "New build chat" : "New chat"}
           title={chat.build ? "Start another build chat for this app" : "Start a new chat"}
           data-chat-new=""
-          className={phoneTap}
+          className={phone ? phoneTap : NARROW_ROW_BUTTON}
           onClick={() => {
             setPickerOpen(false);
             openAssistant({ fresh: true });
           }}
         >
-          {phone ? null : "New"}
+          {phone ? null : <span className={WIDE_ROW_LABEL}>New</span>}
         </Button>
         {columnForm ? (
           <Button
@@ -1531,13 +1544,14 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             size={phone ? "icon-sm" : "sm"}
             icon="Files"
             aria-label="Open this chat's files in Artifacts"
+            className={phone ? "" : NARROW_ROW_BUTTON}
             title="Files in this chat"
             onClick={() => {
               if (phone) closeAssistant();
               router.push(chatFilesHref(chat.activeId));
             }}
           >
-            {phone ? null : "Files"}
+            {phone ? null : <span className={WIDE_ROW_LABEL}>Files</span>}
           </Button>
         ) : null}
         {topicable && !phoneChrome ? (

@@ -321,6 +321,10 @@ describe("mapLensItem", () => {
 // ── 3. Splitting a write ────────────────────────────────────────────────────
 
 describe("splitPatch", () => {
+  it("no date goes out as null, because the project route refuses an empty date (422)", () => {
+    expect(splitPatch({ due_at: "" }).task).toEqual({ due_at: null });
+    expect(splitPatch({ due_at: "2027-01-04T12:00:00.000Z" }).task).toEqual({ due_at: "2027-01-04T12:00:00.000Z" });
+  });
   it("sends shared facts to the task and private ones to the overlay", () => {
     const split = splitPatch({
       title: "New title",
@@ -679,7 +683,7 @@ describe("the CRUD tail (S6a)", () => {
       { rows: [{ ...ROW, id: "a", title: "One" }, { ...ROW, id: "b", title: "Two" }], total: 2 },
     ]);
     try {
-      const items = await lensCaptureBatch(["One", "Two"]);
+      const items = await lensCaptureBatch([{ title: "One" }, { title: "Two" }]);
       expect(items.map((i) => i.title)).toEqual(["One", "Two"]);
     } finally {
       restore();
@@ -687,6 +691,20 @@ describe("the CRUD tail (S6a)", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/projects/my/tasks/batch");
     expect(calls[0].body).toEqual({ items: [{ title: "One" }, { title: "Two" }] });
+  });
+
+  it("a day in a line is a deadline, and a flag that fails keeps the batch (PF-3b)", async () => {
+    const { calls, restore } = stub([
+      { rows: [{ ...ROW, id: "a", title: "One" }, { ...ROW, id: "b", title: "Two" }], total: 2 },
+    ]);
+    try {
+      const items = await lensCaptureBatch([{ title: "One", filed: "none" }, { title: "Two", dueAt: "2027-01-04T12:00:00.000Z" }]);
+      expect(items[1].isHardDate).toBe(true);
+    } finally {
+      restore();
+    }
+    expect(calls[0].body).toEqual({ items: [{ title: "One", filed: "none" }, { title: "Two", due_at: "2027-01-04T12:00:00.000Z" }] });
+    expect(calls.slice(1).map((c) => [c.url, c.body])).toEqual([["/api/projects/tasks/b/personal", { is_hard_date: true }]]);
   });
 
   it("bulk-disposes through action=personal, and reads the selection back", async () => {

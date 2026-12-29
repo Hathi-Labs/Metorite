@@ -6,9 +6,7 @@
  *     <Icon name="Plus" size={16} className="text-primary" />
  *
  * Lucide names are the vocabulary, and since 2026-08-31 they are also the
- * only pack of a Metorite build. An Aroh build draws the Phosphor glyph of the
- * same name (AROH-10h, task 6080): `lib/icons.tsx` holds the table,
- * and most glyphs draw filled. The theming engine used to swap the glyph set per theme —
+ * only pack. The theming engine used to swap the glyph set per theme —
  * Fluent's `fluent:add-20-regular`, Material's `material-symbols:add-rounded`
  * — and that machinery is gone with the themes: no Iconify fetch, no
  * per-pack ready state, no async first paint.
@@ -24,7 +22,7 @@
  */
 
 import { createElement } from "react";
-import { iconWeights, resolveIcon, type IconWeight } from "@/lib/icons";
+import { resolveIcon } from "@/lib/icons";
 
 export type IconProps = {
   /** Lucide icon name, e.g. "Plus", "AlertTriangle", "MessageCircle". */
@@ -32,16 +30,8 @@ export type IconProps = {
   /** Edge length in px. Matches Lucide's `size` prop. */
   size?: number;
   className?: string;
-  /** Lucide stroke weight. The Phosphor pack drops it. */
+  /** Lucide stroke weight. */
   strokeWidth?: number;
-  /**
-   * The weight of the glyph in a pack that has weights (`aroh_look.md` §6):
-   * `fill` is the default, and `bold` is the default of a glyph with no body
-   * (`LINE_GLYPHS` of `lib/icons.tsx`). Leave it out, except on a toggle
-   * that shows on and off. A Metorite build ignores it, and
-   * so does a sandboxed frame (a Studio custom screen) in each brand.
-   */
-  weight?: IconWeight;
   /** SVG paint attributes some call sites set (e.g. a filled star). */
   fill?: string;
   color?: string;
@@ -58,7 +48,6 @@ export default function Icon({
   size = 16,
   className,
   strokeWidth,
-  weight,
   fill,
   color,
   style,
@@ -80,16 +69,10 @@ export default function Icon({
   // Every closed path in every icon fills black, in both colour modes.
   // Passing the key unconditionally is what did it. Fence: `Icon.test.ts`.
   const paint = fill === undefined ? {} : { fill };
-  // ⚠️ `weight` goes down ONLY in a build whose pack has weights. A Lucide
-  // glyph spreads each prop it does not know onto its `<svg>`, so the key
-  // would become an attribute, and a Metorite page would change.
-  // Fence: `lib/iconPack.test.ts`.
-  const pack = iconWeights && weight !== undefined ? { weight } : {};
   return createElement(resolveIcon(name), {
     size,
     className,
     strokeWidth,
-    ...pack,
     ...paint,
     color,
     style,

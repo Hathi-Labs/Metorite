@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -17,7 +19,12 @@ from fastapi import BackgroundTasks, Depends, Query
 from gateway import decide_features
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation import approval_ask, mark_done, stale_labels
+from gateway.routes.email.automation import (
+    approval_ask,
+    mark_done,
+    own_labels,
+    stale_labels,
+)
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
@@ -29,11 +36,16 @@ from gateway.routes.email.automation.identity import (
 )
 from gateway.routes.email.automation.jobs import JobTracker
 from gateway.routes.email.automation.label_settle import (
+    LabelStep,
     Mailbox,
+    label_step,
     once_more,
+    push_carried,
+    settle_step,
     settle_thread,
     status_stamp,
 )
+from gateway.routes.email.automation.rule_run import own_block
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     _assert_account_owner,
@@ -44,6 +56,8 @@ from gateway.routes.email.core import (
     _llm_json,
     _log,
     _persist_rotated_creds,
+    _rekey,
+    _savepoint,
     _tenant_session,
     router,
 )
@@ -155,8 +169,9 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    # Task 6501: a Done that this write keeps, with a label push still open.
-    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
+    # Tasks 6501 and 6905: an act of the member whose label push is still open.
+    carry = (stale_labels.carry_sql(status_expr, classified_expr)
+             if preserve_done or guard else "")
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -515,6 +530,9 @@ async def project_and_reconcile(
     """The projection of the status, then the reconcile of the labels when
     *labels* is true and a conversation rule matched. Returns the label.
 
+    The caller is "Process past emails", until EM-T4a-4. The two jobs of
+    EM-T4a-3 call :func:`project_for_labels`, which sets no label in the block.
+
     With the flag off this is the order of before. Task 3995, with
     ``EMAIL_MARK_DONE_ORGS`` on (§6.6 "The locks"): the reconcile, with its
     provider calls, runs FIRST, and the status row is the LAST write. So the
@@ -541,6 +559,23 @@ async def project_and_reconcile(
             db, provider, account_id, [message_row.thread_id])
     await _write_projection(db, account_id, message_row, plan)
     return plan[2]
+
+
+async def project_for_labels(
+    db: Any, account_id: str, message_row: Any,
+    matches: list[dict[str, Any]], *, labels: bool,
+) -> LabelStep | None:
+    """The projection of a job, in its block (EM-T4a-3 item 3, PR 5). It writes
+    the status row and changes no label. The caller gives the returned step to
+    ``label_settle.settle_step`` after the commit, with no session open.
+
+    None when no conversation rule matched, when *labels* is false, and for a
+    rule that proposes (EM-G11c2, G5): its label waits for the member."""
+    label = await project_and_reconcile(
+        db, None, account_id, message_row, matches, labels=False)
+    if not (label and labels) or conversation_match_proposes(matches):
+        return None
+    return await label_step(db, account_id, message_row.thread_id, label)
 
 
 # The thread-status judgment is hard to do well on a weak model (it's a
@@ -1397,21 +1432,30 @@ async def _status_corrections_block(db: Any, account_id: str) -> str:
         return ""
 
 
-async def _restore_conversation_messages(
-    db: Any, provider: Any, account_id: str, thread_id: str,
-) -> None:
-    """Bring back messages OUR OWN cleanup rules moved out of a conversation.
+@dataclass(frozen=True)
+class MovedOut:
+    """A mail of a conversation that a cleanup rule moved out of the inbox."""
 
-    Scope is deliberately narrow — this undoes exactly one thing: an APPLIED
-    MOVE_FOLDER by one of the account's rules, where the message still sits in
-    that rule's destination folder. If the user has since re-filed the message
-    anywhere else, their move wins and it is left alone. Trash/junk/drafts are
-    never touched (leaving a bin is a different decision than leaving a folder),
-    and with no provider nothing moves — a local-only "move" would just be
-    re-broken by the next sync. Idempotent: restored mail is in the inbox and
-    never selected again. Best-effort per message; caller commits."""
+    message_id: str
+    provider_message_id: str
+    #: The local folder, in lower case.
+    folder: str
+
+
+async def _find_moved_out(
+    db: Any, provider: Any, account_id: str, thread_id: str,
+) -> list[MovedOut]:
+    """The mails of the thread that OUR OWN cleanup rules moved out of it.
+
+    Scope is deliberately narrow — exactly one thing: an APPLIED MOVE_FOLDER by
+    one of the account's rules, where the message still sits in that rule's
+    destination folder. If the user has since re-filed the message anywhere
+    else, their move wins and it is left alone. Trash/junk/drafts are never
+    touched (leaving a bin is a different decision than leaving a folder), and
+    with no provider nothing moves — a local-only "move" would just be
+    re-broken by the next sync."""
     if provider is None:
-        return
+        return []
     rows = (await db.execute(text(
         """SELECT em.id, em.provider_message_id,
                   LOWER(COALESCE(em.folder, '')) AS folder,
@@ -1428,36 +1472,148 @@ async def _restore_conversation_messages(
                  ('inbox', 'sent', 'drafts', 'trash', 'junk')"""
     ), {"aid": account_id, "tid": thread_id})).fetchall()
     if not rows:
-        return
+        return []
     # The folder that each rule move left, as the provider decides it
     # (WS-17 EM-G3b item 10, E-M10). A Gmail rule move files a user label
     # as ``archive``, so ``canonical_folder`` of the label would never match.
     from email_ingestion.providers.base import local_folder_after_move
+    out = []
     for r in rows:
         dests = {local_folder_after_move(provider, (lbl or "").strip())
                  for lbl in (r.move_labels or []) if (lbl or "").strip()}
         dests.discard(None)
-        if r.folder not in dests:
-            continue  # not our doing (or the user re-filed it) — leave it
+        if r.folder in dests:  # else the user re-filed it: leave it
+            out.append(MovedOut(str(r.id), r.provider_message_id, r.folder))
+    return out
+
+
+async def _store_restored(db: Any, mail: MovedOut, new_id: str | None) -> None:
+    """The local half of one move back. A move by the member meanwhile keeps
+    its folder. Outlook re-keys on move, so the new id is stored in each case,
+    or every later action on this message 404s (the #100 lesson)."""
+    await db.execute(text(
+        "UPDATE email_messages SET folder = 'inbox', updated_at = now() "
+        "WHERE id = :id AND LOWER(COALESCE(folder, '')) = :was"
+    ), {"id": mail.message_id, "was": mail.folder})
+    if new_id and new_id != mail.provider_message_id:
+        await _rekey(db, mail.message_id, mail.provider_message_id, new_id)
+
+
+async def _restore_conversation_messages(
+    db: Any, provider: Any, account_id: str, thread_id: str,
+) -> None:
+    """Bring back the mails of :func:`_find_moved_out`, in the block of the
+    caller: the request jobs, until EM-T4a-4. Idempotent: restored mail is in
+    the inbox and never selected again. Best-effort per message."""
+    for mail in await _find_moved_out(db, provider, account_id, thread_id):
         try:
-            new_pid = await provider.move_to_folder(
-                r.provider_message_id, "inbox")
-            # Outlook re-keys on move — persist the new id or every later
-            # action on this message 404s (the #100 lesson).
-            await db.execute(text(
-                """UPDATE email_messages
-                      SET folder = 'inbox', updated_at = now(),
-                          provider_message_id =
-                              COALESCE(:pid, provider_message_id)
-                    WHERE id = :id"""
-            ), {"id": r.id, "pid": new_pid or None})
+            new_id = await provider.move_to_folder(
+                mail.provider_message_id, "inbox")
+            await _store_restored(db, mail, new_id)
             _log.info("email.conversation_message_restored",
                       account_id=account_id, thread_id=thread_id,
-                      message_id=str(r.id), from_folder=r.folder)
+                      message_id=mail.message_id, from_folder=mail.folder)
         except Exception as exc:  # one message must not abort the rest
             _log.warning("email.conversation_restore_failed",
-                         account_id=account_id, message_id=str(r.id),
+                         account_id=account_id, message_id=mail.message_id,
                          error=str(exc)[:160])
+
+
+async def read_moved_out(
+    db: Any, provider: Any, account_id: str, thread_id: str | None,
+    matches: list[dict[str, Any]] | None,
+) -> list[MovedOut]:
+    """What a job must bring back after its block: the READ half of the restore
+    (EM-T4a-3 item 10). A job gives the resolver no provider, so the resolver
+    moves nothing. Nothing comes back when the status of the thread did not
+    decide *matches*. A failed read costs the restore only, and the next mail
+    of the thread looks again."""
+    if provider is None or not thread_id or not any(
+            m.get("source") == "thread_status" for m in matches or []):
+        return []
+    try:
+        async with _savepoint(db):
+            return await _find_moved_out(db, provider, account_id, thread_id)
+    except Exception as exc:
+        _log.warning("email.conversation_restore_unread", account_id=account_id,
+                     thread_id=thread_id, error_type=type(exc).__name__)
+        return []
+
+
+async def _still_moved_out(
+    db: Any, *, account_id: str, mail: MovedOut,
+) -> MovedOut | None:
+    """*mail* under the id of now, or None when it left the folder of the read:
+    the member filed or trashed it, or deleted it."""
+    row = (await db.execute(text(
+        "SELECT provider_message_id FROM email_messages "
+        "WHERE id = :id AND account_id = :aid "
+        "AND LOWER(COALESCE(folder, '')) = :was"
+    ), {"id": mail.message_id, "aid": account_id, "was": mail.folder})).fetchone()
+    return row and replace(mail, provider_message_id=row.provider_message_id)
+
+
+async def restore_moved_out(
+    mailbox: Mailbox, thread_id: str, moved: list[MovedOut],
+) -> dict[str, str | None]:
+    """Bring back *moved* with no session open (EM-T4a-3 item 10). A short block
+    looks at each mail right before its move. A mail that the member filed since
+    the read stays where it is, also at the provider. When the look gets no
+    database, nobody knows, so the mail does not move, and the next mail of the
+    thread tries again. A second short block writes each move at once. A write that finds no database goes in the block
+    of the next mail. Returns ``{message id: new provider id}`` of each mail
+    that moved. It never raises.
+
+    Call it BEFORE the acts of the rule and before the final block. An act can
+    file the new mail, and a restore after it would undo that."""
+    account_id = mailbox.account_id
+    done: dict[str, str | None] = {}
+    waiting: list[tuple[MovedOut, str | None]] = []
+
+    async def _store(db: Any) -> None:
+        for mail, new_id in waiting:
+            await _store_restored(db, mail, new_id)
+
+    for planned in moved:
+        try:
+            mail = await own_block(partial(
+                _still_moved_out, account_id=account_id, mail=planned))
+        except Exception as exc:
+            _log.warning("email.conversation_restore_unread",
+                         account_id=account_id, thread_id=thread_id,
+                         error_type=type(exc).__name__)
+            continue
+        if mail is None:
+            _log.info("email.conversation_restore_overtaken",
+                      account_id=account_id, message_id=planned.message_id)
+            continue
+        try:
+            new_id = await mailbox.provider.move_to_folder(
+                mail.provider_message_id, "inbox")
+        except Exception as exc:  # one message must not abort the rest
+            _log.warning("email.conversation_restore_failed",
+                         account_id=account_id, message_id=mail.message_id,
+                         error=str(exc)[:160])
+            continue
+        done[mail.message_id] = new_id
+        waiting.append((mail, new_id))
+        try:
+            await own_block(_store)
+        except Exception as exc:
+            _log.warning("email.conversation_restore_waits",
+                         account_id=account_id, message_id=mail.message_id,
+                         error_type=type(exc).__name__)
+            continue
+        waiting.clear()
+        _log.info("email.conversation_message_restored",
+                  account_id=account_id, thread_id=thread_id,
+                  message_id=mail.message_id, from_folder=mail.folder)
+    if waiting:
+        # The next sync reads the folder and the new id from the provider.
+        _log.error("email.conversation_restore_lost", account_id=account_id,
+                   thread_id=thread_id, count=len(waiting))
+    await mailbox.keep()
+    return done
 
 
 async def _determine_status_of(
@@ -1803,7 +1959,8 @@ async def resolve_conversation_status_matches(
     ``suppressed``: they are logged (History must explain why Receipt didn't
     fire) but never applied, because applying them is what splintered one
     conversation into Done + Receipt + FYI chips. Messages our own rules moved
-    out are brought back (``_restore_conversation_messages``).
+    out are brought back (``_restore_conversation_messages``). A job gives no
+    ``provider``, and it brings them back after the block (``read_moved_out``).
 
     Bulk mail — no back-and-forth, no status row, no conversation match — is
     untouched: per-message classification stands, and no model call is spent.
@@ -1913,7 +2070,11 @@ async def _reconcile_thread_labels(
     ``provider`` may be None — the local mirror is still corrected, the upstream
     apply is simply skipped. Stated explicitly because callers without a
     provider used to rely on ``None.set_labels`` raising into the best-effort
-    handler, which works by accident and reads like a bug."""
+    handler, which works by accident and reads like a bug.
+
+    With a provider, one statement leaves the note of each label that it took
+    off (``own_labels``), after the last removal. ``keep_label`` is a status
+    label, so it gets none. With no provider, the caller leaves the notes."""
     # Task 3995: a thread that the member marked done by hand wears "Done" only.
     keep_label = await mark_done.held_label(db, account_id, thread_id, keep_label)
     rows = (await db.execute(text(
@@ -1937,10 +2098,12 @@ async def _reconcile_thread_labels(
         # labels only: the user's own hand-made labels live in `labels`, not
         # `categories`, so they are never touched.
         stale.update(CLEANUP_CATEGORIES)
+    off: dict[Any, tuple[tuple[str, ...], list[str]]] = {}
     for r in rows:
         to_remove = [c for c in list(r.categories or []) if c in stale]
         if not to_remove:
             continue
+        off[r.id] = ((), to_remove)
         # Update our mirror FIRST so the chip reflects the change immediately,
         # even if the provider call fails or lags; the provider apply is a
         # best-effort follow-up (it must NOT gate the local state, or the UI
@@ -1957,6 +2120,8 @@ async def _reconcile_thread_labels(
                 r.provider_message_id, add=[], remove=to_remove)
         except Exception:  # noqa: BLE001 — one bad message shouldn't abort
             continue
+    if provider is not None:
+        await own_labels.note_all(db, off)
     if not keep_label:
         return
     # Ensure the new status label is on the latest INBOUND message (the one a
@@ -2593,6 +2758,7 @@ async def _mark_thread_replied(
             return
         await settle_thread(mailbox, thread_id, status=rz_status,
                             label=new_cat, written_at=written_at)
+        await push_carried(mailbox, thread_id, new_cat)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 
@@ -2710,6 +2876,10 @@ async def apply_thread_status_correction(
             memory = stale_labels.Memory() if automated else (
                 await stale_labels.before_act(
                     db, account_id, thread_id, rz_status))
+            # Task 6797: the write of the learner ends an open act. An older mail
+            # can still wear a label at the server that the app does not show.
+            refused = await stale_labels.may_wear(
+                db, account_id, thread_id) if automated else None
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
@@ -2738,7 +2908,7 @@ async def apply_thread_status_correction(
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
                 written_at=written_at, automated=automated,
-                act_at=memory.written_at)
+                act_at=memory.written_at, refused=refused)
             changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
@@ -2825,7 +2995,7 @@ async def _account_row(account_id: str) -> Any:
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool, member_waits: bool | None = None,
-    act_at: Any = None,
+    act_at: Any = None, refused: tuple[set[str], set[str]] | None = None,
 ) -> str | None:
     """The labels of a status correction, and of a closed task. It opens no
     block across I/O. *member_waits* defaults to "not automated". When
@@ -2835,18 +3005,35 @@ async def _swap_labels(
 
     The act of a member then stores that its push is whole, when no message
     refused a label (task 6501). *act_at* is the stamp of
-    ``stale_labels.before_act``, and None stores nothing. The learner is no act."""
+    ``stale_labels.before_act``, and None stores nothing. The learner is no act.
+    *refused* is ``stale_labels.may_wear``: tell the provider these labels of
+    these messages too, and not only what changed here. When that is refused, or
+    when the sign-in or the rows stop this step, the status that was learned
+    becomes an open act. A fault before the sign-in opens nothing."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
     mailbox = Mailbox(
         account_id, _instantiate_provider(acc.provider, creds), store)
-    if not await mailbox.sign_in():
-        return "sign_in"
-    changed = await settle_thread(
-        mailbox, thread_id, status=status, label=label, written_at=written_at,
-        member_waits=not automated if member_waits is None else member_waits)
+    repaired = not refused
+    try:
+        if not await mailbox.sign_in():
+            return "sign_in"
+        changed = await settle_thread(
+            mailbox, thread_id, status=status, label=label,
+            written_at=written_at,
+            member_waits=not automated if member_waits is None else member_waits)
+        if refused and changed:
+            repaired = await mark_done.converge(
+                mailbox.provider, account_id, thread_id, only=refused)
+    finally:
+        if not repaired:
+            # An old label can still be there. While this status stays open, no
+            # sync learns it, and the label sweep takes it off (task 6778). A
+            # job that writes a newer status first carries it on (task 6905).
+            await stale_labels.open_again(account_id, SimpleNamespace(
+                thread_id=thread_id, status="", labels_before=refused[1]))
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(
@@ -3125,7 +3312,9 @@ async def _maybe_classify_threads(
     reads it between the two, and the ask runs with no block open (PR-B2).
     In ``on``, the status-first ask also runs with no block open, after
     Block R and before the rule-match ask (PR-B3).
-    A last block persists rotated credentials.
+    EM-T4a-3 PR 5: the move back of a mail and the labels of the thread run
+    with no block open (:func:`restore_moved_out`, ``label_settle``).
+    ``Mailbox.keep`` stores a rotated token in a short block of its own.
 
     EM-T16 PR-A: in ``on``, with ``email_triage_once_per_cycle``, an
     undecided status ask keeps a back-off mark (:func:`_mark_status_backoff`),
@@ -3246,16 +3435,17 @@ async def _maybe_classify_threads(
                 "SELECT provider, credentials_encrypted FROM email_accounts "
                 "WHERE id = :id"
             ), {"id": account_id})).fetchone()
-        provider = store = None
-        # EM-G11c2: with Auto-run OFF there is no provider, so the resolver
-        # moves no mail (`_restore_conversation_messages`).
+        mailbox = Mailbox(account_id, None, None)
+        # EM-G11c2: with Auto-run OFF there is no provider, so no mail moves
+        # (`read_moved_out`).
         if acc_row and writes:
             from acb_llm.key_store import get_key_store  # noqa: PLC0415
-            store = get_key_store()
-            creds = json.loads(store.decrypt(acc_row.credentials_encrypted))
-            provider = _instantiate_provider(acc_row.provider, creds)
-            if not await provider.authenticate():
-                provider = None
+            mailbox.store = get_key_store()
+            creds = json.loads(
+                mailbox.store.decrypt(acc_row.credentials_encrypted))
+            mailbox.provider = _instantiate_provider(acc_row.provider, creds)
+            if not await mailbox.sign_in():
+                mailbox.provider = None  # the label steps stay local
         for r in gap:
             # extra_domains is a KEYWORD arg (positional lands it in self_name).
             email = email_dict_from_row(
@@ -3295,28 +3485,32 @@ async def _maybe_classify_threads(
                         await db.execute(text("SELECT 1"))
                     status = await ask_job_status(seen)
                 # Block W: one block per gap thread. It lands where the
-                # per-thread commit used to land. EM-T4 owns the model and
-                # provider I/O inside it.
+                # per-thread commit used to land. EM-T4a-3 PR 5: no provider
+                # call runs in it. When a cleanup rule moved a mail out, the
+                # job brings it back between two blocks, and the status row
+                # comes last: with it, no later cycle selects the thread.
                 async with _tenant_session() as db:
                     matches = await resolve_classification(
-                        db, account_id, r, plan, asked, provider=provider,
-                        status=status)
-                    # Collapse the thread to that ONE conversation label. This
-                    # backfill wrote the status row but never reconciled the
-                    # labels, so earlier messages kept whatever they were
-                    # tagged with and a thread ended up wearing Reply AND
-                    # Awaiting AND Done at once — 68 threads on the live
-                    # account. The status row and the labels are two views of
-                    # one decision; writing only the first is what let them
-                    # disagree.
-                    # EM-G11c2: with Auto-run OFF, the status row is the
-                    # only write. No label changes, local or upstream.
-                    # Task 3995: with the flag on, the status row is the last
-                    # write (``project_and_reconcile``).
-                    await project_and_reconcile(
-                        db, provider, account_id, r, matches,
-                        labels=bool(writes)
-                        and not conversation_match_proposes(matches))
+                        db, account_id, r, plan, asked, status=status)
+                    moved = await read_moved_out(
+                        db, mailbox.provider, account_id, r.thread_id, matches)
+                    if not moved:
+                        step = await project_for_labels(
+                            db, account_id, r, matches, labels=writes)
+                if moved:
+                    await restore_moved_out(mailbox, r.thread_id, moved)
+                    step = await own_block(partial(
+                        project_for_labels, account_id=account_id, message_row=r,
+                        matches=matches, labels=writes))
+                # Collapse the thread to that ONE conversation label. This
+                # backfill wrote the status row but never reconciled the
+                # labels, so earlier messages kept whatever they were tagged
+                # with and a thread ended up wearing Reply AND Awaiting AND
+                # Done at once — 68 threads on the live account. The status row
+                # and the labels are two views of one decision; writing only
+                # the first is what let them disagree. EM-G11c2: with Auto-run
+                # OFF, the status row is the only write.
+                await settle_step(mailbox, step)
             except LLMUnavailable as exc:
                 # Classifier down for this one — skip it (this backfill writes
                 # no watermark, so the gap query re-selects it next cycle)
@@ -3332,10 +3526,8 @@ async def _maybe_classify_threads(
                     backoff and isinstance(exc, DecisionUnavailable), status,
                     account_id, r.thread_id, r.id)
                 continue
-        if provider is not None and store is not None \
-                and provider.credentials_dirty():
-            async with _tenant_session() as db:
-                await _persist_rotated_creds(db, store, account_id, provider)
+            finally:
+                await mailbox.keep()
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.classify_threads_failed",
                      account_id=account_id, error=str(exc)[:200])

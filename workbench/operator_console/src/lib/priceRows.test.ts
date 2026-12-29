@@ -21,10 +21,10 @@ import {
   cachedAboveInput,
   cachedGivenAway,
   priceState,
-  pricingAlert,
+  pricer,
   rowCost,
   suggestFor,
-  tierPriceRows,
+  
   type TierPriceRow,
 } from "./priceRows";
 
@@ -183,7 +183,7 @@ describe("priceState", () => {
   });
 });
 
-describe("tierPriceRows", () => {
+describe("pricer", () => {
   const cat = (over: Partial<AiCatalog>): AiCatalog => ({
     ...EMPTY_CATALOG,
     tasks: [
@@ -191,33 +191,6 @@ describe("tierPriceRows", () => {
       { slug: "image", label: "Image", natural_unit: "images" },
     ],
     ...over,
-  });
-
-  it("drops a ghost tier, which the Console refuses to price anyway", () => {
-    const groups = tierPriceRows(
-      cat({ tiers: [tier({ registered: false })] }),
-    );
-    expect(groups).toEqual([]);
-  });
-
-  it("drops an uncategorised tier", () => {
-    const groups = tierPriceRows(cat({ tiers: [tier({ task: null })] }));
-    expect(groups).toEqual([]);
-  });
-
-  it("splits chat from the capability tiers, like the tier board", () => {
-    const groups = tierPriceRows(
-      cat({
-        tiers: [
-          tier(),
-          tier({ slug: "tier-image", label: "Image", task: "image", jobs: [] }),
-        ],
-      }),
-    );
-    expect(groups.map((g) => g.title)).toEqual([
-      "Chat — the quality bands",
-      "One tier per capability",
-    ]);
   });
 
   it("takes the FIRST model in the chain as the cost yardstick", () => {
@@ -232,87 +205,19 @@ describe("tierPriceRows", () => {
         },
       ],
     } as Partial<Tier>);
-    const groups = tierPriceRows(cat({ tiers: [t] }));
-    expect(groups[0].rows[0].primaryId).toBe("first");
+    expect(pricer(cat({ tiers: [t] }))(t, "chat").primaryId).toBe("first");
   });
 
   it("joins the rate and the margin onto the row", () => {
     const rate = { tier: "tier-fast", task: "chat", mode: "priced" } as TierRate;
     const margin = { tier: "tier-fast", realisedMargin: "0.4" } as TierMargin;
-    const groups = tierPriceRows(
-      cat({ tiers: [tier()], tierRates: [rate], tierMargins: [margin] }),
-    );
-    expect(groups[0].rows[0].rate).toBe(rate);
-    expect(groups[0].rows[0].margin).toBe(margin);
-  });
-});
-
-describe("pricingAlert", () => {
-  const price = { inrPerCredit: "1", usdToInr: "100", effectiveFrom: null };
-  const g = (rows: TierPriceRow[]) => [{ rows }];
-
-  it("names the credit price above everything, because it blocks everything", () => {
-    const a = pricingAlert(g([row()]), null);
-    expect(a.tone).toBe("danger");
-    expect(a.title).toMatch(/credit is worth/i);
+    const r = pricer(cat({ tierRates: [rate], tierMargins: [margin] }))(tier(), "chat");
+    expect(r.rate).toBe(rate);
+    expect(r.margin).toBe(margin);
   });
 
-  it("ranks a tier under its floor above an unpriced tier", () => {
-    const under = row({
-      rate: { mode: "priced" } as TierRate,
-      margin: { marginFloor: "0.5", realisedMargin: "0.2" } as TierMargin,
-    });
-    const a = pricingAlert(g([under, row()]), price);
-    expect(a.tone).toBe("danger");
-    expect(a.title).toMatch(/less than its floor/);
-  });
-
-  it("does not alarm on a tier with no floor", () => {
-    const noFloor = row({
-      rate: { mode: "priced" } as TierRate,
-      margin: { marginFloor: null, realisedMargin: "0.01" } as TierMargin,
-    });
-    expect(pricingAlert(g([noFloor]), price).tone).toBe("ok");
-  });
-
-  it("does not alarm on a floor with no realised margin", () => {
-    const noReal = row({
-      rate: { mode: "priced" } as TierRate,
-      margin: { marginFloor: "0.5", realisedMargin: null } as TierMargin,
-    });
-    expect(pricingAlert(g([noReal]), price).tone).toBe("ok");
-  });
-
-  it("does NOT count an unbound tier as one that bills nothing", () => {
-    // An unbound tier cannot answer a customer at all, so saying it "answers
-    // customers and bills nothing" claims work that is not happening.
-    const a = pricingAlert(g([row(), row({ primaryId: null, primary: null })]), price);
-    expect(a.tone).toBe("warn");
-    expect(a.title).toBe("1 tier answers customers and bills nothing");
-    expect(a.detail).toMatch(/1 more tier runs on no model at all/);
-    expect(a.detail).toMatch(/Tiers & backups/);
-  });
-
-  it("warns about unbound tiers even when every servable tier is priced", () => {
-    const priced = row({ rate: { mode: "priced" } as TierRate });
-    const a = pricingAlert(g([priced, row({ primaryId: null, primary: null })]), price);
-    expect(a.tone).toBe("warn");
-    expect(a.title).toBe("1 tier runs on no model");
-  });
-
-  it("uses the singular for one tier", () => {
-    const a = pricingAlert(g([row()]), price);
-    expect(a.title).toBe("1 tier answers customers and bills nothing");
-  });
-
-  it("says so when everything is priced", () => {
-    const priced = row({ rate: { mode: "priced" } as TierRate });
-    expect(pricingAlert(g([priced]), price).tone).toBe("ok");
-  });
-
-  it("treats an absorbed tier as priced — free on purpose is a decision", () => {
-    const free = row({ rate: { mode: "absorbed" } as TierRate });
-    expect(pricingAlert(g([free]), price).tone).toBe("ok");
+  it("says that a tier with no model has none", () => {
+    expect(pricer(cat({}))(tier({ jobs: [] }), "chat")).toMatchObject({ primaryId: null, primary: null });
   });
 });
 
@@ -402,11 +307,6 @@ describe("cachedGivenAway", () => {
   it("catches a cached price of zero against a vendor that charges for it", () => {
     const free = { mode: "priced", unit: "tokens", inputPer1m: "300", outputPer1m: "600", cachedInputPer1m: "0" } as TierRate;
     expect(cachedGivenAway(row({ rate: free }), A)).toBe(500);
-    const alert = pricingAlert([{ rows: [row({ rate: free })] }], {
-      inrPerCredit: "1", usdToInr: "100", effectiveFrom: null,
-    });
-    expect(alert.tone).toBe("danger");
-    expect(alert.detail).toContain("nothing at all on Fast");
   });
 });
 
@@ -416,16 +316,5 @@ describe("cachedAboveInput", () => {
     const good = { ...bad, cachedInputPer1m: "10.7" } as TierRate;
     expect(cachedAboveInput(row({ rate: bad }))).toBe(true);
     expect(cachedAboveInput(row({ rate: good }))).toBe(false);
-  });
-
-  it("raises the board's alert, naming the tier", () => {
-    const bad = { mode: "priced", unit: "tokens", inputPer1m: "300", outputPer1m: "600", cachedInputPer1m: "500" } as TierRate;
-    const alert = pricingAlert([{ rows: [row({ rate: bad })] }], {
-      inrPerCredit: "1", usdToInr: "100", effectiveFrom: null,
-    });
-    expect(alert.tone).toBe("danger");
-    expect(alert.title).toContain("cached-input price is wrong");
-    expect(alert.detail).toContain("more than fresh input on Fast");
-    expect(alert.detail).toContain("Fast");
   });
 });

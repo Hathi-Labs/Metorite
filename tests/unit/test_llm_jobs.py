@@ -49,6 +49,8 @@ from acb_llm.jobs import (
     params_for_model,
 )
 
+from tests.unit._word_check import may_hold
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -632,13 +634,20 @@ def _fence_files() -> list[Path]:
     return files
 
 
+def _may_call(text: str) -> bool:
+    """False when *text* has no call of an entry point. ``complete`` is a common
+    word, and it counts only with the ``tier=`` keyword."""
+    return may_hold(text, ENTRY_POINTS - {"complete"}) or (
+        may_hold(text, ("complete",)) and may_hold(text, ("tier",)))
+
+
 @cache
 def _trees() -> tuple[tuple[str, ast.Module], ...]:
-    """Each fenced file as ``(relative path, tree)``. ``utf-8-sig`` drops a
-    byte order mark, which ``ast.parse`` refuses."""
+    """Each fenced file that may call an entry point, as ``(relative path, tree)``.
+    ``utf-8-sig`` drops a byte order mark, which ``ast.parse`` refuses."""
     return tuple(
-        (p.relative_to(ROOT).as_posix(), ast.parse(p.read_text(encoding="utf-8-sig")))
-        for p in _fence_files())
+        (p.relative_to(ROOT).as_posix(), ast.parse(text))
+        for p in _fence_files() if _may_call(text := p.read_text(encoding="utf-8-sig")))
 
 
 @cache
@@ -649,7 +658,7 @@ def _fence() -> tuple[tuple[str, ...], tuple[str, ...], int]:
         walker = _walk_tree(rel, tree)
         unsettled += walker.unsettled
         bad_jobs += walker.bad_jobs
-    return tuple(unsettled), tuple(bad_jobs), len(_trees())
+    return tuple(unsettled), tuple(bad_jobs), len(_fence_files())
 
 
 def test_every_small_cap_call_names_its_job() -> None:

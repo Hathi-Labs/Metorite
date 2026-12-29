@@ -178,7 +178,7 @@ describe("no credit price — unknown is null, never zero", () => {
     expect(m.profit.value).toBeNull();
     expect(m.margin.value).toBeNull();
     expect(m.paidCredits.value).toBeNull();
-    expect(m.aiCost.how).toContain("Save the credit price");
+    expect(m.aiCost.how).toContain("Set the credit price");
   });
 
   it("still states seats, which do not need it", () => {

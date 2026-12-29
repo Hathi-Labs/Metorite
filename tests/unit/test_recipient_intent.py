@@ -467,6 +467,56 @@ async def test_a_usual_colleague_is_pre_added_only_when_org(monkeypatch) -> None
                for n in out["notices"])
 
 
+async def test_a_free_mail_host_is_asked_by_address_and_never_by_host(monkeypatch) -> None:
+    """Task 6903. The R8 half shows the effect on real Sent mail."""
+    asked: list[dict[str, Any]] = []
+
+    class _Asked(_Db):
+        async def execute(self, sql: Any, params: dict[str, Any] | None = None) -> Any:
+            if str(sql) == rc.USUAL_CC_SQL:
+                asked.append(dict(params or {}))
+            return await super().execute(sql, params)
+
+    w = _World(monkeypatch)
+    w.db = _Asked()
+    w.db.org_domains = ["fracktal.in", "yahoo.com"]
+    await rc._usual_candidates(MEMBER, w.mail, [
+        "Ann@Gmail.com", SAGAR, KIRAN, "me@yahoo.com"], skip=set())
+    assert [(p["domains"], p["addresses"]) for p in asked] == [
+        (["jainuniversity.ac.in"], ["ann@gmail.com"])]
+
+
+_MANY = "on this thread, or on mail to people of this reply"
+
+
+@pytest.mark.parametrize(("sender", "to", "cc", "folder", "where"), [
+    # One party: the person at a free mail host, or the company.
+    ("Dana@Gmail.com", [MEMBER], [], "inbox", "on mail to dana@gmail.com"),
+    (SAGAR, [MEMBER], [], "inbox", "on mail to jainuniversity.ac.in"),
+    (SAGAR, [MEMBER], [ANANDA], "inbox", "on mail to jainuniversity.ac.in"),
+    # A colleague on the mail is never the reason.
+    (SAGAR, [MEMBER], ["ravi@fracktal.in"], "inbox", "on mail to jainuniversity.ac.in"),
+    ("ravi@fracktal.in", [MEMBER], [], "inbox", "on this thread"),
+    # Dana writes for the first time. The reason is the person in Cc.
+    ("dana@gmail.com", [MEMBER], ["ann@gmail.com"], "inbox", _MANY),
+    ("dana@gmail.com", [MEMBER], ["buyer@acme.com"], "inbox", _MANY),
+    # The member answers their own Sent mail.
+    (MEMBER, ["ann@gmail.com"], [], "sent", "on mail to ann@gmail.com"),
+    (MEMBER, ["ann@gmail.com"], ["buyer@acme.com"], "sent", _MANY),
+])
+async def test_the_usual_note_names_only_the_one_possible_reason(
+        monkeypatch, sender, to, cc, folder, where) -> None:
+    """Task 6903. The notice comes from the card, with the real recipients.
+    Mutation: name the first party of many → Dana's case is false → red."""
+    mail = _mail(to=to, cc=cc, folder=folder)
+    mail.sender = sender
+    w = _World(monkeypatch, mail)
+    w.db.usual = [(KIRAN, 2, False)]
+    out = await w.card()
+    assert [n for n in out["notices"] if n.startswith("Added ")] == [
+        f"Added {KIRAN}. You copy them {where}."]
+
+
 def test_the_usual_sql_counts_only_the_mailboxs_own_sent_mail() -> None:
     assert "LOWER(em.from_address->>'email') = LOWER(ea.email_address)" in rc.USUAL_CC_SQL
     assert "ea.user_id = :uid" in rc.USUAL_CC_SQL

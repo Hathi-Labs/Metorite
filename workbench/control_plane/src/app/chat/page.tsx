@@ -55,6 +55,7 @@ import {
   tierRoutingUiOn,
 } from "@/lib/tierRouting";
 import type { AgentEntry } from "@/app/api/agent/list/route";
+import { offeredAgents } from "@/lib/offeredAgents";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
 import { ShellJob, jobFields } from "@/lib/shell/doJob";
@@ -164,9 +165,12 @@ function AgentPickerCard({
 }
 
 function AgentPickerModal({
+  repairing,
   onSelect,
   onClose,
 }: {
+  /** The picker names the agent of a conversation that exists. */
+  repairing: boolean;
   onSelect: (agentName: string, description?: string, agentEntry?: AgentEntry) => void;
   onClose: () => void;
 }) {
@@ -188,6 +192,10 @@ function AgentPickerModal({
       .then((data: IntegrationStatus[]) => setAllStatuses(data))
       .catch(() => {});
   }, []);
+
+  // RSA-3 row M: a new chat offers no retired agent. A repair draws each one,
+  // because the old conversation may belong to a retired agent.
+  const shown = repairing ? agents : offeredAgents(agents);
 
   /** True when all mandatory integrations for this agent are already configured. */
   function isReady(agent: AgentEntry): boolean {
@@ -251,7 +259,7 @@ function AgentPickerModal({
             <div className="text-xs text-muted-foreground py-2 text-center">Loading agents…</div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              {agents.filter(a => a.agent_runtime === "github-copilot").map((a) => (
+              {shown.filter(a => a.agent_runtime === "github-copilot").map((a) => (
                 <AgentPickerCard
                   key={a.name}
                   name={a.name}
@@ -267,7 +275,7 @@ function AgentPickerModal({
                   onClick={() => handleAgentClick(a)}
                 />
               ))}
-              {agents.filter(a => a.agent_runtime === "github-copilot").length === 0 && (
+              {shown.filter(a => a.agent_runtime === "github-copilot").length === 0 && (
                 <div className="text-xs text-muted-foreground py-1">No Copilot SDK agents registered</div>
               )}
             </div>
@@ -283,7 +291,7 @@ function AgentPickerModal({
             <div className="text-xs text-muted-foreground py-2 text-center">Loading agents…</div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              {agents.filter(a => a.agent_runtime !== "github-copilot").map((a) => (
+              {shown.filter(a => a.agent_runtime !== "github-copilot").map((a) => (
                 <AgentPickerCard
                   key={a.name}
                   name={a.name}
@@ -497,6 +505,8 @@ function SessionList({
               <div className="mt-1 ml-2.5 flex flex-col gap-0.5 border-l border-border/60 pl-1.5" {...(DESIGN_REFRESH ? { "data-chat-session-rows": "" } : {})}>
                 {agentSessions.map((s) => {
                   const isActive = s.id === activeId;
+                  // Muted text on the tint of the open row is under 4.5:1.
+                  const meta = isActive ? "text-foreground/80" : "text-muted-foreground";
                   return (
                     <div
                       key={s.id}
@@ -512,8 +522,15 @@ function SessionList({
                       {isActive && (
                         <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-primary" />
                       )}
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-1.5 text-xs leading-snug">
+                      {/* A real button, so Tab reaches the row and Enter opens it (QA-1).
+                          Its press goes up to the row, which holds the one handler. */}
+                      <button
+                        type="button"
+                        data-open-conversation=""
+                        aria-current={isActive || undefined}
+                        className="block min-w-0 flex-1 cursor-pointer space-y-0.5 text-left"
+                      >
+                        <span className="flex items-center gap-1.5 text-xs leading-snug">
                           <SessionRunDot running={activeRunIds.has(s.id)} unread={unreadIds.has(s.id)} needsInput={needsInputIds.has(s.id)} />
                           {/* A cut title shows whole in a tip (owner, 2026-10-10). The
                               row stays a two-line card, so only this line gets it. */}
@@ -537,20 +554,20 @@ function SessionList({
                               {s.participantCount}
                             </span>
                           )}
-                          <span className="shrink-0 text-[10px] text-muted-foreground/70 tabular-nums">
+                          <span className={`shrink-0 text-[10px] ${meta} tabular-nums`}>
                             {relTime(s.updatedAt)}
                           </span>
-                        </div>
+                        </span>
                         {s.lastPreview ? (
-                          <div className="truncate text-[10px] leading-snug text-muted-foreground">
+                          <span className={`block truncate text-[10px] leading-snug ${meta}`}>
                             {s.lastPreview}
-                          </div>
+                          </span>
                         ) : (
-                          <div className="text-[10px] leading-snug text-muted-foreground/70">
+                          <span className={`block text-[10px] leading-snug ${meta}`}>
                             {s.messageCount > 0 ? `${s.messageCount} msgs` : "New"}
-                          </div>
+                          </span>
                         )}
-                      </div>
+                      </button>
                       {/* Delete — hover-revealed on pointer devices to keep rows
                           clean, but ALWAYS visible on touch (no hover exists, so
                           the button was unreachable on mobile). */}
@@ -1200,6 +1217,7 @@ function ChatPageInner() {
       {/* Agent picker modal */}
       {pickerShows && (
         <AgentPickerModal
+          repairing={repairingAgent}
           onSelect={handleSelectAgent}
           onClose={() => setShowPicker(false)}
         />
@@ -1244,7 +1262,7 @@ function ChatPageInner() {
       <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden" data-chat-row="">
       {/* ── Desktop: conversations sidebar ────────────────────────────── */}
       {!isMobile && sessionPanelOpen && (
-        <aside className="w-72 min-w-44 shrink border-r border-border bg-sidebar flex flex-col overflow-hidden">
+        <aside aria-label="Conversations" className="w-72 min-w-44 shrink border-r border-border bg-sidebar flex flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <div className="text-sm font-semibold text-sidebar-foreground">Conversations</div>
           </div>
@@ -1262,7 +1280,7 @@ function ChatPageInner() {
               agentAliases={agentAliasMap}
             />
 
-            <div className="mt-auto pt-6 text-[10px] text-muted-foreground/50">
+            <div className="mt-auto pt-6 text-[10px] text-muted-foreground">
               Memory persists to Mem0 · Sessions in localStorage
             </div>
           </div>

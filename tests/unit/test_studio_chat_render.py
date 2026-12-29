@@ -390,6 +390,17 @@ async def test_the_other_tools_do_not_run_a_render(tool) -> None:
     assert all(c[0] == "GET" for c in tool.calls)
 
 
+@pytest.mark.parametrize("uses", ["crm.update_deal", "projects.create_task"])
+async def test_no_record_tool_runs_a_core_write(tool, uses) -> None:
+    """BRAIN-8c: Mira's tools never spend the card of a core write. Mutation: accept each
+    ``uses`` in ``_resend_target`` -> red."""
+    tool.uses = uses
+    for fn in (st.studio_record_create, st.studio_record_update, st.studio_record_delete):
+        out = await fn(request_id=RID)
+        assert out["saved"] is False and _said(out) == st._NOT_A_RECORD_REQUEST
+    assert all(c[0] == "GET" for c in tool.calls)
+
+
 @pytest.mark.parametrize("door,words,again", [
     ((409, "record_changed"), "Moved.", "no request_id"),
     ((429, "render_failed"), "Moved.", "the approval stays"),

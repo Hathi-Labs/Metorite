@@ -15,7 +15,7 @@
 #
 # Why it polls `release` and NOT `main`
 # -------------------------------------
-# The workflow deploy job runs only after `lint` and `test` pass. A poller
+# The workflow deploy job runs only after `test` and the type check pass. A poller
 # watching `main` would apply commits whose tests FAILED — trading an outage for
 # a worse one, silently. So CI (which runs on GitHub, and reaches GitHub fine)
 # fast-forwards a `release` ref once the gates pass, and this script applies

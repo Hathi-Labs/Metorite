@@ -515,6 +515,8 @@ async def test_the_sweep_cursor_stops_at_the_last_mail_it_read(monkeypatch) -> N
     second = await p.sync_messages(first.new_history_id, max_results=10)
     third = await p.sync_messages(second.new_history_id, max_results=10)
     assert third.new_history_id == "50:7"
+    # EM-T6i: the scheduler keeps its watermark while new mail is left.
+    assert [r.rate_limited for r in (first, second, third)] == [True, True, False]
     seen = first.messages + second.messages + third.messages
     assert sorted(int(m.provider_message_id) for m in seen) == list(range(6, 51))
 
@@ -527,7 +529,23 @@ async def test_a_new_uidvalidity_reads_the_newest_and_the_catch_up() -> None:
     res = await p.sync_messages(
         None, max_results=10, since=_ago(90), catch_up=_ago(40))
     # The search takes one day of margin on the catch-up side.
-    assert 40 <= len(res.messages) <= 42
+    assert 40 <= len(res.messages) <= 42 and res.rate_limited is False
+
+
+async def test_a_new_uidvalidity_reads_a_long_pause_in_shares(monkeypatch) -> None:
+    """EM-T6i. It trusts ``since`` past 180 days, and it loses no mail."""
+    server = DatedImap(_daily(300))
+    monkeypatch.setattr(imap_mod, "SWEEP_MAX_MAILS", 100)
+    p = _provider(server)
+    cursor, seen, flags = "40:3", [], []
+    for _ in range(3):
+        res = await p.sync_messages(
+            cursor, max_results=10, since=_ago(250), catch_up=_ago(250))
+        cursor = res.new_history_id
+        seen += [int(m.provider_message_id) for m in res.messages]
+        flags.append(res.rate_limited)
+    assert flags == [True, True, False] and cursor == "300:7"
+    assert len(seen) == len(set(seen)) and set(range(51, 301)) <= set(seen)
 
 
 # ── 5. Load older ───────────────────────────────────────────────────────────

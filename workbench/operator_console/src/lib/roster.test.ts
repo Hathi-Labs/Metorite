@@ -10,11 +10,15 @@
 import { describe, expect, it } from "vitest";
 
 import type { OrgRow, SeatRow } from "./format";
+import type { CustomerMoney } from "./money";
 import {
   attentionFlags,
   filterRoster,
   matchesQuery,
-  rosterTotals,
+  isDeleted,
+  moneyNote,
+  nextSort,
+  sortBy,
   sortRoster,
 } from "./roster";
 
@@ -45,9 +49,9 @@ const ORG = (over: Partial<OrgRow> = {}): OrgRow => ({
   name: "Acme Ltd",
   status: "active",
   subscription_status: "active",
-  provider: null,
+  provider: "manual",
   trial_ends_at: null,
-  current_period_end: null,
+  current_period_end: "2030-01-15",
   export_until: null,
   credit_balance: "0",
   mrr_paise: 100_000,
@@ -56,6 +60,14 @@ const ORG = (over: Partial<OrgRow> = {}): OrgRow => ({
 });
 
 describe("what wants a human today", () => {
+  it("🔴 flags credits below zero, and the Alerts filter counts it", () => {
+    const owing = ORG({ slug: "owing", credit_balance: "-0.5" });
+    expect(attentionFlags(owing, NOW)).toEqual([{ kind: "owing", label: "Credits below zero", tone: "danger" }]);
+    const rows = [ORG({ slug: "zero", credit_balance: "0" }), owing, ORG({ slug: "ok", credit_balance: "12" })];
+    expect(filterRoster(rows, "", "attention", NOW).map((o) => o.slug)).toEqual(["owing"]);
+    expect(attentionFlags(ORG({ status: "deleted", credit_balance: "-5" }), NOW)).toEqual([]);
+  });
+
   it("says nothing about a healthy paying customer", () => {
     expect(attentionFlags(ORG(), NOW)).toEqual([]);
   });
@@ -66,7 +78,7 @@ describe("what wants a human today", () => {
       NOW,
     );
     expect(f.map((x) => x.kind)).toContain("trial-ending");
-    expect(f[0].label).toContain("3d");
+    expect(f[0].label).toBe("Ends in 3 days");
   });
 
   it("distinguishes an EXPIRED trial from one merely ending", () => {
@@ -102,7 +114,7 @@ describe("what wants a human today", () => {
     // under-heavy case, a negative number.
     const f = attentionFlags(ORG({ seats: SEATS(10, 10, true) }), NOW);
     expect(f[0].kind).toBe("oversubscribed");
-    expect(f[0].label).toBe("seats oversubscribed");
+    expect(f[0].label).toBe("Seats over");
     expect(f[0].label).not.toContain("0 unpaid");
   });
 
@@ -128,30 +140,56 @@ describe("what wants a human today", () => {
   });
 });
 
-describe("the headline numbers", () => {
-  it("sums MRR across the roster", () => {
-    // The number the owner opens this page for, and it was not on it.
-    const t = rosterTotals([ORG(), ORG({ slug: "b", mrr_paise: 50_000 })], NOW);
-    expect(t.mrrPaise).toBe(150_000);
-    expect(t.customers).toBe(2);
+describe("a full customer", () => {
+  it("is an alert on a trial, and none on a paid plan", () => {
+    // A full trial is the moment to sell. A paid customer uses what it bought.
+    const trial = ORG({ status: "trial", trial_ends_at: inDays(60), seats: SEATS(5, 5) });
+    expect(attentionFlags(trial, NOW).map((f) => f.label)).toEqual(["No free seat"]);
+    expect(attentionFlags(ORG({ seats: SEATS(5, 5) }), NOW)).toEqual([]);
   });
-
-  it("counts how many need attention, not just how many exist", () => {
-    const t = rosterTotals(
-      [ORG(), ORG({ slug: "b", seats: SEATS(1, 9) })],
-      NOW,
-    );
-    expect(t.needsAttention).toBe(1);
+  it("🔴 a plan that ended under an active account is an alert", () => {
+    expect(attentionFlags(ORG({ subscription_status: "canceled" }), NOW)[0].label).toBe("Plan cancelled");
+    // A cancelled account says it by its state.
+    expect(attentionFlags(ORG({ status: "cancelled", subscription_status: "canceled" }), NOW)).toEqual([]);
   });
+});
 
-  it("survives a missing MRR without producing NaN", () => {
-    // A NaN in the headline renders as "NaN" and destroys trust in every other
-    // number on the page.
-    const t = rosterTotals(
-      [ORG({ mrr_paise: undefined as unknown as number })],
-      NOW,
-    );
-    expect(t.mrrPaise).toBe(0);
+describe("deleted customers", () => {
+  const rows = [ORG(), ORG({ slug: "gone", status: "deleted", seats: SEATS(1, 9) })];
+  it("are in their own list, and in no other", () => {
+    expect(filterRoster(rows, "", "deleted", NOW).map((o) => o.slug)).toEqual(["gone"]);
+    for (const f of ["all", "attention", "active"] as const) {
+      expect(filterRoster(rows, "", f, NOW).map((o) => o.slug), f).not.toContain("gone");
+    }
+    expect(isDeleted(rows[0])).toBe(false);
+  });
+});
+
+describe("the sort of a column", () => {
+  const rows = [ORG({ slug: "a", credit_balance: "5" }), ORG({ slug: "b", credit_balance: "30" }), ORG({ slug: "c", credit_balance: "" })];
+  const by = (dir: "asc" | "desc") => sortBy(rows, {}, { key: "credits", dir }, NOW).map((o) => o.slug);
+  it("🔴 puts a value that is not known last in both directions", () => {
+    expect(by("desc")).toEqual(["b", "a", "c"]);
+    expect(by("asc")).toEqual(["a", "b", "c"]);
+  });
+  it("goes: this column, the other way, the first order again", () => {
+    const one = nextSort(null, "credits");
+    expect(one).toEqual({ key: "credits", dir: "desc" });
+    const two = nextSort(one, "credits");
+    expect(two).toEqual({ key: "credits", dir: "asc" });
+    expect(nextSort(two, "credits")).toBeNull();
+    expect(nextSort(two, "name")).toEqual({ key: "name", dir: "asc" });
+  });
+});
+
+describe("moneyNote", () => {
+  const m = (value: number | null, estimated = false) => ({ profit: { value, estimated } }) as CustomerMoney;
+  it("says what is an estimate and what is not known, and is silent on exact money", () => {
+    expect(moneyNote([m(5)], null, 30, NOW)).toBeNull();
+    expect(moneyNote([m(5, true)], null, 30, NOW)).toBe("Some profit is an estimate");
+    expect(moneyNote([m(5, true)], inDays(-3), 30, NOW)).toBe("Profit before 26 Aug is an estimate");
+    expect(moneyNote([m(5), null], null, 30, NOW)).toBe("Money not known for 1");
+    expect(moneyNote([m(null)], null, 30, NOW)).toBe("No credit price is saved");
   });
 });
 
@@ -205,6 +243,12 @@ describe("ordering", () => {
     expect(sortRoster(rows, NOW)[0].slug).toBe("broken");
   });
 
+  it("puts money lost now over a longer list of small things", () => {
+    const small = ORG({ slug: "small", status: "trial", trial_ends_at: inDays(2), seats: SEATS(5, 5) });
+    const failed = ORG({ slug: "failed", subscription_status: "past_due", mrr_paise: 1 });
+    expect(sortRoster([small, failed], NOW)[0].slug).toBe("failed");
+  });
+
   it("then ranks by revenue", () => {
     const rows = [
       ORG({ slug: "small", mrr_paise: 1 }),
@@ -214,6 +258,9 @@ describe("ordering", () => {
   });
 
   it("does not mutate the array it was given", () => {
+    // A big plan that nobody paid for does not lead a small one that pays.
+    const plans = [ORG({ slug: "free", mrr_paise: 900_000, provider: null, current_period_end: null }), ORG({ slug: "pays", mrr_paise: 1 })];
+    expect(sortRoster(plans, NOW).map((o) => o.slug)).toEqual(["pays", "free"]);
     const rows = [ORG({ slug: "a", mrr_paise: 1 }), ORG({ slug: "b", mrr_paise: 2 })];
     sortRoster(rows, NOW);
     expect(rows.map((o) => o.slug)).toEqual(["a", "b"]);

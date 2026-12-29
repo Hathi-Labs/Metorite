@@ -78,6 +78,7 @@ import { MineDispositionStrip } from "./MineDispositionStrip";
 import { MyWorkStrip } from "./MyWorkStrip";
 import { myWorkEnabled, pickMine, showMyWorkStrip, statusDrifted } from "../lib/myWork";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
 
@@ -160,6 +161,8 @@ interface Props {
    * here. The Projects page passes none.
    */
   actions?: ReactNode;
+  /** Task 7022: the way back after a jump from inside the panel. */
+  back?: { label: string; onBack: () => void };
 }
 
 /** The viewer's own overlay on this task, or null when they hold none. */
@@ -187,6 +190,7 @@ export function TaskPanel({
   waitRequest,
   onWaitTaken,
   actions,
+  back,
 }: Props) {
   // A copied link names this organization, so it opens in the right account.
   const orgId = useAccess().access.organization?.id ?? null;
@@ -205,6 +209,10 @@ export function TaskPanel({
   // SW-121e3: nobody can answer the open question of the run, for the pill.
   // It lives here and not in the task row, so a save of the row keeps it.
   const [gone, setGone] = useState<{ id: string; gone: boolean }>({ id: "", gone: false });
+  // FORGE-10c: the run panel says that the agent stopped before it finished.
+  const [stopped, setStopped] = useState<{ id: string; stopped: boolean }>({ id: "", stopped: false });
+  // FORGE-4c-2: the run panel says that the machine of the agent is silent.
+  const [silent, setSilent] = useState<{ id: string; silent: boolean }>({ id: "", silent: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -212,6 +220,9 @@ export function TaskPanel({
   // Fix round 1 — the flag gates both. The store is a singleton that a
   // `/tasks` visit hydrates, so holding the task proves nothing here.
   const enabled = myWorkEnabled();
+  // A board task that I removed still exists. A host that does not know the
+  // task's home (the My Day peek) passes nothing, and the state reads "Removed".
+  const place = personalTask === undefined ? "unknown" : personalTask ? "mine" : "board";
   const strip = showMyWorkStrip({
     enabled,
     stored: !!stored,
@@ -219,7 +230,7 @@ export function TaskPanel({
     filedByMe: filedByMe(mine),
     serverOverlay,
   }) ? (
-    <MyWorkStrip taskId={task.id} />
+    <MyWorkStrip taskId={task.id} place={place} />
   ) : null;
   // WS-64 OP-11 — opened from My tasks, the store does not hold the task (My
   // tasks runs no hydrate). The same row then writes to the server, and the
@@ -228,6 +239,7 @@ export function TaskPanel({
     !strip && enabled && myWork && mine ? (
       <MineDispositionStrip
         disposition={mine.disposition}
+        place={place}
         onPick={(next) => {
           setMine((m) => (m ? { ...m, disposition: next, isTriaged: true } : m));
           void lensPatchItem(task.id, { disposition: next })
@@ -363,6 +375,7 @@ export function TaskPanel({
             2026-09-23), hidden where the page passed no `onMode` (the phone,
             where the panel is always the whole screen). */}
         <TaskHeaderRow
+          back={back}
           where={where}
           taskRef={taskRef(task) ?? "Task"}
           linkFor={() => taskDeepLink(task, window.location.origin, orgId)}
@@ -399,6 +412,8 @@ export function TaskPanel({
             note={task.agent_note}
             waiting={task.agent_waiting}
             gone={gone.id === task.id && gone.gone}
+            stopped={stopped.id === task.id && stopped.stopped}
+            silent={silent.id === task.id && silent.silent}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -416,7 +431,7 @@ export function TaskPanel({
               icon="UserRound"
               title="How you filed this task in My work"
             >
-              {shownMine.isTriaged ? shownMine.disposition : "Untriaged"}
+              {shownMine.isTriaged ? shortDispositionWord(shownMine.disposition, place) : "Untriaged"}
               {shownMine.context ? ` · ${shownMine.context}` : ""}
             </Badge>
           ) : null}
@@ -463,6 +478,8 @@ export function TaskPanel({
         statuses={statuses}
         onChanged={onChanged}
         onRunGone={(id, g) => setGone({ id, gone: g })}
+        onRunStopped={(id, s) => setStopped({ id, stopped: s })}
+        onRunSilent={(id, s) => setSilent({ id, silent: s })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}

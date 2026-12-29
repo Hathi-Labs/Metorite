@@ -7,8 +7,9 @@
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the five env files and the CA file. One value comes
-# from the VM itself: the secret of the WhatsApp link service (wa_link.sh).
+# touches the disk outside the five env files, the CA file and the key file of
+# the GitHub App (root:acb 0640). One value comes from the VM itself: the
+# secret of the WhatsApp link service (wa_link.sh).
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -21,6 +22,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=deploy/gcp/gcp.conf
 . "$GCP_DIR/gcp.conf"
+# shellcheck source=deploy/gcp/envfile.sh
+. "$GCP_DIR/envfile.sh"
 umask 077
 
 require_aroh_vm
@@ -248,6 +251,82 @@ else
   missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
 fi
 
+# The GitHub App (task 6868, GITHUB_APP.md). Two metadata keys and six OPTIONAL
+# secrets. aroh-github-app is `on` or `off`, and a missing key is OFF.
+# aroh-github-app-orgs names the orgs: org ids, `none`, or exactly `all`, which
+# renders "*". org_ids refuses "*", so `all` is read here, beside it.
+# The six secrets count only together. A missing or bad one keeps the feature
+# off, names the secret id, and never stops the deploy: no secret at all is the
+# normal state. GITHUB_APP_ENABLED is true only with the key `on` AND all six.
+gh_app="$(md_key instance/attributes/aroh-github-app)" || exit 1
+case "${gh_app:-off}" in on|off) ;; *) fail "aroh-github-app must be on or off" ;; esac
+gh_orgs="$(md_key instance/attributes/aroh-github-app-orgs)" || exit 1
+if [ "$gh_orgs" = all ]; then gh_orgs='*'; else gh_orgs="$(org_ids aroh-github-app-orgs)" || exit 1; fi
+gh_pem="$AROH_ETC/github-app.pem"
+# The loop reads with fetch(), not load(): load() stops the deploy on a bad
+# character, and the key is multi-line, so it does not fit that charset.
+gh_bad=""; gh_none=0; gh_key_gone=false
+for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
+             github-app-webhook-secret github-app-private-key; do
+  # An answer that is not 200, 403 or 404 is a blip of Secret Manager. Two more
+  # tries, so that one blip does not turn a live feature off.
+  for _ in 1 2 3; do
+    : > "$err_file"
+    gh_v="$(fetch "$gh_id" 2>/dev/null)" || gh_v=""
+    gh_code="$(cat "$err_file")"
+    [ -z "$gh_v" ] || break
+    case "$gh_code" in ""|403|404) break ;; esac
+    sleep 2
+  done
+  # The charset of load(), for the five plain values.
+  [ "$gh_id" = github-app-private-key ] || [[ "$gh_v" =~ ^[A-Za-z0-9._~-]+$ ]] || gh_v=""
+  cache[$gh_id]="$gh_v"
+  [ -z "$gh_v" ] || continue
+  gh_bad="$gh_bad $prefix-$gh_id(${gh_code:+HTTP }${gh_code:-bad value})"
+  case "$gh_code" in
+    404) gh_none=$((gh_none + 1)); [ "$gh_id" != github-app-private-key ] || gh_key_gone=true ;;
+    ""|403) ;;
+    *) break ;;
+  esac
+done
+if [ -z "$gh_bad" ]; then
+  # The file has its owner and its tight mode BEFORE the bytes go in, and it
+  # takes its name only as a whole. The gateway runs as acb and reads it.
+  # Each step is a condition, so a failed write does not stop the deploy.
+  if ! install -m 0640 -o root -g acb /dev/null "$gh_pem.tmp" \
+     || ! cat > "$gh_pem.tmp" <<< "${cache[github-app-private-key]}"; then
+    gh_bad=" $prefix-github-app-private-key(could not write $gh_pem)"
+  elif ! rsa_private_key_ok "$gh_pem.tmp"; then
+    gh_bad=" $prefix-github-app-private-key(not an RSA private key)"
+  elif ! mv -f "$gh_pem.tmp" "$gh_pem"; then
+    gh_bad=" $prefix-github-app-private-key(could not write $gh_pem)"
+  fi
+fi
+cache[github-app-private-key]=""
+gh_enabled=false
+gh_key_path=""
+if [ -z "$gh_bad" ]; then
+  gh_key_path="$gh_pem"
+  [ "${gh_app:-off}" != on ] || gh_enabled=true
+  note "the GitHub App settings are ready: GITHUB_APP_ENABLED=$gh_enabled"
+  if [ "$gh_enabled" = true ] && [ -z "$gh_orgs" ]; then
+    note "!! aroh-github-app is on, but aroh-github-app-orgs names no org: every org stays off"
+  fi
+else
+  # Blank in the cache, so no template line renders a part of the six.
+  for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
+               github-app-webhook-secret; do cache[$gh_id]=""; done
+  rm -f "$gh_pem.tmp"
+  # The key file goes ONLY when its own secret answers 404: a person deleted
+  # it. All releases share this file, and the .env of the live one may still
+  # name it with the flag on. A refused release or a rollback restarts on that
+  # .env. In each case this render is off, and its .env names no key file.
+  [ "$gh_key_gone" != true ] || rm -f "$gh_pem"
+  if [ "$gh_none" = 6 ]; then gh_bad="no github-app-* secret exists"; else gh_bad="missing or bad:$gh_bad"; fi
+  if [ "${gh_app:-off}" = on ]; then note "!! aroh-github-app is on, but the GitHub App stays off: $gh_bad"
+  else note "the GitHub App is off: $gh_bad"; fi
+fi
+
 # Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # in BOTH the workbench and the gateway env, so the two halves agree. A missing
 # key is off.
@@ -294,6 +373,104 @@ if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then
   self_signup=false
   note "aroh-self-signup is on, but the deployment-key arm is not armed. Signup stays off, so no stranger bills the org key."
 fi
+# The sign-in landing (SGN-1, task 6733). `on` renders SIGNIN_LANDING_ENABLED
+# as true in BOTH the workbench and the gateway env. A missing key is off.
+# The landing refuses every person on a box with no Console deployment key, so
+# it stays off until this boot proved the arm. Sign-in then works as before.
+# The arm says nothing about seats, companies or the Microsoft claim. The
+# report and the checks of RELEASE.md §9.5 cover those before a flip.
+signin_landing="$(md_key instance/attributes/aroh-signin-landing)" || exit 1
+case "${signin_landing:-off}" in on) signin_landing=true ;; off) signin_landing=false ;; *) fail "aroh-signin-landing must be on or off" ;; esac
+if [ "$signin_landing" = true ] && [ "$cc_router_depl" != true ]; then
+  signin_landing=false
+  note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, because it refuses everybody on a box with no key."
+fi
+# The waiting card (SGN-7, task 6956). `on` renders SEAT_WAITING_ORGS=*, for
+# every org of the box. A missing key is off. It acts on the landing path only,
+# so alone it changes no sign-in. The gateway is its one reader.
+seat_waiting="$(md_key instance/attributes/aroh-seat-waiting)" || exit 1
+case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_orgs="" ;; *) fail "aroh-seat-waiting must be on or off" ;; esac
+# The Usage pages of the operator console (USG-1, task 7034). A missing key is off.
+operator_usage="$(md_key instance/attributes/aroh-operator-usage)" || exit 1
+case "${operator_usage:-off}" in on) operator_usage=1 ;; off) operator_usage="" ;; *) fail "aroh-operator-usage must be on or off" ;; esac
+
+# The clean start of customers (OPC-8, task 7048). A missing key is off.
+operator_clean_start="$(md_key instance/attributes/aroh-operator-clean-start)" || exit 1
+case "${operator_clean_start:-off}" in on) operator_clean_start=1 ;; off) operator_clean_start="" ;; *) fail "aroh-operator-clean-start must be on or off" ;; esac
+
+# How a new company starts (OPC-9, task 7055). `none` or no key keeps the
+# normal start of the Customer Console: 500 credits and 14 days.
+start_credits="$(md_key instance/attributes/aroh-start-credits)" || exit 1
+case "${start_credits:-none}" in none) start_credits="" ;; esac
+[[ "$start_credits" =~ ^([1-9][0-9]{0,4})?$ ]] || fail "aroh-start-credits must be a whole number from 1 to 99999, or none"
+trial_ends_on="$(md_key instance/attributes/aroh-trial-ends-on)" || exit 1
+case "${trial_ends_on:-none}" in none) trial_ends_on="" ;; esac
+[[ "$trial_ends_on" =~ ^(20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "aroh-trial-ends-on must be a date such as 2027-03-31, or none"
+
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
+# metadata keys, always written by infra.sh, feed the env of the Customer
+# Console and of the console app. No key, `off` or `none` renders a blank, and
+# both programs read a blank as they read a missing line: the staff secret is
+# the door. A bad value stops the render, and infra.sh refuses it before that.
+operator_setting() {  # KEY REGEX
+  local v
+  v="$(md_key "instance/attributes/$1")" || exit 1
+  [ "$v" != none ] || v=""
+  [ -z "$v" ] || [[ "$v" =~ $2 ]] || fail "$1 holds a value that is not allowed"
+  printf '%s' "$v"
+}
+operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+operator_identity="$(operator_setting aroh-operator-identity '^(on|off)$')" || exit 1
+operator_fallback="$(operator_setting aroh-operator-passphrase-fallback '^(on|off)$')" || exit 1
+operator_token_source="$(operator_setting aroh-operator-token-source '^(google|supabase)$')" || exit 1
+operator_provider="$(operator_setting aroh-operator-signin-provider '^(google|azure)$')" || exit 1
+operator_admission="$(operator_setting aroh-operator-admission-mode '^(directory|registry)$')" || exit 1
+operator_hd="$(operator_setting aroh-operator-google-hd "^$operator_domain\$")" || exit 1
+operator_domains="$(operator_setting aroh-operator-staff-domains "^$operator_domain(;$operator_domain)*\$")" || exit 1
+operator_domains="${operator_domains//;/,}"
+operator_first_admin="$(operator_setting aroh-operator-bootstrap-email '^[a-z0-9._%+-]+@[a-z0-9.-]+$')" || exit 1
+if [ "$operator_fallback" = on ]; then operator_fallback=1; else operator_fallback=""; fi
+if [ "$operator_identity" = on ]; then operator_identity=1; else operator_identity=""; fi
+# The lock-out fence, for a metadata key that a person wrote by hand. With a
+# part missing, the named sign-in admits nobody. So it stays off, and the staff
+# secret opens the console as before. OPC-ID-8 (task 6978) changes this check.
+if [ "$operator_identity" = 1 ]; then
+  if [ "$operator_token_source" != google ] || [ "$operator_provider" != google ] \
+     || [ -z "$operator_hd" ] || [ -z "$operator_domains" ] || [ "$operator_fallback" != 1 ]; then
+    operator_identity=""
+    note "!! aroh-operator-identity is on, but a part is missing (token source and provider google, Google domain, staff domains, passphrase fallback on). The named sign-in stays off."
+  else
+    # A secret that cannot be read renders blank, and the Google button goes
+    # away. The staff secret still works, because the fallback is on.
+    load operator-google-id 1
+    load operator-google-secret 1
+    if [ -z "${cache[operator-google-id]}" ] || [ -z "${cache[operator-google-secret]}" ]; then
+      note "!! the named sign-in is on, but $prefix-operator-google-id or $prefix-operator-google-secret is not readable. The Google button is gone until a render reads both."
+    fi
+  fi
+fi
+# The ticket of the operator door (OPC-ID-6, task 6975). A missing key is off.
+# The gateway and the operator console get the same word.
+operator_ticket="$(operator_setting aroh-operator-ticket '^(off|report|require)$')" || exit 1
+[ -n "$operator_ticket" ] || operator_ticket=off
+# The role super_admin (OPC-ID-9a, task 7017). A missing key is off. A key that
+# a person wrote by hand stays off without the named sign-in, and beside the
+# staff secret: off is the safe side, because an admin then administers the staff.
+operator_super_admin="$(operator_setting aroh-operator-super-admin '^(on|off)$')" || exit 1
+if [ "$operator_super_admin" != on ]; then
+  operator_super_admin=""
+elif [ "$operator_identity" = 1 ] && [ "$operator_fallback" != 1 ]; then
+  operator_super_admin=1
+else
+  operator_super_admin=""
+  note "!! aroh-operator-super-admin is on, but it needs the named sign-in on and the passphrase fallback off. It stays off."
+fi
+# Which staff person sees which customer (OPC-ID-9b, task 7018). A missing key is
+# off. The value goes through as it is: it binds only a named person whose row
+# says `assigned`. So to drop a value here would OPEN customers. infra.sh refuses
+# `enforce` in an unsafe config.
+operator_customer_scope="$(operator_setting aroh-operator-customer-scope '^(off|report|enforce)$')" || exit 1
+[ "$operator_customer_scope" != off ] || operator_customer_scope=""
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -492,6 +669,7 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
   [SELF_SERVE_SIGNUP]="$self_signup"
+  [SIGNIN_LANDING]="${signin_landing:-false}"
   [ROUTER_SERVING_ENABLED]="$router_serving"
   [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
   [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"
@@ -507,8 +685,27 @@ declare -A var=(
   [CHAT_SUMMARY_ORGS]="$chat_summary_orgs"
   [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
+  [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
+  [OPERATOR_USAGE]="${operator_usage:-}"
+  [OPERATOR_CLEAN_START]="${operator_clean_start:-}"
+  [CUSTOMER_CONSOLE_STARTER_CREDITS]="${start_credits:-}"
+  [CUSTOMER_CONSOLE_TRIAL_ENDS_ON]="${trial_ends_on:-}"
+  [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
+  [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
+  [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"
+  [OPERATOR_SIGNIN_PROVIDER]="${operator_provider:-}"
+  [OPERATOR_ADMISSION_MODE]="${operator_admission:-}"
+  [OPERATOR_GOOGLE_HD]="${operator_hd:-}"
+  [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
+  [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
+  [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
+  [OPERATOR_CUSTOMER_SCOPE]="${operator_customer_scope:-}"
+  [OPERATOR_TICKET]="${operator_ticket:-off}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
+  [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
+  [GITHUB_APP_ORGS]="${gh_orgs:-}"
+  [GITHUB_APP_KEY_PATH]="${gh_key_path:-}"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"

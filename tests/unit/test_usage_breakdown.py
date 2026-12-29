@@ -56,7 +56,8 @@ def engine():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
-    return eng
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -295,7 +296,8 @@ class TestNoCustomerRouteReachesOurCost:
         trip it.
         """
         tree = ast.parse(MAIN.read_text(encoding="utf-8"))
-        cost_names = {"usage_cost_by", "OpAppRow", "OpAgentRow", "OpMemberRow",
+        cost_names = {"usage_call_totals", "usage_calls_page", "OpCallTotal",
+                      "OpCallRow", "OrgCallsView", "usage_cost_by", "OpAppRow", "OpAgentRow", "OpMemberRow",
                       "OrgBreakdownView"}
         offenders = []
         for node in ast.walk(tree):

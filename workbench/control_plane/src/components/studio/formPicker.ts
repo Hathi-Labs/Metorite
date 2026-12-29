@@ -7,7 +7,7 @@
  * (`lib/studio/frameBuild.ts`) puts `lib/studio/kitFormPicker.ts` in its place, and a relation
  * is read-only there. Both modules export the same names.
  */
-export { pickTarget, pickerOf } from "@/lib/studio/relationPick";
+export { noPickWords, pickTarget, pickerOf } from "@/lib/studio/relationPick";
 
 /** True when a form may only show a relation, and may not change it. */
 export const RELATIONS_READ_ONLY: boolean = false;
@@ -20,3 +20,9 @@ export const NATIVE_SUBMIT: boolean = true;
  * shows the waiting line, and a second press sends nothing and clears nothing.
  */
 export const SAVE_WAITS_FOR_APPROVAL: boolean = false;
+
+/**
+ * Task 6781. May a form send a file? In the app it is the fact `studio_file_upload` of the server. The frame has no
+ * such fact: its door holds `pickFile` only when the org may upload, so there the door decides (`formFile.ts`).
+ */
+export { useStudioFileUploadOn as useFormUploads } from "@/lib/shell/shellPrefs";

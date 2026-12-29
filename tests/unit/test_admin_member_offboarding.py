@@ -548,8 +548,14 @@ def _page() -> str:
     return (ORG_DIR / "OrganizationAdmin.tsx").read_text(encoding="utf-8")
 
 
+def _zone() -> str:
+    """The Danger zone of the person page: the only home of a danger act since
+    task 7049 (2026-12-29)."""
+    return (ORG_DIR / "MemberDangerZone.tsx").read_text(encoding="utf-8")
+
+
 def _member_row() -> str:
-    """Just the row component — the only place a destructive control lives."""
+    """Just the row component. It holds no danger act (task 7049)."""
     body = _page().split("function MemberRow(", 1)
     assert len(body) == 2, "the roster row is no longer its own component"
     return body[1].split("\nfunction ", 1)[0]
@@ -568,20 +574,31 @@ def test_the_roster_learns_who_is_looking_at_it() -> None:
     )
 
 
-def test_no_destructive_control_is_rendered_on_the_viewers_own_row() -> None:
+def test_no_roster_row_holds_a_danger_act() -> None:
+    """Task 7049. An intern uses the roster, so a danger act sits behind the
+    person, in the Danger zone. The page of the roster mounts none of them."""
+    page = _page()
+    for word in ("canSuspend", "canRemove", "canPurge", ', "suspended")',
+                 "RemoveDialog", "PurgeDialog", "MemberDangerZone member",
+                 "Delete permanently</", 'method: "DELETE"'):
+        assert word not in page, f"{word!r} is back on the roster page"
+
+
+def test_no_destructive_control_is_rendered_on_the_viewers_own_page() -> None:
     """dw5, positionally: every destructive call site sits behind the guard's
-    answer, and the row says whose it is instead.
+    answer, and the roster row says whose it is instead.
 
     Asserted by position rather than by presence — `"canSuspend" in page` would
     pass on the import alone.
     """
+    zone = _zone()
     row = _member_row()
 
     for flag, call in (
-        ("actions.canSuspend", 'setStatus(member.email, "suspended")'),
-        ("actions.canRemove", "onRemove(member)"),
+        ("actions.canSuspend", 'setAsking("suspend")'),
+        ("actions.canRemove", 'setAsking("remove")'),
     ):
-        assert flag in row and call in row, f"{flag} / {call} missing from the row"
+        assert flag in zone and call in zone, f"{flag} / {call} missing from the zone"
         # ⚠️ Position is NOT enough, and asserting it was this test's own bug.
         # `void actions.canSuspend;` above a `{true && (` satisfies
         # index(flag) < index(call) while the control renders on the viewer's
@@ -589,15 +606,20 @@ def test_no_destructive_control_is_rendered_on_the_viewers_own_row() -> None:
         # JSX condition itself is what has to be there. (Third instance of
         # "the assertion is weaker than the docstring" in this area; see §6
         # *Repair round 3* for the other two.)
-        assert f"{{{flag} && (" in row, (
+        assert f"{{{flag} && (" in zone, (
             f"{call} is not rendered behind `{{{flag} && (` — merely "
             f"mentioning {flag} first does not gate anything"
         )
 
     # The destructive verbs appear exactly once each, so there is no second,
-    # unguarded copy further down the row.
-    assert row.count('"suspended")') == 1
-    assert row.count("onRemove(member)") == 1
+    # unguarded copy further down the section.
+    assert zone.count('setAsking("suspend")') == 1
+    assert zone.count('setAsking("remove")') == 1
+    assert "rowActions(viewerEmail, member)" in zone
+    page = (ORG_DIR.parent / "members/[email]/page.tsx").read_text(encoding="utf-8")
+    assert "viewerEmail={myAccess.email}" in page, (
+        "the person page does not tell the Danger zone who the viewer is"
+    )
     # And the own row is labelled rather than left blank.
     assert "actions.isSelf" in row
     assert "This is you" in row
@@ -733,7 +755,7 @@ def test_removing_somebody_asks_first_and_names_them() -> None:
     """dw6. Remove drops every role assignment and is not a toggle — Activate
     does not bring the person back, an invite followed by an activation does —
     so the control that fires it must say whose access is ending."""
-    page = _page()
+    page = _zone()
 
     assert "function RemoveDialog(" in page, "there is no confirmation step"
     dialog = page.split("function RemoveDialog(", 1)[1]
@@ -750,13 +772,13 @@ def test_removing_somebody_asks_first_and_names_them() -> None:
     assert "role assignment" in copy, (
         "the confirmation does not say that role grants are dropped"
     )
-    # The DELETE is fired from the dialog's confirm, never straight from a row
-    # button: `onRemove` only opens it.
+    # The DELETE is fired from the dialog's confirm, never straight from the
+    # button of the act: that button only opens the dialog.
     assert 'method: "DELETE"' in page
-    row = _member_row()
-    assert "fetch(" not in row and 'method: "DELETE"' not in row, (
-        "the row issues the off-boarding itself, so the Remove button IS the "
-        "off-boarding and the confirmation is decorative"
+    assert page.count("await removeMember()") == 1
+    mount = page.split("<RemoveDialog", 1)[1].split("/>", 1)[0]
+    assert "await removeMember()" in mount, (
+        "the off-boarding does not come from the confirmation"
     )
 
 
@@ -764,24 +786,24 @@ def test_a_refused_off_boarding_is_shown_and_the_roster_re_read() -> None:
     """dw7. Hiding the control is a courtesy (`lib/access.ts:126-129`); the
     server is the boundary, so its refusal has to reach the screen.
 
-    `load()` runs on failure as well as success — the N6a rule: a refusal is
-    almost always ABOUT the row that was clicked, so the row on screen is
-    exactly the thing that is stale.
+    The new read runs on failure as well as success — the N6a rule: a refusal
+    is almost always ABOUT the person that was clicked, so what is on screen is
+    exactly the thing that is stale. The refusal shows after that read, because
+    the read clears the error line of the page.
     """
-    page = _page()
-    body = page.split("const removeMember = async (", 1)
-    assert len(body) == 2, "removeMember is gone"
+    zone = _zone()
+    body = zone.split("const act = async (", 1)
+    assert len(body) == 2, "the one sender of the danger acts is gone"
     body = body[1].split("\n  };", 1)[0]
 
-    assert "setError(body.detail" in body, (
+    refused = body.split("if (res?.ok)", 1)[1]
+    assert "onError(body?.detail ?? failed)" in refused, (
         "the gateway's refusal is swallowed, so a 409 looks like nothing "
         "happening"
     )
-    assert "await load();" in body
-    assert "return;" not in body, (
-        "removeMember returns early on a refusal, leaving the stale row on "
-        "screen until the admin hits Refresh"
-    )
+    assert refused.index("await onChanged();") < refused.index("onError(body?.detail")
+    remove = zone.split("const removeMember = async (", 1)[1].split("\n  };", 1)[0]
+    assert "await act(url" in remove and "await onChanged()" in remove
 
 
 def test_the_browsers_copy_of_the_rule_is_a_courtesy_not_a_second_boundary(
@@ -994,3 +1016,105 @@ async def test_removing_a_member_forgets_their_assistant_profile(db: _FakeDB) ->
     assert email == "priya@fracktal.in"
     assert f"organization_id = {_BOUND_ORG}" in sql
     assert "DELETE" not in sql
+
+
+# ── A member who comes back reaches the Console (task 7084) ──────────────────
+
+
+@pytest.fixture()
+def told(db: _FakeDB, monkeypatch: pytest.MonkeyPatch):
+    """Each call to the Console, with how many commits were done before it."""
+    from acb_common.settings import get_settings
+    from gateway.routes.admin import members
+
+    calls: list[dict[str, Any]] = []
+
+    async def invite(**kw: str) -> tuple[int, dict[str, Any]]:
+        calls.append(kw | {"committed": db.committed})
+        return 200, {"created": False, "status": "invited"}
+
+    async def forget(email: str) -> None:
+        forgot.append(email)
+
+    forgot: list[str] = []
+    monkeypatch.setattr(members, "invite_member_on_console", invite)
+    monkeypatch.setattr(members, "forget_signin_answer", forget)
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "true")
+    get_settings.cache_clear()
+    yield calls
+    # Each person who was sent, and nobody else, asks the Console at the next sign-in.
+    assert forgot == [c["member_email"] for c in calls]
+    get_settings.cache_clear()
+
+
+async def _patch_status(db: _FakeDB, before: str, **patch: str) -> Any:
+    from gateway.routes.admin.members import MemberPatch, update_member
+
+    db.users["u-priya"]["status"] = before
+    return await update_member("priya@fracktal.in", MemberPatch(**patch), admin=ADMIN)
+
+
+@pytest.mark.parametrize("before", ["removed", "suspended"])
+@pytest.mark.parametrize("after", ["active", "invited"])
+async def test_a_member_who_comes_back_is_sent_after_the_commit(
+    db: _FakeDB, told: list, before: str, after: str
+) -> None:
+    entry = await _patch_status(db, before, status=after)
+    assert entry.status == after
+    [call] = told
+    assert call.pop("committed") == 1
+    # The actor is the signed-in admin, and the app names no organization.
+    assert set(call) == {"actor_email", "member_email", "display_name"}
+    assert (call["actor_email"], call["member_email"]) == (ADMIN.email, "priya@fracktal.in")
+
+
+@pytest.mark.parametrize(("before", "patch"), [
+    ("removed", {"display_name": "Priya"}),
+    ("removed", {"status": "suspended"}),
+    ("active", {"status": "suspended"}),
+    ("active", {"status": "removed"}),
+    ("active", {"status": "active"}),
+    ("invited", {"status": "active"}),
+])
+async def test_no_other_change_is_sent(db: _FakeDB, told: list, before: str, patch: dict) -> None:
+    await _patch_status(db, before, **patch)
+    assert told == []
+
+
+@pytest.mark.parametrize("flag", ["", "false", "1"])
+async def test_the_switch_is_off_unless_it_says_true(
+    db: _FakeDB, told: list, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    from acb_common.settings import get_settings
+
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", flag)
+    get_settings.cache_clear()
+    assert (await _patch_status(db, "removed", status="active")).status == "active"
+    assert told == []
+
+
+@pytest.mark.parametrize(("answer", "line"), [
+    ((409, {}), "member_return_console_refused"),
+    ((200, {"status": "suspended"}), "member_return_console_status_mismatch"),
+    ("down", "member_return_console_unavailable"),
+    (TypeError("changed"), "member_return_console_failed"),
+])
+async def test_the_console_never_stops_the_way_back(
+    db: _FakeDB, told: list, monkeypatch: pytest.MonkeyPatch, answer: Any, line: str
+) -> None:
+    from gateway.routes.admin import members
+
+    async def invite(**kw: str) -> Any:
+        told.append(kw)
+        if answer == "down":
+            raise members.ConsoleMemberWriteUnavailable("no answer")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    said: list[str] = []
+    monkeypatch.setattr(members, "invite_member_on_console", invite)
+    monkeypatch.setattr(members._log, "warning", lambda event, **_: said.append(event))
+    assert (await _patch_status(db, "removed", status="active")).status == "active"
+    assert db.users["u-priya"]["status"] == "active" and db.committed == 1
+    assert said == [line]

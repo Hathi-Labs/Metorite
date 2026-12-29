@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MAX_NAV_COUNTS, MAX_NAV_ROWS, MAX_NAV_SECTIONS } from "@/lib/studio/manifest";
-import { DEFAULT_RAIL_ICON, hasRail, objectReadable, railFor, visibleRail } from "@/lib/studio/railModel";
+import { DEFAULT_RAIL_ICON, hasRail, landingPage, objectReadable, railFor, visibleRail } from "@/lib/studio/railModel";
 
 const PAGES = [
   { id: "home", title: "Home" },
@@ -131,5 +131,40 @@ describe("visibleRail: who reads a page (C8, rule 5)", () => {
   it("keeps the count flag of a row that stays", () => {
     const counted = railFor([{ id: "n" }], [{ title: "W", rows: [{ page: "n", count: true }] }]);
     expect(visibleRail(counted, { owner: false, objects: OBJECTS, objectOf })[0].rows[0].count).toBe(true);
+  });
+});
+
+describe("landingPage (task 6781)", () => {
+  const NAV = [{ title: "", rows: [{ page: "people" }, { page: "home" }] }];
+  it("is the first menu row, also when the page file of another page comes first", () => {
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null)).toBe("people");
+  });
+  it("lets a known page of the address win, and sends an unknown one to the first row", () => {
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), "jobs")).toBe("jobs");
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), "gone")).toBe("people");
+  });
+  it("is null with no menu or with no row left, so the first page opens as before", () => {
+    for (const nav of [undefined, null, []]) expect(landingPage(PAGES, nav, railFor(PAGES, nav), null)).toBeNull();
+    expect(landingPage(PAGES, NAV, [], null)).toBeNull();
+  });
+  it("skips a row that the member cannot read, because the rail has dropped it", () => {
+    const rail = railFor(PAGES, NAV).map((s) => ({ ...s, rows: s.rows.filter((r) => r.page !== "people") }));
+    expect(landingPage(PAGES, NAV, rail, null)).toBe("home");
+  });
+  it("keeps the page that the member has open when a wider role adds an earlier row", () => {
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null, "home")).toBe("home");
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null, "gone")).toBe("people");
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), "jobs", "home")).toBe("jobs");
+  });
+  // SHARE-1g-2. Mutation: drop `!roles &&` of `landingPage`. The first expectation turns red.
+  it("with roles and no menu, opens on the first page that the rail shows, and never on a hidden one", () => {
+    const all = railFor(PAGES, null);
+    const rest = all.map((s) => ({ ...s, rows: s.rows.slice(1) }));
+    expect(landingPage(PAGES, null, rest, null, null, true)).toBe(PAGES[1].id);
+    expect(landingPage(PAGES, null, all, null, null, true)).toBe(PAGES[0].id);
+    // A wider role does not take the open page away, and the address still wins.
+    expect(landingPage(PAGES, null, all, null, PAGES[1].id, true)).toBe(PAGES[1].id);
+    expect(landingPage(PAGES, null, rest, PAGES[0].id, null, true)).toBe(PAGES[0].id);
+    expect(landingPage(PAGES, null, [], null, null, true)).toBeNull();
   });
 });

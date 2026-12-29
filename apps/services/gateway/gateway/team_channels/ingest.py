@@ -60,6 +60,7 @@ from acb_common import get_logger
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from gateway.team_channels import files
 from gateway.team_channels.store import (
     _BOUND_ORG,
     _PHONE_CHARS,
@@ -333,6 +334,15 @@ def _row(m: SourceMessage) -> dict[str, Any]:
         "reply_to_key": _opt(m.reply_to_key, _MAX_KEY),
         "repeat_edge": bool(m.repeat_edge),
     }
+
+
+def media_of(m: SourceMessage) -> tuple[str, str] | None:
+    """The key and the name of the file of *m*, as the store holds the two.
+    None for a message with no named file."""
+    name = _opt(m.media_name, MAX_MEDIA_NAME)
+    if m.kind != "media" or name is None:
+        return None
+    return clean_text(m.source_key or "", _MAX_KEY), name
 
 
 _FIELDS: tuple[str, ...] = (
@@ -657,7 +667,7 @@ def admin_delete_erases() -> bool:
     return True
 
 
-async def _open_live(db: Any, channel_id: Any) -> str:
+async def lock_open(db: Any, channel_id: Any) -> str:
     """The id of the active channel, under the row lock of an import."""
     cid = _channel_uuid(channel_id)
     if cid is None or (await db.execute(text(_OPEN_SQL), {"cid": cid})).first() is None:
@@ -706,7 +716,7 @@ async def apply_change(
     target = clean_text(target_key or "", _MAX_KEY + 1)
     if not target or len(target) > _MAX_KEY:
         return False
-    cid = await _open_live(db, channel_id)
+    cid = await lock_open(db, channel_id)
     params: dict[str, Any] = {
         "cid": cid, "source": source, "target": target,
         "sid": _opt(sender_id, _MAX_ID), "phone": _digits(sender_address),
@@ -718,7 +728,12 @@ async def apply_change(
     else:
         params["admin"] = bool(by_admin) and admin_delete_erases()
         sql = _DELETE_SQL
-    return int((await _run(db, sql, params, op)).scalar_one()) > 0
+    changed = int((await _run(db, sql, params, op)).scalar_one()) > 0
+    if changed and op == "delete":
+        # The row of the message stays as a mark, so no cascade takes its file
+        # (§7.15.4).
+        await files.drop_deleted(db, cid, source, target)
+    return changed
 
 
 async def held_keys(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> set[str]:

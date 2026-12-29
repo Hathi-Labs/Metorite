@@ -10,11 +10,15 @@ import { parseArgs } from 'node:util';
 import { connectCommand, whoIs } from './src/connect.mjs';
 import { liveText } from './src/clis.mjs';
 import { updateCli, updateText } from './src/cliupdate.mjs';
+import { ORDER_ENV, saveOutcome } from './src/cliorder.mjs';
 import { ATTEMPT_ENV, saveResult } from './src/dailyupdate.mjs';
 import { loadToken, redact } from './src/connection.mjs';
 import { bindFolder, checkBinding } from './src/bindings.mjs';
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
+import { inAgent } from './src/safety.mjs';
+import { noteService, serviceCommand } from './src/service.mjs';
+import { uninstallCommand } from './src/setup.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
@@ -35,13 +39,17 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off).
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off).
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
+                                        With cliUpdates on, an admin can ask for that update in Metorite.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
+foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
+foreman service install | uninstall | status
+                                        Start foreman watch when you sign in, and again after a crash. With no window.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
@@ -50,6 +58,7 @@ foreman app install | uninstall | status
 foreman addon add <folder> | remove <id> | list
                                         Load a tab and its routes into the screen.
 foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
+foreman uninstall                       Remove the service, the desktop entries, both tokens and the program. Copies of projects stay.
 Add --json to any command for machine output.`;
 
 /** One plain sentence for any error. A file error names the file. */
@@ -60,9 +69,6 @@ function sentence(e) {
   return redact(String(e && e.message ? e.message : e).split('\n')[0]);
 }
 
-/** Only a person gives a right. An agent that a CLI runs has one of these in its environment. */
-const inAgent = () => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k]);
-
 /** @param {string[]} argv */
 export async function main(argv) {
   const { values, positionals } = parseArgs({
@@ -70,7 +76,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -107,9 +113,14 @@ export async function main(argv) {
       if (rest[0] === 'update') {
         if (rest.length > 2) throw new Error('Give one agent. Run: foreman agents update claude');
         const attempt = process.env[ATTEMPT_ENV];
+        const order = process.env[ORDER_ENV];
         delete process.env[ATTEMPT_ENV];
-        /** The daily check started this command, and it wants the result, also of a refusal. */
-        const told = (r) => { if (attempt) { try { log(saveResult(attempt, r)); } catch { /* disk */ } } };
+        delete process.env[ORDER_ENV];
+        /** The daily check or an order of Metorite started this command, and it wants the result, also of a refusal. */
+        const told = (r) => {
+          if (attempt) { try { log(saveResult(attempt, r)); } catch { /* disk */ } }
+          if (order) { try { saveOutcome(order, r); } catch { /* disk: the sync reads `lost` */ } }
+        };
         const u = await updateCli(rest[1], { say: (t) => { if (!values.json) console.log(t); } }).catch((e) => { told(e); throw e; });
         told(u);
         out(u, updateText(u, liveText));
@@ -180,13 +191,16 @@ export async function main(argv) {
     }
     case 'config': {
       if (rest[0] === 'dailyCliUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the daily check. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'cliUpdates' && rest[1] === 'on' && inAgent()) throw new Error('A person must let Metorite update a CLI here. Run this command yourself, in your own terminal.');
       if (rest.length >= 2) setSetting(rest[0], rest[1]);
       const s = settings();
       out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));
       return 0;
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
-    case 'watch': return watchCommand(values, rest, out);
+    case 'service': return serviceCommand(rest, out);
+    case 'uninstall': if (rest.length || argv.some((a) => a !== 'uninstall' && a !== '--json')) throw new Error('Give nothing but --json with "foreman uninstall". Foreman removed nothing.'); return uninstallCommand(out);
+    case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }
 }

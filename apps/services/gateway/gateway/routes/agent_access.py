@@ -904,6 +904,16 @@ class AgentPlaceOut(BaseModel):
     kind: str | None = None
     state: str | None = None
     price: str | None = None
+    # FORGE-8c (§11.4). On a hidden token of a machine with a Foreman: the id of
+    # the row that stands for the machine. Absent on each other row.
+    same_as: str | None = None
+    # FORGE-8f. On an own machine with a Foreman: the ids of the projects that
+    # have a folder there. An agent starts only in such a project. Absent on
+    # each other row. It holds no folder name.
+    projects: list[str] | None = None
+    # FORGE-8f. On an own machine with a Foreman: why no agent can start there,
+    # `signed_out` or `agent_missing`. Absent when one can.
+    agent_left: str | None = None
 
 
 #: CLD-1. The keys of a place that leave the answer while the flag is off.
@@ -911,10 +921,15 @@ _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 
 def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
-    """CLD-1. With the flag off, a place reads as it did before."""
+    """CLD-1. With the flag off, a place reads as it did before. FORGE-8c and
+    FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a value."""
+    place = connection.get("place") or {}
+    for name in ("same_as", "projects", "agent_left"):
+        if place.get(name) is None:
+            place.pop(name, None)
     if not grouped:
         for key in _GROUPED_KEYS:
-            (connection.get("place") or {}).pop(key, None)
+            place.pop(key, None)
     return connection
 
 
@@ -1095,13 +1110,14 @@ def _not_found() -> HTTPException:
 
 async def _places_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
-    *, grouped: bool = False,
+    *, grouped: bool = False, forge: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
     the editor rows. The read lives in ``agent_runs.place_uses``, the module
     that owns the ``pm_agent_runs`` reads and the tenant session. A read that
     fails leaves the rows with no run, so the list still answers with names
-    from the rows alone."""
+    from the rows alone. FORGE-8c: with *forge* (``FORGE_ORGS``), it reads the
+    own machines that run the Foreman too (:func:`_seats_of`)."""
     from gateway.routes.projects import agent_runs
 
     uses: dict[str, list[agent_places.RunUse]] = {}
@@ -1116,7 +1132,41 @@ async def _places_of(
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
                 newest=r.newest))
-    return agent_places.make_places(rows, uses, now, grouped=grouped)
+    seats = await _seats_of(rows, email, now) if forge else None
+    return agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats)
+
+
+async def _seats_of(
+    rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
+) -> dict[str, agent_places.SeatUse]:
+    """FORGE-8c (``metorite_forge.md`` §11.4). The machines of *rows* that
+    reported a Foreman. *rows* are the live connections of the member of the
+    session, and each read names the member again. A read that fails gives
+    less, so the list still answers."""
+    runners = [r.id for r in rows
+               if r.credential == "box" and agent_oauth.BOX_RUNNER in r.scopes]
+    if not runners:
+        return {}
+    from gateway.routes import box_health
+    from gateway.routes.projects import agent_run_starts
+
+    seen: dict[str, box_health.OwnSeat] = {}
+    agents: dict[str, frozenset[str]] = {}
+    try:
+        seen = await box_health.own_seats(email, runners)
+        boxes = [r.id for r in rows if r.credential == "box" and r.id not in seen]
+        if seen and boxes:
+            agents = await agent_run_starts.seat_agents(
+                email, list(seen), boxes, now - agent_places.RUN_WINDOW)
+    except Exception as exc:
+        _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
+    # The same rule that gives a start order its CLI. A report with no list of
+    # CLIs says nothing, so nothing is left.
+    return {cid: agent_places.SeatUse(
+                s.seen, agents.get(cid, frozenset()), s.projects,
+                None if s.agents is None
+                else agent_run_starts.pick_agent(None, s.agents)[1] or None)
+            for cid, s in seen.items()}
 
 
 async def _cloud_places_of(email: str) -> list[dict[str, Any]]:
@@ -1145,11 +1195,12 @@ async def list_my_connections(
     rows = await agent_tokens.list_connections(org, member_email=email)
     await audit_new_addresses(org, rows)
     grouped = forge_checks.places_allowed(org)
-    places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped)
+    forge = forge_checks.forge_allowed(org)
+    places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped, forge=forge)
     body = AgentConnectionsOut(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
-        quick_start=forge_checks.forge_allowed(org),
+        quick_start=forge,
     )
     out = body.model_dump()
     for connection in out["connections"]:
@@ -1401,7 +1452,8 @@ async def change_my_connection(
 
     mine = await agent_tokens.list_connections(org, member_email=email)
     grouped = forge_checks.places_allowed(org)
-    places = await _places_of(mine, email, datetime.now(UTC), grouped=grouped)
+    places = await _places_of(mine, email, datetime.now(UTC), grouped=grouped,
+                              forge=forge_checks.forge_allowed(org))
     answer = connection_out(row, places.get(row.id)).model_dump()
     return JSONResponse(_as_before(answer, grouped), headers=_NO_STORE)
 

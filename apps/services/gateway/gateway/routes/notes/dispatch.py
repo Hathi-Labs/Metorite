@@ -109,7 +109,7 @@ from gateway.routes.notes.actions import (
 from gateway.routes.notes.actions import (
     CLAIM_STALE_SECONDS as _CLAIM_STALE_SECONDS,
 )
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from sqlalchemy import text
 
 #: Auto-dispatch only fires at or above this confidence — the same bar the
@@ -572,7 +572,7 @@ async def _default_email_account(db, owner_email: str) -> str | None:
 
 async def _dispatch_email(
     action, meeting, owner_email: str, actor: str, *, background: bool = False,
-    bound: bool = False, done: dict | None = None,
+    done: dict | None = None,
 ) -> str:
     """Send (a click, recipient an attendee) or draft the committed email.
 
@@ -596,9 +596,8 @@ async def _dispatch_email(
     choice. Fences: ``tests/unit/test_email_background_writes.py`` and
     ``tests/unit/test_notes_background_draft_only.py``.
 
-    ``bound`` is the argument of ``_dispatch`` (task 4778). A member's click
-    passes True, so the mailbox read, the signature and the rotated
-    credentials run in the tenant of the request, under RLS. Fence:
+    The mailbox read, the signature and the rotated credentials run in the
+    bound tenant, under RLS (task 4778). Fence:
     ``tests/unit/test_notes_dispatch_email_bound_r8.py``.
 
     ``provider_session(db, owner_email, …)`` loads the account scoped to
@@ -621,13 +620,10 @@ async def _dispatch_email(
     from gateway.routes.email.core import provider_session
     from gateway.routes.email.signature import build_signed_bodies, resolve_signature
 
-    # Task 4778: the session comes from `_dispatch_session(bound)`, never from
-    # the unbound `_get_db` of the email package. A member's click
-    # (`bound=True`) reads the mailbox in the tenant of the request, under
-    # RLS. Since slice B2 of task 4778, the background path binds the tenant
-    # of the meeting and passes `bound=True` too.
+    # Task 4778: the session is the tenant session of the request, or of the
+    # meeting in the background path. Never the unbound seam.
     # Two sessions, so that no transaction stays open across the model call.
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         account_id = await _default_email_account(db, owner_email)
         if not account_id:
             raise DispatchError("No email account connected for this user.")
@@ -645,7 +641,7 @@ async def _dispatch_email(
     if recipient:
         draft = await _draft_email(action, meeting, recipient, excerpts)
 
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         async with provider_session(db, owner_email, account_id=account_id) as sess:
             # WS-17 SG-2 (D-EM-66): the resolver gives the signature of new mail.
             signature = await resolve_signature(db, account_id, "new")
@@ -701,7 +697,7 @@ async def _dispatch_email(
             if done is not None:
                 done["ref"] = ref
         # The last statement of the block: it lands the rotated credentials
-        # of the unbound session. The tenant seam commits again on exit.
+        # of the provider. The tenant seam commits again on exit.
         await db.commit()
     return ref
 
@@ -718,35 +714,14 @@ _DOC_DRAFT_SYSTEM = (
 )
 
 
-@contextlib.asynccontextmanager
-async def _dispatch_session(bound: bool):
-    """The session of one dispatch step (task 3966).
-
-    ``bound=True`` is a member request that already checked the owner
-    (``POST /actions/{id}/dispatch``, ``POST /meetings/{id}/actions/approve-all``).
-    It opens ``_tenant_session()`` in the tenant of that request. Since
-    slice B2 of task 4778, ``auto_dispatch`` binds the tenant of the meeting
-    and passes ``bound=True`` too. No production caller passes False now.
-    The False path stays for the default of the helpers.
-    """
-    if bound:
-        async with _tenant_session() as db:
-            yield db
-        return
-    # H4: the unbound session. Under FORCE RLS it reads no row. No production
-    # caller takes this path since slice B2 of task 4778.
-    async with await _get_db() as db:
-        yield db
-
-
 async def _dispatch_document(
-    action, meeting, owner_email: str, *, bound: bool = False
+    action, meeting, owner_email: str,
 ) -> str:
     """Generate a first-draft markdown doc into the note-taker agent's
     workspace (blob store + disk). Returns ``artifact:<agent>/<path>``."""
     from gateway.routes.notes.summaries import _llm_json
 
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         excerpts = await _segment_texts(db, action.segment_ids)
 
     user = (
@@ -824,7 +799,7 @@ _CLAIM_SQL = (
 
 
 async def _claim(
-    action_id: str, *, bound: bool = False, target=None, recheck=None,
+    action_id: str, *, target=None, recheck=None,
 ) -> str | None:
     """Claim one action item before any outside act (task 4778).
 
@@ -845,7 +820,7 @@ async def _claim(
     ``HELD_MARKER``, and no claim is made.
     """
     claim = f"{CLAIM_PREFIX}{uuid.uuid4()}"
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         if recheck is not None:
             meeting_id, email_to, attendees, owner_email = recheck
             await db.execute(
@@ -882,14 +857,14 @@ async def _claim(
     return claim if row is not None else None
 
 
-async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
+async def _claim_refusal(action_id: str) -> str:
     """Why a claim failed, as the member reads it (task 4778).
 
     A stale claim of an email item, or one whose result write failed, gets
     ``UNSURE_EMAIL`` on the row, so the row says what to check. A live claim
     gets ``CLAIM_BUSY``. The function writes only the text, never a ref.
     """
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         row = (
             await db.execute(
                 text(
@@ -926,7 +901,7 @@ async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
 
 
 async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
-                error: str | None, bound: bool = False,
+                error: str | None,
                 claim: str | None = None) -> None:
     """Record the result of one dispatch.
 
@@ -934,8 +909,7 @@ async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
     claim. An error RELEASES the claim (``dispatch_ref`` back to NULL), so a
     retry works. A result replaces the claim with the real ref.
     """
-    # See `_dispatch_session` for which caller binds the tenant.
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         if error is not None and claim is not None:
             await db.execute(
                 text(
@@ -985,13 +959,13 @@ async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
         await db.commit()
 
 
-async def _mark_unsure(action_id: str, claim: str, *, bound: bool) -> None:
+async def _mark_unsure(action_id: str, claim: str) -> None:
     """Keep the claim and say ``UNSURE_EMAIL`` (task 4778).
 
     The email act happened, or can have happened, and its result write
     failed. The claim stays, so no path acts on the item again.
     """
-    async with _dispatch_session(bound) as db:
+    async with _tenant_session() as db:
         await db.execute(
             text(
                 "UPDATE action_item SET dispatch_error = :e "
@@ -1009,8 +983,8 @@ async def _audit(actor: str, action_id: str, meeting_id: str, kind: str,
 
     It goes through the one ``acb_audit`` seam, never a raw INSERT. The org is
     ``current_tenant()``, which the request or the job bound, never a request
-    field. With no tenant and ``ACB_GRAPH_TENANT_BIND`` on (a background path
-    that H4 has not bound yet), ``refuse_tenantless`` skips the row, so it
+    field. With no tenant and ``ACB_GRAPH_TENANT_BIND`` on (a claim that
+    raised ``TenantUnbound``), ``refuse_tenantless`` skips the row, so it
     never lands under the operator org. ``record`` is best-effort and does not
     block a loop. A failed audit write never breaks the dispatch. Fence:
     ``tests/unit/test_notes_dispatch_audit_org_r8.py``.
@@ -1031,7 +1005,7 @@ async def _audit(actor: str, action_id: str, meeting_id: str, kind: str,
 
 
 async def _dispatch(
-    action, meeting, actor: str, *, background: bool = False, bound: bool = False,
+    action, meeting, actor: str, *, background: bool = False,
     task_source: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Route one action item by kind. Returns (dispatch_ref, error).
@@ -1039,10 +1013,9 @@ async def _dispatch(
     ``background`` is True for ``auto_dispatch`` only. An email item then
     becomes a draft, for every mailbox (task 4728).
 
-    ``bound`` is True for the two member routes. The task write, the
-    document read, the email step and the mark then run in the tenant of the
-    request (task 3966, task 4778 for the email step). ``auto_dispatch``
-    passes True too, in the tenant of the meeting (task 4778 slice B2).
+    Every step runs in ``_tenant_session()``: the tenant of the request for the
+    two member routes, and of the meeting for ``auto_dispatch``. With no bound
+    tenant the claim raises, so nothing acts (task 566 S5).
 
     ``task_source`` (task 6270) is the ``pm_tasks.source`` of a task item.
     The two member routes pass ``core.acting_task_source`` of the user.
@@ -1081,7 +1054,7 @@ async def _dispatch(
             # the check. A legacy row with no flag is checked.
             if target is not None and payload.get(REGEN) is not False else None
         )
-        claim = await _claim(action_id, bound=bound, target=target,
+        claim = await _claim(action_id, target=target,
                              recheck=recheck)
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -1091,7 +1064,7 @@ async def _dispatch(
         return None, error
     if claim is None:
         try:
-            busy = await _claim_refusal(action_id, bound=bound)
+            busy = await _claim_refusal(action_id)
         except Exception:
             busy = CLAIM_BUSY
         _log.info("notes.dispatch_claim_refused", action_id=action_id,
@@ -1104,7 +1077,7 @@ async def _dispatch(
     done: dict = {}
     try:
         if kind == "task":
-            async with _dispatch_session(bound) as db:
+            async with _tenant_session() as db:
                 task_id = await _create_task_from_action(
                     db, owner, action, source=task_source
                     or ("automation" if background else "manual"))
@@ -1113,29 +1086,28 @@ async def _dispatch(
         elif kind == "email":
             done.setdefault("ref", await _dispatch_email(
                 action, meeting, owner, actor, background=background,
-                bound=bound, done=done))
+                done=done))
         else:
             done["ref"] = await _dispatch_document(
-                action, meeting, owner, bound=bound)
+                action, meeting, owner)
         ref = done["ref"]
         # task_id=None: `resulting_task_id` FKs the legacy `task` table,
         # so a `pm_tasks` id lives in `dispatch_ref` alone (WS-39 S8c).
         await _mark(action_id, ref=ref, task_id=None, error=None,
-                    bound=bound, claim=claim)
+                    claim=claim)
     except DispatchError as exc:
         error = str(exc)
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
     if error is not None:
         ref, error = await _settle(
-            action_id, kind, claim, done, error, bound=bound)
+            action_id, kind, claim, done, error)
     await _audit(actor, action_id, str(action.meeting_id), kind, ref, error)
     return ref, error
 
 
 async def _settle(
-    action_id: str, kind: str, claim: str, done: dict, error: str, *,
-    bound: bool,
+    action_id: str, kind: str, claim: str, done: dict, error: str,
 ) -> tuple[str | None, str | None]:
     """Finish a dispatch that raised (task 4778). Returns (ref, error).
 
@@ -1161,7 +1133,7 @@ async def _settle(
     acted = done.get("ref")
     if acted is None and done.get("sending"):
         with contextlib.suppress(Exception):
-            await _mark_unsure(action_id, claim, bound=bound)
+            await _mark_unsure(action_id, claim)
         _log.warning("notes.dispatch_send_unsure", action_id=action_id,
                      error=error[:200])
         return None, UNSURE_EMAIL
@@ -1170,19 +1142,19 @@ async def _settle(
                      kind=kind, ref=acted[:80], error=error[:200])
         try:
             await _mark(action_id, ref=acted, task_id=None, error=None,
-                        bound=bound, claim=claim)
+                        claim=claim)
             return acted, None
         except Exception as exc:
             error = f"{type(exc).__name__}: {str(exc)[:300]}"
         if kind == "email":
             with contextlib.suppress(Exception):
-                await _mark_unsure(action_id, claim, bound=bound)
+                await _mark_unsure(action_id, claim)
             _log.warning("notes.dispatch_unsure", action_id=action_id,
                          ref=acted[:80], error=error[:200])
             return None, UNSURE_EMAIL
     try:
         await _mark(action_id, ref=None, task_id=None, error=error,
-                    bound=bound, claim=claim)
+                    claim=claim)
     except Exception as exc:
         _log.warning("notes.dispatch_release_failed", action_id=action_id,
                      kind=kind, error=f"{type(exc).__name__}"[:80])
@@ -1223,8 +1195,7 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
     ``NOTES_AUTO_DISPATCH_ORGS`` must hold the org (``auto_dispatch_allowed``).
     Off, the function returns ``flag: off`` before it opens a session, so it
     reads no action item and no settings. On, every session is
-    ``_tenant_session()`` in the org of the meeting, and ``_dispatch`` takes
-    ``bound=True``. So the claim, the recheck of task 4829, the task write,
+    ``_tenant_session()`` in the org of the meeting. So the claim, the recheck of task 4829, the task write,
     the mailbox read and the mark all run under RLS. Fence:
     ``tests/unit/test_notes_auto_dispatch_flag_r8.py``.
     """
@@ -1285,7 +1256,7 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
             # Task 4728: nobody clicked, so an email item drafts only, from
             # every mailbox. Slice B2: the tenant is bound above.
             ref, error = await _dispatch(
-                action, meeting, triggered_by, background=True, bound=True,
+                action, meeting, triggered_by, background=True,
                 task_source="automation")
             if error is None and ref is not None:
                 done += 1
@@ -1371,7 +1342,7 @@ async def dispatch_action(
     # Task 6270: a dispatched run or a sandbox call stamps `agent`.
     from gateway.routes.projects.core import acting_task_source
 
-    ref, error = await _dispatch(action, meeting, user.email or "unknown", bound=True,
+    ref, error = await _dispatch(action, meeting, user.email or "unknown",
                                  task_source=acting_task_source(user, "manual"))
     kind = action.kind if action.kind in KINDS else "task"
     return DispatchResponse(

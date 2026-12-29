@@ -41,7 +41,9 @@ vi.mock("./lens", async (importOriginal) => {
   };
 });
 
-import { InboxDoneButton, isRepeatPress } from "../components/InboxDoneButton";
+import { isRepeatPress } from "@/lib/repeatPress";
+
+import { InboxDoneButton } from "../components/InboxDoneButton";
 import { installPressGate } from "../components/SubtaskPromptHost";
 import { apiBulkDispose, apiPatchItem, fetchItems } from "./api";
 import { inboxRows } from "./inbox";
@@ -279,7 +281,7 @@ describe("a second press on the same spot", () => {
 
   it("and a double click by its count", () => {
     const src = readFileSync(
-      join(fileURLToPath(new URL("../components/", import.meta.url)), "InboxDoneButton.tsx"),
+      join(fileURLToPath(new URL("../../../lib/", import.meta.url)), "repeatPress.ts"),
       "utf8",
     );
     expect(src).toContain("e.detail > 1 || isRepeatPress(lastPress, press)");

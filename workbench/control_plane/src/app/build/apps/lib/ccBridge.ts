@@ -58,6 +58,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
+import { isCoreWrite } from "@/lib/studio/doorVet";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
@@ -1352,8 +1353,8 @@ export interface ScreenDispatcherOptions {
    */
   clickWrites?: boolean;
   /**
-   * SHARE-1f-2. What the member may write now. With `can`, no ask goes out, because the gateway refuses each ask of a
-   * viewer, and the count of changes holds no card. No `can` (the owner, or the flag off) changes nothing.
+   * SHARE-1f-2. What the member may write now. With `can`, no ask of an object write goes out, because the gateway refuses
+   * it for a viewer, and the count of changes holds no card. A core write (BRAIN-8c) still asks, and `cards` counts it. No `can` (the owner, or the flag off) changes nothing.
    */
   rights?: () => Rights | undefined;
   /** SHARE-1f-2. What the document of this frame could not show. It outlives a dispatcher (`CustomScreen`). Default: a new one. */
@@ -1690,9 +1691,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
-      const who = viewer();
+      // BRAIN-8c: `can` speaks of the records of the app. A core write takes the card for each member, and the CRM or
+      // Projects decides with the access of that member.
+      const seen = viewer();
+      const who = isCoreWrite(action) ? null : seen;
       const write = who ? OBJECT_WRITE.exec(action) : null;
-      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who));
+      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who, write?.[1]));
       if (who && write) {
         // The door wraps a bare row in `data` later (`writeBody`), so the guard reads the wrapped one too.
         let sent: Record<string, unknown>;
@@ -1744,10 +1748,11 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     // Task 6459. The two counts of this frame live here only, so a screen asks for them and never counts for itself.
     // A click write needs a click write left, and each other write needs a card left.
-    // SHARE-1f-2: a member who does not own the app has no card, and has a click write only with a role that writes.
+    // SHARE-1f-2: a member who does not own the app has a card for a core write only (`cards`, BRAIN-8c), and has a click
+    // write only with a role that writes.
     "door.changes": async (): Promise<PageChanges> => {
       const who = viewer();
-      const cards = who ? 0 : Math.max(0, lim.asks_per_mount - asks);
+      const cards = who && !who.cards ? 0 : Math.max(0, lim.asks_per_mount - asks);
       const saves = clickWrites && (!who || Object.keys(who.can ?? {}).some((o) => mayWrite(who, o, "create") || mayWrite(who, o, "update")));
       return { left: cards + (saves ? Math.max(0, lim.click_writes_per_mount - clicks) : 0), card: asking };
     },
@@ -1766,7 +1771,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       // SHARE-1f-2: no file window opens for a member whose roles do not write the object.
       const who = viewer();
       if (who && !mayWrite(who, req.object, "create") && !mayWrite(who, req.object, "update")) {
-        throw new BridgeCallError("door_refused", readOnlyWords(who));
+        throw new BridgeCallError("door_refused", readOnlyWords(who, req.object));
       }
       if (who && !maySet(who, req.object, req.field)) throw new BridgeCallError("door_refused", closedKeyReason(req.field));
       if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");

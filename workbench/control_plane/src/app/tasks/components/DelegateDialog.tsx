@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useTaskStore } from "../lib/taskStore";
 import type { MyTask, Person } from "../lib/types";
 import { initials } from "../lib/utils";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 // Hand a task to a teammate and start the clock on it.
 //
@@ -88,7 +89,7 @@ export function DelegateDialog({
             <Icon name="UserCheck" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
             <span>
               {assignee.name.split(" ")[0]} becomes the owner and this moves to
-              your Waiting-For list. The task itself does not move.
+              your {VIEW_TITLES.waiting} list. The task itself does not move.
             </span>
           </p>
 

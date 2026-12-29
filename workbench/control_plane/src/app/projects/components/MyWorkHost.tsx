@@ -24,12 +24,9 @@ import { DelegatePopup } from "@/app/tasks/components/DelegatePopup";
 import { DeleteConfirmModal } from "@/app/tasks/components/DeleteConfirmModal";
 import { EliminatePopup } from "@/app/tasks/components/EliminatePopup";
 import { InboxView } from "@/app/tasks/components/InboxView";
-import { PromoteHost } from "@/app/tasks/components/PromoteHost";
-import { PromoteToast } from "@/app/tasks/components/PromoteToast";
 import { ReclarifyModal } from "@/app/tasks/components/ReclarifyModal";
 import { SchedulePopup } from "@/app/tasks/components/SchedulePopup";
 import { StagePromptHost } from "@/app/tasks/components/StagePromptHost";
-import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
 import { JoinedToast } from "@/app/tasks/components/JoinedToast";
 import { UndoToast } from "@/app/tasks/components/UndoToast";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
@@ -139,10 +136,7 @@ export default function MyWorkHost({
       <ReclarifyModal />
       <UndoToast />
       <StagePromptHost />
-      <SyncFailureToast />
       <JoinedToast />
-      <PromoteToast />
-      <PromoteHost />
       <DeleteConfirmModal />
       <SchedulePopup />
       <EliminatePopup />

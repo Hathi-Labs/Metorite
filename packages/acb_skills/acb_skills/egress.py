@@ -2118,6 +2118,50 @@ def member_watches_run(ctx: Mapping[str, Any] | None = None) -> bool:
         return False
 
 
+def own_whatsapp_reads(org: object = None, ctx: Mapping[str, Any] | None = None) -> bool:
+    """Task 6815: True in the member's OWN WhatsApp turn of an org that
+    ``PERM_READ_GRANT_ORGS`` names. Mail reads and the reads of a connected
+    system (an MCP server or an API connection) then work in one turn.
+
+    The owner, 2026-12-27: "Yes, the same rule as the web chat: reads work
+    together, and changes stay blocked." WhatsApp shows no card, so
+    :func:`member_watches_run` stays False there, and no write gets a member
+    fact from this answer. Each of these must hold:
+
+    * the WhatsApp profile is open, its thread is the member's own
+      (``WhatsAppRun.own_thread``), and its org is the org of the run;
+    * the run binding verified the member (H-73), and a person started it;
+    * the run is no batch thread;
+    * the flag names the org (``permission_policy.read_grant_on``).
+
+    *org* is the bound tenant. Omit it to read this frame. *ctx* is the
+    server-bound artifact context. A fault reads False. Fence:
+    ``tests/unit/test_whatsapp_reads_join.py``."""
+    try:
+        from acb_common import get_run_context
+        from acb_common.db import current_tenant
+        from acb_common.no_person import no_person_present
+
+        from acb_skills.permission_policy import read_grant_on
+        from acb_skills.whatsapp_ui import current_run
+
+        run = current_run()
+        if run is None or run.own_thread is not True:
+            return False
+        tenant = str(org or current_tenant() or "").strip().lower()
+        if not tenant or str(run.org or "").strip().lower() != tenant:
+            return False
+        bound = ctx if ctx is not None else _bound_context()
+        if (bound or {}).get("batch_thread") is True:
+            return False
+        rc = get_run_context() or {}
+        if not str(rc.get("user") or "").strip() or str(rc.get("member_verified")) != "1":
+            return False
+        return not no_person_present() and read_grant_on(tenant) is True
+    except Exception:  # fail closed: the rule of before
+        return False
+
+
 def held_reads_open(ctx: Mapping[str, Any] | None = None) -> bool:
     """PERM-1b (task 5527): True when a ``no_egress`` run keeps its read tools.
 
@@ -2631,6 +2675,10 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # the tool stays in a held chat.
     "start_agent": _pin("instruction task new_task_title project place"),
     "stop_agent": _pin("run_id"),
+    # FORGE-10b (§14.2). It sends no text: only the ids of the runs on its card.
+    "restart_agents": _pin("place"),
+    # FORGE-4c-2 (§14.2 K12). It sends no text: a run id and the machine on its card.
+    "restart_silent_agent": _pin("run_id place"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),
@@ -2663,6 +2711,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "assignee_name due_at defer_until context energy time_estimate_mins steps "
         "reply_subject reply_to_message_id"),
     # The class B tools of projects-bulk.
+    "create_project": _pin("name parent_project_id kind description lead"),
     "create_tasks": _pin("project_id tasks"),
     "edit_comment": _pin("task_id comment_id body"),
     "edit_task": _pin("task_id"),
@@ -2673,7 +2722,6 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # The class B tools of projects-plan, and report_save of projects-reports
     # (PJP-2 moved the report tools out of projects-plan).
     "add_task_ref": _pin("task_id url title"),
-    "create_project": _pin("name parent_project_id kind description lead"),
     "edit_project": _pin("project_id"),
     "link_tasks": _pin("task_id other_task_id link_type"),
     "link_tasks_batch": _pin("links"),
@@ -2923,7 +2971,8 @@ def is_held_card_write(item: Any) -> bool:
 #: (``acb_skills.late_approve``) and no stored call (``acb_skills.stored_call``)
 #: stands for the press. A held chat still keeps them. Fence:
 #: ``tests/unit/test_start_agent_tool.py``.
-PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent"})
+PRESS_ONLY_TOOLS: frozenset[str] = frozenset({
+    "start_agent", "stop_agent", "restart_agents", "restart_silent_agent"})
 
 
 def is_card_write_tool(item: Any) -> bool:

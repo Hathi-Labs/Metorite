@@ -12,7 +12,40 @@ import { EMPTY_CATALOG } from "./contract";
 describe("actionWords", () => {
   it("says what happened", () => {
     expect(actionWords("credits.grant")).toBe("Added credits");
-    expect(actionWords("org.lifecycle")).toBe("Changed account access");
+    expect(actionWords("org.lifecycle")).toBe("Suspended, cancelled, or another state");
+    expect(actionWords("org.lifecycle", { to: "suspended" })).toBe("Suspended");
+    expect(actionWords("org.lifecycle", { to: "constructor" })).toBe("Suspended, cancelled, or another state");
+    expect(actionWords("credits.grant", { to: "suspended" })).toBe("Added credits");
+  });
+
+  it("🔴 a repeat create does not read as a new customer", () => {
+    expect(actionWords("org.provision", { slug: "kite", changed: false })).toBe(
+      "Sent a customer's create again, and nothing changed",
+    );
+    for (const detail of [undefined, null, { slug: "kite" }, { changed: true }]) {
+      expect(actionWords("org.provision", detail)).toBe("Created a customer");
+    }
+  });
+
+  it("has words for the shared key and the first admin", () => {
+    for (const a of ["operator.bootstrap", "operator.breakglass", "operator.key_limited"]) {
+      expect(actionWords(a), a).not.toBe(a);
+    }
+  });
+
+  it("says when the first person or the first gift is a super admin", () => {
+    expect(actionWords("operator.bootstrap", { role: "admin" })).toBe("Added the first admin");
+    expect(actionWords("operator.bootstrap", { role: "super_admin" })).toBe("Added the first super admin");
+    expect(actionWords("operator.first_super_admin")).toBe("Made the first super admin");
+  });
+
+  it("says how a person signed in, and names each act of a passkey", () => {
+    expect(actionWords("operator.signin", { method: "passkey" })).toBe("Signed in with a passkey");
+    expect(actionWords("operator.signin", { method: "setup" })).toBe("Signed in with a code, and set up a passkey");
+    expect(actionWords("operator.signin", {})).toBe("Signed in");
+    for (const a of ["code_sent", "code_send_failed", "code_limited", "signin_refused", "passkey_added", "passkey_removed", "passkey_reset"]) {
+      expect(actionWords(`operator.${a}`), a).not.toContain("operator.");
+    }
   });
 
   it("keeps a new code readable rather than blank", () => {

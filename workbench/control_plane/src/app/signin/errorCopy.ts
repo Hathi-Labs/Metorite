@@ -5,6 +5,17 @@ import { productName } from "@/lib/brand";
 const OTP_MINUTES = Math.round(DEFAULT_OTP_MAX_AGE_S / 60);
 
 /**
+ * No seat is free for this person (SGN-7, `signin_and_joining.md` §3.2). The
+ * gateway spells it the same way (`console_resolve.SEAT_WAITING`), and
+ * `test_signin_landing_structure.py` compares the two. The sign-in page draws a
+ * card for this code and for no other one (`SeatWaitingCard.tsx`).
+ */
+export const SEAT_WAITING_CODE = "seat-waiting";
+
+/** True for a full pool of any tier, so it says "for you" and names no count. */
+export const SEAT_WAITING_LINE = "Your company has no free seat for you yet. Your admins can see that you wait.";
+
+/**
  * Friendly copy for the `?error=` codes Auth.js v5 sends back to the sign-in
  * page.
  *
@@ -85,6 +96,8 @@ export function signInErrorMessage(code: string | null): string | null {
       return "Sign-in could not finish. This happens after too many codes or wrong tries in a short time, or when our service has a problem. Wait 10 minutes and try again, or up to an hour if you asked for three codes. If it keeps failing, contact your admin.";
     case "AccessDenied":
       return "Your account isn't authorized for this workspace. Ask your admin for an invite.";
+    case SEAT_WAITING_CODE:
+      return SEAT_WAITING_LINE;
     case "EmailUnverified":
       // AROH-5 (task 4242). `auth.ts` refuses a Google account whose address
       // Google did not verify, when `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED` is on.

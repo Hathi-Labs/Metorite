@@ -292,6 +292,9 @@ def _park_a_confirmation(r, tid: str) -> str:
     Returns the card's request id. The run is a real ``request_confirmation``
     on path C (the relay), in a task registered as the thread's detached run.
     """
+    # The first park imports these lazily, to bump My Day. A cold import takes
+    # seconds, so pay for it before the 5 s wait below starts (task 4143).
+    import gateway.routes.shell  # noqa: F401
     from acb_skills.ask_tools import request_confirmation
 
     r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
