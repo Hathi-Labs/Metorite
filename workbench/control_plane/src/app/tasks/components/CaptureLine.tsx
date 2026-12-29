@@ -21,11 +21,10 @@ import { Input } from "@/components/ui/Input";
 import { waitedSearch } from "@/components/ui/SearchPicker";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 
-import { type LinePerson, dayChoices, dayLabel, typedDay } from "../lib/captureLine";
+import { type LinePerson, dayChoices, dayLabel, homeOf, typedDay } from "../lib/captureLine";
 import { type CaptureLineControl, type LinePart, linePeople } from "../lib/useCaptureLine";
 import type { CaptureDestination } from "../lib/quickAdd";
 import { useTaskStore } from "../lib/taskStore";
-import { VIEW_TITLES } from "../lib/viewTitles";
 import { WherePicker } from "./WherePicker";
 
 export const PART = "min-w-0 max-w-full max-sm:min-h-11";
@@ -214,14 +213,15 @@ export function CaptureLine({
     onDone();
   };
   const shared = line.project?.kind === "project";
+  const home = homeOf(line);
   return (
     <div className={`flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground ${className}`} data-testid="capture-line">
       <span className="px-1">Goes to</span>
       <Part
         control={control}
         part="project"
-        icon={line.project ? (line.project.kind === "area" ? "Lock" : "FolderKanban") : "Inbox"}
-        label={line.project?.name ?? VIEW_TITLES.inbox}
+        icon={line.project ? (line.project.kind === "area" ? "Lock" : "FolderKanban") : line.list ? "ListChecks" : "Inbox"}
+        label={line.project?.name ?? home}
         name="Project"
         layer={layer}
         width="w-80"
@@ -234,7 +234,7 @@ export function CaptureLine({
           query={hashQuery}
           autoFocus={hashQuery === null}
           value={line.project?.id}
-          noProjectLabel={VIEW_TITLES.inbox}
+          noProjectLabel={home}
           onChange={(id) => pickProject(id, true)}
           onCreateArea={createArea}
         />

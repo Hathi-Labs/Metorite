@@ -184,7 +184,7 @@ describe("the mount", () => {
       expect(src.match(/<AppInstallBar /g)?.length, file).toBe(1);
       // With the flag off, the panel and the bar of before, and never both at once.
       for (const mount of src.match(/[^\n]*<(?:InstallConsent|PackageLifetimeBar) [^\n]*/g) ?? []) {
-        expect(mount, file).toMatch(/INSTALL_WORDS_ON \? null :|lifetimeBar/);
+        expect(mount, file).toMatch(/INSTALL_WORDS_ON (?:\|\| SHARE_ON )?\? null :|lifetimeBar/);
       }
     }
     expect(read("AppFrame.tsx")).toContain("const lifetimeBar = parts.lifetime && !INSTALL_WORDS_ON;");

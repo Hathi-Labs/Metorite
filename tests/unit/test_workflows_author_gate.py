@@ -106,6 +106,10 @@ READ, RUN, AUTHOR, LIVE, MODULE, HOOK = "read", "run", "author", "live", "module
 #: ``WORKFLOW_STOP_ORGS``. With the org off, the body check refuses as a live
 #: route does (``test_a_studio_deny_keeps_the_live_routes_of_a_publisher``).
 STOP = "stop"
+#: The allowed hosts of ``http.request`` (FO-62a). An admin reads them
+#: (``require_admin_user``), and ``admin:settings:manage`` writes
+#: them. Their fence is ``test_workflows_http_allow_list_r8.py``.
+HOSTS_READ, HOSTS_WRITE = "hosts_read", "hosts_write"
 #: The level of a channel post step (CH-TEAM-2c). It answers 404 off
 #: ``channel_post.org_allowed``, and the PUT checks the owner, or
 #: ``admin:access:manage`` for a down-move, in the body. Its fences are
@@ -155,6 +159,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     # STB-6c: arm or disarm one trigger. The owner decision of 2026-11-13 puts
     # it in the live class: `workflows:publish` and no Studio right.
     ("POST", "/workflows/{workflow_id}/triggers/{kind}/state"): LIVE,
+    ("GET", "/workflows/settings/http-hosts"): HOSTS_READ,
+    ("PUT", "/workflows/settings/http-hosts"): HOSTS_WRITE,
     # Module Studio stays out of J1-3 until STU-Q15 has a decision.
     ("GET", "/workflows/modules"): MODULE,
     ("POST", "/workflows/modules"): MODULE,
@@ -178,6 +184,8 @@ GATES: dict[str, list[str]] = {
     LIVE: ["feature:workflows", "workflows:publish"],
     STOP: ["feature:workflows"],
     LEVEL: ["feature:workflows"],
+    HOSTS_READ: ["feature:workflows"],
+    HOSTS_WRITE: ["feature:workflows", "admin:settings:manage"],
     MODULE: ["feature:workflows"],
     HOOK: [],
 }

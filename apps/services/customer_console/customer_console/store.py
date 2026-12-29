@@ -4286,7 +4286,12 @@ def return_as_plain_member(
 
 
 def add_invited_member(
-    conn: Connection, *, org_id: str, identity_id: str, seat_tier: str | None = None
+    conn: Connection,
+    *,
+    org_id: str,
+    identity_id: str,
+    seat_tier: str | None = None,
+    reinstate: bool = True,
 ) -> tuple[bool, str]:
     """Create an ``invited`` membership, or put a ``removed`` one back to ``invited``.
 
@@ -4330,6 +4335,11 @@ def add_invited_member(
     invite to a higher tier never comes back. No HTTP door sends it yet: PLN-4
     adds that field, with a gate on who may name a paid seat.
 
+    **``reinstate``** (SGN-4b) is False for a join by domain. The conflict arm
+    then rewrites nothing at all, so a ``removed`` person stays ``removed``. An
+    admin who invites a person decides to take that person back. Nobody decides
+    that in a join.
+
     ⚠️ **This writes no seat.** A membership row is not a seat: the seat burn
     stays at first resolve (D19.3 / D32.5, ``main._allocate_member_seat``).
     """
@@ -4342,10 +4352,11 @@ def add_invited_member(
             ON CONFLICT (organization_id, user_identity_id) DO UPDATE
                 SET status = 'invited', seat_tier = EXCLUDED.seat_tier
                 WHERE org_membership.status = 'removed'
+                  AND CAST(:reinstate AS boolean)
             RETURNING status, (xmax = 0) AS inserted
             """
         ),
-        {"org": org_id, "i": identity_id, "tier": seat_tier},
+        {"org": org_id, "i": identity_id, "tier": seat_tier, "reinstate": reinstate},
     ).first()
     if row is not None:
         # `xmax = 0` is true for a row this statement INSERTED and false for
@@ -4353,9 +4364,10 @@ def add_invited_member(
         return bool(row[1]), str(row[0])
 
     # The conflict path that rewrote nothing (`active`, `suspended` or
-    # `invited`). Re-read rather than assume: what the row says now is exactly
-    # the thing the caller could not know, and inventing 'invited' here would
-    # report a demotion that did not happen.
+    # `invited`, and `removed` when `reinstate` is False). Re-read rather than
+    # assume: what the row says now is exactly the thing the caller could not
+    # know, and inventing 'invited' here would report a demotion that did not
+    # happen.
     existing = conn.execute(
         text(
             "SELECT status FROM org_membership "
@@ -4416,6 +4428,46 @@ def membership_status(conn: Connection, *, org_id: str, identity_id: str) -> str
             "WHERE organization_id = :org AND user_identity_id = :i"
         ),
         {"org": org_id, "i": identity_id},
+    ).first()
+    return None if row is None else str(row[0])
+
+
+def _untagged_sql(address: str) -> str:
+    """SQL for *address* in lower case and without its plus tag.
+
+    An address that starts with ``+`` has nothing before the tag. It stays
+    whole, or it would match every other address of that kind.
+    """
+    return (
+        f"CASE WHEN {address} LIKE '+%' THEN lower({address}) "
+        f"ELSE regexp_replace(lower({address}), '[+][^@]*@', '@') END"
+    )
+
+
+#: The operands are the two literals here, never request input.
+_BARRED_BY_BASE_ADDRESS_SQL = f"""
+    SELECT m.status
+      FROM org_membership m
+      JOIN user_identity ui ON ui.id = m.user_identity_id
+     WHERE m.organization_id = :org
+       AND m.status IN ('removed', 'suspended')
+       AND {_untagged_sql("CAST(ui.email AS text)")}
+         = {_untagged_sql("CAST(:email AS text)")}
+     ORDER BY m.status
+     LIMIT 1
+"""
+
+
+def barred_status_by_base_address(conn: Connection, *, org_id: str, email: str) -> str | None:
+    """``removed`` or ``suspended`` when this org took out the same mailbox (SGN-4b).
+
+    ``ada+1@x`` and ``ada@x`` are one mailbox, so a plus tag must not get round
+    a removal. After a purge the tenant plane holds no row, and this registry is
+    the only record. The primary key of ``org_membership`` starts with the org,
+    so the read stays inside the rows of one org.
+    """
+    row = conn.execute(
+        text(_BARRED_BY_BASE_ADDRESS_SQL), {"org": org_id, "email": email}
     ).first()
     return None if row is None else str(row[0])
 
