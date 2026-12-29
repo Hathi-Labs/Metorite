@@ -36,14 +36,16 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { LINK_PATH, linkChanged, removeLink } from "@/lib/notificationSettings";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-/** The links of the member, as the section draws them. One read for each user of it. */
+/** The links of the member, as the section draws them. `view` is null until the first
+ *  answer, and `refresh` tries again. One read for each user of it. */
 export function useWhatsAppLinks() {
-  return sectionView(useCachedResource(LINK_PATH, readLinkState).data ?? null);
+  const { data, error, refresh } = useCachedResource(LINK_PATH, readLinkState);
+  return { view: data ? sectionView(data) : null, error, refresh };
 }
 
 /** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). */
 export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {}) {
-  const view = useWhatsAppLinks();
+  const view = useWhatsAppLinks().view ?? sectionView(null);
   const [leaving, setLeaving] = useState<LinkRow | null>(null);
   const [issued, setIssued] = useState<IssuedCode | null>(null);
   const [qr, setQr] = useState<string | null>(null);
