@@ -742,7 +742,8 @@ html[data-look="glass"][data-brand="aroh"] {
      empty tick has no text, so it takes the control edge. */
   --choice-line: transparent;
   --choice-fill: var(--secondary);
-  --choice-hover: color-mix(in srgb, var(--foreground) 20%, transparent);
+  /* 16 %, not more: grey text on a hovered choice keeps 4.5 : 1 on a card. */
+  --choice-hover: color-mix(in srgb, var(--foreground) 16%, transparent);
   /* The page has no panel, so its content sits on a card. */
   --page-card: var(--card);
   /* A pinned column in that card. */
@@ -822,6 +823,7 @@ html[data-look="glass"][data-brand="aroh"].light {
   --aroh-fresh: #20b879;
 
   --secondary: rgb(71 84 77 / 0.1);
+  --choice-hover: color-mix(in srgb, var(--foreground) 20%, transparent);
   --muted: rgb(71 84 77 / 0.13);
   --field: #ffffff;
   --segment: #ffffff;
