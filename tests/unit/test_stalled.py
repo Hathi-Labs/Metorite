@@ -65,6 +65,15 @@ def test_a_hold_with_no_name_shows_after_24_h_and_not_as_a_stopped_lane(st):
     assert rows_of(st, [run_of("", 25 * H)]) == [("hold", "continue")]
 
 
+def test_a_hold_with_no_machine_or_on_another_machine_shows_on_the_home_box(st):
+    runs = [run_of("a", 30 * H, host=""), run_of("b", 23 * H, host=""), run_of("c", 15 * D, host="VJ PC"),
+            run_of("d", 13 * D, host="VJ PC"), run_of("e", 40 * D, host="VJ PC", status="awaiting")]
+    rows = st.run_rows(runs, [], "metorite-home", NOW, home=True)
+    assert [(r.target.split(",")[0], r.step) for r in rows] == [("a", "continue"), ("tasks held on VJ PC", "ask the owner")]
+    assert rows[1].why.startswith("1 ")
+    assert st.run_rows(runs, [], "aroh-dev-1", NOW) == []
+
+
 def test_a_session_with_no_process_is_not_live(st):
     rows = st.run_rows([run_of("lane-a", 3 * H)], [{"name": "lane-a"}], "metorite-home", NOW)
     assert [r.kind for r in rows] == ["lane"]
@@ -90,11 +99,11 @@ def test_a_failed_git_read_of_one_branch_or_tree_is_a_row(st, monkeypatch, tmp_p
                 return 0, "abc\trefs/heads/x\n"
             if "for-each-ref" in line:
                 return 0, "" if "--merged" in line else "x\n"
-            return 0, "1\n" if "log" in argv or "rev-list" in line else ""
+            return 0, "1 me\n" if "%an" in line else "1\n" if "log" in argv or "rev-list" in line else ""
         return finder(st, runner)
 
-    for word in ("for-each-ref --format", "log -1 --format=%ct"):
-        assert [r.kind for r in st.branch_rows(broken(word))] == ["not read"], word
+    for word, name in (("for-each-ref --format", "the branches"), ("log -1 --format=%ct", "x")):
+        assert [(r.kind, r.target) for r in st.branch_rows(broken(word))] == [("not read", name)], word
     f = finder(st, lambda *a, **k: (1, ""))  # the finder found it, and then git failed
 
     def find():
@@ -107,22 +116,29 @@ def test_a_failed_git_read_of_one_branch_or_tree_is_a_row(st, monkeypatch, tmp_p
     assert "error" not in broken("nothing").tree_facts({"path": str(tmp_path)})
 
 
-def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch):
-    refs = {"lost": ("s1", 4), "fresh": ("s2", 2), "merged": ("s3", 9), "after": ("s4", 9), "in-tree": ("s5", 9),
-            "pushed": ("s6", 9), "ishaan-x": ("s7", 9), "old": ("s8", 20)}
+def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch, tmp_path):
+    """The branch of a merged PR has another name here, or it is behind the head of the PR."""
+    refs = {"lost": ("s1", 4, "me"), "fresh": ("s2", 2, "me"), "merge-bot/pr-1": ("s3", 9, "me"), "after": ("s4", 9, "me"),
+            "in-tree": ("s5", 9, "me"), "pushed": ("s6", 9, "me"), "ishaan-x": ("s7", 9, "me"), "old": ("s8", 20, "me"),
+            "behind": ("s9", 9, "me"), "his": ("s10", 9, "Ishaan K"), "gone-tree": ("s11", 9, "me")}
+    holds = {"h1": {"s3"}, "h2": {"s9"}, "s0": set()}  # what the head of each PR holds
 
     def runner(argv, *_a, **_k):
         if "for-each-ref" in argv:
-            return 0, "".join(f"{n} {s} {int(NOW - d * D)}\n" for n, (s, d) in refs.items())
-        return 0, "\n".join(s for n, (s, _) in refs.items() if n != "pushed")
+            return 0, "".join(f"{n} {s} {int(NOW - d * D)} {a}\n" for n, (s, d, a) in refs.items())
+        assert "--ignore-missing" in argv
+        out = {"s6"}.union(*(holds[a] for a in argv if a in holds))
+        return 0, "\n".join(s for s, _, _ in refs.values() if s not in out)
 
     f = finder(st, runner)
-    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/a", "branch": "in-tree"}])
+    monkeypatch.setattr(st, "HEADS", 1)  # more than one git call
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": str(tmp_path), "branch": "in-tree"},
+                                                 {"path": "/w/gone", "branch": "gone-tree"}])
     head = lambda name, sha: st.sweep.PR(1, "MERGED", name, sha, "main", 0.0, "me")  # noqa: E731
-    prs = st.sweep.PRs({"merged": [head("merged", "s3")], "after": [head("after", "s0")]}, set())
+    prs = st.sweep.PRs({"x": [head("x", "h1")], "y": [head("y", "h2")], "after": [head("after", "s0")]}, set())
     monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: prs)
     assert [(r.target, r.step) for r in st.local_rows(f)] == [
-        ("lost", "continue"), ("after", "continue"), ("old", "ask the owner")]
+        ("lost", "continue"), ("after", "continue"), ("old", "ask the owner"), ("gone-tree", "continue")]
     monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: None)
     assert [r.kind for r in st.local_rows(f)] == ["not read"]
 
@@ -174,14 +190,33 @@ def test_old_files_and_old_commits_show_and_fresh_ones_do_not(st, monkeypatch):
     monkeypatch.setattr(f, "worktrees", lambda: [{"path": p} for p in facts])
     monkeypatch.setattr(f, "tree_facts", lambda wt: facts[wt["path"]])
     assert [(r.kind, r.target) for r in st.tree_rows(f)] == [
-        ("files", "old-files"), ("commits", "commits"), ("not read", "slow")]
+        ("commits", "commits"), ("files", "old-files"), ("not read", "slow")]
+
+
+def test_the_worktree_of_another_person_never_shows(st, monkeypatch):
+    f = finder(st)
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/x", "branch": "ishaan-x"}])
+    monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 2, "unpushed": 1, "idle": 9 * D})
+    assert st.tree_rows(f) == []
+
+
+def test_the_worktrees_stop_before_the_time_limit_and_say_so(st, monkeypatch):
+    f = finder(st)
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": f"/w/{i}"} for i in range(5)])
+    monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 1, "unpushed": 0, "idle": 9 * D})
+    monkeypatch.setenv("METORITE_DEADLINE", str(st.time.time() + 5000))
+    assert len(st.tree_rows(f)) == 5
+    monkeypatch.setenv("METORITE_DEADLINE", str(st.time.time() + 800))
+    [row] = st.tree_rows(f)
+    assert (row.kind, row.target, row.why) == ("not read", "the worktrees", "no time for 5 of 5")
+    assert row.target in st.HIDES
 
 
 def test_a_pushed_branch_with_no_pr_shows_after_3_days(st, monkeypatch):
-    f = finder(st, lambda argv, *a, **k: (0, str(int(NOW - (4 * D if "old" in argv else D)))))
+    f = finder(st, lambda argv, *a, **k: (0, f"{int(NOW - (D if 'new' in argv else 4 * D))} {'Ishaan K' if 'his' in argv else 'me'}"))
 
     def find():
-        for name, sha in (("a", "old"), ("b", "new")):
+        for name, sha in (("a", "old"), ("b", "new"), ("c", "his")):
             f.branch_items[name] = {"sha": sha}
             f.add("S3", name, None, "pushed, no PR")
 
@@ -243,6 +278,38 @@ def test_a_source_that_fails_on_some_days_is_no_news_each_day(st):
     assert len(sent) == 2
     day(9, hold)  # it was read, and the files are gone
     assert len(sent) == 3
+
+
+def test_the_new_rows_come_first_in_the_comment(st):
+    rows = [st.Row("PR", f"#{i}", "x", "merge") for i in range(40)]
+    old = st.keys_of([*rows[:39], st.Row("PR", "#99", "x", "merge")], {})
+    body = st.body_of(rows, "box", old)
+    assert "1 are new or changed, and 1 went away" in body
+    assert body.index("| #39 |") < body.index("| #0 |")
+
+
+def test_a_full_disk_stops_the_comment_and_not_only_the_state(st, monkeypatch):
+    """Else the same comment goes out each day."""
+    monkeypatch.setattr(st.Path, "write_text", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
+    with pytest.raises(OSError):
+        st.post([st.Row("PR", "#1", "x", "merge")], "box", NOW, lambda *a: pytest.fail("a comment went out"))
+
+
+def test_a_name_that_looks_like_a_secret_stays_in_the_log(st, monkeypatch):
+    monkeypatch.setattr(st.idle_work, "looks_like_secret", lambda v: "hunter2" in v)
+    body = st.body_of([st.Row("commits", "b-hunter2", "x", "continue"), st.Row("commits", "b-ok", "x", "continue")], "box")
+    assert "hunter2" not in body
+    assert "b-ok" in body
+
+
+def test_the_report_asks_each_source_and_ends_with_the_slow_one(st, monkeypatch, capsys):
+    monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: [])
+    monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: [])
+    names = ("run_rows", "pr_rows", "job_rows", "local_rows", "branch_rows", "tree_rows")
+    for name in names:
+        monkeypatch.setattr(st, name, lambda *a, _n=name, **k: [st.Row("job", _n, "x", "continue")])
+    assert st.main(["--dry"]) == 0
+    assert [ln.split("\t")[1] for ln in capsys.readouterr().out.splitlines() if "\t" in ln] == list(names)
 
 
 def test_a_dry_run_writes_no_comment(st, monkeypatch, capsys):
