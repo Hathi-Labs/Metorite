@@ -211,6 +211,8 @@ export function TaskPanel({
   const [gone, setGone] = useState<{ id: string; gone: boolean }>({ id: "", gone: false });
   // FORGE-10c: the run panel says that the agent stopped before it finished.
   const [stopped, setStopped] = useState<{ id: string; stopped: boolean }>({ id: "", stopped: false });
+  // FORGE-4c-2: the run panel says that the machine of the agent is silent.
+  const [silent, setSilent] = useState<{ id: string; silent: boolean }>({ id: "", silent: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -411,6 +413,7 @@ export function TaskPanel({
             waiting={task.agent_waiting}
             gone={gone.id === task.id && gone.gone}
             stopped={stopped.id === task.id && stopped.stopped}
+            silent={silent.id === task.id && silent.silent}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -476,6 +479,7 @@ export function TaskPanel({
         onChanged={onChanged}
         onRunGone={(id, g) => setGone({ id, gone: g })}
         onRunStopped={(id, s) => setStopped({ id, stopped: s })}
+        onRunSilent={(id, s) => setSilent({ id, silent: s })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}

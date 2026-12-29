@@ -1077,9 +1077,10 @@ _NAMED_TOOL_EXEMPTIONS: dict[str, frozenset[str]] = {
     "apps/skills/skill-projects/skill_projects/question_answers.py": frozenset(
         {"/agent-runs/{}/activities"}),
     # FORGE-W4: `stop_agent` posts one `prompt` with `signal: stop`, after a card
-    # and after the no-person refusal. A stop answers no question.
+    # and after the no-person refusal. A stop answers no question. FORGE-4c-2:
+    # `restart_silent_agent` posts a machine and no text, with the same two walls.
     "apps/skills/skill-projects/skill_projects/agent_starts.py": frozenset(
-        {"/agent-runs/{}/activities"}),
+        {"/agent-runs/{}/activities", "/agent-runs/{}/restart-silent"}),
 }
 
 
