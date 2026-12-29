@@ -68,6 +68,16 @@ describe("what wants a human today", () => {
     expect(attentionFlags(ORG({ status: "deleted", credit_balance: "-5" }), NOW)).toEqual([]);
   });
 
+  it("🔴 says No credits and Low credits only on the word of the Console", () => {
+    const labels = (over: Partial<OrgRow>) => attentionFlags(ORG(over), NOW).map((f) => f.label);
+    expect(labels({ credit_balance: "0" })).toEqual([]);
+    expect(labels({ credit_balance: "0", credit_notice: "out" })).toEqual(["No credits"]);
+    expect(labels({ credit_balance: "300", credit_notice: "low" })).toEqual(["Low credits"]);
+    // Below zero says more, so it stands alone.
+    expect(labels({ credit_balance: "-1", credit_notice: "out" })).toEqual(["Credits below zero"]);
+    expect(labels({ status: "deleted", credit_balance: "0", credit_notice: "out" })).toEqual([]);
+  });
+
   it("says nothing about a healthy paying customer", () => {
     expect(attentionFlags(ORG(), NOW)).toEqual([]);
   });

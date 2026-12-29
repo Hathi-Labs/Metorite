@@ -422,3 +422,5 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 
 **D257.7 (2026-12-05).** ONT-1 of `company_model.md` takes the place of rung 3. It absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of rung 3 stay, and they run beside ONT-1 and ONT-2. Its demo (task 4166) needs SEM-20 and SEM-21, so it waits on ONT-1. The six ONT rungs follow (epic task 5304). ONT-4 builds on the rows of rung 6.
 
+D281 (2026-12-29) moved the designs of ONT rung 3 and rung 4 ahead of the demos, and not their build rows.
+

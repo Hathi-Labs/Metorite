@@ -17,7 +17,7 @@ import {
   type ReplyMode, type SignatureFields, type SignatureOpen, type SignatureProfile,
   type SignatureView,
 } from "../lib/signatureForm";
-import { dialogAfterSave, shownError, type SignatureSave } from "../lib/signatureSave";
+import { dialogAfterSave, runSave, shownError, type SignatureSave } from "../lib/signatureSave";
 import {
   changeFields, draftOf, dropChanges, editDraft, editorLine, goBack, goTo, hasOpenChanges,
   htmlHalfSaved, htmlSaved, htmlSource, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
@@ -166,7 +166,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setBusy(true);
     clear();
     try {
-      const saved = await saveSignatureSettings(next);
+      const saved = await runSave(accountId, saveSignatureSettings(next));
       onChanged();
       if (!hasOpenChanges(latest.current)) return close();
       setW((now) => keepRow(now, saved));
@@ -192,7 +192,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setBusy(true);
     clear();
     try {
-      await saveSignatureSettings(layoutBody(accountId, layout, fields, reply));
+      await runSave(accountId, saveSignatureSettings(layoutBody(accountId, layout, fields, reply)));
       onChanged();
       close();
     } catch (e) {
@@ -226,10 +226,10 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setBusy(true);
     clear();
     const sent = draft;
-    const result = await saveAsHtml(
+    const result = await runSave(accountId, saveAsHtml(
       sent, customBody(row, { ...htmlSource(w, { layout, fields: layout ? fields : row.fields }), reply }), row.mode,
       { saveHtml: onSaveHtml, saveSignatureSettings },
-    );
+    ));
     setBusy(false);
     if (result.html) onChanged();
     if (!result.ok) {
@@ -300,8 +300,8 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
         {errorText && (
           <p role="alert" data-signature-error className="text-xs text-destructive">{errorText}</p>
         )}
-        {hidden.errors.map((words) => (
-          <p key={words} role="alert" data-signature-upload-error className="text-xs text-destructive">{words}</p>
+        {hidden.errors.map(({ kind, words }) => (
+          <p key={kind} role="alert" data-signature-upload-error className="text-xs text-destructive">{words}</p>
         ))}
         {hidden.busy && (
           <p role="status" data-signature-uploading className="text-xs text-muted-foreground">
@@ -317,7 +317,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
           </p>
         )}
         {view === "gallery" && (
-          <LayoutGallery fields={fields} onPick={(id) => { clear(); setW((now) => pickLayout(now, id)); }}
+          <LayoutGallery fields={fields} onPick={(id) => { clear(); uploads.clearErrors(); setW((now) => pickLayout(now, id)); }}
             picked={row.mode === "template" || views.includes("form") ? layout : null} />
         )}
         {view === "form" && layout && (

@@ -17,6 +17,10 @@ import Modal from "@/components/ui/Modal";
 import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
 import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
+import { SHARE_ON } from "@/lib/studio/shareFlag";
+
+/** SHARE-3a-2b. One window shares the app, and the live app has it. */
+const SHARE_IN_APP = `To share the app, open it and press "Who can use this app".`;
 
 export function HistorySheet({ open, phone, onClose, change, versions }: {
   open: boolean; phone: boolean; onClose: () => void;
@@ -61,7 +65,8 @@ export function ShareSheet({ open, phone, onClose, pkg, liveVersion, block, onPu
         </div>
         {block ? <p role="status" className="text-xs text-warning">{block}</p> : null}
         {/* STU-LAND: the plain-words dialog waits for NEXT_PUBLIC_STUDIO_INSTALL_WORDS. Off, the panel of before. */}
-        {live ? (INSTALL_WORDS_ON ? <InstallWords pkg={pkg} scope="org" /> : <InstallConsent pkg={pkg} scope="org" />) : null}
+        {live && SHARE_ON ? <p className="text-sm text-muted-foreground">{SHARE_IN_APP}</p> : null}
+        {live && !SHARE_ON ? (INSTALL_WORDS_ON ? <InstallWords pkg={pkg} scope="org" /> : <InstallConsent pkg={pkg} scope="org" />) : null}
       </div>
     </Modal>
   );

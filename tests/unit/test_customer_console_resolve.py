@@ -243,6 +243,8 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # box that serves the customer sends them, on the key that it has.
     "/registry/usage/days": "serve",
     "/registry/usage/forget": "serve",
+    # USG-6 — the health totals of a customer, from the same box on the same key.
+    "/registry/usage/health": "serve",
     # The checkout half, on the SEVENTH capability.
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",

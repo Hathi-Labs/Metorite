@@ -25,7 +25,7 @@
 // with a stubbed window does not have. It also keeps the email client out
 // of My Day's first load.
 import { withoutAutoRunChoice } from "./assistantSettings";
-import type { AssistantSettings } from "./types";
+import type { AssistantSettings, AssistantSettingsSave } from "./types";
 
 /**
  * The wait that the offer sets for a mailbox with no wait of its own. The
@@ -56,7 +56,7 @@ export function priorOf(s: AssistantSettings): FollowUpPrior {
  * `FOLLOW_UP_OFFER_DAYS`. The PUT reads `follow_up_awaiting_days` first and
  * then the alias, so both carry the one value.
  */
-export function offerBody(s: AssistantSettings): AssistantSettings {
+export function offerBody(s: AssistantSettings): AssistantSettingsSave {
   const own = s.follow_up_awaiting_days > 0 ? s.follow_up_awaiting_days : 0;
   const days = own > 0 ? own : FOLLOW_UP_OFFER_DAYS;
   return {
@@ -64,6 +64,7 @@ export function offerBody(s: AssistantSettings): AssistantSettings {
     follow_up_awaiting_days: days,
     follow_up_days: days,
     follow_up_auto_draft: true,
+    changed: ["follow_up_awaiting_days", "follow_up_auto_draft"],
   };
 }
 
@@ -72,8 +73,11 @@ export function offerBody(s: AssistantSettings): AssistantSettings {
  * tap put back. A change that the member made to another setting after the
  * tap stays.
  */
-export function undoBody(s: AssistantSettings, prior: FollowUpPrior): AssistantSettings {
-  return { ...withoutAutoRunChoice(s), ...prior };
+export function undoBody(s: AssistantSettings, prior: FollowUpPrior): AssistantSettingsSave {
+  return {
+    ...withoutAutoRunChoice(s), ...prior,
+    changed: ["follow_up_awaiting_days", "follow_up_auto_draft"],
+  };
 }
 
 /** Run the tap for one mailbox. It returns the prior values, for Undo. It throws on a failed read or write. */

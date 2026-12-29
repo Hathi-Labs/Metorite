@@ -259,6 +259,37 @@ Only a later good answer of the model clears a lane. A wake with no answer
 clears nothing. A lane that leaves `keeper-lanes.txt` leaves the file. The
 file holds no raw address and no error text.
 
+#### Limit waker
+
+`limit-waker.timer` runs `limit_waker.py` every 10 minutes (task 7208). It
+wakes each live session whose last answer is a usage limit, 2 minutes after the
+reset. It also covers the sessions that `keeper-lanes.txt` does not list. It types
+the note with `~/lanes/wake_box.sh`, which is on the box only.
+
+- It reads the limit with `limit_of` of `lane_keeper.py`, so one parser exists.
+  Keep both files in `~/.local/lib/metorite/`, from the same commit.
+- `~/lanes/limit_waker.log` has one line for each wake. A reset that it cannot
+  read gets one line and no wake.
+- `~/lanes/limit_waker.allow` limits the lanes that wake while two boxes share
+  one Claude account.
+- To see what it would do, run
+  `python3 ~/.local/lib/metorite/limit_waker.py --dry`.
+
+Install it, or update it after a merge. ⚠️ This also replaces the installed
+keeper. First make sure that the box does not run a keeper from an open pull
+request: compare its SHA-256 with the file on `main`.
+
+```bash
+cd ~/Metorite && git fetch -q origin main
+for f in lane_keeper.py limit_waker.py; do
+  git show origin/main:scripts/home_server/$f > ~/.local/lib/metorite/$f
+done
+for u in limit-waker.service limit-waker.timer; do
+  git show origin/main:scripts/home_server/$u > ~/.config/systemd/user/$u
+done
+systemctl --user daemon-reload && systemctl --user enable --now limit-waker.timer
+```
+
 ### 3.8 The merge lane and its queue
 
 One lane, `lane-merge`, waits for the GitHub checks of every pull request and
