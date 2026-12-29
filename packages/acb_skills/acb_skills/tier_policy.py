@@ -300,7 +300,7 @@ _NO_FIGURE = re.compile(
     re.IGNORECASE,
 )
 #: A month beside a word of time, such as "as on March".
-_IN_MONTH = rf"\b(?:in|for|of|on|at|since|until|till)\s+{_MONTH}\b"
+_IN_MONTH = rf"\b(?:in|for|of|on|at|since|until|till|from|between)\s+{_MONTH}\b"
 #: A period that a message names with no digit, in English and in Hinglish.
 _PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|past|per|each)\s+(?:(?:financial|fiscal|calendar)\s+)?"
            r"(?:day|week|month|quarter|year)|aaj|kal|(?:is|pichh?le)\s+(?:mahine|hafte|saal))\b"

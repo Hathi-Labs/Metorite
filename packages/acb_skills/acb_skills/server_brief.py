@@ -171,7 +171,11 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "(5) Give the total of each year, and then their sum when the member asks for one "
          "total. "
          "In each step, leave out a closing entry, because it is not a sale or a cost, and "
-         "say that you left it out. "
+         "say that you left it out. When no entry looks like one, go on, and say that you saw "
+         "none. "
+         "These steps are only for an account with account_type Posting. A Total account has "
+         "no entries of its own, so do the steps for each posting account below it, or say "
+         "that you have no safe total. "
          "When more is true for one day, or you cannot tell which entry closes the year, say "
          "that you have no safe total. When you do not know the first day of the financial "
          "year, say which day you took."),
@@ -191,7 +195,8 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("ledger_statement",),
          "For the total of a ledger in a period, call ledger_statement and subtract opening "
          "from closing, with their Dr and Cr sides. These two cover the whole range, also when "
-         "truncated is true. Do not add the rows then. When one of them is null, say that no "
+         "truncated is true. When the answer has range_note, say which dates it covers. Do not "
+         "add the rows then. When one of them is null, say that no "
          "balance came back."),
         (("profit_and_loss",),
          "For the income, the expenses or the net result of a period, call profit_and_loss. Its "

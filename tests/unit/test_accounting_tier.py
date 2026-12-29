@@ -80,6 +80,7 @@ def _on(monkeypatch, value: str = ORG) -> None:
     "Who are our biggest customers?", "did customer 10000 pay?",
     "which customers paid today", "items purchased in June", "bought from Acme in May",
     "paid to Acme in June", "total for last month", "total yesterday", "balance today",
+    "sales from April to June", "sales between April and June",
     "total sales yesterday, mail it to me", "how much sales did we do yesterday? email me the number",
     "expenses for travel and holidays this month", "sales to people in Pune last month",
     "payments that need attention this week", "how much did we pay Acme last month",

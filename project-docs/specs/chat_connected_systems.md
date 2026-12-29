@@ -819,9 +819,9 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 
 ### 3.9 How the chat uses an answer
 
-Task 7226, built dark on 2026-12-29 behind `CONNECTOR_ANSWER_RULES_ORGS`. The
-chat gave a part of a list as if it was all of it, and it stated a row limit that
-no tool has. Two texts in the block of §3.2 repair that.
+Tasks 7226 and 7241, built dark on 2026-12-30 behind
+`CONNECTOR_ANSWER_RULES_ORGS`. The chat gave a part of a list as if it was all of
+it, and it stated a row limit that no tool has. Two texts in the block of §3.2 repair that.
 `acb_skills/server_brief.py` holds both.
 
 - **`ANSWER_RULES`**, one time in the block, after the standing rule. It covers
@@ -850,6 +850,9 @@ both cases.
 - The answer for an account with a zero balance. The guide reads two null sides
   as "no balance came back". If a zero comes as blanks, many totals of a year to
   date read as not complete, and the guide needs a change.
+
+Measure also how many entries a busy account has on one day. One answer holds at
+most 200 rows, so a busier day gives "no safe total".
 
 **To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
 The fence fails on a name that the connector program does not have.

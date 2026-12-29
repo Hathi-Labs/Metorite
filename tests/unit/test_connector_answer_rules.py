@@ -288,7 +288,9 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
     "(4) When the part ends on the last day of the financial year, stop step 3 one day before, "
     "and add the entries of that last day as in step 2",
     "(5) Give the total of each year, and then their sum",
-    "In each step, leave out a closing entry", "When more is true for one day",
+    "In each step, leave out a closing entry", "When no entry looks like one, go on",
+    "only for an account with account_type Posting", "A Total account has no entries of its own",
+    "When more is true for one day",
     "you cannot tell which entry closes the year",
 ])
 def test_the_guide_covers_the_year_start(said: str) -> None:
@@ -357,6 +359,7 @@ async def test_the_steps_for_a_year_start_give_the_true_total(
     ("business-central", "Never add them up when more is true"),
     ("tally", "subtract opening from closing"),
     ("tally", "Do not add the rows then"),
+    ("tally", "When the answer has range_note, say which dates it covers"),
 ])
 def test_the_arithmetic_of_a_guide_is_pinned(kind: str, said: str) -> None:
     """The tests above do this arithmetic with the real tools. A changed word here needs
