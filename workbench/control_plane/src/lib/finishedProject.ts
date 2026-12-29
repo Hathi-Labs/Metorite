@@ -94,7 +94,7 @@ export function onFinishedHome(listener: HomeListener): () => void {
 
 /** Say that `answer` put a task in a finished project. Silent for any other. */
 export function announceFinishedHome<T>(answer: T): T {
-  const body = answer as { finished_project?: FinishedHome } | null;
+  const body = answer as ({ finished_project?: FinishedHome } & Parameters<typeof taskCount>[0]) | null;
   const home = body?.finished_project;
   if (home) for (const tell of homeListeners) tell(home, taskCount(body));
   return answer;

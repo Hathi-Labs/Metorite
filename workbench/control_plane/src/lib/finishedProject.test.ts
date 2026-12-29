@@ -182,7 +182,8 @@ describe("the page and the layout wire it", () => {
     const act = page.slice(page.indexOf("onSetState: (project, state)"), page.indexOf("onArchive: (project)"));
     expect(act.match(/projectsApi\.patchProject/g)).toHaveLength(1);
     expect(act).toContain("await runStateChanged();");
-    expect(act).toContain("undo: async () => void (await write(previous))");
+    expect(act).toContain("revert: () => write(previous)");
+    expect(act).toContain("reapply: () => write(state)");
     expect(act).toContain("res.finished?.previous_status ?? shown");
     expect(page).toContain("onRunStateChange(() => {");
   });

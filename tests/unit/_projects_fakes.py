@@ -2306,7 +2306,7 @@ class FakeProjectsDB:
         # route that drops the clause is not mirrored here. Taken out before
         # the scan below, which would read its `NOT IN` and its closed
         # categories as other filters.
-        lists = on_lists_clause("t")
+        lists = " ".join(on_lists_clause("t").split())
         if lists in where:
             where = where.replace(lists, "TRUE")
             rows = [r for r in rows if self._on_lists(r, args)]

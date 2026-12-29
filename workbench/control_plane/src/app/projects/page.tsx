@@ -2211,11 +2211,19 @@ function ProjectsWorkspace() {
             // The state on the server before the act, and not the row of the
             // tree, which can be old.
             const previous = res.finished?.previous_status ?? shown;
-            const entry = registerUndoStep(undoApi.record, {
-              label: `${PROJECT_STATES[state]?.label ?? state}: ${project.name}`,
-              undo: async () => void (await write(previous)),
-              redo: async () => void (await write(state)),
-            });
+            const entry = registerUndoStep(
+              {
+                record: undoApi.record,
+                notify: (title) => void toast.show({ variant: "error", title }),
+                // `write` reads the lists again.
+                after: () => {},
+              },
+              {
+                label: `set ${project.name} to ${PROJECT_STATES[state]?.label ?? state}`,
+                revert: () => write(previous).then(() => true),
+                reapply: () => write(state).then(() => true),
+              }
+            );
             const open = res.finished?.open_tasks ?? 0;
             const undo = {
               label: FINISHED_WORDS.undo,
@@ -2232,6 +2240,7 @@ function ProjectsWorkspace() {
               onClick: () => {
                 setApp(null);
                 setSelected(project);
+                setSheet(null); // On a phone the tree sheet covers the tasks.
                 // The board or the list. A calendar hides a task with no date.
                 setChosenMode((now) => (now === "list" || now === "table" ? now : null));
                 setFilters({ ...EMPTY_FILTERS, statusCategory: NOT_FINISHED });
@@ -2244,8 +2253,9 @@ function ProjectsWorkspace() {
               timeout: 10_000,
               ...(open > 0 ? { action: seeThem, secondAction: undo } : { action: undo }),
             });
-          })
-          .catch(() => {});
+          }, () => {
+            // The toast above already says the failure.
+          });
       },
       onArchive: (project) => {
         void toast.promise(

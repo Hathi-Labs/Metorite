@@ -334,7 +334,7 @@ async def test_assigned_to_me_hides_the_open_work_of_a_finished_project(
     """Task 7122 (`project_management_app.md` §9.8.5). A parent counts too, and
     a finished task stays for a caller that asks for the finished ones."""
     root = db.seed_project(name="Website", status="stopped")
-    child = db.seed_project(name="Launch", parent_project_id=root.id)
+    child = db.seed_project(name="Launch", parent=str(root.id))
     todo = db.seed_status(root.id, category="todo")
     shipped = db.seed_status(root.id, name="Shipped", category="done")
     db.seed_task(child.id, todo.id, title="Open")

@@ -12,7 +12,9 @@
 > only task store, and `routes/projects/personal.py` is the lens Tasks renders.
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
-> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
+> 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
+> open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
@@ -4279,6 +4281,38 @@ otherwise author three times over.
 >   **honest-overflow** pattern WS-27ac already shipped (§11.24), not a new one. A timeline bar
 >   keeps its position, renders muted, and never draws an overdue edge.
 > * Due-date notifications are suppressed for non-running projects.
+
+#### 9.8.5a A Done or Stopped project takes its open tasks off each list 🟢
+
+**The ruling (owner, 2026-12-29, task 7122).** When a project is `done` or `stopped`, its open
+tasks and subtasks leave the lists of each member. A project below it counts too. The tasks
+stay in the project, and the message says so.
+
+**The rule is a filter on read (D-PM-26, D-PM-32).** Nothing writes a `pm_tasks` row. So a
+reopened project gives each task back, with its star, its lane and its plan.
+`core.on_lists_clause` is the one clause. Each reader of "my work" composes it.
+
+> **Done when:**
+> * An open task below a finished project is not in these places: My tasks, To sort, Waiting on
+>   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
+> * A finished task stays in the Done view. The archive view and the read of one task do not change.
+> * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
+>   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
+>   "Website redesign is done." and it has "Undo".
+> * The count holds only the tasks that this member can see. Undo restores the state before the act.
+> * The project shows a line that starts with "Not finished" while it has open tasks.
+> * An add or a move into a finished project works. The message then offers "Reopen project".
+>   A reopen sets the state `active`.
+> * The task events in a connected calendar go away, and they come back with a reopen.
+
+**These readers do not compose the clause.** A project board, a report about the past, the
+agent-run machinery and the reminders that a member set by hand.
+
+**Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
+
+⚠️ **Open: a paused or a queued project.** §9.8.5 also says that the tasks of a paused project
+leave My Work. The ruling covers only `done` and `stopped`. The code keeps the tasks of a
+paused or a queued project on each list. The owner must decide.
 
 #### 9.8.6 Deliberately out of scope, recorded so it does not read as forgotten
 
