@@ -1098,6 +1098,18 @@ def test_the_start_date_and_the_customers_of_a_person_bind_together(eng, person,
             assert read(getattr(store, name)(conn, days=30, older=older)) != got
 
 
+@pytest.mark.parametrize("name", ["last_seen_by_org", "live_key_count_by_org", "credit_balance_by_org"])
+def test_a_map_of_all_customers_holds_the_own_ones_only(eng, person, org, name):
+    """The page reads these maps by an own customer, so no answer shows a lost filter."""
+    from customer_console import store
+
+    mine, other = org(), org()
+    who = person("viewer", mine)
+    with eng.connect() as conn:
+        assert set(getattr(store, name)(conn, held_by=who.id)) == {mine.slug}
+        assert {mine.slug, other.slug} <= set(getattr(store, name)(conn))
+
+
 def test_the_last_change_is_the_newest_one_that_the_person_can_read(client, eng, person, org, enforce):
     """OPC-ID-5 meets part B. The row of another customer hides no own row under it."""
     mine, other = org(), org()
