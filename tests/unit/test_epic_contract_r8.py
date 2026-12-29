@@ -258,12 +258,12 @@ class TestTheRecords:
             "An epic contract takes at most 7 acceptance checks, and this one has 8. "
             "Nothing was changed. Send 7 checks or fewer, one on each line.")
 
-    def test_no_checks_has_four_spellings_in_the_chat(self) -> None:
+    def test_the_spellings_of_no_checks_in_the_chat(self) -> None:
         """EM-1. ``(none)`` is the word of ``task_detail``, so a model that
         sends it back never makes a check with that text."""
         from skill_projects import writes
 
-        for empty in ("", "  \n ", "[]", "none", "(none)"):
+        for empty in ("", "  \n ", "[]", "none", "(none)", "checks: (none)"):
             assert writes._epic_checks(empty, []) == [], empty
 
     def test_a_bad_list_is_not_a_removal(self) -> None:
@@ -271,7 +271,7 @@ class TestTheRecords:
         saved checks, and a broken JSON list would save its own raw text."""
         from skill_projects import writes
 
-        for bad in ('[{"text": ""}]', '["", " "]', '[{"text": "One"', '["One", "Two"'):
+        for bad in ('[{"text": ""}]', '["", " "]', '[{"text": "One"', '["One", "Two"', "[x]"):
             said = writes._epic_checks(bad, [])
             assert isinstance(said, str) and "Nothing was changed" in said, (bad, said)
         # A line of plain text that starts with a bracket is still a check.

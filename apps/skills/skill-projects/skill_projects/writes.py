@@ -2869,7 +2869,7 @@ _CHECK_DONE = re.compile(r"^(?:check\s+)?\[([xX ])\]\s*", re.IGNORECASE)
 #: check that holds raw JSON.
 _CHECK_JSON = re.compile(r"^\[\s*[\"{]")
 #: The words for "no checks": an empty text, and what ``task_detail`` prints.
-_NO_CHECKS: frozenset[str] = frozenset({"", "none", "(none)"})
+_NO_CHECKS: frozenset[str] = frozenset({"", "none", "(none)", "checks: (none)"})
 _CHECK_NEEDS_TEXT = (
     "Each item of acceptance is a text, or an object with a text. Nothing was changed.")
 #: The parts of a contract that the card names, in the order of the card.
@@ -2934,7 +2934,8 @@ def _epic_items(acceptance: str) -> list[dict[str, Any]] | str:
             text_ = text_[mark.end():].strip()
         if text_:
             lines.append({"text": text_, **item})
-    return lines
+    # Marks with no words, such as "[x]", are a mistake too.
+    return lines or _CHECK_NEEDS_TEXT
 
 
 def _epic_checks(acceptance: str, stored: list[dict[str, Any]]) -> list[dict[str, Any]] | str:
