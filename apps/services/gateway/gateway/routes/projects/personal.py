@@ -3863,6 +3863,8 @@ async def list_my_areas(
                 "    WHERE t.project_id = p.id "
                 "      AND t.archived_at IS NULL "
                 "      AND s.category <> 'done' "
+                # §9.8.5a: a finished Area holds no work for the member now.
+                f"      AND {on_lists_clause('t', org=SESSION_ORG)} "
                 " ) AS open_tasks "
                 "  FROM pm_projects p "
                 " WHERE p.parent_project_id = CAST(:root AS uuid) "

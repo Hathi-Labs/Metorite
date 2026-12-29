@@ -28,6 +28,7 @@ A's address onto a task of a finished project of their own.
 * M6. ``item_lens._ASSIGNEE_LOAD_SQL`` drops the clause. The same test.
 * M7. ``personal.member_contexts`` drops the clause. ``test_the_contexts_*``.
 * M8. ``finished_home`` gives a hidden parent's state. ``test_a_hidden_parent_*``.
+* M9. ``personal.list_my_areas`` drops the clause. ``test_the_count_of_an_area_*``.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 """
@@ -395,6 +396,35 @@ async def test_the_contexts_of_a_member_follow_the_lists(armed):
     assert await _call(armed, A, "GET", "/probe/contexts") == {"@desk": 1}
     await _state(armed, armed.n.web, "done")
     assert await _call(armed, A, "GET", "/probe/contexts") == {}
+
+
+@pytest.mark.parametrize("state", ["done", "stopped"])
+async def test_the_count_of_an_area_follows_the_lists(armed, state):
+    """The sidebar of My tasks shows this count beside the list of the Area."""
+    area = await _call(armed, A, "POST", "/projects/my/areas", want=201,
+                       json={"name": f"Garden {state}"})
+
+    async def count() -> int:
+        rows = (await _call(armed, A, "GET", "/projects/my/areas"))["rows"]
+        return next(r["open_tasks"] for r in rows if r["id"] == area["id"])
+
+    node = SimpleNamespace(id=area["id"])
+    try:
+        await _call(armed, A, "POST", "/projects/tasks", want=201,
+                    json={"project_id": area["id"], "title": "Weed the beds"})
+        assert await count() == 1
+        await _state(armed, node, state, who=A)
+        assert await count() == 0
+        await _state(armed, node, "active", who=A)
+        assert await count() == 1
+        # The root of the member is finished, and the Area itself is active.
+        await _state(armed, armed.n.own, state, who=A)
+        assert await count() == 0
+    finally:
+        with armed.admin.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
+            c.execute(text("DELETE FROM pm_projects WHERE id = CAST(:i AS uuid)"),
+                      {"i": area["id"]})
 
 
 async def test_a_reopen_brings_each_task_back_with_its_overlay(armed):

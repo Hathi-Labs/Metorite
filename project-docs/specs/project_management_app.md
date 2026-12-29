@@ -4297,6 +4297,7 @@ reopened project gives each task back, with its star, its lane and its plan.
 >   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
 > * The load of a person holds no such task: the person panel, People search, the assignee picker
 >   and the roster of the clarify prompt. The contexts of a member follow the same rule.
+> * The open count of each Area in the sidebar of My tasks follows the same rule.
 > * A finished task stays in the Done view. The archive view and the read of one task do not change.
 > * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
 >   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
