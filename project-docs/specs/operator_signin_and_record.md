@@ -1226,10 +1226,9 @@ get no mark, so they stay hidden for each name.
 
 The own record `operator.scope` stays hidden as well. It holds the ids of customers.
 
-**`GET /orgs` is filtered, and never only opened.** The `purge` route of the console app
-reads that list to find the customer. Then it deletes the data of the tenant, before
-`POST /orgs/purge` checks the scope. So a list with each customer lets a person delete a
-customer outside the scope.
+**`GET /orgs` is filtered, and never only opened.** The console app finds the customer
+of an act in that list. So the list keeps to the scope of the person, and an act finds
+no customer outside it.
 
 **Six console routes reach the tenant before the Console checks the
 customer** (`OC/app/api/operator/`):
