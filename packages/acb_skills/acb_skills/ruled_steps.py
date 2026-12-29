@@ -29,6 +29,8 @@ import json
 import re
 
 #: The label of the block of the rules (``untrusted.UntrustedFrame``).
+# The tools write this label as a literal, because the label scan of
+# test_fold_keeps_frames_whole.py cannot read an imported name.
 RULES_LABEL = "STUDIO APP RULES"
 #: What stands in place of the values.
 HIDDEN_VALUES = "This app has rules for the chat, so this step does not show the values."

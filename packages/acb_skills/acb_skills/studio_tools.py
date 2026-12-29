@@ -6943,7 +6943,6 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     from acb_common.studio_manifest import skill_reads, skill_rules
 
     from acb_skills.hidden_text import strip_hidden
-    from acb_skills.ruled_steps import RULES_LABEL
     from acb_skills.untrusted import UntrustedFrame
 
     try:
@@ -6957,7 +6956,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     if not text:
         return None, {}
     keys = {"app_rules": UntrustedFrame.new().wrap(
-                RULES_LABEL, _clip(text, MAX_APP_RULES_CHARS)),
+                "STUDIO APP RULES", _clip(text, MAX_APP_RULES_CHARS)),
             "app_rules_note": _APP_RULES_NOTE}
     used = skill_reads(manifest)
     if used is None or name in used or rules_read:

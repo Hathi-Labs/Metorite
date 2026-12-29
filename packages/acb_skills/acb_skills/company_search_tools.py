@@ -103,7 +103,6 @@ from acb_common import edge_vocabulary
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.memory_tools import run_member_address
-from acb_skills.ruled_steps import RULES_LABEL
 from acb_skills.ruled_steps import mark as rules_mark
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
@@ -551,7 +550,7 @@ def _app_rules(hits: list[Any]) -> tuple[list[str], dict[str, int]]:
         room -= len(text)
         numbers[raw] = max(numbers.values(), default=0) + 1
         lines.append(UntrustedFrame.new().wrap(
-            RULES_LABEL, f"Rules of app {numbers[raw]}: {text}"))
+            "STUDIO APP RULES", f"Rules of app {numbers[raw]}: {text}"))
     return ([RULES_NOTE, *lines] if lines else []), numbers
 
 
