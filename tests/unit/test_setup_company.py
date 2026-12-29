@@ -235,7 +235,8 @@ def test_no_check_reads_content_and_each_names_the_bound_org() -> None:
         # Each table is read under the bound org, beside RLS.
         tables = re.findall(r"(?:FROM|JOIN) ([a-z_]+)", sql)
         real = [t for t in tables if (t in _WORDS and "_" in t) or t == "people"]
-        assert sql.count("app.tenant_id") == len(real) > 0, step.id
+        bound = len(re.findall(r"organization_id = CAST\(NULLIF\(current_setting\('app.tenant_id'", sql))
+        assert bound == len(real) > 0, step.id
     # The one JSON value is the setting "branding", and only the type of its logo.
     assert "jsonb_typeof(value->'logo')" in sc._sql_of(sc.company_item("co.profile"))
 

@@ -346,6 +346,8 @@ async def test_a_form_needs_a_real_enquiry_and_a_live_form(db_ns) -> None:
         _run(db, "DELETE FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)", f=live)
         _enquiry(db, org, live, outcome)
         assert await _now() == ("done", True), outcome
+    _run(db, "UPDATE crm_forms SET status = 'paused' WHERE id = CAST(:f AS uuid)", f=live)
+    assert await _now() == ("open", False)
 
 
 async def test_a_mirror_org_gets_no_form_row(db_ns) -> None:
@@ -447,6 +449,8 @@ async def test_a_row_or_a_choice_of_org_b_never_reaches_org_a(db_ns, role) -> No
     items = [i for i in WRITERS if i != "co.members"]
     for item in items:
         WRITERS[item](db, org_b, me_b)
+    # The admin of A has a mailbox in org B only.
+    _w_email(db, org_b, in_a.email)
     async with tenant_engine_scope(_app_dsn(db) if role == "app" else _admin_dsn(db)):
         await _choose(org_b, in_b, "co.members", "skipped", True)
         a, b = await _items(org_a, in_a), await _items(org_b, in_b)
