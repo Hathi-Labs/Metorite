@@ -43,7 +43,8 @@ function context(o = {}) {
 
 export const xml = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
-const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, (c) => '\\' + c)}"`;
+/** One argument of `Exec`. The file is read two times, so each backslash is there twice, and a `%` starts a field code. */
+const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, '\\$&').replace(/\\/g, '\\\\').replace(/%/g, '%%')}"`;
 export const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
 const utf16 = (/** @type {string} */ t) => Buffer.from('\ufeff' + t, 'utf16le');
 const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); return true; } catch { return false; } };

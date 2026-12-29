@@ -216,7 +216,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
         assert.deepEqual(calls.map((c) => c.env.FM_ARG).sort(), ['open --app', 'open --app', 'screen']);
         assert.match(calls[0].args.join(' '), /-WindowStyle Hidden/);
       } else if (platform === 'linux') {
-        assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\"x\\"\/foreman\.mjs" screen/);
+        assert.match(all, /Terminal=false/); assert.match(all, /Exec="\/opt\/n ode\/node" "\/opt\/f \\\\"x\\\\"\/foreman\.mjs" screen/);
       } else assert.match(all, /RunAtLoad/);
       // Start at sign-in runs the server with no page. The menu entry opens the page.
       assert.match(all, /screen/); assert.match(all, /open/);

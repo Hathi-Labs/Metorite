@@ -580,7 +580,7 @@ export function RunAgentsRow({
           <dt className="text-xs font-semibold text-foreground">What the machine needs</dt>
           <dd className="mt-1 text-xs text-muted-foreground">
             Windows, macOS or Linux, with Node 20 or newer, git, and Claude Code that is signed in.
-            The install command checks them, and it tells you what is missing.
+            The install command tells you when one of these programs is missing.
           </dd>
         </div>
         <div>
