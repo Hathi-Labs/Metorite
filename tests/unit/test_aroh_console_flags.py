@@ -51,7 +51,7 @@ def test_the_list_is_fixed_and_holds_no_secret_name() -> None:
 def test_only_listed_names_print_and_never_a_value(tmp_path: Path) -> None:
     mark = "zz-private-zz"
     console = "\n".join([
-        f"CUSTOMER_CONSOLE_DATABASE_URL=postgresql://o:{mark}@db/console",
+        f"SAMPLE_DATABASE_URL=postgresql://o:{mark}@db/console",
         f"CUSTOMER_CONSOLE_OPERATOR_TOKEN={mark}",
         "OPERATOR_NEW_SWITCH=1",
         "OPERATOR_IDENTITY_ENABLED=1",  # a name of the other file
