@@ -18,6 +18,7 @@ from email_ingestion.post_sync import (
     register_post_sync_hooks,
 )
 from gateway.db import current_tenant
+from gateway.routes.email.automation import rule_once
 from gateway.routes.email.core import _get_db, _log, _tenant_session
 
 
@@ -135,6 +136,8 @@ async def auto_run_rules_for_account(account_id: str) -> None:
         _log.warning("email.default_rules_seed_failed", account_id=account_id,
                      error_type=type(exc).__name__)
     async with _tenant_session() as db:
+        # Before the switch: a run by hand can leave a claim with Auto-run off.
+        await rule_once.tidy(db, account_id)
         if not await auto_run_on(db, account_id):
             return
         has_rule = (

@@ -12,6 +12,7 @@ answered_at
 answers_paused_at
 approved_at
 archived_at
+armed_at
 auto_run_chosen_at
 avatar_updated_at
 beat_at
@@ -133,6 +134,7 @@ migrate_seen_at
 modified_at
 next_attempt_at
 next_check_at
+not_before
 not_useful_at
 note_read_at
 occurred_at

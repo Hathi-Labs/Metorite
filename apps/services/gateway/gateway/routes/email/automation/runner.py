@@ -19,7 +19,7 @@ from gateway.routes.email.account_ref import resolve_account_filter
 # senders, rules) and the tests address these through the runner seam, and the
 # apply loop below calls them via this module's namespace — so a test patching
 # ``runner.apply_label`` still intercepts every caller.
-from gateway.routes.email.automation import mark_done
+from gateway.routes.email.automation import mark_done, rule_once
 from gateway.routes.email.automation.actions import (  # noqa: F401
     _apply_rule_actions,
     _email_looks_sensitive,
@@ -48,6 +48,7 @@ from gateway.routes.email.automation.engine import (
     email_dict_from_row,
     read_classification,
     resolve_classification,
+    runs_beside,
     tells_only,
 )
 from gateway.routes.email.automation.identity import (
@@ -571,6 +572,9 @@ async def retry_failed_executions(
                   -- NEVER repair a run that stopped in the middle
                   -- (`rule_run.STOPPED_SQL` says why, EM-T4a-3 PR 4a).
                   AND NOT {STOPPED_SQL}
+                  -- A one-time rule acts on one mail, and never in a repair.
+                  AND NOT EXISTS (SELECT 1 FROM email_rules once
+                                   WHERE once.id = er.rule_id AND once.one_time)
                 ORDER BY er.created_at DESC
                 LIMIT :limit"""
         ), {"aid": account_id, "limit": limit})).fetchall()
@@ -725,6 +729,11 @@ async def approve_execution(
             raise HTTPException(status_code=400, detail="Not pending")
         if not row.rule_id:
             raise HTTPException(status_code=400, detail="Rule no longer exists")
+        # Task 7002: a one-time rule never proposes, so this row is of a test.
+        if (await db.execute(text(
+                "SELECT one_time FROM email_rules WHERE id = :rid"
+        ), {"rid": row.rule_id})).scalar() is True:
+            raise HTTPException(status_code=409, detail=rule_once.NOT_FROM_A_TEST)
         # Task 3995 (D5): a proposal of a held conversation does not run. The
         # member marked the conversation done after the rule proposed it.
         if await mark_done.thread_is_held(db, str(row.account_id), row.thread_id):
@@ -1408,7 +1417,7 @@ async def run_rules_on_message(
                 db, req.account_id, row, email,
                 multi_rule=multi_rule, resolve=True, provider=provider,
             )
-            if not matches or not (_filing(matches) or tells_only(match["rule"])):
+            if not matches or not (_filing(matches) or runs_beside(match["rule"])):
                 matches = [match, *matches]
         except LLMUnavailable:
             # §10.4.8 EM-T5b-2 item 6: a missing SECOND answer is the same as
@@ -1440,10 +1449,12 @@ async def run_rules_on_message(
         primary = matches[0]
         # Task 3995: in a held conversation no rule ran, and the answer says so.
         held = primary.get("suppressed") == mark_done.HELD_SUPPRESSION
+        not_run = primary.get("not_run")
         answer = {
-            "matched": True, "applied": not held,
+            "matched": True, "applied": not (held or not_run),
             "rule": {"id": primary["rule"]["id"], "name": primary["rule"]["name"]},
-            "reason": mark_done.HELD_SKIP_REASON if held else primary["reason"],
+            "reason": (mark_done.HELD_SKIP_REASON if held
+                       else not_run or primary["reason"]),
             "actions": primary["rule"]["actions"],
             "applied_rules": [m["rule"]["name"] for m in matches],
             "categories": list(fresh.categories or []) if fresh else [],
@@ -1459,7 +1470,7 @@ def _suppressed_reason(why: Any) -> str:
     if why == mark_done.HELD_SUPPRESSION:
         return mark_done.HELD_SKIP_REASON
     if why == UNANSWERED:
-        return "No notification was sent, because the AI gave no answer for this rule."
+        return "This rule did not run, because the AI gave no answer for it."
     return ("Suppressed: part of a conversation — the thread's status is the "
             "classification.")
 
@@ -1505,6 +1516,7 @@ async def _apply_and_log_match(
             "reason": _suppressed_reason(match["suppressed"])}))
         return None
     pin: SenderPin | None = None
+    last: Any = None  # the end of the claim of a one-time rule, after the audit row
     action_errors: list[dict[str, str]] = []
     gone_reason: str | None = None
     # 🔴 WS-17 EM-G11c2 (§12.3.13.7, G5): a rule with `automated=false`
@@ -1525,6 +1537,7 @@ async def _apply_and_log_match(
         # Live evidence: 138 rule applications in 30 days 404'd, 46 of them a
         # sibling rule acting after a successful MOVE_FOLDER in the same run.
         actions = rule["actions"]
+        once = rule_once.is_once(rule)  # it claims, acts, then ends (§27.3)
         if run is None:
             mail.pmid = (await db.execute(text(
                 "SELECT provider_message_id FROM email_messages WHERE id = :id"
@@ -1532,16 +1545,32 @@ async def _apply_and_log_match(
         else:
             actions = run.actions_of(rule)
             if actions is None:
+                if once:
+                    await mail.at_end(partial(rule_once.done_by_stopped,
+                                              rule_id=str(rule["id"]), message_id=str(r.id)))
                 return None  # each action ran in the run that stopped
-            await run.begin(rule, execution_row(
-                account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
-                actions=[], errors=[]))
-        actions_taken = await _apply_rule_actions(
-            db, provider, str(r.id), mail.pmid,
-            actions, email, about, forms, account_user,
-            account_id=account_id, errors_out=action_errors,
-            rule_id=str(rule.get("id") or ""), mail=mail,
-        )
+        held = await rule_once.claim(rule, str(r.id), job=run is not None) if once else ""
+        if held is None:
+            match["not_run"] = rule_once.NOT_CLAIMED
+            await mail.at_end(lambda own: log_execution(own, execution_row(
+                account_id, r, frm, match, pmid=mail.pmid, status="SKIPPED",
+                actions=[], errors=[], reason=rule_once.NOT_CLAIMED), None))
+            return None
+        try:
+            if run is not None:
+                await run.begin(rule, execution_row(
+                    account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
+                    actions=[], errors=[]))
+            actions_taken = await _apply_rule_actions(
+                db, provider, str(r.id), mail.pmid,
+                actions, email, about, forms, account_user,
+                account_id=account_id, errors_out=action_errors,
+                rule_id=str(rule.get("id") or ""), mail=mail,
+            )
+        except RunWaits:
+            if held:
+                await rule_once.give_back(str(rule["id"]), held)
+            raise
         if run is not None and run.left_out and not (actions_taken or action_errors):
             return None  # another run started its one action, and logs it
         # A row that changed NOTHING must not claim it did. APPLIED is what the
@@ -1551,6 +1580,12 @@ async def _apply_and_log_match(
         # permanent sender pattern. Partial success stays APPLIED — the errors
         # ride along in action_errors.
         status, gone_reason = run_status(actions_taken, action_errors)
+        if held:
+            last = rule_once.last_step(
+                str(rule["id"]), str(r.id), held,
+                ran=rule_once.may_have_run(actions_taken, action_errors) or (
+                    run is not None and str(rule["id"]) in run.stopped),
+                left_out=run is not None and bool(run.left_out))
         # inbox-zero parity: when the AI (not a static/learned-pattern rule)
         # picks a rule, cache the sender→rule as a learned FROM pattern so future
         # mail from that sender short-circuits the LLM. Consistency-gated like
@@ -1591,7 +1626,7 @@ async def _apply_and_log_match(
                 and rule.get("id")
                 # A pin on a rule that only tells would ring for each mail of
                 # the sender (task 6997).
-                and not tells_only(rule)
+                and not runs_beside(rule)
                 and not _is_conversation_status_rule(rule)
                 and _is_auto_learnable_rule(rule)):
             pin = SenderPin(
@@ -1610,6 +1645,8 @@ async def _apply_and_log_match(
         automated=not proposal)
     mark = run.marks.get(str(rule["id"])) if run is not None else None
     await mail.at_end(lambda own: log_execution(own, row, mark))
+    if last:
+        await mail.at_end(last)
     return pin
 
 
@@ -1658,7 +1695,7 @@ async def _apply_matches(
             taught = await _apply_and_log_match(
                 db, provider, r, frm, email, match, apply,
                 about, forms, account_user, account_id,
-                sole_match=len(_filing(matches)) == 1, run=run,
+                sole_match=sum(not runs_beside(m["rule"]) for m in matches) == 1, run=run,
             )
             pin = pin or taught
         if run is not None:

@@ -132,9 +132,9 @@ _HELD = (
 
 _PLAN_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date) VALUES "
+    "signal_ids, dedupe_key, body, state, local_date, not_before) VALUES "
     f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d) "
+    "'planned', :d, :nb) "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
@@ -162,6 +162,9 @@ _MAIL_TAKEN_SQL = (
     "AND dedupe_key <> :key AND state IN ('planned', 'sent')"
 )
 
+#: A row before its ``not_before`` waits, so it takes no place in a batch.
+_DUE = "(not_before IS NULL OR not_before <= now())"
+
 #: The planned push rows that no send step holds, one member after another,
 #: the oldest first. Each tick reads it for each org, so the partial index
 #: ``reach_outbox_push_planned_idx`` of migration 318 serves it.
@@ -172,7 +175,7 @@ _MAIL_TAKEN_SQL = (
 _PLANNED_PUSHES_SQL = (
     "SELECT id::text, kind FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
-    f"AND state = 'planned' AND NOT {_HELD} "
+    f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
     "ORDER BY CASE kind WHEN 'due_summary' THEN 1 WHEN 'groups_summary' THEN 2 ELSE 0 END, "
     "member_email, created_at, id LIMIT :n"
 )
@@ -182,9 +185,9 @@ _PLANNED_PUSHES_SQL = (
 _CLAIM_PUSH_SQL = (
     "UPDATE reach_outbox SET reason = 'sending', sent_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
-    f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} "
+    f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
     "RETURNING id::text, member_email, kind, dedupe_key, local_date, "
-    "EXTRACT(EPOCH FROM now() - created_at) AS age_s"
+    "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s"
 )
 
 #: One member's claims wait for each other until the commit, so the count of
@@ -445,13 +448,15 @@ class PushRow:
 
 
 async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], key: str,
-                    body: str, local_date: date | None) -> str | None:
+                    body: str, local_date: date | None,
+                    not_before: datetime | None = None) -> str | None:
     """Insert one planned web push on *db*, the caller's own session of the
     bound tenant, in the caller's transaction. Answers its id, or None when
-    the key already exists, so one step plans one push."""
+    the key already exists, so one step plans one push. With *not_before* the
+    push waits until then, and its age starts there (task 7002)."""
     row = (await db.execute(text(_PLAN_PUSH_SQL), {
         "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,
-        "d": local_date})).first()
+        "d": local_date, "nb": not_before})).first()
     return None if row is None else str(row[0])
 
 
