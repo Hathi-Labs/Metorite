@@ -638,7 +638,8 @@ class UnknownToolAnswer(ChatMiddleware):
                 # answer, unless the name is in the tools now.
                 if name not in _live_names(tools):
                     tried, load_answer = self._tried[name]
-            elif (not held_back and _result_key(content) not in self._history_keys
+            elif (not held_back and name not in _live_names(tools)  # it is back: no close pack
+                    and _result_key(content) not in self._history_keys
                     and live_list is not None and loader is not None
                     and (autoload_enabled() or _seamless(run))):
                 self._tried[name] = ("", "")

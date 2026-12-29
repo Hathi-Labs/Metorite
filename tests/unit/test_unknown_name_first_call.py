@@ -426,6 +426,22 @@ async def test_a_wrong_name_holds_each_call_of_that_tool_and_no_other_tool() -> 
     assert sorted(ok for _text, ok in steps) == [False, False, True]
 
 
+async def test_a_held_call_loads_no_pack_with_a_close_name() -> None:
+    """The held tool comes SECOND, so its name was never tried. ``create_tasks`` of
+    ``projects-bulk`` is close. Mutation: let ``_rewrite`` load for a name that is
+    in the live tools."""
+    ran: list[str] = []
+    loader = _loader(made={"projects": [_pack_tool("list_tasks", ran), _edit_chat(ran)],
+                           "projects-bulk": [_pack_tool("create_tasks", ran)]})
+    client, _steps = await _drive(
+        [[("list_tasks", {}), ("create_task", {"action": "archive", "id": "x"})], "done"], loader)
+    assert ran == ["list_tasks:"]
+    assert loader.record.holds() == ("projects",), "no second pack came in"
+    text = _tool_texts(client.wire[1])[1]
+    assert text.startswith("Not run on this call. create_task is in your tools now."), text
+    assert "has no argument id." in text
+
+
 async def test_a_later_load_that_fails_leaves_no_unchecked_call(monkeypatch) -> None:
     """Mutation: call ``_hold_back`` after the loop and not in ``finally``."""
     ran: list[str] = []
