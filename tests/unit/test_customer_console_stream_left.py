@@ -325,12 +325,12 @@ def serve(org):
 
     running: list[tuple] = []
 
-    def _start(spec: str) -> tuple[_Shim, int]:
+    def _start(spec: str, lifespan: str = "off") -> tuple[_Shim, int]:
         shim = _Shim(app, spec)
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(
-            shim, log_level="error", lifespan="off", timeout_graceful_shutdown=2))
+            shim, log_level="error", lifespan=lifespan, timeout_graceful_shutdown=2))
         thread = threading.Thread(
             target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
@@ -338,6 +338,7 @@ def serve(org):
         running.append((server, thread))
         return shim, sock.getsockname()[1]
 
+    _start.running = running
     yield _start
     for server, thread in running:
         server.should_exit = True
@@ -927,3 +928,147 @@ class TestTheVocabulary:
         row = next((r for r in body["rows"] if r["slug"] == org["slug"]), None)
         if row is not None:  # the page is capped, and this org spent nothing
             assert (row["clientLeftCalls"], row["unbilledCalls"]) == (1, 0)
+
+
+# ── Task 7139: a stopped answer takes an estimate ───────────────────────────
+
+#: One prompt token at 2 and two answer tokens ("Sixteen") at 6 for each 1000.
+CUT_CREDITS = Decimal("0.0140")
+
+
+@r8
+class TestAStoppedAnswerIsNotFree:
+    """``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on. The other classes hold it off."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setenv("CUSTOMER_CONSOLE_BILL_CUT_ANSWERS", "1")
+
+    def _stop_after_one_frame(self, serve, org, frames):
+        source = _Source(frames)
+        _provide(source)
+        shim, port = serve("2.3")
+        sock = _ask(port, org["token"])
+        _read_until(sock, b"Sixteen")
+        assert source.waiting.wait(15)
+        sock.close()
+        assert shim.ended.wait(15)
+
+    def test_it_bills_the_prompt_and_the_text_that_came(self, serve, org, db):
+        self._stop_after_one_frame(serve, org, [TEXT_1, None, TEXT_2, USAGE, DONE])
+        row = _rows(db, org)[0]
+        assert row.metering_fault == "client_left"
+        assert Decimal(row.billed_credits) == CUT_CREDITS
+        ledger = _ledger(db, org)
+        assert ledger["usage"] == [-CUT_CREDITS]
+        assert ledger["release"] == [-ledger["hold"][0]]
+
+    def test_the_counts_win_when_they_came(self, serve, org, db):
+        self._stop_after_one_frame(serve, org, [TEXT_1, USAGE, None, DONE])
+        row = _rows(db, org)[0]
+        assert (row.metering_fault, Decimal(row.billed_credits)) == (None, USAGE_CREDITS)
+
+    def test_a_provider_that_broke_stays_free(self, serve, org, db):
+        source = _Source([TEXT_1, RuntimeError("the provider broke")])
+        _provide(source)
+        shim, port = serve("2.3")
+        sock = _ask(port, org["token"])
+        assert shim.ended.wait(15)
+        sock.close()
+        row = _rows(db, org)[0]
+        assert (row.metering_fault, row.billed_credits) == ("usage_unreadable", 0)
+
+    def test_a_provider_that_said_nothing_is_free(self, serve, org, db):
+        role = (b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n')
+        source = _Source([role, None, TEXT_1, USAGE, DONE])
+        _provide(source)
+        shim, port = serve("2.3")
+        sock = _ask(port, org["token"])
+        assert source.waiting.wait(15)
+        sock.close()
+        assert shim.ended.wait(15)
+        row = _rows(db, org)[0]
+        assert (row.metering_fault, row.billed_credits) == ("client_left", 0)
+
+    def test_the_prompt_takes_the_usual_cached_share(self, org, db):
+        from customer_console.cut_answer import cached_share
+
+        with db.begin() as c:
+            assert cached_share(c, org_id=org["id"], tier="tier-balanced") == 0
+            store.record_usage(
+                c, org_id=org["id"], request_id="seed-1", billed_credits=Decimal(0),
+                tier="tier-balanced", prompt_tokens=1000, cached_tokens=900)
+            assert cached_share(
+                c, org_id=org["id"], tier="tier-balanced") == Decimal("0.9")
+            assert cached_share(c, org_id=org["id"], tier="tier-fast") == 0
+
+    def test_a_stop_of_the_server_waits_for_the_row(self, serve, org, db, monkeypatch):
+        """7069: the caller does not read, and the server stops."""
+        from customer_console import main
+
+        real = main._settle_unstarted_stream
+
+        async def _slow(*a, **k):
+            await asyncio.sleep(1)
+            await real(*a, **k)
+
+        monkeypatch.setattr(main, "_settle_unstarted_stream", _slow)
+        _provide(_Source([TEXT_1, None]))
+        shim, port = serve("2.3", lifespan="on")
+        shim.hold_start = True
+        sock = _ask(port, org["token"])
+        _until(lambda: main._OPEN_STREAMS, "the open stream")
+        server, thread = serve.running[0]
+        server.should_exit = True
+        thread.join(15)
+        sock.close()
+        assert not thread.is_alive()
+        row = _rows(db, org)[0]
+        # The body never started, so the customer got no text and pays nothing.
+        assert (row.metering_fault, Decimal(row.billed_credits)) == ("client_left", 0)
+        assert _ledger(db, org).get("release"), "the hold stayed open"
+
+
+class TestTheTally:
+    def test_it_counts_text_reasoning_and_tool_calls(self):
+        from customer_console.cut_answer import AnswerTally
+
+        tally = AnswerTally()
+        tally.add({"choices": [{"delta": {
+            "content": "abcd", "reasoning_content": "efgh",
+            "tool_calls": [{"function": {"name": "f", "arguments": "{}x"}}]}}]})
+        assert (tally.chars, tally.tokens) == (12, 3)
+        tally.add(TEXT_1 + TEXT_2)
+        assert tally.chars == 12 + len("Sixteen pumps")
+
+    def test_one_hindi_letter_counts_as_the_prompt_counts_it(self):
+        from customer_console.cut_answer import AnswerTally
+
+        tally = AnswerTally()
+        tally.add({"choices": [{"delta": {"content": "नमस्ते"}}]})
+        assert tally.tokens == 5  # 18 bytes
+
+    def test_a_provider_that_hangs_in_the_middle_is_free(self, monkeypatch):
+        from customer_console import cut_answer, main
+
+        now = [100.0]
+        monkeypatch.setattr(cut_answer.time, "monotonic", lambda: now[0])
+        rows = []
+        monkeypatch.setattr(main, "_record_completion", lambda usage, **kw: rows.append(kw["cut"]))
+        tally = cut_answer.AnswerTally()
+        tally.add(TEXT_1)
+        for wait in (10, 31):
+            now[0] = 100.0 + wait
+            main._meter_stream(
+                main.ExtractedUsage(), True, True, org_id="o", caller=None, resolved=None,
+                client_ref=None, prompt_estimate=50, tally=tally)
+        assert rows[0].prompt_tokens == 50
+        assert rows[1] is None
+
+    @pytest.mark.parametrize("odd", [b"data: {", b"", DONE, None, 7, {}, {"choices": [None]}])
+    def test_an_odd_chunk_never_raises(self, odd):
+        from customer_console.cut_answer import AnswerTally
+
+        tally = AnswerTally()
+        tally.add(odd)
+        assert tally.tokens == 0

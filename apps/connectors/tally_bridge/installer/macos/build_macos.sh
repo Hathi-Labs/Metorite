@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Build the macOS package of the connector (CONN-3b, task 5630).
 #
-#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -l https://x.example
-#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -n   # print the steps only
+#   bash installer/macos/build_macos.sh -b aroh -l https://x.example
+#   bash installer/macos/build_macos.sh -b aroh -n   # print the steps only
+# -v is for a test build. Without it the version comes from
+# tally_bridge/__init__.py, the one home of the version.
 #
 # Needs: an Apple silicon Mac and uv. pkgbuild and productbuild come with macOS.
 # Output: dist/<Brand>Connector-<version>-arm64.pkg.
@@ -14,7 +16,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: build_macos.sh -v <X.Y.Z> -b <aroh|metorite> [-l https://host] [-n]" >&2
+  echo "usage: build_macos.sh [-v <X.Y.Z>] -b <aroh|metorite> [-l https://host] [-n]" >&2
   exit 2
 }
 
@@ -31,6 +33,9 @@ while getopts "v:b:l:n" opt; do
     *) usage ;;
   esac
 done
+if [ -z "$version" ]; then
+  version="$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../../tally_bridge/__init__.py")"
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
 # The same names as PRODUCT_NAMES of tally_bridge/brand.py (the test checks).
 case "$brand" in

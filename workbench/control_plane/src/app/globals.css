@@ -445,6 +445,40 @@ html[data-look="glass"] {
   /* Content cards: a hairline and a soft lift instead of a border. */
   --card-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06);
 
+  /* The jobs of a line (task 7095). Each job has its own token, so a brand
+     can drop the edge of a surface and keep the edge of a control. `--border`
+     is the divider inside a surface, and `--input` is the edge of a control.
+     The values here are the look as it was. The Aroh layer sets its own.
+     · --surface-edge: the line round a card, a panel or a list.
+     · --surface-lift: the shadow of a card that draws a plain border.
+     · --frame-line: the line under a title bar and beside a rail.
+     · --row-line: the line between the rows of a feed or a mail list.
+     · --page-panel, --page-panel-shadow, --page-solid: the page panel, its
+       shadow, and the solid colour under its content (for a fade).
+     · --page-rail: the ground of a rail inside the page.
+     · --side-panel, --side-panel-shadow: the main sidebar at rest.
+     · --choice-line, --choice-fill: a choice button that is not chosen.
+     · --control-line: an empty tick circle, and a field with a plain line.
+     · --side-line: the line at the foot of the sidebar.
+     · --peek-edge: the ring of the folded sidebar when it peeks.
+     · --forced-edge: the line of a surface in forced colours. */
+  --choice-line: var(--border);
+  --choice-fill: transparent;
+  --control-line: var(--border);
+  --side-line: var(--sidebar-border);
+  --peek-edge: 0 0 0 0 transparent;
+  --forced-edge: 0px;
+  --surface-edge: var(--border);
+  --surface-lift: 0 0 0 0 transparent;
+  --frame-line: var(--border);
+  --row-line: color-mix(in oklab, var(--border) 60%, transparent);
+  --page-panel: var(--card);
+  --page-panel-shadow: var(--card-shadow);
+  --page-solid: var(--card);
+  --page-rail: var(--card);
+  --side-panel: var(--glass-bg);
+  --side-panel-shadow: inset 0 0.5px 0 0 var(--glass-highlight), 0 0 0 0.5px var(--glass-edge), var(--glass-shadow);
+
   /* The glyph on a solid icon tile, white in both modes, as in Apple's
      Settings. It does not follow the tint, so a member's accent never
      recolours a tile. On the light orange and green tiles it is about
@@ -599,11 +633,12 @@ html[data-look="glass"][data-brand="aroh"] {
   /* ── Colour, dark (aroh_look.md §3.1): atmospheric, a little technical. */
   --background: #080e0c;
   --background-grouped: var(--background);
-  --card: #111b17;
+  --card: #16231d;
   --aroh-elevated: #1b2a22;
   --foreground: #f1f5f2;
   --muted-foreground: #a3b3aa;
-  --border: #263b30;
+  /* Decision 25: a faint divider inside a surface. No card draws it. */
+  --border: #27352e;
   --card-foreground: var(--foreground);
   --popover: var(--aroh-elevated);
   --popover-foreground: var(--foreground);
@@ -635,7 +670,7 @@ html[data-look="glass"][data-brand="aroh"] {
   --aroh-control-edge: #647a6f;
   --input: var(--aroh-control-edge);
 
-  /* The sidebar is the page in dark mode, with a clear divider. */
+  /* The sidebar is the page in dark mode. */
   --sidebar-background: #080e0c;
   --sidebar-foreground: var(--foreground);
   --sidebar-accent: rgb(163 179 170 / 0.12);
@@ -672,16 +707,38 @@ html[data-look="glass"][data-brand="aroh"] {
   --glass-radius-2xl: var(--aroh-radius-card);
 
   /* ── Depth (§6): dark mode uses a lighter surface step and almost no
-     shadow. A card has a thin neutral line, never a glow. */
-  --aroh-shadow-card: 0 0 0 0 transparent;
+     shadow. Decision 25: a card has no line round it. It stands out by its
+     tone, a faint light on its top edge and a soft shadow, never by a glow. */
+  --aroh-shadow-card: inset 0 1px 0 rgb(241 245 242 / 0.06), 0 8px 24px -12px rgb(0 0 0 / 0.6);
   --aroh-shadow-raised: 0 12px 28px -14px rgb(0 0 0 / 0.7);
   --aroh-border-strong: color-mix(in srgb, var(--foreground) 16%, var(--border));
-  --card-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-card);
-  /* A menu or a sheet: the raised surface, a line and one tight shadow. The
+  --card-shadow: var(--aroh-shadow-card);
+  /* One calm ground (decision 25): the sidebar, the title bar, the rails and
+     the page are one surface. Only the cards and the chat stand out. */
+  --surface-edge: transparent;
+  --surface-lift: var(--card-shadow);
+  --frame-line: transparent;
+  --row-line: transparent;
+  --page-panel: transparent;
+  --page-panel-shadow: none;
+  --page-solid: var(--background);
+  --page-rail: transparent;
+  --side-panel: transparent;
+  --side-panel-shadow: none;
+  /* A choice is a soft fill, and the chosen one keeps its accent line. An
+     empty tick has no text, so it takes the control edge. */
+  --choice-line: transparent;
+  --choice-fill: var(--secondary);
+  --control-line: var(--input);
+  --side-line: transparent;
+  /* A peek floats over a page of its own tone, so it keeps a ring. */
+  --peek-edge: 0 0 0 1px var(--border);
+  --forced-edge: 1px;
+  /* A menu or a sheet: the raised surface and one tight shadow. The
      wide glass shadows are too heavy for this dark look. */
   --elevation: var(--aroh-shadow-raised);
   --glass-shadow: var(--aroh-shadow-raised);
-  --glass-float-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-raised);
+  --glass-float-shadow: var(--aroh-shadow-raised);
 
   /* ── The active row (decision 21): its text and icon, and its weight. A
      state never shows by colour alone, so the row is also heavier. */
@@ -708,14 +765,16 @@ html[data-look="glass"][data-brand="aroh"] {
 }
 html[data-look="glass"][data-brand="aroh"].light {
   /* ── Colour, light (§3.1): clean and editorial. The page is a warm
-     off-white, never pure white. The cards are white. */
-  --background: #f7f9f7;
+     off-white, never pure white. The cards are white. Decision 25: the page
+     is a step darker than before, so a white card is easy to see on it. */
+  --background: #f0f4f1;
   --card: #ffffff;
   --aroh-elevated: #ffffff;
   --foreground: #17211c;
-  /* Decision 18: the second text and the card line are strong enough to read. */
+  /* Decision 18: the second text is strong enough to read. Decision 25: the
+     line is a faint divider, and a card stands out by its white and shadow. */
   --muted-foreground: #47544d;
-  --border: #c2cec5;
+  --border: #dfe6e1;
   --tooltip: #17211c;
   --tooltip-foreground: #f7f9f7;
 
@@ -739,12 +798,12 @@ html[data-look="glass"][data-brand="aroh"].light {
   --muted: rgb(71 84 77 / 0.13);
   --field: #ffffff;
   --segment: #ffffff;
-  /* 3.5 : 1 on white. */
+  /* 3.5 : 1 on white, and 3.2 : 1 on the page. */
   --aroh-control-edge: #7e8c83;
   /* The active row is a step darker than the accent, at 8.1 : 1 on white. */
   --aroh-active-ink: var(--primary-text-on-light, #065c3c);
 
-  /* A slightly tinted sidebar, with a clear divider. */
+  /* The sidebar is the page in light mode too (decision 25). */
   --sidebar-background: #f0f4f1;
   --sidebar-accent: rgb(71 84 77 / 0.1);
 
@@ -754,11 +813,11 @@ html[data-look="glass"][data-brand="aroh"].light {
   --glass-thick-bg: rgb(255 255 255 / 0.97);
 
   /* Very soft shadows (§6). */
-  --aroh-shadow-card: 0 1px 2px rgb(23 33 28 / 0.04), 0 8px 24px -12px rgb(23 33 28 / 0.1);
+  --aroh-shadow-card: 0 1px 3px rgb(23 33 28 / 0.06), 0 12px 30px -12px rgb(23 33 28 / 0.18);
   --aroh-shadow-raised: 0 2px 4px rgb(23 33 28 / 0.05), 0 16px 32px -14px rgb(23 33 28 / 0.18);
   --elevation: 0 2px 6px rgb(23 33 28 / 0.06), 0 14px 34px -10px rgb(23 33 28 / 0.16);
   --glass-shadow: 0 2px 6px rgb(23 33 28 / 0.06), 0 14px 34px -10px rgb(23 33 28 / 0.16);
-  --glass-float-shadow: 0 0 0 1px var(--border), 0 2px 6px rgb(23 33 28 / 0.06), 0 18px 44px -10px rgb(23 33 28 / 0.2);
+  --glass-float-shadow: 0 2px 6px rgb(23 33 28 / 0.08), 0 18px 44px -10px rgb(23 33 28 / 0.24);
 
   /* Mint to forest on white. */
   --aroh-banner-ground: radial-gradient(85% 150% at 100% 40%, color-mix(in srgb, var(--primary) 13%, transparent), transparent 72%);
@@ -782,9 +841,10 @@ html[data-look="glass"][data-brand="aroh"].light {
    utility on the same element wins: `hidden`, `absolute` or `rounded-none`
    beside a class of the look does what it says. */
 @layer components {
-  /* A card of the look: the surface, a thin neutral line and the soft shadow. */
+  /* A card of the look: the surface and the soft shadow. The edge is clear, and
+     a forced-colours page draws it. */
   html[data-brand="aroh"] .aroh-card {
-    border: 1px solid var(--border);
+    border: 1px solid var(--surface-edge);
     border-radius: var(--aroh-radius-card);
     background-color: var(--card);
     box-shadow: var(--aroh-shadow-card);
@@ -800,7 +860,7 @@ html[data-look="glass"][data-brand="aroh"].light {
     position: relative;
     isolation: isolate;
     overflow: hidden;
-    border: 1px solid var(--border);
+    border: 1px solid var(--surface-edge);
     border-radius: var(--aroh-radius-card);
     background: var(--aroh-banner-ground), var(--card);
     box-shadow: var(--aroh-shadow-card);
@@ -853,7 +913,7 @@ html[data-look="glass"][data-brand="aroh"].light {
     html[data-brand="aroh"] .aroh-banner::before {
       animation: aroh-wave-drift var(--aroh-wave-duration) ease-in-out infinite alternate;
     }
-    /* A card lifts 2 px on hover. Its line brightens at once, with no
+    /* A card lifts 2 px on hover, and its shadow deepens at once, with no
        transition: only transform and opacity move (§7.2). */
     html[data-brand="aroh"] .aroh-lift {
       transition: transform var(--aroh-fade-duration) var(--motion-easing);
@@ -867,7 +927,6 @@ html[data-look="glass"][data-brand="aroh"].light {
     }
   }
   html[data-brand="aroh"] .aroh-lift:hover {
-    border-color: var(--aroh-border-strong);
     box-shadow: var(--aroh-shadow-raised);
   }
 }
@@ -914,12 +973,16 @@ html[data-brand="aroh"] .rf-frame {
 /* The design refresh shell (AROH-8 stage 8b). `html[data-refresh]`, below
    the layer, maps the `--rf-*` palette to the shared tokens, so the shell
    takes the look with no second palette. Two values differ. The second text
-   of the shell is the second text of the look, and nothing lighter. A shell
-   card draws its own 1 px line, so its shadow is the soft shadow only: the
-   line ring of `--card-shadow` there made a 2 px line. */
+   of the shell is the second text of the look, and nothing lighter. A lane is
+   the ink at 4 %, because the faint divider at 30 % does not show (decision
+   25). The message box and the Ask bar keep a line that a member can see. */
 html[data-refresh][data-brand="aroh"] {
   --rf-ink-3: var(--muted-foreground);
-  --rf-card-shadow: var(--aroh-shadow-card);
+  --rf-divider: var(--border);
+  --rf-band: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --rf-track: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --rf-mail-line: var(--row-line);
+  --rf-field-line: var(--aroh-border-strong);
 }
 /* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
    small picture of the app in its own mode, so the surface tokens of the
@@ -927,16 +990,16 @@ html[data-refresh][data-brand="aroh"] {
    two blocks above (page, card, line, text, second text). Fence:
    lib/brandLayer.test.ts. */
 html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
-  --background: #f7f9f7;
+  --background: #f0f4f1;
   --card: #ffffff;
-  --border: #c2cec5;
+  --border: #dfe6e1;
   --foreground: #17211c;
   --muted-foreground: #47544d;
 }
 html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --background: #080e0c;
-  --card: #111b17;
-  --border: #263b30;
+  --card: #16231d;
+  --border: #27352e;
   --foreground: #f1f5f2;
   --muted-foreground: #a3b3aa;
 }
@@ -1955,7 +2018,7 @@ main[data-askbar-clear]::after {
   position: relative;
   height: 1px;
   margin-top: -1px;
-  background: var(--border);
+  background: var(--frame-line, var(--border));
 }
 /* The shared toast viewport's bottom edge. On a phone it sits ABOVE the fixed
    bottom nav (the same 3.5rem + safe-area clearance as .pb-nav, plus a gap),
@@ -3026,6 +3089,7 @@ html[data-look="glass"] .sidebar-rail[data-peek] {
 html[data-look="glass"] .sidebar-rail[data-peek] {
   box-shadow:
     inset 0 0.5px 0 0 var(--glass-highlight),
+    var(--peek-edge),
     var(--glass-float-shadow);
 }
 html[data-look="glass"] .sidebar-rail[data-peek]::before {
@@ -3802,7 +3866,7 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-filters] {
    and its name is 14 px bold. The money totals are 12 px. */
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+  background: var(--rf-band);
 }
 /* The won and lost lane keeps its dashed edge and no fill: it is a place to drop. */
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane][data-quiet-lane] {
@@ -3867,13 +3931,13 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead th {
   color: var(--rf-ink-3);
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] > footer {
-  border-top-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-top-color: var(--rf-divider);
 }
 
 /* A row: the record name is 15 px bold ink. The values, the dates and the
    owners are 13 px quiet ink. A status pill keeps its own colour. */
 html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-bottom-color: var(--rf-divider);
 }
 html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td {
   font-size: max(12px, 0.8125rem);
@@ -3904,7 +3968,7 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"]:hove
 /* The head of the record card: the warm card, a sage rule, and the record
    name 18 px bold in the ink. */
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] {
-  border-bottom-color: var(--rf-card-line);
+  border-bottom-color: var(--border);
   background: var(--rf-card);
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
@@ -3948,6 +4012,84 @@ html[data-look="glass"] :is(main, [role="dialog"], [role="menu"], [role="listbox
    a `glass:bg-card` too, so a panel could not ask for its own surface. */
 html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass:bg-"]) {
   background-color: transparent;
+}
+
+/* ── The edges of the page (task 7095) ─────────────────────────────────────
+   One place for each job of a line, for each page of the app. A page adds no
+   edge rule of its own. The tokens and their values are in the glass block and
+   in the brand layer. A clear edge is `transparent` and never `none`: a
+   forced-colours page then draws it.
+   · The sidebar at rest. A peek floats, so it keeps its own surface.
+   · A title bar and a tab bar take the frame line. The foot of the sidebar has
+     its own.
+   · A rail in the page takes the page's ground. A panel that floats, that
+     stays while the page scrolls under it, or that names its own glass fill
+     keeps its surface.
+   · A choice button that is not chosen, a raw field and an empty tick circle.
+   · A plain card (`border border-border bg-card`) takes the surface edge. A
+     card that lifts its line on hover still does.
+   · A spinner names one side of its ring, so it keeps its own colours.
+   Aroh only (Vijay, 29 Dec 2026: Metorite keeps its look). Each selector names
+   the brand inside `:where`, which adds no weight. A rule with no brand here
+   changed two Metorite parts, although each token held the value of today. */
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail:not([data-peek]) {
+  background-color: var(--side-panel);
+  box-shadow: var(--side-panel-shadow);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail .border-sidebar-border {
+  border-color: var(--side-line);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) [data-app-bar],
+html[data-look="glass"]:where([data-brand="aroh"]) main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
+  border-color: var(--frame-line);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
+  border-color: var(--frame-line);
+  background-color: var(--page-rail);
+}
+/* Each rule below leaves alone an element that names its own glass edge, and
+   an element in a hover or a focus state that names a colour for it. */
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+  border-top-color: var(--surface-edge);
+  border-right-color: var(--surface-edge);
+  border-bottom-color: var(--surface-edge);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+  border-left-color: var(--surface-edge);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
+  border-color: var(--choice-line);
+}
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
+html[data-look="glass"]:where([data-brand="aroh"]) main .rounded-full.border-2.border-border:not([class*="border-t-"], .group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
+  border-color: var(--control-line);
+}
+@layer components {
+  html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
+    box-shadow: var(--surface-lift);
+  }
+  html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"] {
+    background-color: var(--choice-fill);
+  }
+}
+/* A forced-colours page drops each tone and each shadow. A clear border comes
+   back there by itself. A surface with a shadow and no border takes a line. */
+@media (forced-colors: active) {
+  html[data-look="glass"]:where([data-brand="aroh"]) :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
+    outline: var(--forced-edge) solid CanvasText;
+    outline-offset: calc(-1 * var(--forced-edge));
+  }
+}
+/* My Day, with a mouse: at rest the acts of a row take no room, so a title uses
+   the full row. On hover and on focus they come back into the row, so they
+   never lie over a title, a time or a draft. */
+@media (hover: hover) and (min-width: 640px) {
+  html[data-look="glass"]:where([data-brand="aroh"]) .rf-home [data-feed-row]:not(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]) {
+    width: 0;
+    margin-left: -0.75rem;
+    overflow: hidden;
+    pointer-events: none;
+  }
 }
 
 /* ── GL-6, controls slice: the toolbar size ────────────────────────────────
@@ -4228,7 +4370,12 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 html[data-refresh] {
   --rf-canvas: var(--background);
   --rf-card: var(--card);
-  --rf-card-line: var(--border);
+  --rf-card-line: var(--surface-edge, var(--border));
+  --rf-divider: color-mix(in srgb, var(--border) 70%, transparent);
+  --rf-band: color-mix(in srgb, var(--border) 30%, transparent);
+  --rf-track: color-mix(in srgb, var(--border) 45%, transparent);
+  --rf-mail-line: var(--rf-divider);
+  --rf-field-line: var(--border);
   --rf-card-shadow: var(--card-shadow);
   --rf-ink: var(--foreground);
   --rf-ink-2: var(--foreground);
@@ -4310,7 +4457,7 @@ html[data-refresh] .glass\:glass-working-glow {
 }
 html[data-refresh][data-look="glass"] .glass\:glass-spectrum-edge::before {
   padding: 1px;
-  background: var(--rf-card-line);
+  background: var(--rf-field-line);
   opacity: 1;
 }
 html[data-refresh][data-look="glass"] [data-glow-focus="true"] + .glass\:glass-spectrum-edge::before,
@@ -4577,8 +4724,9 @@ div[data-design-refresh] #my-day-capture-hint {
   font-weight: 600;
 }
 /* A row's acts show on hover and on keyboard focus, so a list of rows is not
-   a wall of buttons. A touch screen and a phone always show them: the media
-   query needs a mouse, and the phone acts are a separate set. */
+   a wall of buttons. On Aroh the acts take no room at rest ("The edges of the
+   page"). A touch screen and a phone always show them: the media query needs a mouse,
+   and the phone acts are a separate set. */
 @media (hover: hover) and (min-width: 640px) {
   .rf-home [data-feed-row] > div:has(> [data-feed-act]),
   .rf-home [data-feed-row] > span:has(> [data-feed-menu]) {
@@ -4771,7 +4919,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-session-row]:not(:has
    in its card. The head of the workspaces sits on the canvas, with no rule,
    and its meta and its filters step up to 13 px. */
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="chat"] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-bottom-color: var(--rf-divider);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="workspaces"] {
   border-bottom-color: transparent;
@@ -4792,7 +4940,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="workspac
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-tools] select,
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-tools] input {
-  border-color: var(--rf-card-line);
+  border-color: var(--rf-field-line);
   background: var(--rf-card);
   color: var(--rf-ink);
 }
@@ -4838,7 +4986,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent="closed"
   background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent] > div {
-  border-color: var(--rf-card-line);
+  border-color: var(--border);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent-bar] [data-rf-art-name] {
   font-size: 0.9375rem;
@@ -4870,7 +5018,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-list] {
   background: var(--rf-card);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-row] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-bottom-color: var(--rf-divider);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-row]:hover {
   background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
@@ -4968,7 +5116,7 @@ html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"] {
    under it. An unread row is bold ink. A read row is the body ink, so the
    weight still carries the state, with the accent bar. */
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-bottom-color: var(--rf-mail-line);
 }
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-sender],
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-subject] {
@@ -5088,7 +5236,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-date][data-rf-c
 
 /* The view switch: a calm sage track. The picked view is a warm card. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-modes] {
-  background: color-mix(in srgb, var(--rf-card-line) 45%, transparent);
+  background: var(--rf-track);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode] {
   font-size: max(12px, 0.8125rem);
@@ -5102,7 +5250,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode="on"] {
 /* The week head: the day name is 12 px in the quiet ink. The date is 16 px bold ink.
    Today keeps the accent. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] {
-  border-left-color: var(--rf-card-line);
+  border-left-color: var(--border);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] > div:first-child {
   font-size: max(12px, 0.75rem);
@@ -5127,10 +5275,10 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div > 
   font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-col] {
-  border-left-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-left-color: var(--rf-divider);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hour] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  border-bottom-color: var(--rf-divider);
 }
 
 /* A task block: the title takes the heading ink, and a block ahead lifts
@@ -5270,7 +5418,7 @@ html[data-refresh] [data-design-refresh="chat"] [data-chat-turn] .text-\[10px\] 
    turns. Focus lifts the line to the accent. A file over the box keeps its
    own accent cue. */
 html[data-refresh] [data-design-refresh="chat"] [data-chat-composer]:not([data-drop="over"]) {
-  border: 1px solid var(--rf-card-line);
+  border: 1px solid var(--rf-field-line);
   background: var(--rf-card);
   box-shadow: none;
   backdrop-filter: none;
@@ -5342,7 +5490,7 @@ html[data-refresh] [data-design-refresh="projects"] [data-project-header] h2 {
    The drop ring and the refusal layer keep their look. */
 html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+  background: var(--rf-band);
 }
 /* The head of a lane: the status dot keeps its hue, the name is 14 px bold
    ink, and the count is the quiet ink. The chip loses its fill, so the lane

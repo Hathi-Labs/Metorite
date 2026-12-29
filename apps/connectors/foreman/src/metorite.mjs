@@ -38,6 +38,9 @@ export const NOT_YOUR_RUN_TEXT = 'That run belongs to another member or connecti
  * network, 5xx, or an answer we cannot read), `bad_body` (400, 413 or 422 on
  * the sync: the same report gets the same answer, so the wait is long).
  */
+/** Metorite does not take the token. `revoked` is final, and `later` can pass by itself. @param {string|null|undefined} kind @returns {'revoked'|'later'|null} */
+export const refusedKind = (kind) => (kind === 'revoked' ? 'revoked' : kind === 'signin' || kind === 'refused' ? 'later' : null);
+
 export class MetoriteError extends Error {
   /**
    * @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS]
