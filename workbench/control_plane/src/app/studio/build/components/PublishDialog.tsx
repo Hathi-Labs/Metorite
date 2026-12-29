@@ -6,7 +6,7 @@
  * words. Publish sends the stored draft with its hash (`based_on`) and the hash of the code files that the member saw (`files_based_on`), so a draft that changed after the
  * dialog opened gets 409 and nothing is published. The honest line says what a publish makes.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
@@ -19,6 +19,8 @@ import { previewHref } from "@/lib/studio/packagePreview";
 import {
   HONEST_LINE, MAX_NOTES, codeFilesLine, guardedClose, getVersionManifest, publishDraft, publishedWords, type FilesSeen, type PublishResult,
 } from "@/lib/studio/publish";
+import { readLabels } from "@/lib/studio/appAccessModel";
+import { MOVE_PRESS, moveLines, offerMove, publishWithData, type MoveOffer } from "@/lib/studio/publishMove";
 import { StudioOff } from "@/lib/studio/realDoor";
 
 export interface PublishDialogProps {
@@ -33,6 +35,8 @@ export interface PublishDialogProps {
   onClose: () => void;
   /** A publish landed: the page reads the draft again, so the badge follows. */
   onPublished: () => void;
+  /** The press made a version that waits for the owner, so the list of the backups changed. */
+  onPrepared?: () => void;
   /** The server refused: the Problems panel shows each error at its path. */
   onProblems: (problems: Problem[]) => void;
   onReload: () => void;
@@ -62,15 +66,18 @@ export default function PublishDialog(p: PublishDialogProps) {
         onPublished={() => { setHeld(id); p.onPublished(); }} />
     );
   }
-  return <DraftDialog {...p} onClose={close} />;
+  return <DraftDialog {...p} onClose={close} onPrepared={(made) => { setAside(null); setHeld(made); p.onPrepared?.(); }} />;
 }
 
-function DraftDialog(p: PublishDialogProps) {
+function DraftDialog(p: Omit<PublishDialogProps, "onPrepared"> & { onPrepared: (backupId: string) => void }) {
   const [live, setLive] = useState<Live>({ state: "loading" });
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<PublishResult | null>(null);
   const [all, setAll] = useState(false);
+  /** The offer to back up the data and publish, after a publish that the live data refused (STU-MCP S2b). */
+  const [move, setMove] = useState<MoveOffer | null>(null);
+  const turn = useRef(0);
   // The draft the member saw when the box opened. A later poll never swaps it, so Publish sends THIS
   // hash and a draft that changed meanwhile gets 409.
   const [snap, setSnap] = useState<{ hash: string | null; manifest: unknown; liveVersion: number | null; files: FilesSeen } | null>(null);
@@ -80,7 +87,7 @@ function DraftDialog(p: PublishDialogProps) {
   useEffect(() => {
     if (!open) return;
     // `busy` is not reset here: the box cannot close while a publish runs, so a reopen never meets a stale one.
-    setResult(null); setNotes(""); setAll(false);
+    setResult(null); setNotes(""); setAll(false); setMove(null); turn.current += 1;
     setSnap({ hash: p.hash, manifest: p.manifest, liveVersion, files: p.files });
     if (liveVersion === null) { setLive({ state: "ready", manifest: null }); return; }
     setLive({ state: "loading" });
@@ -105,26 +112,48 @@ function DraftDialog(p: PublishDialogProps) {
   // A large app takes some time to compare, and each key press in the notes renders this box again.
   const draft = seen.manifest;
   const changes = useMemo(() => (live.state === "ready" ? diffManifests(live.manifest, draft, live.levels) : []), [live, draft]);
+  // The label of the live version wins, because the member knows it.
+  const labels = useMemo(() => new Map([draft, live.state === "ready" ? live.manifest : null]
+    .flatMap((m) => [...readLabels(m)].map(([name, o]) => [name, o.label] as const))), [live, draft]);
   const cut = shownCount(changes, 12);
   const lines = diffLines(changes, all ? 100 : 12, first);
   const codeLine = codeFilesLine(seen.files.paths);
   const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
   const canPublish = live.state === "ready" && !nothing && !!seen.hash && seen.files.known && !busy && !done;
 
+  /** Each press stays busy until this ends, so no press runs with an offer that is old. */
+  const land = async (r: PublishResult) => {
+    if (r.kind === "prepared") { p.onPrepared(r.backupId); return; }
+    setResult(r);
+    // The offer stays set after a publish, so the box never says again that no field can go.
+    if (r.kind === "published") { p.onPublished(); return; }
+    if (r.kind === "problems") p.onProblems(r.problems);
+    // An agent can send records at any time, and a press can leave a backup. So each refusal reads the offer again.
+    const next = (r.kind === "problems" ? r.move : undefined) ?? move;
+    if (!next || r.kind === "stale") return;
+    const resume = r.kind === "unknown" ? r.backupId : undefined;
+    const mine = turn.current;
+    const offer = await offerMove(pkg, next);
+    if (mine !== turn.current) return;
+    // With no list the box keeps its offer, and it still knows the press that got no answer.
+    const kept = typeof offer !== "string" ? offer : offer === "unread" || resume ? move : null;
+    setMove(kept && resume ? { ...kept, resume } : kept);
+  };
+  const sendWithData = () => {
+    if (!seen.hash || !seen.files.known || busy || !move) return;
+    setBusy(true); setResult(null);
+    void publishWithData(pkg, { notes, basedOn: seen.hash, filesBasedOn: seen.files.sha, offer: move }).then(land).finally(() => setBusy(false));
+  };
+
   const send = () => {
     if (!seen.hash || !seen.files.known || busy) return;
-    setBusy(true); setResult(null);
+    setBusy(true); setResult(null); setMove(null);
     publishDraft(pkg, notes, seen.hash, seen.files.sha).then(
-      (r) => {
-        setBusy(false); setResult(r);
-        if (r.kind === "published") p.onPublished();
-        if (r.kind === "problems") p.onProblems(r.problems);
-      },
+      land,
       (e: unknown) => {
-        setBusy(false);
         setResult({ kind: "failed", message: e instanceof StudioOff ? "This app is not available to you any more. Nothing was published. Go back to Studio." : "Studio could not publish. Nothing was published. Press Publish again." });
       },
-    );
+    ).finally(() => setBusy(false));
   };
 
   return (
@@ -158,7 +187,7 @@ function DraftDialog(p: PublishDialogProps) {
             ) : null}
           </section>
         ) : null}
-        <p className="rounded-md border border-border bg-secondary/50 px-2.5 py-2 text-muted-foreground">{HONEST_LINE}</p>
+        {move ? null : <p className="rounded-md border border-border bg-secondary/50 px-2.5 py-2 text-muted-foreground">{HONEST_LINE}</p>}
         {!done ? (
           <label className="block">
             <span className="mb-1 block font-medium text-foreground">Release notes (optional)</span>
@@ -174,7 +203,7 @@ function DraftDialog(p: PublishDialogProps) {
             <Button size="sm" icon="ExternalLink" href={previewHref(pkg)}>{OPEN_LIVE_APP}</Button>
           </div>
         ) : null}
-        {result && result.kind !== "published" ? (
+        {result && result.kind !== "published" && result.kind !== "prepared" ? (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
             <span className="min-w-0 break-words">{result.message}</span>
             {result.kind === "stale" || result.kind === "unknown" ? (
@@ -182,10 +211,18 @@ function DraftDialog(p: PublishDialogProps) {
             ) : null}
           </div>
         ) : null}
+        {move && !done ? (
+          <section aria-label="Move the data" className="space-y-1.5 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-foreground" data-publish-move>
+            {moveLines(move, labels).map((line) => <p key={line} className="break-words">{line}</p>)}
+          </section>
+        ) : null}
       </div>
-      <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-3 py-2">
         <Button size="sm" variant="secondary" onClick={p.onClose} disabled={busy}>{done ? "Close" : "Cancel"}</Button>
-        {!done ? <Button size="sm" icon="Rocket" loading={busy} disabled={!canPublish} onClick={send}>Publish version {next}</Button> : null}
+        {!done && move ? (
+          <Button size="sm" icon="Rocket" loading={busy} disabled={!canPublish} onClick={sendWithData}>{MOVE_PRESS}</Button>
+        ) : null}
+        {!done && !move ? <Button size="sm" icon="Rocket" loading={busy} disabled={!canPublish} onClick={send}>Publish version {next}</Button> : null}
       </div>
     </Modal>
   );

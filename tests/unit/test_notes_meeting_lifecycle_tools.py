@@ -325,6 +325,12 @@ async def test_the_approve_card_shows_the_task_that_the_route_builds(gw, card) -
     assert "your own task list" in body and "Kind of item: task" in body
 
 
+def test_the_approve_tool_says_to_sort_and_not_inbox() -> None:
+    """The member reads "To sort" for the list of new tasks (task 7108)."""
+    words = lt.notes_approve_action.__doc__ or ""
+    assert "To sort" in words and "inbox" not in words.lower()
+
+
 async def test_the_card_of_an_email_item_says_that_it_sends_no_email(gw, card) -> None:
     """approve_action makes a task for each kind. Mutation: drop the words ->
     the member thinks that approve sends the mail -> red."""

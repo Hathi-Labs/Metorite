@@ -138,6 +138,10 @@ def refusal(
     # or take a role away, in the five minutes between.
     if ticket["operator_status"] != "active":
         return "operator_not_active"
+    # A reset or a reactivation took each way in from the person after the ask.
+    started = ticket["operator_setup_opened_at"]
+    if started is not None and ticket["created_at"] < started:
+        return "before_reset"
     if rank(ticket["operator_role"]) < rank(act_for(act, value).min_role):
         return "role"
     return None

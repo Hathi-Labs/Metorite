@@ -128,7 +128,7 @@ api_url="$(val API_URL "$AROH_ETC/stack.conf")"
 tool() {
   # shellcheck disable=SC2016  # $1, $2 and the names expand in the acb shell
   as_acb timeout -k 10 300 bash -c '. "$2"
-    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
+    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS
     export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT POSTGRES_DB
     export PGCONNECT_TIMEOUT=10
     app="$1"; shift 2
