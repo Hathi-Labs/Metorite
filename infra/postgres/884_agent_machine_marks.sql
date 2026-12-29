@@ -1,5 +1,5 @@
 -- ============================================================================
--- 870_agent_machine_marks.sql -- the machines that a person set to "Not in
+-- 884_agent_machine_marks.sql -- the machines that a person set to "Not in
 -- use" (WS-MCP MCAP-6a, task 7136).
 --
 -- What: one new table. `agent_machine_marks` holds one row for each machine

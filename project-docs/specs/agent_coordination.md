@@ -1464,7 +1464,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build. MCAP-6a is BUILT AND DARK (2026-12-29, migration 870), behind `AGENT_MACHINE_STATE_ORGS`.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build. MCAP-6a is BUILT AND DARK (2026-12-29, migration 884), behind `AGENT_MACHINE_STATE_ORGS`.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1653,7 +1653,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 
 **MCAP-6: a machine that went down (task 7131, owner request of 2026-12-29).**
 
-**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). MCAP-6c waits for a build.**
+**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 884), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). MCAP-6c waits for a build.**
 
 **Why.** On 2026-12-28 metorite-home stopped with 13 agents on it, and the map did not say so. The owner asked to see such a machine, apart from a machine that nobody needs now.
 
