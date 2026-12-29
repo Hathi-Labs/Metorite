@@ -311,7 +311,7 @@ _BOOKS_STRONG = re.compile(
     r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|gross\s+margin"
     r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
     r"|payables?|outstandings?(?!\s+(?:tasks?|issues?|items?|work)\b)|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
-    r"|debtors?|creditors?|ow(?:es?|ed)(?!\s+you\b)|paid\s+us|udhaa+r|bikri"
+    r"|debtors?|creditors?|ow(?:es?|ed)(?!\s+you\b)|paid\s+us|list\s+(?:(?:all|the|my|our)\s+)*(?:orders|sales|purchases|payments)|udhaa+r|bikri"
     r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
     r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)|(?:sales?|purchases?)\s+by"
     rf"|{_MONTH}\s+(?:sales|purchases|expenses)"
@@ -333,15 +333,17 @@ _BOOKS_PARTY = re.compile(
     r"|accounts?|order(?!\s+to\b)|bank|cash|paid|bought|purchased|pais[ae]|ba+ki)\b",
     re.IGNORECASE,
 )
-#: "total" and "balance" need a figure or a month: "total of 40100".
+#: Words that need a figure or a period, with no other subject: "total of 40100".
 _BOOKS_SUM = re.compile(r"\b(?:totals?|balances?)\b", re.IGNORECASE)
-_BOOKS_SUM_OF = re.compile(rf"\d|{_IN_MONTH}", re.IGNORECASE)
+#: Words that need a period: "paid to Acme in June", and not "I bought 2 chairs".
+_BOOKS_DONE = re.compile(r"\b(?:paid|bought|purchased)\b", re.IGNORECASE)
+_BOOKS_PERIOD = re.compile(_PERIOD, re.IGNORECASE)
 #: The number of a document, such as SI-00123 or SO/2026/00123. The case counts.
 _BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
 _BOOKS_MEASURE = re.compile(
     r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
     r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+"
-    r"|biggest|largest|highest|most|list)\b",
+    r"|biggest|largest|highest|most)\b",
     re.IGNORECASE,
 )
 _BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
@@ -382,7 +384,9 @@ def _names_books(text: str) -> bool:
         return True
     if other:
         return False
-    if _BOOKS_SUM.search(text) and _BOOKS_SUM_OF.search(text):
+    if _BOOKS_SUM.search(text) and _BOOKS_FIGURE.search(text):
+        return True
+    if _BOOKS_DONE.search(text) and _BOOKS_PERIOD.search(text):
         return True
     return bool(_BOOKS_MEASURE.search(text)
                 and (_BOOKS_PARTY.search(text) or _BOOKS_DOCUMENT.search(text)))

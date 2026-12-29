@@ -843,9 +843,13 @@ for a period with the first or the last day of a year. They take the balances
 inside one year, and the entries of the edge days. They give the true total in
 both cases.
 
-**Before the flip,** two recorded answers must prove what the guide depends on.
-One is the filter operator of `bc_balance_at_date` (`BALANCE_DATE_OPERATOR`). The
-other is the date and the text of a closing entry in `bc_gl_entries`.
+**Before the flip,** three recorded answers must prove what the guide depends on.
+
+- The filter operator of `bc_balance_at_date` (`BALANCE_DATE_OPERATOR`).
+- The date and the text of a closing entry in `bc_gl_entries`.
+- The answer for an account with a zero balance. The guide reads two null sides
+  as "no balance came back". If a zero comes as blanks, many totals of a year to
+  date read as not complete, and the guide needs a change.
 
 **To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
 The fence fails on a name that the connector program does not have.

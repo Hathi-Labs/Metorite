@@ -766,9 +766,10 @@ of them have fewer than 12 words, so the turn question never saw them (§4.3).
 - **The words decide, with no model.** A word such as "invoice" or "profit" is
   enough. A word such as "sales" or "balance" also needs a measure, a digit or a
   period. A word such as "customer", or a document number, needs a measure word.
+  "Paid" and "bought" need a period.
 - **What does not count.** A clock time, a web address and a file path are not
-  digits. A word of another subject, such as "task" or "leave", wins over the third
-  group only. The lists hold English and some Hinglish, and they miss some
+  digits. A word of another subject, such as "task" or "leave", wins over all but
+  "invoice" words and "sales" words. The lists hold English and some Hinglish, and they miss some
   questions. Such a turn keeps its tier of before.
 - **A follow-up counts.** A short message, such as "and for 27 Dec?", goes on with
   a message that asked for the books. So does a short reply to a question of the
