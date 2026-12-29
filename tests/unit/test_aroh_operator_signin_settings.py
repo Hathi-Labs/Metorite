@@ -263,7 +263,12 @@ def test_no_conf_in_the_repo_sets_a_key() -> None:
     confs = list(GCP.glob("*.conf"))
     assert {p.name for p in confs} >= {"gcp.conf", "gcp.prod.conf"}
     for conf in confs:
-        keys = [k for k in _env_of(conf) if k.startswith("AROH_OPERATOR_") and k != "AROH_OPERATOR_ORG_ALIASES"]
+        # The Clean start page is no sign-in key, and only production has it on
+        # (test_aroh_operator_clean_start_setting.py pins that).
+        allowed = {"AROH_OPERATOR_ORG_ALIASES"}
+        if conf.name == "gcp.prod.conf":
+            allowed.add("AROH_OPERATOR_CLEAN_START")
+        keys = [k for k in _env_of(conf) if k.startswith("AROH_OPERATOR_") and k not in allowed]
         assert not keys, f"{conf.name} sets {keys}: the flip is an owner step"
 
 
@@ -293,7 +298,9 @@ def test_no_signin_code_reads_the_brand() -> None:
     app = ROOT / "workbench" / "operator_console" / "src"
     files = list((ROOT / "apps" / "services" / "customer_console" / "customer_console").rglob("*.py"))
     files += [app / "lib" / f"{n}.ts" for n in
-              ("identity", "googleSignin", "otp", "route", "session", "sessionCookie", "staff", "whoami")]
+              ("identity", "googleSignin", "otp", "passkeySignin", "route", "session", "sessionCookie",
+               "signinPost", "staff", "webauthn", "whoami")]
+    files += [app / "proxy.ts", *(app / "app" / "api" / "operator" / "signin").rglob("route.ts")]
     files += [app / "app" / "api" / "operator" / p / "route.ts"
               for p in ("session", "google/start", "google/callback")]
     assert len(files) > 40

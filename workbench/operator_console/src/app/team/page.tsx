@@ -1,14 +1,17 @@
 import { redirect } from "next/navigation";
 
-import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations } from "@/lib/console";
+import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations, listUnroutedSignins } from "@/lib/console";
 import { targetNames } from "@/lib/activity";
 import { partitionRoster } from "@/lib/format";
 import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
+import { unroutedView } from "@/lib/unrouted";
+import { Notice } from "../ui/Layout";
 import { targetFrom } from "@/lib/stamp";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import Activity from "./Activity";
+import Unrouted from "./Unrouted";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +33,17 @@ async function choices<T>(read: Promise<{ status: number; body: string }>, pick:
   }
 }
 
+/** The sign-ins that found no customer. An unset Console has its own words. */
+async function unrouted(deps: Parameters<typeof listUnroutedSignins>[0]) {
+  try {
+    const res = await listUnroutedSignins(deps);
+    return unroutedView(res.status, res.body);
+  } catch (e) {
+    if (!(e instanceof ConsoleUnconfigured)) throw e;
+    return null;
+  }
+}
+
 type Search = Promise<Record<string, string | string[] | undefined>>;
 
 // `?target=tier:tier-fast` opens the log on one thing. A stamp links there.
@@ -41,12 +55,13 @@ export default async function ActivityPage({ searchParams }: { searchParams: Sea
   const { target } = await searchParams;
   const start = typeof target === "string" && targetFrom(target) ? target : "";
   const deps = { authToken: session.authToken };
-  const [actions, staff, orgs, catalog] = await Promise.all([
+  const [actions, staff, orgs, catalog, strangers] = await Promise.all([
     choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
     choices(listOperators(deps), (b: { operators: { email: string }[] }) => b.operators.map((o) => o.email)),
     choices(listOrganizations(deps), (b: { organizations: { id?: string; slug: string; name: string }[] }) => b.organizations),
     // Only for the names of the tiers. Without them, the filter makes a name from the id.
     readAiCatalog(deps),
+    unrouted(deps),
   ]);
 
   // A purged customer keeps its acts, so it stays in the filter, at the end.
@@ -57,6 +72,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Sea
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team" />
+      {strangers && ("error" in strangers ? <Notice tone="danger">{strangers.error}</Notice> : <Unrouted read={strangers.read} />)}
       <Activity
         // Only a session of a person carries a token of its own (`session.ts`).
         named={session.authToken !== undefined}

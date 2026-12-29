@@ -19,7 +19,7 @@ import s from "./login.module.css";
 
 /** `main`: this is the strongest door that is on, so it holds the one main
  *  button of the page (D71.4). */
-export default function InterimForm({ main }: { main: boolean }) {
+export default function InterimForm({ main, focus = true }: { main: boolean; focus?: boolean }) {
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +56,7 @@ export default function InterimForm({ main }: { main: boolean }) {
         label="Staff passphrase"
         type="password"
         value={secret}
-        autoFocus
+        autoFocus={focus}
         onChange={(e) => setSecret(e.target.value)}
         autoComplete="off"
       />

@@ -2082,7 +2082,8 @@ credits, so the operator gives no separate credits.
 never a header. `customer_console/apps.py` holds the rules.
 - `POST /registry/resolve` reads `org_app`, not `org_placement`. It writes
   nothing: no Core seat, no app seat, no promotion of an invited member. The
-  one exception is the flag of task 6395 above. A
+  exceptions are the flag of task 6395 above, and the note of a sign-in that
+  found no customer (task 711, `operator_console_redesign.md` §6.1, dark). A
   `removed` or `suspended` membership is invisible, because the Aroh box has no
   tenant plane to refuse that person.
 - `POST /registry/seats` with `plan_slug: "aroh"` takes the member's seat. A
@@ -3366,6 +3367,51 @@ Task 7052 holds the reason of this rule and what comes after it.
 Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
 `TestAnUnacceptedInvitationOnBothBoxes` (`test_customer_console_aroh_app.py`).
+
+**Dated 2026-12-29 (task 7079). A person who left one organization can start in
+another.** `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS` is off by default. With it on:
+
+- A `removed` row goes beside an `active` or an `invited` row in an organization
+  that can sign in, when `X-CC-Session-Org` names that better row and the row
+  stays. With no name, or with another name, nothing changes and the doors
+  answer 409.
+- **The name still chooses nothing.** Two better rows stay two.
+- At a sign-in, the gateway sends the slug of the person row
+  (`console_resolve._person_org_headers`). Only the landing reads that row, so a
+  box with `SIGNIN_LANDING_ENABLED` off sends no name. With the flag of this task
+  off, the Console does not use the name.
+- A `suspended` row of a joined person still counts, because a pause is no end.
+- Two `active` rows still answer 409. So do two open invitations.
+- The app read does not change. It never returned a `removed` row.
+
+Fences: `test_a_person_who_left_a_can_start_in_b`
+(`test_customer_console_member_write.py`) and
+`test_the_rule_when_the_box_names_the_better_row`
+(`test_customer_console_unaccepted.py`), `TestAPersonWhoLeft`
+(`test_customer_console_session_org.py`) and
+`test_the_seat_step_names_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
+
+**Dated 2026-12-29 (task 7084). A member who comes back reaches the Console.**
+`MEMBER_RETURN_MIRROR_ENABLED` of the gateway is off by default. With `true`:
+
+- `PATCH /admin/members/{email}` calls `invite_member_on_console` after the commit,
+  when a `removed` or `suspended` member is `active` or `invited` again.
+- The Console sets a `removed` row to `invited`. The gateway forgets the kept
+  answer of an older sign-in. So the next sign-in goes as after an invitation.
+- When the Console is down at that sign-in, the person reads that the service is
+  not available. The sign-in works again when the Console answers.
+- The Console never stops the act in the app. Each refusal is one log line. A new
+  invitation sends the person again.
+
+Turn on in this order: `SIGNIN_LANDING_ENABLED`, then `MEMBER_RETURN_MIRROR_ENABLED`,
+then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
+before the last one. It asks with the organization of the person row.
+
+Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
+(`test_admin_member_offboarding.py`),
+`test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in`
+(`test_customer_console_member_write.py`) and
+`test_the_report_asks_with_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
 
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**
