@@ -13,3 +13,7 @@ a person gets, the settings, what email learns to flag and the order of work.
 - The three questions at the end are open. The page gives a recommendation for
   each one, and the owner has not decided them.
 - Where the page and the spec differ, the spec wins.
+
+**One correction.** The page says that the chat gives a link for "Link my
+WhatsApp". The chat may not do that. The link code is a credential, and only the
+member makes it (`proactive_reach.md` §20.4).

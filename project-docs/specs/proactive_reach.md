@@ -75,7 +75,8 @@ and the scale plan for all of them.
 6. **The member trains it with a tap.** Each message carries three buttons:
    Useful, Not for WhatsApp, and Mute. The answer becomes a correction that
    the next judgment reads. The member sets three things at most: the channel,
-   the cap and the brief time.
+   the cap and the brief time. For WhatsApp nudges, §20.4 widens the settings and
+   §20.8 widens the buttons.
 
 ---
 
@@ -565,6 +566,8 @@ that step later.
 
 A member who has both picks one main channel in Settings. Reach sends on that
 channel only. A second channel is a fallback only when the first fails.
+§20.4 changes this rule when WN-2 ships: the member then picks the channels for
+each kind group.
 
 ---
 
@@ -604,6 +607,8 @@ at least one item.
 ## 10. The reply loop
 
 ### 10.1 Buttons
+
+⚠️ WN-4 builds the buttons. §20.8 says which of these stay.
 
 Each interactive message carries up to three reply buttons. The button id
 holds the outbox row id and an act key. The bot's inbound path routes it.
@@ -911,7 +916,8 @@ summary. It is the number that tells us whether the balance of §1 holds.
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
   controls: the channel, the cap and the brief. Below them, the list of
-  learned rules in words (§10.3). It follows `DESIGN_SYSTEM.md`.
+  learned rules in words (§10.3). It follows `DESIGN_SYSTEM.md`. WN-3 builds this
+  pane, with the settings of §20.4.
 
 ---
 
@@ -944,12 +950,12 @@ is an owner gate (MD-10, CLAUDE.md §3a rule 3).
 |---|---|---|---|
 | **RE-0** | This spec, the board row WS-59, the INDEX row, and pointers in `my_day_feed.md` MD-10 and `whatsapp_assistant_channel.md` §5.8 | — | AGENT-SAFE |
 | **RE-1** | The reach seam: the reach-class registry, `reach_outbox` (migration), the planner, the budget, quiet hours, the batch window, the worker loop with `SKIP LOCKED`. A fake channel only | MD-3b | AGENT-SAFE |
-| **RE-2** | The WhatsApp adapter: the member lookup in this org, opt-in, STOP and START, `last_inbound_at`, the window check, free text and template sends, the status webhook, the token bucket | RE-1 | AGENT-SAFE to build. 🔴 Templates at Meta are owner work (H-251) |
+| **RE-2** | ⚠️ WN-1 builds the opt-in, STOP and START of this row (§20.8). The WhatsApp adapter: the member lookup in this org, opt-in, STOP and START, `last_inbound_at`, the window check, free text and template sends, the status webhook, the token bucket | RE-1 | AGENT-SAFE to build. 🔴 Templates at Meta are owner work (H-251) |
 | **RE-3** | The daily brief: the morning plan, the lines from card templates, one composition, the skip rule, the MD-7 card from the same brief | RE-2, MD-7 | AGENT-SAFE |
 | **RE-4** | The interrupt: `my_day.nudge` in the member pass, the gate of §5.1, `shadow` mode, and the cost report of §13.5 | RE-1, MD-6b | AGENT-SAFE. 🔴 Mode `on` is an owner flip |
 | **RE-5** | "Tell me on WhatsApp" for every app (§11): `reach_requests`, `tell_me()`, the email rule action, the assistant tool and the workflow step | RE-2a | AGENT-SAFE |
-| **RE-6** | The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
-| **RE-7** | Settings → Notifications, and the "Sent to WhatsApp" mark on a feed card | RE-1 | AGENT-SAFE |
+| **RE-6** | ⚠️ WN-4 builds the buttons of this row (§20.8). The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
+| **RE-7** | ⚠️ WN-3 builds the pane of this row (§20.8). Settings → Notifications, and the "Sent to WhatsApp" mark on a feed card | RE-1 | AGENT-SAFE |
 | **RE-8** | Scale out: the `acb-reach` unit, the spread morning, the lease shards, the bus on Redis, the tier alert, and a load test of 5,000 members | RE-4 | AGENT-SAFE to build. 🔴 A new unit on the box is a deploy act |
 | **RE-9** | Web push as a second channel. Split on 2026-10-30 into **RE-9a** (the push message and the hide setting, STANDARD) and **RE-9b** (the migration, the classes, the plan and send steps, HIGH). The rows are in `calendar_events_reminders.md` §10.1 | RE-1, PN-1 (built) | AGENT-SAFE |
 | **RE-10** | The producer guide: one page for a new app, and the fences of §4.1 in CI | RE-1 | AGENT-SAFE |
@@ -969,14 +975,14 @@ thrown away.
 
 | Part | In RE-1a | Left for later |
 |---|---|---|
-| Members | An allowlist, `REACH_MEMBERS`, inside `REACH_ORGS` | Opt-in in the link flow (RE-2) |
+| Members | An allowlist, `REACH_MEMBERS`, inside `REACH_ORGS` | Opt-in (WN-1) |
 | The judge | The reach class and code rules only. A `needs_reply` card interrupts only when it waited less than 12 hours | `my_day.nudge` (RE-4), the context join (§4.5) |
 | The first run | Each card that exists is logged as `baseline`, so nothing old interrupts | — |
 | Budget | The daily cap and quiet hours | The batch window, the urgent allowance |
-| Channel | WhatsApp free text in an open window. A template only when `REACH_BRIEF_TEMPLATE` names an approved one | The other templates, STOP and START (RE-2) |
+| Channel | WhatsApp free text in an open window. A template only when `REACH_BRIEF_TEMPLATE` names an approved one | The other templates, STOP and START (WN-1) |
 | The loop | Its own 60 s loop in the gateway, one member at a time | The worker unit and the shards (RE-8) |
-| The thread | Each message is also an assistant turn in the member's WhatsApp chat thread, so a reply has context | The buttons (RE-6) |
-| Routes | `GET /reach/preview` and `POST /reach/brief`, for the signed-in member only. My Profile shows both, under "Chat on WhatsApp" | Settings → Notifications (RE-7) |
+| The thread | Each message is also an assistant turn in the member's WhatsApp chat thread, so a reply has context | The buttons (WN-4) |
+| Routes | `GET /reach/preview` and `POST /reach/brief`, for the signed-in member only. My Profile shows both, under "Chat on WhatsApp" | Settings → Notifications (WN-3) |
 
 **Data.** Migration 266 adds `reach_outbox` and `reach_signal_log`. The log
 holds one row for each signal and fingerprint that Reach considered, with its
@@ -1186,7 +1192,8 @@ people come back to Metorite. The one-page shape is the research record
    (D-RE-6).
 4. **One item, one chat.** A nudge is a door to the item (D276, §19.1).
 5. **The QR-linked number never sends a nudge.** It only listens (D272).
-6. **Each setting has a chat tool** and a row in `chat_parity.py`.
+6. **Each setting has a chat tool** and a row in `chat_parity.py`. The phone link
+   is the exception (§20.4).
 7. **Owner acts.** A live number, a template at Meta, a flag flip and a send to
    a real person stay with the owner.
 
@@ -1213,12 +1220,19 @@ organization may reach on WhatsApp.
 | `reach/routes.py` | `POST /reach/brief`, `GET /reach/preview` and `POST /reach/tell-me` |
 | `reach/requests.py` `reach_status` | The WhatsApp choice of an email rule and of a workflow step |
 
-Web push reads `WEB_PUSH_ENABLED`, `CALENDAR_REMINDERS`, `DUE_PUSH_ORGS` and
-`PUSH_INTERRUPTS_ORGS`. It reads only the number `REACH_DAILY_CAP` from Reach.
+Web push reads `WEB_PUSH_ENABLED`, `CALENDAR_REMINDERS`, `DUE_PUSH_ORGS`,
+`PUSH_INTERRUPTS_ORGS` and `TEAM_CHATS_DAY_PUSH_ORGS`. It reads only the number `REACH_DAILY_CAP` from Reach.
 Reach has no email channel (§2.2). The brief in the app reads `BRIEF_ORGS`.
 
 **The change.** `*` in `REACH_ORGS` comes to mean every organization, as in the
 other `*_ORGS` flags. `REACH_MEMBERS` keeps its meaning.
+
+**How the loop finds the organizations.** `run_tick` walks the ids of
+`flags.orgs()` today, and `*` is not an id. With `*`, the loop starts from the
+listed members. It asks `acb_auth.access.resolve_identity` for the home
+organization of each one, then runs one pass there. So the loop adds no
+tenant-discovery site and no list of all organizations. A member with two active
+companies and no home gets no pass.
 
 ⚠️ **The order is fixed.** The consent check is on `main` first. The change of
 `*` is its own pull request, and it merges only after the owner says yes on task
@@ -1277,22 +1291,30 @@ the exception, because they belong to the link of one phone.
 | Setting | Values | Store | Chat tool | Slice |
 |---|---|---|---|---|
 | WhatsApp nudges | Yes or no. No until the member says yes | `whatsapp_member_links.opted_in_at`, `stopped_at` | `reach_set_preferences` | WN-1, tool in WN-3 |
-| What may reach me | For each kind group: WhatsApp, app, both or neither | `reach_prefs.channels` | `reach_set_preferences` | WN-2, WN-3 |
+| What may reach me | For each kind group: WhatsApp, app, both or neither. The default is the one main channel of §8.3 | `reach_prefs.channels` | `reach_set_preferences` | WN-2, WN-3 |
 | Daily limit | 0 to 6. The default is 3 (D103.3) | `reach_prefs.cap` | `reach_set_preferences` | WN-2, WN-3 |
 | Quiet hours | From and to. The default follows `work_schedule` | `reach_prefs.quiet` | `reach_set_preferences` | WN-2, WN-3 |
+| Morning brief | On or off (§14) | `reach_prefs` | `reach_set_preferences` | WN-2, WN-3 |
+| Day-end note | On or off (§14) | `reach_prefs` | `reach_set_preferences` | WN-2, WN-3 |
 | Brief time | A local time. The default follows `work_schedule` | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
 | Pause | §19.4 | `reach_prefs.paused_until` | The tool of NDG-6 | NDG-6 (task 7008) |
 | Hide details | On or off. The default is off (Q2) | `reach_prefs.hide_details` | `reach_set_preferences` | WN-2, WN-3 |
-| My number | Link, change or remove | `whatsapp_member_links` | `whatsapp_link_code` | WN-3 |
+| My number | Link or change. To remove it needs a new route, and WN-3 adds it | `whatsapp_member_links` | None. The member does it in the app | WN-3 |
 
-`reach_get_preferences` reads all of them. WN-3 builds the three tools, so their
+`reach_get_preferences` reads all of them. WN-3 builds the two tools, so their
 names are plans until then. A null reads as the default.
+
+⚠️ **The chat never makes a link code.** The code is a credential, and the owner
+ruled on task 4920 (answer 144a6c64) that only the member makes it, in the app.
+`chat_parity.py` holds that as `member-only`. So the chat tells the member where
+to go, and it opens My Profile.
 
 ### 20.5 The email question
 
-Today only a `needs_reply` email reaches Reach. An email that needs no reply,
-such as a failed payment, never does. WN-5 closes that gap, and it stays inside
-D103.2.
+Two ways lead from an email to Reach today. A `needs_reply` card is automatic. A
+rule with "Notify me" (§11.4) works for any email, but the member must write the
+rule first. So an email that needs no reply, such as a failed payment, makes no
+card by itself. WN-5 closes that gap, and it stays inside D103.2.
 
 - **Email raises a flag, and email never sends.** The triage of a new email asks
   one more typed question through the `decide` seam: `email.notify`. The answer
@@ -1344,3 +1366,18 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 
 WN-2 waits on WN-1, WN-3 waits on WN-2, and WN-8 waits on WB-3 (task 2654). A
 fence with the word "new" is advisory until its slice builds it.
+
+### 20.8 What replaces the open RE rows
+
+One slice builds each thing, so nobody dispatches the RE row for it.
+
+| Old row | What WN takes over | What stays with the RE row |
+|---|---|---|
+| RE-2 | The opt-in, STOP and START: WN-1 | The status webhook and the token bucket |
+| RE-6 | The buttons: WN-4 | Card acts from WhatsApp, and the corrections of §10.3 |
+| RE-7 | Settings → Notifications: WN-3 | The "Sent to WhatsApp" mark on a feed card |
+
+**The buttons.** A message holds three at most. The first one opens the item or
+runs its card act (§10.1). "Remind me later" is new. "Fewer like this" takes the
+place of "Not for WhatsApp" and "Mute" in one tap, and it writes the same
+correction. "Useful" leaves the message, because three is the limit.
