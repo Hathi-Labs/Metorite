@@ -595,14 +595,6 @@ line — never reclaim a number by deleting the other entry.
   TENANT database: every row there routes sign-in knocks on trust alone.
 - **Added:** 2026-09-24 · the H-118 session
 
-### H-176 · An unrouted sign-in reaches nobody, and only journald remembers · [AGENT]
-- **Metorite:** #711. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `rg -n "access_request_no_matching_org" packages/acb_auth/` → the
-  log line exists. Then look for a READER: `rg -n "unrouted|no_matching_org"
-  apps/services/customer_console/ workbench/operator_console/` → no hit means
-  nothing but journald holds it, and this is open.
-- **Added:** 2026-09-24 · the H-118 session
-
 ### H-175 · 🟡 OPTIONAL — a tenant org's DOMAIN is opt-in, and nothing is blocked without it · [OWNER]
 - **Metorite:** #768. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** ask the TENANT database, and not the Console:
