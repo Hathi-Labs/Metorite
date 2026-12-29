@@ -967,10 +967,21 @@ def test_a_timer_keeps_a_tree_that_a_live_session_works_in(fake, monkeypatch):
         plan = _mine(fake)
         assert "works in it" in verdict(plan, "worktree", tree).why
         assert verdict(plan, "worktree", other).remove
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant","text":"I work in wt-a."}')  # the end of a sentence
+    assert not verdict(_mine(fake), "worktree", tree).remove
     _transcript(fake, monkeypatch, "done")
     assert verdict(_mine(fake), "worktree", tree).remove
     _transcript(fake, monkeypatch, "working", '{"type":"user","result":"wt-a wt-a-2"}')  # a list that a tool printed
     assert verdict(_mine(fake), "worktree", tree).remove
+
+
+def test_a_timer_keeps_a_tree_that_only_a_sub_agent_works_in(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    sub = fake.tmp / "cfg" / "projects" / "p" / "abc-1" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-1.jsonl").write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert "works in it" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
 
 
 def test_a_timer_keeps_a_tree_when_it_cannot_read_the_live_sessions(fake, monkeypatch):
@@ -1015,6 +1026,16 @@ def test_no_removal_starts_near_the_end_of_the_job(fake, monkeypatch):
     monkeypatch.setattr(sweep, "remove_worktree", lambda v, facts, bash, limit: limits.append(limit) or (True, "removed"))
     _mine(fake, apply=True)
     assert limits == [1840]
+
+
+def test_the_time_of_a_removal_is_read_after_the_second_look(fake, monkeypatch):
+    """The second look can take minutes on a slow disk."""
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
+    fake.on_status = lambda cwd: monkeypatch.setattr(sweep, "clock", lambda: NOW + 300)
+    monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it started too near the end"))
+    _mine(fake, apply=True)
 
 
 def test_a_timer_looks_again_with_its_own_session_rule(fake, monkeypatch):

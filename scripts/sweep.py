@@ -500,8 +500,10 @@ def named_by_a_live_session(path: str, sessions: list[dict] | None) -> str:
         if _session_state(s) in ENDED_STATES:
             continue
         sid = str(s.get("sessionId") or "")
-        files = list(root.glob(f"*/{sid}.jsonl")) if re.fullmatch(r"[\w-]+", sid) else []
+        files = []
         try:
+            if re.fullmatch(r"[\w-]+", sid):  # its own transcript, and the ones of its sub-agents
+                files = [*root.glob(f"*/{sid}.jsonl"), *root.glob(f"*/{sid}/subagents/**/*.jsonl")]
             if any(Path(path).name.encode() in _named_trees(f) for f in files):
                 return f"the live session {_session_label(s)} works in it (--mine)"
         except OSError:
