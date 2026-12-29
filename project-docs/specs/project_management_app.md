@@ -10048,12 +10048,16 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 2. **Existing epics become milestones.** Each one keeps its tasks, its outcome, its checks and its due date. Only the word on the screen changes.
 3. **The word comes from one function.** The server adds `label` beside `name` in each read of a task type. `label` is "Milestone" for the system type "Epic", and it is `name` for each other type. The stored name stays "Epic", because `core.is_epic_type` and SQL in `filters.py`, `plan_order.py`, `plan_analysis.py` and `tasks.py` read it.
 4. **A team keeps its own word.** A type that a team made at the top level, such as "Initiative", keeps its name. It works as a milestone in each other way.
-5. **The app reads `label`.** The words that the app writes itself come from one constant. These are the filter, "Make it a milestone", the refusal on a subtask, the note in the settings of types, the card flag and the chat step.
+5. **The word follows the flag, in each place.** Where `PROJECTS_PLAN_VIEW_ORGS` is off, each person reads "epic" as today. Where it is on, each person reads "milestone". So nobody reads both. `label` carries the word for a type.
+    - **The app (EM-3).** One function gives the word for the text that the app writes itself, from the same flag. The text is in the filter and its chip, "Make it an epic" with its undo line, receipt and error, the refusal on a subtask, the settings of types, the card flag and the chat step.
+    - **The server (EM-6).** The refusals that a person reads take the word from the function of `label`. They are in `core.py` (the parent rule, the Goal rule and `NOT_EPIC_DETAIL`) and in `epic_contract.py`. The MCP edge keeps its own fixed texts, and it maps both forms.
+    - **The description of the app (EM-10).** "cycles, epics, Goals" in `one_projects_app.md` and its test `projectSummary.test.ts` change with the flip.
+    - **The test.** `memberWords.test.ts` allows "epic" only inside that one function, and it checks the word with the flag on and off.
 6. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
 7. **No assignee by itself.** The door and the dialog make a milestone with no assignee. So it never enters a My tasks list by itself. When a person assigns one, it shows there as an epic does today.
-8. **It never counts itself.** "2 of 3 tasks done" comes from `rollup.py`, which counts only the tasks below the milestone that have no subtask.
+8. **It never counts itself.** "2 of 3 tasks done" comes from `rollup.py`. It counts only the tasks below the milestone that have no subtask and that the reader can see. When hidden tasks exist, the screen adds "and 2 that you cannot see".
 9. **One milestone for each task.** A task has one parent, so a second choice replaces the first, and the picker says so. A milestone never sits inside a milestone (D195).
-10. **A delete or an archive keeps today's rules.** A delete lifts the tasks to the top level, and the dialog says "The 8 tasks stay". An archive asks about the tasks, by D-PM-38 decision 4.
+10. **A delete or an archive keeps today's rules.** A delete lifts the tasks to the top level, and the dialog says "The 8 tasks stay". The member can still choose to delete them too, as today. An archive asks about the tasks, by D-PM-38 decision 4.
 
 **The page of a milestone (SP-8b, task 2291).** It opens where a task opens today, so no second page exists. SP-10 (task 2293) adds the rest later. The page shows the name, the state with its line, the date, the tasks, the outcome and "Done when".
 
@@ -10069,8 +10073,8 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 1. **All or nothing.** The door first reserves the task numbers in a short transaction, as `templates.py::_reserve` does (§14.8). Then one transaction holds all other writes. An error leaves no half plan, and only a gap in the numbers. The door does not copy the three-step fill of §14.8.
 2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A refused call, such as `needs_access`, claims no key and reserves no number.
 3. **The table of the calls.** `pm_plan_applies` holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made or moved, with its version and its old parent. It also names each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
-4. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves into the milestone only if it sits at the top level and is not a milestone.
-5. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
+4. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves into the milestone if it sits at the top level, or if its parent is another milestone. A milestone never moves into a milestone.
+5. **No change of parent by accident.** A task whose parent is a normal task is refused in words. "This is a subtask of Launch plan. Move it out first." A task that leaves another milestone is named on the card and in the toast: "Moved from Launch."
 6. **One project.** The milestone and its tasks sit in the project of the call. An old task of another project is refused in words.
 7. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
 8. **Caps.** 10 milestones, 100 tasks and 7 checks for each milestone in one call.
@@ -10091,6 +10095,8 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 | `milestones[].tasks[]` | `task_id` for a task that exists, or `key` and `title`, with `description`, `assignee`, `start`, `due`, `estimate_mins`, `important`, `leveraged` and `after[]`. `after[]` holds keys of this call or ids of tasks, and each one becomes a `blocks` link |
 | `tasks[]` | Tasks in no milestone, in the same form |
 
+**The type of a new milestone.** The door takes the system type "Epic" of the project. When the project has none, it takes the oldest type with `is_epic`. When no such type exists, it answers 422: "This project has no milestone type. Add one in the settings of the project."
+
 The answer holds `plan_id`, the milestones, the tasks made and the tasks moved. A row with an id and a new name is refused with 422, because the door never edits old work.
 
 **A plan for a new project** stays on the path of today, with its two cards. One consent card is for a project that exists. The door needs a project that exists.
@@ -10107,7 +10113,7 @@ An archived project still answers this read, because it opens read-only.
 
 **The New milestone dialog (EM-3).** It shows Name, Date and Tasks. The date says "Optional. You can add it later." The section "More" holds the tasks that exist, the outcome and "Done when". Create works as soon as the name exists. An error shows at its field and goes away when the member repairs it.
 
-**Put work in a milestone (EM-3).** The select bar of Board and List gets "Put in a milestone". The picker lists the open milestones of the project and "New milestone from these". A toast gives Undo. When the selection holds a subtask, the dialog names it and leaves it out.
+**Put work in a milestone (EM-3).** The select bar of Board and List gets "Put in a milestone". The picker lists the open milestones of the project and "New milestone from these". A toast gives Undo. When the selection holds a subtask of a normal task, the dialog names it and leaves it out. A task of another milestone moves, by §13.10.5 rule 4.
 
 **The Plan tab (EM-4).** Plan is one more canvas of `VIEW_MODES`, beside Overview, on each project. It never shows in My work.
 
@@ -10147,7 +10153,7 @@ An archived project still answers this read, because it opens read-only.
    - The press calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
 6. **The answer is short.** "Done. Online booking works has 5 tasks. Open the plan." It has a link and Undo.
 7. **A typed "yes" does not press the button** (D234).
-8. **The milestone is the group.** In a plan with a milestone, the card folds by milestone and `phase` is refused. A plan with no milestone keeps `phase` as a label of the card. A normal task still never becomes a parent to group others.
+8. **The milestone is the group.** In a plan with a milestone, the card folds by milestone and `phase` is refused. A plan with no milestone keeps `phase` as a label of the card. EM-5 also changes the text of `propose_plan` that calls a phase "such as a milestone" (`forms.py`). A normal task still never becomes a parent to group others.
 9. **She says "milestone".** The tools and the pack texts keep the stored word "epic". The instructions tell her to say "milestone" to a member where the flag is on. A member who says "epic" gets the same help, and she answers with "milestone".
 
 **What a member can say.** Each row is an eval case. The parity rows live in the manifest of Projects.
@@ -10164,7 +10170,7 @@ An archived project still answers this read, because it opens read-only.
 | "The payment test passed" | One card that ticks the check, with the evidence | The tick | EM-8 |
 | "Move the launch to 20 February" | One card. It names the work that the new date puts at risk, or no longer does | The date of the milestone | EM-8 |
 | "Are we on track for the launch?" | The state and its reason, from the server read | Plan | EM-8 |
-| "Delete the launch milestone" | One card that says "The 8 tasks stay" | Delete | EM-8 |
+| "Delete the launch milestone" | One card that says "The 8 tasks stay". She deletes them too only when the member asks for it | Delete | EM-8 |
 
 **The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds both words to the pack of `propose_plan` and to the pack that holds `set_epic_contract` (`projects-authority`). The outcome row and the tick row of the table need that second pack. `tests/unit/test_pack_requests.py` holds each sentence that names an epic or a milestone.
 
@@ -10191,11 +10197,11 @@ An archived project still answers this read, because it opens read-only.
 | **At risk** | An open task has a due date after the date of the milestone | "Payment test is due on 18 Feb, after the milestone date. 1 more like it." |
 | **On track** | No other row fits | None |
 
-1. **The tasks** are the tasks below the milestone with no subtask, as `rollup.py` counts them. A cancelled task counts as closed. An archived task does not count.
+1. **The tasks** are the tasks below the milestone with no subtask. A cancelled task counts as closed. An archived task does not count. The state reads all of them, and `rollup.py` counts only the visible ones, so EM-6 needs a read of its own.
 2. **A cancelled milestone** has no state, and it folds under "Closed".
 3. **A milestone with no check** is Met when its tasks are closed.
 4. **Nothing closes a milestone by itself.** Met by its tasks leaves the status open, and the page then offers "Mark it done".
-5. **Hidden work counts.** The state also reads the tasks that the reader cannot see, so two members see one state. The line gives a hidden task no name and no date: "Work that you cannot see is due after the milestone date."
+5. **Hidden work counts.** The state also reads the tasks that the reader cannot see, so two members see one state. The numbers in a line also count the hidden tasks. A line gives a hidden task no name and no date: "Work that you cannot see is due after the milestone date." It names a visible task first.
 6. **One "today" for all readers.** The day comes from the time zone of the project (`pm_projects.timezone`). So two members and the job of EM-9 see one state. A project that never chose a zone uses UTC.
 7. **It is not the health of the project.** A lead posts the health with an update (§14.2a). The state of a milestone never changes it, and "On track" shows with the name of the milestone.
 
@@ -10207,7 +10213,7 @@ An archived project still answers this read, because it opens read-only.
 2. **It goes when the reason goes.** A repaired date removes the item. A second reason changes the text of the item and adds no second one.
 3. **Quiet projects stay quiet.** A paused, done, stopped or archived project gives no item. A project with no lead gives the item to the person who made the milestone.
 4. **No new channel.** The item uses the nudge path of D276, with its quiet hours and its cap.
-5. **Dark on its own.** `PROJECTS_MILESTONE_NUDGES_ORGS`, default empty. An item in Needs you reaches a real person, so this flag flips alone.
+5. **Dark on its own.** `PROJECTS_MILESTONE_NUDGES_ORGS`, default empty. It works only where `PROJECTS_PLAN_VIEW_ORGS` is on. An item in Needs you reaches a real person, so this flag flips alone.
 6. **The milestone asks once.** When all tasks and checks are done, the lead sees "Mark it done" one time.
 
 #### 13.10.10 What it changes in older text, and what stays out
@@ -10245,11 +10251,11 @@ An archived project still answers this read, because it opens read-only.
 | **EM-10** | 7185 | The flip of rung 1: `PROJECTS_PLAN_VIEW_ORGS` | OWNER-GATE `enforcement-flip` | EM-2 to EM-6, SP-8b |
 | **EM-7** | 7180 | The milestone on the Board and the Timeline (§13.10.6) | STANDARD UI, owner preview | EM-4, EM-6 |
 | **EM-8** | 7181 | Mira changes a milestone, and the MCP reads its state (§13.10.7) | HIGH | EM-5, EM-6 |
-| **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-7, EM-8 |
+| **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-7, EM-8, EM-10 |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
-| **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9 |
+| **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
 
-`PROJECTS_MILESTONES_ORGS` holds the work of EM-7 and EM-8. It defaults to empty, and it works only where `PROJECTS_PLAN_VIEW_ORGS` is on. Each task holds its "Done when".
+`PROJECTS_MILESTONES_ORGS` holds the work of EM-7 and EM-8. The first of the two that builds adds the flag. It defaults to empty, and it works only where `PROJECTS_PLAN_VIEW_ORGS` is on. Each task holds its "Done when".
 
 | Rung | The demo on production | Slices |
 |---|---|---|
@@ -10262,11 +10268,11 @@ An archived project still answers this read, because it opens read-only.
 | Slice | The test |
 |---|---|
 | EM-1 | `tests/unit/test_epic_contract_r8.py` |
-| EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a hidden task, two organizations, an archived project, the caps and the undo |
+| EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a move between two milestones, a hidden task, two organizations, an archived project, the caps and the undo |
 | EM-6 | `tests/unit/test_milestone_state_r8.py` (new): each state and each line, the zone, a hidden task, two organizations, and `label` with the flag on and off |
 | EM-3, EM-4, EM-7, SP-8b | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
 | EM-3 | `workbench/control_plane/src/lib/memberWords.test.ts` (new, task 2529) fails when a string for a member says "epic" |
-| EM-2, EM-7, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
+| EM-2, EM-7 or EM-8, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
 | EM-5, EM-8 | `tests/unit/test_chat_parity.py`, `tests/unit/test_pack_room.py`, `tests/unit/test_pack_requests.py`, `tests/unit/test_mcp_edge_coverage.py`, and one eval case for each row of §13.10.7 |
 | EM-9 | `tests/unit/test_milestone_nudge.py` (new) |
 
