@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import time
 from typing import Any
 
 import pytest
@@ -508,22 +507,26 @@ def test_r8_a_match_that_the_member_cannot_read_gives_no_hit(m, monkeypatch) -> 
 
 
 def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) -> None:
+    """The statement sleeps, and then it has a hit. Mutation: no ``budget_s`` in the read -> the hit
+    comes, and no timeout is in the log."""
+    said: list[dict[str, Any]] = []
+
     async def go() -> Any:
         pid = await _live(m.a, OWEN)
         await _note(m, pid, title=0.9)
         real = objects_store._NEAREST_ALL_SQL
         monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real.replace(
-            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(60)) IS NOT NULL AND n.far <= :max_far"))
-        began = time.monotonic()
+            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(9)) IS NOT NULL AND n.far <= :max_far"))
+        monkeypatch.setattr(search_meaning._log, "warning", lambda event, **kw: said.append(kw))
         monkeypatch.setattr(search, "BUDGET_S", 1.0)
         late = await _mean(m.a, OWEN)
-        spent = time.monotonic() - began
         monkeypatch.setattr(search, "BUDGET_S", 30.0)
         monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real)
-        return late, spent, await _mean(m.a, OWEN)
+        return late, await _mean(m.a, OWEN)
 
-    late, spent, after = _run(m, go)
-    assert late == [] and spent < 30 and len(after) == 1  # a hang guard: the statement sleeps 60 s
+    late, after = _run(m, go)
+    assert late == [] and len(after) == 1
+    assert said == [{"error": "QueryError", "timeout": True}]
 
 
 @pytest.mark.parametrize("late", [0, 1])
