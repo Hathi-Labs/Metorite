@@ -101,6 +101,7 @@ function Counts({ use, range, now }: { use: PeopleUse; range: UsageRange; now: D
             <Toned tone="muted">Not known</Toned>
           ) : (
             <BarChart
+              today={today}
               name="People who used AI per day"
               bars={use.days.map((d) => {
                 const label = formatDay(d.day, now);

@@ -5,7 +5,7 @@ import { dayBars, fleetFacts, fleetMoney, moneyHref, rowMarks, spikeWords } from
 import { partitionRoster, type OrgList, type OrgRow } from "@/lib/format";
 import { formatCr, formatInr, formatPct } from "@/lib/money";
 import { countsFromLine } from "@/lib/countsFrom";
-import { consoleQuery, rangeFrom } from "@/lib/range";
+import { consoleQuery, rangeFrom, todayIst } from "@/lib/range";
 import { readProviderSpend } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import type { OrgUsageView, UsageDay } from "@/lib/usage";
@@ -179,7 +179,7 @@ export default async function MoneyPage({
           {seriesError ? (
             <Toned tone="warn">{seriesError}</Toned>
           ) : (
-            <BarChart name="Credits per day" bars={dayBars(days, spikes)} format={formatCr} />
+            <BarChart name="Credits per day" today={todayIst(now)} bars={dayBars(days, spikes)} format={formatCr} />
           )}
         </Card>
       )}

@@ -2,6 +2,7 @@ import { axisTop, barHeight, labelStep } from "@/lib/chart";
 import s from "./ui.module.css";
 
 export type Bar = {
+  /** The day, such as "2026-12-28". */
   key: string;
   /** Under the bar: "28 Dec". */
   label: string;
@@ -29,8 +30,9 @@ function gapsOf(bars: Bar[]): (string | null)[] {
 }
 
 /** One value for each day. HTML and not SVG, so its text keeps its size at
- *  each width. The last bar is today, and it draws at full strength. */
-export function BarChart({ name, bars, format }: { name: string; bars: Bar[]; format: (n: number) => string }) {
+ *  each width. The bar of *today* is not complete, and it alone draws at full
+ *  strength. A period that ended before today has none. */
+export function BarChart({ name, bars, today, format }: { name: string; bars: Bar[]; today: string; format: (n: number) => string }) {
   const gaps = gapsOf(bars);
   const lost = [...new Set(gaps.filter((g) => g !== null))].join(", ");
   const most = axisTop(Math.max(0, ...bars.map((b) => b.value ?? 0)));
@@ -55,7 +57,7 @@ export function BarChart({ name, bars, format }: { name: string; bars: Bar[]; fo
             data-tip={gaps[i] === null ? b.tip : `${gaps[i]}: ${LOST}`}
             data-tip-of={gaps[i] ?? b.label}
           >
-            {b.value !== null && <i className={b.odd ? s.odd : undefined} style={{ height: `${barHeight(b.value, top)}%` }} />}
+            {b.value !== null && <i className={b.odd ? s.odd : b.key === today ? s.now : undefined} style={{ height: `${barHeight(b.value, top)}%` }} />}
             {i % step === 0 && <span>{b.label}</span>}
           </div>
         ))}

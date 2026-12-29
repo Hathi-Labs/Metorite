@@ -80,6 +80,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
         >
           {measured ? (
             <BarChart
+              today={todayIst(now)}
               name="Active people per day"
               bars={use.days.map((d) => {
                 const label = formatDay(d.day, now);

@@ -15,7 +15,7 @@ describe("the tooltip after a click", () => {
     expect(tapKeeps("pen", plain)).toBe(false);
     expect(tapKeeps("touch", control)).toBe(false);
     expect(tapKeeps("touch", null)).toBe(false);
-    for (const tag of ["a", "button", "summary"]) expect(ACTS.split(", ")).toContain(tag);
+    for (const tag of ["a", "button", "summary", "[data-opens]"]) expect(ACTS.split(", ")).toContain(tag);
   });
   it("is the rule that the tooltip uses, and it hears the finger first", () => {
     const tip = readFileSync(new URL("../app/ui/Tip.tsx", import.meta.url), "utf-8");
@@ -23,5 +23,7 @@ describe("the tooltip after a click", () => {
     expect(tip).toMatch(/addEventListener\("pointerdown", point, true\)/);
     expect(tip).toMatch(/addEventListener\("click", click\)/);
     expect(tip).not.toMatch(/addEventListener\("click", hide\)/);
+    const table = readFileSync(new URL("../app/ui/Table.tsx", import.meta.url), "utf-8");
+    expect(table).toContain("data-opens={opens || undefined}");
   });
 });

@@ -112,6 +112,9 @@ describe("the real-use cards", () => {
       active: [{ days: 1, people: null, before: null, unmeasured: 1 }, ...[7, 30].map((days) => ({ days, people: 9, before: null, unmeasured: 1 }))],
     };
     expect(words(ok(night))).toContain("Real use Active today Not measured Active in 7 days 9 Active in 30 days 9 Active people");
+    // A lost day of a month that ended is a gap, also just after midnight.
+    const month = { ...night, days: [{ day: "2026-11-12", people: null }, { day: "2026-11-30", people: 3 }] };
+    expect(words(ok(month, null, { range: "last-month" }))).toMatch(/^Real use 1 day not measured Active/);
     // One lost day before today, and today too.
     expect(words(ok({ ...night, active: night.active.map((a) => ({ ...a, unmeasured: a.days === 1 ? 1 : 2 })) }))).toContain("Active in 7 days 9 2 days not measured");
     // One lost day, and today has its report.
@@ -120,6 +123,9 @@ describe("the real-use cards", () => {
   it("🔴 says that the figures end today, when the period does not", () => {
     expect(words(ok({}, null, { range: "last-month" }))).toContain("Active in 7 days to today 9");
     expect(words(ok())).not.toContain("to today");
+    // The full colour is for today alone, and not for the last bar of a past month.
+    expect(ok().match(/<i class="[^"]*now/g)).toHaveLength(1);
+    expect(ok({ days: [{ day: "2026-11-30", people: 3 }] }, null, { range: "last-month" })).not.toMatch(/<i class="[^"]*now/);
   });
   it("🔴 the line of more AI than real use names its window and both counts, and a gap never makes it", () => {
     const ai = (people7: number | null, people30: number | null) => ({ people: 1, people7, people30, knownFrom: null, days: [], modules: [] });
@@ -130,11 +136,15 @@ describe("the real-use cards", () => {
     const tail = " AI use is an estimate, and real use can be an hour late.";
     expect(line(real(9, 0), ai(10, 12))).toBe(`In the last 7 days, 10 people used AI and 9 were active.${tail}`);
     expect(line(real(1, 0), ai(2, 12))).toBe(`In the last 7 days, 2 people used AI and 1 was active.${tail}`);
+    expect(line(real(0, 0), ai(1, 12))).toBe(`In the last 7 days, 1 person used AI and 0 were active.${tail}`);
     expect(line(real(3, 0), ai(3, 13))).toBe(`In the last 30 days, 13 people used AI and 12 were active.${tail}`);
     expect(line(real(3, 0), ai(3, 12))).toBeNull();
     expect(line(real(0, 1), ai(3, 3))).toBeNull();
     expect(line(real(null, null), ai(3, 3))).toBeNull();
     expect(line(real(0, 0, "2026-12-24"), ai(3, 30))).toBeNull();
+    // The first measured day is a part of a day, so it must be before the window.
+    expect(line(real(0, 0, "2026-12-22"), ai(3, 12))).toBeNull();
+    expect(line(real(0, 0, "2026-12-21"), ai(3, 12))).not.toBeNull();
     expect(line(real(0, 0), ai(null, null))).toBeNull();
   });
 });
