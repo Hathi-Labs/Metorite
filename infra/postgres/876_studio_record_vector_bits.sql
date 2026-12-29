@@ -1,5 +1,5 @@
 -- ============================================================================
--- 875_studio_record_vector_bits.sql: the binary-quantized copy of each vector
+-- 876_studio_record_vector_bits.sql: the binary-quantized copy of each vector
 -- of a Studio record, for the read by meaning (BRAIN-10c, task 6773).
 --
 -- What: one new column on `studio_record_vectors`. `bits` is

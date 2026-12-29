@@ -4356,7 +4356,7 @@ async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, pac
 #: BRAIN-10c. The rows of one object that get their exact distance. In a mailbox of 57,366 vectors,
 #: the 80 nearest by the bits held 119 of the 120 exact hits (``find_engine.md`` §3.2).
 NEAREST_ROWS = 100
-#: ``near`` ranks each vector of ONE object by its bits (migration 875), and it opens no vector and no
+#: ``near`` ranks each vector of ONE object by its bits (migration 876), and it opens no vector and no
 #: text. The row rule and the stored level are inside it, so 200 closed records hide no open one.
 #: Then only the rows of ``near`` get their exact distance and the md5 of their text of now.
 _NEAREST_SQL = (
