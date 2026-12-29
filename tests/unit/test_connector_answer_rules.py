@@ -289,7 +289,8 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
     "and add the entries of that last day as in step 2",
     "(5) Give the total of each year, and then their sum",
     "In each step, leave out a closing entry", "When no entry looks like one, go on",
-    "only for an account with account_type Posting", "A Total account has no entries of its own",
+    "only for an account with account_type Posting", "A Total account has no entries of its own, "
+    "so say that you have no safe total for it",
     "When more is true for one day",
     "you cannot tell which entry closes the year",
 ])
