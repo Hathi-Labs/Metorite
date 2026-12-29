@@ -2,7 +2,7 @@
 
 /**
  * CreditNotice: tells an admin that the AI credits are low or used up
- * (task 7139). Spec: `operator_console_money.md` §3b.
+ * (task 7139). Spec: `operator_console_money.md` §3c.
  *
  * ⚠️ The Console decides "low" and "out" (`credits.credit_notice`), and staff
  * see the same word. Nothing here compares a balance with a number. The Console
@@ -63,19 +63,23 @@ export default function CreditNotice() {
   useEffect(() => {
     if (!admin) return;
     let live = true;
+    let again = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
       try {
         const r = await fetch("/api/billing/summary", { cache: "no-store" });
-        if (!r.ok) return;
-        const next = (await r.json()) as CreditNoticeBody;
+        const next = r.ok ? ((await r.json()) as CreditNoticeBody) : null;
         if (!live) return;
-        setBody(next);
-        // No word at all means that the limit is off, so do not ask again.
-        if ("creditNotice" in next) timer = setTimeout(() => void read(), AGAIN_MS);
+        if (next) {
+          setBody(next);
+          // No word at all means that the limit is off, so do not ask again.
+          again = "creditNotice" in next;
+        }
       } catch {
         // A notice that cannot load is no news. The page stays as it is.
       }
+      // A failed read does not end the reads of a company with the limit on.
+      if (live && again) timer = setTimeout(() => void read(), AGAIN_MS);
     };
     void read();
     return () => {

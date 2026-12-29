@@ -51,7 +51,7 @@ function thingOfFile(name: string): Thing {
 const VOICE_LINES: Readonly<Record<string, string>> = {
   done: "Voice note",
   empty: "Voice note, no words in it",
-  no_credits: "Voice note. Your organization is out of AI credits. Ask an admin of your organization to get more credits.",
+  no_credits: "Voice note. Your organization is out of AI credits.",
   too_long: "Voice note, too long to read",
   failed: "Voice note, could not be read",
 };

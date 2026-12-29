@@ -62,7 +62,7 @@ describe("what a message shows", () => {
     ["constructor", "", "Voice note, not brought in"],
     ["done", "ten boxes tomorrow", "Voice note"],
     ["empty", "", "Voice note, no words in it"],
-    ["no_credits", "", "Voice note. Your organization is out of AI credits. Ask an admin of your organization to get more credits."],
+    ["no_credits", "", "Voice note. Your organization is out of AI credits."],
     ["too_long", "", "Voice note, too long to read"],
     ["failed", "", "Voice note, could not be read"],
   ])("a voice note says what became of it: %s", (voice, body, quiet) => {

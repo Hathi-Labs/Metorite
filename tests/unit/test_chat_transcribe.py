@@ -512,8 +512,8 @@ def test_a_store_that_does_not_answer_refuses_the_clip(box) -> None:
     (503, {"detail": "no capability declares how to serve 'groq/whisper' for task 'transcribe'"},
      (503, "no_model", "No speech model is set up yet.")),
     (402, {"detail": {"reason": "insufficient_credits"}},
-     (402, "no_credits", "Your organization is out of AI credits. Ask an admin of your "
-                         "organization to get more credits.")),
+     (402, "no_credits", "Your organization is out of AI credits. An admin can add credits in "
+                         "Settings, Billing.")),
     (413, {"detail": "audio above 26214400 bytes is refused"},
      (413, "too_long", "The clip is too long.")),
     (502, {"detail": "upstream provider error"},
