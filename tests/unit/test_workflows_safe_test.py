@@ -80,6 +80,9 @@ def test_a_step_that_acts_gives_a_stand_in_and_never_pauses(
     assert (out.status, out.paused_nodes, out.wait_until) == ("succeeded", [], {})
     want = {"approved": True, "test_stub": True} if ntype == "approval" else {"test_stub": True}
     assert out.node_results["step"]["output"] == want
+    # Task 6794: the mark of the result, which no input of a run can write.
+    assert out.node_results["step"]["stand_in"] is True
+    assert [k for k, v in out.node_results.items() if "stand_in" in v] == ["step"]
     assert out.outputs == ["Asha"]  # the walk went on, with the real input
 
 
@@ -131,6 +134,7 @@ def test_an_input_that_holds_the_mark_is_no_stand_in() -> None:
     graph["blocks"][2]["config"] = {"value": "{{trigger.gone}}"}
     out = asyncio.run(execute_workflow(graph, {"test_stub": True}, _live([])))
     assert "no_data_from" not in out.node_results["after"]
+    assert [k for k, v in out.node_results.items() if "stand_in" in v] == []
 
 
 def test_a_step_with_its_data_has_no_mark() -> None:
