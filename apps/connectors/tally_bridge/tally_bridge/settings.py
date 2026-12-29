@@ -374,9 +374,10 @@ def build_link_url() -> str:
 
 def link_host(url: str) -> str:
     """The host of *url* and nothing else: no scheme, userinfo, port, path or
-    query. "" when there is none. Each screen that names the server uses it."""
+    query. "" when there is none. Each screen that names the server uses it.
+    The dot at the end of a full name goes: it names the same host."""
     try:
-        return urlsplit(url).hostname or ""
+        return (urlsplit(url).hostname or "").rstrip(".")
     except ValueError:
         return ""
 

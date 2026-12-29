@@ -148,6 +148,20 @@ def test_the_code_box_has_the_host_line_and_the_warning_before_the_code():
     assert '$("link-host-warning").hidden = !s.link.other_host' in script
 
 
+def test_a_trailing_dot_names_the_same_host(build):
+    build("aroh", "https://" + HOSTS["aroh"])
+    dotted = "https://" + HOSTS["aroh"] + "."
+    assert st.link_host(dotted) == HOSTS["aroh"]
+    assert not st.is_other_link_host(dotted)
+
+
+def test_a_long_host_wraps_on_the_code_card():
+    # The card hides what overflows, so an unwrapped host loses its end.
+    css = (ROOT / "tally_bridge" / "setup" / "static" / "setup.css").read_text(encoding="utf-8")
+    rules = re.findall(r"#link-host\s*\{([^}]*)\}", css)
+    assert any("overflow-wrap: anywhere" in body for body in rules)
+
+
 # --- The diagnostics --------------------------------------------------------------
 
 
@@ -191,10 +205,13 @@ def _pins() -> list[dict]:
     ]
 
 
-def _dist_json(tmp_path: Path, pin: dict, sha: str, version: str) -> subprocess.CompletedProcess:
+def _dist_json(
+    tmp_path: Path, pin: dict, sha: str, version: str, artifact: str | None = None
+) -> subprocess.CompletedProcess:
+    kind = ["--artifact", artifact] if artifact else []
     return subprocess.run(
         [
-            sys.executable, str(SCRIPT), "dist-json",
+            sys.executable, str(SCRIPT), "dist-json", *kind,
             "--brand", pin["brand"], "--link-url", pin["link_url"], "--version", version,
             "--sha256", sha, "--size", "42", "--commit", "deadbeef", "--run-id", "7",
             "--out", str(tmp_path / "dist.json"),
@@ -211,6 +228,22 @@ def test_a_build_refuses_a_published_version_with_another_sha(tmp_path, pin):
     assert not (tmp_path / "dist.json").exists()
     assert _dist_json(tmp_path, pin, pin["sha256"], pin["version"]).returncode == 0
     assert _dist_json(tmp_path, pin, "ab" * 32, "999.0.0").returncode == 0
+
+
+@pytest.mark.parametrize("pin", _pins(), ids=lambda p: p["brand"])
+def test_each_artifact_kind_compares_only_with_a_pin_of_its_kind(tmp_path, pin):
+    # The pins hold the Windows .exe, so a .pkg of the same version must build.
+    assert pin["asset_url"].endswith(".exe")
+    windows = _dist_json(tmp_path, pin, "ab" * 32, pin["version"], "windows")
+    assert windows.returncode != 0 and "Raise __version__" in windows.stderr
+    macos = _dist_json(tmp_path, pin, "ab" * 32, pin["version"], "macos")
+    assert macos.returncode == 0, macos.stderr
+
+
+def test_each_job_names_its_artifact_kind():
+    text = (REPO / ".github/workflows/tally-bridge-installer.yml").read_text(encoding="utf-8")
+    assert "dist-json --artifact windows " in text
+    assert "--artifact macos --brand" in text
 
 
 @pytest.mark.parametrize(("box", "key"), [("gcp", "aroh"), ("hostinger", "metorite")])
