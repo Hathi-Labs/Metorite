@@ -1102,7 +1102,7 @@ def test_the_stop_signal_of_a_real_server_is_seen(tmp_path):
         "async def nap(*_):\n"
         "    await asyncio.sleep(60)\n"
         "for name in ('_hold_sweeper', '_tier_change_sweeper', '_usage_days_sweeper',\n"
-        "             '_provider_watch', '_unrouted_sweeper', '_feed_autosync'):\n"
+        "             '_provider_watch', '_feed_autosync'):\n"
         "    assert hasattr(main, name)\n"
         "    setattr(main, name, nap)\n"
         "@contextlib.asynccontextmanager\n"
