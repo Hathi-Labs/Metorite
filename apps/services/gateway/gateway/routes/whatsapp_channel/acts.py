@@ -453,8 +453,8 @@ async def offered(act_id: str, out_wamid: str) -> None:
 # ── Settle ──────────────────────────────────────────────────────────────────
 
 
-async def settle(req: RunRequest, message: str, *,
-                 forwarded: bool = False) -> str | Approved | None:
+async def settle(req: RunRequest, message: str, *, forwarded: bool = False,
+                 typed: bool = True) -> str | Approved | None:
     """The reply to a Confirm or a Cancel of a pending act, or None.
 
     None: no pending act, or any other message, which voids the act and
@@ -465,9 +465,14 @@ async def settle(req: RunRequest, message: str, *,
     the member's Confirm, Cancel, YES or NO. It is "any other message" and
     voids the act. A forward that only skipped this settle would leave the
     act live, and the member's next "Confirm" would then run a stale one.
+
+    *typed* is False for a photo or a document (FILES-5a). Its caption is no
+    typed answer, so no word in it reaches a check, and it voids the act too.
     """
     from acb_skills.whatsapp_acts import CANCEL, CONFIRM, is_word
 
+    if not typed:
+        message = ""
     act = await _live_act(req)
     if act is None:
         return _no_act_reply(message)
