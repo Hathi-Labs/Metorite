@@ -626,8 +626,8 @@ SHRINK_HEAD_CHARS = 1_500
 #: with none of them, such as a compact list of numbers, is cut at the limit.
 _VALUE_END = re.compile(r"[\n\t|]|\},|[,;] |,(?=\")")
 #: The answers that stay whole: the member's own answers, and the text that no
-#: store may keep. The answer of a hand-off stays too (rule 5), because a lost
-#: handle must not make the model hand off again.
+#: store may keep. The answers of ``egress.DELEGATION_TOOLS`` stay too (rule 5).
+#: A specialist tool can shrink, because a stored chat holds the name only.
 _SHRINK_EXEMPT = EXEMPT_TOOLS - {READ_TOOL, "narrow_and_read"}
 _LAST_REF = re.compile(r"\[(?:Stored result )?(tr_[0-9a-f]{8})(?:: | usable as input of )")
 
@@ -883,7 +883,7 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     A tool result that was too long to show in full ends with a line that
     names its ref. Pass that ref, and the offset that the line gives. Each
     page holds up to 48000 characters. A ref lives for 4 hours in this
-    chat only. When it is gone, call the first tool again.
+    chat only. When it is gone, call the first tool again only when it reads.
 
     Args:
         ref: The ref of the stored result, for example tr_3f9c0a1b.

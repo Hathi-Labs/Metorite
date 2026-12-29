@@ -26,7 +26,7 @@ writes no health. A wake writes the outcome that an attach would write. A
 server whose breaker is in ``probe`` attaches live, because that connect is the
 one try of the window. A wake that fails drops the kept answers, so the next
 turn attaches live. A tool that changed keeps the program on the live attach for
-:data:`KEPT_TTL_S`, so a program whose list changes often fails once in that
+:data:`CHANGED_TTL_S`, so a program whose list changes often fails once in that
 time, and not on each second turn. A list that a live tool loads again in its
 run drops the kept answers too.
 
@@ -50,6 +50,8 @@ _log = get_logger("orchestrator.mcp_link_lazy")
 #: Seconds that the kept answers of one program serve an attach. The live list
 #: is read before each first call, so an old list costs a refused call at most.
 KEPT_TTL_S = 12 * 60 * 60.0
+#: Seconds that a program attaches live after one of its tools changed.
+CHANGED_TTL_S = 60 * 60.0
 #: The most programs that one process keeps. The oldest goes first.
 KEPT_MAX = 256
 
@@ -93,10 +95,10 @@ _KEPT: dict[tuple[str, ...], Kept] = {}
 
 def recall(key: tuple[str, ...]) -> Kept | None:
     """The fresh kept answers of *key*, or None. A stale entry leaves. None too
-    for a program that :func:`found_changed` named in the last KEPT_TTL_S."""
+    for a program that :func:`found_changed` named in the last CHANGED_TTL_S."""
     changed = _CHANGED.get(key)
     if changed is not None:
-        if time.monotonic() - changed < KEPT_TTL_S:
+        if time.monotonic() - changed < CHANGED_TTL_S:
             return None
         _CHANGED.pop(key, None)
     kept = _KEPT.get(key)
@@ -299,6 +301,6 @@ def wake_of(tool: Any) -> LinkWake | None:
     return wake if isinstance(wake, LinkWake) else None
 
 
-__all__ = ["CHANGED_TEXT", "KEPT", "KEPT_MAX", "KEPT_TTL_S", "KEY", "NOT_REACHED_TEXT", "PAGES",
+__all__ = ["CHANGED_TEXT", "CHANGED_TTL_S", "KEPT", "KEPT_MAX", "KEPT_TTL_S", "KEY", "NOT_REACHED_TEXT", "PAGES",
            "WAKE", "Kept", "KeptSession", "LinkWake", "forget", "found_changed", "keep", "recall", "wake_of",
            "watch_list"]

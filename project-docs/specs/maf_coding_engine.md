@@ -5740,7 +5740,8 @@ stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
 keeps the start of each tool answer above 4,000 characters, and a handle. The
 answer of the newest tool call stays whole up to 8,000 characters.
 `read_tool_result` reads the rest for 4 hours in the same process. Outside text
-keeps its untrusted frame. The answer of a hand-off stays whole. A run without
+keeps its untrusted frame. The answers of the five
+delegation tools stay whole. A run without
 that tool keeps each answer whole. Fence:
 `test_session_result_shrink.py`.
 

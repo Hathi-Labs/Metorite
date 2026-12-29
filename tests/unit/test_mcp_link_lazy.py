@@ -273,9 +273,9 @@ async def test_a_list_that_changes_often_fails_once(monkeypatch):
             async with Turn() as turn:
                 ran.append(ANSWER_TEXT in await turn.call())
         assert ran == [False, True, True, True]
-        monkeypatch.setattr(lazy, "KEPT_TTL_S", 0.0)
+        monkeypatch.setattr(lazy, "CHANGED_TTL_S", 0.0)
         [key] = lazy._CHANGED
-        lazy.recall(key)
+        assert lazy.recall(key) is not None
         assert lazy._CHANGED == {}  # after the time, the memory serves it again
 
 

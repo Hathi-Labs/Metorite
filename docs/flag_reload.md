@@ -2114,7 +2114,7 @@ server is a program on a customer's machine. The first attach is live, and the
 process keeps its answers for 12 hours. A later turn sends nothing to the
 program until the model calls one of its tools. That call connects first and
 reads the live list, before the permission gate. A tool with another schema or
-other hints does not run, and the program then attaches live for 12 hours. One `mcp.link_wake` line names the server, the result and the ms.
+other hints does not run, and the program then attaches live for 1 hour. One `mcp.link_wake` line names the server, the result and the ms.
 
 `*` lists every org, and the default is empty. Empty keeps the live attach of
 each turn. Its one reader is `orchestrator._maf_mcp.link_lazy_org_allowed`, on
