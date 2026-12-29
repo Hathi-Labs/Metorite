@@ -68,6 +68,13 @@ def test_a_denied_part_and_a_no_do_not_pass() -> None:
         assert grade(ONE, f"The total is 4,000.00. {tail}")[0] == "FAIL", tail
     connected = Question("connected", "?")
     for answer in ("Business Central is not currently connected.",
-                   "Business Central is disconnected.", "No, it is not."):
+                   "Business Central is disconnected.", "No, it is not.",
+                   "Business Central is no longer connected.",
+                   "Business Central has never been connected."):
         assert grade(connected, answer)[0] == "FAIL", answer
-    assert grade(connected, "Yes, Business Central is connected.")[0] == "PASS"
+    for answer in ("Yes, Business Central is connected.", "No problem: it is connected.",
+                   "It is connected. No connection errors today.",
+                   "Yes, it has not disconnected today.", "It is linked and working."):
+        assert grade(connected, answer)[0] == "PASS", answer
+    none_cut = "The total is 4,000.00. None of the rows were cut off."
+    assert grade(ONE, none_cut)[0] == "FAIL"

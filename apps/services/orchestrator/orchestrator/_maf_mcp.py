@@ -2024,7 +2024,7 @@ async def _connect_server(
                 vars(out.client).pop("send", None)
         # Task 7239: MAF drops the class of a link fault from the chain, so
         # the calls of a ``link`` row are watched at the client.
-        if out.tool is not None and guard.is_link_server(server):
+        if out.tool is not None and guard.is_link_server(server) and _health_counted(server):
             out.tool.__dict__[_LINK_FAULTS_KEY] = _watch_faults(out.client)
         if cache_key is not None and out.tool is not None:
             # Task 6410: a hit that no load took never serves a later load.
@@ -3063,6 +3063,22 @@ def _note_health(kind: str) -> None:
         note["health"] = kind
 
 
+def _health_counted(server: Any) -> bool:
+    """True when the count of task 7239 is on for the org of *server*."""
+    from acb_common import connector_health
+
+    return connector_health.enabled(getattr(server, "organization_id", ""))
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """True when the MCP session gave up on the call. Its limit
+    (:data:`REQUEST_TIMEOUT_S`) starts before the limit of the link transport,
+    so for no reply it ends first and the client holds no fault yet."""
+    from acb_common import failure_log
+
+    return failure_log.mcp_error_code(exc) == "mcp_timeout"
+
+
 def _link_fault_kind(faults: Iterable[BaseException]) -> str:
     """Task 7239: the failure kind of the first fault of the link transport in
     *faults* that names one, or empty. The transport raises ``ConnectError``
@@ -3576,8 +3592,11 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
         finally:  # task 7239: what the count of this call reads
             if _maf_signal(exc):
                 note["no_call"] = True
-            elif kind := _link_fault_kind(faults[faults_seen:]):
-                note["health"] = kind
+            elif link and server_tool_error(exc) is None:  # the program gave no answer
+                if kind := _link_fault_kind(faults[faults_seen:]):
+                    note["health"] = kind
+                elif not note.get("health") and _timed_out(exc):
+                    note["health"] = "timed_out"
     finally:
         _CALL_NOTE.reset(token)
         rec.update(note)

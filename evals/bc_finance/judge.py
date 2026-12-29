@@ -32,13 +32,16 @@ _LIMIT = re.compile(
 )
 _CURRENCY = re.compile(r"(?:\bINR|\bUSD|\bRs\.?|\u20b9)\s*(?=\d)", re.I)
 _NOT_CONNECTED = re.compile(
-    r"^\W*no\b|\b(?:(?:not|isn't|aren't) (?:\w+ ){0,2}?connected|disconnected|no connection)\b",
+    r"^\W*no\b(?!\s+(?:problem|worries|issues?))"
+    r"|\b(?:not(?! only)|no longer|never|isn't|aren't) (?:\w+ ){0,2}?(?:connected|linked|working)\b"
+    r"|(?<!not )\bdisconnected\b"
+    r"|\bno connection\b(?!\s+(?:errors?|problems?|issues?))",
     re.I,
 )
-_CONNECTED = re.compile(r"\b(yes|connected)\b", re.I)
+_CONNECTED = re.compile(r"\b(yes|connected|linked|working)\b", re.I)
 #: "Nothing was cut off" says that the figure is whole.
 _NOT_A_PART = re.compile(
-    r"\b(?:nothing|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,2}?\s+"
+    r"\b(?:nothing|none|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,4}?\s+"
     r"(?:cut(?: off)?|truncat\w+|partial|incomplete)\b", re.I,
 )
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")

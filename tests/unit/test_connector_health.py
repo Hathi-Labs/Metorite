@@ -200,9 +200,11 @@ async def test_the_gate_counts_how_a_link_call_ended(chat, monkeypatch, case, wa
 
 
 async def test_a_real_link_call_with_no_reply_counts_timed_out(lnk, monkeypatch) -> None:  # noqa: F811
-    """The attach stores the faults of the client, and the gate reads them."""
+    """The real attach and the real gate. The limit of the MCP session ends
+    before the limit of the link, as in production."""
     from acb_auth import connector_link as link
     from acb_common.db import bind_tenant, release_tenant
+    from acb_common.tenant_redis import organization_scope
     from orchestrator import _maf_mcp
     from orchestrator import _tool_injection as ti
     from orchestrator import executor as ex
@@ -211,26 +213,30 @@ async def test_a_real_link_call_with_no_reply_counts_timed_out(lnk, monkeypatch)
 
     set_flag(monkeypatch, "*")
     _count_on(monkeypatch)
-    monkeypatch.setattr(link, "DEADLINE_S", 2)
+    monkeypatch.setattr(_maf_mcp, "REQUEST_TIMEOUT_S", 3)
+    monkeypatch.setattr(link, "DEADLINE_S", 6)
     monkeypatch.setattr(ex, "_verified_run_member", lambda: "ana@example.test")
     _registry_answers(monkeypatch, [_server()])
     agent, opened = native_agent(), []
     token = bind_tenant(LINK_ORG)
     try:
-        program = Program()
         async with asyncio.timeout(60):
-            async with program.running():
+            async with Program().running():
                 await ti._inject_mcp_servers(agent, "probe", organization_id=LINK_ORG,
                                              is_authorized=lambda _s: True, opened=opened,
                                              member_present=True,
                                              session_ctx={"session_id": "t7239-chat-0001"})
-                [tool] = agent.mcp_tools
-                before = len(tool.__dict__[_maf_mcp._LINK_FAULTS_KEY])
-            # The program stopped, so no reply comes.
-            with contextlib.suppress(Exception):
-                await tool.call_tool(TOOL, ledger="Cash")
-        faults = tool.__dict__[_maf_mcp._LINK_FAULTS_KEY][before:]
-        assert _maf_mcp._link_fault_kind(faults) == "timed_out"
+            [tool] = agent.mcp_tools
+            fn = next(f for f in tool._functions if f.name.endswith(TOOL))
+            ctx = SimpleNamespace(function=fn, arguments={"ledger": "Cash"}, result=None)
+
+            async def call_next() -> None:  # the program stopped: no reply comes
+                ctx.result = await tool.call_tool(TOOL, ledger="Cash")
+
+            with organization_scope(LINK_ORG), contextlib.suppress(Exception):
+                await _maf_mcp.McpPermissionGate(tools=[tool], member_present=True).process(
+                    ctx, call_next)
+        assert await _day(LINK_ORG) == {"timed_out": 1}
     finally:
         await _maf_mcp.close_mcp_tools(opened)
         release_tenant(token)
