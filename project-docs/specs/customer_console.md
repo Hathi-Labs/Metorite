@@ -2082,7 +2082,8 @@ credits, so the operator gives no separate credits.
 never a header. `customer_console/apps.py` holds the rules.
 - `POST /registry/resolve` reads `org_app`, not `org_placement`. It writes
   nothing: no Core seat, no app seat, no promotion of an invited member. The
-  one exception is the flag of task 6395 above. A
+  exceptions are the flag of task 6395 above, and the note of a sign-in that
+  found no customer (task 711, `operator_console_redesign.md` §6.1, dark). A
   `removed` or `suspended` membership is invisible, because the Aroh box has no
   tenant plane to refuse that person.
 - `POST /registry/seats` with `plan_slug: "aroh"` takes the member's seat. A
