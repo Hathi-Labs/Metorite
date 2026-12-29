@@ -402,6 +402,8 @@ describe("one section, two places (MAP-10, D283)", () => {
     expect(map).not.toContain("order-first");
     expect(map).toContain('panel.scrollIntoView({ block: "start" })');
     expect(map).toContain("ref={panel}");
+    expect(map).toContain("if (before === key) return;");
+    expect(map).toContain('getComputedStyle(panel.parentElement).flexDirection !== "column") return;');
     expect(map).toContain("[row.key, report, mine, page, want]");
     expect(map).toContain("if (inCrm) pushOnPlainClick(e, recordHref(r));");
     // A Refresh, and a write of the assistant, read the open map again.

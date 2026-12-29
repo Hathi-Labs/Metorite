@@ -236,7 +236,7 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
         <aside
           ref={panel}
           tabIndex={-1}
-          className="shrink-0 border-y border-border bg-card p-4 focus:outline-none @[48rem]:w-80 @[48rem]:overflow-y-auto @[48rem]:border-y-0 @[48rem]:border-l"
+          className="shrink-0 border-y border-border bg-card p-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @[48rem]:w-80 @[48rem]:overflow-y-auto @[48rem]:border-y-0 @[48rem]:border-l"
           aria-label="Where to look first"
         >
           <Panel report={report} pick={pick} system={system} mine={mine} onPick={onPick} />
@@ -257,17 +257,20 @@ const HANDS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
  */
 function usePanelInView(pick: MapPick | null, drawn: boolean) {
   const ref = useRef<HTMLElement>(null);
-  const seen = useRef(false);
+  /** The pick that the page showed last. Null before the first map. */
+  const shown = useRef<string | null>(null);
   const key = pick ? `${pick.kind}:${pick.key}` : "";
   useEffect(() => {
     const panel = ref.current;
     if (!drawn || !panel) return;
-    const first = !seen.current;
-    seen.current = true;
+    const before = shown.current;
+    shown.current = key;
+    // A new split or "Only mine" draws the map again with the same pick. The member works at the top then.
+    if (before === key) return;
     if (!key || !panel.parentElement || getComputedStyle(panel.parentElement).flexDirection !== "column") return;
     const show = () => panel.scrollIntoView({ block: "start" });
     show();
-    if (!first) panel.focus({ preventScroll: true });
+    if (before !== null) panel.focus({ preventScroll: true });
     // The chart and the records arrive a moment later and move the panel. Follow
     // them for 2 seconds, and stop at once when the member scrolls or types.
     const grow = new ResizeObserver(show);
