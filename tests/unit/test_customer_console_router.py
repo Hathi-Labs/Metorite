@@ -3991,6 +3991,25 @@ class TestTheHoldRefusalIsTheSameWall:
         assert r.json()["detail"]["reason"] == "insufficient_credits"
         assert calls == []
 
+    def test_the_hold_counts_tools_a_schema_and_each_answer(
+            self, client, org_key, gate_on, priced_card):
+        # Each part reaches the provider, so each part raises the hold.
+        slug, key = org_key
+        _grant(client, slug, "1")
+
+        def hold(**more):
+            r = _complete(client, key, **more)
+            assert r.status_code == 402
+            return Decimal(r.json()["detail"]["hold_credits"])
+
+        plain, words = hold(), "x" * 4000
+        assert hold(tools=[{"type": "function", "function": {
+            "name": "f", "description": words, "parameters": {}}}]) > plain + 1
+        assert hold(response_format={"type": "json_schema", "json_schema": {
+            "name": "s", "schema": {"description": words}}}) > plain + 1
+        # The output of four answers. The one prompt is sent one time.
+        assert plain * 3 < hold(n=4) <= plain * 4
+
     def test_a_company_with_a_late_payment_keeps_the_grace(
             self, client, org_key, org_id, db, gate_on, priced_card):
         # Both gates know two groups only: a trial, and each other company
@@ -4045,6 +4064,46 @@ class TestTheLastCredit:
         assert (bill["credits"]["balanceCredits"], bill["creditNotice"]) == (5, "low")
         assert _complete(client, key).status_code == 200
         assert len(calls) == 1
+
+    def test_one_large_call_leaves_room_for_the_colleagues(
+            self, db, client, org_key, org_id, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "50")
+
+        def held(name):
+            with db.begin() as c:
+                store.place_hold(c, org_id=org_id, request_id=name,
+                                 credits=Decimal(900), to_last_credit=True)
+                return store.open_holds_by_org(c, org_id=org_id)[org_id]
+
+        # The first call takes 80 and not the whole room of 850.
+        assert [held(f"n{i}") for i in range(9)] == [80 * (i + 1) for i in range(9)]
+        assert _complete(client, key).status_code == 200
+        assert len(calls) == 1
+
+    def test_a_large_call_reserves_in_full_while_the_credits_cover_it(
+            self, db, client, org_key, org_id):
+        slug, _ = org_key
+        _grant(client, slug, "1000")
+        with db.begin() as c:
+            for name, want in (("a", 900), ("b", 1000)):
+                store.place_hold(c, org_id=org_id, request_id=name,
+                                 credits=Decimal(900), to_last_credit=True)
+                assert store.open_holds_by_org(c, org_id=org_id)[org_id] == want
+
+    def test_a_refusal_at_the_bound_counts_from_the_credits_that_are_left(
+            self, db, client, org_key, org_id, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            for i in range(11):
+                store.place_hold(c, org_id=org_id, request_id=f"n{i}",
+                                 credits=Decimal(75), to_last_credit=True)
+        r = _complete(client, key)
+        assert r.status_code == 402
+        d = r.json()["detail"]
+        assert Decimal(d["top_up"]["balance_credits"]) == 10
+        assert Decimal(d["top_up"]["credits_required"]) == Decimal(d["hold_credits"]) - 10
 
     def test_a_burst_on_the_last_credit_has_a_bound(self, db, client, org_key, org_id):
         import threading
