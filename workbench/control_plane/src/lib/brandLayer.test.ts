@@ -698,6 +698,8 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const [, prop, value] of part.matchAll(/^\s+(border[\w-]*|background[\w-]*|box-shadow):\s*([^;]+);/gm)) {
       expect(value, prop).toMatch(/^var\(--[\w-]+\)$/);
     }
+    // A pinned column lies over content that scrolls, so it keeps its fill (the Projects timeline).
+    expect(part).toMatch(/:is\(nav, aside, \.shrink-0\)\.bg-card[^{]*:not\([^{]*\.sticky[^{]*\{/);
     // An element that names its own glass edge keeps it.
     for (const rule of part.match(/^html[^{]*\.border\.border-border[^{]*\{/gm) ?? []) {
       expect(rule).toContain('[class*="glass:border-"]');
@@ -721,7 +723,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       expect(light[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
       expect(dark[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
     }
-    // A menu in dark mode: one tight shadow and a line, not the wide glass shadows.
+    // A menu in dark mode: one tight shadow, and its hair of an edge comes from `--glass-edge`, not the wide glass shadows.
     expect(dark["--elevation"]).toBe("var(--aroh-shadow-raised)");
     expect(dark["--glass-shadow"]).toBe("var(--aroh-shadow-raised)");
     expect(dark["--glass-float-shadow"]).toBe("var(--aroh-shadow-raised)");
