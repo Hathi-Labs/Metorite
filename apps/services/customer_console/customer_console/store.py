@@ -1050,6 +1050,21 @@ def add_credit(
     )
 
 
+#: How far the open reserves of one company may go past its credits, all of its
+#: running answers together. An agent starts at most 10 helpers at once, and a
+#: chat reserves 25 to 75 credits. So 10 helpers run at any balance above zero.
+#:
+#: ⚠️ This bounds the RESERVES. The charge is the real price: a normal answer
+#: costs 1 to 5 credits, and a very long one can cost more than its reserve.
+LAST_CREDIT_OVERLAP = Decimal(800)
+
+#: The most that ONE call reserves when its full reserve does not fit in what is
+#: left. A call with a long document could reserve the whole overlap alone, and
+#: each colleague then got a refusal with credits left. Only the call that uses
+#: up what is left takes this. After it, a call needs its full reserve.
+LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
+
+
 class HoldRefused(Exception):
     """The balance could not cover this reservation."""
 
@@ -1066,6 +1081,8 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
+    to_last_credit: bool = False,
+    whole: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1089,6 +1106,20 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
+    *to_last_credit* (task 7139): a call may start while any credit is left, not
+    counting what the running answers reserve. The answers that run then may
+    reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
+    So a colleague's answer does not stop mine near the end, and a burst of
+    calls on the last credit still has a bound. The FIRST call that does not fit in
+    what is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is
+    more. When the reserves already cover what is left, a call starts only when its
+    full reserve fits in the overlap. So one large call can start near the end, and
+    ten of them cannot.
+
+    *whole*: never reserve a part, and use none of the overlap. A door that bills at
+    most its reserve sends it (the sandbox), because a part there would be free use.
+    One long step in the overlap would also stop each chat of the company.
+
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
@@ -1096,7 +1127,15 @@ def place_hold(
         return True
 
     balance = locked_balance(conn, org_id=org_id)
-    if balance - credits < -floor:
+    if to_last_credit:
+        room = balance + LAST_CREDIT_OVERLAP
+        if settled_balance(conn, org_id=org_id) <= 0:
+            raise HoldRefused(credits, balance)
+        if balance > 0 and not whole:
+            credits = min(credits, max(balance, LAST_CREDIT_CALL))
+        elif credits > (balance if whole else room):
+            raise HoldRefused(credits, balance)
+    elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
@@ -1118,6 +1157,18 @@ def place_hold(
         },
     )
     return True
+
+
+def settled_balance(conn: Connection, *, org_id: str) -> Decimal:
+    """The credits of one org with each open reserve given back (task 7139)."""
+    return Decimal(conn.execute(
+        text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "  AND reason NOT IN ('hold', 'release')"
+        ),
+        {"org": org_id},
+    ).scalar_one())
 
 
 def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
@@ -2989,7 +3040,51 @@ def usage_daily(
     ]
 
 
-def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
+def recent_burn_by_org(
+    conn: Connection, *, days: int, org_id: str | None = None
+) -> dict[str, Decimal]:
+    """Credits billed in the last *days*, by organization. For the low warning.
+
+    With *org_id* it reads that organization only. An organization with no use
+    in the window has no entry.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, SUM(billed_credits) AS burn "
+            "FROM usage_event "
+            "WHERE created_at >= now() - make_interval(days => :d) "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "GROUP BY organization_id"
+        ),
+        {"d": days, "o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.burn) for r in rows}
+
+
+def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[str, Decimal]:
+    """The credits that calls reserve now, by organization.
+
+    The balance includes them. The low warning must not: during a long answer it
+    would say "no credits" to a customer who has some.
+
+    It reads the last 3 hours only. The sweeper closes each older reserve.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT h.organization_id, -SUM(h.delta) AS held FROM credit_ledger h "
+            "WHERE h.reason = 'hold' AND h.created_at > now() - interval '3 hours' "
+            "  AND (CAST(:o AS uuid) IS NULL OR h.organization_id = CAST(:o AS uuid)) "
+            "  AND NOT EXISTS (SELECT 1 FROM credit_ledger r "
+            "      WHERE r.organization_id = h.organization_id "
+            "        AND r.ref = h.ref AND r.reason = 'release') "
+            "GROUP BY h.organization_id"
+        ),
+        {"o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.held) for r in rows}
+
+
+def credit_balance_by_org(conn: Connection, *, settled: bool = False) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 
     ⚠️ **Summed from the ledger, never read from a column.** `credit_ledger` is
@@ -3007,6 +3102,8 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     zero balance, a None runway and no silent flag, differently on each
     request. Found by the H-76 test that crowds the page past its cap. A page
     may be capped; the FACTS a page is judged from may not.
+
+    With ``settled``, each open reserve is given back (:func:`settled_balance`).
     """
     rows = conn.execute(
         text(
@@ -3015,9 +3112,11 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
                    COALESCE(SUM(l.delta), 0)    AS balance
             FROM organization o
             LEFT JOIN credit_ledger l ON l.organization_id = o.id
+              AND NOT (:settled AND l.reason IN ('hold', 'release'))
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"settled": settled},
     )
     return {r.slug: Decimal(r.balance) for r in rows}
 
@@ -5553,6 +5652,14 @@ def operator_session_insert(
     return str(row[0])
 
 
+_SESSION_AND_PERSON = """
+            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
+                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
+                   o.email, o.role, o.status
+              FROM operator_session s
+              JOIN operator o ON o.id = s.operator_id"""
+
+
 def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
     """The session AND the operator behind it, in one read.
 
@@ -5561,23 +5668,17 @@ def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] 
     trusted from sign-in time. That is what lets a deactivation take effect
     at once instead of whenever the session happened to expire.
     """
-    row = (
-        conn.execute(
-            text(
-                """
-            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
-                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
-                   o.email, o.role, o.status
-              FROM operator_session s
-              JOIN operator o ON o.id = s.operator_id
-             WHERE s.prefix = :prefix
-            """
-            ),
-            {"prefix": prefix},
-        )
-        .mappings()
-        .first()
-    )
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.prefix = :prefix"), {"prefix": prefix}
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_session_by_id(conn: Connection, session_id: str) -> dict[str, Any] | None:
+    """The same row, for a call that the door let in and that then waited for a lock."""
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.id = CAST(:id AS UUID)"), {"id": session_id}
+    ).mappings().first()
     return dict(row) if row else None
 
 
@@ -5670,7 +5771,8 @@ def operator_by_id(
 
 
 def operator_list(conn: Connection) -> list[dict[str, Any]]:
-    """Every operator, active first, then by email.
+    """Every operator, active first, then by email. ``passkeys`` counts the live
+    ones, and ``setup_open_until`` has a value only while the window is open.
 
     No pagination. This table holds a handful of people by design — the
     moment it does not, DEF-3's directory sync is the answer rather than a
@@ -5684,7 +5786,11 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
                        AND s.revoked_at IS NULL
-                       AND s.expires_at > now()) AS live_sessions
+                       AND s.expires_at > now()) AS live_sessions,
+                   (SELECT count(*) FROM operator_passkey k
+                     WHERE k.operator_id = o.id AND k.removed_at IS NULL) AS passkeys,
+                   CASE WHEN o.setup_open_until > now() THEN o.setup_open_until
+                   END AS setup_open_until
               FROM operator o
              ORDER BY (o.status = 'active') DESC, o.email
             """
@@ -5707,9 +5813,9 @@ def operator_set_role(conn: Connection, *, operator_id: str, role: str) -> None:
 def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> None:
     """Change one operator's status.
 
-    ⚠️ The caller revokes the sessions. Doing it here would hide a security
-    step inside a setter, and a future caller that wanted only the status
-    change would silently get both — or, worse, would write its own status
+    ⚠️ The caller stops the person (:func:`operator_passkey_stop_all`). Doing it
+    here would hide a security step inside a setter, and a future caller that
+    wanted only the status change would silently get both — or, worse, would write its own status
     update and get neither.
     """
     conn.execute(
@@ -5733,6 +5839,11 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 #   3. the `operator` row.
 #   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
 #   8. the challenges.
+#
+# ⚠️ **A second chain starts at the same row** (OPC-ID-9b, task 7018): the
+# `operator` row, the customers by id (`lock_customers`), the links. No route goes
+# down both chains. One that must do so takes 4 to 8 first, and then the customers.
+# The record is the last write of each chain.
 #
 # ⚠️ **The same statements for each address.** A stranger's row takes the same
 # reads and the same writes as a staff row, so the time shows nobody who is
@@ -5964,9 +6075,10 @@ def operator_window_close(
     )
 
 
-def operator_window_open(conn: Connection, operator_id: str) -> None:
-    """Open the set-up window of one person. It starts a new count of tries."""
-    conn.execute(
+def operator_window_open(conn: Connection, operator_id: str) -> datetime:
+    """Open the set-up window of one person. Returns its end. It starts a new count
+    of tries."""
+    return conn.execute(
         text(
             """
             UPDATE operator
@@ -5974,10 +6086,11 @@ def operator_window_open(conn: Connection, operator_id: str) -> None:
                    setup_open_until = statement_timestamp() + make_interval(hours => :hours),
                    updated_at = now()
              WHERE id = CAST(:id AS UUID)
+            RETURNING setup_open_until
             """
         ),
         {"id": operator_id, "hours": SETUP_WINDOW_HOURS},
-    )
+    ).scalar_one()
 
 
 def operator_signin_stop(
@@ -5989,9 +6102,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row. A deactivation has ended the sessions
-    before this call, and a first passkey ends none. Slice
-    OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
+    The caller holds the ``operator`` row. A first passkey ends only these two. A
+    staff write that stops a person calls :func:`operator_passkey_stop_all`.
     """
     conn.execute(
         text(
@@ -6119,7 +6231,8 @@ def operator_passkeys_live(conn: Connection, operator_id: str | None) -> list[di
         dict(row)
         for row in conn.execute(
             text(
-                "SELECT id, credential_id, transports FROM operator_passkey "
+                "SELECT id, credential_id, transports, label, created_at, last_used_at "
+                "FROM operator_passkey "
                 "WHERE operator_id = CAST(:id AS UUID) AND removed_at IS NULL "
                 "ORDER BY created_at, id"
             ),
@@ -6218,6 +6331,53 @@ def operator_passkey_used(
         ),
         {"id": passkey_id, "count": sign_count, "state": backup_state},
     )
+
+
+def operator_passkey_remove(
+    conn: Connection, operator_id: str, *, only: str | None, removed_by: str | None
+) -> int:
+    """Remove the live passkeys of one person, or *only* one of them. Returns how
+    many. The rows stay for the record. *removed_by* is ``None`` for the shared key.
+    """
+    result = conn.execute(
+        text(
+            "UPDATE operator_passkey SET removed_at = clock_timestamp(), "
+            "removed_by = CAST(:by AS UUID) "
+            "WHERE operator_id = CAST(:op AS UUID) AND removed_at IS NULL "
+            "AND (CAST(:only AS UUID) IS NULL OR id = CAST(:only AS UUID))"
+        ),
+        {"op": operator_id, "only": only, "by": removed_by},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_sessions_end(conn: Connection, operator_id: str, passkey_id: str) -> int:
+    """End the live sessions that one passkey made. Returns how many."""
+    result = conn.execute(
+        text(
+            "UPDATE operator_session SET revoked_at = now() "
+            "WHERE operator_id = CAST(:op AS UUID) AND passkey_id = CAST(:passkey AS UUID) "
+            "AND revoked_at IS NULL"
+        ),
+        {"op": operator_id, "passkey": passkey_id},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_stop_all(
+    conn: Connection, operator_id: str, *, address_hash: str | None, removed_by: str | None
+) -> tuple[int, int]:
+    """Take EACH way in from one person: the sessions, the passkeys, the codes, the
+    tickets and the challenges. Returns the sessions ended and the passkeys removed.
+
+    A reset, a deactivation and a reactivation call it, in the transaction that holds
+    the ``operator`` row. ⚠️ The order of these calls is the one lock order.
+    """
+    sessions = operator_sessions_revoke_all(conn, operator_id)
+    passkeys = operator_passkey_remove(conn, operator_id, only=None, removed_by=removed_by)
+    operator_signin_stop(conn, operator_id, address_hash=address_hash)
+    operator_challenges_end(conn, operator_id)
+    return sessions, passkeys
 
 
 def operator_challenge_insert(
@@ -7349,7 +7509,8 @@ def act_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None
     row = conn.execute(
         text(
             "SELECT t.*, o.email AS operator_email, o.role AS operator_role, "
-            "o.status AS operator_status FROM operator_ticket t "
+            "o.status AS operator_status, o.setup_opened_at AS operator_setup_opened_at "
+            "FROM operator_ticket t "
             "LEFT JOIN operator o ON o.id = t.operator_id "
             "WHERE t.prefix = :p FOR UPDATE OF t"
         ),

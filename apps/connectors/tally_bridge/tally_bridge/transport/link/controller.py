@@ -13,7 +13,8 @@ One controller lives in the bridge process. It owns three things:
   ``runner.run_link``, and waits again when the link ends.
 
 ``state`` is what the page may show. It never holds the credential or the
-device code.
+device code. Of LINK_URL it holds the host only, and ``other_host`` when that
+host is not the host of the brand.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tally_bridge.brand import product_name
+from tally_bridge.settings import is_other_link_host, link_host
 from tally_bridge.transport.link import protocol as p
 from tally_bridge.transport.link.api import LinkApi
 from tally_bridge.transport.link.pairing import pair
@@ -77,6 +79,8 @@ class LinkController:
         #: Set after the app is built: ``dispatch.McpDispatcher`` over its MCP app.
         self.dispatch: Callable[[p.LinkRequest], Awaitable[p.LinkReply]] | None = None
         self._pair_task: asyncio.Task[None] | None = None
+        #: The LINK_URL that the last pairing used, so its code names that host.
+        self._pair_url = ""
         self._code: str | None = None
         self._error: str | None = None
         self._disconnected = False
@@ -97,7 +101,8 @@ class LinkController:
 
     def state(self) -> dict[str, Any]:
         """The link state for the setup page. No credential, no device code."""
-        if not self._link_url():
+        url = self._link_url()
+        if not url:
             return {"mode": OFF}
         error = self._error
         try:
@@ -112,12 +117,14 @@ class LinkController:
         }
         if self._pair_task is not None and not self._pair_task.done():
             out.update(mode=WAITING_APPROVAL, code=self._code)
+            url = self._pair_url or url
         elif stored is not None and not stored.confirmed:
             out.update(mode=WAITING_CONFIRM, company=stored.company_name)
         elif stored is not None:
             out.update(mode=LINKED, company=stored.company_name)
         elif self._disconnected:
             out.update(mode=DISCONNECTED)
+        out.update(host=link_host(url), other_host=is_other_link_host(url))
         return out
 
     # --- The pairing, the confirmation and the unlink ---------------------------
@@ -144,6 +151,7 @@ class LinkController:
 
     async def _start_pairing(self, url: str, domain: str, old: LinkState | None) -> Result:
         api = self._api_factory(url)
+        self._pair_url = url
         if old is not None:  # an unconfirmed pairing: revoke it (§3.8.4 step 11)
             await self._revoke_quietly(api, old.credential)
             self._store.delete()

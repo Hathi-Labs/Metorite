@@ -424,11 +424,14 @@ def test_each_list_total_and_global_row_is_403_for_an_assigned_person(client, en
     before = _tables(eng)
     box = {("POST", "/registry/orgs"), ("POST", "/registry/providers/health")}
     provision = ("POST", "/orgs/provision")
+    # `OPERATOR_PASSKEY_SIGNIN` is off here. `test_operator_passkey_r8.py` has it on.
+    dark = ("POST", "/operators/{operator_id}/passkeys/reset")
+    assert dark in _limited_rows()
     for key in _limited_rows():
         if key == provision:
             continue
         r = _bare(client, who, key)
-        assert r.status_code == (400 if key in box else 403), (key, r.text)
+        assert r.status_code == (404 if key == dark else 400 if key in box else 403), (key, r.text)
     assert _tables(eng) == before
 
 

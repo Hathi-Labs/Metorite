@@ -15,7 +15,7 @@
  * draws what they decide. It uses the shared `Modal`, `Button` and `Input`.
  */
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -26,31 +26,31 @@ import { useToast } from "@/components/ui/Toast";
 import { agentClients } from "@/app/integrations/lib/agents";
 import { buildHref } from "./packageDraft";
 import { AGENT_TOOLS_LINE, BUILD_WORDS, buildBarHref, type BuildPaths } from "./buildAppEntry";
+import { REPLACE_WORDS, readReplaceApps, type ReplaceApp } from "./folderReplace";
 import {
-  CHECK_WORDS,
   FolderRefusal,
   MAX_APP_NAME,
   UPLOAD_WORDS,
   afterSave,
   canSaveFolder,
   checkFolder,
-  checkView,
   createFromFolder,
   onceSave,
-  problemLine,
   readAppFolder,
   type AppFolder,
-  type FolderCheck,
   type UploadRefusal,
   type UploadState,
 } from "./folderUpload";
 import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "./outsideKit/download";
+import ReplaceAppPart from "./ReplaceAppPart";
+import { AnswerResult, CheckResult } from "./uploadParts";
 
 /** The address of the full agent setup, in Integrations (EA-4b). */
 export const AGENT_SETUP_HREF = "/integrations?view=agents";
 
 type Step = "choose" | "agent" | "upload";
 
+export { CheckResult };
 export type { UploadState };
 
 /**
@@ -262,6 +262,11 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
   // A save that the server refused, or that did not reach it. The checked folder and the name stay,
   // so the member can save again (review F5).
   const [saveError, setSaveError] = useState<UploadRefusal | null>(null);
+  // STU-MCP S2b: the apps that the folder may replace. An empty list hides the choice.
+  const [apps, setApps] = useState<ReplaceApp[]>([]);
+  const [replace, setReplace] = useState(false);
+  const [first, setFirst] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
   // The newest pick wins: an answer for an older zip is dropped (M17).
   const seq = useRef(0);
   const saveRef = useRef<((name: string) => Promise<Awaited<ReturnType<typeof createFromFolder>>>) | null>(null);
@@ -269,6 +274,7 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
+    void readReplaceApps().then((found) => { if (alive.current) setApps(found); });
     return () => {
       alive.current = false;
     };
@@ -327,11 +333,18 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
 
   const folder = state.at === "checking" || state.at === "checked" ? state.folder : state.at === "answer" ? state.folder : null;
   const canSave = canSaveFolder(state, name, saving);
+  const held = saveError?.kind === "package-exists" ? saveError.packageId : null;
+  const offer = apps.length > 0 && folder !== null;
+  const replacing = offer && replace;
+  const chooseHalf = (next: boolean, app: string | null = null) => {
+    setFirst(app);
+    setReplace(next);
+  };
 
   return (
     <div className="flex flex-col gap-4" data-build-upload="" data-upload-state={state.at}>
       <StepHead title={BUILD_WORDS.uploadTitle} onBack={onBack} />
-      <p className="text-sm text-muted-foreground" data-upload-step="">{UPLOAD_WORDS.step}</p>
+      {!replacing && <p className="text-sm text-muted-foreground" data-upload-step="">{UPLOAD_WORDS.step}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {/* The file input stays hidden behind the Button (AGENTS.md rule 3). */}
         <input
@@ -347,7 +360,7 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
           }}
         />
         <Button variant="secondary" size="sm" icon="FolderUp" onClick={() => input.current?.click()}
-          disabled={state.at === "reading" || state.at === "checking" || saving}>
+          disabled={state.at === "reading" || state.at === "checking" || saving || locked}>
           {state.at === "idle" ? BUILD_WORDS.uploadAction : "Choose another .zip"}
         </Button>
         {state.at !== "idle" && <span className="min-w-0 break-all text-xs text-muted-foreground">{state.file}</span>}
@@ -364,24 +377,45 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
 
       {folder && <FolderFacts folder={folder} />}
 
-      {state.at === "checked" && <CheckResult check={state.check} />}
+      {offer && (
+        <div role="radiogroup" aria-label={REPLACE_WORDS.choice} className="flex flex-wrap gap-2" data-upload-choice="">
+          {([[false, REPLACE_WORDS.asNew], [true, REPLACE_WORDS.asReplace]] as const).map(([value, word]) => (
+            <Button key={word} variant="secondary" size="sm" role="radio" aria-checked={replace === value} selected={replace === value}
+              disabled={saving || locked} onClick={() => chooseHalf(value)}>
+              {word}
+            </Button>
+          ))}
+        </div>
+      )}
 
-      {state.at === "answer" && <AnswerResult refusal={state.refusal} onOpen={onOpen} />}
+      {replacing && (
+        <ReplaceAppPart apps={apps} files={folder.files} first={first} onOpen={onOpen} onBusy={setLocked} />
+      )}
 
-      {saveError && <AnswerResult refusal={saveError} onOpen={onOpen} />}
+      {!replacing && state.at === "checked" && <CheckResult check={state.check} />}
 
-      {state.at === "checked" && state.check.ok && (
+      {!replacing && state.at === "answer" && <AnswerResult refusal={state.refusal} onOpen={onOpen} />}
+
+      {!replacing && saveError && <AnswerResult refusal={saveError} onOpen={onOpen} />}
+
+      {!replacing && held && apps.some((a) => a.id === held) && (
+        <div>
+          <Button variant="secondary" size="sm" onClick={() => chooseHalf(true, held)} data-upload-replace-held="">{REPLACE_WORDS.replaceHeld}</Button>
+        </div>
+      )}
+
+      {!replacing && state.at === "checked" && state.check.ok && (
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-medium text-muted-foreground">App name</span>
           <Input value={name} maxLength={MAX_APP_NAME} onChange={(e) => setName(e.target.value)} />
         </label>
       )}
 
-      <div className="flex flex-wrap justify-end gap-2">
+      {!replacing && <div className="flex flex-wrap justify-end gap-2">
         <Button variant="primary" size="sm" disabled={!canSave} loading={saving} onClick={() => void save()} data-build-save="">
           Save as a draft
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -397,75 +431,6 @@ function FolderFacts({ folder }: { folder: AppFolder }) {
           <ul className="mt-0.5 list-disc pl-5">
             {folder.dropped.map((p) => <li key={p} className="break-all">{p}</li>)}
           </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function CheckResult({ check }: { check: FolderCheck }) {
-  const view = checkView(check);
-  return (
-    <div className="flex flex-col gap-2" data-upload-check={check.ok ? "ok" : "problems"}>
-      {check.ok ? (
-        <p className="flex items-center gap-1.5 text-sm text-foreground">
-          <Icon name="CircleCheck" size={14} className="text-success" /> The folder passed the check. Name the app, then save it.
-        </p>
-      ) : (
-        <Problems lead="The folder has problems. Fix each one in your folder, then choose the zip again. Nothing was saved."
-          problems={view.problems}>
-          {view.notApp.length > 0 && (
-            <div className="flex flex-col gap-1 text-xs text-foreground" data-upload-not-app="">
-              {view.wholeKit && <p className="break-words" data-upload-whole-kit="">{CHECK_WORDS.wholeKit}</p>}
-              <span>{CHECK_WORDS.notApp}</span>
-              <ul className="max-h-40 list-disc overflow-y-auto pl-5">
-                {view.notApp.map((p) => <li key={p} className="break-all">{p}</li>)}
-              </ul>
-            </div>
-          )}
-        </Problems>
-      )}
-      {view.kept.length > 0 && (
-        <div className="text-xs text-muted-foreground" data-upload-other="">
-          <span>{CHECK_WORDS.kept}</span>
-          <ul className="mt-0.5 list-disc pl-5">
-            {view.kept.map((p) => <li key={p} className="break-all">{p}</li>)}
-          </ul>
-        </div>
-      )}
-      {check.recordActions.added.length > 0 && (
-        <p className="break-words text-xs text-muted-foreground" data-upload-record="">
-          {`Studio adds ${check.recordActions.added.length === 1 ? "1 record action" : `${check.recordActions.added.length} record actions`}: ${check.recordActions.added.join(", ")}.`}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Problems({ lead, problems, children }: { lead: string; problems: string[]; children?: ReactNode }) {
-  return (
-    <div role="alert" className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2" data-upload-problems="">
-      <p className="text-sm text-destructive">{lead}</p>
-      {problems.length > 0 && (
-        <ul className="list-disc pl-5 text-xs text-foreground">
-          {problems.map((p, i) => <li key={`${i}:${p}`} className="break-words">{p}</li>)}
-        </ul>
-      )}
-      {children}
-    </div>
-  );
-}
-
-function AnswerResult({ refusal, onOpen }: { refusal: UploadRefusal; onOpen: (id: string) => void }) {
-  if (refusal.kind === "problems") {
-    return <Problems lead={refusal.message} problems={refusal.problems.map(problemLine)} />;
-  }
-  return (
-    <div role="alert" className="flex flex-col gap-1 text-sm text-destructive" data-upload-answer={refusal.kind}>
-      <p className="break-words">{refusal.message}</p>
-      {refusal.kind === "package-exists" && refusal.packageId && (
-        <div>
-          <Button variant="secondary" size="sm" onClick={() => onOpen(refusal.packageId!)}>Open the draft that you have</Button>
         </div>
       )}
     </div>
