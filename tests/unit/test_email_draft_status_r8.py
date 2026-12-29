@@ -205,3 +205,38 @@ async def test_a_draft_does_not_void_the_status_of_a_sent_reply(
             box, thread, "My reply", "Re: s", labels=False)
     want = "NEEDS_REPLY" if newer == "mail" else "AWAITING"
     assert _row(db, box, thread).status == want
+
+
+async def test_a_discarded_draft_costs_one_ask_after_a_sent_mail(db, monkeypatch) -> None:
+    """The sent copy is the newest mail, and a draft of later was discarded.
+    The backfill asks once and writes. A void write would leave the thread
+    selected, and each cycle would pay for the ask again."""
+    from gateway.routes.email.automation import replyzero
+
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread = f"t-{uuid.uuid4().hex[:8]}"
+    ask = _mail(db, box, thread, days_ago=2)
+    _status_row(db, box, thread, "NEEDS_REPLY", ask, reason="Asks", days_ago=2)
+    sent = _mail(db, box, thread, days_ago=1, folder="sent")
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_rules (account_id, name, enabled, created_at, "
+            "organization_id) VALUES (CAST(:a AS uuid), 'r', true, "
+            "now() - interval '9 days', CAST(:o AS uuid))"), {"a": box, "o": db.org_b})
+    asks: list[int] = []
+
+    async def _says_awaiting(*_a, **_kw):
+        asks.append(1)
+        return "AWAITING_REPLY", True
+
+    async def _no_labels(*_a, **_kw):
+        return False
+
+    monkeypatch.setattr(replyzero, "_llm_determine_thread_status", _says_awaiting)
+    monkeypatch.setattr("gateway.routes.email.automation.rules.auto_run_on", _no_labels)
+    async with _as_member(db, db.org_b):
+        _trash(db, await _save_draft(box, thread))
+        for _ in range(3):
+            await replyzero._maybe_classify_threads(box)
+    row = _row(db, box, thread)
+    assert (row.status, row.mid, len(asks)) == ("AWAITING", sent, 1)
