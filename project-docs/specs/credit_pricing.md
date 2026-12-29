@@ -487,9 +487,11 @@ charge at settle time.
    reservation and never a charge.
 
 **Changed 2026-12-29 (task 7139).** `prompt_size.py` owns the estimate of item 3.
-It counts a picture as 5,000 tokens and not as text. It counts the tool schemas
-too. The hold uses the same floor as `decide_spend`: a trial stops at 0, and a
-paying organization stops at -100. Its 402 has the reason `insufficient_credits`
+It counts a picture as 5,000 tokens and not as text. A PDF counts by its size,
+also inside an `image_url` part. It counts the tool schemas, the earlier
+reasoning and the answer schema too. The hold uses the tier and the task that the
+call bills, so a picture question on a chat model has a hold. The hold uses the same floor as `decide_spend`: a trial stops at 0, and each
+other organization that may use AI stops at -100, `past_due` too. Its 402 has the reason `insufficient_credits`
 and the `top_up` body, so the meter writes a refusal row. Fence:
 `test_customer_console_router.py::TestTheHoldRefusalIsTheSameWall`.
 

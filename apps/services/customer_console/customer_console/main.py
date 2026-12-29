@@ -12218,6 +12218,7 @@ def _place_call_hold(
     messages: list[Any],
     max_tokens: int | None,
     tools: list[Any] | None = None,
+    response_format: Any = None,
     completions: int = 1,
     is_trial: bool = True,
 ) -> HTTPException | None:
@@ -12249,7 +12250,7 @@ def _place_call_hold(
 
     estimate = estimate_hold(
         card,
-        prompt_tokens=estimate_prompt_tokens(messages, tools),
+        prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
         # ⚠️ No `max_tokens` means the provider's own ceiling, which we cannot
         # see from here. `MAX_OUTPUT_FOR_HOLD` stands in for it — a number
         # chosen to be larger than any real completion rather than accurate.
@@ -13381,11 +13382,14 @@ def _preflight_gates(
             conn,
             org_id=org_id,
             request_id=request_id,
-            tier=req.model,
-            task=req.task,
+            # The pair that the call BILLS. A picture question can bill the chat
+            # price of its tier, and (tier, vision) then has no price at all.
+            tier=chain[0].tier if chain else req.model,
+            task=chain[0].task if chain else req.task,
             messages=req.messages,
             max_tokens=req.max_tokens,
             tools=req.tools,
+            response_format=req.response_format,
             completions=req.n or 1,
             is_trial=(caller.organization_status == "trial"),
         )
