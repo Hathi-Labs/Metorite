@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import real from "./__fixtures__/appShare.json";
 import { parseAudience, personHits } from "./appAccessModel";
 import {
-  type Card, type CardPerson, approvalWords, archivedWords, blockOf, cardFacts, cardNotes, cardTitle, endsWords, parseCheck, personName, personWords, removedWords,
+  CORE_CARD_LINE, READS_APPS_LINE, type Card, type CardPerson, approvalWords, archivedWords, blockOf, cardFacts, cardNotes, cardTitle, endsWords, parseCheck, personName, personWords, removedWords,
   buttonShows, mayShareApp, rolesKnown, shareHits, sharedAlready, sharedWords, showsRolesTab,
 } from "./appShareModel";
 import { NO_ACCESS } from "../access";
@@ -39,6 +39,17 @@ describe("a card of a share", () => {
       "This person can look at the app. Only you can add, change or delete its records."]);
     expect(say(card("shareRole"), null)).toEqual(["This person does not have the app now. Your share gives it."]);
     for (const key of ["shareNew", "shareRole", "noStudio", "teamFront"] as const) expect(say(card(key), false).join(" ")).not.toMatch(/role/i);
+  });
+  it("an app where no role changes a record: the card asks for no role to change one", () => {
+    const body = (over: object, one: object) => parseCheck({ ...real.shareRole.body, ...over, asked: [{ ...real.shareRole.body.asked[0], people: [{ ...real.shareRole.body.people[0], ...one }] }] }, "share")!;
+    const core = body({ reads_apps: true }, { core: true, can_save: false });
+    expect(say(core)).toContain(CORE_CARD_LINE);
+    expect(say(core).join(" ")).not.toContain("this person cannot add, change or delete records");
+    expect(cardNotes(core)).toContain(READS_APPS_LINE);
+    expect(say(body({}, { core: true, roles: [], can_save: false })).join(" ")).toContain("so some records can stay hidden");
+    // An older gateway sends neither key.
+    expect(say(card("shareRole"))).not.toContain(CORE_CARD_LINE);
+    expect(cardNotes(card("shareRole"))).not.toContain(READS_APPS_LINE);
   });
   it("a role that the person gets, with each right", () => {
     const with_ = (canSave: boolean, canDelete: boolean) => say(person(card("shareRole"), { roles: ["manager", "site_crew"], canSave, canDelete }))[1];
@@ -122,7 +133,7 @@ describe("a card of a removal", () => {
 });
 
 describe("reading an answer", () => {
-  it("nobody gives a card with no person", () => expect(card("nobody")).toEqual({ act: "share", version: 1, paused: false, hash: null, person: null }));
+  it("nobody gives a card with no person", () => expect(card("nobody")).toEqual({ act: "share", version: 1, paused: false, hash: null, readsApps: false, person: null }));
   it("a paused answer with a fact that nobody can know gives no card", () => {
     const p = real.paused.body;
     for (const over of [{ roles: [] }, { can_save: false }, { can_delete: false }]) {

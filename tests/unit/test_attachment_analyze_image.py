@@ -608,7 +608,8 @@ def test_it_is_a_core_tool_that_two_agents_opt_out_of() -> None:
     assert TOOL_ANNOTATIONS["analyze_image"]["read_only"] is True
     assert TOOL_ANNOTATIONS["analyze_image"]["open_world"] is False
     assert "analyze_image" in WITHHELD_TOOLS
-    assert WHATSAPP_FORMS["analyze_image"] == "none: media is WAC-5"
+    # FILES-5a: a run of an org with files gets it back (test_wac_files.py).
+    assert "WHATSAPP_BOT_FILES_ORGS" in WHATSAPP_FORMS["analyze_image"]
     for agent in ("agent-email-assistant", "agent-worker"):
         cfg = json.loads((REPO / "apps/agents" / agent / "config.json").read_text(encoding="utf-8"))
         assert "analyze_image" in cfg["floor_opt_out"], agent

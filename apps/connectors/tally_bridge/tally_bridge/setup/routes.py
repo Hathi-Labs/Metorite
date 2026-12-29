@@ -368,6 +368,7 @@ class _SetupApi:
             proxy_set=diagnostics.proxy_in_use(os.environ),
             log_lines=diagnostics.ring_lines(),
             company_names=names,
+            link_url=s.link_url,
         )
         return Response(block, media_type="text/plain; charset=utf-8", headers=SECURITY_HEADERS)
 

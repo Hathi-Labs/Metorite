@@ -144,6 +144,8 @@ OWNER_FILES: dict[str, str] = {
 #: It reads three booleans of the member's own channels and answers fixed words
 #: with the name of the rule. ``_rule_acts`` gained one fixed phrase, which
 #: ``delete_rule`` and ``install_default_rules`` reach. So each stays ``False``.
+#: Task 7046 (2026-12-29): the shared mailbox sentence now also answers for
+#: WhatsApp. The words are the same fixed words, so ``create_rule`` stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -155,7 +157,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "ecd9b6243c2973d5c519d6f8764de26cea79a5a489cb0afd5744fc03374a5c80",
+            "91ff077e920369490f6f71b3cff70483bc2a7f70fa2e586e0d170f07437572ec",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
@@ -189,7 +191,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "f09f85e0e5175ecbd71ef658277a9cf3ee23d607b06f9ef0fc58658daea4e031",
+            "eca5ad714a29902dcb11e2adcc9d83753574c16c6f80a986c272d4fb47c92562",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
