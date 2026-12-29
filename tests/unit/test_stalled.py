@@ -6,6 +6,7 @@ A fake runner serves git, gh and claude, and a fake writer takes the comment.
 import datetime as dt
 import importlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -91,9 +92,53 @@ def test_an_unread_source_is_a_row_and_never_silence(st):
     assert [r.kind for r in st.run_rows(None, [], "m", NOW)] == ["not read"]
     assert [r.kind for r in st.run_rows([], None, "m", NOW)] == ["not read"]
     assert [r.kind for r in st.pr_rows(f, True)] == ["not read"]
-    assert [r.kind for r in st.tree_rows(f, no_prs(st))] == ["not read"]
+    assert [(r.kind, r.target) for r in st.tree_rows(f, no_prs(st))] == [("not read", "the worktrees")]
     assert [r.kind for r in st.branch_rows(f)] == ["not read"]
     assert [r.kind for r in st.local_rows(f, no_prs(st))] == ["not read"]
+
+
+def test_a_failed_git_log_is_never_no_commits(st, monkeypatch):
+    f = finder(st, lambda argv, *a, **k: (124, "") if "log" in argv else (0, f"lost s1 {int(NOW - 9 * D)} me\n"))
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/a", "head": "s1"}])
+    monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 0, "unpushed": 1, "idle": 9 * D})
+    assert [r.target for r in st.local_rows(f, no_prs(st))] == ["the local branches"]
+    assert [r.target for r in st.tree_rows(f, no_prs(st))] == ["the commits of the worktrees"]
+
+
+@pytest.mark.parametrize(("source", "kinds"), [
+    ("the task holds", {"lane", "hold"}), ("the sessions", {"lane", "hold"}), ("the open PRs", {"PR"}),
+    ("the worktrees", {"files", "commits"}), ("the commits of the worktrees", {"commits"}),
+    ("the branches", {"commits"}), ("the local branches", {"commits"}),
+])
+def test_the_rows_of_an_unread_source_stay_known(st, source, kinds):
+    old = st.keys_of([st.Row(k, "x", "y", "continue") for k in st.KINDS if k != "not read"], {})
+    kept = st.keys_of([st.Row("not read", source, "y", "continue")], old)["keys"]
+    assert {k[0] for k in kept} == kinds
+
+
+def test_the_commits_of_real_worktrees_and_branches(st, tmp_path):
+    """Real git, because a fake agrees with each flag. Only work that no remote and no PR has shows."""
+    repo = tmp_path / "repo"
+
+    def git(*argv, cwd=repo):
+        who = ["-c", "user.name=me", "-c", "user.email=me@x", "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", *who, *argv], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "--bare", "origin.git", cwd=tmp_path)
+    git("clone", "-q", "origin.git", "repo", cwd=tmp_path)
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("push", "-q", "origin", "HEAD:refs/heads/main")
+    for name in ("lost", "pushed", "in-pr"):
+        git("worktree", "add", "-q", "-b", name, f"../wt-{name}")
+        git("commit", "-q", "--allow-empty", "-m", name, cwd=tmp_path / f"wt-{name}")
+        git("branch", f"b-{name}", name)
+    git("push", "-q", "origin", "pushed")
+    head = git("rev-parse", "in-pr")
+    prs = st.sweep.PRs({"other": [st.sweep.PR(1, "MERGED", "other", head, "main", 0.0, "me"),
+                                  st.sweep.PR(2, "MERGED", "other", "0" * 39 + "1", "main", 0.0, "me")]}, set())
+    f = st.idle_work.Finder(now=st.time.time() + 9 * D, machine="m", person=True, repo=repo)
+    assert [(r.kind, r.target) for r in st.tree_rows(f, prs)] == [("commits", "wt-lost")]
+    assert [(r.kind, r.target) for r in st.local_rows(f, prs)] == [("commits", "b-lost")]
 
 
 def test_a_failed_git_read_of_one_branch_or_tree_is_a_row(st, monkeypatch, tmp_path):
@@ -135,7 +180,7 @@ def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch, t
             return 0, "".join(f"{n} {s} {int(NOW - d * D)} {a}\n" for n, (s, d, a) in refs.items())
         assert "--ignore-missing" in argv
         out = {"s6"}.union(*(holds[a] for a in argv if a in holds))
-        return 0, "\n".join(f"{s} {'p1 s6' if s in ('s4', 's8') else 'p1'}" for s, _, _ in refs.values() if s not in out)
+        return 0, "\n".join(f"{s} {'s9 s1' if s == 's4' else 'p1 p2' if s == 's8' else 'p1'}" for s, _, _ in refs.values() if s not in out)
 
     f = finder(st, runner)
     monkeypatch.setattr(st, "HEADS", 1)  # more than one git call
@@ -144,8 +189,9 @@ def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch, t
     head = lambda name, sha: st.sweep.PR(1, "MERGED", name, sha, "main", 0.0, "me")  # noqa: E731
     prs = st.sweep.PRs({"x": [head("x", "h1")], "y": [head("y", "h2")], "after": [head("after", "s0")]}, set())
     assert [(r.target, r.step) for r in st.local_rows(f, prs)] == [
-        ("lost", "continue"), ("gone-tree", "continue"), ("after", "continue"), ("old", "ask the owner")]
-    assert ["merge commits" in r.why for r in st.local_rows(f, prs)] == [False, False, True, True]
+        ("lost", "continue"), ("after", "continue"), ("gone-tree", "continue"), ("old", "ask the owner")]
+    assert ["merge commits" in r.why for r in st.local_rows(f, prs)] == [False, False, False, True]
+    assert "its PR does not have" in st.local_rows(f, prs)[1].why
     assert [r.kind for r in st.local_rows(f, None)] == ["not read"]
 
 
@@ -153,13 +199,14 @@ def test_a_worktree_whose_commits_a_pr_holds_does_not_show(st, monkeypatch):
     """The usual worktree after a squash merge: no remote has its commits, and the PR has them."""
     def runner(argv, *_a, **_k):
         assert argv.index("t1") < argv.index("--not") < argv.index("h1")
-        return 0, "t2 c1\nc1 base\nt3 base x\n"
+        return 0, "t2 c1\nc1 base\nt0 base x\nt3 c1 base\n"
 
     f = finder(st, runner)
-    monkeypatch.setattr(f, "worktrees", lambda: [{"path": f"/w/{h}", "head": h} for h in ("t1", "t3", "t2")])
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": f"/w/{h}", "head": h} for h in ("t1", "t3", "t2", "t0")])
     monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 0, "unpushed": 5, "idle": 9 * D})
     prs = st.sweep.PRs({"x": [st.sweep.PR(1, "MERGED", "x", "h1", "main", 0.0, "me")]}, set())
-    assert [(r.target, r.why[:9]) for r in st.tree_rows(f, prs)] == [("t2", "2 commits"), ("t3", "1 merge c")]
+    assert [(r.target, r.why[:9]) for r in st.tree_rows(f, prs)] == [
+        ("t2", "2 commits"), ("t3", "2 commits"), ("t0", "1 merge c")]
     rows = st.tree_rows(f, None)
     assert [(r.kind, r.target) for r in rows] == [("not read", "the commits of the worktrees")]
     assert rows[0].target in st.HIDES
