@@ -7384,7 +7384,7 @@ that "the UI looks poor". The card drew a full form for each task. On
    model gives, and `_card_rows` passes it to the card. No POST, no preview
    and no confirm card reads it.
 3. **The confirmation card stays.** ⚠️ *Amended by D285 (2026-12-29): when
-   EM-5 builds, the plan card is the one consent (`project_management_app.md`
+   EM-5 builds, the plan card is the one consent for a project that exists (`project_management_app.md`
    §13.10.7).* "Create 7 tasks" sends the plan. The one
    approval that follows creates all the ticked tasks (§26.2).
 

@@ -10051,7 +10051,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 **The write.** `POST /projects/plan/apply` makes epics with their checks and tasks, and it adds tasks to an epic that exists. After EM-6 it also makes or fills one milestone. The New epic dialog, the New milestone dialog and the card of Mira all call it.
 
 1. **All or nothing.** The door first reserves the task numbers in a short transaction, as `templates.py::_reserve` does (§14.8). Then one transaction holds all other writes. An error leaves no half plan, and only a gap in the numbers. The door does not copy the three-step fill of §14.8.
-2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A new table, `pm_plan_applies`, holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made or moved, with its version, its old parent and its old milestone. It also names a milestone and each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
+2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A refused call, such as `needs_access`, claims no key and reserves no number. A new table, `pm_plan_applies`, holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made, moved or linked, with its version, its old parent and its old milestone. It also names a milestone and each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
 3. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves under the epic only if it sits at the top level and is not an epic.
 4. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
 5. **One project for an epic.** The epic and its tasks sit in the project of the call. An old task of another project is refused in words. A milestone link is wider, by §13.10.8 rule 5.
@@ -10063,7 +10063,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
    - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
    - A plain member gets 403, and a signed agent never adds a person.
    - With the project-member flag off, the door does what a task create does today.
-   - Undo removes a membership that the call added, after it puts the tasks back.
+   - Undo removes a membership that the call added, after it puts the tasks back. It keeps the membership when rule 10 does, because the person has other work there or is now an admin.
 
 **The shape of the write.**
 
@@ -10077,7 +10077,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 The answer holds `plan_id`, the epics, the tasks made, the tasks moved and the milestone. A row with an id and a new name is refused with 422, because the door never edits old work.
 
-**A plan for a new project** stays on the path of today, with its two cards. The door needs a project that exists.
+**A plan for a new project** stays on the path of today, with its two cards. One consent card is for a project that exists. The door needs a project that exists.
 
 **The read.** `GET /projects/nodes/{id}/plan` gives the epics of the project and its sub-projects, with the outcome and the counts of each. The counts come from `rollup.py`. It gives the top-level tasks with no epic, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again.
 
@@ -10115,7 +10115,7 @@ An archived project still answers this read, because it opens read-only.
    - She never makes a milestone for one task. She gives the task a due date.
 3. **She looks first.** Before a draft, she reads the plan of the project. When an epic with the same meaning is open, she offers to add to it. When tasks for it exist, the card holds them as "already here".
 4. **The card is the plan, and it is editable.** It shows the epic, the outcome, the checks and the tasks with a person and a date. The member can change, remove and add a row before the press.
-5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them. The card still goes through `request_confirmation`, with its edit form, as the card of a new task does (`task_card.py`, EAC-1). So each write keeps the one confirm door. "Create all" calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
+5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them. The card still goes through `request_confirmation`, with its edit form, as the card of a new task does (`task_card.py`, EAC-1). So each write keeps the one confirm door. The card also carries the lines of the old confirm card: who cannot open the project, who joins it, the warnings and the capacity. Mira reads the audience before the card, so a plain member never sees an act that the door refuses. "Create all" calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
 6. **The answer is short.** "Done. Online booking has 5 tasks. Open the plan." It has a link and Undo.
 7. **A typed "yes" does not press the button** (D234).
 8. **The epic is the group.** In a plan with an epic, the card folds by epic and `phase` is refused. A plan with no epic keeps `phase` as a label of the card. A normal task still never becomes a parent to group others.
@@ -10158,7 +10158,7 @@ An archived project still answers this read, because it opens read-only.
 8. **The history.** A create, a rename, a new date, a delete and each link write one activity row, with old and new values.
 9. **The archive.** An archived project keeps its milestones and refuses a change. A done or stopped project shows them in its own Plan tab and nowhere else (task 7122, PR 5379, which adds §9.8.5a).
 
-**The words of the state.** A **piece** is an epic or a top-level task that is linked to the milestone. A piece is **finished** when its status is done or cancelled. An epic is finished only when somebody closes it, so its checks never decide the state. 
+**The words of the state.** A **piece** is an epic or a top-level task that is linked to the milestone. A piece is **finished** when its status is done or cancelled. An archived task is not a piece. An epic is finished only when somebody closes it, so its checks never decide the state. 
 
 **Open tasks** are the open tasks with no subtasks. They sit under an open piece, or they are the piece. `rollup.py` counts the tasks of an epic in the same way, and its "done" includes cancelled tasks. An epic never counts as a task. The state also reads the work that the reader cannot see, and the line counts it without a name.
 
@@ -10212,7 +10212,7 @@ The line names at most one task and counts the rest. A hidden task gives no name
 | D199.3: milestones stay inside the Plan-driven preset | They are a block for each project. The Plan-driven style switches it on, and the first milestone of any project does too. The roadmap still adds no object |
 | §13.1: "No style adds a table of its own" | It stands. The milestone is core, and no style owns it |
 | D168.3: the finish line is a task with the tag `Milestone` | The finish becomes a milestone record. The buffer stays a task. `set_chain` is not built, so no data moves |
-| §27.3 rule 3 of `projects_ai_chat.md`: the confirmation card stays | The plan card is the one consent, when EM-5 builds |
+| §27.3 rule 3 of `projects_ai_chat.md`: the confirmation card stays | The plan card is the one consent for a project that exists, when EM-5 builds |
 | "No phases" (owner, 2026-09-24) in §13 of `projects_ai_chat.md`, and step 3 of the plan rules in `agent-projects/instructions.md` | A phase still makes no parent task. An epic may hold tasks, by D285. EM-5 changes the instructions |
 | §29.2 of `projects_ai_chat.md`: `propose_plan` refuses a project that exists | `into_project_id` allows it |
 | §3.8 step 1 of `project_planning.md`: three questions at most | Two at most, when Mira sets up an epic or a milestone |
