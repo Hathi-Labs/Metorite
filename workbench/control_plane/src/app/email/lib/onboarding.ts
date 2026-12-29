@@ -747,7 +747,7 @@ export async function installRecommendedRules(api: RulesStepApi, accountId: stri
  */
 export async function setDraftReplies(api: RulesStepApi, accountId: string, on: boolean): Promise<void> {
   const current = await api.getAssistantSettings(accountId);
-  await api.saveAssistantSettings({ ...current, draft_replies: on });
+  await api.saveAssistantSettings({ ...current, draft_replies: on, changed: ["draft_replies"] });
 }
 
 /**
