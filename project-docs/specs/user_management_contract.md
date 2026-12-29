@@ -213,6 +213,10 @@ gets you one person's data, a tenant you can spoof gets you a whole company's.
 `saas_multitenancy.md` §7 item 2 **rejects it by name** so a future reader does
 not implement the research.
 
+One exception, approved by the owner on 2026-12-27: the Console door for a join by
+domain. The box of the company vouches for the person there. `customer_console.md`
+"The join by domain" holds its limits.
+
 Two corollaries an implementer must not shave:
 
 - **A background job carries its tenant on its job record** and refuses to run
