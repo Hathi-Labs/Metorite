@@ -460,7 +460,7 @@ def test_a_person_whom_the_first_write_switched_off_adds_nobody(client, person, 
     with eng.begin() as conn:
         late = conn.execute(text("SELECT count(*) FROM operator WHERE email = 'late@staff.example'"))
         assert late.scalar_one() == (1 if added.status_code == 200 else 0)
-    assert added.status_code in (200, 403)
+    assert added.status_code in (200, 401)
     assert b_adds().status_code == 401
 
 
@@ -483,14 +483,16 @@ def _while_it_waits(eng, act: Callable[[], object], change: Callable[..., object
         return late.result(timeout=HANG_S)
 
 
-@pytest.mark.parametrize("change", ["role = 'viewer'", "status = 'deactivated'"])
-def test_the_writer_is_read_again_after_the_lock(client, eng, person, add, change):
-    """The deterministic half: the role or the access goes away while the add waits."""
+@pytest.mark.parametrize(("change", "status"), [
+    ("role = 'viewer'", 403), ("status = 'deactivated'", 401)])
+def test_the_writer_is_read_again_after_the_lock(client, eng, person, add, change, status):
+    """The deterministic half: the role or the access goes away while the add waits.
+    A person who is not active has no session, so that answer is the 401 of the door."""
     a = person("admin")
     person("admin")
     r = _while_it_waits(eng, lambda: add(a, "admin"), lambda conn: conn.execute(
         text(f"UPDATE operator SET {change} WHERE id = CAST(:i AS UUID)"), {"i": a.id}))
-    assert r.status_code == 403
+    assert r.status_code == status
     assert _rows(eng, "operator.add") == []
 
 

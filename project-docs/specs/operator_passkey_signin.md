@@ -11,6 +11,10 @@ slice, so read the task and not this line.
 **OPC-PK-2a-i: BUILT, 2026-12-29** (task 7029, branch `opc-pk-2a1-7029`). It is
 dark. Routes 3 to 6 and migration 053 exist, and no page calls them yet.
 
+**OPC-PK-2a-ii: BUILT, 2026-12-29** (task 7029, branch `opc-pk-2a2-7029`). It is
+dark too. Routes 7 to 9 and the rescue act exist. A deactivation and a
+reactivation remove each passkey, also with the setting off. It needs no migration.
+
 **OPC-PK-2b-i: BUILT, 2026-12-29** (task 7081, branch `oppasskey`). It is dark.
 The sign-in pages call routes 1 to 6. The Account list and the reset are
 OPC-PK-2b-ii (§14).
@@ -339,17 +343,15 @@ It takes the lock on the staff row first, as the reset does.
 code row with the hash of that address, also a row with no person id. So a
 code of the bootstrap, or of the time before the row, does not stay live.
 
-**A reactivation ends each session of the person.** Pull request 5319, of
-another lane, builds it. A change to `active`, from a row that is not
-active, ends all sessions. This plan keeps the same rule for the codes, the
-tickets, the flows and the challenges of the person.
+**A reactivation runs steps 1, 2 and 4 again, and opens a new window.** So a
+call in flight at the deactivation leaves nothing. A row of before OPC-PK-2a-ii
+can hold a live passkey, and it goes too. OPC-PK-2a-ii builds it. Pull request
+5326, of another lane, ends the sessions at the same place. The one that merges
+second keeps one call.
 
-**An open point: who holds the address now (question P-18).** A reactivation
-gives the old role to the person who holds the address now.
-
-- **The default, until Ishaan answers.** A reactivation resets no passkey, and the dialog says "Only for the same person".
-- **The other choice.** A reactivation also resets the passkeys.
-- **What the default means today.** Step 2 above removes each passkey at the deactivation. So the row has none at a reactivation. The person uses a code in the new window, and that code goes to the holder of the address.
+**The person starts again with a code and a new passkey (P-18, settled for the build).** The
+code goes to the person who holds the address now, and that person gets the old
+role. So the dialog of a reactivation says "Only for the same person".
 
 ### 3.7 The emergency way in
 
@@ -411,10 +413,13 @@ or incomplete setting, each one answers 503 (§5).
 | 6 | 401 `not accepted` | An unknown passkey, a removed passkey, an inactive person, a refused answer, an old or used challenge, a user handle that is not the person's |
 | 8 | 409 | The passkey is the last one of the person |
 | 8 | 404 | The passkey is not of this person |
+| 8 | 401 `not accepted` | The session is older than 10 minutes, and it stays good for each other route. The same answer comes when the session ended during the wait |
 | 9 | 409 | The row is the admin's own row, or the row is not `active` |
 | 9 | 404 | No row has that id |
-| 9 | 400 | The reason is blank |
+| 9 | 400 | The reason is blank, or the JSON object has no `reason` |
+| 9 | 422 | No body, a body that is not a JSON object, a body over the size limit, or a reason that is no text or is over 500 characters |
 | 9 | 403 | The role does not permit a staff write |
+| 9, and each staff write | 401 `Unauthorized` | The session of the caller ended while the call waited for the staff list |
 
 **One body for each refusal of routes 2, 4 and 6.** The body never says which
 check failed. The log and the record say it (§7).
@@ -485,9 +490,10 @@ Google or Supabase stays refused. The tests are PK
 ### 4.3 The role of route 9
 
 Route 9 is a staff write. It takes the role that a staff write takes on that
-box. In the code of today that role is `admin`. `super_admin` and
-`OPERATOR_SUPER_ADMIN` are a plan, not code: OPC-ID-9a (task 7017) builds
-them in another lane. The slice that merges second takes the other's rule.
+box. That role is `admin`. With `OPERATOR_SUPER_ADMIN` on, it is `super_admin`,
+and the shared key resets nobody (task 7017). With the flag off, only a super
+admin or the shared key resets the row of a super admin. The guard of the last admin does not
+apply: a reset changes no role and no status.
 
 Route 9 gets a row in `MATRIX` of `CC/operator_roles.py`, because the door refuses
 a route with no row. Routes 7 and 8 take each role, because they touch only
@@ -1227,7 +1233,7 @@ each page. OPC-PK-2b uses the shared parts of `OC/app/ui` and adds no colour.
 | The code step | One field for the address. Then one field for 6 digits. One line: "If this address is on the staff list, a code is on its way." **I have a code** opens the second field with no new send, because a phone can reload the page |
 | The passkey step | One main button: **Set up a passkey**. One line that says why, with the address of the account |
 | Account | The list of the person's passkeys: label, made, last used. Add, and Remove |
-| Team, Staff | On each row: the count of passkeys, or "Set-up open until ...". One act: Reset, with a reason. `has_signed_in` is also true for a person with a live passkey: `operator_list` reads it |
+| Team, Staff | On each row: the count of passkeys, or "Set-up open until ...". One act: Reset, with a reason. The words come from `passkeys` and `setup_open_until` of `GET /operators` (line 117). `has_signed_in` is also true for a person with a live passkey |
 
 **Check each page** in light and dark, in both brands, and at a phone width
 of 390. The skill `visual-review` holds the steps. Post the captures on the
@@ -1404,18 +1410,20 @@ walk on `operator.aroh.si`: Ishaan signs in with a passkey, and Activity shows
 his name. The demo needs the flip, and the flip needs Ishaan's yes.
 
 **Three slices were too big for one pull request, so this plan narrows them.**
-OPC-PK-1 has 2 parts. OPC-PK-2 has 5 parts: the first audit cut OPC-PK-2a in
-two, and the second audit moved the Caddy line to OPC-PK-2d. OPC-PK-3 has 2
-parts. So the plan has 10 slices.
+OPC-PK-1 has 2 parts. OPC-PK-2 has 6 parts: 2a-i, 2a-ii, 2b-i, 2b-ii, 2c and 2d.
+The second audit moved the Caddy line to OPC-PK-2d. OPC-PK-3 has 2 parts, and
+OPC-PK-4 is one. So the plan has 11 slices.
+
+"OPC-PK-2b" alone means 2b-i and 2b-ii.
 
 | Slice | Task | Scope | Files | Migration | Flag | Tests | Tier | Needs |
 |---|---|---|---|---|---|---|---|---|
 | **OPC-PK-1a** | 7028 | The rules seam, and the mail sender. No route. **Not dark:** `email_otp.py` is live | `packages/acb_common/acb_common/otp_rules.py` (new), `packages/acb_auth/acb_auth/email_otp.py`, `CC/operator_mail.py` (new), `packages/AGENTS.md` (lines 202 and 203), `tests/fences.json` | None | None | SEAM, MAIL, and 3 live suites: `tests/unit/test_email_otp_token.py`, `tests/unit/test_auth_sql_asyncpg.py`, `tests/unit/test_signin_landing_structure.py`. And 3 fences: `tests/unit/test_db_engine_seam.py`, `tests/unit/test_console_dependency_boundary.py`, `tests/unit/test_operator_record_source.py` | HIGH (auth, live) | Nothing |
 | **OPC-PK-1b** | 7028 | The setting, the code store, routes 1 and 2, the flow id, the set-up ticket, the window, the limits, the bootstrap for this mode, the 409 on an empty list, the 403 of the old route, the records, the removal of old rows. The PATCH rules for what exists in this slice: the row lock, the closed window, the used codes and tickets, the window of a reactivation | `CC/operator_code.py` (new), `CC/operator_passkey_config.py` (new), `CC/operators.py`, `CC/main.py`, `CC/store.py`, `CC/keys.py`, `CC/audit.py`, `CC/operator_rescue.py` | A (§6.1) | `OPERATOR_PASSKEY_SIGNIN`, off | CODE, SET, PATHS, and the Console half of SEAM | HIGH (identity, a migration) | OPC-PK-1a |
 | **OPC-PK-2a-i** | 7029 | The passkey: routes 3 to 6, the session columns, the refusal of a session of before the flip, the fresh session rule of routes 3 and 4, the limit of 5 passkeys | `CC/operator_passkey.py` (new), `CC/main.py`, `CC/store.py`, `CC/auth.py`, `CC/audit.py`, `apps/services/customer_console/pyproject.toml`, `uv.lock` | B (§6.2) | The same | PK, for routes 3 to 6 | HIGH (identity, a migration, a new package) | OPC-PK-1b |
-| **OPC-PK-2a-ii** | 7029 | Routes 7 to 9, the rescue act, and the passkeys and challenges in the PATCH statements that OPC-PK-1b built for a deactivation and a reactivation, "signed in" on the Staff list. A reactivation ends the codes, tickets, flows and challenges, as pull request 5319 ends the sessions. Its dialog says "Only for the same person" (P-18). **It merges before any flip** | `CC/operator_passkey.py`, `CC/main.py`, `CC/store.py`, `CC/operator_roles.py`, `CC/operator_rescue.py` | None | The same | PK, for routes 7 to 9, and `tests/unit/test_operator_matrix_coverage.py` | HIGH (identity, a staff write) | OPC-PK-2a-i |
+| **OPC-PK-2a-ii** | 7029 | Routes 7 to 9, the rescue act, and the passkeys and challenges in the PATCH statements that OPC-PK-1b built for a deactivation and a reactivation, "signed in" on the Staff list. A reactivation ends the sessions, the passkeys, the codes, the tickets and the challenges (§3.6). **It merges before any flip** | `CC/operator_passkey.py`, `CC/main.py`, `CC/store.py`, `CC/operator_roles.py`, `CC/operator_rescue.py` | None | The same | PK, for routes 7 to 9, and `tests/unit/test_operator_matrix_coverage.py` | HIGH (identity, a staff write) | OPC-PK-2a-i |
 | **OPC-PK-2b-i** | 7081 | The sign-in pages of §12, the app routes for routes 1 to 6 (§4.4), the cookies, the client address header, the Activity words, and the console on the local stack with a mail sink. The app never sends `X-Forwarded-For` to the Console: uvicorn trusts loopback, and would replace the peer with that value. The sign-in pages send a header that forbids each frame | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/lib/passkeySignin.ts` (new), `OC/lib/webauthn.ts` (new), `OC/lib/signinPost.ts` (new), `OC/proxy.ts` (new), `OC/lib/console.ts`, `OC/lib/activityWords.ts`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_operator_stack.py` (new) | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-i |
-| **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, and the app routes for routes 7 to 9 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
+| **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, the dialog of a reactivation (line 113), and the app routes for routes 7 to 9 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
 | **OPC-PK-2c** | 7029 | The names of §5 in the deploy config of both boxes, the 3 lock-out checks, the secret list | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_signin_settings.py`, with new cases | HIGH (the deploy path) | OPC-PK-2a-ii |
 | **OPC-PK-2d** | Not made | `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_caddy_auth_gate.py`, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Vijay's `CADDY-AUTH-APPROVED` line. The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
@@ -1438,8 +1446,8 @@ parts. So the plan has 10 slices.
 | OPC-PK-4 | AGENT-SAFE for the docs. OWNER-GATE for the host and the flip | The docs change no behaviour | Writes the docs. Asks Ishaan for the host and the flip |
 
 **Sizes.** Small: OPC-PK-1a, OPC-PK-2d, and OPC-PK-4 plus its walk. Medium:
-OPC-PK-2a-i, OPC-PK-2a-ii, OPC-PK-2c and OPC-PK-3a. Large: OPC-PK-1b and
-OPC-PK-2b-i.
+OPC-PK-2a-i, OPC-PK-2a-ii, OPC-PK-2b-ii, OPC-PK-2c and OPC-PK-3a. Large:
+OPC-PK-1b and OPC-PK-2b-i.
 
 **Task numbers.** OPC-PK-1a and OPC-PK-1b share task 7028. OPC-PK-2a-i to
 OPC-PK-2c share task 7029, but OPC-PK-2b has task 7081. The orchestrator can give a part its own task.
@@ -1548,19 +1556,19 @@ More, from the second audit:
 38. A session older than 10 minutes removes no passkey. The rule for an add is line 87, in OPC-PK-2a-i.
 39. A change to `suspended` or `deactivated` also removes each passkey and consumes each challenge. It adds them to the statements of line 82.
 40. Only a change from not active to active opens the window of a reactivation.
-112. A reactivation ends each session, and consumes each code, ticket, flow and challenge of the person.
-113. The dialog of a reactivation says "Only for the same person", until Ishaan answers P-18.
+112. A reactivation ends each session, removes each passkey, and consumes each code, ticket and challenge of the person.
 41. Routes 7, 8 and 9 have rows in `MATRIX`, and `tests/unit/test_operator_matrix_coverage.py` passes.
 42. The rescue script resets the passkeys of one person, and writes a `breakglass` record.
 43. The Staff list shows a person with a live passkey as signed in.
+117. With the setting on, each row of `GET /operators` has `passkeys`, a count, and `setup_open_until`, the end of an open window. With it off, or with a word that nobody knows, the row has neither. PK: `test_the_staff_list_shows_the_passkeys_and_the_open_window`.
 
 More, from the second audit:
 
 90. Routes 7 and 8 answer 409 to the shared key.
 
-**OPC-PK-2b**
+**OPC-PK-2b-i and OPC-PK-2b-ii**
 
-Lines 44b and 51b are OPC-PK-2b-ii. Each other line is OPC-PK-2b-i.
+Lines 44b, 51b and 113 are OPC-PK-2b-ii. Each other line is OPC-PK-2b-i.
 
 44a. A browser with a virtual authenticator starts an empty list with the bootstrap address, and adds a person. That person does §3.2, signs out, and does §3.3.
 44b. The same browser does §3.4: a reset by an admin, then §3.2 again.
@@ -1580,6 +1588,7 @@ More, from the second audit:
 92. The walk reads the code from the mail sink, and from no log line.
 93. The app removes an `X-Operator-Client-IP` that a request brings.
 110. The app sends no `X-Forwarded-For` to the Console: APP `test_the_app_sends_no_x_forwarded_for_to_the_console`.
+113. The dialog of a reactivation says "Only for the same person" (§3.6).
 114. Each sign-in page answers with `Content-Security-Policy: frame-ancestors 'none'`, with the setting on: APP `test_the_signin_pages_forbid_a_frame`.
 
 **OPC-PK-2c**
@@ -1727,8 +1736,8 @@ task. `work_plan.md` §6, entry "WS-31 / CP-12", holds the same list.
 | 6968 | OPC-ID-1, the Google flip | **Changed.** The code is on `main`, and it stays. The Google flip on Aroh is dead: it can admit nobody. The flip is now the passkey flip of §13.2. Done-whens 5 and 7 move to §15.1 |
 | 6971 | OPC-ID-3, the shape of a record | Unchanged, and on `main`. The records of §7 use its shape |
 | 6972 | OPC-ID-4a, the money rows | Unchanged, and on `main` |
-| 6975 | OPC-ID-6, the door ticket | Unchanged. A ticket binds a `cc_sess_` session, and the session is the same |
-| 6977 | OPC-ID-7 | **Changed.** The subject check and the reset of the Google link are dead (done-whens 43 to 45). The record of a refused sign-in moves to this plan (§7). "Reactivate" and the person's IP stay (done-whens 46 and 47). Parts a, b and c are not built: they are for Google only. Part d is pull request 5319 of another lane. Part e waits for OPC-PK-1b |
+| 6975 | OPC-ID-6, the door ticket | **Changed, small.** A ticket binds an `operator_id`, and not a session. So a staff ticket from before a reset or a reactivation does not redeem: `refusal` in `CC/operator_tickets.py` compares it with `setup_opened_at` |
+| 6977 | OPC-ID-7 | **Changed.** The subject check and the reset of the Google link are dead (done-whens 43 to 45). The record of a refused sign-in moves to this plan (§7). "Reactivate" and the person's IP stay (done-whens 46 and 47). Parts a, b and c are not built: they are for Google only. Part d is pull request 5326 of another lane. Part e waits for OPC-PK-1b |
 | 6978 | OPC-ID-8, the staff secret goes | **Changed.** It comes after the passkey flip and before the super admin flag of task 7017 (§13.2). It owns the change of the fallback rule of `deploy/gcp/infra.sh`. Point 1 of its gate reads "2 admins signed in with a passkey in the last 7 days". Its way back has no Google. It needs Ishaan's yes (R-7). Its gate gets one more point: a person ran the rescue script on `aroh-prod-1` one time |
 | 7017 | OPC-ID-9a, `super_admin` | **Changed, small.** Route 9 is a staff write, so only `super_admin` calls it with that flag on. It needs the passkey flip, and not OPC-ID-1. Its flag needs the fallback off, so it comes after OPC-ID-8 (§13.2). Its staff-list lock is lock 2 of §3.4 |
 | 7018 | OPC-ID-9b, the scope | **Changed, small.** Each passkey and session row takes the class `self`. Route 9 takes the class of a staff write (§4.3) |
@@ -1766,7 +1775,7 @@ person can change one before its slice builds.
 | C-6 | Attestation `none` | No list of allowed devices exists. A synced passkey gives no attestation |
 | C-7 | At most 5 passkeys for one person | Enough for the devices of one person, and a short list to review |
 | C-8 | Only a session of at most 10 minutes adds or removes a passkey | A stolen old session cannot add a passkey of the thief |
-| C-9 | A reset and a deactivation remove each passkey. For a reactivation, see question P-18 | The person proves the address again, in a new window |
+| C-9 | A reset, a deactivation and a reactivation remove each passkey | The person proves the address again, in a new window |
 | C-10 | Route 5 takes no address, and each passkey is discoverable | The sign-in then shows nobody who is staff |
 | C-11 | The limits count each address, and a stranger's row holds a hash only | The limit then shows nobody who is staff, and the table holds no stranger's address |
 | C-12 | With the setting on, the old route answers 403 | No token of Google or Supabase goes round the passkey |
@@ -1809,7 +1818,7 @@ person can change one before its slice builds.
 | P-15 | Which DNS mode has `operator.metorite.com`: direct, or a Cloudflare proxy? With a proxy, Caddy sees Cloudflare's address | Vijay |
 | P-16 | Which DNS mode has `operator.aroh.si`, and the host of the test stack? | Ishaan |
 | P-17 | Does each owner approve the restart of Caddy on the own box, at the release that brings OPC-PK-2d? | Ishaan for Aroh. Vijay for Metorite |
-| P-18 | Does a reactivation also reset the passkeys? It gives the old role to the person who holds the address now. The default of the plan: no reset, and the dialog says "Only for the same person" (§3.6) | Ishaan |
+| P-18 | Does a reactivation also reset the passkeys? **Settled for the build, 2026-12-29:** yes (§3.6). The brief of OPC-PK-2a-ii says so, from Ishaan's rule "sessions, codes and passkeys stop at once" | Ishaan can still change it |
 
 ### 18.3 What the repo says about mail on the Aroh test stack
 

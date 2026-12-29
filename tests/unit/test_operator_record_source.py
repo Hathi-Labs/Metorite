@@ -491,11 +491,19 @@ def test_two_places_make_a_session() -> None:
         f"{path.name}:{fn.name}"
         for path in sorted(_CC.glob("*.py"))
         for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(fn, ast.FunctionDef)
+        if isinstance(fn, _FUNCTION)  # an `async def` too
         for n in ast.walk(fn)
         if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "operator_session_insert"
     ]
     assert homes == ["main.py:operator_sign_in", "operator_passkey.py:_open_session"]
+
+
+def test_the_acts_of_a_passkey_are_in_the_correct_list() -> None:
+    """Task 6973. A person adds and removes their own passkey, so those two would
+    hide the admin who last changed the row. A reset is the act of an admin."""
+    own = {"operator.passkey_added", "operator.passkey_removed"}
+    assert own <= UNSTAMPED_ACTIONS and not own & frozenset().union(*STAMP_ACTIONS.values())
+    assert "operator.passkey_reset" in STAMP_ACTIONS["operator"] - UNSTAMPED_ACTIONS
 
 
 def test_one_module_reads_the_webauthn_library() -> None:
