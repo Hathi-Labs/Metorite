@@ -366,7 +366,7 @@ the totals. The job has one try, so a Console that is down costs one call. The
 marks hold what is left, and the next hour goes on.
 
 **The time.** A whole call has 10 s, also when the Console drips bytes. No new
-call starts 30 s after the start of the run. So the calls of one job end within
+call starts 30 s after the start of the run, and no batch after 20 s. So the calls of one job end within
 40 s, the forgets included. Our own database statements add to this, and the
 worker cancels a job at 240 s.
 
@@ -401,17 +401,19 @@ is false by default.
 
 - A refused batch writes one row in `usage_push_refused` (`organization_id`, `day`,
   `told`). The row names nobody.
-- At its end the run sends `{org_slug, day, people: [], not_measured: true}`. After a
-  200 it sets `told`. If the send fails, the next run sends it again.
+- Directly after the last batch of the day the run sends `{org_slug, day, people: [], not_measured: true}`. After a
+  200 it sets `told`. If the send fails, the next run sends it before its batches. The
+  run does this also when its time ends, so the last 10 s hold no new batch.
 - The refusal holds while a mark of the day has `refused_on`. ⚠️ A 200 to a batch does
   not end it, because the Console can answer 200 and store nobody. That is so for a
   person with no membership, for our staff and for `rows: []`. The 200 also marks the
   day as measured. So each send of the day sets `told` back, and the run says again
   that the day is not measured.
 - While the row is there, no quiet run sends the report of that day.
-- With no refused mark left, the run reports the day as measured and deletes the row.
-  So a day ends its refusal when the person is accepted, dropped or purged. The row
-  goes also when the day leaves the 34 days.
+- The row goes when the Console took rows of somebody of the day and no mark of the
+  day has `refused_on`. A purge or a drop of the refused person ends no refusal: the
+  person was active, and nobody counted that. So a day with no total stays null. The
+  row goes also when the day leaves the 34 days.
 - With `not_measured` and people the Console answers 422. With no people it removes
   the mark of the day, when the day has no total. The day then reads as null.
 
@@ -426,12 +428,11 @@ the Console accepted or refused.
 - A mark holds the last content that the Console took or refused. There is none for
   a person that the Console dropped. The column `usage_push_member.dropped_on` holds
   the India day of the drop, and no address. The job tries that person again on the
-  next India day. A refused mark of that person loses `refused_on`, on each day, and
-  its digest becomes one that equals no content.
+  next India day.
 - **413 and 422 refuse the content.** The job sends the two halves of the batch, down
-  to one person, so one bad person holds back only that person. A run makes 102
+  to one person, so one bad person holds back only that person. A run makes 40
   halvings at most, with two calls each. Each day gets an equal part of what the
-  newer days left, so the bad people of one day stop no other day.
+  newer days left, and one at least, so the bad people of one day stop no other day.
 - The content that stays refused gets the India day in `usage_push_mark.refused_on`.
   The same content goes again once on each later India day, while the day is in the
   34 days. So a repair of the Console heals the days. New content goes at once.

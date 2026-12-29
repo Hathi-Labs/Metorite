@@ -16,6 +16,7 @@ import time
 import uuid
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -1407,8 +1408,7 @@ async def test_a_200_that_stores_nobody_never_makes_a_refused_day_read_0(
     w, monkeypatch, first, end,
 ) -> None:
     """Bo used the product, and the Console refuses bo. Ana is accepted on the same
-    day, and nothing of ana is stored. The day reads None until bo is accepted or
-    gone."""
+    day, and nothing of ana is stored. The day reads None until bo is accepted."""
     ana, bo = w.person(), w.person()
     real = RealConsole(w, monkeypatch, *([] if first in ("dropped", "split") else [ana]),
                        *([] if end == "dropped" else [bo]))
@@ -1444,9 +1444,10 @@ async def test_a_200_that_stores_nobody_never_makes_a_refused_day_read_0(
             w.used(bo, day, "tasks")
         for _ in range(2):
             await _tries(w, now)
-            assert real.people(day) == (1 if end == "accepted" else 0)
-            assert day in real.measured()
-        assert w.run(w.a, "SELECT day FROM usage_push_refused") == []
+            # Bo was active. With bo gone and nobody counted, 0 would be false.
+            assert real.people(day) == (1 if end == "accepted" else None)
+        kept = w.run(w.a, "SELECT day FROM usage_push_refused")
+        assert kept == ([] if end == "accepted" else [{"day": day}])
     finally:
         with real.eng.begin() as c:
             c.execute(text("DELETE FROM operator WHERE email = :e"), {"e": ana["email"].lower()})
@@ -1477,9 +1478,7 @@ async def test_the_console_keeps_the_count_of_a_day_with_a_total(w, monkeypatch)
 
 
 @_DB_GATE
-async def test_a_drop_ends_the_refusal_of_each_day_of_the_person(w) -> None:
-    """The Console drops the person on one day of a run, and the other days wait. A
-    refusal of them must not wait for ever."""
+async def test_a_drop_of_a_refused_person_keeps_the_days_open_and_loses_nothing(w) -> None:
     bo = w.member()
     days = [TODAY - timedelta(days=n) for n in range(3)]
     for day in days:
@@ -1487,30 +1486,113 @@ async def test_a_drop_ends_the_refusal_of_each_day_of_the_person(w) -> None:
     w.console.refuse = lambda _body: True
     with pytest.raises(usage_push.UsagePushFailed):
         await w.push()
-    assert w.console.measured == set()
     w.console.refuse = lambda _body: False
     w.console.members[w.slug(w.a)].clear()
     w.console.today = TODAY + timedelta(days=1)
     await w.push(now=NOW + timedelta(days=1))
-    assert {day for _s, day in w.console.measured} == {*days, w.console.today}
-    # The content is not lost: a person who is a member again is sent.
+    assert {day for _s, day in w.console.measured} == {w.console.today}
     w.console.members[w.slug(w.a)].add(bo["email"].lower())
     w.console.today = TODAY + timedelta(days=2)
     await w.push(now=NOW + timedelta(days=2))
     assert w.held(bo) == sorted(days)
+    assert {day for _s, day in w.console.measured} == {
+        *days, *(TODAY + timedelta(days=n) for n in (1, 2))}
+    assert w.run(w.a, "SELECT day FROM usage_push_refused") == []
 
 
 @_DB_GATE
-async def test_a_refusal_of_today_with_nobody_left_and_the_capture_off_gives_no_report(
-    w, monkeypatch,
-) -> None:
-    bo = w.member()
-    w.used(bo)
+@pytest.mark.parametrize("day", [TODAY, YESTERDAY])
+async def test_a_purge_of_the_one_active_person_who_was_refused_gives_no_0(w, day) -> None:
+    """Also today: no later quiet run reports the day."""
+    bo, slug = w.member(), w.slug(w.a)
+    w.used(bo, day)
     w.console.refuse = lambda _body: True
     with pytest.raises(usage_push.UsagePushFailed):
         await w.push()
     await w.purge(bo)
-    monkeypatch.setenv("USAGE_PRESENCE_ORGS", "")
-    get_settings.cache_clear()
-    assert await w.push() is True
-    assert w.console.measured == set() and w.console.reports == []
+    for _ in range(3):
+        assert await w.push() is True
+        assert (slug, day) not in w.console.measured
+    # Somebody else of the day is counted, and that ends it.
+    w.console.refuse = lambda _body: False
+    w.used(w.member(), day)
+    await w.push()
+    assert (slug, day) in w.console.measured
+    assert w.run(w.a, "SELECT day FROM usage_push_refused") == []
+
+
+def _pair(w: Box) -> tuple[dict, dict]:
+    """Two people in the order of a batch. The Console drops the first one."""
+    first, second = sorted((w.person() for _ in range(2)), key=lambda who: who["id"])
+    w.console.members[w.slug(w.a)].add(second["email"].lower())
+    return first, second
+
+
+@_DB_GATE
+@pytest.mark.parametrize("late", [21.0, 29.9])
+async def test_a_run_whose_time_ends_in_a_split_settles_the_day(w, monkeypatch, late) -> None:
+    """The first half gets a 200 that stores nobody. Then the time is over, and the
+    second half waits. An older day waits too, and gets no call."""
+    clock = [1000.0]
+    monkeypatch.setattr(usage_push, "_clock", SimpleNamespace(monotonic=lambda: clock[0]))
+    slug, (gone, bo) = w.slug(w.a), _pair(w)
+    for who in (gone, bo):
+        w.used(who)
+    w.used(bo, YESTERDAY)
+    w.console.refuse = lambda body: len(body["people"]) > 1
+
+    async def during() -> None:
+        if len(w.console.calls) == 2:
+            clock[0] += late
+
+    w.console.during = during
+    assert await w.push() is False
+    assert [len(b["people"]) for _p, b in w.console.calls] == [2, 1]
+    assert w.console.unmeasured == [(slug, TODAY.isoformat())] and w.console.measured == set()
+    await w.push()  # The next run counts bo, and the day is measured.
+    assert w.held(bo) == [YESTERDAY, TODAY]
+    assert w.console.measured == {(slug, TODAY), (slug, YESTERDAY)}
+
+
+@_DB_GATE
+async def test_an_older_split_that_ends_the_time_leaves_the_newer_day_settled(
+    w, monkeypatch,
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(usage_push, "_clock", SimpleNamespace(monotonic=lambda: clock[0]))
+    slug, (gone, bo) = w.slug(w.a), _pair(w)
+    for who in (gone, bo):
+        w.used(who)
+    w.used(bo, YESTERDAY)
+    bad = bo["email"].lower()
+    w.console.refuse = lambda body: any(p["email"] == bad for p in body["people"])
+
+    async def during() -> None:
+        if w.console.calls[-1][1]["day"] == YESTERDAY.isoformat():
+            clock[0] += 31
+
+    w.console.during = during
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 2 of 3 batches"):
+        await w.push()
+    assert w.console.unmeasured == [(slug, TODAY.isoformat()), (slug, YESTERDAY.isoformat())]
+    assert w.console.measured == set()
+
+
+@_DB_GATE
+async def test_a_call_that_fails_in_a_split_leaves_no_day_at_0_after_the_next_run(w) -> None:
+    """The second half fails in each run, so the run never comes to its end."""
+    (gone, bo) = _pair(w)
+    for who in (gone, bo):
+        w.used(who)
+
+    def refuse(body: dict) -> bool:
+        alone = [p["email"] for p in body["people"]] == [bo["email"].lower()]
+        w.console.refusal = 503 if alone else 422
+        return alone or len(body["people"]) > 1
+
+    w.console.refuse = refuse
+    for _ in range(2):
+        with pytest.raises(usage_push.UsagePushFailed, match="HTTP 503"):
+            await w.push()
+    assert w.console.measured == set()
+    assert w.console.unmeasured == [(w.slug(w.a), TODAY.isoformat())]
