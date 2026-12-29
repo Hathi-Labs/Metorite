@@ -21,9 +21,13 @@
  *    beside its field. The one local check is that the validity is a number.
  * 3. **A save sends the time of the read as `If-Match`.** A 412 means that
  *    someone else saved. It keeps what the admin typed, names what changed, and
- *    the admin picks which one stays.
+ *    the admin picks which one stays. A 412 whose stored details are what this
+ *    page sent is no conflict: the save landed, and only its answer was lost.
  * 4. **The store outlives the tab.** The page holds it, so a look at another tab
- *    keeps what the admin typed.
+ *    keeps what the admin typed, and it keeps why a save did not land.
+ * 5. **An act that drops text gives its way back** (`Step`). A step that comes
+ *    late changes nothing when the form moved on, so it never writes over newer
+ *    typing or puts old text on a newer save.
  *
  * Fence: `documentDetails.test.ts`.
  */
@@ -45,6 +49,8 @@ export interface DetailsDoc {
 /** The form holds each value as text. A premises has a key for React. */
 export interface PremisesDraft extends Premises {
   key: string;
+  /** The admin picked the state, so a new GSTIN does not move it. */
+  picked: boolean;
 }
 export interface Draft {
   company: Record<string, string>;
@@ -144,8 +150,13 @@ export interface DetailsState {
   draft: Draft;
   /** The message of each bad field, by path. A premises path has its key. */
   errors: Record<string, string>;
-  /** Why the last save did not land, until the admin acts on it. */
-  refusal: "invalid" | "conflict" | "fault" | null;
+  /**
+   * Why the last save did not land, until the admin acts on it. `blocked` is a
+   * refusal that the same save would get again, so it offers no Try again.
+   */
+  refusal: "invalid" | "conflict" | "fault" | "blocked" | null;
+  /** The words of the refusal, or "". */
+  refusalText: string;
   /** It goes up at each 422, so the form moves the focus to the first bad field. */
   invalidCount: number;
   conflict: Conflict | null;
@@ -154,6 +165,13 @@ export interface DetailsState {
 
 export const LOAD_FAILED = "We cannot read the company details now. Nothing is lost. Try again in a few seconds.";
 export const SAVE_FAILED = "Could not save the details. What you typed is still here, so try again.";
+/** A refusal that a second save alone does not repair, by its status. */
+export const SIGNED_OUT =
+  "Not saved. You are signed out. Sign in again in a new tab, then come back here and save. What you typed is still here.";
+export const NO_RIGHT =
+  "Not saved. Your account cannot change these details now. Ask another admin for the right. What you typed is still here.";
+export const FORM_CLOSED =
+  "Not saved. This form is not open for your organization now. Copy what you typed before you leave this page.";
 export const FIX_FIELDS = "Not saved. Correct the marked fields, then save again.";
 export const CHANGED_BY_OTHER = "Not saved. Someone else changed these details.";
 export const NOT_A_NUMBER = "Enter a whole number of days, such as 30.";
@@ -194,24 +212,79 @@ export function readChoices(body: unknown): Choices | null {
   };
 }
 
-export function toDraft(doc: DetailsDoc): Draft {
+/**
+ * The form of a document. *rows* are the rows on the screen that the premises
+ * came from. Each premises keeps the key of its row, so the focus stays in it.
+ */
+export function toDraft(doc: DetailsDoc, states: StateChoice[], rows: PremisesDraft[] = []): Draft {
+  const same = rows.length === doc.premises.length;
   return {
     company: { ...doc.company },
     payment: { ...doc.payment },
     defaults: Object.fromEntries(Object.entries(doc.defaults).map(([k, v]) => [k, v === null ? "" : String(v)])),
-    premises: doc.premises.map((p) => ({ ...p, key: newKey() })),
+    premises: doc.premises.map((p, i) => ({
+      ...p,
+      key: same ? rows[i].key : newKey(),
+      // A state that the GSTIN does not name is one that an admin picked.
+      picked: p.state !== "" && p.state !== stateOfGstin(p.gstin, states),
+    })),
   };
 }
 
-/** The form with no keys, to compare two of them. */
-const plain = (draft: Draft) =>
+/** The values alone, to compare two forms or two documents. */
+const plain = (from: Draft | DetailsDoc) =>
   JSON.stringify([
-    ...(["company", "payment", "defaults"] as Group[]).map((g) => FIELDS[g].map((f) => draft[g][f.name] ?? "")),
-    draft.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
+    ...(["company", "payment", "defaults"] as Group[]).map((g) => FIELDS[g].map((f) => String(from[g][f.name] ?? ""))),
+    from.premises.map((p) => PREMISES_FIELDS.map((k) => p[k])),
   ]);
 
 export function isDirty(state: DetailsState): boolean {
-  return state.saved !== null && plain(state.draft) !== plain(toDraft(state.saved.doc));
+  return state.saved !== null && plain(state.draft) !== plain(state.saved.doc);
+}
+
+// The words of a text as the gateway keeps it (`_clean` of `document_details.py`).
+const CODES = new Set(["gstin", "pan", "ifsc"]);
+const HIDDEN = /[\u200B\u200E\u200F\u2060\uFEFF\u202A-\u202E\u2066-\u2069]|\p{Cs}/gu;
+const LINE_BREAK = /\r\n|[\n\r\v\f\u001C-\u001E\u0085\u2028\u2029]/;
+
+const oneLine = (raw: string) => raw.replace(HIDDEN, "").replace(/\p{Cc}/gu, " ").split(/\s+/).filter(Boolean).join(" ");
+
+function cleanText(name: string, raw: string, lines = false): string {
+  if (lines) return raw.split(LINE_BREAK).map(oneLine).join("\n").replace(/^\n+|\n+$/g, "");
+  const value = oneLine(raw);
+  return CODES.has(name) ? value.replace(/[ -]/g, "").toUpperCase() : value;
+}
+
+const cleanPremises = (p: Premises): Premises => ({
+  name: cleanText("name", p.name),
+  address: cleanText("address", p.address, true),
+  state: cleanText("state", p.state),
+  gstin: cleanText("gstin", p.gstin),
+});
+const hasText = (p: Premises) => PREMISES_FIELDS.some((k) => p[k] !== "");
+
+/**
+ * The document as the gateway stores it. It is only to tell the save of this
+ * page from the save of someone else. It checks no field, since the gateway checks
+ * each one before it answers 412. ⚠️ The rule is
+ * `clean_doc` of `gateway/document_details.py`. Both read the cases of
+ * `tests/fixtures/document_details_clean_cases.json`, so a change of one alone fails.
+ */
+export function cleanDoc(doc: DetailsDoc): DetailsDoc {
+  const group = (g: Group) =>
+    Object.fromEntries(
+      FIELDS[g].map((f) => {
+        const raw = doc[g][f.name];
+        return [f.name, typeof raw === "string" ? cleanText(f.name, raw, f.lines) : raw];
+      }),
+    );
+  const defaults = group("defaults");
+  return {
+    company: group("company") as Record<string, string>,
+    payment: group("payment") as Record<string, string>,
+    defaults: { ...defaults, currency: defaults.currency || "INR" },
+    premises: doc.premises.map(cleanPremises).filter(hasText),
+  };
 }
 
 /** The body of a save, or null when the validity is not a whole number. */
@@ -279,10 +352,21 @@ export const FIRST_STATE: DetailsState = {
   draft: { company: {}, payment: {}, defaults: { validity_days: "" }, premises: [] },
   errors: {},
   refusal: null,
+  refusalText: "",
   invalidCount: 0,
   conflict: null,
   saving: false,
 };
+
+/**
+ * The way back from an act that dropped text, and the way to do it again. Each
+ * answers false when the form moved on after the act, and then it changed
+ * nothing. A second call of the same one is safe.
+ */
+export interface Step {
+  undo: () => boolean;
+  redo: () => boolean;
+}
 
 export interface DetailsStore {
   get: () => DetailsState;
@@ -292,13 +376,13 @@ export interface DetailsStore {
   setField: (group: Group, name: string, value: string) => void;
   setPremises: (key: string, name: keyof Premises, value: string) => void;
   addPremises: () => string;
-  removePremises: (key: string) => void;
+  removePremises: (key: string) => Step;
   /** Put back what is saved. */
-  discard: () => void;
+  discard: () => Step;
   /** Save the form. It throws an `Error` with plain words when it did not land. */
   save: () => Promise<void>;
   /** After a 412: take the other save, and drop what the admin typed. */
-  takeTheirs: () => void;
+  takeTheirs: () => Step;
   /** After a 412: save what the admin typed over the other save. */
   keepMine: () => Promise<void>;
 }
@@ -309,6 +393,15 @@ export function createDetailsStore(
   fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
 ): DetailsStore {
   let state = FIRST_STATE;
+  /**
+   * The form that is on the screen, by number. A load, a discard and "their
+   * version" each put a new one there. A row goes back only into its own form.
+   */
+  let form = 0;
+  let lastForm = 0;
+  const newForm = () => (form = ++lastForm);
+  /** What went out with no clear answer. The gateway may hold any of these. */
+  let unanswered: DetailsDoc[] = [];
   const listeners = new Set<() => void>();
   const set = (patch: Partial<DetailsState>) => {
     state = { ...state, ...patch };
@@ -319,7 +412,33 @@ export function createDetailsStore(
   const edit = (draft: Draft, cleared: (path: string) => boolean) => {
     const errors = Object.fromEntries(Object.entries(state.errors).filter(([path]) => !cleared(path)));
     const mended = state.refusal === "invalid" && Object.keys(errors).length === 0;
-    set({ draft, errors, refusal: mended ? null : state.refusal });
+    set({ draft, errors, ...(mended ? { refusal: null, refusalText: "" } : {}) });
+  };
+
+  /** Put another form on the screen, and give the way back to this one. */
+  const replace = (patch: Partial<DetailsState>): Step => {
+    const shot = () => {
+      const { saved, draft, errors, refusal, refusalText, conflict } = state;
+      return { form, at: { saved, draft, errors, refusal, refusalText, conflict } };
+    };
+    const before = shot();
+    newForm();
+    set(patch);
+    const after = shot();
+    const go = (from: typeof before, to: typeof before) => () => {
+      if (form === to.form) return true;
+      const moved =
+        form !== from.form ||
+        state.saving ||
+        state.saved !== from.at.saved ||
+        state.conflict !== from.at.conflict ||
+        plain(state.draft) !== plain(from.at.draft);
+      if (moved) return false;
+      form = to.form;
+      set(to.at);
+      return true;
+    };
+    return { undo: go(after, before), redo: go(before, after) };
   };
 
   const load = async () => {
@@ -335,7 +454,9 @@ export function createDetailsStore(
     const saved = res.status === 200 ? readSaved(body) : null;
     const choices = res.status === 200 ? readChoices(body) : null;
     if (saved && choices) {
-      set({ ...FIRST_STATE, phase: "ready", choices, saved, draft: toDraft(saved.doc) });
+      newForm();
+      unanswered = [];
+      set({ ...FIRST_STATE, phase: "ready", choices, saved, draft: toDraft(saved.doc, choices.states) });
     } else if (codeOf(body) === "details_unreadable" || res.status === 200) {
       set({ ...FIRST_STATE, phase: "failed" });
     } else if (state.phase !== "failed" || [401, 403, 404].includes(res.status)) {
@@ -343,60 +464,86 @@ export function createDetailsStore(
     }
   };
 
+  /** The save did not land. The words stay in the state, so a look at another tab keeps them. */
+  const refuse = (refusal: DetailsState["refusal"], words: string, patch: Partial<DetailsState> = {}) => {
+    set({ saving: false, refusal, refusalText: words, ...patch });
+    return new Error(words);
+  };
+
   const save = async () => {
     const { draft, saved } = state;
     if (saved === null || state.saving) return;
     const doc = toDoc(draft);
     if (doc === null) {
-      set({
+      throw refuse("invalid", FIX_FIELDS, {
         errors: { ...state.errors, "defaults.validity_days": NOT_A_NUMBER },
-        refusal: "invalid",
         invalidCount: state.invalidCount + 1,
       });
-      throw new Error(FIX_FIELDS);
     }
-    set({ saving: true, refusal: null, conflict: null });
-    let res: Response;
-    try {
-      res = await fetch("/api/settings/document-details", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", ...(saved.updatedAt ? { "If-Match": saved.updatedAt } : {}) },
-        body: JSON.stringify(doc),
-      });
-    } catch {
-      set({ saving: false, refusal: "fault" });
-      throw new Error(SAVE_FAILED);
-    }
-    const body = await res.json().catch(() => null);
-    const stored = res.ok ? readSaved(body) : null;
-    if (stored) {
+    set({ saving: true, refusal: null, refusalText: "", conflict: null });
+
+    const landed = (stored: Saved) => {
+      unanswered = [];
       // An edit that came during the save stays, over the new saved details.
       const untouched = state.draft === draft;
-      set({ saving: false, saved: stored, errors: {}, ...(untouched ? { draft: toDraft(stored.doc) } : {}) });
-      return;
-    }
-    if (res.status === 422) {
-      const errors = errorsOf(body, draft.premises);
-      if (Object.keys(errors).length > 0) {
-        set({ saving: false, errors, refusal: "invalid", invalidCount: state.invalidCount + 1 });
-        throw new Error(FIX_FIELDS);
-      }
-    }
-    if (res.status === 412) {
-      const detail = isRecord(body) && isRecord(body.detail) ? body.detail : {};
-      const current = readSaved(detail.current);
-      if (current) {
-        set({
-          saving: false,
-          refusal: "conflict",
-          conflict: { current, changed: changedLabels(saved.doc, current.doc) },
+      // The gateway drops a premises with no text, so its row has no key to keep.
+      const rows = draft.premises.filter((p) => hasText(cleanPremises(p)));
+      const next = untouched ? { draft: toDraft(stored.doc, state.choices.states, rows) } : {};
+      set({ saving: false, saved: stored, errors: {}, ...next });
+    };
+    /** No clear answer, so the write may have landed. */
+    const lost = () => {
+      unanswered.push(doc);
+      return refuse("fault", SAVE_FAILED);
+    };
+
+    let base = saved;
+    for (;;) {
+      let res: Response;
+      try {
+        res = await fetch("/api/settings/document-details", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...(base.updatedAt ? { "If-Match": base.updatedAt } : {}) },
+          body: JSON.stringify(doc),
         });
-        throw new Error(CHANGED_BY_OTHER);
+      } catch {
+        throw lost();
       }
+      const body = await res.json().catch(() => null);
+      const stored = res.ok ? readSaved(body) : null;
+      if (stored) return landed(stored);
+      if (res.status === 412) {
+        const detail = isRecord(body) && isRecord(body.detail) ? body.detail : {};
+        const current = readSaved(detail.current);
+        if (!current) throw lost();
+        const holds = plain(current.doc);
+        if (holds === plain(cleanDoc(doc))) return landed(current);
+        if (unanswered.some((sent) => holds === plain(cleanDoc(sent)))) {
+          // An earlier save of this page landed with no answer, and the admin typed
+          // more after it. Nobody else saved, so this save goes on top of that one.
+          unanswered = [];
+          base = current;
+          set({ saved: current });
+          continue;
+        }
+        unanswered = [];
+        throw refuse("conflict", CHANGED_BY_OTHER, {
+          conflict: { current, changed: changedLabels(base.doc, current.doc) },
+        });
+      }
+      if (res.status === 422) {
+        const errors = errorsOf(body, draft.premises);
+        if (Object.keys(errors).length > 0) {
+          throw refuse("invalid", FIX_FIELDS, { errors, invalidCount: state.invalidCount + 1 });
+        }
+      }
+      if (res.status === 401) throw refuse("fault", SIGNED_OUT);
+      if (res.status === 403) throw refuse("blocked", NO_RIGHT);
+      if (res.status === 404) throw refuse("blocked", FORM_CLOSED);
+      // The words of the gateway fit a refusal of this form. A fault gets ours.
+      if ((res.status === 413 || res.status === 422) && messageOf(body)) throw refuse("blocked", messageOf(body));
+      throw lost();
     }
-    set({ saving: false, refusal: "fault" });
-    // The words of the gateway fit a refusal of this form. A fault gets ours.
-    throw new Error((res.status === 413 || res.status === 422) && messageOf(body) ? messageOf(body) : SAVE_FAILED);
   };
 
   return {
@@ -415,11 +562,10 @@ export function createDetailsStore(
       const premises = state.draft.premises.map((p) => {
         if (p.key !== key) return p;
         const next = { ...p, [name]: value };
-        // The GSTIN fills the state, until the admin picks another state.
-        const { states } = state.choices;
-        if (name === "gstin" && (p.state === "" || p.state === stateOfGstin(p.gstin, states))) {
-          next.state = stateOfGstin(value, states) || p.state;
-        }
+        // The GSTIN fills the state, until the admin picks one. A GSTIN that is half
+        // typed names no state, so the state waits for the first two digits.
+        if (name === "state") next.picked = value !== "";
+        if (name === "gstin" && !p.picked) next.state = stateOfGstin(value, state.choices.states) || p.state;
         return next;
       });
       // The state and the GSTIN agree or not together, so an edit of one clears both.
@@ -430,26 +576,60 @@ export function createDetailsStore(
     },
     addPremises: () => {
       const key = newKey();
-      const row = { key, name: "", address: "", state: "", gstin: "" };
+      const row = { key, name: "", address: "", state: "", gstin: "", picked: false };
       edit({ ...state.draft, premises: [...state.draft.premises, row] }, () => false);
       return key;
     },
-    removePremises: (key) =>
-      edit(
-        { ...state.draft, premises: state.draft.premises.filter((p) => p.key !== key) },
-        (path) => path.startsWith(`premises.${key}.`) || path === "premises",
-      ),
-    discard: () => {
-      if (state.saved) set({ draft: toDraft(state.saved.doc), errors: {}, refusal: null, conflict: null });
+    removePremises: (key) => {
+      const own = form;
+      const rows = state.draft.premises;
+      const at = rows.findIndex((p) => p.key === key);
+      const below = new Set(rows.slice(at + 1).map((p) => p.key));
+      const has = () => state.draft.premises.some((p) => p.key === key);
+      const drop = () =>
+        edit(
+          { ...state.draft, premises: state.draft.premises.filter((p) => p.key !== key) },
+          (path) => path.startsWith(`premises.${key}.`) || path === "premises",
+        );
+      const step = (act: () => void) => () => {
+        if (form !== own) return false;
+        act();
+        return true;
+      };
+      drop();
+      return {
+        // Only this row comes back, over the row that was under it. The rest stays as it is now.
+        undo: step(() => {
+          if (at < 0 || has()) return;
+          const now = state.draft.premises;
+          const under = now.findIndex((p) => below.has(p.key));
+          const to = under < 0 ? now.length : under;
+          edit({ ...state.draft, premises: [...now.slice(0, to), rows[at], ...now.slice(to)] }, () => false);
+        }),
+        redo: step(drop),
+      };
     },
+    discard: () =>
+      replace(
+        state.saved
+          ? {
+              draft: toDraft(state.saved.doc, state.choices.states),
+              errors: {},
+              refusal: null,
+              refusalText: "",
+              conflict: null,
+            }
+          : {},
+      ),
     save,
     takeTheirs: () => {
-      if (!state.conflict) return;
-      const { current } = state.conflict;
-      set({ saved: current, draft: toDraft(current.doc), errors: {}, refusal: null, conflict: null });
+      const current = state.conflict?.current;
+      if (!current) return replace({});
+      const draft = toDraft(current.doc, state.choices.states);
+      return replace({ saved: current, draft, errors: {}, refusal: null, refusalText: "", conflict: null });
     },
     keepMine: () => {
-      if (state.conflict) set({ saved: state.conflict.current, refusal: null, conflict: null });
+      if (state.conflict) set({ saved: state.conflict.current, refusal: null, refusalText: "", conflict: null });
       return save();
     },
   };

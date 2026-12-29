@@ -4,13 +4,16 @@
  * useDocumentDetails: the one store of the "Company details" tab (OI-6a).
  *
  * The page holds it, not the tab, so a look at another tab keeps what the admin
- * typed. It reads once, for a holder of `admin:settings:manage` only. The tab
- * draws only when `shown` is true (`documentDetails.ts`, rule 1).
+ * typed. So the leave guard is here too: a reload or a link asks first on each
+ * tab, for as long as the form holds an unsaved edit. It reads once, for a holder
+ * of `admin:settings:manage` only. The tab draws only when `shown` is true
+ * (`documentDetails.ts`, rule 1).
  */
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { createDetailsStore, type DetailsState, type DetailsStore } from "./documentDetails";
+import { useLeaveGuard } from "@/lib/studio/useLeaveGuard";
+import { createDetailsStore, isDirty, type DetailsState, type DetailsStore } from "./documentDetails";
 
 /** The right that the gateway asks for (`routes/document_details.py`). */
 export const DETAILS_CAPABILITY = "admin:settings:manage";
@@ -31,6 +34,8 @@ export function useDocumentDetails(enabled: boolean): DocumentDetails {
     // Only the first read. A later one would replace what the admin typed.
     if (enabled && store.get().phase === "checking") void store.load();
   }, [enabled, store]);
+  const neverSkip = useRef(false);
+  useLeaveGuard(enabled && isDirty(state), neverSkip);
   return {
     store,
     state,

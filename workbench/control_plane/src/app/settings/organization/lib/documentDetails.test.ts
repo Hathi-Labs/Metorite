@@ -1,17 +1,24 @@
 /**
  * OI-6a (task 7092): the store of the company details form.
  *
- * The four rules of `documentDetails.ts`. All the values here are invented.
+ * The five rules of `documentDetails.ts`. All the values here are invented.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
   CHANGED_BY_OTHER,
   FIELDS,
   FIX_FIELDS,
+  FORM_CLOSED,
   NOT_A_NUMBER,
+  NO_RIGHT,
   SAVE_FAILED,
+  SIGNED_OUT,
   changedLabels,
+  cleanDoc,
   createDetailsStore,
   isDirty,
   readSaved,
@@ -206,6 +213,194 @@ describe("a save", () => {
     expect(store.get().draft.company.phone).toBe("12");
     expect(store.get().saved?.updatedAt).toBe(T1);
     expect(store.get().refusal).toBe("fault");
+    expect(store.get().refusalText).toBe(SAVE_FAILED);
+  });
+
+  it.each([
+    ["a 401", refusal(401, "x"), SIGNED_OUT, "fault"],
+    ["a 403", refusal(403, "forbidden"), NO_RIGHT, "blocked"],
+    ["a 404", { status: 404, body: { detail: "Not Found" } } as Reply, FORM_CLOSED, "blocked"],
+    ["a 413", refusal(413, "body_too_large"), "words of the gateway", "blocked"],
+    ["a 422 of the whole body", refusal(422, "bad_body"), "words of the gateway", "blocked"],
+  ])("%s says what to do, and never only to try again", async (_name, reply, words, kind) => {
+    const { store, replies } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    replies.push(reply);
+    await expect(store.save()).rejects.toThrow(words);
+    expect(words).not.toMatch(/try again/i);
+    expect(store.get()).toMatchObject({ refusal: kind, refusalText: words, saving: false });
+    expect(store.get().draft.company.phone).toBe("12");
+  });
+
+  it("keeps the key of each premises, so the focus stays in its row", async () => {
+    const { store, replies } = make(ok());
+    await store.load();
+    const keys = () => store.get().draft.premises.map((p) => p.key);
+    const before = keys();
+    const blank = store.addPremises();
+    const yard = store.addPremises();
+    store.setPremises(yard, "name", " Yard ");
+    const three = [...doc().premises, { name: "Yard", address: "", state: "", gstin: "" }];
+    replies.push(ok(doc({ premises: three }), T2));
+    await store.save();
+    // The gateway drops the row with no text. Each other row keeps its own key.
+    expect(keys()).toEqual([...before, yard]);
+    expect(keys()).not.toContain(blank);
+    expect(store.get().draft.premises[2].name).toBe("Yard");
+  });
+});
+
+describe("a 412 on the own save of this page", () => {
+  const typed = doc({ company: { ...doc().company, phone: "12" } });
+  const stale = (current: DetailsDoc, at = T2) => refusal(412, "precondition_failed", { current: answer(current, at) });
+
+  it("is a save that landed, when the stored details are what the form sent", async () => {
+    const { store, calls, replies } = make(ok());
+    await store.load();
+    const keys = store.get().draft.premises.map((p) => p.key);
+    store.setField("company", "phone", "  12 ");
+    replies.push(new TypeError("fetch failed"), stale(typed));
+    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await store.save();
+    expect(calls).toHaveLength(3);
+    expect(store.get()).toMatchObject({ refusal: null, conflict: null, saving: false });
+    expect(store.get().saved?.updatedAt).toBe(T2);
+    expect(store.get().draft.company.phone).toBe("12");
+    expect(store.get().draft.premises.map((p) => p.key)).toEqual(keys);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("goes on top of it, when the admin typed more after the lost answer", async () => {
+    const { store, calls, replies } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    replies.push(new TypeError("fetch failed"));
+    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    store.setField("company", "phone", "123");
+    replies.push(stale(typed), ok(doc({ company: { ...doc().company, phone: "123" } }), "T3"));
+    await store.save();
+    expect(calls.slice(1).map((c) => c.headers["If-Match"])).toEqual([T1, T1, T2]);
+    expect(calls[3].body?.company.phone).toBe("123");
+    expect(store.get().saved?.updatedAt).toBe("T3");
+  });
+
+  it("is still a conflict, when someone else saved after the lost answer", async () => {
+    const { store, calls, replies } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    replies.push(new TypeError("fetch failed"), stale(doc({ company: { ...doc().company, phone: "99" } })));
+    await expect(store.save()).rejects.toThrow(SAVE_FAILED);
+    await expect(store.save()).rejects.toThrow(CHANGED_BY_OTHER);
+    expect(calls).toHaveLength(3);
+    expect(store.get().conflict?.changed).toEqual(["Phone"]);
+  });
+
+  it("cleans a document as the gateway does", () => {
+    const file = fileURLToPath(
+      new URL("../../../../../../../tests/fixtures/document_details_clean_cases.json", import.meta.url),
+    );
+    const cases = JSON.parse(readFileSync(file, "utf-8")) as {
+      fields: { name: string; group: Group; field: string; raw: string; clean: string }[];
+      premises: { raw: DetailsDoc["premises"]; clean: DetailsDoc["premises"] };
+    };
+    const blank = (over: Partial<DetailsDoc> = {}): DetailsDoc => ({
+      company: empty("company"),
+      premises: [],
+      payment: empty("payment"),
+      defaults: { ...empty("defaults"), currency: "INR", validity_days: null },
+      ...over,
+    });
+    expect(cases.fields.length).toBeGreaterThan(10);
+    for (const c of cases.fields) {
+      const one = (value: string) => ({ ...blank(), [c.group]: { ...blank()[c.group], [c.field]: value } });
+      expect(cleanDoc(one(c.raw)), c.name).toEqual(one(c.clean));
+    }
+    expect(cleanDoc(blank({ premises: cases.premises.raw }))).toEqual(blank({ premises: cases.premises.clean }));
+  });
+});
+
+describe("the way back from an act that dropped text", () => {
+  it("puts a removed premises back in its place, and touches nothing else", async () => {
+    const { store } = make(ok());
+    await store.load();
+    const [first, second] = store.get().draft.premises;
+    const step = store.removePremises(first.key);
+    store.setPremises(second.key, "name", "Bengaluru works");
+    store.setField("company", "phone", "12");
+    const third = store.addPremises();
+    expect(step.undo()).toBe(true);
+    expect(step.undo()).toBe(true);
+    expect(store.get().draft.premises.map((p) => p.key)).toEqual([first.key, second.key, third]);
+    expect(store.get().draft.premises[0]).toEqual(first);
+    expect(store.get().draft.premises[1].name).toBe("Bengaluru works");
+    expect(store.get().draft.company.phone).toBe("12");
+    expect(step.redo()).toBe(true);
+    expect(store.get().draft.premises.map((p) => p.key)).toEqual([second.key, third]);
+  });
+
+  it("puts a removed premises back after a save, as an edit to save", async () => {
+    const { store, replies } = make(ok());
+    await store.load();
+    const step = store.removePremises(store.get().draft.premises[1].key);
+    replies.push(ok(doc({ premises: [doc().premises[0]] }), T2));
+    await store.save();
+    expect(isDirty(store.get())).toBe(false);
+    expect(step.undo()).toBe(true);
+    expect(store.get().draft.premises.map((p) => p.name)).toEqual(["Pune factory", "Bengaluru office"]);
+    expect(store.get().saved?.updatedAt).toBe(T2);
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("puts no row in another form: a discard brought that row back", async () => {
+    const { store } = make(ok());
+    await store.load();
+    const removed = store.removePremises(store.get().draft.premises[0].key);
+    const discarded = store.discard();
+    expect(removed.undo()).toBe(false);
+    expect(store.get().draft.premises).toHaveLength(2);
+    // The steps go back in order.
+    expect(discarded.undo()).toBe(true);
+    expect(store.get().draft.premises).toHaveLength(1);
+    expect(removed.undo()).toBe(true);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("puts discarded text back, and discards it again", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    const typed = store.get().draft;
+    const step = store.discard();
+    expect(isDirty(store.get())).toBe(false);
+    expect(step.undo()).toBe(true);
+    expect(store.get().draft).toBe(typed);
+    expect(step.redo()).toBe(true);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("never writes discarded text over newer typing", async () => {
+    const { store } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    const step = store.discard();
+    store.setField("company", "email", "new@example.com");
+    expect(step.undo()).toBe(false);
+    expect(store.get().draft.company).toMatchObject({ phone: "", email: "new@example.com" });
+  });
+
+  it("never puts discarded text on a newer save", async () => {
+    const { store, replies } = make(ok());
+    await store.load();
+    store.setField("company", "phone", "12");
+    const step = store.discard();
+    store.setField("company", "phone", "34");
+    const newer = doc({ company: { ...doc().company, phone: "34" } });
+    replies.push(ok(newer, T2));
+    await store.save();
+    expect(step.undo()).toBe(false);
+    expect(store.get().draft.company.phone).toBe("34");
+    expect(isDirty(store.get())).toBe(false);
   });
 });
 
@@ -238,6 +433,30 @@ describe("a 412: someone else saved", () => {
     expect(store.get().conflict).toBeNull();
   });
 
+  it("Undo of takes theirs asks the question again, with the typed text", async () => {
+    const { store, calls, replies } = await conflicted();
+    const step = store.takeTheirs();
+    expect(step.undo()).toBe(true);
+    expect(store.get().refusal).toBe("conflict");
+    expect(store.get().conflict?.current.updatedAt).toBe(T2);
+    expect(store.get().draft.company.phone).toBe("12");
+    // So a save still names the version of the other admin.
+    replies.push(ok(doc({ company: { ...doc().company, phone: "12" } }), "T3"));
+    await store.keepMine();
+    expect(calls[2].headers["If-Match"]).toBe(T2);
+    expect(step.redo()).toBe(false);
+    expect(store.get().draft.company.phone).toBe("12");
+  });
+
+  it("Undo of takes theirs changes nothing after newer typing", async () => {
+    const { store } = await conflicted();
+    const step = store.takeTheirs();
+    store.setField("company", "phone", "77");
+    expect(step.undo()).toBe(false);
+    expect(store.get().draft.company.phone).toBe("77");
+    expect(store.get().conflict).toBeNull();
+  });
+
   it("takes theirs: the form shows the other save, with nothing to save", async () => {
     const { store, calls } = await conflicted();
     store.takeTheirs();
@@ -262,6 +481,34 @@ describe("the state of a premises", () => {
     store.setPremises(key, "state", "MH");
     store.setPremises(key, "gstin", "29AAPFU0");
     expect(state()).toBe("MH");
+  });
+
+  /** Each value that the box has while a person types *text* over all of it. */
+  const typeOver = (store: ReturnType<typeof make>["store"], key: string, text: string) => {
+    for (let i = 1; i <= text.length; i++) store.setPremises(key, "gstin", text.slice(0, i));
+  };
+
+  it("follows a GSTIN that is typed over the old one, key by key", async () => {
+    const { store } = make(ok());
+    await store.load();
+    const [pune] = store.get().draft.premises;
+    typeOver(store, pune.key, "29AAPFU0939F1ZR");
+    expect(store.get().draft.premises[0]).toMatchObject({ state: "KA", gstin: "29AAPFU0939F1ZR" });
+  });
+
+  it("keeps a state that the admin picked, also one with no GSTIN in the saved row", async () => {
+    const saved = [doc().premises[0], { name: "Yard", address: "", state: "MH", gstin: "" }];
+    const { store } = make(ok(doc({ premises: saved })));
+    await store.load();
+    const [pune, yard] = store.get().draft.premises;
+    store.setPremises(pune.key, "state", "MH");
+    typeOver(store, pune.key, "29AAPFU0939F1ZR");
+    typeOver(store, yard.key, "29AAPFU0939F1ZR");
+    expect(store.get().draft.premises.map((p) => p.state)).toEqual(["MH", "MH"]);
+    // No choice is no pick, so the GSTIN fills it again.
+    store.setPremises(yard.key, "state", "");
+    typeOver(store, yard.key, "29AAPFU0939F1ZR");
+    expect(store.get().draft.premises[1].state).toBe("KA");
   });
 });
 

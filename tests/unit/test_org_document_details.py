@@ -94,6 +94,25 @@ def test_a_code_with_spaces_hyphens_and_small_letters_is_cleaned() -> None:
     assert out["payment"]["ifsc"] == "SBIN0001234"
 
 
+#: The web form reads the same cases (``documentDetails.test.ts``), so that a 412
+#: on its own save is not "someone else changed these details".
+CLEAN_CASES = json.loads(
+    (_ROOT / "tests/fixtures/document_details_clean_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", CLEAN_CASES["fields"], ids=lambda c: c["name"])
+def test_each_field_is_cleaned_as_the_web_form_reads_it(case: dict[str, str]) -> None:
+    raw, want = store.empty_doc(), store.empty_doc()
+    raw[case["group"]][case["field"]] = case["raw"]
+    want[case["group"]][case["field"]] = case["clean"]
+    assert store.clean_doc(raw) == want
+
+
+def test_the_premises_are_cleaned_as_the_web_form_reads_them() -> None:
+    raw = {**store.empty_doc(), "premises": CLEAN_CASES["premises"]["raw"]}
+    assert store.clean_doc(raw)["premises"] == CLEAN_CASES["premises"]["clean"]
+
+
 @pytest.mark.parametrize(("group", "key", "bad", "label"), [
     ("company", "gstin", "27AAPFU0939F1ZX", "GSTIN"),  # the check character is wrong
     ("company", "gstin", "29AAPFU0939F1Z", "GSTIN"),

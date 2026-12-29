@@ -213,6 +213,17 @@ export default function OrganizationAdmin() {
     shownTab === "usage" ||
     shownTab === "company-details"
   );
+  // On a phone the strip is wider than the screen. The open tab comes into view,
+  // also when a count or a tab arrives late and moves it.
+  const tabStrip = useRef<HTMLDivElement>(null);
+  const stripShape = [
+    shownTab, usage.shown, details.shown, members.length, seatWaiting.count, queueError ? 0 : requests.length,
+  ].join();
+  useEffect(() => {
+    tabStrip.current
+      ?.querySelector('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [stripShape]);
   // A member who is not an admin sees the admin-only card, so no tab shows.
   const notAdmin = !access.is_admin && !loading;
   usePhoneBar({
@@ -481,73 +492,75 @@ export default function OrganizationAdmin() {
         }
       />
 
-      <Tabs
-        variant="underline"
-        activeTab={shownTab}
-        onTabChange={setTab}
-        tabs={[
-          {
-            id: "members",
-            label: "Members & roles",
-            icon: "Users",
-            count: counts.all,
-          },
-          {
-            id: "seats",
-            label: "Seat assignments",
-            icon: "UserCheck",
-            count: seatWaiting.count || undefined,
-            note: seatWaiting.count
-              ? waitingTitle(seatWaiting.count)
-              : "Who holds a paid seat, and who is unassigned",
-          },
-          {
-            id: "branding",
-            label: "Branding",
-            icon: "Building2",
-            note: "Your logo, as every member sees it",
-          },
-          // OI-6a: beside Branding, since both say who the company is.
-          ...(details.shown
-            ? [
-                {
-                  id: "company-details",
-                  label: "Company details",
-                  icon: "FileText",
-                  note: "What your quotes and proposals say about your company",
-                },
-              ]
-            : []),
-          {
-            id: "requests",
-            label: "Requests",
-            icon: "DoorOpen",
-            // Only badged when there is something to answer — a permanent "0"
-            // is the kind of chrome people stop reading. When the queue failed
-            // to load there is no honest count, so the tooltip says so rather
-            // than letting an absent badge read as "nobody is waiting".
-            count: queueError ? undefined : requests.length || undefined,
-            note: queueError || "People who signed in and found no account",
-          },
-          {
-            id: "email",
-            label: "Email",
-            icon: "Mail",
-            note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
-          },
-          // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
-          ...(usage.shown
-            ? [
-                {
-                  id: "usage",
-                  label: "Usage",
-                  icon: "Activity",
-                  note: "The counts of each member for the last 7 days",
-                },
-              ]
-            : []),
-        ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
-      />
+      <div ref={tabStrip} className="contents">
+        <Tabs
+          variant="underline"
+          activeTab={shownTab}
+          onTabChange={setTab}
+          tabs={[
+            {
+              id: "members",
+              label: "Members & roles",
+              icon: "Users",
+              count: counts.all,
+            },
+            {
+              id: "seats",
+              label: "Seat assignments",
+              icon: "UserCheck",
+              count: seatWaiting.count || undefined,
+              note: seatWaiting.count
+                ? waitingTitle(seatWaiting.count)
+                : "Who holds a paid seat, and who is unassigned",
+            },
+            {
+              id: "branding",
+              label: "Branding",
+              icon: "Building2",
+              note: "Your logo, as every member sees it",
+            },
+            {
+              id: "requests",
+              label: "Requests",
+              icon: "DoorOpen",
+              // Only badged when there is something to answer — a permanent "0"
+              // is the kind of chrome people stop reading. When the queue failed
+              // to load there is no honest count, so the tooltip says so rather
+              // than letting an absent badge read as "nobody is waiting".
+              count: queueError ? undefined : requests.length || undefined,
+              note: queueError || "People who signed in and found no account",
+            },
+            {
+              id: "email",
+              label: "Email",
+              icon: "Mail",
+              note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
+            },
+            // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
+            ...(usage.shown
+              ? [
+                  {
+                    id: "usage",
+                    label: "Usage",
+                    icon: "Activity",
+                    note: "The counts of each member for the last 7 days",
+                  },
+                ]
+              : []),
+            // OI-6a: last, and after the usage check, so no tab moves when it arrives.
+            ...(details.shown && !usage.pending
+              ? [
+                  {
+                    id: "company-details",
+                    label: "Company details",
+                    icon: "FileText",
+                    note: "What your quotes and proposals say about your company",
+                  },
+                ]
+              : []),
+          ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
+        />
+      </div>
 
       {shownTab === "members" && (
         <div className="border-b border-border px-4 py-2.5 sm:px-6">

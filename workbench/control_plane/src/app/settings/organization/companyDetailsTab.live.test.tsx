@@ -31,8 +31,19 @@ vi.mock("@/components/ScrollStrip", () => ({
 }));
 vi.mock("@/lib/shell/phoneBarEvent", () => ({ usePhoneBar: () => {} }));
 
+interface Shown { key?: string; variant?: string; title: string; timeout?: number; action?: { label: string; onClick: () => void } }
+/** The toasts on the screen, by key. */
+let toasts: Map<string, Shown>;
+const toastApi = {
+  show: (t: Shown) => { toasts.set(t.key ?? t.title, t); return ""; },
+  dismiss: (key: string) => { toasts.delete(key); },
+};
+vi.mock("@/components/ui/Toast", async (real) => ({ ...(await real<object>()), useToast: () => toastApi }));
+
+import { UndoProvider } from "@/components/UndoProvider";
 import OrganizationAdmin from "./OrganizationAdmin";
-import { FIELDS, LOAD_FAILED, type DetailsDoc, type Group } from "./lib/documentDetails";
+import { MOVED_ON } from "./CompanyDetailsTab";
+import { FIELDS, LOAD_FAILED, NO_RIGHT, SAVE_FAILED, type DetailsDoc, type Group } from "./lib/documentDetails";
 
 const RIGHTS = ["admin:members:read", "admin:settings:manage"];
 let access: { email: string; is_admin: boolean; capabilities: string[] };
@@ -65,6 +76,8 @@ const reply = (details: DetailsDoc, at = T1) => ({
 
 let root: Root;
 let script: { status: number; body: unknown }[];
+/** The answer of the usage check, which draws the Usage tab. */
+let usage: () => Promise<Response>;
 let sent: { method: string; ifMatch: string | undefined; body: DetailsDoc }[];
 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); });
@@ -94,14 +107,37 @@ async function open(...replies: { status: number; body: unknown }[]) {
   const box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
-  await act(async () => root.render(createElement(OrganizationAdmin)));
+  await act(async () => root.render(createElement(UndoProvider, null, createElement(OrganizationAdmin))));
   await settle();
 }
+/** The labels of the tab strip, in order. */
+const tabs = () => miniDocument.querySelectorAll('[role="tab"]').map((t) => t.textContent.trim());
+const toast = () => [...toasts.values()].at(-1);
+async function pressUndo() {
+  await act(async () => toast()!.action!.onClick());
+  await settle();
+}
+/** An event that the window hears. The DOM of this test reads no class selector, so a key names its tag alone. */
+function onWindow(event: MiniEvent): MiniEvent {
+  (window as unknown as { hear: (e: MiniEvent, capture: boolean) => void }).hear(event, false);
+  return event;
+}
+async function ctrlZ() {
+  const target = { tagName: miniDocument.activeElement.tagName };
+  const keys = { key: "z", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false };
+  await act(async () => void onWindow(new MiniEvent("keydown", { target, ...keys })));
+  await settle();
+}
+/** True when the page asks before a reload. */
+const reloadAsks = () => onWindow(new MiniEvent("beforeunload")).defaultPrevented;
 
 beforeEach(() => {
   access = { email: "admin@example.com", is_admin: true, capabilities: RIGHTS };
   sent = [];
+  toasts = new Map();
+  usage = async () => new Response("[]", { status: 200 });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/admin/usage/status") return usage();
     if (url !== "/api/settings/document-details") return new Response("[]", { status: 200 });
     if (init?.method === "PUT") {
       const headers = init.headers as Record<string, string>;
@@ -231,4 +267,146 @@ it("adds a premises with the focus on its name, and removes one", async () => {
   script.push({ status: 200, body: reply(DOC, T2) });
   await submit();
   expect(sent[0].body.premises.map((p) => p.name)).toEqual(["Bengaluru office", ""]);
+});
+
+const theirs = { ...DOC, company: { ...DOC.company, phone: "99" } };
+const conflict = { status: 412, body: { detail: { code: "precondition_failed", current: reply(theirs, T2) } } };
+
+it("asks before a reload or a link for as long as the form holds an edit, on each tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  expect(reloadAsks()).toBe(false);
+  await type("details-company-phone", "12");
+  expect(reloadAsks()).toBe(true);
+  await press("Email");
+  expect(miniDocument.querySelector("form")).toBeNull();
+  expect(reloadAsks()).toBe(true);
+  await press("Company details");
+  await press("Discard changes");
+  expect(reloadAsks()).toBe(false);
+});
+
+it("a look at another tab keeps why the save did not land, and Try again", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 503, body: { detail: { code: "details_not_saved" } } });
+  await submit();
+  expect(text()).toContain(SAVE_FAILED);
+  await press("Email");
+  expect(text()).not.toContain(SAVE_FAILED);
+  await press("Company details");
+  expect(text()).toContain(SAVE_FAILED);
+  script.push({ status: 200, body: reply({ ...DOC, company: { ...DOC.company, phone: "12" } }, T2) });
+  await press("Try again");
+  expect(sent).toHaveLength(2);
+  expect(text()).not.toContain(SAVE_FAILED);
+  expect(text()).toContain("Saved");
+});
+
+it("a 403 on a save says what to do, and offers no Try again", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push({ status: 403, body: { detail: { code: "forbidden", message: "m" } } });
+  await submit();
+  expect(text()).toContain(NO_RIGHT);
+  expect(button("Try again")).toBeUndefined();
+});
+
+it("Undo in the toast puts a removed premises back, and the toast goes", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await press("Remove Premises 1");
+  expect(toast()).toMatchObject({ title: "Removed Pune factory", action: { label: "Undo" } });
+  expect(text()).not.toContain("Premises 2");
+  await pressUndo();
+  expect(named("Name").value).toBe("Bengaluru office");
+  expect(text()).toContain("Premises 2");
+  expect(button("Save details")!.disabled).toBe(true);
+  expect(toasts.size).toBe(0);
+});
+
+it("Ctrl+Z puts discarded text back, since the form took the focus", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  await press("Discard changes");
+  expect(field("details-company-phone").value).toBe("");
+  expect(miniDocument.activeElement).toBe(miniDocument.querySelector("form"));
+  await ctrlZ();
+  expect(field("details-company-phone").value).toBe("12");
+  expect(toasts.size).toBe(0);
+});
+
+it("a late Undo keeps the newer typing, and says so", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  await press("Discard changes");
+  await type("details-company-email", "new@example.com");
+  await pressUndo();
+  expect(field("details-company-phone").value).toBe("");
+  expect(field("details-company-email").value).toBe("new@example.com");
+  expect(toast()).toMatchObject({ variant: "error", title: MOVED_ON });
+});
+
+it("Undo after Use their version asks the question again", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await type("details-company-phone", "12");
+  script.push(conflict);
+  await submit();
+  await press("Use their version");
+  expect(field("details-company-phone").value).toBe("99");
+  await pressUndo();
+  expect(field("details-company-phone").value).toBe("12");
+  expect(button("Keep what I typed and save")).toBeDefined();
+});
+
+it("an offer of Undo goes away with the tab", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  await press("Remove Premises 1");
+  expect(toasts.size).toBe(1);
+  await press("Email");
+  expect(toasts.size).toBe(0);
+  await ctrlZ();
+  await press("Company details");
+  expect(text()).not.toContain("Premises 2");
+});
+
+it("a save keeps the focus in the field of a premises", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  const address = named("Address");
+  await act(async () => address.focus());
+  await act(async () => address.enter("3 Lake Road"));
+  const saved = { ...DOC, premises: [DOC.premises[0], { ...DOC.premises[1], address: "3 Lake Road" }] };
+  script.push({ status: 200, body: reply(saved, T2) });
+  await submit();
+  expect(sent[0].body.premises[1].address).toBe("3 Lake Road");
+  expect(text()).toContain("Saved");
+  expect(named("Address")).toBe(address);
+  expect(miniDocument.activeElement).toBe(address);
+});
+
+it("the state and the currency say their value in the accessible name", async () => {
+  await open({ status: 200, body: reply(DOC) });
+  expect(named("State").getAttribute("aria-label")).toBe("State: Karnataka");
+  expect(named("Currency").getAttribute("aria-label")).toBe("Currency: INR - Indian Rupee");
+});
+
+it("the tab comes last, after the usage check, so no other tab moves", async () => {
+  access = { ...access, capabilities: [...RIGHTS, "admin:audit:read"] };
+  let answer: (res: Response) => void = () => {};
+  usage = () => new Promise<Response>((resolve) => { answer = resolve; });
+  await open({ status: 200, body: reply(DOC) });
+  expect(tabs().at(-1)).toBe("Email");
+  await act(async () => answer(new Response("{}", { status: 200 })));
+  await settle();
+  expect(tabs().slice(-4)).toEqual(["Requests", "Email", "Usage", "Company details"]);
+});
+
+it("brings the open tab into view", async () => {
+  const seen: string[] = [];
+  const spy = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+    seen.push(this.textContent!.trim());
+  });
+  await open({ status: 200, body: reply(DOC) });
+  expect(seen.at(-1)).toBe("Company details");
+  await press("Email");
+  expect(seen.at(-1)).toBe("Email");
+  spy.mockRestore();
 });

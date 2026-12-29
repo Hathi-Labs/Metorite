@@ -6,24 +6,29 @@
  *
  * Owning spec: `project-docs/specs/organization_identity.md` §4a.
  *
- * It draws the store of `lib/documentDetails.ts`, whose four rules apply here.
+ * It draws the store of `lib/documentDetails.ts`, whose five rules apply here.
  * The page holds the store (`useDocumentDetails`), so a look at another tab
- * keeps what the admin typed. The gateway checks each field, and each message
- * draws beside its own field.
+ * keeps what the admin typed, and why a save did not land. The gateway checks
+ * each field, and each message draws beside its own field.
+ *
+ * Remove, Discard changes and Use their version drop text. Each one runs at once
+ * and offers Undo, in a toast and with Ctrl+Z (`DESIGN_SYSTEM.md` §12, M5).
  *
  * Fence: `companyDetailsTab.live.test.tsx`.
  */
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
+import { useUndo } from "@/components/UndoProvider";
 import UnsavedMark from "@/components/UnsavedMark";
 import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
-import SaveMark from "@/components/ui/SaveMark";
+import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
-import { useLeaveGuard } from "@/lib/studio/useLeaveGuard";
-import { useAction } from "@/lib/useAction";
+import { useToast } from "@/components/ui/Toast";
+import type { UndoEntry } from "@/lib/undo";
+import { IDLE_ACTION, useAction, type UseAction } from "@/lib/useAction";
 import {
   FIELDS,
   LOAD_FAILED,
@@ -33,6 +38,7 @@ import {
   type FieldText,
   type Group,
   type PremisesDraft,
+  type Step,
 } from "./lib/documentDetails";
 import { UsageLoadError } from "./UsageTab";
 
@@ -49,6 +55,67 @@ const BAR =
   "sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col gap-3 border-t border-border px-4 py-3 sm:-mx-6 sm:px-6 " +
   "[--bar:var(--background)] glass:[--bar:var(--background-grouped,var(--background))] sm:glass:[--bar:var(--card)] " +
   "bg-[var(--bar)] shadow-[0_2rem_0_0_var(--bar),0_4rem_0_0_var(--bar)]";
+
+/** How long an Undo stays on the screen. It gives back typed text, so it is longer than a plain toast. */
+export const UNDO_MS = 10_000;
+export const MOVED_ON = "Nothing was put back, because the form changed after that.";
+
+/**
+ * One offer of Undo for each act that dropped text. The toast and Ctrl+Z run the
+ * same entry of the one undo stack. An offer goes away with the tab, because
+ * Undo never changes a form that the admin cannot see (`UndoProvider`, SCOPE).
+ */
+function useOfferUndo(): (name: string, title: string, label: string, step: Step) => void {
+  const { record, undoEntry, setScope } = useUndo();
+  const toast = useToast();
+  const offered = useRef(new Set<string>());
+  useEffect(() => {
+    const keys = offered.current;
+    setScope("organization:company-details");
+    return () => {
+      setScope("organization");
+      for (const key of keys) toast.dismiss(key);
+      keys.clear();
+    };
+  }, [setScope, toast]);
+  return useCallback(
+    (name, title, label, step) => {
+      const key = `company-details:${name}`;
+      offered.current.add(key);
+      const run = (go: () => boolean) => () => {
+        if (go()) toast.dismiss(key);
+        else toast.show({ key, variant: "error", title: MOVED_ON });
+      };
+      const entry: UndoEntry = { label, undo: run(step.undo), redo: run(step.redo) };
+      record(entry);
+      toast.show({
+        key,
+        title,
+        timeout: UNDO_MS,
+        action: { label: "Undo", onClick: () => void undoEntry(entry).catch(() => {}) },
+      });
+    },
+    [record, undoEntry, toast],
+  );
+}
+
+/**
+ * What the mark beside Save shows. A refusal comes from the store and not from
+ * `useAction`, so it is still there after a look at another tab.
+ */
+function markOf(state: DetailsState, action: UseAction, save: () => void): SaveMarkProps["action"] {
+  if (state.refusal && !state.saving) {
+    return {
+      ...IDLE_ACTION,
+      phase: "failed",
+      error: state.refusalText,
+      retry: state.refusal === "fault" ? save : null,
+    };
+  }
+  // The save started before a look at another tab, so this `useAction` does not know it.
+  if (state.saving && action.phase !== "running") return { ...IDLE_ACTION, phase: "running", pending: true };
+  return action.phase === "failed" ? IDLE_ACTION : action;
+}
 
 function when(iso: string): string {
   const d = new Date(iso);
@@ -96,6 +163,7 @@ function Choice({
       onChange={onChange}
       filterAbove={10}
       containFocus
+      nameHasValue
       widthClass="w-full"
       className={`h-9 text-sm glass:h-9 glass:px-3.5 glass:text-sm ${field.className}`}
     />
@@ -286,9 +354,8 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
   const addButton = useRef<HTMLDivElement>(null);
   const added = useRef<string | null>(null);
   const conflictBox = useRef<HTMLDivElement>(null);
-  const skipGuard = useRef(false);
   const dirty = isDirty(state);
-  useLeaveGuard(dirty, skipGuard);
+  const offerUndo = useOfferUndo();
 
   // A refused save moves the focus to the first field that needs a correction.
   const seen = useRef(state.invalidCount);
@@ -315,12 +382,15 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
   const full = draft.premises.length >= choices.maxPremises;
   const premisesError = state.errors.premises;
   const save = () => void action.run({ write: store.save });
+  /** The pressed button leaves with its act, so the form itself takes the focus. */
+  const holdFocus = () => form.current?.focus({ preventScroll: true });
 
   return (
     <form
       ref={form}
       noValidate
-      className="flex max-w-3xl flex-col gap-4"
+      tabIndex={-1}
+      className="flex max-w-3xl flex-col gap-4 outline-none"
       onSubmit={(e) => {
         e.preventDefault();
         if (dirty && !conflict && !state.saving) save();
@@ -361,7 +431,8 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
                 }
               }}
               onRemove={() => {
-                store.removePremises(row.key);
+                const name = row.name.trim() || `Premises ${i + 1}`;
+                offerUndo(row.key, `Removed ${name}`, `removed ${name}`, store.removePremises(row.key));
                 addButton.current?.querySelector("button")?.focus();
               }}
             />
@@ -431,7 +502,15 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
               <Button type="button" size="sm" onClick={() => void action.run({ write: store.keepMine })}>
                 Keep what I typed and save
               </Button>
-              <Button type="button" size="sm" variant="secondary" onClick={store.takeTheirs}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  offerUndo("theirs", "The form shows their version now", "used their version", store.takeTheirs());
+                  holdFocus();
+                }}
+              >
                 Use their version
               </Button>
             </div>
@@ -442,17 +521,19 @@ export default function CompanyDetailsTab({ store, state }: { store: DetailsStor
               Save details
             </Button>
             {dirty ? (
-              <Button type="button" variant="ghost" disabled={state.saving} onClick={store.discard}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={state.saving}
+                onClick={() => {
+                  offerUndo("discard", "Discarded your changes", "discarded your changes", store.discard());
+                  holdFocus();
+                }}
+              >
                 Discard changes
               </Button>
             ) : null}
-            {/* A failure that the admin mended or answered leaves with its cause. */}
-            {action.phase !== "failed" || state.refusal ? (
-              <SaveMark
-                action={{ ...action, retry: state.refusal === "fault" ? action.retry : null }}
-                className="w-auto min-w-0"
-              />
-            ) : null}
+            <SaveMark action={markOf(state, action, save)} className="w-auto min-w-0" />
             <span className="ml-auto text-right text-xs text-muted-foreground">
               {dirty ? (
                 <UnsavedMark label />
