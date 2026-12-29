@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import uuid
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
@@ -157,6 +159,7 @@ async def _day(org: str) -> dict[str, int]:
     ("enqueue", {"our_fault": 1}),
     ("rate_limit", {"busy": 1}),
     ("unframed", {"our_fault": 1}),
+    ("http_429", {"busy": 1}),
     ("maf_signal", {}),
     ("no_server_call", {}),
 ])
@@ -175,6 +178,8 @@ async def test_the_gate_counts_how_a_link_call_ended(chat, monkeypatch, case, wa
     owner = li._owner(fn)
     faults: list[BaseException] = []
     owner.__dict__[_maf_mcp._LINK_FAULTS_KEY] = faults
+    codes: list[int] = []
+    owner.__dict__[_maf_mcp._CODES_KEY] = codes
     ctx = li._ctx(fn)
     raised = {"timeout": httpx.ReadTimeout("x"), "too_large": AnswerTooLarge("h", "too large"),
               "enqueue": httpx.ConnectError("x")}
@@ -182,6 +187,10 @@ async def test_the_gate_counts_how_a_link_call_ended(chat, monkeypatch, case, wa
     async def call_next() -> None:
         if case in raised:
             faults.append(raised[case])
+            raise RuntimeError("what MAF raises")
+        if case == "http_429":  # a 429 of this call, a fault of another call
+            codes.append(429)
+            faults.append(httpx.ReadTimeout("x"))
             raise RuntimeError("what MAF raises")
         if case == "rate_limit":
             raise _json_rpc_error(-32602, "Too many requests. Rate limit exceeded.")
@@ -276,3 +285,30 @@ async def test_the_attach_counts_a_connector_that_is_left_out(lnk, monkeypatch) 
     finally:
         await _maf_mcp.close_mcp_tools(opened)
         release_tenant(token)
+
+
+_REDIS_URL = os.environ.get("AGENT_WRITES_REDIS_URL", "").strip()
+
+
+@pytest.mark.skipif(not _REDIS_URL, reason="AGENT_WRITES_REDIS_URL unset. A skip is not a pass.")
+async def test_the_count_on_a_real_redis(monkeypatch) -> None:
+    """R8: the write, the TTL, the tenant prefix and the read on a real server."""
+    import redis.asyncio as aioredis
+    from acb_common.tenant_redis import TenantRedis
+
+    raw = aioredis.from_url(_REDIS_URL, decode_responses=True)
+    org = str(uuid.uuid4())
+    monkeypatch.setattr(ch, "_client", lambda: TenantRedis(raw))
+    monkeypatch.setattr("acb_common.settings.get_settings",
+                        lambda: SimpleNamespace(connector_health_orgs=org))
+    try:
+        assert await ch.read_day(org, ch.india_day()) is None
+        assert await ch.count(org, "cut") and await ch.count(org, "cut")
+        day = await ch.read_day(org, ch.india_day())
+        assert day is not None and day["cut"] == 2 and day["ok"] == 0
+        [name] = [k async for k in raw.scan_iter(match=f"*{org}*")]
+        assert ch.NAMESPACE in name
+        assert 0 < await raw.ttl(name) <= ch.TTL_SECONDS
+        await raw.delete(name)
+    finally:
+        await raw.aclose()
