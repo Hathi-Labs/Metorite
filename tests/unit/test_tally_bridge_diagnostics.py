@@ -186,6 +186,8 @@ def test_the_block_function_takes_no_credential():
         "log_lines",
         "company_names",
         "link_note",
+        # Task 6758: the block prints the host of it, and nothing else.
+        "link_url",
     }
     source = inspect.getsource(diagnostics)
     for word in ("credential_store", "LinkStore", "secret_store", "setup_secret", "stored."):
