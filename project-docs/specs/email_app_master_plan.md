@@ -28131,3 +28131,104 @@ APR-4 is done when:
 
 - §10.4.8 and the EM-T5b-2 note say that the thread status stays off in production until the owner's go. The parity snapshot of Metorite production of 2026-12-15 (`deploy/gcp/parity/decide.env`) holds `email.thread_status=on`. §10.2 holds no dated go for it. This section records the drift and makes no decision.
 - `my_day_feed.md` §4.4 said "five kinds" (`needs.py:159`). The code holds 15 kinds (`KIND_ORDER`, `needs.py:206`). APR-1 corrects it there.
+
+## 27. One-time email rules (task 7002, 2026-12-28)
+
+**Status: IN BUILD. Verified against code: 2026-12-28.** The owner asked for it in chat on 2026-12-28. The Opus audit of the same day found twelve gaps, and this text closes them. It builds on PR 5269 (`proactive_reach.md` §11.5).
+
+**The ask.** "Tell me when the bank replies" is a wish for one mail. Today the member makes a rule and must remember to remove it. A one-time rule acts on one mail, then turns itself off.
+
+| Slice | What | Tier | Gate |
+|---|---|---|---|
+| ONCE-1 | The migration, the claim, the end date, the push that waits, the API and the copy | HIGH | AGENT-SAFE |
+| ONCE-2 | The editor, the list, the generator and the chat | STANDARD | AGENT-SAFE |
+
+**The demo.** "Tell me when X replies" rings once on production, and the rule then shows "Done".
+
+**Non-goals.** A count above one, `START_WORKFLOW`, `ADD_TASK`, action delays, the time of a WhatsApp message, and a one-time rule that proposes.
+
+### 27.1 A rule or a workflow
+
+What happens AFTER the match decides. How often it happens never decides.
+
+| The result | Use |
+|---|---|
+| It stays in the mailbox: label, archive, move, draft, reply, forward | An email rule |
+| It only tells the member: `NOTIFY_ME` | An email rule |
+| It adds one task (`ADD_TASK`, ERW-2, not built), or it calls one webhook | An email rule |
+| It changes something else in another app, or another person's work | A workflow |
+| It waits for the answer of another person, or it has several steps | A workflow |
+
+1. **"Once" or "always" is a setting of the rule.** It is not a reason to use a workflow, and it adds no action type (D238.1).
+2. **The rule matches in both cases.** A workflow that a mail starts takes its match from a rule (`workflows_app.md` §15). That bridge is not built: ERW-1 waits on OTW-1.
+3. **The member never has to choose.** Mira picks, and she says in one line what she made. Until the bridge ships, she says that no mail can start a workflow yet. She then offers the rule part.
+
+### 27.2 The data
+
+One expand-only migration, with the next free number at build time. An old row reads as before. No flag: the member opts in for each rule.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `email_rules.one_time` | boolean, not null, default false | The rule acts on one mail |
+| `email_rules.expires_at` | timestamptz, null | After this time the rule does not run. Any member rule may have it |
+| `email_rules.armed_at` | timestamptz, null | When a one-time rule was made or turned on again |
+| `email_rules.used_message_id` | uuid, null, no foreign key | The mail that holds the claim |
+| `email_rules.used_at` | timestamptz, null | When it was claimed |
+| `email_rules.claimed_by` | text, null | The run that holds the claim: `job:<id>` or `hand:<id>` |
+| `reach_outbox.not_before` | timestamptz, null | A planned push waits until this time |
+
+### 27.3 The run
+
+1. **The states.** Free: `used_message_id` is null. Claimed: it is set and the rule is on. Done: it is set and the rule is off.
+2. **The claim.** `_apply_and_log_match` claims right before the acts. The claim is one conditional UPDATE in a block of its own, so it commits before the act. It needs a rule that is on, one-time, free and not expired. Two runs can hold the same mail, so a claim names its run. While another run may still act on that mail, the job leaves the mail for a later cycle. After 10 minutes the job takes over a claim of the job. With no database connection, the job also leaves the mail.
+3. **No claim.** No act runs. History gets a SKIPPED row: "Another email used this one-time rule." The manual run of one mail answers `applied: false`.
+4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run. A webhook that timed out or answered with a redirect may have run. So may a reply or a draft when the provider did not answer, or answered 500, 502, 503 or 504. So may a draft that timed out. A label or a move is safe to repeat, so its error never ends the rule. The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
+5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. When an earlier run of the same mail may have acted, the rule turns off instead. The end names the mail, and the give-back names the run. So no run frees the claim of another run, and a rule that was armed again meanwhile does not change. A run that waits in the middle gives the claim back only when no act may have run, by the test of a stale claim (point 6). Else the next cycle takes the same mail.
+6. **A stale claim** is older than one hour. The rule becomes done with an audit row that holds `RUN_NOT_ENDED`, or with a push row for that rule and mail. It also becomes done after a run by hand, because that run writes no mark. A deleted mail makes the rule done too. Else it becomes free.
+7. **An old mail never uses the rule.** A run that acts gives a one-time rule only mail that arrived at `armed_at` or later.
+8. **The end date.** `engine.read_rule_match` leaves out an expired rule before the match. The automatic run turns expired rules off, and it settles stale claims.
+9. **The runs over old mail.** "Process past emails", Repair and the approval of a test row never use a one-time rule. The Test tab still shows it.
+10. **No lesson.** No door writes a sender pattern for a one-time rule. Its History rows do not count when another rule learns a sender.
+11. **Who cannot be one-time.** A rule with a `system_type`, a conversation-status rule and a rule that proposes (`automated` false). The save answers 422.
+12. **Quiet hours.** A "Notify me" push of a one-time rule waits. The plan writes the row with `not_before` at the end of the quiet hours. The daily count and the 4 hour limit both start there. A row before its `not_before` is in no batch, so it delays no reminder. A planned push counts as the act. A waiting push does not ring when its rule is deleted, or when its mail is in the trash and the rule did not move it there. It still rings for a mail that is read, because another rule or another device can mark a mail read.
+13. **Beside the other rules.** A one-time rule that matches stops the cold-email check of that mail, because the member waits for it. The Test tab names one rule only, so it names the rule that files the mail first.
+
+**Known limit.** A process can stop, or a run can wait, after a label or a move and before its final block. When that mail never runs again, a second mail can get the same act. While a stopped run holds the claim, at most one hour, another mail that matches gets no act.
+
+### 27.4 The member's view
+
+- The editor has "Run once, then turn off", and an end date. A new one-time rule gets an end date 30 days away. The member can clear it.
+- The list shows "Once", then "Done", or "Ended".
+- Turning a used or ended rule on again arms it. That clears the claim and sets `armed_at`. A past end date moves to 30 days away for a one-time rule, and clears for a standing one.
+- An end date is a day. The rule runs until the end of that day in the time zone of the member.
+- PATCH writes `one_time` and `expires_at` only when the request holds them, so an old client changes neither. The editor sends the state that it opened with. A save then never turns on a rule that finished meanwhile.
+- A copy to another mailbox takes `one_time` and `expires_at` and is armed on arrival. It leaves out a rule that is done or ended.
+
+### 27.5 The chat and the generator
+
+- `create_rule` and `update_rule` take `one_time` and `expires_on`. `create_rules_from_prompt` reads "once", "next time", "when X replies" and "until Friday". "Always", "every time" and "whenever" give a standing rule. The prompt of the generator holds today's date.
+- The card of a one-time rule says that it acts on the next email that matches, and then turns off.
+- Turning "once" off, or moving the end date later, widens a rule, so the card asks.
+- The instructions of Mira hold the table of §27.1 in plain words.
+
+### 27.6 Acceptance
+
+The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file is named.
+
+1. Two mails and two workers give one act.
+2. An act that failed leaves a rule that can act once. A run that stopped after a draft, a webhook or a push gives no second act.
+3. The automatic run never acts for an expired rule, and it turns the rule off. A member can still approve or repair one mail of an always-on rule by hand, as for a rule that is off.
+4. A rule with no new field runs as before, in the one-rule and the multi-rule mode.
+5. A push planned in quiet hours goes once after they end, and it delays no other push.
+6. Turning the rule on again gives one more act.
+7. The loser of a claim gets a SKIPPED row, and the manual run answers `applied: false`.
+8. Repair, "Process past emails" and a mail older than `armed_at` never use the rule. A standing rule still files that mail.
+9. No door writes a pattern for a one-time rule.
+10. A PATCH without the fields changes neither. A save from an open editor turns no finished rule on.
+11. A copy is armed and keeps its end date.
+12. The generator and the chat save both fields (`tests/unit/test_email_rule_generate.py`, `tests/unit/test_email_rule_confirm.py`).
+13. The list shows "Once", "Done" and "Ended" (a vitest beside `src/app/email/lib/ruleOnce.ts`).
+
+**Verify with:** `uv run pytest` on the four files above with `TENANT_LADDER_DATABASE_URL` set, then `npx tsc --noEmit && npx vitest run src/app/email` in `workbench/control_plane`, then `bash scripts/ci_local.sh`.
+
+**Files.** `routes/email/automation/{rules,engine,runner,rule_run,rule_copy,learning,cleanup}.py`, `routes/email/scheduler_hooks.py`, `routes/email/transport/sync.py`, `reach/{mail_push,outbox,push_channel}.py`, `apps/agents/agent-email-assistant/agents.py`, `components/automation/ai-settings/RulesTab.tsx` and `infra/postgres/`.

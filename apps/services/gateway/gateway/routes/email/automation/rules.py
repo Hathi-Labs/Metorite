@@ -4,6 +4,7 @@ generation, reordering, and rule-pattern/feedback management."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from acb_auth import UserContext, get_current_user
 from acb_llm.voice import voice_prompt
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, status
 from gateway.routes.email.account_ref import resolve_account_filter
+from gateway.routes.email.automation import rule_once
 from gateway.routes.email.automation.identity import resolve_self
 from gateway.routes.email.automation.senders import DISPOSED_FOLDERS
 from gateway.routes.email.core import (
@@ -84,6 +86,14 @@ class RuleModel(BaseModel):
     body_pattern: str | None = None
     system_type: str | None = None
     actions: list[RuleActionModel] = []
+    # Task 7002 (§27). ``None`` in ``one_time``, and no ``expires_on`` in the
+    # request, keep what is stored, so an old client changes neither.
+    one_time: bool | None = None
+    #: The last day of the rule, in the time zone of the member. Null clears it.
+    expires_on: date | None = None
+    #: The switch that the editor opened with. A save of an open editor then
+    #: never turns on a rule that ended meanwhile.
+    enabled_was: bool | None = None
 
 
 # Canonical system-rule order (inbox-zero parity — see SYSTEM_RULE_ORDER). Rules
@@ -150,6 +160,10 @@ _ACCOUNT_ACTIONS_SQL = """
 """
 
 
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
 async def _load_rules(db: Any, account_id: str) -> list[dict[str, Any]]:
     """Load rules + their actions for an account, in canonical system order.
 
@@ -159,7 +173,8 @@ async def _load_rules(db: Any, account_id: str) -> list[dict[str, Any]]:
     rule_rows = (await db.execute(text(
         """SELECT id, account_id, name, instructions, enabled, automated,
                   run_on_threads, conditional_operator, from_pattern, to_pattern,
-                  subject_pattern, body_pattern, system_type
+                  subject_pattern, body_pattern, system_type,
+                  one_time, expires_at, armed_at, used_at
            FROM email_rules WHERE account_id = :aid
            ORDER BY created_at"""
     ), {"aid": account_id})).fetchall()
@@ -181,6 +196,10 @@ async def _load_rules(db: Any, account_id: str) -> list[dict[str, Any]]:
             "from_pattern": r.from_pattern, "to_pattern": r.to_pattern,
             "subject_pattern": r.subject_pattern, "body_pattern": r.body_pattern,
             "system_type": r.system_type,
+            "one_time": getattr(r, "one_time", False) is True,
+            "expires_at": _iso(getattr(r, "expires_at", None)),
+            "armed_at": _iso(getattr(r, "armed_at", None)),
+            "used_at": _iso(getattr(r, "used_at", None)),
             "actions": [
                 {"id": str(a.id), "type": a.type, "label": a.label,
                  "subject": a.subject, "content": a.content,
@@ -207,7 +226,12 @@ async def list_rules(
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
         await _assert_account_owner(db, account_id, user.email or "anonymous", level="send")
-        return {"rules": await _load_rules(db, account_id)}
+        rules = await _load_rules(db, account_id)
+        if any(r["expires_at"] for r in rules):
+            zone = await _zone_of(db, user.email or "anonymous")
+            for r in rules:
+                r["ends_on"] = rule_once.last_day(r["expires_at"], zone)
+        return {"rules": rules}
 
 
 # Default inbox-zero rule set. Each preset carries a provider-agnostic
@@ -772,22 +796,38 @@ async def sync_draft_reply_action(db: Any, account_id: str, enabled: bool) -> bo
     return True
 
 
-async def _insert_rule(db: Any, req: RuleModel) -> str:
+async def _zone_of(db: Any, member: str) -> Any:
+    """The time zone of *member*. An end date is a day on that clock."""
+    from gateway.reminders.loop import member_day
+
+    return (await member_day(db, member)).tz
+
+
+async def _insert_rule(db: Any, req: RuleModel, member: str) -> str:
     """Insert a rule + its actions; returns the new rule id. Caller commits."""
     rule_id = str(uuid4())
+    once = req.one_time is True
+    end = None
+    if req.expires_on is not None:
+        end = rule_once.end_of(req.expires_on, await _zone_of(db, member))
+    elif once and "expires_on" not in req.model_fields_set:
+        end = rule_once.default_end(await _zone_of(db, member))
+    rule_once.refuse({**req.model_dump(), "one_time": once, "expires_at": end})
     await db.execute(text(
         """INSERT INTO email_rules
              (id, account_id, name, instructions, enabled, automated,
               run_on_threads, conditional_operator, from_pattern, to_pattern,
-              subject_pattern, body_pattern, system_type)
+              subject_pattern, body_pattern, system_type,
+              one_time, expires_at, armed_at)
            VALUES (:id, :aid, :name, :instr, :enabled, :auto, :rot, :op,
-                   :fp, :tp, :sp, :bp, :st)"""
+                   :fp, :tp, :sp, :bp, :st, :once, :ends, :armed)"""
     ), {"id": rule_id, "aid": req.account_id, "name": req.name,
         "instr": req.instructions, "enabled": req.enabled,
         "auto": req.automated, "rot": req.run_on_threads,
         "op": req.conditional_operator,
         "fp": req.from_pattern, "tp": req.to_pattern, "sp": req.subject_pattern,
-        "bp": req.body_pattern, "st": req.system_type})
+        "bp": req.body_pattern, "st": req.system_type, "once": once, "ends": end,
+        "armed": datetime.now(UTC) if once else None})
     await _replace_actions(db, rule_id, req.actions)
     return rule_id
 
@@ -819,7 +859,7 @@ async def create_rule(
     refuse_move_into_sent(req.actions)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
-        rule_id = await _insert_rule(db, req)
+        rule_id = await _insert_rule(db, req, user.email or "anonymous")
         rules = await _load_rules(db, req.account_id)
         return next((r for r in rules if r["id"] == rule_id), {"id": rule_id})
 
@@ -868,6 +908,38 @@ _GEN_PUSH_TEXT = (
     "on their phone or browser. It never messages anyone else. 'notify me', "
     "'tell me', 'alert me' or 'nudge me' → NOTIFY_ME with the label push.\n"
 )
+
+
+def _gen_once_text(today: date) -> str:
+    """The words of the generator prompt about one-time rules (task 7002)."""
+    return (
+        '"one_time" is true when the user waits for ONE email: \'once\', \'the next '
+        "time', 'the next email', 'when X replies', 'when the invoice arrives'. It is "
+        "false for 'always', 'every time', 'whenever', 'each', and for any description "
+        "of a kind of mail with no such word. When you are not sure, use false.\n"
+        '"expires_on" is the last day of the rule as YYYY-MM-DD, only when the user '
+        "names an end such as 'until Friday' or 'this week'. Today is "
+        f"{today.isoformat()}, a {today.strftime('%A')}. Else leave it out.\n"
+    )
+
+
+async def _today_of(user: Any) -> date:
+    """The day of the member. The UTC day when the read fails."""
+    try:
+        async with _tenant_session() as db:
+            return datetime.now(await _zone_of(db, user.email or "anonymous")).date()
+    except Exception as exc:
+        _log.warning("email.generate_rules_day_failed", error=type(exc).__name__)
+        return datetime.now(UTC).date()
+
+
+def _gen_day(value: Any, today: date) -> date | None:
+    """``expires_on`` of a generated rule. A day that passed, or no day, is None."""
+    try:
+        day = date.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    return day if day >= today else None
 
 
 async def _push_available(user: Any, account_id: str) -> tuple[bool, bool, bool]:
@@ -922,7 +994,7 @@ async def _generate_for(
     push_on, device, own = await _push_available(user, account_id)
     blocked = (push_on or wa_on or not own) and not (linked or device)
     specs = await _llm_generate_rules(
-        prompt, notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
+        prompt, today=await _today_of(user), notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
     if not specs:
         return [], "Couldn't turn that into a rule — try rephrasing."
     if blocked and any(a.get("type") == "NOTIFY_ME"
@@ -933,7 +1005,7 @@ async def _generate_for(
     return specs, None
 
 
-async def _llm_generate_rules(prompt: str, *,
+async def _llm_generate_rules(prompt: str, *, today: date | None = None,
                               notify_me: bool = False,
                               push: bool = False) -> list[dict[str, Any]]:
     """Turn a natural-language rule description (one or several, often a bullet
@@ -958,6 +1030,7 @@ async def _llm_generate_rules(prompt: str, *,
             'in plain English, or empty if purely static>", "from_pattern": '
             '"<sender substring/email, or empty>", "subject_pattern": "<subject '
             'substring, or empty>", "conditional_operator": "AND"|"OR", '
+            '"one_time": true|false, "expires_on": "<YYYY-MM-DD, or empty>", '
             '"actions": [{"type": "<ACTION>", "label": "<label or folder, if '
             'LABEL/MOVE_FOLDER>", "to_address": "<for FORWARD>", "subject": '
             '"<optional>", "content": "<optional draft text; leave empty to let '
@@ -965,6 +1038,7 @@ async def _llm_generate_rules(prompt: str, *,
             f"ACTION must be one of: {action_names}.\n"
             + (_GEN_NOTIFY_ME_TEXT if notify_me else "")
             + (_GEN_PUSH_TEXT if push else "")
+            + _gen_once_text(today or datetime.now(UTC).date())
             + "Rules of thumb: 'label X as Y' → LABEL with label Y; 'archive' → "
             "ARCHIVE; 'forward to a@b.com' → FORWARD to_address a@b.com; 'draft a "
             "reply' → DRAFT_EMAIL; 'reply with …' → REPLY content. Prefer an AI "
@@ -984,7 +1058,7 @@ async def _llm_generate_rules(prompt: str, *,
             job="judgement",
         )
         rules = data.get("rules") if isinstance(data, dict) else data
-        got = _normalize_generated_rules(rules)
+        got = _normalize_generated_rules(rules, today)
         return _fit_notify_me(got, whatsapp=notify_me, push=push)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.generate_rules_failed", error=str(exc)[:200])
@@ -1013,7 +1087,9 @@ def _fit_notify_me(specs: list[dict[str, Any]], *, whatsapp: bool,
     return out
 
 
-def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
+def _normalize_generated_rules(
+    data: Any, today: date | None = None,
+) -> list[dict[str, Any]]:
     """Validate/sanitize the LLM's JSON into rule specs (pure; unit-tested).
 
     Drops specs without a name or any valid action; clamps action types to the
@@ -1041,6 +1117,7 @@ def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
         if not actions:
             continue
         op = str(spec.get("conditional_operator", "AND")).upper()
+        day = _gen_day(spec.get("expires_on"), today or datetime.now(UTC).date())
         out.append({
             "name": str(spec["name"]).strip()[:60],
             "instructions": (str(spec.get("instructions") or "")).strip() or None,
@@ -1048,6 +1125,8 @@ def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
             "subject_pattern": (str(spec.get("subject_pattern") or "")).strip() or None,
             "conditional_operator": "OR" if op == "OR" else "AND",
             "actions": actions,
+            **({"one_time": True} if spec.get("one_time") is True else {}),
+            **({"expires_on": day.isoformat()} if day else {}),
         })
     return out
 
@@ -1137,6 +1216,8 @@ class GeneratedRuleSpec(BaseModel):
     subject_pattern: str | None = None
     conditional_operator: str = "AND"
     actions: list[RuleActionModel]
+    one_time: bool = False
+    expires_on: date | None = None
 
 
 class RuleBatchRequest(BaseModel):
@@ -1147,7 +1228,7 @@ class RuleBatchRequest(BaseModel):
 
 
 async def _insert_specs(
-    db: Any, account_id: str, specs: list[dict[str, Any]],
+    db: Any, account_id: str, specs: list[dict[str, Any]], member: str,
 ) -> list[str]:
     """Insert each spec as a rule of ``account_id``. Caller commits, so the
     caller's one session makes the list all or nothing."""
@@ -1162,8 +1243,10 @@ async def _insert_specs(
             subject_pattern=spec.get("subject_pattern"),
             conditional_operator=spec.get("conditional_operator", "AND"),
             actions=[RuleActionModel(**a) for a in spec["actions"]],
+            one_time=spec.get("one_time") is True,
+            **({"expires_on": spec["expires_on"]} if spec.get("expires_on") else {}),
         )
-        created_ids.append(await _insert_rule(db, model))
+        created_ids.append(await _insert_rule(db, model, member))
     return created_ids
 
 
@@ -1215,7 +1298,8 @@ async def generate_rules(
         return {"created": [], "error": error}
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
-        created_ids = await _insert_specs(db, req.account_id, specs)
+        created_ids = await _insert_specs(
+            db, req.account_id, specs, user.email or "anonymous")
         rules = await _load_rules(db, req.account_id)
         created = [r for r in rules if r["id"] in set(created_ids)]
         return {"created": created}
@@ -1256,7 +1340,8 @@ async def create_rules_batch(
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         created_ids = await _insert_specs(
-            db, req.account_id, [spec.model_dump() for spec in req.rules])
+            db, req.account_id, [spec.model_dump() for spec in req.rules],
+            user.email or "anonymous")
         rules = await _load_rules(db, req.account_id)
         ids = set(created_ids)
         return {"created": [r for r in rules if r["id"] in ids]}
@@ -1272,13 +1357,31 @@ async def update_rule(
     refuse_move_into_sent(req.actions)
     async with _tenant_session() as db:
         owner = (await db.execute(text(
-            """SELECT er.account_id FROM email_rules er
+            """SELECT er.account_id, er.enabled, er.one_time, er.expires_at
+               FROM email_rules er
                JOIN email_accounts ea ON er.account_id = ea.id
                WHERE er.id = :rid AND """
             + mailbox_predicate("ea", uid="uid", level="manage")
+            + " FOR UPDATE OF er"
         ), {"rid": rule_id, "uid": user.email or "anonymous"})).fetchone()
         if not owner:
             raise HTTPException(status_code=404, detail="Rule not found")
+        ends_sent = "expires_on" in req.model_fields_set
+        zone: Any = UTC
+        if owner.one_time or req.one_time or owner.expires_at or req.expires_on:
+            zone = await _zone_of(db, user.email or "anonymous")
+        # The stored day again is no change. An ended rule then still saves.
+        if req.expires_on is not None and req.expires_on.isoformat() == rule_once.last_day(
+                owner.expires_at, zone):
+            ends_sent = False
+        state = rule_once.after_patch(
+            {"enabled": owner.enabled, "one_time": owner.one_time,
+             "expires_at": owner.expires_at},
+            enabled=req.enabled, enabled_was=req.enabled_was, one_time=req.one_time,
+            ends=(rule_once.end_of(req.expires_on, zone)
+                  if ends_sent and req.expires_on else None),
+            ends_sent=ends_sent, tz=zone)
+        rule_once.refuse({**req.model_dump(), **state})
         await db.execute(text(
             """UPDATE email_rules SET
                  name = :name, instructions = :instr, enabled = :enabled,
@@ -1286,10 +1389,17 @@ async def update_rule(
                  conditional_operator = :op,
                  from_pattern = :fp, to_pattern = :tp, subject_pattern = :sp,
                  body_pattern = :bp,
-                 system_type = :st, updated_at = now()
+                 system_type = :st, one_time = :once, expires_at = :ends,
+                 armed_at = CASE WHEN :armed THEN now() ELSE armed_at END,
+                 used_message_id = CASE WHEN :clear THEN NULL ELSE used_message_id END,
+                 used_at = CASE WHEN :clear THEN NULL ELSE used_at END,
+                 claimed_by = CASE WHEN :clear THEN NULL ELSE claimed_by END,
+                 updated_at = now()
                WHERE id = :rid"""
         ), {"rid": rule_id, "name": req.name, "instr": req.instructions,
-            "enabled": req.enabled, "auto": req.automated,
+            "enabled": state["enabled"], "auto": req.automated,
+            "once": state["one_time"], "ends": state["expires_at"],
+            "armed": state["armed"], "clear": state["clear"],
             "rot": req.run_on_threads,
             "op": req.conditional_operator, "fp": req.from_pattern,
             "tp": req.to_pattern, "sp": req.subject_pattern, "bp": req.body_pattern,
@@ -1354,9 +1464,12 @@ async def _upsert_rule_pattern(
     # (1) Never pin a sender/subject to a conversation-status rule. Mirrors
     #     engine._conversation_rule_key: system_type when set, else the name.
     meta = (await db.execute(text(
-        "SELECT name, system_type FROM email_rules WHERE id = :rid"
+        "SELECT name, system_type, one_time FROM email_rules WHERE id = :rid"
     ), {"rid": rule_id})).fetchone()
     if meta is not None:
+        # Task 7002: a one-time rule says nothing about later mail.
+        if getattr(meta, "one_time", False) is True:
+            return False
         key = ((meta.system_type or "").upper().strip()
                or (meta.name or "").upper().strip().replace(" ", "_"))
         # + legacy TO_REPLY / ACTIONED so an un-migrated conversation rule is
