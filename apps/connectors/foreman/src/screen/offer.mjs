@@ -14,7 +14,8 @@ import { appStatus, hasScreen, installApp } from './desktop.mjs';
 
 export const ENTRY_QUESTION = 'Add Metorite Foreman to the Start menu and the desktop? (y/N) ';
 export const LOGIN_QUESTION = 'Start Foreman when you sign in? (y/N) ';
-const memory = () => path.join(homeDir(), 'app-offer.json');
+/** The answers that a person gave, also to the installer. */
+export const memory = () => path.join(homeDir(), 'app-offer.json');
 
 /** Ask one question at the terminal. Only `y` or `yes` is a yes. @param {string} question */
 export function askAtTerminal(question) {

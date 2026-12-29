@@ -1050,6 +1050,21 @@ def add_credit(
     )
 
 
+#: How far the open reserves of one company may go past its credits, all of its
+#: running answers together. An agent starts at most 10 helpers at once, and a
+#: chat reserves 25 to 75 credits. So 10 helpers run at any balance above zero.
+#:
+#: ⚠️ This bounds the RESERVES. The charge is the real price: a normal answer
+#: costs 1 to 5 credits, and a very long one can cost more than its reserve.
+LAST_CREDIT_OVERLAP = Decimal(800)
+
+#: The most that ONE call reserves when its full reserve does not fit in what is
+#: left. A call with a long document could reserve the whole overlap alone, and
+#: each colleague then got a refusal with credits left. Only the call that uses
+#: up what is left takes this. After it, a call needs its full reserve.
+LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
+
+
 class HoldRefused(Exception):
     """The balance could not cover this reservation."""
 
@@ -1066,6 +1081,8 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
+    to_last_credit: bool = False,
+    whole: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1089,6 +1106,20 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
+    *to_last_credit* (task 7139): a call may start while any credit is left, not
+    counting what the running answers reserve. The answers that run then may
+    reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
+    So a colleague's answer does not stop mine near the end, and a burst of
+    calls on the last credit still has a bound. The FIRST call that does not fit in
+    what is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is
+    more. When the reserves already cover what is left, a call starts only when its
+    full reserve fits in the overlap. So one large call can start near the end, and
+    ten of them cannot.
+
+    *whole*: never reserve a part, and use none of the overlap. A door that bills at
+    most its reserve sends it (the sandbox), because a part there would be free use.
+    One long step in the overlap would also stop each chat of the company.
+
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
@@ -1096,7 +1127,15 @@ def place_hold(
         return True
 
     balance = locked_balance(conn, org_id=org_id)
-    if balance - credits < -floor:
+    if to_last_credit:
+        room = balance + LAST_CREDIT_OVERLAP
+        if settled_balance(conn, org_id=org_id) <= 0:
+            raise HoldRefused(credits, balance)
+        if balance > 0 and not whole:
+            credits = min(credits, max(balance, LAST_CREDIT_CALL))
+        elif credits > (balance if whole else room):
+            raise HoldRefused(credits, balance)
+    elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
@@ -1118,6 +1157,18 @@ def place_hold(
         },
     )
     return True
+
+
+def settled_balance(conn: Connection, *, org_id: str) -> Decimal:
+    """The credits of one org with each open reserve given back (task 7139)."""
+    return Decimal(conn.execute(
+        text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "  AND reason NOT IN ('hold', 'release')"
+        ),
+        {"org": org_id},
+    ).scalar_one())
 
 
 def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
@@ -2989,7 +3040,51 @@ def usage_daily(
     ]
 
 
-def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
+def recent_burn_by_org(
+    conn: Connection, *, days: int, org_id: str | None = None
+) -> dict[str, Decimal]:
+    """Credits billed in the last *days*, by organization. For the low warning.
+
+    With *org_id* it reads that organization only. An organization with no use
+    in the window has no entry.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, SUM(billed_credits) AS burn "
+            "FROM usage_event "
+            "WHERE created_at >= now() - make_interval(days => :d) "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "GROUP BY organization_id"
+        ),
+        {"d": days, "o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.burn) for r in rows}
+
+
+def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[str, Decimal]:
+    """The credits that calls reserve now, by organization.
+
+    The balance includes them. The low warning must not: during a long answer it
+    would say "no credits" to a customer who has some.
+
+    It reads the last 3 hours only. The sweeper closes each older reserve.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT h.organization_id, -SUM(h.delta) AS held FROM credit_ledger h "
+            "WHERE h.reason = 'hold' AND h.created_at > now() - interval '3 hours' "
+            "  AND (CAST(:o AS uuid) IS NULL OR h.organization_id = CAST(:o AS uuid)) "
+            "  AND NOT EXISTS (SELECT 1 FROM credit_ledger r "
+            "      WHERE r.organization_id = h.organization_id "
+            "        AND r.ref = h.ref AND r.reason = 'release') "
+            "GROUP BY h.organization_id"
+        ),
+        {"o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.held) for r in rows}
+
+
+def credit_balance_by_org(conn: Connection, *, settled: bool = False) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 
     ⚠️ **Summed from the ledger, never read from a column.** `credit_ledger` is
@@ -3007,6 +3102,8 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     zero balance, a None runway and no silent flag, differently on each
     request. Found by the H-76 test that crowds the page past its cap. A page
     may be capped; the FACTS a page is judged from may not.
+
+    With ``settled``, each open reserve is given back (:func:`settled_balance`).
     """
     rows = conn.execute(
         text(
@@ -3015,9 +3112,11 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
                    COALESCE(SUM(l.delta), 0)    AS balance
             FROM organization o
             LEFT JOIN credit_ledger l ON l.organization_id = o.id
+              AND NOT (:settled AND l.reason IN ('hold', 'release'))
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"settled": settled},
     )
     return {r.slug: Decimal(r.balance) for r in rows}
 
@@ -3373,6 +3472,16 @@ REMOVED_ROW_YIELDS_FLAG = "CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS"
 def removed_row_yields() -> bool:
     """Can a ``removed`` row go beside the row that the box names? **Off** unless set."""
     said = os.environ.get(REMOVED_ROW_YIELDS_FLAG, "")
+    return said.strip().lower() in ("1", "true", "yes", "on")
+
+
+#: Task 7134. The switch of :func:`return_as_plain_member`. Off by default.
+RETURN_AS_MEMBER_FLAG = "CUSTOMER_CONSOLE_RETURN_AS_MEMBER"
+
+
+def return_as_member() -> bool:
+    """Does a removed person come back with the role ``member``? **Off** unless set."""
+    said = os.environ.get(RETURN_AS_MEMBER_FLAG, "")
     return said.strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -4140,6 +4249,42 @@ def app_usage(
     }
 
 
+def return_as_plain_member(
+    conn: Connection, *, org_id: str, identity_id: str
+) -> str | None:
+    """Give a ``removed`` membership the role ``member`` before it is invited again.
+
+    Task 7134. A removed person comes back as a plain member, as after a new
+    invitation. Returns the role that this call replaced. Returns None when it
+    wrote nothing: the switch is off, the row is not ``removed``, or the role is
+    ``member`` already. Call it before :func:`add_invited_member`, in the same
+    transaction. An operator can make the person an owner again
+    (``POST /registry/members/make-owner``).
+    """
+    if not return_as_member():
+        return None
+    who = {"org": org_id, "i": identity_id}
+    # The lock names no status. It waits for an open write of the same row, and
+    # then it reads the status that the invitation will find.
+    row = conn.execute(
+        text(
+            "SELECT status, role FROM org_membership "
+            "WHERE organization_id = :org AND user_identity_id = :i FOR UPDATE"
+        ),
+        who,
+    ).first()
+    if row is None or row[0] != "removed" or row[1] == "member":
+        return None
+    conn.execute(
+        text(
+            "UPDATE org_membership SET role = 'member' "
+            "WHERE organization_id = :org AND user_identity_id = :i"
+        ),
+        who,
+    )
+    return str(row[1])
+
+
 def add_invited_member(
     conn: Connection,
     *,
@@ -4171,7 +4316,8 @@ def add_invited_member(
     ``removed`` membership, and they worked with no seat and no bill. Repeated,
     that is a seat-cap bypass. Now the re-invited row is ``invited``, the first
     sign-in activates it through :func:`activate_invited_member`, and the seat
-    is allocated as for anybody else. The row keeps its ``role``.
+    is allocated as for anybody else. The row keeps its ``role`` here. The door
+    calls :func:`return_as_plain_member` first (task 7134).
 
     The caller is told which happened (``created``) and what the row says now
     (``status_now``), so a re-invite is legible rather than a silent 200. A
@@ -4426,7 +4572,7 @@ def lock_org_owners(conn: Connection, *, org_id: str) -> None:
 def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
     """Set one membership's registry ``role`` to ``owner``.
 
-    The ONE role writer besides ``provision``'s founder INSERT. It has two
+    The only writer of ``owner`` besides ``provision``'s founder INSERT. It has two
     callers. The member-remove door hands ownership on when it removes the
     last active owner (P1-b, the owner's decision of 2026-10-15). The operator
     door ``POST /registry/members/make-owner`` (task 6438) adds an owner and

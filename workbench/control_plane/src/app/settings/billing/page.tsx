@@ -34,6 +34,7 @@ import {
   creditsToRupees,
   formatCredits,
   formatRupees,
+  shownRate,
   invoiceKindLabel,
   runway,
   sortInvoices,
@@ -63,6 +64,10 @@ interface BillingPayload {
   invoices: InvoiceRow[];
   /** Absent until CP-8/SC-4a ships checkout; the page must not assume it. */
   purchaseEnabled: boolean;
+  /** Who sells credits until a customer can pay here. Absent on Metorite. */
+  creditContact?: string | null;
+  /** The saved price of a credit. Absent on Metorite. */
+  inrPerCredit?: string | null;
 }
 
 const TONE_CLASS = {
@@ -221,6 +226,7 @@ function CreditPanel({ data }: { data: BillingPayload }) {
   const { credits } = data;
   const tone = balanceTone(credits);
   const left = runway(credits);
+  const rate = shownRate(data.inrPerCredit);
 
   return (
     <section className={`rounded-xl border p-4 sm:p-5 ${TONE_WRAP[tone]}`}>
@@ -229,9 +235,11 @@ function CreditPanel({ data }: { data: BillingPayload }) {
           <p className="text-xs text-muted-foreground">AI credit balance</p>
           <p className={`mt-1 text-2xl font-bold ${TONE_CLASS[tone]}`}>
             {formatCredits(credits.balanceCredits)}
-            <span className="ml-2 text-sm font-normal text-muted-foreground">
-              ≈ {formatRupees(creditsToRupees(credits.balanceCredits))}
-            </span>
+            {rate !== null ? (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                ≈ {formatRupees(creditsToRupees(credits.balanceCredits, rate))}
+              </span>
+            ) : null}
           </p>
 
           {/* SC-4c: the figure that actually prompts a purchase. A balance
@@ -241,7 +249,9 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             {left.kind === "days"
               ? `About ${left.days} ${left.days === 1 ? "day" : "days"} left at your recent rate`
               : left.kind === "empty"
-                ? "Out of credits — top up to resume AI features"
+                ? data.creditContact === undefined
+                  ? "Out of credits — top up to resume AI features"
+                  : "Out of credits. Get more credits to use AI again"
                 : left.reason === "no usage yet"
                   ? "No usage yet — we cannot estimate how long this will last"
                   : "More than 90 days at your recent rate"}
@@ -278,6 +288,14 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             being true. */}
         {data.purchaseEnabled ? (
           <Checkout />
+        ) : data.creditContact ? (
+          <p className="text-xs text-muted-foreground">
+            To add credits, write to{" "}
+            <a className="underline underline-offset-2" href={`mailto:${data.creditContact}`}>
+              {data.creditContact}
+            </a>
+            . Give the name of your company and how many credits you need.
+          </p>
         ) : (
           // Honest placeholder rather than a dead button. Self-serve checkout
           // is SC-4a and is deliberately sequenced after metering (D37.1);

@@ -178,7 +178,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-PP | **People and Profile** | 🟢 active · M1 | `specs/people_center_app.md` | Metorite: project My Profile · next E-58 |
 | WS-EM | **Email** | 🟢 active · M0 | `specs/email_app_master_plan.md` · `specs/shared_mailbox.md` | Metorite: project My Email · Gmail in test mode (D122.4) · next E-05, E-09, E-11 |
 | WS-CRM | **CRM**: native mode, the Zoho mirror, and the cutover from one to the other | 🟢 active · M1 | `specs/crm_platform.md` | Metorite: epic 477, cutover sub-epic CRM-Z10 · CRM-Z10f decided (D133) · next H-333, CRM-Z10a to Z10e (the switch, owner ask 2026-10-28), CRM-U13, the whole-app UX batch, H-366· CRM-M, the CRM you talk to: `specs/crm_conversational.md` (D164 to D166), epic #1429, CRM-M1 (Change history, #1431) PR 1 merged (2026-11-04, migration 341). Next CRM-M1 PR 2 · D181, one record card: `specs/one_record_card.md`, ORC-1 (#1834) · CRM-SIG, customer signals: `specs/crm_conversational.md` §14, epic task 2430, slices in tasks 2435 to 2441 (spec only) |
-| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 (D122.3) and for WA-C4a/b (task 664) · next BR-8a, E-20 (WA-C4a/b built dark, flip in 6694) · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic task 2431, slices in tasks 2442 to 2447 (CH-TEAM-1a built, task 2442. The rest is spec only, and D115 binds the WhatsApp parts) · D205.3: the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold · Team chats and Connect WhatsApp: `specs/team_chats.md` (D271, D272 §7.12, task 6218) |
+| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 (D122.3) and for WA-C4a/b (task 664) · next BR-8a, E-20 (WA-C4a/b built dark, flip in 6694) · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic 2431, tasks 2442 to 2447 (1a built. D115 binds the WhatsApp parts) · Nudges: `specs/proactive_reach.md` §20, epic 7150 · D205.3: the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold · Team chats and Connect WhatsApp: `specs/team_chats.md` (D271, D272 §7.12, task 6218) |
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
 | WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
@@ -222,7 +222,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
-| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 |
+| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 · D281: rung 3 and 4 designs |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · rungs 1 and 2, the slices are in the spec §9 | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
@@ -299,7 +299,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-56 | External agent dispatch | 🟢 open | `specs/external_agent_dispatch.md` | no decision yet · now in WS-MCP |
 | WS-57 | Task references | ✅ done | `specs/task_references.md` | now in WS-PT |
 | WS-58 | My Day as a live feed | 🟢 open | `specs/my_day_feed.md` | now in WS-CHAT |
-| WS-59 | Reach: Metorite speaks first | 🟢 open | `specs/proactive_reach.md` | now in WS-CHAT |
+| WS-59 | Reach: Metorite speaks first | 🟢 open | `specs/proactive_reach.md` | now in WS-CHAT · §20 in WS-WA |
 | WS-60 | Artifacts: one library | 🟢 open | `specs/artifact_management.md` | now in WS-CHAT |
 | WS-61 | Knowledge | 🟢 open | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | now in WS-KB |
 | WS-62 | Chat first | 🟢 open | `specs/chat_first_surface.md` | now in WS-CHAT. CF-4b (D-CF-8): the starter pills become action prompts from the feed, built 2026-11-03 |
@@ -4647,6 +4647,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 
 **Lifted for the files and voice notes that a member sends to Mira, 2026-12-27.** D275 point 4 (task 6803, answer `bef8e181-9e46-4baa-a8d9-3dc7b32c5263`). Point 1 no longer stops tasks 6803 and 6804. Point 3 still binds their flips.
 
+**The WhatsApp nudges, 2026-12-29.** Epic 7150 records that the owner asked for WhatsApp nudges in chat on 2026-12-29, and then said to log it and start to build it. So point 1 does not stop the slices WN-0 to WN-9 (`proactive_reach.md` §20). Point 3 still binds: each flag flip, each live number and each live send stay owner acts.
+
 **Fence:** advisory. No test enforces a priority.
 
 
@@ -7592,6 +7594,19 @@ Asked and answered in chat on 2026-12-29. Task 6034. Owning specs: `specs/compan
 5. **Terms and tax settings come from old quotations.** An admin confirms them. An accountant can check the tax rules later, and that check blocks nothing.
 
 **Fence.** Advisory until each slice builds its test. `tests/unit/test_decision_ids.py` fails when two D280 entries merge. **Re-check this number at merge.**
+
+### D281 — The rung 3 and rung 4 designs of the company model come before the demos (DECIDED, owner in chat, 2026-12-29)
+
+**The owner's words (chat, 2026-12-29):** "yes, start building and write the rung 3 and 4 designs".
+
+Owning spec: **`specs/company_model.md`** §9, §11.1 and §11.2. Tasks 5325 (ONT-3a) and 5332 (ONT-4a), under epic 5304.
+
+1. **The two designs move ahead.** ONT-3a no longer waits for the Rung 2 demo. ONT-4a no longer waits for the Rung 3 demo.
+2. **The demos still gate the build.** ONT-3b to ONT-3g wait for the Rung 2 demo (task 5306). ONT-4b to ONT-4f wait for the Rung 3 demo (task 5307).
+
+**What does not change.** The rung order of D257.7 and D276.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D281 entries merge. The order in item 2 is advisory, because the board links hold it. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

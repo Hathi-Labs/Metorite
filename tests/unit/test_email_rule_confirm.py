@@ -810,6 +810,7 @@ def _channels(monkeypatch, **got: Any) -> None:
     ("push", {"push_available": True, "push_device": False}, "turn on notifications"),
     ("push", {"push_available": False, "push_device": False}, "not on for this organization"),
     ("push", {"push_available": False, "own_mailbox": False}, "shared mailbox"),
+    ("normal", {"available": False, "own_mailbox": False}, "shared mailbox"),
     ("push", {"push_device": True, "auto_run": False}, "do not run on new mail"),
     ("normal", {"available": True, "linked": False}, "link WhatsApp"),
     ("normal", {"available": False, "linked": False}, "WhatsApp messages are not on"),
