@@ -32,7 +32,7 @@ Task: 6540
 
 **Reads.** The whole read has 0.8 seconds. A new relation shows after the next sweep. Company search starts from a CRM record or a person, and never from a Studio hit.
 
-**Part 2 waits for the Rung 2 demo of WS-ONT (task 5306, D280).** `company_model.md` §11.1.6 holds the design of ONT-3e (task 5329). Part 2 adds no code before that, and `company_types.py` (ONT-1a, task 5312) is not built (`company_model.md` §9).
+**Part 2 waits for the Rung 2 demo of WS-ONT (task 5306, D281).** `company_model.md` §11.1.6 holds the design of ONT-3e (task 5329). Part 2 adds no code before that, and `company_types.py` (ONT-1a, task 5312) is not built (`company_model.md` §9).
 
 ## Done when
 

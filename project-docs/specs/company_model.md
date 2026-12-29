@@ -4,7 +4,7 @@
 
 > **Status: ACTIVE (D257). The owner confirmed it in chat on 2026-12-06.** The owner first answered the plan of task 5296 with "okay, set up the plan on Metorite". Then the owner wrote "confirm all seven, go ahead". That confirms the seven recommendations O-1 to O-7. The answer is recorded on epic task 5304.
 
-> **Built:** nothing yet. ONT-0 (task 5311) wrote this spec. ONT-3a and ONT-4a wrote the designs of rung 3 and rung 4 on 2026-12-29 (§11.1, §11.2, D280).
+> **Built:** nothing yet. ONT-0 (task 5311) wrote this spec. ONT-3a and ONT-4a wrote the designs of rung 3 and rung 4 on 2026-12-29 (§11.1, §11.2, D281).
 
 > **Verified against code on 2026-12-05** at `origin/main` `35cc7e6b0e`, for each path of §14.
 
@@ -32,7 +32,7 @@
 6. **It finds and forecasts.** A pack declares patterns that follow links across areas. One late purchase order gives ONE finding, and the owner of each affected customer order gets it. Forecasts come last, and only with a measured hit rate.
 7. **It keeps up.** A weekly re-read, company events and conflicts between people and data give short questions to the right holder. Each certify makes a new version, with a change log in plain words.
 
-**The order (D257.7, amended 2026-12-28 by D276).** ONT-1a starts now, beside CI rung 2. CI rung 1 is done. The designs of rung 3 and rung 4 came early (D280, 2026-12-29). Their build rows still wait for the demo of the rung before.
+**The order (D257.7, amended 2026-12-28 by D276).** ONT-1a starts now, beside CI rung 2. CI rung 1 is done. The designs of rung 3 and rung 4 came early (D281, 2026-12-29). Their build rows still wait for the demo of the rung before.
 
 MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
@@ -437,7 +437,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
 **Rows ONT-3 to ONT-6 need the design section of their rung first** (§11). The sections of rung 3 and rung 4 are written, and they fix the "done when" and the fence of each row. Rows ONT-5 and ONT-6 stay drafts until their sections merge.
 
-**D280 (2026-12-29) moved the two designs, not the build.** ONT-3a and ONT-4a no longer wait for a demo. Rows ONT-3b to ONT-3g wait for the Rung 2 demo (task 5306). Rows ONT-4b to ONT-4f wait for the Rung 3 demo (task 5307).
+**D281 (2026-12-29) moved the two designs, not the build.** ONT-3a and ONT-4a no longer wait for a demo. Rows ONT-3b to ONT-3g wait for the Rung 2 demo (task 5306). Rows ONT-4b to ONT-4f wait for the Rung 3 demo (task 5307).
 
 ### 9.1 ONT Rung 1: see how Aroh thinks your company works (demo task 5305)
 
@@ -477,7 +477,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 
 | Row | Task | Outcome | Tier · gate | Depends on |
 |---|---|---|---|---|
-| ONT-3a | 5325 | The design section of rung 3 in §11 | LOW docs · spec-auditor | none (D280) |
+| ONT-3a | 5325 | The design section of rung 3 in §11 | LOW docs · spec-auditor | none (D281) |
 | ONT-3b | 5326 | The chat reads the model, and the answer names its path | STANDARD · dark | ONT-3a, the Rung 2 demo (5306) |
 | ONT-3c | 5327 | Typed graph, link types to edge codes, supply-side edges, cards by area | HIGH (graph writes, visibility) · dark | ONT-3a, KG-6, the Rung 2 demo (5306) |
 | ONT-3d | 5328 | Path answers, the join in `compute_run`, one definition per measure | HIGH · dark · owner gate: the `compute:` flip | ONT-3a, ONT-3c, KG-25, KG-27, the Rung 2 demo (5306) |
@@ -503,7 +503,7 @@ FIN-2, FIN-4 and FIN-5 need the design section of rung 3, and §11.1 is written.
 
 | Row | Task | Outcome | Tier · gate | Depends on |
 |---|---|---|---|---|
-| ONT-4a | 5332 | The design section of rung 4 in §11 | LOW docs · spec-auditor | ONT-3a (D280) |
+| ONT-4a | 5332 | The design section of rung 4 in §11 | LOW docs · spec-auditor | ONT-3a (D281) |
 | ONT-4b | 5333 | Pattern kinds in the finding contract, company types in `ENTITY_TYPES`. A type that is a kind of person never enters it | HIGH · dark | ONT-4a, the Rung 3 demo (5307) |
 | ONT-4c | 5334 | The pattern runner, one finding for each root cause | HIGH · dark | ONT-4b, ONT-3c, ONT-3d, KG-29, KG-30, LOOP-30, the Rung 3 demo (5307) |
 | ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | STANDARD · dark | ONT-4c, ONT-3d, RE-11, the Rung 3 demo (5307) |
@@ -551,7 +551,7 @@ Causal answers with a graph that a person draws (KG-28). A test of an outside pr
 
 ## 11. Design sections
 
-ONT-3a, ONT-4a, ONT-5a and ONT-6a write the design of their rung here, with each anchor re-read on `main` and its SHA. Until a section merges, no build row of its rung starts. A merged section does not start the rung: the demo of the rung before comes first (D280).
+ONT-3a, ONT-4a, ONT-5a and ONT-6a write the design of their rung here, with each anchor re-read on `main` and its SHA. Until a section merges, no build row of its rung starts. A merged section does not start the rung: the demo of the rung before comes first (D281).
 
 ### 11.1 Rung 3 (ONT-3a, task 5325)
 
@@ -736,7 +736,7 @@ The buyer asks: "Which purchase orders are late, and which customer orders do th
 
 #### 11.1.11 The build rows, with the fixed "done when"
 
-Each row needs the Rung 2 demo (task 5306) first (D280). The flag is `COMPANY_MODEL_ORGS` (new, from ONT-1b) and each other flag that the row names. An org outside the flag gets the output of today.
+Each row needs the Rung 2 demo (task 5306) first (D281). The flag is `COMPANY_MODEL_ORGS` (new, from ONT-1b) and each other flag that the row names. An org outside the flag gets the output of today.
 
 | Row | Done when | Fence (new) |
 |---|---|---|
@@ -974,7 +974,7 @@ The records are those of §11.1.9, in the Operations apps. Stock is 40 rods. No 
 
 #### 11.2.12 The build rows, with the fixed "done when"
 
-Each row needs the Rung 3 demo (task 5307) first (D280). Each row needs `COMPANY_MODEL_ORGS`, and each kind has its mode.
+Each row needs the Rung 3 demo (task 5307) first (D281). Each row needs `COMPANY_MODEL_ORGS`, and each kind has its mode.
 
 | Row | Done when | Fence (new) |
 |---|---|---|
