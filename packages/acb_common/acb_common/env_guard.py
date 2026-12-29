@@ -460,6 +460,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 7228: the orgs whose chat defers the connect of a program on a
+    # customer's machine, and the orgs whose stored chat keeps a large tool
+    # answer as a handle. Each changes what a turn sends, so only the operator
+    # writes it.
+    "MCP_LINK_LAZY_ORGS",
+    "CHAT_RESULT_SHRINK_ORGS",
     # Task 6214: the orgs whose vector read of a large mailbox reads the bits
     # table and not the HNSW index. It moves a tenant read, so only the
     # operator writes it.

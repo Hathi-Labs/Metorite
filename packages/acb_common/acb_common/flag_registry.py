@@ -2767,6 +2767,27 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_mcp_attach_fast.py.
     mcp_list_cache_orgs: str = ""
 
+    # `MCP_LINK_LAZY_ORGS` (task 7228) lists the organization ids whose chat
+    # attaches a `link` server (a program on a customer's machine) from memory.
+    # The first attach is live, and its answers stay in the process for 12 h.
+    # A later turn sends nothing down the link until the model calls a tool of
+    # the program. That call first connects and reads the live list, before the
+    # permission gate. A tool that changed does not run. The key holds the org.
+    # Comma list, `*` for all, empty (default) for none. The reader is
+    # `orchestrator._maf_mcp.link_lazy_org_allowed`, on the run's org. A reload
+    # of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_link_lazy.py.
+    mcp_link_lazy_orgs: str = ""
+
+    # `CHAT_RESULT_SHRINK_ORGS` (task 7228) lists the organization ids whose
+    # stored chat session keeps a large tool answer as its first lines and a
+    # handle, after the turn ends. `read_tool_result` reads the rest for 4 h.
+    # Comma list, `*` for all, empty (default) for none. The reader is
+    # `acb_skills.tool_result_spill.shrink_org_allowed`, on the run's org.
+    # A reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_session_result_shrink.py.
+    chat_result_shrink_orgs: str = ""
+
     # `MCP_MAIL_PRECEDENCE_ORGS` (CSY-4, chat_connected_systems.md §3.4) lists
     # the organization ids where a turn whose words name a connected server
     # evicts a sticky mail pack, so the server attaches. It acts only when the

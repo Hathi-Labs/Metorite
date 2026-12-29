@@ -68,10 +68,16 @@ and takes no ambient tenant, so a worker thread could not resolve it.
     (``run_errors`` code ``answer_cap``). Its tools all returned, so
     :func:`keep_stopped_run` gives the session what a finished run gives it.
     Each other failure still saves nothing.
+12. **A large tool answer keeps its head and a handle** (task 7228), for an org
+    of ``CHAT_RESULT_SHRINK_ORGS``. The save shrinks it (:func:`shrink_results`),
+    so the turn that asked reads it whole and a later turn does not send it
+    again. ``read_tool_result`` reads the rest while the process keeps it.
+    Fence: ``tests/unit/test_session_result_shrink.py``.
 """
 from __future__ import annotations
 
 import asyncio
+import copy
 import functools
 import hashlib
 import json
@@ -1133,6 +1139,71 @@ def keep_stopped_run(turn: SessionTurn, updates: Sequence[Any], line: str) -> bo
     return True
 
 
+async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], int]:
+    """*messages* with each large tool answer as its head and a handle, and the
+    count of the answers that changed (task 7228).
+
+    MAF stores the text of an answer twice (``result`` and ``items``), and each
+    later turn sends it again. ``tool_result_spill.shrink_stored`` keeps the
+    whole text for ``read_tool_result``. The call id stays, so each call keeps
+    its answer. An answer that failed, or that holds more than text, stays.
+
+    The messages of the run are never changed: a changed one is a copy. A fault
+    on one answer leaves that answer whole."""
+    from acb_skills.tool_result_spill import _plain_text, shrink_stored
+
+    tools = {str(c.call_id): str(c.name or "") for m in messages for c in m.contents
+             if c.type == "function_call"}
+    out: list[Message] = []
+    changed = 0
+    for message in messages:
+        contents = list(message.contents)
+        for at, part in enumerate(contents):
+            if part.type != "function_result" or part.exception:
+                continue
+            try:
+                text = _plain_text(list(part.items)) if part.items else _plain_text(part.result)
+                short = (await shrink_stored(text, tools.get(str(part.call_id), ""))
+                         if text is not None else None)
+            except Exception as exc:  # the class only: no text of a result
+                _log.warning("native_session.shrink_failed", error=type(exc).__name__)
+                continue
+            if short is None or len(short) >= len(text or ""):
+                continue
+            contents[at] = Content.from_function_result(
+                part.call_id, result=short, annotations=part.annotations,
+                additional_properties=dict(part.additional_properties or {}))
+            changed += 1
+        if any(new is not old for new, old in zip(contents, message.contents, strict=True)):
+            message = copy.copy(message)
+            message.contents = contents
+        out.append(message)
+    return out, changed
+
+
+async def _shrink_turn(turn: SessionTurn) -> None:
+    """Shrink the large tool answers in the session of *turn* before its save.
+
+    Only for an org of ``CHAT_RESULT_SHRINK_ORGS``, and only for a run that
+    holds ``read_tool_result``, because a handle that no tool reads is a dead
+    end. It runs on the event loop of the run, because the store keys on the run
+    binding. A fault leaves the session as it was."""
+    from acb_skills.tool_result_spill import READ_TOOL, shrink_org_allowed
+    from acb_skills.write_artifact import run_holds_tool
+
+    try:
+        if not shrink_org_allowed(turn.organization_id) or not run_holds_tool(READ_TOOL):
+            return
+        messages, changed = await shrink_results(_history(turn.session))
+        if changed:
+            turn.session.state[HISTORY_SOURCE_ID] = {
+                **turn.session.state[HISTORY_SOURCE_ID], "messages": messages}
+            _log.info("native_session.results_shrunk", agent=turn.agent_name,
+                      thread_id=turn.thread_id[:40], count=changed)
+    except Exception as exc:  # the class only
+        _log.warning("native_session.shrink_failed", error=type(exc).__name__)
+
+
 async def finish_turn(turn: SessionTurn, *, token_budget: int) -> str:
     """Compact, bound and save the session of a run that succeeded, or of a
     run that :func:`keep_stopped_run` kept.
@@ -1144,6 +1215,7 @@ async def finish_turn(turn: SessionTurn, *, token_budget: int) -> str:
         return "skipped"
     log = {"agent": turn.agent_name, "thread_id": turn.thread_id[:40]}
     limit = _max_bytes()
+    await _shrink_turn(turn)
     try:
         body, count, size, tried = await asyncio.to_thread(
             _run_off_loop, _session_body(turn, token_budget, limit))

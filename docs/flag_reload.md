@@ -2112,6 +2112,29 @@ nothing reads or writes the cache. Its one reader is
 on each turn, on the run's org. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`MCP_LINK_LAZY_ORGS` attaches a `link` server from memory (task 7228). A `link`
+server is a program on a customer's machine. The first attach is live, and the
+process keeps its answers for 12 hours. A later turn sends nothing to the
+program until the model calls one of its tools. That call connects first and
+reads the live list, before the permission gate. A tool that changed does not
+run. One `mcp.link_wake` line names the server, the result and the ms.
+
+`*` lists every org, and the default is empty. Empty keeps the live attach of
+each turn. Its one reader is `orchestrator._maf_mcp.link_lazy_org_allowed`, on
+the run's org. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
+`CHAT_RESULT_SHRINK_ORGS` shrinks a large tool answer in the stored chat after
+its turn ends (task 7228). The chat keeps the first lines and a handle, and
+`read_tool_result` reads the rest for 4 hours. A restart of the gateway ends
+the handles, and the model then calls the tool again. It acts only with
+`MAF_NATIVE_SESSIONS` on. One `native_session.results_shrunk` line holds the count.
+
+`*` lists every org, and the default is empty. Empty saves each answer whole.
+Its one reader is `acb_skills.tool_result_spill.shrink_org_allowed`, on the
+run's org. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `MCP_MAIL_PRECEDENCE_ORGS` turns on the precedence rule of a connected server
 over a sticky mail pack (`chat_connected_systems.md` §3.4, CSY-4). For each
 listed org, a turn whose words name an attachable MCP server evicts each sticky

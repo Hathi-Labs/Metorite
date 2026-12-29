@@ -614,6 +614,63 @@ def spill_result(text: str, tool: str, limit: int, *,
     return preview(text, ref, head), ref
 
 
+# ── The stored chat (task 7228) ──────────────────────────────────────────────
+
+#: A tool answer of a stored chat above this many characters keeps its head
+#: and a handle, after its turn ends.
+SHRINK_CHARS = 4_000
+#: The head that stays of such an answer.
+SHRINK_HEAD_CHARS = 1_500
+#: The answers that stay whole: the member's own answers, and the text that no
+#: store may keep.
+_SHRINK_EXEMPT = EXEMPT_TOOLS - {READ_TOOL, "narrow_and_read"}
+_LAST_REF = re.compile(r"\[(?:Stored result )?(tr_[0-9a-f]{8})(?:: | usable as input of )")
+
+
+def shrink_org_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_RESULT_SHRINK_ORGS`` holds *organization_id* (task 7228).
+    No org is false, also with ``*``. The ONE reader of the flag."""
+    from acb_common import get_settings
+
+    org = str(organization_id or "").strip().lower()
+    raw = str(getattr(get_settings(), "chat_result_shrink_orgs", "") or "")
+    orgs = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return bool(org) and ("*" in orgs or org in orgs)
+
+
+async def shrink_stored(text: str, tool: str) -> str | None:
+    """The head of *text* and a handle, for the stored chat, or None to keep it.
+
+    *text* is an answer of an EARLIER model call, which the next turn would send
+    again. The whole text goes into the one store under the key of this run
+    (org, member, thread), so ``read_tool_result`` pages it for :data:`TTL_S`.
+    An answer that the store holds already keeps its ref, so no text is kept
+    twice. None when the text is short, the tool is exempt, the run has no
+    key, or the text is larger than the store keeps whole.
+
+    The text counts as untrusted by the rule of the spill: a marker shape in
+    it, or a marked session. An MCP answer has its frame, which is that
+    shape. A check that fails counts as untrusted."""
+    if (len(text) <= SHRINK_CHARS or len(text) > MAX_STORED_CHARS
+            or tool in _SHRINK_EXEMPT):
+        return None
+    owner = _owner_key()
+    if owner is None:
+        return None
+    held = _LAST_REF.match(text.rstrip().rsplit("\n", 1)[-1])
+    if held is not None:
+        entry = _STORE.get((*owner, held.group(1)))
+        if (entry is not None and entry.total == len(entry.text)
+                and tool in (entry.tool, READ_TOOL)):
+            return preview(entry.text, held.group(1), SHRINK_HEAD_CHARS)
+    try:
+        untrusted = has_marker_shape(text) or await session_is_marked()
+    except Exception:
+        untrusted = True
+    ref = _keep(owner, text, untrusted, tool)
+    return None if ref is None else preview(text, ref, SHRINK_HEAD_CHARS)
+
+
 # ── The middleware ───────────────────────────────────────────────────────────
 
 class SpillToolResults(FunctionMiddleware):
@@ -858,5 +915,7 @@ __all__ = [
     "preview",
     "read_tool_result",
     "recording_spill",
+    "shrink_org_allowed",
+    "shrink_stored",
     "spill_result",
 ]
