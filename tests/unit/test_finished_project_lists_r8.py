@@ -30,6 +30,9 @@ A's address onto a task of a finished project of their own.
 * M8. ``finished_home`` gives a hidden parent's state. ``test_a_hidden_parent_*``.
 * M9. ``personal.list_my_areas`` drops the clause. ``test_the_count_of_an_area_*``.
 
+* M10. ``personal.led_projects_for`` drops ``closed``. ``test_a_project_i_lead_*``.
+* M11. ``tree.portfolio_counts_sql`` drops the clause. ``test_the_home_*``.
+
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 """
 from __future__ import annotations
@@ -425,6 +428,46 @@ async def test_the_count_of_an_area_follows_the_lists(armed, state):
             c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
             c.execute(text("DELETE FROM pm_projects WHERE id = CAST(:i AS uuid)"),
                       {"i": area["id"]})
+
+
+@pytest.mark.parametrize("state", ["done", "stopped"])
+async def test_a_project_i_lead_counts_no_work_when_it_is_finished(armed, state):
+    n = armed.n
+
+    async def led() -> dict[str, tuple[int, bool, int]]:
+        rows = (await _call(armed, A, "GET", "/projects/my/led"))["rows"]
+        return {r["id"]: (r["open_tasks"], r["finished"], len(r["my_tasks"])) for r in rows}
+
+    def lead(who: str | None) -> None:
+        with armed.admin.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
+            c.execute(text("UPDATE pm_projects SET lead = :w WHERE id = ANY(CAST(:i AS uuid[]))"),
+                      {"w": who, "i": [n.web.id, n.sub.id, n.paused.id]})
+
+    lead(A)
+    try:
+        before = await led()
+        assert before[n.web.id][0] > 0 and before[n.web.id][1] is False
+        assert before[n.sub.id][0] == 1 and before[n.paused.id] == (1, False, 1)
+        await _state(armed, n.web, state)
+        # ``sub`` is active, and its parent is finished.
+        assert await led() == {n.web.id: (0, True, 0), n.sub.id: (0, True, 0),
+                               n.paused.id: (1, False, 1)}
+    finally:
+        lead(None)
+
+
+async def test_the_home_counts_no_late_work_of_a_finished_project(armed):
+    async def late() -> tuple[int, int, int]:
+        body = await _call(armed, B, "GET", "/projects/summary")
+        row = next(r for r in body["project_rows"] if r["id"] == armed.n.web.id)
+        return body["home_totals"]["overdue"], row["overdue"], body["overdue"]
+
+    total, row, report = await late()
+    assert row >= 1
+    await _state(armed, armed.n.web, "done")
+    # The report of the spaces keeps the work, as the summary of the node does.
+    assert await late() == (total - row, 0, report)
 
 
 async def test_a_reopen_brings_each_task_back_with_its_overlay(armed):

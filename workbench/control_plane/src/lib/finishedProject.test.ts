@@ -190,7 +190,10 @@ describe("the page and the layout wire it", () => {
     expect(act).toContain("await runStateChanged();");
     expect(act).toContain("revert: () => write(previous)");
     expect(act).toContain("reapply: () => write(state)");
-    expect(act).toContain("res.finished?.previous_status ?? shown");
+    expect(act).toContain('res.finished.previous_status ?? "active"');
+    // A stale row of the tree: the act changed nothing, so it offers no Undo.
+    expect(act.indexOf("if (!res.finished) return;")).toBeGreaterThan(0);
+    expect(act.indexOf("if (!res.finished) return;")).toBeLessThan(act.indexOf("registerUndoStep("));
     expect(page).toContain("onRunStateChange(() => {");
   });
 

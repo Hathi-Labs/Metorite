@@ -542,6 +542,8 @@ export interface LensLedProject {
   taskPrefix?: string;
   /** Everybody's open work on it — not archived, not in a closed lane. */
   openTasks: number;
+  /** The project or one above it is done or stopped (§9.8.5a). Then `openTasks` is 0. */
+  finished: boolean;
   /** MY open tasks in it, in the inbox's shape (overlay included). */
   myTasks: MyTask[];
 }
@@ -558,6 +560,7 @@ export async function lensFetchLed(): Promise<LensLedProject[]> {
     name: String(r.name ?? ""),
     taskPrefix: text(r.task_prefix),
     openTasks: num(r.open_tasks) ?? 0,
+    finished: r.finished === true,
     myTasks: (Array.isArray(r.my_tasks) ? (r.my_tasks as Raw[]) : []).map(
       mapLensItem,
     ),

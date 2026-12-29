@@ -2208,9 +2208,12 @@ function ProjectsWorkspace() {
           })
           .then((res) => {
             if (!isFinished(state)) return;
-            // The state on the server before the act, and not the row of the
-            // tree, which can be old.
-            const previous = res.finished?.previous_status ?? shown;
+            // No `finished` in the answer: the project had this state before the
+            // act, and the row of the tree was old. Somebody else finished it,
+            // so there is nothing of this member to undo.
+            if (!res.finished) return;
+            // The state on the server before the act, and not the row of the tree.
+            const previous = res.finished.previous_status ?? "active";
             const entry = registerUndoStep(
               {
                 record: undoApi.record,
@@ -2224,7 +2227,7 @@ function ProjectsWorkspace() {
                 reapply: () => write(state).then(() => true),
               }
             );
-            const open = res.finished?.open_tasks ?? 0;
+            const open = res.finished.open_tasks;
             const undo = {
               label: FINISHED_WORDS.undo,
               onClick: () =>

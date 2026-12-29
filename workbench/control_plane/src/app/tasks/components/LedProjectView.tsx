@@ -31,6 +31,9 @@ import AppIcon from "@/components/Icon";
 import { useTaskStore } from "../lib/taskStore";
 import { TaskCard } from "./TaskCard";
 
+/** §9.8.5a. The header must not say "0 open tasks" while the board holds some. */
+const LED_FINISHED = "This project is finished, so its open tasks are on no list.";
+
 export function LedProjectView() {
   const items = useTaskStore((s) => s.items);
   const ledProjects = useTaskStore((s) => s.ledProjects);
@@ -85,8 +88,9 @@ export function LedProjectView() {
           </Link>
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          {project.openTasks} open {project.openTasks === 1 ? "task" : "tasks"} ·{" "}
-          {mine.length} assigned to you
+          {project.finished
+            ? LED_FINISHED
+            : `${project.openTasks} open ${project.openTasks === 1 ? "task" : "tasks"} · ${mine.length} assigned to you`}
         </p>
       </div>
 
@@ -116,7 +120,9 @@ export function LedProjectView() {
             The rest of the project
           </p>
           <p className="mt-1 text-sm text-muted-foreground">
-            {others === 0
+            {project.finished
+              ? "Its open tasks stay on the board."
+              : others === 0
               ? "Nothing else is open."
               : `${others} more open ${others === 1 ? "task" : "tasks"} on the board, assigned to others or to nobody.`}{" "}
             <Link

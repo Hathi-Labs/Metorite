@@ -51,6 +51,7 @@ from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
+    _FINISHED_SQL,
     ACTOR_VIA,
     CLOSING_CATEGORIES,
     SESSION_ORG,
@@ -2500,12 +2501,14 @@ SELECT count(*) FROM pm_tasks t
 """
 
 
-def _led_project_to_dict(row: Any, open_tasks: int) -> dict[str, Any]:
+def _led_project_to_dict(row: Any, open_tasks: int, finished: bool = False) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "name": row.name,
         "task_prefix": getattr(row, "task_prefix", None),
         "open_tasks": int(open_tasks),
+        # §9.8.5a: the project or one above it is done or stopped. Additive (R6).
+        "finished": finished,
         "my_tasks": [],
     }
 
@@ -2524,7 +2527,8 @@ async def my_led_projects(
     ``my_tasks`` is the member's OPEN tasks assigned to them in that project,
     read through ``_MY_TASKS_SQL`` so each carries the overlay and the same
     shape as ``/my/inbox`` — it is the same row, and the client's store
-    holds one shape. ``open_tasks`` counts everybody's.
+    holds one shape. ``open_tasks`` counts everybody's. A finished project
+    counts 0 and says ``finished``: its open work is on no list (§9.8.5a).
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
@@ -2577,8 +2581,15 @@ async def led_projects_for(
     )).fetchall()
     if not rows:
         return []
+    closed = {
+        str(r.id) for r in
+        (await db.execute(text(_FINISHED_SQL), {"vis_org": org_bind})).fetchall()
+    }
     led: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if str(row.id) in closed:
+            led[str(row.id)] = _led_project_to_dict(row, 0, finished=True)
+            continue
         count = (await db.execute(
             text(_OPEN_ON_PROJECT_SQL), {"pid": str(row.id)},
         )).scalar() or 0
