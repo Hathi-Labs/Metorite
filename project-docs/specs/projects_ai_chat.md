@@ -1567,7 +1567,7 @@ The plan still creates everything under one card, in one batch.
 ⚠️ **Amended 2026-10-17 (§26).** A row can have no owner. That row shows no
 fit, no hours and no mark, and the plan creates it with nobody assigned.
 
-⚠️ **Amended 2026-12-29 (D285).** An epic may hold the tasks of a plan. A
+⚠️ **Amended 2026-12-29 (D285).** A milestone may hold the tasks of a plan. A
 phase still makes no parent task (`project_management_app.md` §13.10.7).
 
 **No phases (owner, 2026-09-24).** The first draft of this section created

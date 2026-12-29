@@ -201,7 +201,7 @@ export function buildView(answer, here, local, now = Date.now()) {
       taskUrl: run ? appTaskUrl(run.task_id) : null,
       state: st.text, tone: st.tone,
       age: run ? relTime(run.last_at, now, { ago: st.text === 'Done' }) : relTime(s.last_at, now),
-      leads: lead && lead.size ? `Leads ${plural(lead.size, 'session', 'sessions')}, on ${[...new Set([...lead].map((id) => hostOf(/** @type {any} */ (byId.get(id)))))].join(' and ')}` : null,
+      leads: lead && lead.size ? `Leads ${plural(lead.size, 'agent', 'agents')}, on ${[...new Set([...lead].map((id) => hostOf(/** @type {any} */ (byId.get(id)))))].join(' and ')}` : null,
       ledBy: led ? `Led by ${nameOf(/** @type {any} */ (byId.get(led)))} on ${hostOf(/** @type {any} */ (byId.get(led)))}` : null,
       _last: Date.parse(run ? run.last_at : s.last_at) || 0,
       _asks: st.tone === 'ask',
@@ -237,9 +237,9 @@ export function buildView(answer, here, local, now = Date.now()) {
   const leaders = sessions.filter((s) => s.role === 'orchestrator').map((s) => ({ s, n: (leads.get(s.id) || new Set()).size, row: rows.get(s.id) }));
   leaders.sort((a, b) => Number(b.row.state !== 'Done') - Number(a.row.state !== 'Done') || Number(isHereSession(b.s)) - Number(isHereSession(a.s)) || b.n - a.n);
   const top = leaders[0];
-  const lead = top ? `${nameOf(top.s)} on ${hostOf(top.s)} ${top.n ? `leads ${plural(top.n, 'session', 'sessions')}` : 'leads no session'}` : null;
+  const lead = top ? `${nameOf(top.s)} on ${hostOf(top.s)} ${top.n ? `leads ${plural(top.n, 'agent', 'agents')}` : 'leads no agent'}` : null;
   return {
-    top: { lead, asks, asksText: asks === 0 ? 'Nothing asks you' : `${asks} ${asks === 1 ? 'asks' : 'ask'} you`, answerUrl },
+    top: { lead, asks, asksText: !sessions.length ? 'No agent works on your machines now' : asks === 0 ? 'No agent waits for your answer' : `${plural(asks, 'agent waits', 'agents wait')} for your answer`, answerUrl },
     groups: out.slice(0, MAX_GROUPS),
     hiddenGroups: Math.max(0, out.length - MAX_GROUPS),
     truncated: map.truncated === true,
@@ -313,7 +313,7 @@ export function createFeed({ read, now = Date.now, gapMs = REFRESH_MS, oldAfterM
       };
     }
     if (fail) return { status: 'error', message: fail.message, updated: null, view: null };
-    return { status: 'loading', message: 'Foreman reads the machines from Metorite.', updated: null, view: null };
+    return { status: 'loading', message: 'Reading your machines from Metorite...', updated: null, view: null };
   }
   return api;
 }

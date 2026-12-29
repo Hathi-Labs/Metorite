@@ -209,7 +209,8 @@ export function SettingCard({
         </div>
         {right && <div className="flex-shrink-0">{right}</div>}
       </div>
-      {children && <div className="mt-3">{children}</div>}
+      {/* A child that draws nothing takes no space. */}
+      {children && <div className="mt-3 empty:hidden">{children}</div>}
     </div>
   );
 }

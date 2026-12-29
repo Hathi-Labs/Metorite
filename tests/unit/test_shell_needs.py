@@ -1479,6 +1479,111 @@ class TestTheStudioApprovalSource:
         assert order.index("studio") < order.index("reminders")
 
 
+class TestTheApiConnectionBell:
+    """FLOW-6 (task 5245, integrations_console.md §3.11.5): one item for each
+    API connection that reads ``reconnect`` or ``more_access``, for a holder
+    of ``integrations:manage``. The R8 twin is ``test_flow6_*`` in
+    ``test_api_connect_r8.py``.
+
+    Mutations, each killed here: drop either flag gate (the flag test), put a
+    date in the item (the repeat test), take the state out of the id (the
+    new-state test), take the Studio flags for this part (the first test)."""
+
+    @staticmethod
+    def _holder(*, manage: bool = True) -> UserContext:
+        right = {"integrations:manage"} if manage else set()
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+            access=EffectiveAccess(role_granted=frozenset({"feature:integrations"} | right)))
+
+    @staticmethod
+    def _on(monkeypatch, rows: list, *, apis: str = "*", reconnect: str = "*") -> list:
+        from acb_common import get_settings
+        from gateway.routes import api_connections
+
+        calls: list = []
+
+        async def attention_rows(org: str) -> list:
+            calls.append(org)
+            return list(rows)
+
+        monkeypatch.setattr(get_settings(), "api_connections_orgs", apis, raising=False)
+        monkeypatch.setattr(get_settings(), "api_reconnect_orgs", reconnect, raising=False)
+        monkeypatch.setattr(api_connections, "attention_rows", attention_rows)
+        return calls
+
+    @staticmethod
+    def _row(name: str, label: str, state: str, *reasons: str) -> object:
+        from gateway.routes.api_connections import AttentionRow
+
+        return AttentionRow(name, label, state, reasons)
+
+    @staticmethod
+    def _mine(answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["kind"] == "connection_attention"]
+
+    def test_one_item_for_each_connection_with_its_need_and_the_deep_link(
+            self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [
+            self._row("acme_erp", "acme_erp", "reconnect", "connection_error"),
+            self._row("salesforce", "Salesforce", "reconnect", "token_refused"),
+            self._row("zoho_books", "Zoho Books", "more_access", "missing_scope")])
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "ok"
+        assert answer["totals"]["integrations"] == 3
+        assert [(r["id"], r["title"], r["detail"], r["href"]) for r in self._mine(answer)] == [
+            ("integrations:api:acme_erp:reconnect", "Connect acme_erp again",
+             "It does not work now.", "/integrations?view=connections"),
+            ("integrations:api:salesforce:reconnect", "Connect Salesforce again",
+             "It needs a new sign-in.", "/integrations?view=apis&connect=salesforce"),
+            ("integrations:api:zoho_books:more_access", "Give Zoho Books more access",
+             "Some of its actions need more access.",
+             "/integrations?view=apis&connect=zoho_books")]
+        assert calls == [ORG]
+
+    def test_the_same_state_gives_the_same_item_and_a_new_state_replaces_it(
+            self, fakes, monkeypatch):
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect",
+                                         "token_refused")])
+        [first], [second] = self._mine(run(self._holder())), self._mine(run(self._holder()))
+        assert first == second and first["at"] is None
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "more_access",
+                                         "missing_scope")])
+        [other] = self._mine(run(self._holder()))
+        assert other["id"] != first["id"]
+        self._on(monkeypatch, [])
+        assert self._mine(run(self._holder())) == []
+
+    def test_a_member_without_the_right_gets_no_item_and_no_read(self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect")])
+        assert self._mine(run(self._holder(manage=False))) == [] and calls == []
+
+    @pytest.mark.parametrize("off", ["apis", "reconnect"])
+    def test_with_a_flag_off_there_is_no_item_and_no_read(self, fakes, monkeypatch, off):
+        calls = self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect")],
+                         **{off: ""})
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "absent" and calls == []
+
+    def test_the_words_are_of_the_state_of_the_title(self, fakes, monkeypatch):
+        """A failed row that also lacks a scope reads "does not work", and not
+        "need more access" under the title "Connect again"."""
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect",
+                                         "connection_error", "missing_scope")])
+        [item] = self._mine(run(self._holder()))
+        assert (item["title"], item["detail"]) == (
+            "Connect Zoho Books again", "It does not work now.")
+
+    def test_every_reason_of_the_two_states_has_words(self):
+        """A new reason code needs a sentence, or it reads "does not work"."""
+        from gateway.connections.api import connect
+        from gateway.routes.shell import needs as shell
+
+        asks = {r for r, s in connect._STATE_OF.items()
+                if s in (connect.ATTENTION_RECONNECT, connect.ATTENTION_MORE_ACCESS)}
+        assert asks - set(shell._API_NEED) == {"template_unavailable", "connection_error"}
+
+
 class TestTheConnectionAskSource:
     """WS-STU I8b-1b (``ai_studio.md`` §8.2): the open asks of the org are ONE
     needs source for a holder of ``integrations:manage``. It gives one row for

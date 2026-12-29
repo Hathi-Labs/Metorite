@@ -129,6 +129,7 @@ from customer_console import (
     store,
     try_media,
     usage_days,
+    usage_health,
     vertex_identity,
 )
 from customer_console import router as router_mod
@@ -141,6 +142,7 @@ from customer_console.auth import (
     Caller,
     CatalogCaller,
     DeploymentCaller,
+    DomainJoinCaller,
     DoorRedeemCaller,
     Internal,
     KeyCaller,
@@ -160,6 +162,7 @@ from customer_console.auth import (
     check_session_org,
     require_operator,
 )
+from customer_console.credit_check import check_credits
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
@@ -168,6 +171,7 @@ from customer_console.credits import (
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
+    NOTICE_BURN_DAYS,
     SANDBOX_RECORD_SLACK_S,
     SANDBOX_TASK,
     SANDBOX_TIER,
@@ -178,6 +182,7 @@ from customer_console.credits import (
     UnpricedModel,
     UsagePartitionError,
     balance_of,
+    credit_notice,
     decide_build_cap,
     decide_run_ceiling,
     decide_spend,
@@ -189,6 +194,7 @@ from customer_console.credits import (
     sandbox_hold_credits,
     sandbox_step_credits,
 )
+from customer_console.cut_answer import AnswerTally, bill_cut_answers, cached_share
 from customer_console.db import get_engine
 from customer_console.decide import (
     DecideQuestion,
@@ -229,7 +235,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
-from customer_console.prompt_size import estimate_prompt_tokens
+from customer_console.prompt_size import PICTURE_TOKENS_FOR_BILL, estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -418,6 +424,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await _wait_for_open_streams()
         if task is not None:
             task.cancel()
         sweeper.cancel()
@@ -806,6 +813,34 @@ class MemberAdminRequest(AdminSchemeRequest):
     #: and it is why they take different capabilities.
     member_email: str
     display_name: str | None = None
+
+
+#: White space, the "other" class (control, format and unassigned) and each
+#: character that Unicode says to ignore on the screen (a zero-width joiner).
+_UNSEEN = r"\s\p{C}\p{Default_Ignorable_Code_Point}"
+_VISIBLE_SLUG = rf"^[^{_UNSEEN}]+$"
+_VISIBLE_ADDRESS = rf"^[^@{_UNSEEN}]+@[^@{_UNSEEN}]+$"
+
+
+class DomainJoinRequest(BaseModel):
+    """The body of ``POST /registry/members/domain-join`` (SGN-4b).
+
+    It is NOT an :class:`AdminSchemeRequest`. A join has no acting admin, and
+    this is the one door where a deployment key names the org (R11 exception,
+    owner, 2026-12-27).
+
+    ⚠️ **Extra fields are refused (422).** A ``role``, a ``status`` or an
+    ``actor_email`` here would be a caller who believes it chose them.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    #: The Console slug of the company that the person picked.
+    org_slug: str = Field(max_length=200, pattern=_VISIBLE_SLUG)
+    #: The address that the box proved at this sign-in. One ``@`` and no
+    #: character that a person cannot see, because such a character would be a
+    #: second identity beside a removed one.
+    member_email: str = Field(max_length=320, pattern=_VISIBLE_ADDRESS)
 
 
 class MemberRemoveRequest(AdminSchemeRequest):
@@ -1310,6 +1345,8 @@ class OrgSummaryView(BaseModel):
     live_keys: int = 0
     export_until: str | None
     credit_balance: str
+    #: ``out``, ``low`` or None. None while the spend gate is off (task 7139).
+    credit_notice: str | None = None
     #: The usage pages count from here (migration 052). None: from the beginning.
     counts_from: str | None = None
     mrr_paise: int
@@ -1960,6 +1997,59 @@ def _spend_gate_enabled() -> bool:
     return os.environ.get(_SPEND_GATE_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 7139. A customer reads the rupee value of credits from the price that staff
+#: saved (`credit_price`). Off, no price is sent, and the app keeps its own ₹10.
+_SHOW_PRICE_ENV = "CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE"
+
+
+def _shown_price(conn) -> dict[str, str | None]:
+    """The price of one credit for a customer page. ``None``: nobody saved one."""
+    if os.environ.get(_SHOW_PRICE_ENV, "").strip().lower() not in _TRUTHY:
+        return {}
+    row = conn.execute(_CREDIT_PRICE_AT, {"at": datetime.now(UTC)}).first()
+    return {"inrPerCredit": None if row is None else str(row.inr_per_credit)}
+
+
+#: Who a customer writes to for more credits, until they can pay by themselves.
+_CREDIT_CONTACT_ENV = "CUSTOMER_CONSOLE_CREDIT_CONTACT"
+
+
+def _credit_notice_fields(conn, org_id: str) -> dict[str, Any]:
+    """The warning on the customer's page (task 7139). Empty with the gate off.
+
+    With no limit nothing stops at zero, so a warning would not be true.
+    """
+    if not _spend_gate_enabled():
+        return {}
+    burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    # The reserve of a running answer is not spent, with each of the settings.
+    balance = store.settled_balance(conn, org_id=org_id)
+    return {
+        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
+        "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
+    }
+
+
+def _overdraft() -> OverdraftPolicy:
+    """The grace below zero. None with the last-credit rule (Ishaan, 2026-12-29).
+
+    One source for the gate, the reserve and the staff read, so the three agree.
+    """
+    return OverdraftPolicy(grace_credits=Decimal(0)) if _to_last_credit() else OverdraftPolicy()
+
+
+def _balance(conn, org_id: str) -> Decimal:
+    """The credits of one organization, for the gate and for each page.
+
+    With the last-credit rule, each open reserve is given back. The reserves can
+    then go past the credits, and a raw sum would show a customer below zero who
+    is not.
+    """
+    if _to_last_credit():
+        return store.settled_balance(conn, org_id=org_id)
+    return balance_of(store.credit_deltas(conn, org_id=org_id))
+
+
 def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     """Pre-flight: may this organization spend on this call? (§4.4)
 
@@ -1977,12 +2067,15 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     against the tokens actually consumed. §4.4's soft-block does the rest: at
     zero a paying organization keeps working into the grace overdraft and only
     stops at the floor.
+
+    With the last-credit rule, the credits that a running answer reserves still
+    count here (:func:`_balance`).
     """
-    balance = balance_of(store.credit_deltas(conn, org_id=caller.organization_id))
+    balance = _balance(conn, caller.organization_id)
     decision = decide_spend(
         balance,
         CREDIT_QUANTUM,
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(caller.organization_status == "trial"),
     )
     if not decision.allowed:
@@ -2317,7 +2410,7 @@ def _session_body(token: str, expires_at: datetime, **person: str) -> dict[str, 
     return {"token": token, "expires_at": _iso(expires_at), "operator": person}
 
 
-# ── The sign-in with a code by mail and a passkey (OPC-PK-1b, OPC-PK-2a-i) ──
+# ── The sign-in with a code by mail and a passkey (OPC-PK-1b and 2a) ────────
 #
 # Spec: operator_passkey_signin.md §4. The steps are in `operator_code` and
 # `operator_passkey`, and the settings are in `operator_passkey_config`.
@@ -2347,6 +2440,8 @@ class _PasskeySigninRoute(APIRoute):
     """
 
     body_bytes = SIGNIN_BODY_BYTES
+    #: True for a route with a 400 of its own. Else each 400 is of a parser, below.
+    says_400 = False
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if operator_passkey_config.signin_word() == "off":
@@ -2376,9 +2471,8 @@ class _PasskeySigninRoute(APIRoute):
                 return refusal
             except StarletteHTTPException as exc:
                 # Deep JSON, a very long number and a byte that is not UTF-8.
-                # FastAPI raises the class of Starlette for them. No step of these
-                # routes raises a 400 of its own.
-                if exc.status_code == 400:
+                # FastAPI raises the class of Starlette for them.
+                if exc.status_code == 400 and not self.says_400:
                     return refusal
                 raise
             except SQLAlchemyError as exc:
@@ -2392,6 +2486,26 @@ class _PasskeyAnswerRoute(_PasskeySigninRoute):
     """The same route, for a body with an answer of an authenticator."""
 
     body_bytes = PASSKEY_BODY_BYTES
+
+
+class _PasskeyStaffRoute(_PasskeySigninRoute):
+    """The same, for a route behind the door :data:`Operator` (OPC-PK-2a-ii).
+
+    A setting that is not complete answers 503 before the door, as on the others.
+    """
+
+    #: A reason of 500 characters is at most 6,000 bytes of JSON.
+    body_bytes = PASSKEY_BODY_BYTES
+    says_400 = True
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            _signin_config()
+            return await inner(request)
+
+        return handler
 
 
 async def _small_body(request: Request, limit: int) -> bytes | None:
@@ -2586,6 +2700,13 @@ def _from_where(request: Request) -> dict[str, str | None]:
     }
 
 
+def _passkey_view(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]), "label": row["label"],
+        "created_at": _iso(row["created_at"]), "last_used_at": _iso(row["last_used_at"]),
+    }
+
+
 def _passkey_answer(
     said: operator_passkey.SignedIn | operator_passkey.Added | operator_passkey.Refused,
     step: str,
@@ -2599,11 +2720,7 @@ def _passkey_answer(
             )
         )
     if isinstance(said, operator_passkey.Added):
-        made = said.passkey
-        return JSONResponse({"passkey": {
-            "id": str(made["id"]), "label": made["label"],
-            "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
-        }})
+        return JSONResponse({"passkey": _passkey_view(said.passkey)})
     return JSONResponse(
         {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
         status_code=409 if said.full else 401,
@@ -2659,18 +2776,122 @@ def passkey_signin_verify(
     return _passkey_answer(said, "passkey", call.client)
 
 
-for _path, _endpoint, _route in (
-    ("/operators/signin/code", request_signin_code, _PasskeySigninRoute),
-    ("/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
-    ("/operators/signin/passkey/register/options", passkey_register_options, _PasskeySigninRoute),
-    ("/operators/signin/passkey/register/verify", passkey_register_verify, _PasskeyAnswerRoute),
-    ("/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
-    ("/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
+def _own_person(staff: StaffIdentity) -> tuple[str, str]:
+    """The ids of the person who calls and of the session. **409** for the shared
+    key: it is no person, so it has no passkeys of its own."""
+    if staff.session_id is None or staff.operator_id is None:
+        raise HTTPException(status_code=409, detail="the shared key is no person and has no passkeys")
+    return staff.operator_id, staff.session_id
+
+
+def list_my_passkeys(staff: Operator) -> dict[str, Any]:
+    """Route 7. The live passkeys of the person who calls, the oldest first."""
+    operator_id, _ = _own_person(staff)
+    with get_engine().begin() as conn:
+        rows = store.operator_passkeys_live(conn, operator_id)
+    return {"passkeys": [_passkey_view(r) for r in rows]}
+
+
+def remove_my_passkey(passkey_id: uuid.UUID, staff: Operator) -> dict[str, Any]:
+    """Route 8. Remove one of the own passkeys, while one stays.
+
+    The last one goes only through a reset by another admin. So a person never locks
+    out the own account here, and no mail opens it again.
+    """
+    _, session_id = _own_person(staff)
+    said = operator_passkey.remove(session_id, str(passkey_id))
+    if said == "old session":
+        raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
+    if said == "unknown":
+        raise HTTPException(status_code=404, detail="you have no such passkey")
+    if said == "last":
+        raise HTTPException(
+            status_code=409,
+            detail="this is your last passkey. Add another one first, then remove this one",
+        )
+    return {"removed": True}
+
+
+class PasskeyResetRequest(BaseModel):
+    reason: Reason = None
+
+    @field_validator("reason")
+    @classmethod
+    def _can_be_stored(cls, value: str | None) -> str | None:
+        # The database takes no NUL and no lone surrogate.
+        if value and re.search("[\x00\ud800-\udfff]", value):
+            raise ValueError("this is not text")
+        return value
+
+
+def reset_passkeys(
+    operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator
+) -> dict[str, Any]:
+    """Route 9. Another admin resets a person who lost the device (§3.4).
+
+    One transaction ends each way in of that person, and opens the set-up window.
+    The next code by mail then sets up a new passkey. A person with no passkey gets
+    a new window (§3.1). The shared key may do it too, for a box where each admin
+    lost the device (§4.3).
+
+    ⚠️ Each guard comes before the first write. The guard of the last admin is not
+    here: a reset changes no role and no status, and its caller is another admin.
+    """
+    reason = _typed_reason(req.reason, purge_reaches_it=False)
+    if reason is None:
+        raise HTTPException(status_code=400, detail="give a reason")
+    with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        target = _staff_target(conn, staff, str(operator_id))
+        try:
+            operators.guard_super_admin_row(writer, str(target["role"]))
+        except operators.StaffWriteForbidden as exc:
+            raise _admin_refusal(exc) from None
+        if target["status"] != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=f"this person is {target['status']}. Reactivate the person first",
+            )
+
+        email = str(target["email"])
+        open_until = store.operator_window_open(conn, str(operator_id))
+        ended, removed = store.operator_passkey_stop_all(
+            conn,
+            str(operator_id),
+            address_hash=operator_code.address_hash(email),
+            removed_by=staff.operator_id,
+        )
+        _audit(
+            conn,
+            None,
+            "operator.passkey_reset",
+            {"reason": reason, "count": removed, "sessions_ended": ended},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=email,
+        )
+    return {
+        "removed": removed, "sessions_ended": ended, "setup_open_until": _iso(open_until),
+    }
+
+
+for _method, _path, _endpoint, _route in (
+    ("POST", "/operators/signin/code", request_signin_code, _PasskeySigninRoute),
+    ("POST", "/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/register/options", passkey_register_options,
+     _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/register/verify", passkey_register_verify,
+     _PasskeyAnswerRoute),
+    ("POST", "/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
+    ("POST", "/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
+    ("GET", "/operators/me/passkeys", list_my_passkeys, _PasskeyStaffRoute),
+    ("DELETE", "/operators/me/passkeys/{passkey_id}", remove_my_passkey, _PasskeyStaffRoute),
+    ("POST", "/operators/{operator_id}/passkeys/reset", reset_passkeys, _PasskeyStaffRoute),
 ):
     app.router.add_api_route(
         _path,
         _endpoint,
-        methods=["POST"],
+        methods=[_method],
         response_model=None,
         route_class_override=_route,
         include_in_schema=False,  # the schema of a box does not change either
@@ -2881,13 +3102,22 @@ def _admin_refusal(exc: Exception) -> HTTPException:
 
 
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
-    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+    """Take the lock of the staff list, and say who writes. **403** when not allowed,
+    and **401** when the session ended while this call waited.
 
-    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
-    again, because the door read the role before the lock. The scope of a person
-    (:func:`patch_operator_scope`) is a staff write too.
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the session and
+    the writer again, because the door read them before the lock. Else two admins who
+    stop each other at the same time both win, and nobody is left. The scope of a
+    person (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
+    if staff.session_id is not None:
+        try:
+            operator_sessions.verify_again(
+                store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
+            )
+        except operator_sessions.SessionRejected:
+            raise HTTPException(status_code=401, detail="Unauthorized") from None
     me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
     writer = operators.StaffWriter(
         role=str(me["role"]) if me and me["status"] == "active" else None,
@@ -2911,6 +3141,9 @@ def list_operators(staff: Operator) -> dict[str, Any]:
     """
     with get_engine().begin() as conn:
         rows = store.operator_list(conn)
+    # OPC-PK-2a-ii. With the setting off, a row has no new key. This is a comment,
+    # because the text above is in the API schema, which stays as it is.
+    passkeys = operator_passkey_config.signin_word() == "on"
     return {
         "operators": [
             {
@@ -2920,6 +3153,14 @@ def list_operators(staff: Operator) -> dict[str, Any]:
                 "status": r["status"],
                 "has_signed_in": bool(r["has_signed_in"]),
                 "live_sessions": int(r["live_sessions"]),
+                **(
+                    {
+                        "passkeys": int(r["passkeys"]),
+                        "setup_open_until": _iso(r["setup_open_until"]),
+                    }
+                    if passkeys
+                    else {}
+                ),
             }
             for r in rows
         ]
@@ -3053,21 +3294,25 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
 
         if req.role is not None:
             store.operator_set_role(conn, operator_id=operator_id, role=req.role)
-        revoked = 0
+        revoked = passkeys_removed = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
-            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
-                # The same transaction. This is the fix for spec §2's F5.
-                # The order of the calls is the lock order of `store`.
                 store.operator_window_close(conn, operator_id)
-                revoked = store.operator_sessions_revoke_all(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id, address_hash=address)
             elif target["status"] != "active":
                 # Only a CHANGE to `active` opens the set-up window. A PATCH
                 # that leaves the status as it was opens nothing.
                 store.operator_window_open(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id, address_hash=address)
+            if not (req.status == target["status"] == "active"):
+                # The same transaction. This is the fix for spec §2's F5. A person
+                # who comes back starts again with a code and a new passkey, so a
+                # reactivation ends what a call in flight made in between.
+                revoked, passkeys_removed = store.operator_passkey_stop_all(
+                    conn,
+                    operator_id,
+                    address_hash=operator_code.address_hash(str(target["email"])),
+                    removed_by=staff.operator_id,
+                )
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
@@ -3081,6 +3326,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
                 "role": req.role,
                 "status": req.status,
                 "sessions_revoked": revoked,
+                **({"passkeys_removed": passkeys_removed} if passkeys_removed else {}),
                 "reason": _typed_reason(req.reason, purge_reaches_it=False),
                 **changes(
                     {f: target[f] for f in ("role", "status")},
@@ -8054,6 +8300,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # The purge takes `usage_days.lock_use` first, so no push comes after it.
     "usage_person_day",
     "usage_report",
+    # Migration 057 (USG-6). Counts of closed keys. They go with the customer.
+    "usage_health_day",
+    "usage_health_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -9056,7 +9305,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
         seats = _seat_grid(conn, org_id)
         tiers, tier_changes = _tier_lists(conn, org_id, seats)
         tier_offers = store.seat_tier_offers(conn)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
         # 🔴 What the balance CANNOT say (`credit_pricing.md` §6): what these
@@ -9124,9 +9373,14 @@ def list_organizations(_: Operator) -> OrgListView:
         # the seat-and-money shape several callers share, and widening it for
         # one page's question is how a shared read grows a tail nobody needs.
         live_keys = store.live_key_count_by_org(conn)
+        gate_on = _spend_gate_enabled()
+        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
+        held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
+        # The reserve of a running answer is not spent (`_balance`).
+        balance = Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0))
         seats: list[SeatPlanView] = []
         mrr_inr = Decimal(0)
         for line in r["seats"]:
@@ -9154,7 +9408,12 @@ def list_organizations(_: Operator) -> OrgListView:
                 trial_ends_at=_iso(r["trial_ends_at"]),
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
-                credit_balance=str(r["credit_balance"]),
+                credit_balance=str(balance),
+                credit_notice=(
+                    credit_notice(balance, burn.get(str(r["id"]), Decimal(0)))
+                    if gate_on
+                    else None
+                ),
                 counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
@@ -9386,7 +9645,7 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         # balance is `balance_of(credit_deltas)`.
         sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {
         "organization_id": org_id,
@@ -10808,9 +11067,12 @@ def _sweep_usage_days_once() -> int:
     while True:
         with get_engine().begin() as conn:
             batch = usage_days.sweep_batch(conn)
-        if not batch:
-            return gone
         gone += batch
+        if not batch:
+            break
+    # Last, so that no fault of it keeps a named row.
+    with get_engine().begin() as conn:
+        return gone + usage_health.sweep(conn)
 
 
 async def _usage_days_sweeper() -> None:
@@ -11178,7 +11440,9 @@ def add_member_admin(
 
     **The write mints no role, and it follows the tenant upsert.**
     ``store.add_invited_member`` inserts ``status='invited'`` at the ``role``
-    column default. On a conflict it rewrites ONE status: a ``removed`` row goes
+    column default. With its switch on, ``store.return_as_plain_member`` first
+    gives a ``removed`` row the role ``member`` (task 7134).
+    On a conflict it rewrites ONE status: a ``removed`` row goes
     back to ``invited``, as the tenant plane's ``_PROVISION_MEMBER_SQL`` does
     on a re-invite (review round 1, P1-a, 2026-10-15). An ``active`` member is
     not demoted and a ``suspended`` one is not un-suspended. A reinstatement
@@ -11220,6 +11484,7 @@ def add_member_admin(
         identity_id = store.ensure_identity(
             conn, email=req.member_email, display_name=req.display_name
         )
+        old_role = store.return_as_plain_member(conn, org_id=org_id, identity_id=identity_id)
         created, status_now = store.add_invited_member(conn, org_id=org_id, identity_id=identity_id)
         # Audited on BOTH paths, and the payload says which — a re-invite that
         # changed nothing is a real event an operator may need to see beside the
@@ -11228,13 +11493,108 @@ def add_member_admin(
             conn,
             org_id,
             "member.add",
-            {"email": req.member_email, "created": created, "status": status_now},
+            {
+                "email": req.member_email,
+                "created": created,
+                "status": status_now,
+                **(changes({"role": old_role}, {"role": "member"}) if old_role else {}),
+            },
             actor=actor,
             target_kind="member",
             target_id=req.member_email,
         )
 
     return {"created": created, "status": status_now}
+
+
+# ── The join-by-domain door (SGN-4b, `signin_and_joining.md` §4.4) ──────────
+#
+# A person with the domain of a company presses Join. Nobody invited them, so
+# the add door above cannot serve: it derives the org from an acting member.
+
+
+@app.post("/registry/members/domain-join")
+def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str, Any]:
+    """Add the person who joins a company by its domain, as ``invited``.
+
+    🔴 **The one R11 exception: a deployment key names the org here** (owner,
+    2026-12-27, ``customer_console.md`` "The join by domain"). The bound is the
+    placement. The org must be placed NOW on the box of the key. An unknown org
+    and an org on another box get one 404, from one read, so the answer
+    is no oracle for the customers of another box.
+
+    **The box decides that the person may join.** The proof of the address, the
+    claim of the domain and the limits live on the tenant plane, and the Console
+    holds none of them.
+
+    It writes through ``store.add_invited_member`` with ``reinstate=False``:
+    ``invited``, the default role, and no seat. The first resolve takes the seat
+    (D19.3). The answers:
+
+    * 200 ``{"outcome": "added", "status": "invited"}``, and one audit row in
+      the same transaction. The actor is the joiner, because no admin acted.
+    * 200 ``{"outcome": "already", "status": "invited" | "active"}``. It writes
+      nothing, and no audit row.
+    * 409 ``{"reason": "member_removed" | "member_suspended"}``. An admin took
+      the person out, so only an admin takes them back. A plus tag does not
+      help (``store.barred_status_by_base_address``).
+    * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
+    * 404 ``{"reason": "unknown_org"}``.
+    """
+    with get_engine().begin() as conn:
+        org_id = store.organization_placed_here(
+            conn, slug=req.org_slug, deployment_id=caller.deployment_id
+        )
+        if org_id is None:
+            raise HTTPException(status_code=404, detail={"reason": "unknown_org"})
+        state = conn.execute(
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one()
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(status_code=403, detail={"reason": "org_locked"})
+
+        # Read first, so a repeat writes nothing at all. The write below answers
+        # the status again, because a second press can win between the two.
+        identity_id = store.identity_id_for_email(conn, email=req.member_email)
+        status_now = (
+            None
+            if identity_id is None
+            else store.membership_status(conn, org_id=org_id, identity_id=identity_id)
+        )
+        if status_now is None:
+            # Only for a person with no row of their own: an exact row wins.
+            status_now = store.barred_status_by_base_address(
+                conn, org_id=org_id, email=req.member_email
+            )
+        created = False
+        if status_now is None:
+            identity_id = store.ensure_identity(conn, email=req.member_email)
+            created, status_now = store.add_invited_member(
+                conn, org_id=org_id, identity_id=identity_id, reinstate=False
+            )
+        if status_now not in ("invited", "active"):
+            _log.warning(
+                "registry.domain_join_refused",
+                extra={"organization_id": org_id, "reason": status_now},
+            )
+            raise HTTPException(status_code=409, detail={"reason": f"member_{status_now}"})
+        if created:
+            _audit(
+                conn,
+                org_id,
+                "member.domain_join",
+                {
+                    "kind": "domain_join",
+                    "email": req.member_email,
+                    "status": status_now,
+                    "deployment_id": caller.deployment_id,
+                },
+                # The box vouched for this person, as for each acting member.
+                actor=Actor(req.member_email, "member"),
+                target_kind="member",
+                target_id=req.member_email,
+            )
+    return {"outcome": "added" if created else "already", "status": status_now}
 
 
 # ── The member-REMOVE door (owner request, 2026-10-15) ──────────────────────
@@ -11897,7 +12257,7 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                     "reference - never a second grant."
                 ),
             ) from None
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         # Quantized to paise, the precision the lot stores, so the two agree.
         paid_inr = (
             None if req.price_paid_inr is None else str(req.price_paid_inr.quantize(Decimal("0.01")))
@@ -11956,11 +12316,21 @@ def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, 
     }
 
 
+@app.get("/credits/check")
+def credits_check(_: Operator) -> dict[str, Any]:
+    """Each customer whose credit numbers do not agree (task 7139). Read-only.
+
+    Cross-tenant by design, as ``GET /orgs`` is, so it takes staff only.
+    """
+    with get_engine().begin() as conn:
+        return check_credits(conn)
+
+
 @app.get("/credits/balance")
 def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug, staff)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -11968,7 +12338,7 @@ def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     decision = decide_spend(
         balance,
         Decimal(0),
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(status == "trial"),
     )
     return {
@@ -12065,7 +12435,7 @@ def whoami(caller: KeyCaller) -> dict[str, Any]:
     """
     org_id = caller.organization_id
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT slug, status FROM organization WHERE id = :i"),
             {"i": org_id},
@@ -12235,6 +12605,15 @@ def _vendor_per_unit(conn, model: str, *, unit: str | None) -> Decimal | None:
 #: cap, which is NOT in this slice.
 MAX_OUTPUT_FOR_HOLD = 4096
 
+#: Task 7139. A call may start while any credit is left. Off, a call needs its
+#: worst price in the balance, and a chat stops with 25 to 55 credits left.
+_LAST_CREDIT_ENV = "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT"
+
+
+def _to_last_credit() -> bool:
+    return os.environ.get(_LAST_CREDIT_ENV, "").strip().lower() in _TRUTHY
+
+
 #: How far back the per-tier margin monitor looks (`credit_pricing.md` §4.3).
 #:
 #: ⚠️ Seven days, matching the design document's own query. Long enough that a
@@ -12330,7 +12709,8 @@ def _place_call_hold(
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
     `prompt_size` holds the estimate. It sizes a reservation that is released
-    minutes later, and it never bills.
+    minutes later. Only a stopped answer bills by it, at a low picture size
+    (`cut_answer`).
 
     🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
     paying organization go to -100. The hold stopped it at 0, so the grace
@@ -12370,17 +12750,28 @@ def _place_call_hold(
             org_id=org_id,
             request_id=request_id,
             credits=estimate.credits,
-            floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+            floor=_overdraft().grace_for(is_trial=is_trial),
+            to_last_credit=_to_last_credit(),
         )
     except store.HoldRefused as refused:
         # The same policy and the same floor, so it refuses here too.
-        decision = decide_spend(refused.balance, refused.needed, is_trial=is_trial)
+        decision = decide_spend(
+            refused.balance, refused.needed, policy=_overdraft(), is_trial=is_trial)
+        top_up = decision.top_up
+        if top_up and _to_last_credit():
+            # The credits that are left, and not the sum under the open reserves.
+            left = _balance(conn, org_id)
+            top_up = {
+                **top_up,
+                "balance_credits": str(left),
+                "credits_required": str(max(Decimal(0), refused.needed - left)),
+            }
         return HTTPException(
             status_code=402,
             detail={
                 "reason": "insufficient_credits",
                 "hold_credits": str(refused.needed),
-                "top_up": decision.top_up,
+                "top_up": top_up,
             },
         )
     except Exception:
@@ -12402,6 +12793,7 @@ def _record_completion(
     started_at: datetime | None = None,
     request_id: str | None = None,
     client_left: bool = False,
+    cut: ExtractedUsage | None = None,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -12446,10 +12838,16 @@ def _record_completion(
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
 
-    ⚠️ **``client_left`` names the fault, and it never changes the bill**
-    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
-    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
-    Both bill zero. When the counts did arrive, the call bills as each other.
+    ⚠️ **``client_left`` names the fault** (task 3638, `credit_pricing.md`
+    §3.2a). It is read only when no usage arrived. The row then says
+    ``client_left`` and not ``usage_unreadable``. When the counts did arrive,
+    the call bills as each other.
+
+    ⚠️ **``cut`` is the estimate of a stopped answer** (task 7139,
+    :mod:`customer_console.cut_answer`). The route sends it only with
+    ``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on. Then a ``client_left`` row bills
+    it. Without it, the row bills zero. ``usage_unreadable`` always bills zero,
+    because there the provider broke and the caller did not stop.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -12524,8 +12922,14 @@ def _record_completion(
             },
         )
 
+    estimated = cut is not None and metering_fault == store.FAULT_CLIENT_LEFT
+
     try:
         with get_engine().begin() as conn:
+            if estimated:
+                share = cached_share(conn, org_id=org_id, tier=resolved.tier)
+                usage = replace(cut, cached_tokens=int(cut.prompt_tokens * share))
+
             # CP-6: the draw. `record_usage` negates this into `credit_ledger`
             # in the SAME transaction as the usage row, so a retried write that
             # inserts nothing also charges nothing. Zero while the card is
@@ -12535,7 +12939,7 @@ def _record_completion(
             # already has their completion, so the row is the evidence — and it
             # still COUNTS as a served call, which is why the fault is not a
             # `refusal_reason` (migration 023).
-            if metering_fault:
+            if metering_fault and not estimated:
                 billed, unit = Decimal(0), None
             else:
                 billed, unit = _rate_completion(
@@ -12552,7 +12956,7 @@ def _record_completion(
             # the same in a report.
             cost_source: str | None = None
 
-            if metering_fault:
+            if metering_fault and not estimated:
                 # ⚠️ NULL, not zero. A broken partition breaks OUR cost sum by
                 # the same arithmetic it breaks the charge with, and zero would
                 # read as "this call cost us nothing" in every margin query.
@@ -13178,6 +13582,23 @@ def _stream_unavailable() -> HTTPException:
 #: the WAIT, and not on the close: see :func:`_release_and_close`.
 STREAM_CLOSE_SECONDS = 5.0
 
+#: The streams that are not settled yet. A stop of the app waits for them.
+_OPEN_STREAMS: set[object] = set()
+
+#: How long the stop waits. uvicorn cancels an open answer first, and then the
+#: app stops. The service manager kills the process 10 s after that cancel.
+STREAM_SETTLE_SECONDS = 6.0
+
+
+async def _wait_for_open_streams() -> None:
+    """Let each cancelled answer write its row before the process ends (7069)."""
+    with anyio.move_on_after(STREAM_SETTLE_SECONDS):
+        while _OPEN_STREAMS:
+            await asyncio.sleep(0.05)
+    if _OPEN_STREAMS:
+        _log.error("router.streams_unsettled count=%s", len(_OPEN_STREAMS))
+
+
 #: The closes that run now. The loop holds a task by a weak reference only, so
 #: a close that outlives its wait needs an owner here.
 _STREAM_CLOSES: set[asyncio.Task[None]] = set()
@@ -13203,6 +13624,8 @@ def _meter_stream(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    prompt_estimate: int | None = None,
+    tally: AnswerTally | None = None,
 ) -> None:
     """Write the one row of a stream. A stream with no chunk writes none.
 
@@ -13228,6 +13651,15 @@ def _meter_stream(
         # (`credit_pricing.md` §4.1 clause 6).
         started_at=started_at,
         client_left=client_left,
+        cut=(
+            None
+            # No text, or a long silence before the end: the provider hung, and
+            # the caller gave up. That one is free.
+            if prompt_estimate is None or tally is None or not tally.chars or tally.stalled
+            else ExtractedUsage(
+                prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
+            )
+        ),
     )
 
 
@@ -13299,15 +13731,20 @@ async def _streamed_completion(
     :class:`_StreamedResponse` settles that call (§8.6).
     """
 
+    tally = AnswerTally()
+
     def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
         _meter_stream(
-            usage, started, client_left, org_id=org_id, request_id=request_id, **call
+            usage, started, client_left,
+            org_id=org_id, request_id=request_id, tally=tally, **call,
         )
 
     async def _replayed() -> AsyncIterator[Any]:
         for chunk in head:
+            tally.add(chunk)
             yield chunk
         async for chunk in source:
+            tally.add(chunk)
             yield chunk
 
     # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
@@ -13355,6 +13792,7 @@ async def _settle_unstarted_stream(
                 usage = one.usage
         # The database call runs off the loop.
         client_left = not any(one.done for one in read)
+        # No tally: the customer got no text, so an estimate has nothing to bill.
         await asyncio.to_thread(
             lambda: _meter_stream(
                 usage, bool(head), client_left,
@@ -13399,14 +13837,18 @@ class _StreamedResponse(StreamingResponse):
         self._settle_unstarted = settle_unstarted
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        _OPEN_STREAMS.add(self)
         try:
             await super().__call__(scope, receive, send)
         finally:
-            with anyio.CancelScope(shield=True):
-                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
-                await self._body.aclose()
-                if unstarted:
-                    await self._settle_unstarted()
+            try:
+                with anyio.CancelScope(shield=True):
+                    unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                    await self._body.aclose()
+                    if unstarted:
+                        await self._settle_unstarted()
+            finally:
+                _OPEN_STREAMS.discard(self)
 
 
 def _stream_response(
@@ -13841,6 +14283,12 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             declared_task=req.task,
             started_at=started_at,
             request_id=request_id,
+            # Made here, on a worker thread, and not on the loop at the end.
+            prompt_estimate=(
+                estimate_prompt_tokens(req.messages, req.tools, picture=PICTURE_TOKENS_FOR_BILL)
+                if bill_cut_answers()
+                else None
+            ),
             # What DSML text may run: offered tools, no echoed input.
             dsml_policy=_dsml_policy(req),
             headers=headers,
@@ -16123,7 +16571,7 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
     two doors can never report two balances for one organization.
     """
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
         # Burn over a NAMED window, so the UI can say what it is measuring.
         # A figure whose window is unstated reads as authoritative and is not.
@@ -16149,8 +16597,10 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
+        notice = _credit_notice_fields(conn, org_id) | _shown_price(conn)
 
     return {
+        **notice,
         "credits": {
             # ⚠️ floats — the one outlier from the strings-for-money rule.
             # Exact for NUMERIC(14,4) magnitudes (≤14 significant digits
@@ -16217,6 +16667,8 @@ class MemberSpendRow(BaseModel):
 class MemberSpendView(BaseModel):
     rows: list[MemberSpendRow]
     windowDays: int
+    #: Left out while the setting is off (`_shown_price`).
+    inrPerCredit: str | None = None
 
 
 class AgentSpendRow(BaseModel):
@@ -16348,6 +16800,8 @@ class OrgUsageRow(BaseModel):
     costedShare: str | None = None
     #: NULL means "no burn to extrapolate from", never "forever".
     runwayDays: int | None = None
+    #: The credit limit is on (task 7139). Then "below zero" is not "still served".
+    aiStopsAtZero: bool = False
     silent: bool = False
     #: How many times we REFUSED this organization over the same window
     #: (§8.1, A5). A plain int, because it is a count and not money.
@@ -16514,7 +16968,7 @@ def admin_usage_by_org(
     with get_engine().begin() as conn:
         page = store.usage_by_org(conn, days=days, start=lo, end=hi, older=older)
         rows = page["rows"]
-        balances = store.credit_balance_by_org(conn)
+        balances = store.credit_balance_by_org(conn, settled=_to_last_credit())
         # The burn window is its own read rather than a slice of the first —
         # a 30-day total cannot answer "what is the recent rate".
         # ⚠️ Uncapped on purpose: this dict is a FACT the page's rows are
@@ -16581,6 +17035,7 @@ def admin_usage_by_org(
                 marginRatio=(None if r["margin_ratio"] is None else str(r["margin_ratio"])),
                 costedShare=(None if r["costed_share"] is None else str(r["costed_share"])),
                 runwayDays=r["runway_days"],
+                aiStopsAtZero=_spend_gate_enabled() and _to_last_credit(),
                 silent=r["silent"],
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],
@@ -16693,7 +17148,7 @@ def _activity_spend_view(
     )
 
 
-@app.get("/my/usage/members")
+@app.get("/my/usage/members", response_model_exclude_unset=True)
 def my_usage_by_member(caller: KeyCaller) -> MemberSpendView:
     """Per-member cost inside this organization. **D66 (b).**
 
@@ -16723,7 +17178,9 @@ def _member_spend_view(
             conn, org_id=org_id, days=days, start=lo, end=hi,
             every_member=lo is not None,
         )
+        price = _shown_price(conn)
     return MemberSpendView(
+        **price,
         rows=[
             MemberSpendRow(
                 member=r["member"],
@@ -16811,7 +17268,7 @@ def usage_apps_for_member(
     return _app_spend_view(org_id, _usage_member(req, actor))
 
 
-@app.post("/registry/usage/members")
+@app.post("/registry/usage/members", response_model_exclude_unset=True)
 def usage_members_for_member(
     req: UsageMembersRequest, caller: BillingReadCaller
 ) -> MemberSpendView:
@@ -17087,7 +17544,7 @@ def _sandbox_admit_gates(
     try:
         store.place_hold(
             conn, org_id=caller.organization_id, request_id=request_id,
-            credits=hold,
+            credits=hold, to_last_credit=_to_last_credit(), whole=True,
         )
     except store.HoldRefused as refused:
         # A dict with the gate's own word, so the refusal row says
@@ -17097,7 +17554,8 @@ def _sandbox_admit_gates(
             detail={
                 "reason": "insufficient_credits",
                 "hold_credits": str(refused.needed),
-                "balance_credits": str(refused.balance),
+                "balance_credits": str(
+                    _balance(conn, caller.organization_id) if _to_last_credit() else refused.balance),
             },
         )
     return hold, None
@@ -17193,7 +17651,9 @@ def _sandbox_billed(conn, card: TierRate | None, *, org_id: str,
         return billed
     if store.release_hold(conn, org_id=org_id, request_id=request_id) > 0:
         return billed
-    balance = store.locked_balance(conn, org_id=org_id)
+    # The lock first. Then the credits, because other open reserves are not spent.
+    store.locked_balance(conn, org_id=org_id)
+    balance = _balance(conn, org_id)
     late = min(billed, max(balance, Decimal(0)))
     _sandbox_log("sandbox.meter.late_record", org_id=org_id, kind=kind,
                  priced=str(billed), billed=str(late))
@@ -17732,6 +18192,11 @@ def _usage_door(
         raise HTTPException(status_code=503, detail="the usage record failed") from None
 
 
+def _in_the_window(day: date) -> None:
+    if not 0 <= (usage_days.today() - day).days <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+
+
 def usage_days_of_box(
     request: Request,
     caller: ServeReadCaller,
@@ -17747,9 +18212,7 @@ def usage_days_of_box(
     """
     box = _box_only(caller)
     _usage_served()
-    age = (usage_days.today() - req.day).days
-    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
-        raise HTTPException(status_code=422, detail="the day is outside the window")
+    _in_the_window(req.day)
     with _usage_door(request, box, req.org_slug) as (conn, org_id):
         if req.not_measured:
             usage_days.unmark(conn, org_id=org_id, day=req.day)
@@ -17771,9 +18234,71 @@ def usage_forget_of_box(
     return {"forgotten": True}
 
 
+def usage_health_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_health.HealthRequest = _usage_body(usage_health.HealthRequest),
+) -> dict[str, bool]:
+    """Replace the measured health totals of one customer for one India day (USG-6).
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    _in_the_window(req.day)
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        usage_health.push(conn, org_id=org_id, req=req)
+    return {"stored": True}
+
+
+class HealthTotal(BaseModel):
+    #: A key of ``usage_keys.HEALTH_KEYS``, or ``voice_clips``.
+    key: str
+    #: Only for an answer, a key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    #: None: each day has fewer than 5 people. The page says "too few people".
+    count: int | None
+    #: A day with fewer than 5 people is not in the count. The page says so.
+    partial: bool
+
+
+class HealthKind(BaseModel):
+    kind: str
+    #: The days of the window that the box could count.
+    measured: int
+    #: None is "not measured", and never 0.
+    rows: list[HealthTotal] | None
+
+
+class HealthView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name, an id or a number of people."""
+
+    windowDays: int
+    kinds: list[HealthKind]
+
+
+@app.get("/admin/usage/health")
+def admin_usage_health(
+    staff: Operator, org_slug: str, days: int = store.SPEND_WINDOW_DAYS, older: bool = False
+) -> HealthView:
+    """How well each module works for one customer, in totals (USG-6). The windows are
+    7, 30 and 90 days, and no free dates (§7.1)."""
+    _usage_served()
+    if days not in usage_health.WINDOWS:
+        raise HTTPException(status_code=422, detail="days is 7, 30 or 90")
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        kinds = usage_health.health(
+            conn, org_id=org_id, days=days,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return HealthView(windowDays=days, kinds=kinds)
+
+
 # ``QuietRoute`` is not an argument of ``app.post``.
 for _path, _door in (
     ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/health", usage_health_of_box),
     ("/registry/usage/forget", usage_forget_of_box),
 ):
     app.router.add_api_route(
@@ -18885,6 +19410,6 @@ def record_usage(req: UsageRequest, _: Internal) -> dict[str, Any]:
             completion_tokens=req.completion_tokens,
             cached_tokens=req.cached_tokens,
         )
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {"recorded": recorded, "balance": str(balance)}

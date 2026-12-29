@@ -1605,7 +1605,7 @@ Each fence is advisory until its slice builds.
 
 ## 9d. Personal work: Done in the inbox, a task with no project, the two space names, and My tasks in the sidebar (2026-11-18)
 
-**Status:** 🔨 MW-1 is built (task 3753, not merged). MW-2 to MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
+**Status:** 🔨 MW-1 is merged (task 3753, PR 4915). MW-2 is built (task 3754, 2026-12-27). MW-3 and MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
 
 ### 9d.1 The owner's asks
 
@@ -1663,9 +1663,10 @@ The owner also asked for a brainstorm about Calendar and the chat. The reply to 
 2. **A task with no project, in the member's eyes.** D53.3 does not change: the personal root holds the task. The change is what the member sees and where the task lands.
    - A quick add in My tasks takes the chip on screen. Today gives Next with a start date of today. Next, Waiting and Someday give that disposition. All and New give Next.
    - The task never lands in the inbox. Only Capture and the inbox's own add make a capture (D170).
-   - The List view gets the same add row as the Board.
+   - One add row sits above the List, the Board and the Table. Its words name the list, such as "Add a task to Today". Done and Archive draw no add row. A day of the Calendar takes the same rule, with that day as the due date.
+   - An add under New lands in Next, so the new row does not show under New. A toast says "Added to Next" and offers "Show Next". Behind a filter, the toast says that the filter can hide the task.
    - A task in the personal root shows no project chip on its row. The task panel shows "No project", with "Move to a project" (D53.4).
-   - If the create route takes no disposition, the slice adds one optional field to it. No migration.
+   - `POST /projects/my/tasks` takes two optional fields: `disposition` (NEXT, WAITING or SOMEDAY) and `start_date`. Any other list is a 422, and nothing is saved. With no `disposition`, the task is a capture, as before. No migration.
 3. **The two names, with tips.** The name and the tip come from the two constants of §9d.2. So every place that reads them changes at once.
    - "Personal" becomes **"Personal space"**. Tip: "Only you can see this space. It is separate from your company's spaces. Keep your personal projects and tasks here."
    - "Spaces" becomes **"Org spaces"**. Tip, accepted (Q-MW-1): "Your company's shared spaces. A new space is open to everyone in the company. Its lead can limit it to a team." The owner's words were "shared with everybody in the company". That is false for a space that its lead limited, so the owner accepted this text.
@@ -1705,7 +1706,7 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 ### 9d.6 Fences
 
 - MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row (`app/tasks/lib/inboxDone.test.ts`). `tests/unit/test_chat_parity.py` stays green, because the request already exists.
-- MW-2: a vitest of the chip-to-disposition rule. An R8 test that the create route stores the disposition that it takes.
+- MW-2: a vitest of the chip-to-disposition rule (`app/projects/lib/myTasks.test.ts`). An R8 test that the create route stores the disposition that it takes (`tests/unit/test_projects_my_tasks_add_r8.py`).
 - MW-3: a vitest that each name and tip comes from its one constant, and that the rail draws no native `title`.
 - MW-4: `lib/nav.test.ts` (`LIVE_SET`), and a vitest of the active rule for `app=my-tasks`.
 

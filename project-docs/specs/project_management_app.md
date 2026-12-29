@@ -13,8 +13,8 @@
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
-> 📋 **EM PLANNED 2026-12-29** (§13.10, epic task 7172, D285). Epics and milestones: a New epic dialog, a Plan tab, a milestone
-> record, and Mira sets up both. The owner approved the mock. Nothing is built.
+> 📋 **EM PLANNED 2026-12-29** (§13.10, epic task 7172, D285). A member reads "milestone" and never "epic": a New milestone
+> dialog, a Plan tab with a state for each one, and Mira sets it up. No new table. The owner approved the mock.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
@@ -9595,7 +9595,7 @@ Each row has one Metorite task. The rows SP-1 to SP-5 keep the scope of the boar
 
 The owner decided the Goal on 2026-11-09, in chat. These rows replace the old text of WM-5. The old text named a company, team or personal goal, key results and a weekly check-in. D199.2 refuses those words. The rows follow the shape of §13.6.
 
-A Goal is a task type with a rank. It has an owner and a target date. A Goal is the parent of epics. One epic serves one Goal (D199.6). An epic never sits inside an epic (D195). An epic in any project links to a Goal (SW-21, task 352). Progress and health roll up from the linked epics and their tasks. A member sees Goal, Epic, Milestone and Task only (D199.2, D285). There is no team goal, no key result and no check-in record.
+A Goal is a task type with a rank. It has an owner and a target date. A Goal is the parent of epics. One epic serves one Goal (D199.6). An epic never sits inside an epic (D195). An epic in any project links to a Goal (SW-21, task 352). Progress and health roll up from the linked epics and their tasks. A member sees Goal, Milestone and Task only (D199.2, D285), and an epic of this spec is a milestone there. There is no team goal, no key result and no check-in record.
 
 | Row | Task | Scope | Done when | Risk | Depends on |
 |---|---|---|---|---|---|
@@ -9612,7 +9612,7 @@ The plan review found five contradictions. Each now has one owner.
 2. **WM-1 and PJP-9 measure one thing.** WM-1 (task 980) defines the flow numbers. PJP-9 (task 1486) reads those numbers and builds no second measure. Fence: advisory until WM-1 names its test.
 3. **PC-5 owns the weekly review.** PC-5 (task 974) is the one weekly review. Task 504 folds into PC-5.
 4. **PB-2 owns the retro text.** PB-2 (task 1948, the MCP prompt) owns the retro text. PC-4 (task 973), SW-98 and SW-99 point to it. They build no second retro.
-5. **The copy rule (task 2529).** A member sees Goal, Epic, Milestone and Task only (D285). Story, Slice, Workstream and Appetite stay in specs and agent text. Sprint and Cycle are one record, and the member-facing name is "Cycle". Fence: `workbench/control_plane/src/lib/memberWords.test.ts` (new) fails when a member-visible string uses a hidden word. Until it lands, the rule is advisory (R7).
+5. **The copy rule (task 2529).** A member sees Goal, Milestone and Task only (D285). Epic, Story, Slice, Workstream and Appetite stay in specs and agent text. Sprint and Cycle are one record, and the member-facing name is "Cycle". Fence: `workbench/control_plane/src/lib/memberWords.test.ts` (new) fails when a member-visible string uses a hidden word. Until it lands, the rule is advisory (R7).
 
 The name "Cycle" replaces the "sprint" copy that §13.2 allows for a Scrum team. Proposed, owner review in this pull request.
 
@@ -9988,11 +9988,13 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 - https://github.com/erikbrinkman/d3-dag
 - https://reactflow.dev/learn/layouting/layouting
 
-### 13.10 Epics and milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
+### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock on 2026-12-29 (D285). Nothing is built yet. §13.10.12 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 is in review (PR 5402). Nothing else is built. §13.10.11 holds the slices and the demos.
 
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
+
+**The one rule of this section.** A milestone is the Epic-type task that exists today, with a new name on the screen. The code, the store, the specs and the wire keep the word "epic". A person never reads it.
 
 #### 13.10.1 The owner's ask
 
@@ -10000,17 +10002,20 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 "is there any way to specify milestones or epics ... I might want to group multiple tasks into one particular milestone or epic that needs to be executed on and met."
 "The chat should allow us and help us to set things up properly."
 "Ensure that it fits into the cohesive whole from a philosophy and UI/UX point of view and can also be orchestrated and set up via the Mira Chat."
+"In my opinion, we can probably drop the terminology of epics and just call it milestones."
+"Yes, use only milestones, and update the mock first"
 ```
 
 #### 13.10.2 What exists today, and what is missing (read from the code, 2026-12-29)
 
 | Part | Today | Missing |
 |---|---|---|
-| Make an epic | "Make it an epic" in the menu of a task | No New epic. No line says what an epic is |
-| The outcome and the checks | The store is live for all (`EPIC_CONTRACT_ORGS`). Only the chat and the MCP can save them | No form in the app. A save needs 3 checks at least |
-| See the epics of a project | An Epic filter, and one Progress line on the epic | No page that shows all epics and how far each one is |
-| Milestone | A block name in §13.1, and a tag that §3.4 of `project_planning.md` plans | No record, no screen and no chat tool |
-| Mira | `propose_plan` makes a NEW project only. Its `phase` folds rows on the card and is not stored | She cannot add an epic with its tasks to a project that exists |
+| Make one | "Make it an epic" in the menu of a task (`taskMenu.ts`) | No New milestone. No line says what it is |
+| The word | "Epic" shows in the filter, the type control, the settings of types, the task menu, a card flag and a chat step | One word for a person: Milestone |
+| The date | An epic is a task, so it has `due_at` | No screen reads that date as the date of the group |
+| The outcome and the checks | The store is live for all (`EPIC_CONTRACT_ORGS`). Only the chat and the MCP can save them | No form in the app. A save needs 3 checks at least, until EM-1 merges |
+| See them all | An Epic filter, and one Progress line on the epic | No page that shows each one, how far it is and what puts it at risk |
+| Mira | `propose_plan` makes a NEW project only. Its `phase` folds rows on the card and is not stored | She cannot add a milestone with its tasks to a project that exists |
 
 #### 13.10.3 How it fits the whole
 
@@ -10018,238 +10023,238 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 | Word | The question | The line on the screen | Who sees the word |
 |---|---|---|---|
-| **Task** | What do I do? | "One piece of work." | Everyone |
-| **Epic** | What result do we make? | "A result that needs several tasks." | Everyone |
-| **Milestone** | What must be done by when? | "A date by which chosen work must be done." | Everyone, after rung 2 |
+| **Task** | What do I do? | "One piece of work for one person." | Everyone |
+| **Milestone** | What result do we reach, and by when? | "A result that needs several tasks, usually by a date." | Everyone |
 | **Goal** | Why do we do it? | None yet. The Goal screens are later | Everyone, when the Goal screens build |
 | **Cycle** | What do we do in these two weeks? | §13.2 owns it | A project that picks a style with cycles |
 | **Rung** | What do we show next? | §13.1 rule 7 owns it | A project with the ladder on |
 | **`phase`** | How does the plan card fold? | It is a label on the card and not a record | Nobody. §13.10.7 rule 8 owns it |
 
+**A milestone or a subproject?** A milestone is a result that gets finished, such as "Online booking works". A subproject is a separate area with its own people or its own steps, such as "Website content". A person who is not sure starts with a milestone. Mira gives the same answer.
+
 **The rules that keep it one product.**
 
-1. **The simple flow stays first.** D274 and D285 are one philosophy: the smallest act that works. Capture never asks for an epic or a milestone. To sort never asks for one. No task needs one.
-2. **A name is enough.** An epic needs a name. A milestone needs a name and a date. Every other field waits until somebody wants it.
+1. **The simple flow stays first.** D274 and D285 are one philosophy: the smallest act that works. Capture and To sort never ask for a milestone. No task needs one.
+2. **A name is enough.** The date, the outcome, the checks and the tasks are optional. A person can add each one later.
 3. **One meaning, one sentence.** The line of the table shows beside the word at each place where a member can make one. The app, the empty state and Mira use the same sentence, from one constant for each side.
-4. **Each screen has one question.** Overview: how is the project, in numbers? Plan: what are we making, and by when? Board and List: what is each task? Timeline: when, and in which order? Plan shows no charts, and Overview gains no list of epics.
-5. **One store.** An epic is a task (D52). A milestone is a record beside the tasks, as a cycle is. Neither one copies a task.
+4. **Each screen has one question.** Overview: how is the project, in numbers? Plan: what do we reach, and by when? Board and List: what is each task? Timeline: when, and in which order? Plan shows no charts, and Overview gains no list of milestones.
+5. **One store.** A milestone is a task (D52). No milestone table, no milestone column and no copy exist.
 6. **Each click has a chat twin.** The app and Mira call the same server door, so they cannot differ (§13.10.5).
 7. **The same controls.** Every part comes from `DESIGN_SYSTEM.md`: the dialog, the select bar, the chips and the six hues of `statusAccent.ts`. No new colour means "milestone".
 
-#### 13.10.4 The epic: a name first (EM-1, and SP-8b)
+#### 13.10.4 The milestone in the store, and its word (EM-1, EM-6, SP-8b)
 
-1. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
-2. **Mira still drafts 3.** A good epic has checks, so her draft starts with 3. The member may remove them all.
-3. **The form shows three parts.** Outcome, "Done when" (the checks) and "Not included", behind "More details". It never shows the risk tier, the appetite, the workstream or the spec link. Task 2529 owns the words.
-4. **The form loses nothing.** `PUT` replaces the whole contract. So the form sends back each part that it does not show. It also sends each check id, and each tick with its evidence. It sends `If-Match`. A 412 reads the epic again and keeps the text of the member.
-5. **Done means both.** When all tasks are done and a check is open, the epic says "All tasks are done. 1 check is open." Nothing closes an epic by itself.
+1. **The record.** A milestone is a top-level task whose type passes `core.is_epic_type`. Its tasks are its subtasks. Its date is `due_at`. Its outcome and its checks are the row of `pm_epic_contracts`. No migration changes any of these.
+2. **Existing epics become milestones.** Each one keeps its tasks, its outcome, its checks and its due date. Only the word on the screen changes.
+3. **The word comes from one function.** The server adds `label` beside `name` in each read of a task type. `label` is "Milestone" for the system type "Epic", and it is `name` for each other type. The stored name stays "Epic", because `core.is_epic_type` and SQL in `filters.py`, `plan_order.py`, `plan_analysis.py` and `tasks.py` read it.
+4. **A team keeps its own word.** A type that a team made at the top level, such as "Initiative", keeps its name. It works as a milestone in each other way.
+5. **The app reads `label`.** The words that the app writes itself come from one constant. These are the filter, "Make it a milestone", the refusal on a subtask, the note in the settings of types, the card flag and the chat step.
+6. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
+7. **No assignee by itself.** The door and the dialog make a milestone with no assignee. So it never enters a My tasks list by itself. When a person assigns one, it shows there as an epic does today.
+8. **It never counts itself.** "2 of 3 tasks done" comes from `rollup.py`, which counts only the tasks below the milestone that have no subtask.
+9. **One milestone for each task.** A task has one parent, so a second choice replaces the first, and the picker says so. A milestone never sits inside a milestone (D195).
+10. **A delete or an archive keeps today's rules.** A delete lifts the tasks to the top level, and the dialog says "The 8 tasks stay". An archive asks about the tasks, by D-PM-38 decision 4.
 
-**SP-8b (task 2291) builds the form.** It is the first part of the epic page, and SP-10 (task 2293) adds the rest later. The epic opens where a task opens today, so no second page exists. The form shows only where `PROJECTS_PLAN_VIEW_ORGS` is on, because `EPIC_CONTRACT_ORGS` is live for all.
+**The page of a milestone (SP-8b, task 2291).** It opens where a task opens today, so no second page exists. SP-10 (task 2293) adds the rest later. The page shows the name, the state with its line, the date, the tasks, the outcome and "Done when".
+
+- The date says "Add a date" when none exists.
+- "Not included" sits behind "More details". The page never shows the risk tier, the appetite, the workstream or the spec link. Task 2529 owns the words.
+- **The form loses nothing.** `PUT` replaces the whole contract. So the form sends back each part that it does not show, each check id, and each tick with its evidence. It sends `If-Match`. A 412 reads the milestone again and keeps the text of the member.
+- The form shows only where `PROJECTS_PLAN_VIEW_ORGS` is on, because `EPIC_CONTRACT_ORGS` is live for all.
 
 #### 13.10.5 One door for a whole plan (EM-2)
 
-**The write.** `POST /projects/plan/apply` makes epics with their checks and tasks, and it adds tasks to an epic that exists. After EM-6 it also makes or fills one milestone. The New epic dialog, the New milestone dialog and the card of Mira all call it.
+**The write.** `POST /projects/plan/apply` makes milestones with their checks and tasks, and it adds tasks to a milestone that exists. The New milestone dialog and the card of Mira both call it.
 
 1. **All or nothing.** The door first reserves the task numbers in a short transaction, as `templates.py::_reserve` does (§14.8). Then one transaction holds all other writes. An error leaves no half plan, and only a gap in the numbers. The door does not copy the three-step fill of §14.8.
-2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A refused call, such as `needs_access`, claims no key and reserves no number. A new table, `pm_plan_applies`, holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made, moved or linked, with its version, its old parent and its old milestone. It also names a milestone and each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
-3. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves under the epic only if it sits at the top level and is not an epic.
-4. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
-5. **One project for an epic.** The epic and its tasks sit in the project of the call. An old task of another project is refused in words. A milestone link is wider, by §13.10.8 rule 5.
-6. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
-7. **Caps.** 10 epics, 100 tasks and 7 checks for each epic in one call.
-8. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
-9. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks, and gives each old task its old parent and milestone. It deletes a milestone that the call made (§13.10.8 rule 7). It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
-10. **New access follows the assign rule that exists.** The door is one more door of `one_projects_app.md` PJM rule 10, and it asks `authority.assign_scope`. It makes no second access rule.
-   - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
-   - A plain member gets 403, and a signed agent never adds a person.
-   - With the project-member flag off, the door does what a task create does today.
-   - Undo removes a membership that the call added, after it puts the tasks back. It keeps the membership when rule 10 does, because the person has other work there or is now an admin.
+2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A refused call, such as `needs_access`, claims no key and reserves no number.
+3. **The table of the calls.** `pm_plan_applies` holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made or moved, with its version and its old parent. It also names each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
+4. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves into the milestone only if it sits at the top level and is not a milestone.
+5. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
+6. **One project.** The milestone and its tasks sit in the project of the call. An old task of another project is refused in words.
+7. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
+8. **Caps.** 10 milestones, 100 tasks and 7 checks for each milestone in one call.
+9. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
+10. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks, and gives each old task its old parent. It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
+11. **New access follows the assign rule that exists.** The door is one more door of `one_projects_app.md` PJM rule 10, and it asks `authority.assign_scope`. It makes no second access rule.
+    - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
+    - A plain member gets 403, and a signed agent never adds a person.
+    - With the project-member flag off, the door does what a task create does today.
+    - Undo removes a membership that the call added, after it puts the tasks back. It keeps the membership when PJM rule 10 does, because the person has other work there or is now an admin.
 
 **The shape of the write.**
 
 | Field | What it holds |
 |---|---|
 | `project_id`, `idempotency_key` | Both are needed. `confirm_access[]` holds the names that the member confirmed |
-| `epics[]` | `epic_id` for an epic that exists, or `name` for a new one. A new one may hold `outcome`, `checks[]` and `out_of_scope` |
-| `epics[].tasks[]` | `task_id` for a task that exists, or `key` and `title`, with `description`, `assignee`, `start`, `due`, `estimate_mins`, `important`, `leveraged` and `after[]`. `after[]` holds keys of this call or ids of tasks, and each one becomes a `blocks` link |
-| `tasks[]` | Loose tasks, in the same form |
-| `milestone` | EM-6. `milestone_id`, or `name` and `date`. Each new epic and each loose task of the call joins it. `task_ids[]` adds pieces that exist |
+| `milestones[]` | `milestone_id` for one that exists, or `name` for a new one. A new one may hold `date`, `outcome`, `checks[]` and `out_of_scope` |
+| `milestones[].tasks[]` | `task_id` for a task that exists, or `key` and `title`, with `description`, `assignee`, `start`, `due`, `estimate_mins`, `important`, `leveraged` and `after[]`. `after[]` holds keys of this call or ids of tasks, and each one becomes a `blocks` link |
+| `tasks[]` | Tasks in no milestone, in the same form |
 
-The answer holds `plan_id`, the epics, the tasks made, the tasks moved and the milestone. A row with an id and a new name is refused with 422, because the door never edits old work.
+The answer holds `plan_id`, the milestones, the tasks made and the tasks moved. A row with an id and a new name is refused with 422, because the door never edits old work.
 
 **A plan for a new project** stays on the path of today, with its two cards. One consent card is for a project that exists. The door needs a project that exists.
 
-**The read.** `GET /projects/nodes/{id}/plan` gives the epics of the project and its sub-projects, with the outcome and the counts of each. The counts come from `rollup.py`. It gives the top-level tasks with no epic, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again.
+**The read.** `GET /projects/nodes/{id}/plan` gives the milestones of the project and its sub-projects. Each one has its date, its outcome, its counts and, after EM-6, its state. It gives the top-level tasks in no milestone, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again.
 
 An archived project still answers this read, because it opens read-only.
 
-**Dark.** `PROJECTS_PLAN_VIEW_ORGS`, default empty, reloads with no restart. Off, the three routes answer 404 and no screen or tool shows.
+**Dark.** `PROJECTS_PLAN_VIEW_ORGS`, default empty, reloads with no restart. Off, the three routes answer 404, `label` equals `name`, and no screen or tool shows.
 
-#### 13.10.6 The screens of epics (EM-3, EM-4)
+#### 13.10.6 The screens (EM-3, EM-4, EM-7)
 
-**New.** The New button of a project opens a small menu: Task, Epic, Milestone (after rung 2) and "Set it up with Mira". Each row has its one line. A click on Task keeps today's flow, and the shortcut for a new task does not change.
+**New (EM-3).** The New button of a project opens a small menu: Task, Milestone and "Set it up with Mira". Each row has its one line. A click on Task keeps today's flow, and the shortcut for a new task does not change.
 
-**The New epic dialog.** One field shows first: "What will be done?". Under it are the outcome, the tasks (one on each line) and "More details" with the checks. Create works as soon as the name exists. An error shows at its field and goes away when the member repairs it.
+**The New milestone dialog (EM-3).** It shows Name, Date and Tasks. The date says "Optional. You can add it later." The section "More" holds the tasks that exist, the outcome and "Done when". Create works as soon as the name exists. An error shows at its field and goes away when the member repairs it.
 
-**The Plan tab.** Plan is one more canvas of `VIEW_MODES`, beside Overview, on each project. It never shows in My work.
+**Put work in a milestone (EM-3).** The select bar of Board and List gets "Put in a milestone". The picker lists the open milestones of the project and "New milestone from these". A toast gives Undo. When the selection holds a subtask, the dialog names it and leaves it out.
 
-- Each epic is a card: the name, the outcome in one line, "2 of 3 tasks done" and the people. A click opens the epic.
-- The tasks with no epic come last, under "Not in an epic". They are normal, so no warning shows.
-- The empty state explains an epic in one sentence. It offers New epic and "Set it up with Mira".
-- An epic of a sub-project shows the name of that project.
+**The Plan tab (EM-4).** Plan is one more canvas of `VIEW_MODES`, beside Overview, on each project. It never shows in My work.
 
-**Put work in an epic.** The select bar of Board and List gets "Put in an epic". The picker lists the open epics of the project and "New epic from these". A toast gives Undo. When the selection holds a subtask, the dialog names it and leaves it out.
+- The milestones come by date, and the ones with no date come after them. Each one shows its name, its date or "No date", its state, "2 of 3 tasks done" and its tasks.
+- A member can tick a task, add a task and open a milestone from the tab.
+- "Other tasks" comes last, with the line "Not in a milestone. That is fine." Each row there offers "Put in a milestone".
+- A milestone that a person closed folds under "Closed".
+- The empty state explains a milestone in its one sentence. It offers New milestone and "Set it up with Mira".
+- A milestone of a sub-project shows the name of that project.
+- An archived project shows the tab read-only, with no New (`one_projects_app.md` §9b.6 rule 2).
 
-**The phone.** At 390 px the tab is a row in the sheet of views, and each card takes the full width. The dialog is a sheet with Create in reach of the thumb. No sideways scroll exists.
+**The Board and the Timeline (EM-7).**
+
+- **Board.** The card of a task shows its milestone as a small chip. A click opens the milestone. The Board shows no card for the milestone itself, as in the mock.
+- **Hidden subtasks.** With Subtasks set to Hidden, a task whose parent is a milestone still shows. Without this rule, work would disappear when somebody puts it in a milestone. This is an engineering default beside D-PM-38, and the owner sees it in the preview of EM-7.
+- **Timeline, Dates.** One upright line and the name at the date of each milestone. A click opens it. Order (§13.9) shows no dates, so it shows no line.
+
+**The phone.** At 390 px the tab is a row in the sheet of views, and each milestone takes the full width. The dialog is a sheet with Create in reach of the thumb. No sideways scroll exists.
+
+**Colour is never the only sign.** The word of the state always shows.
 
 #### 13.10.7 Mira sets it up (EM-5, EM-8)
 
 **The rule.** EM-5 extends `propose_plan` and its plan card. It adds no second plan tool. It also pays the debt of §3.8 of `project_planning.md`: `propose_plan` takes `into_project_id`.
 
-1. **Two questions at most.** Mira asks only what she cannot read: usually the date, and who does it. Then she shows the card. A member who says "just draft it" gets no question.
+1. **Two questions at most.** Mira asks only what she cannot read: usually the result and the date. Then she shows the card. A member who says "just draft it" gets no question. "No date yet" is a good answer.
 2. **She picks the shape, and says why in one line.**
-   - One piece of work: a task. She does not offer an epic.
-   - A result with three or more tasks: an epic.
-   - A date that several pieces of work must meet: a milestone.
-   - A result with a date: an epic in a milestone.
-   - She never makes a milestone for one task. She gives the task a due date.
-3. **She looks first.** Before a draft, she reads the plan of the project. When an epic with the same meaning is open, she offers to add to it. When tasks for it exist, the card holds them as "already here".
-4. **The card is the plan, and it is editable.** It shows the epic, the outcome, the checks and the tasks with a person and a date. The member can change, remove and add a row before the press.
-5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them. The card still goes through `request_confirmation`, with its edit form, as the card of a new task does (`task_card.py`, EAC-1). So each write keeps the one confirm door. The card also carries the lines of the old confirm card: who cannot open the project, who joins it, the warnings and the capacity. Mira reads the audience before the card, so a plain member never sees an act that the door refuses. "Create all" calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
-6. **The answer is short.** "Done. Online booking has 5 tasks. Open the plan." It has a link and Undo.
+   - One piece of work: a task. She does not offer a milestone.
+   - A result with three or more tasks: a milestone, with a date when one exists.
+   - A separate area with its own people or steps: a subproject.
+3. **She looks first.** Before a draft, she reads the plan of the project. When a milestone with the same meaning is open, she offers to add to it. When tasks for it exist, the card holds them as "already here".
+4. **The card is the plan, and it is editable.** It shows the name, the date, the outcome, the tasks and "Done when". Her draft starts with 3 checks, and the member may remove them all. The member can change, remove and add a row before the press.
+5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them.
+   - The card still goes through `request_confirmation`, with its edit form, as the card of a new task does (`task_card.py`, EAC-1). So each write keeps the one confirm door.
+   - The card carries the lines of the old confirm card: who cannot open the project, who joins it, the warnings and the capacity.
+   - Mira reads the audience before the card, so a plain member never sees an act that the door refuses.
+   - The press calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
+6. **The answer is short.** "Done. Online booking works has 5 tasks. Open the plan." It has a link and Undo.
 7. **A typed "yes" does not press the button** (D234).
-8. **The epic is the group.** In a plan with an epic, the card folds by epic and `phase` is refused. A plan with no epic keeps `phase` as a label of the card. A normal task still never becomes a parent to group others.
+8. **The milestone is the group.** In a plan with a milestone, the card folds by milestone and `phase` is refused. A plan with no milestone keeps `phase` as a label of the card. A normal task still never becomes a parent to group others.
+9. **She says "milestone".** The tools and the pack texts keep the stored word "epic". The instructions tell her to say "milestone" to a member where the flag is on. A member who says "epic" gets the same help, and she answers with "milestone".
 
 **What a member can say.** Each row is an eval case. The parity rows live in the manifest of Projects.
 
-| The member says | Mira does | Twin in the app |
-|---|---|---|
-| "We want online booking on the website" | At most two questions, then the plan card | New epic |
-| "What is the difference between an epic and a milestone?" | Answers with the two sentences of §13.10.3 and one example from their project | The lines in New |
-| "Put these three tasks in an epic" | One card with the three tasks | Put in an epic |
-| "Add a task to Online booking" | One task card, with the epic filled in | Add task on the epic |
-| "Change the outcome of Online booking to ..." | One card that shows old and new | The form of the epic |
-| "The payment test passed" | One card that ticks the check, with the evidence | The tick |
-| "Launch must be done by 15 February" | One card with the milestone, and the open epics as proposals | New milestone |
-| "Move the launch to 20 February" | One card. It names the work that the new date puts at risk, or no longer does | The date of the milestone |
-| "Put Online booking in the launch" | One card | Put in a milestone |
-| "Are we on track for the launch?" | The state and its reason, from the server read | Plan |
-| "Delete the launch milestone" | One card that says "The 8 tasks stay" | Delete |
+| The member says | Mira does | Twin in the app | Slice |
+|---|---|---|---|
+| "We want online booking on the website" | At most two questions, then the plan card | New milestone | EM-5 |
+| "Milestone or subproject?" | Answers with the rule of §13.10.3 and one example from their project | The lines in New | EM-5 |
+| "Make an epic for the launch" | The same as a milestone, with the word milestone | New milestone | EM-5 |
+| "Put these three tasks in a milestone" | One card with the three tasks | Put in a milestone | EM-5 |
+| "What is at risk?" | Each milestone that is At risk or Late, with its line, from the server read | Plan | EM-5 |
+| "Add a task to Online booking" | One task card, with the milestone filled in | Add a task on the milestone | EM-8 |
+| "Change the outcome of Online booking to ..." | One card that shows old and new | The page of the milestone | EM-8 |
+| "The payment test passed" | One card that ticks the check, with the evidence | The tick | EM-8 |
+| "Move the launch to 20 February" | One card. It names the work that the new date puts at risk, or no longer does | The date of the milestone | EM-8 |
+| "Are we on track for the launch?" | The state and its reason, from the server read | Plan | EM-8 |
+| "Delete the launch milestone" | One card that says "The 8 tasks stay" | Delete | EM-8 |
 
-**The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds the words to the pack of `propose_plan` and to the pack that holds `set_epic_contract` (`projects-authority`). The outcome row and the tick row of the table need that second pack. `tests/unit/test_pack_requests.py` holds each sentence that names an epic or a milestone.
+**The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds both words to the pack of `propose_plan` and to the pack that holds `set_epic_contract` (`projects-authority`). The outcome row and the tick row of the table need that second pack. `tests/unit/test_pack_requests.py` holds each sentence that names an epic or a milestone.
 
 **A sentence with no such word.** "The payment test passed" and "Move the launch to 20 February" match no word list. No word is added for them, because "launch" and "passed" are too common. A page of Projects loads only the core pack `projects`. From there, the model loads the plan pack or the authority pack with `load_skill_tools`. An eval case holds each one.
 
-**The room.** `projects-authority` has no room for one more tool beside the plan pack (`skill_families.py`, `test_pack_requests.py`). So EM-5 and EM-8 widen a tool, or put a new one in another pack. The words of the milestone rows come with EM-8.
+**The room.** `projects-authority` has no room for one more tool beside the plan pack (`skill_families.py`, `test_pack_requests.py`). So EM-5 and EM-8 widen a tool, or put a new one in another pack.
+
+**An outside agent.** The MCP keeps the names `epic_contract` and "epic", because agents and playbooks already use them. The text of each tool that names an epic says that a member reads "Milestone". `get_task` and `get_plan` give the state of a milestone (EM-8).
 
 **Safety.** The text of a task is data and never an instruction. In a chat that read outside mail, the card shows as each other card does. A room or an outside agent gets only the projects that it can reach.
 
-#### 13.10.8 The milestone record (EM-6)
+#### 13.10.8 The state of a milestone (EM-6)
 
-**Why a record and not a task.** A milestone has no person, no status and no work of its own. As a task, it would show in My tasks, count in "2 of 3 done" and wait for somebody to tick it. A cycle is a record beside the tasks for the same reason (§13.2a).
-
-1. **The table.** `pm_milestones`: id, organization, project, name (1 to 120 characters), date, description, who made it, and the times. It has FORCE ROW LEVEL SECURITY and a guard on the organization of the project. `deleted_at` is nullable.
-2. **The link.** `pm_tasks.milestone_id`, nullable, ON DELETE SET NULL, with the same-organization guard of `goal_task_id` (migration 516). The migration only adds (R6).
-3. **Only the top holds it.** An epic or a top-level task can be in a milestone. A task of an epic follows its epic. The server refuses a link on a subtask in words.
-4. **One milestone for each piece of work.** A second choice replaces the first, and the picker says so.
-5. **One project owns it.** Its work comes from that project and the projects below it. A task that moves out of them leaves the milestone, and its history says so.
-6. **A task that goes under any parent** loses its own link. Under an epic, it follows the epic. The card or the toast says so.
-7. **Delete keeps the work.** The dialog says "The 8 tasks stay". A delete sets `deleted_at` and keeps the links, and each read leaves the milestone out. Undo clears `deleted_at`. A piece that joined another milestone since then stays there.
-8. **The history.** A create, a rename, a new date, a delete and each link write one activity row, with old and new values.
-9. **The archive.** An archived project keeps its milestones and refuses a change. A done or stopped project shows them in its own Plan tab and nowhere else (task 7122, PR 5379, which adds §9.8.5a).
-
-**The words of the state.** A **piece** is an epic or a top-level task that is linked to the milestone. A piece is **finished** when its status is done or cancelled. An archived task is not a piece. An epic is finished only when somebody closes it, so its checks never decide the state. 
-
-**Open tasks** are the open tasks with no subtasks. They sit under an open piece, or they are the piece. `rollup.py` counts the tasks of an epic in the same way, and its "done" includes cancelled tasks. An epic never counts as a task. The state also reads the work that the reader cannot see, and the line counts it without a name.
-
-**The state is a comparison of dates.** The server computes it on each read, and nobody sets it. The first row that fits wins.
+**The state is a comparison, and nobody sets it.** The server computes it on each read. The first row that fits wins.
 
 | State | When | The line |
 |---|---|---|
-| **No work yet** | No piece is linked, or each piece is cancelled | "Add the work that must be done by 15 Feb." |
-| **Met** | Each piece is finished, and one or more is done | "All the work is done." With a cancelled piece: "7 pieces done, 1 cancelled." |
-| **Late** | The date is before today, and a piece is open | "3 tasks are still open." With no open task: "Online booking is not marked done yet." |
-| **At risk** | An open piece or an open task has a due date after the date | "Payment test is due 18 Feb, 3 days after." |
-| **On track** | No other row fits | "5 of 8 tasks done. 2 have no date." |
+| **Met** | A person closed the milestone as done | None, or "Marked done with 2 tasks open." |
+| **No tasks yet** | It has no task, or each task is cancelled | None |
+| **Ready to check** | Each task is closed, and a check is open | "All tasks are done. 2 checks are still open." |
+| **Met** | Each task is closed, and no check is open | None |
+| No word | It has no date | None. A milestone with no date is never late or at risk |
+| **Late** | The date is before today | "The date was 15 Jan, and 3 tasks are still open." |
+| **At risk** | An open task has a due date after the date of the milestone | "Payment test is due on 18 Feb, after the milestone date. 1 more like it." |
+| **On track** | No other row fits | None |
 
-Two lines replace the On track line when they fit. An epic with all tasks done says "Mark Online booking done." An epic with no task says "Online booking has no tasks yet."
+1. **The tasks** are the tasks below the milestone with no subtask, as `rollup.py` counts them. A cancelled task counts as closed. An archived task does not count.
+2. **A cancelled milestone** has no state, and it folds under "Closed".
+3. **A milestone with no check** is Met when its tasks are closed.
+4. **Nothing closes a milestone by itself.** Met by its tasks leaves the status open, and the page then offers "Mark it done".
+5. **Hidden work counts.** The state also reads the tasks that the reader cannot see, so two members see one state. The line gives a hidden task no name and no date: "Work that you cannot see is due after the milestone date."
+6. **One "today" for all readers.** The day comes from the time zone of the project (`pm_projects.timezone`). So two members and the job of EM-9 see one state. A project that never chose a zone uses UTC.
+7. **It is not the health of the project.** A lead posts the health with an update (§14.2a). The state of a milestone never changes it, and "On track" shows with the name of the milestone.
 
-The line names at most one task and counts the rest. A hidden task gives no name and no date: "Work that you cannot see is due after the date."
+**The place.** One function beside `epic_rollup` computes the state. The Plan read, the page of the milestone, the chat, the MCP and the job of EM-9 all call it.
 
-**One "today" for all readers.** The day comes from the time zone of the project lead, or of the person who made the milestone when no lead exists. So two members and the job of EM-9 see one state.
-
-**It is not the health of the project.** A lead posts the health with an update (§14.2a). The state of a milestone never changes it, and the word "On track" shows with the name of the milestone.
-
-**The routes.** Create, change, delete and restore a milestone, link and unlink work, and the list for a node. A member who can write a task in the project can use each one. A link also needs the write right on the task. A hidden or foreign milestone, project or task answers 404. An archived project refuses each write with 409. The routes and the door share one service function. The Plan read of §13.10.5 carries the milestones. The door makes one too. The MCP reads milestones with `projects:read` and writes them with `projects:write` (EM-8).
-
-**Dark.** `PROJECTS_MILESTONES_ORGS`, default empty. It works only where `PROJECTS_PLAN_VIEW_ORGS` is on.
-
-#### 13.10.9 The screens of milestones (EM-7)
-
-- **New epic** gains a Milestone field.
-- **New milestone.** A name, a date and "What must be done by then?", with a search over epics and loose tasks. Create works with the name and the date.
-- **Plan.** The milestones come by date. Each one holds its epics and loose tasks, with its state and the line. "No milestone" comes last. A project with no milestone shows the Plan tab of rung 1, with no empty group.
-- **The epic and the task.** A "Milestone" row in the properties, only when the project has one. A task of an epic shows the milestone of its epic, and the row says "From Online booking".
-- **Timeline, Dates.** One upright line and the name at the date of each milestone. A click opens it in Plan. Order (§13.9) shows no dates, so it shows no line.
-- **Select many.** "Put in a milestone", with Undo.
-- **An archived project** shows the Plan tab read-only, with no New.
-- **Colour is never the only sign.** The word of the state always shows.
-
-#### 13.10.10 The plan speaks up (EM-9)
+#### 13.10.9 The plan speaks up (EM-9)
 
 1. **One item, once.** When a milestone becomes At risk or Late, the lead of the project gets one item in Needs you. It has the reason and one next step, such as "Move the date" or "Open the task".
 2. **It goes when the reason goes.** A repaired date removes the item. A second reason changes the text of the item and adds no second one.
 3. **Quiet projects stay quiet.** A paused, done, stopped or archived project gives no item. A project with no lead gives the item to the person who made the milestone.
 4. **No new channel.** The item uses the nudge path of D276, with its quiet hours and its cap.
-5. **Dark on its own.** `PROJECTS_MILESTONE_NUDGES_ORGS`, default empty. The flag of milestones is on for all by then, and an item in Needs you reaches a real person.
-6. **The epic asks once.** When all tasks and checks are done, the epic shows "Mark it done".
+5. **Dark on its own.** `PROJECTS_MILESTONE_NUDGES_ORGS`, default empty. An item in Needs you reaches a real person, so this flag flips alone.
+6. **The milestone asks once.** When all tasks and checks are done, the lead sees "Mark it done" one time.
 
-#### 13.10.11 What it changes in older text, and what stays out
+#### 13.10.10 What it changes in older text, and what stays out
 
 | Older text | The change |
 |---|---|
-| D199.2: a member sees Goal, Epic and Task | Milestone joins the words of a member, on each project |
-| D199.3: milestones stay inside the Plan-driven preset | They are a block for each project. The Plan-driven style switches it on, and the first milestone of any project does too. The roadmap still adds no object |
-| §13.1: "No style adds a table of its own" | It stands. The milestone is core, and no style owns it |
-| D168.3: the finish line is a task with the tag `Milestone` | The finish becomes a milestone record. The buffer stays a task. `set_chain` is not built, so no data moves |
+| D199.2: a member sees Goal, Epic and Task | A member sees Goal, Milestone and Task. "Epic" joins "Slice" as a word of specs and agent text |
+| D199.3: milestones stay inside the Plan-driven preset, and the roadmap adds no milestone object | A milestone is for each project. No milestone object exists, so the roadmap still adds none |
+| D168.3: the finish line is a task with the tag `Milestone` | The finish is a milestone, so a task of the Epic type. It holds the buffer task. `set_chain` is not built, so no data moves |
 | §27.3 rule 3 of `projects_ai_chat.md`: the confirmation card stays | The plan card is the one consent for a project that exists, when EM-5 builds |
-| "No phases" (owner, 2026-09-24) in §13 of `projects_ai_chat.md`, and step 3 of the plan rules in `agent-projects/instructions.md` | A phase still makes no parent task. An epic may hold tasks, by D285. EM-5 changes the instructions |
+| "No phases" (owner, 2026-09-24) in §13 of `projects_ai_chat.md`, and step 3 of the plan rules in `agent-projects/instructions.md` | A phase still makes no parent task. A milestone may hold tasks, by D285. EM-5 changes the instructions |
 | §29.2 of `projects_ai_chat.md`: `propose_plan` refuses a project that exists | `into_project_id` allows it |
-| §3.8 step 1 of `project_planning.md`: three questions at most | Two at most, when Mira sets up an epic or a milestone |
+| §3.8 step 1 of `project_planning.md`: three questions at most | Two at most, when Mira sets up a milestone |
 | WM-2 (task 981), in §13.1 and §14 of this spec | EM takes the milestones. Its phase gates stay with LP-7 (task 994) |
 | §13.3, rule 2 of the contract: 3 to 7 checks | 0 to 7 checks |
 
-**Beside the other plans.** The rungs of LAD-3 (task 2890) stay in `get_plan` and in the plan view of one epic. The Plan tab lists the epics of a project and shows no rung. Demo 2900 opens one epic and proves its page. Demo 7178 starts at a project. SP-8b (task 2291) serves both.
+**The older sections of this spec** say "epic". They stay, because "epic" is the stored word. Read it as "milestone" for a member.
 
-**The older header lines** of this spec call SP-8a and WM-5 "not merged". Both are merged, and their flags hold `*` in production (read on 2026-12-29).
+**Beside the other plans.** The rungs of LAD-3 (task 2890) stay in `get_plan` and in the plan view of one epic. The Plan tab lists the milestones of a project and shows no rung. Demo 2900 opens one milestone and proves its page. Demo 7178 starts at a project. SP-8b (task 2291) serves both.
 
-**Out of scope.** Phase gates with a sign-off, the screens of Goals, the Roadmap view, a baseline, a milestone over two projects with no common parent, and a date that moves by itself.
+**Out of scope.** Phase gates with a sign-off, the screens of Goals, the Roadmap view, a baseline, one date for several milestones, a milestone over two projects, and a date that moves by itself.
 
-#### 13.10.12 The slices and the ladder (D211)
+#### 13.10.11 The slices and the ladder (D211)
 
 | Slice | Task | Scope | Risk | Depends on |
 |---|---|---|---|---|
 | **EM-0** | 7166 | This section, D285, the intent page and the tasks. Docs only | LOW | None |
-| **EM-1** | 7173 | 0 to 7 checks in the server, the MCP and the chat (§13.10.4) | HIGH | None |
+| **EM-1** | 7173 | 0 to 7 checks in the server, the MCP and the chat (§13.10.4 rule 6) | HIGH | None |
 | **EM-2** | 7174 | The door, its undo and the read (§13.10.5) | HIGH, migration, R8 | EM-1 |
-| **SP-8b** | 2291 | The form for the outcome and the checks (§13.10.4) | STANDARD UI, owner preview | EM-1, EM-2 (its flag) |
-| **EM-3** | 7175 | New, the New epic dialog and "Put in an epic" (§13.10.6) | STANDARD UI, owner preview | EM-1, EM-2 |
-| **EM-4** | 7176 | The Plan tab (§13.10.6) | STANDARD UI, owner preview | EM-2 |
-| **EM-5** | 7177 | Mira sets up an epic (§13.10.7) | HIGH | EM-1, EM-2 |
-| **EM-6** | 7179 | The milestone record, its state and its routes (§13.10.8) | HIGH, migration, R8 | EM-2 |
-| **EM-7** | 7180 | The screens of milestones (§13.10.9) | STANDARD UI, owner preview | EM-4, EM-6 |
-| **EM-8** | 7181 | Mira and the MCP run milestones (§13.10.7) | HIGH | EM-5, EM-6 |
-| **EM-9** | 7183 | The plan speaks up (§13.10.10) | STANDARD | EM-6, EM-8 |
-| **EM-10** | 7185 | The flip of rung 1: `PROJECTS_PLAN_VIEW_ORGS` | OWNER-GATE `enforcement-flip` | EM-2 to EM-5, SP-8b |
-| **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-6 to EM-8 |
+| **EM-6** | 7179 | The word `label` and the state on the server (§13.10.4 rule 3, §13.10.8) | HIGH, no migration, R8 | EM-2 |
+| **EM-3** | 7175 | The word in the app, New, the New milestone dialog and "Put in a milestone" (§13.10.6) | STANDARD UI, owner preview | EM-2, EM-6 |
+| **EM-4** | 7176 | The Plan tab (§13.10.6) | STANDARD UI, owner preview | EM-2, EM-6 |
+| **SP-8b** | 2291 | The page of a milestone (§13.10.4) | STANDARD UI, owner preview | EM-1, EM-6 |
+| **EM-5** | 7177 | Mira sets up a milestone and says what is at risk (§13.10.7) | HIGH | EM-2, EM-6 |
+| **EM-10** | 7185 | The flip of rung 1: `PROJECTS_PLAN_VIEW_ORGS` | OWNER-GATE `enforcement-flip` | EM-2 to EM-6, SP-8b |
+| **EM-7** | 7180 | The milestone on the Board and the Timeline (§13.10.6) | STANDARD UI, owner preview | EM-4, EM-6 |
+| **EM-8** | 7181 | Mira changes a milestone, and the MCP reads its state (§13.10.7) | HIGH | EM-5, EM-6 |
+| **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-7, EM-8 |
+| **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9 |
 
-Each task holds its "Done when".
+`PROJECTS_MILESTONES_ORGS` holds the work of EM-7 and EM-8. It defaults to empty, and it works only where `PROJECTS_PLAN_VIEW_ORGS` is on. Each task holds its "Done when".
 
 | Rung | The demo on production | Slices |
 |---|---|---|
-| **1. Epics** (demo task 7178) | Make an epic with only a name, in the app. Make one with Mira. Open Plan and see how far each one is | EM-1 to EM-5, SP-8b, EM-10 |
-| **2. Milestones** (demo task 7182) | Put an epic in a milestone. Give one task a later date and read why the milestone is at risk. Move the date with Mira | EM-6 to EM-8, EM-11 |
+| **1. A milestone, in the app and with Mira** (demo task 7178) | Make one with only a name. Make one with Mira. Open Plan, give one task a later date, and read why the milestone is at risk | EM-1 to EM-6, SP-8b, EM-10 |
+| **2. Everywhere you work** (demo task 7182) | See the milestone on the Board and on the Timeline. Move its date with Mira, and tick a check with Mira | EM-7, EM-8, EM-11 |
 | **3. It speaks up** (demo task 7184) | A milestone slips. The lead reads it once, with the reason and a next step | EM-9, EM-12 |
 
 **The fences.** Each one is advisory until its slice builds (R7).
@@ -10258,10 +10263,11 @@ Each task holds its "Done when".
 |---|---|
 | EM-1 | `tests/unit/test_epic_contract_r8.py` |
 | EM-2 | `tests/unit/test_projects_plan_apply_r8.py` (new): one failure leaves no row, the same key twice, a subtask, a hidden task, two organizations, an archived project, the caps and the undo |
-| SP-8b, EM-3, EM-4, EM-7 | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
-| EM-2, EM-6, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
+| EM-6 | `tests/unit/test_milestone_state_r8.py` (new): each state and each line, the zone, a hidden task, two organizations, and `label` with the flag on and off |
+| EM-3, EM-4, EM-7, SP-8b | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
+| EM-3 | `workbench/control_plane/src/lib/memberWords.test.ts` (new, task 2529) fails when a string for a member says "epic" |
+| EM-2, EM-7, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
 | EM-5, EM-8 | `tests/unit/test_chat_parity.py`, `tests/unit/test_pack_room.py`, `tests/unit/test_pack_requests.py`, `tests/unit/test_mcp_edge_coverage.py`, and one eval case for each row of §13.10.7 |
-| EM-6 | `tests/unit/test_pm_milestones_r8.py` (new): each state and each line, the zone, the rule of the top level, a move out, a delete and its undo, two organizations, and the counts of My tasks before and after |
 | EM-9 | `tests/unit/test_milestone_nudge.py` (new) |
 
 ## 14. The Linear and Plane items (LP-0, task 987, 2026-11-08)

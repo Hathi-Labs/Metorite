@@ -21,6 +21,11 @@
  * - Only a key that the store can hold (`PLAIN_KEY`) becomes words. Each other key shows as it is: `Field "due date"`.
  * - Text that reads as the words of the card stands in quotes (`readsAsCard`). The words of the card are muted.
  *
+ * **The type of a field** (task 6775) comes from the server (`card.fields`), and never from the call or the manifest. A
+ * percent, a duration and a rating then show in their unit, through `displayValue`. A value that does not fit its type
+ * shows as the call holds it. A relation shows the names of its records, where the member may read them. A blank text
+ * that the store reads as no change says "No change". A card with no types reads as before.
+ *
  * The gateway takes a call of 32 KiB, and the door does not check the shape of a value before the card opens. So each
  * step here is linear in the size of the call: a text or a deep value of an attacker never holds the page.
  *
@@ -28,12 +33,12 @@
  */
 import {
   FILE_CHANGE_WORDS, FRAME_LABELS, cardFiles, fileRows, payloadRows, shownData, valueText,
-  type AppRequestCall, type AppRequestFile, type FileRow, type PayloadRow,
+  type AppRequestCall, type AppRequestFields, type AppRequestFile, type FileRow, type PayloadRow,
 } from "@/lib/appRequest";
 import { withoutBidi } from "@/lib/bidi";
 import { formatWords } from "@/lib/cardFields";
-import { displayValue } from "@/lib/studio/blocks";
-import { checkValue } from "@/lib/studio/fieldCheck";
+import { LINKED_RECORD, displayValue } from "@/lib/studio/blocks";
+import { checkValue, type FieldSpec } from "@/lib/studio/fieldCheck";
 import type { FieldType } from "@/lib/studio/manifest";
 
 /** One row of the readable part. `words` are words of the card, drawn muted. `value` and `list` are values. */
@@ -80,6 +85,7 @@ const CLEARED = "Cleared";
 const LEFT_EMPTY = "Left empty";
 const BLANK = "Blank text";
 const NONE = "None";
+const NO_CHANGE = "No change";
 const ADDS = "Adds a line";
 const CHANGES = "Changes a line";
 const NO_FIELDS = "No fields";
@@ -168,7 +174,7 @@ export function changeLabels(keys: readonly string[], taken: readonly string[] =
 // ── the values ───────────────────────────────────────────────────────────────
 
 const CARD_WORDS: ReadonlySet<string> = new Set([
-  CLEARED, LEFT_EMPTY, BLANK, NONE, ADDS, CHANGES, NO_FIELDS, EXACT_LABEL, ...Object.values(FILE_CHANGE_WORDS),
+  CLEARED, LEFT_EMPTY, BLANK, NONE, NO_CHANGE, LINKED_RECORD, ADDS, CHANGES, NO_FIELDS, EXACT_LABEL, ...Object.values(FILE_CHANGE_WORDS),
 ].map((s) => s.toLowerCase()));
 /** The words of the card that hold a count, and the sentence of `belowLine`. */
 const CARD_PHRASES = [
@@ -274,6 +280,68 @@ const MAX_LINES = 49;
 
 type Read = Pick<ChangeRow, "words" | "value" | "list">;
 
+// ── what the server says of a field (task 6775) ──────────────────────────────
+
+/** The types whose stored number is not the number that a member reads. */
+const UNIT_TYPES: ReadonlySet<string> = new Set<FieldType>(["percent", "duration", "rating"]);
+
+/** What the server says of one field: its unit, the names of its records, and a blank that changes nothing. */
+interface Hint {
+  spec?: FieldSpec;
+  names?: readonly (string | null)[];
+  blank?: boolean;
+}
+/** The hint of the field `field` of the record, or of the line `line` of the lines field `list`. */
+type Hints = (field: string, list?: string, line?: number) => Hint | undefined;
+
+const isText = (v: unknown): v is string => typeof v === "string";
+const listOf = (v: unknown): Json[] => (Array.isArray(v) ? v.filter(isPlain) : []);
+const placeKey = (field: unknown, list?: unknown, line?: unknown) => JSON.stringify([field, list ?? null, line ?? null]);
+
+/** The hints of a card. An entry of another shape gives none, so its field reads as on a card with no types. */
+export function fieldHints(fields?: AppRequestFields | null): Hints {
+  const from: Json = isPlain(fields) ? fields : {};
+  const types = new Map<string, FieldSpec>();
+  for (const { field, type, list, min, max } of listOf(from.types)) {
+    if (!isText(field) || !isText(type) || !UNIT_TYPES.has(type)) continue;
+    const bounds = typeof min === "number" && typeof max === "number" ? { min, max } : null;
+    // A rating with no bounds would read against the default ones, which can be wrong.
+    if (type !== "rating" || bounds) types.set(placeKey(field, list), { key: "value", type: type as FieldType, ...bounds });
+  }
+  const names = new Map<string, readonly (string | null)[]>();
+  for (const one of listOf(from.names)) {
+    if (Array.isArray(one.names)) names.set(placeKey(one.field, one.list, one.line), one.names.map((n: unknown) => (isText(n) && n.trim() ? n : null)));
+  }
+  const blanks = new Set(listOf(from.blanks).map((b) => placeKey(b.field, b.list, b.line)));
+  return (field, list, line) => {
+    const at = placeKey(field, list, line);
+    return { spec: types.get(placeKey(field, list)), names: names.get(at), blank: blanks.has(at) };
+  };
+}
+
+/** A number in its unit, or null when the value does not fit the type. The store then refuses it. */
+function unitText(value: unknown, spec: FieldSpec): string | null {
+  return checkValue(spec, value).ok ? displayValue(spec, value) : null;
+}
+
+/** The value of a field as the server knows it, or null when the server says nothing that fits the value. */
+function readKnown(value: unknown, hint: Hint, out: Set<BelowPart>): Read | null {
+  if (hint.blank && isText(value) && !value.trim()) return { words: NO_CHANGE };
+  const items: unknown[] = Array.isArray(value) ? value : [value];
+  if (items.length === 0 || items.length > MAX_BULLETS) return null;
+  const as = (texts: string[]): Read => (Array.isArray(value) ? { list: texts } : { value: texts[0] });
+  if (hint.spec) {
+    const spec = hint.spec;
+    const texts = items.map((one) => unitText(one, spec));
+    return texts.every(isText) ? as(texts) : null;
+  }
+  const { names } = hint;
+  if (!names || names.length !== items.length || !items.every((one) => linkId(one) !== null)) return null;
+  // The name is text of a record, so it can be hostile. The id stays in the fold.
+  out.add("each id in the list");
+  return names.some((n) => n !== null) ? as(names.map((n) => (n === null ? LINKED_RECORD : quoted(n)))) : null;
+}
+
 /**
  * One value as the readable part shows it. Each value gives words, a text or a list, so no field loses its row. It
  * notes in `out` when the fold holds more than the row: an id, or an exact time.
@@ -299,14 +367,16 @@ function readValue(value: unknown, isNew: boolean, out: Set<BelowPart>): Read {
 }
 
 /** The row of one field. */
-function fieldRow(key: string, label: string, value: unknown, isNew: boolean, out: Set<BelowPart>): ChangeRow {
-  return { key, label, ...readValue(value, isNew, out) };
+function fieldRow(key: string, label: string, value: unknown, isNew: boolean, out: Set<BelowPart>, hint?: Hint): ChangeRow {
+  return { key, label, ...((hint && readKnown(value, hint, out)) ?? readValue(value, isNew, out)) };
 }
 
 /** The rows of the fields of one record or one line: one for each field, always. */
-function fieldRows(data: Json, isNew: boolean, at: string, out: Set<BelowPart>, taken: readonly string[] = []): ChangeRow[] {
+function fieldRows(
+  data: Json, isNew: boolean, at: string, out: Set<BelowPart>, taken: readonly string[] = [], hintOf?: (field: string) => Hint | undefined,
+): ChangeRow[] {
   const labels = changeLabels(Object.keys(data), taken);
-  return Object.entries(data).map(([key, value], i) => fieldRow(`${at}${withoutBidi(key)}`, labels[i], value, isNew, out));
+  return Object.entries(data).map(([key, value], i) => fieldRow(`${at}${withoutBidi(key)}`, labels[i], value, isNew, out, hintOf?.(key)));
 }
 
 // ── the lines ────────────────────────────────────────────────────────────────
@@ -329,12 +399,12 @@ function linesOf(value: unknown, isNew: boolean): Line[] | null {
 }
 
 /** The group of one line. `own` holds the files of the line. Without its place, a file gets the short label ("Photo"). */
-function lineGroup(line: Line, label: string, key: string, own: readonly AppRequestFile[], out: Set<BelowPart>): ChangeLine {
+function lineGroup(line: Line, label: string, key: string, own: readonly AppRequestFile[], out: Set<BelowPart>, hintOf: (field: string) => Hint | undefined): ChangeLine {
   const isNew = line.id === undefined;
   if (!isNew) out.add("each line id");
   const short = fileRows(own.map(({ field, change, name }) => ({ field, change, name })));
   const files = fileRows(own).map((row, i) => ({ ...row, label: short[i].label }));
-  const rows = [...fieldRows(line.data, isNew, `${key}:`, out, files.map((r) => r.label)), ...files];
+  const rows = [...fieldRows(line.data, isNew, `${key}:`, out, files.map((r) => r.label), hintOf), ...files];
   return { key, label, words: isNew ? ADDS : CHANGES, rows, empty: rows.length > 0 ? undefined : NO_FIELDS };
 }
 
@@ -356,7 +426,8 @@ function addressRows(call: AppRequestCall, out: Set<BelowPart>): ChangeRow[] {
  * The change of one Studio request, as a member reads it. A call of a shape that the Studio door does not make still
  * shows each value: a body that is no object, and each key beside `id` and `data`, show as a row.
  */
-export function studioChange(call: AppRequestCall, files?: readonly AppRequestFile[] | null): StudioChange {
+export function studioChange(call: AppRequestCall, files?: readonly AppRequestFile[] | null, fields?: AppRequestFields | null): StudioChange {
+  const hints = fieldHints(fields);
   const all = payloadRows(call, files, exactText);
   const named = cardFiles(files);
   const fileLabels = all.filter((r) => r.items).map((r) => r.label);
@@ -384,13 +455,13 @@ export function studioChange(call: AppRequestCall, files?: readonly AppRequestFi
         const at = `data:${withoutBidi(key)}`;
         const lines = linesOf(shown[key], isNew);
         if (!lines) {
-          rows.push(fieldRow(at, labels[i], shown[key], isNew, out));
+          rows.push(fieldRow(at, labels[i], shown[key], isNew, out, hints(key)));
           return;
         }
         lines.forEach((line, n) => {
           const own = named.filter((f) => f.list === key && f.line === n + 1);
           own.forEach((f) => placed.add(f));
-          groups.push(lineGroup(line, `${labels[i]}, line ${n + 1}`, `${at}:${n + 1}`, own, out));
+          groups.push(lineGroup(line, `${labels[i]}, line ${n + 1}`, `${at}:${n + 1}`, own, out, (field) => hints(field, key, n + 1)));
         });
       });
     }

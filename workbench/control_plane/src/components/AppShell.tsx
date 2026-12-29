@@ -47,6 +47,7 @@ import { bindIdentity } from "@/lib/dataCache";
 import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
 import AccountStateBanner from "@/components/AccountStateBanner";
+import CreditNotice from "@/components/CreditNotice";
 import WelcomeDialog from "@/components/WelcomeDialog";
 import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
@@ -156,7 +157,7 @@ export function useMobileDrawer(): MobileDrawerCtx {
  * inside an app (`globals.css`, the blur and containing-block note).
  */
 const FULL_MAIN =
-  "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
+  "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-(--page-panel) glass:[box-shadow:var(--page-panel-shadow)]";
 
 /**
  * The host of the page (task 4807). The shell makes it once, and the page
@@ -331,6 +332,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pageBody = (
     <>
       <AccountStateBanner />
+      <CreditNotice />
       <AccessGate>{children}</AccessGate>
     </>
   );
