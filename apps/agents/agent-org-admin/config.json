@@ -43,6 +43,7 @@
     "agent_registry_rename",
     "agent_registry_runs",
     "agent_registry_set_avatar",
+    "agent_registry_set_machine_in_use",
     "agent_registry_set_skills",
     "agent_registry_skills",
     "answer_access_request",

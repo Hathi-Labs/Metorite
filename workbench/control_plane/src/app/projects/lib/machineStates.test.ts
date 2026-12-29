@@ -90,7 +90,12 @@ describe("the words", () => {
     expect(downLine([], NOW)).toBeNull();
     expect(downLine([DOWN], NOW)).toMatch(/^home is down since 11:30.*\. 13 agents stopped\.$/);
     expect(downLine([DOWN, { ...DOWN, host: "pc", agents: 2 }], NOW)).toBe("2 machines are down. 15 agents stopped.");
-    expect(downLine([DOWN, { ...DOWN, source: "runs" }], NOW)).toMatch(/^2 machines seem down\./);
+    expect(downLine([DOWN, { ...DOWN, host: "pc", source: "runs" }], NOW)).toMatch(/^2 machines seem down\./);
+  });
+  it("counts a shared server once, and the computers of two people twice", () => {
+    const bo = { ...DOWN, host: " Home", person: "bo@x.test", agents: 2, down_since: at(11, 20) };
+    expect(downLine([DOWN, bo], NOW)).toMatch(/^home is down since 11:20.*\. 15 agents stopped\.$/);
+    expect(downLine([{ ...DOWN, host_kind: "computer" }, { ...bo, host_kind: "computer" }], NOW)).toBe("2 machines are down. 15 agents stopped.");
   });
   it("says a rest with no alarm", () => {
     expect(stateWords(st("pc", { state: "resting", silent_since: new Date(NOW - 3 * 86_400_000).toISOString() }), NOW)).toBe("Offline since 3 days. No work.");

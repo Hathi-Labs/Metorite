@@ -222,8 +222,8 @@ def test_the_two_rows_are_covered_by_the_two_tools() -> None:
         assert row not in cp.DEBT and row not in cp.EXEMPT
     # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6, MCAP-4 (task 4491)
     # from 6 to 5, and PAR-10b-2b (task 4835) from 5 to 1.
-    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 pays it.
-    assert cp.DEBT_CEILING["agents"] == 2
+    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 paid it (2 to 1).
+    assert cp.DEBT_CEILING["agents"] == 1
     assert 4018 in cp.WAVES["P-6"][2]
 
 

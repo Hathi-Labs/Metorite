@@ -26,7 +26,7 @@ import type { Tone } from "./tone";
 export const TRIAL_SOON_DAYS = 7;
 
 export type Attention = {
-  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "owing" | "full" | "subscription";
+  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "owing" | "credits" | "full" | "subscription";
   label: string;
   tone: Tone;
 };
@@ -59,6 +59,11 @@ export function attentionFlags(org: OrgRow, now: Date): Attention[] {
   // on the roster row, so this holds for a customer outside the usage read too.
   if (Number(org.credit_balance) < 0 && !isDeleted(org)) {
     out.push({ kind: "owing", label: "Credits below zero", tone: "danger" });
+  } else if (org.credit_notice === "out" && !isDeleted(org)) {
+    // Also a new company that got no free credits: its AI does not work.
+    out.push({ kind: "credits", label: "No credits", tone: "danger" });
+  } else if (org.credit_notice === "low" && !isDeleted(org)) {
+    out.push({ kind: "credits", label: "Low credits", tone: "warn" });
   }
 
   if (org.status === "trial") {

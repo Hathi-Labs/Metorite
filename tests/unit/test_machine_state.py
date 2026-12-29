@@ -26,6 +26,7 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -101,6 +102,14 @@ def test_the_limits_of_time_belong_to_the_rule() -> None:
     f = facts(run("a"), run("b", 120))
     assert m.decide(f, T0 + 40 * MIN).agents == 2
     assert m.decide(facts(run("a"), run("b"), marked_at=T0), T0 + 40 * MIN).state == m.NOT_IN_USE
+
+
+def test_the_screen_holds_the_same_live_window() -> None:
+    """The card of a machine lists the agents that the server counts."""
+    src = (Path(__file__).resolve().parents[2] / "workbench/control_plane/src/app/projects/lib"
+           / "machineStates.ts").read_text(encoding="utf-8")
+    hours = m.LIVE_WINDOW.total_seconds() / 3600
+    assert f"export const STOPPED_WINDOW_MS = {hours:g} * 3_600_000;" in src
 
 
 def test_a_declared_wait_is_no_proof() -> None:

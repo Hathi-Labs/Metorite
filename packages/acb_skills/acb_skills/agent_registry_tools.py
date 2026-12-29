@@ -42,6 +42,8 @@ Nine tools do the same from the chat:
   :func:`agent_registry_remutate` clears one commit that failed its tests for
   a new try (``POST /agent/mutations/pending/{id}/remutate``) (PAR-10b-2b,
   task 4835).
+* :func:`agent_registry_set_machine_in_use` sets one machine to "Not in use", or
+  takes it back (``POST /agent-machines/in-use``) (MCAP-6c, task 7143).
 * :func:`agent_registry_delete_mutation` deletes the row of one decided commit
   (``DELETE /agent/mutations/pending/{id}``), and
   :func:`agent_registry_dismiss_mutation` deletes the event rows of one run
@@ -181,6 +183,7 @@ __all__ = [
     "agent_registry_rename",
     "agent_registry_runs",
     "agent_registry_set_avatar",
+    "agent_registry_set_machine_in_use",
     "agent_registry_set_skills",
     "agent_registry_skills",
     "register_slug",
@@ -1148,6 +1151,97 @@ async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) ->
         out |= {"states": framed["states"], "states_total": len(rows),
                 "states_note": framed["note"]}
     return out
+
+
+# ── agent_registry_set_machine_in_use (MCAP-6c, task 7143) ─────────────────
+
+
+IN_USE_PATH = "/agent-machines/in-use"
+_ASIDE_TITLE = 'Set this machine to "Not in use"?'
+_BACK_TITLE = "Use this machine again?"
+_MACHINE_NOT_DONE = "The machine stays as it is."
+_STATES_OFF = ("Setting a machine aside is not on for your organization, so nothing was done. "
+               "Ask an admin of your organization.")
+_NO_MACHINE = ("Metorite found no machine with that name that you may see, so nothing was done. "
+               "Read the list with agent_registry_machines.")
+_TWO_MACHINES = ("More than one person has a machine with that name, so nothing was done. The "
+                 "member can choose it on the Agents map.")
+_MACHINE_ACTIVE = "This machine works now, so it cannot be set aside. Nothing was done."
+_MACHINE_SAME = "The machine is already so. Nothing was done."
+_IN_USE_UNCONFIRMED = ("The gateway did not confirm the change. Read the machines with "
+                       "agent_registry_machines before you say that it is done.")
+
+
+def _find_machine(states: list[Any], name: str, member: str) -> tuple[Any, str]:
+    """``(the state row, "")`` or ``(None, the refusal)``. The machine of the
+    member goes before one of another person with the same name."""
+    key = name.strip().lower()
+    rows = [r for r in states if isinstance(r, dict) and isinstance(r.get("host"), str)
+            and r["host"].strip().lower() == key]
+    mine = [r for r in rows if str(r.get("person") or "").lower() == member.strip().lower()]
+    rows = mine or rows
+    if not rows:
+        return None, branded(_NO_MACHINE)
+    return (rows[0], "") if len(rows) == 1 else (None, _TWO_MACHINES)
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def agent_registry_set_machine_in_use(machine: str, in_use: bool) -> dict[str, Any]:
+    """Set one machine to "Not in use", or take it back, as its card on the Agents map does. It always shows one card first.
+
+    Args:
+        machine: the name of the machine, as the member gave it. The tool reads the list itself.
+        in_use: false sets the machine aside. true takes it back.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    code, body = await _send("GET", MACHINES_PATH, member)
+    if code == 404:
+        return _refusal(_MACHINES_OFF, status=404)
+    if code != 200:
+        return _fail(code, body, member)
+    states = body.get("states") if isinstance(body, dict) else None
+    if not isinstance(states, list):
+        return _refusal(_STATES_OFF)
+    row, bad = _find_machine(states, str(machine or ""), member)
+    if row is None:
+        return _refusal(bad)
+    use = in_use is True
+    aside = row.get("state") == "not_in_use"
+    if (use and not aside) or (not use and aside and row.get("marked") is True):
+        return _refusal(_MACHINE_SAME)
+    if not use and row.get("state") == "active":
+        return _refusal(_MACHINE_ACTIVE)
+    person = str(row.get("person") or "")
+    whose = "" if person.lower() == member.strip().lower() else f" of {_line(person, 320)}"
+    name = f"«{_line(row['host'], 64)}»"
+    if use:
+        detail = f"The machine {name}{whose} leaves the group \"Not in use\" of the Agents map."
+    else:
+        detail = (f"The machine {name}{whose} moves to the group \"Not in use\" of the Agents map. "
+                  "It gives no notice when it is down. New work on it takes it back.")
+    detail += " The change starts and stops nothing."
+    # The card is called in this body, before the one send.
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _BACK_TITLE if use else _ASIDE_TITLE, detail, "", non_interactive_default="deny",
+        responder=member)
+    if answer is not True:
+        return _not_done(_MACHINE_NOT_DONE)
+    # The route checks the person, the right and the state again.
+    code, body = await _send("POST", IN_USE_PATH, member, body={
+        "host": row["host"], "in_use": use, **({"person": person} if whose else {})})
+    _log.info("agent_registry_tool.in_use_sent", status=code)
+    if code in _UNCONFIRMED:
+        return _refusal(_IN_USE_UNCONFIRMED, status=code, decision="approved")
+    if code == 409:
+        return _refusal(_MACHINE_ACTIVE, status=409, decision="approved")
+    if code != 200:
+        return {**_fail(code, body, member), "decision": "approved"}
+    return {"ok": True, "in_use": use, "answer": (
+        "The machine is back in use." if use else 'The machine is set to "Not in use".')}
 
 
 # ── agent_registry_set_avatar ───────────────────────────────────────────────
@@ -2914,7 +3008,7 @@ AGENT_REGISTRY_TOOLS = (
     agent_registry_list, agent_registry_skills, agent_registry_config,
     agent_registry_mutations, agent_registry_office, agent_registry_runs,
     agent_registry_machines, agent_registry_set_avatar, agent_registry_set_skills,
-    agent_registry_rename,
+    agent_registry_rename, agent_registry_set_machine_in_use,
     agent_registry_register, agent_registry_pull, agent_registry_remove,
     agent_registry_reject_mutation, agent_registry_remutate,
     agent_registry_delete_mutation, agent_registry_dismiss_mutation,

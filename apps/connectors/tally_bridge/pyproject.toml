@@ -1,6 +1,7 @@
 [project]
 name = "tally-bridge"
-version = "0.1.0"
+# The version is in tally_bridge/__init__.py, and only there.
+dynamic = ["version"]
 description = "An MCP server that reads TallyPrime on the same machine, for Metorite."
 requires-python = ">=3.12"
 # Not a uv workspace member: the program ships to the customer's machine with
@@ -38,6 +39,9 @@ build = ["pyinstaller>=6,<7"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "tally_bridge/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tally_bridge"]

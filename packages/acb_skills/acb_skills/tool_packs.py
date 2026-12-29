@@ -3183,6 +3183,8 @@ yourself. No registry agent exists to hand a task to.
   avatars. agent_registry_runs reads the run history.
 - agent_registry_machines reads the agent machines, and the room of each for more agents
   with the limit that binds. Its states say which machines are down. It starts nothing.
+- agent_registry_set_machine_in_use sets one machine to "Not in use", or takes it back.
+  It always shows one card first.
 - agent_registry_set_avatar gives one agent a character of the avatar library. Each member
   of the organization sees the change.
 - agent_registry_set_skills turns skill families of one agent off or back on.

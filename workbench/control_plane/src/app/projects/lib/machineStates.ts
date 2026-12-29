@@ -3,7 +3,8 @@
  * (MCAP-6b, task 7142, `agent_coordination.md` §3.12.19).
  *
  * The server decides the state (`machine_state.py`). This file reads it, picks
- * the rows and holds the words. It holds no rule about time or silence.
+ * the rows and holds the words. Its one rule about time is `STOPPED_WINDOW_MS`,
+ * the `LIVE_WINDOW` of the server, held equal by `test_machine_state.py`.
  *
  * ⚠️ `host` is untrusted display data of the machine, drawn as text. An answer
  * with no `states` or `machines` key means that `AGENT_MACHINE_STATE_ORGS`
@@ -131,8 +132,25 @@ export function downHead(m: MachineState, nowMs: number): string {
 /** "Down since 11:30. 13 agents stopped." */
 export const machineDownWords = (m: MachineState, nowMs: number): string => `${downHead(m, nowMs)}. ${stoppedWords(m.agents)}`;
 
+/**
+ * One row for each machine. The server gives a shared server once for each
+ * member with work on it, and one outage of it is one machine in the line.
+ */
+function eachMachineOnce(rows: readonly MachineState[]): MachineState[] {
+  const found = new Map<string, MachineState>();
+  rows.forEach((m, i) => {
+    const key = m.host_kind === "server" && m.host ? m.host.trim().toLowerCase() : `#${i}`;
+    const first = found.get(key);
+    if (!first) return void found.set(key, m);
+    const since = [first.down_since, m.down_since].filter((t): t is string => t !== null).sort()[0] ?? null;
+    found.set(key, { ...first, agents: first.agents + m.agents, down_since: since, source: first.source === "report" ? first.source : m.source });
+  });
+  return [...found.values()];
+}
+
 /** The one line above the map, or null when no machine is down. */
-export function downLine(down: readonly MachineState[], nowMs: number): string | null {
+export function downLine(rows: readonly MachineState[], nowMs: number): string | null {
+  const down = eachMachineOnce(rows);
   if (down.length === 0) return null;
   if (down.length > 1) {
     const sure = down.every((m) => m.source === "report");

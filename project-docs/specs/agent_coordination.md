@@ -1464,7 +1464,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build. MCAP-6a is BUILT AND DARK (2026-12-29, migration 870), behind `AGENT_MACHINE_STATE_ORGS`.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build. MCAP-6a is BUILT AND DARK (2026-12-29, migration 884), behind `AGENT_MACHINE_STATE_ORGS`.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1653,7 +1653,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 
 **MCAP-6: a machine that went down (task 7131, owner request of 2026-12-29).**
 
-**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). The notice of MCAP-6c is BUILT AND DARK behind it too (task 7143, migration 879). The answer of Mira is BUILT too.**
+**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 884), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). The notice of MCAP-6c is BUILT AND DARK behind it too (task 7143, migration 879). The answer of Mira is BUILT too.**
 
 **Why.** On 2026-12-28 metorite-home stopped with 13 agents on it, and the map did not say so. The owner asked to see such a machine, apart from a machine that nobody needs now.
 
@@ -1705,7 +1705,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 - On a shared server each member hears of their own agents only. A bell points at a task of a stopped agent. A person who can open none of these tasks gets no bell.
 - At the flip of the flag, each machine that is down at that time gives one bell.
 
-**The answer of Mira (MCAP-6c).** `agent_registry_machines` gives the `states` of `GET /agent-machines` in a frame of its own, the machines that are down first. So Mira answers "which machines are down?" for the machines that the member may see. She never works out a state. With the flag off, the route sends no `states`, and the answer is as before.
+**The answer of Mira (MCAP-6c).** `agent_registry_machines` gives the `states` of `GET /agent-machines` in a frame of its own, the machines that are down first. So Mira answers "which machines are down?" for the machines that the member may see. She never works out a state. With the flag off, the route sends no `states`, and the answer is as before. `agent_registry_set_machine_in_use` sets a machine aside, or takes it back, for the member. It always shows one card first, and the route decides.
 
 **The screen (MCAP-6b).** `lib/machineStates.ts` holds the words and the order, and its one rule about time is the 2-hour window of the server. Each part draws nothing while the answer has no `machines` or `states` key.
 - **The interaction.** A member opens the Agents map. One line above it says "metorite-home is down since 11:30. 13 agents stopped." The member presses "See", and the card of that machine opens. With more than one machine down, "See" opens the Machines panel, but only when the panel holds each of them. A member reads only their own machines there.

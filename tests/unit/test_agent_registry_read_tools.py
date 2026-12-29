@@ -77,17 +77,18 @@ GH_TOKEN = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 NAMES = ("agent_registry_list", "agent_registry_skills", "agent_registry_config",
          "agent_registry_mutations", "agent_registry_office", "agent_registry_runs",
          "agent_registry_machines", "agent_registry_set_avatar", "agent_registry_set_skills",
-         "agent_registry_rename", "agent_registry_register", "agent_registry_pull",
+         "agent_registry_rename", "agent_registry_set_machine_in_use",
+         "agent_registry_register", "agent_registry_pull",
          "agent_registry_remove", "agent_registry_reject_mutation", "agent_registry_remutate",
          "agent_registry_delete_mutation", "agent_registry_dismiss_mutation")
-#: The tools that only read. The other ten write. MCAP-4 (task 4491) added
+#: The tools that only read. The other eleven write. MCAP-4 (task 4491) added
 #: the machine read.
 READS = NAMES[:7]
 #: The writes inside the org that delete nothing. The next three act for every
 #: org, and ``test_agent_registry_lifecycle_tools.py`` holds their annotations.
 #: The last four write the self-mutation queue, and
 #: ``test_agent_registry_mutation_tools.py`` holds theirs.
-ORG_WRITES = NAMES[7:10]
+ORG_WRITES = NAMES[7:11]
 PACK = "agent-registry"
 #: The headers that httpx adds to each request by itself.
 HTTPX_OWN = {"host", "accept", "accept-encoding", "connection", "user-agent", "content-length"}
@@ -98,7 +99,7 @@ ROWS = ("GET /api/agent/config", "GET /api/agent/list", "GET /api/agent/mutation
         "GET /api/observability/runs", "PUT /api/observability/avatars/{}",
         "PUT /api/agent/{}/skills", "PATCH /api/agent/{}",
         "POST /api/agent/register", "POST /api/agent/{}/pull", "DELETE /api/agent/{}",
-        "GET /api/agent-machines",
+        "GET /api/agent-machines", "POST /api/agent-machines/in-use",
         "POST /api/agent/mutations/{}/remutate", "DELETE /api/agent/mutations/{}/delete",
         "DELETE /api/agent/mutations/{}/dismiss")
 #: The row that stays DEBT for good: the approve and the reject of a commit are ONE
@@ -990,21 +991,19 @@ def test_the_owner_builds_the_seventeen_tools() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
 
 
-#: MCAP-6b (task 7142). "Not in use" of a machine on the Agents map. Task 7143 pays it with a chat tool.
-IN_USE = "POST /api/agent-machines/in-use"
 
 
 def test_the_rows_of_the_agent_registry_have_their_decision() -> None:
     """The 19 rows are COVERED by these tools. The approve and reject row stays
     DEBT for good (task 4835), the diff read is an ``operator-ui`` exemption,
-    MCAP-4 (task 4491) paid the machine list, MCAP-6b added :data:`IN_USE`, and the ceiling equals the debt rows.
+    MCAP-4 (task 4491) paid the machine list, MCAP-6c the set aside, and the ceiling equals the debt rows.
     Mutation: leave a row in DEBT, or keep the old ceiling -> red."""
     for row in ROWS:
         assert cp.COVERED.get(row) in NAMES, row
         assert row not in cp.DEBT and row not in cp.EXEMPT, row
     assert sorted(k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "agents") == \
-        sorted([*WRITES, IN_USE])
-    assert cp.DEBT_CEILING["agents"] == len(WRITES) + 1 == 2
+        sorted(WRITES)
+    assert cp.DEBT_CEILING["agents"] == len(WRITES) == 1
     for row in OPERATOR_UI:
         assert row not in cp.DEBT and row not in cp.COVERED and row in cp.EXEMPT, row
     assert "Paid by task 3970" in (REPO / "packages/acb_skills/acb_skills/chat_parity.py"
