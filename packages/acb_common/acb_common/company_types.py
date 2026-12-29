@@ -65,6 +65,8 @@ _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
 #: The two joiners, ZWNJ and ZWJ. A name in Hindi, Malayalam or Persian can need
 #: one between two letters. They are Cf, so ``_hidden`` makes the exception.
 _JOINERS = "\u200c\u200d"
+#: The canonical combining class of each virama, such as U+094D and U+0D4D.
+_VIRAMA = 9
 
 #: The parts of a field spec that are a concern of a store, and not of a model.
 _STORE_KEYS: tuple[str, ...] = ("hot", "lines", "fill", "sensitivity")
@@ -121,17 +123,33 @@ def _path_key(key: Any) -> str:
 
 
 def _hidden(text: str) -> bool:
-    """True when *text* holds a character that a reader cannot see. A joiner
-    between two letters or marks is legal when the one before it is not ASCII."""
+    """True when *text* holds a character that a reader cannot see.
+
+    A joiner is legal between two letters of a script that is not Latin. It is
+    also legal at the end of a word after a virama, as older Malayalam writes it."""
     for i, char in enumerate(text):
         if unicodedata.category(char) not in _HIDDEN_CATEGORIES:
             continue
-        before, after = text[i - 1:i], text[i + 1:i + 2]
-        joins = (char in _JOINERS and before and after and not before.isascii()
-                 and unicodedata.category(before)[0] in "LM"
-                 and unicodedata.category(after)[0] in "LM")
-        if not joins:
+        if char not in _JOINERS or not _joinable(text[:i]):
             return True
+        after = text[i + 1:i + 2]
+        ends_word = not after or after.isspace()
+        if ends_word and unicodedata.combining(text[i - 1]) == _VIRAMA:
+            continue
+        if not _joinable(after):
+            return True
+    return False
+
+
+def _joinable(text: str) -> bool:
+    """True when *text* ends in a letter of a script that is not Latin, with or
+    without marks after that letter."""
+    for char in reversed(text):
+        kind = unicodedata.category(char)[0]
+        if kind == "L":
+            return "LATIN" not in unicodedata.name(char, "LATIN")
+        if kind != "M":
+            return False
     return False
 
 
@@ -237,7 +255,9 @@ def _attributes(check: _Check, item: Mapping[str, Any], path: str) -> None:
     for i, raw in enumerate(_list(check, item["attributes"], at, MAX_FIELDS_PER_OBJECT)):
         _attribute(check, raw, f"{at}[{i}]")
         key = raw.get("key") if isinstance(raw, Mapping) else None
-        _once(check, key if isinstance(key, str) else None, f"{at}[{i}].key", seen)
+        # A longer key is refused above. Its normal form can take minutes, so skip it.
+        fits = isinstance(key, str) and len(key) <= MAX_NAME_CHARS
+        _once(check, key if fits else None, f"{at}[{i}].key", seen)
 
 
 def _area(check: _Check, item: Mapping[str, Any], path: str) -> None:

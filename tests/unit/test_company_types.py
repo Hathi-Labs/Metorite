@@ -288,10 +288,12 @@ def test_a_name_holds_no_hidden_character(mark: str) -> None:
 
 #: "Kshatriya" with a ZWJ after the virama, and a Persian word with a ZWNJ.
 JOINED = ["\u0915\u094d\u200d\u0937\u0924\u094d\u0930\u093f\u092f",
-          "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]
+          "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+          # Older Malayalam writes the last letter of a word as a virama and a ZWJ.
+          "\u0d05\u0d35\u0d28\u0d4d\u200d"]
 
 
-@pytest.mark.parametrize("name", JOINED, ids=["devanagari", "persian"])
+@pytest.mark.parametrize("name", JOINED, ids=["devanagari", "persian", "malayalam_word_end"])
 def test_a_name_of_an_indic_or_persian_script_keeps_its_joiner(name: str) -> None:
     """Mutation: refuse each Cf character -> red. Mutation: compare with the joiner -> red."""
     assert _paths(_body(types=[_type("item", name=name)])) == []
@@ -301,10 +303,26 @@ def test_a_name_of_an_indic_or_persian_script_keeps_its_joiner(name: str) -> Non
 
 
 @pytest.mark.parametrize("name", ["\u200d\u0915", "\u0915\u200d", "\u0915\u200d\u200d\u0937",
-                                  "\u0915\u200d \u0937"],
-                         ids=["first", "last", "two", "before_a_space"])
+                                  "\u0915\u200d \u0937", "Caf\u00e9\u200ds", "\u0142\u200ca",
+                                  "Cafe\u0301\u200ds", "\uff30\u200d\uff41", "\u0915\u200dA",
+                                  "\u20b9\u200d\u0915", "\u0915\u200d\u20b9"],
+                         ids=["first", "last", "two", "before_a_space", "latin", "latin_zwnj",
+                              "latin_with_a_mark", "full_width", "before_latin", "after_a_sign",
+                              "before_a_sign"])
 def test_a_joiner_that_joins_nothing_is_hidden(name: str) -> None:
     assert _paths(_body(types=[_type("item", name=name)])) == ["types[0].name"]
+
+
+def test_a_very_long_attribute_key_is_never_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The normal form of 200,000 marks takes about a minute. Mutation: drop the
+    length test before ``_once`` -> red."""
+    seen: list[int] = []
+    real = ct._same
+    monkeypatch.setattr(ct, "_same", lambda text: seen.append(len(text)) or real(text[:100]))
+    key = "a" + "\u0301" * 100_000 + "\u0316" * 100_000
+    body = _body(types=[_type("item", attributes=[{"key": key, "label": "A", "type": "text"}])])
+    assert _paths(body)
+    assert max(seen) <= ct.MAX_NAME_CHARS
 
 
 def test_two_area_names_and_two_measure_names_may_be_equal() -> None:
