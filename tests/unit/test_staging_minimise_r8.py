@@ -505,6 +505,20 @@ def test_each_open_whatsapp_act_closes(clone) -> None:
     assert hashes == 0
 
 
+def test_the_file_of_a_message_to_the_bot_is_blanked(clone) -> None:
+    """FILES-5a. The name of a file and the media id never leave. The row stays."""
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO whatsapp_bot_messages (organization_id, member_email, wa_id, wamid, "
+            "media) VALUES (:o, 'f@h3rls.test', '919900000003', 'wamid.files5a', "
+            "CAST('{\"id\": \"1\", \"name\": \"pay.pdf\"}' AS jsonb))"), {"o": clone.org_a})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text("SELECT media FROM whatsapp_bot_messages "
+                              "WHERE wamid = 'wamid.files5a'")).all() == [(None,)]
+
+
 @pytest.mark.parametrize("column", ["p256dh", "auth", "reset_code_hash"])
 def test_a_push_key_or_a_code_hash_left_behind_refuses(clone, column: str) -> None:
     """LD-8c: step 6 matches the three new names. A new column of that name

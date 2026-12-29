@@ -249,7 +249,7 @@ describe("the drafting switch (item 10, D-EM-6)", () => {
     await setDraftReplies(api, "acc-1", true);
     expect(calls.map((c) => c[0])).toEqual(["getAssistantSettings", "saveAssistantSettings"]);
     const saved = calls[1][1] as Record<string, unknown>;
-    expect(saved).toEqual({ ...SETTINGS, draft_replies: true });
+    expect(saved).toEqual({ ...SETTINGS, draft_replies: true, changed: ["draft_replies"] });
     // Task 2305: a save of the drafting switch records no Auto-run choice.
     expect("auto_run_choice" in saved).toBe(false);
     for (const k of Object.keys(SETTINGS)) {
@@ -307,13 +307,13 @@ describe("the Auto-run switch (WS-17 EM-G11c2, G2)", () => {
     await setAutoRun(api, "acc-1", true);
     expect(calls.map((c) => c[0])).toEqual(["getAssistantSettings", "saveAssistantSettings"]);
     // Task 2305: the member's own act carries the marker of the choice.
-    expect(calls[1][1]).toEqual({ ...SETTINGS, auto_run: true, auto_run_choice: true });
+    expect(calls[1][1]).toEqual({ ...SETTINGS, auto_run: true, auto_run_choice: true, changed: ["auto_run"] });
   });
 
   it("a move to OFF is a choice too, and sends the marker (task 2305)", async () => {
     const { api, calls } = fakeApi({ ...SETTINGS, auto_run: true });
     await setAutoRun(api, "acc-1", false);
-    expect(calls[1][1]).toEqual({ ...SETTINGS, auto_run: false, auto_run_choice: true });
+    expect(calls[1][1]).toEqual({ ...SETTINGS, auto_run: false, auto_run_choice: true, changed: ["auto_run"] });
   });
 
   it("draws the stored value, and only a stored true reads ON", async () => {

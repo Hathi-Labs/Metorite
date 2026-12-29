@@ -17,6 +17,7 @@ import {
   type PreviewLook, type ReplyMode, type SignatureFields, type SignatureLayout,
   type SignatureTextField,
 } from "../lib/signatureForm";
+import { isDarkLogo, onWhite } from "../lib/signatureImages";
 import { UPLOAD_OFF } from "../lib/signatureSave";
 
 /**
@@ -259,39 +260,70 @@ function TextRow({ field, label, fields, onChange, hint, error, action, ...input
 export type PictureKind = "logo" | "photo";
 export interface PictureUploads {
   busy: boolean;
-  of: (kind: PictureKind) => { busy: boolean; error: string | null };
+  of: (kind: PictureKind) => PictureState;
   start: (kind: PictureKind, file: File) => Promise<void>;
+  /** "Add a white background": the member's own file again, on white. */
+  whiten: (kind: PictureKind) => Promise<void>;
+  /** Drop the error of an upload that ended: of one picture, or of both. */
+  clearErrors: (only?: PictureKind) => void;
+}
+interface PictureState {
+  busy: boolean;
+  error: string | null;
+  /** The file of a dark logo, and the address that it got. The warning shows
+   *  only while the form still holds that address. */
+  dark?: { url: string; file: File };
 }
 
 /** The uploads with no row on screen. The window says there that one runs, so
  *  Save waits, and it shows the error of one that failed. */
 export function hiddenUploads(
   uploads: Pick<PictureUploads, "of">, shown: SignatureLayout | null,
-): { busy: boolean; errors: string[] } {
-  const hidden = (["logo", "photo"] as const).filter((k) => !(shown && shows(shown, k))).map(uploads.of);
-  return { busy: hidden.some((u) => u.busy), errors: hidden.flatMap((u) => u.error ?? []) };
+): { busy: boolean; errors: { kind: PictureKind; words: string }[] } {
+  const hidden = (["logo", "photo"] as const).filter((k) => !(shown && shows(shown, k)));
+  return {
+    busy: hidden.some((kind) => uploads.of(kind).busy),
+    errors: hidden.flatMap((kind) => {
+      const { error } = uploads.of(kind);
+      return error ? [{ kind, words: `Your ${kind} did not upload. ${error}` }] : [];
+    }),
+  };
 }
 
 /** The uploads of the window. The state lives above the form, so a change of
  *  the layout loses neither the picture nor its error. The server hosts the
  *  picture (SG-1), and a refusal shows its sentence, which names the next step. */
 export function usePictureUploads(accountId: string, onChange: Change): PictureUploads {
-  const [state, setState] = useState<Partial<Record<PictureKind, { busy: boolean; error: string | null }>>>({});
-  const put = (kind: PictureKind, busy: boolean, error: string | null) =>
-    setState((s) => ({ ...s, [kind]: { busy, error } }));
+  const [state, setState] = useState<Partial<Record<PictureKind, PictureState>>>({});
+  const put = (kind: PictureKind, next: PictureState) =>
+    setState((s) => ({ ...s, [kind]: { dark: s[kind]?.dark, ...next } }));
+  const send = async (kind: PictureKind, make: () => Promise<File>) => {
+    put(kind, { busy: true, error: null });
+    try {
+      const file = await make();
+      const image = await uploadSignatureImage(accountId, file, kind);
+      const { url, width, height } = image;
+      onChange({ [kind]: { url, width, height } });
+      // The row that the picture goes to decides, and not `image.kind`. The
+      // server answers the same bytes with the kind of their first upload.
+      put(kind, { busy: false, error: null, dark: isDarkLogo({ ...image, kind }) ? { url, file } : undefined });
+    } catch (e) {
+      put(kind, {
+        busy: false,
+        error: failureWords(e, "That picture did not upload. Try again, or use a PNG or a JPEG."),
+      });
+    }
+  };
   return {
     busy: Object.values(state).some((s) => s.busy),
     of: (kind) => state[kind] ?? { busy: false, error: null },
-    start: async (kind, file) => {
-      put(kind, true, null);
-      try {
-        const { url, width, height } = await uploadSignatureImage(accountId, file, kind);
-        onChange({ [kind]: { url, width, height } });
-        put(kind, false, null);
-      } catch (e) {
-        put(kind, false, failureWords(e, "That picture did not upload. Try again, or use a PNG or a JPEG."));
-      }
+    start: (kind, file) => send(kind, async () => file),
+    whiten: async (kind) => {
+      const dark = state[kind]?.dark;
+      if (dark) await send(kind, () => onWhite(dark.file));
     },
+    clearErrors: (only) => setState((s) => Object.fromEntries(
+      Object.entries(s).map(([kind, u]) => [kind, only && only !== kind ? u : { ...u, error: null }]))),
   };
 }
 
@@ -301,7 +333,8 @@ function PictureRow({ kind, fields, onChange, uploads, available }: {
   uploads: PictureUploads; available: boolean;
 }) {
   const file = useRef<HTMLInputElement>(null);
-  const { busy, error } = uploads.of(kind);
+  const { busy, error, dark } = uploads.of(kind);
+  const warn = !!dark && fields[kind]?.url === dark.url;
   const label = kind === "logo" ? "Logo" : "Photo";
   return (
     <div className="space-y-1.5" data-signature-picture={kind}>
@@ -312,7 +345,8 @@ function PictureRow({ kind, fields, onChange, uploads, available }: {
           {busy ? "Uploading…" : fields[kind] ? `Change the ${kind}` : `Add a ${kind}`}
         </Button>
         {fields[kind] && (
-          <Button variant="ghost" size="sm" icon="X" disabled={busy} onClick={() => onChange({ [kind]: null })}>
+          <Button variant="ghost" size="sm" icon="X" disabled={busy}
+            onClick={() => { uploads.clearErrors(kind); onChange({ [kind]: null }); }}>
             Remove
           </Button>
         )}
@@ -324,6 +358,19 @@ function PictureRow({ kind, fields, onChange, uploads, available }: {
           if (picked) void uploads.start(kind, picked);
           e.target.value = "";
         }} />
+      {warn && (
+        <div role="status" data-signature-dark-logo
+          className="space-y-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
+          <p className="flex items-start gap-2 text-xs text-foreground">
+            <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0 text-warning" />
+            <span>Your logo is dark and its background is clear. It can disappear in a dark mail app. Press Dark in the preview to see it.</span>
+          </p>
+          <Button variant="secondary" size="sm" icon="Image" disabled={busy}
+            onClick={() => void uploads.whiten(kind)}>
+            Add a white background
+          </Button>
+        </div>
+      )}
       {error ? (
         <p role="alert" className="text-xs text-destructive">{error}</p>
       ) : (

@@ -57,7 +57,7 @@ describe("a save leaves the stored triggers when none changed", () => {
   it("asks the page if a trigger changed", () => {
     expect(PAGE).toContain('const withTriggers = parts === "all" && triggersDirty;');
     expect(PAGE).toContain("...triggersToSave(withTriggers, triggers),");
-    expect(PAGE).toContain("[id, name, toGraph, triggers, triggersDirty]");
+    expect(PAGE).toContain("[id, name, nodes, toGraph, triggers, triggersDirty]");
     expect(PAGE).not.toContain("triggers: cleanTriggers");
     expect(PAGE.match(/setTriggersDirty\(true\)/g)).toHaveLength(1);
   });
