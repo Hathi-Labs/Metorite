@@ -46,7 +46,7 @@ from gateway.routes.workflows.engine.graph import (
     GraphValidationError,
     compile_graph,
 )
-from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
+from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE, SAMPLE_KEY
 from gateway.routes.workflows.service import (
     _MEMBER_BLIND_REASON,
     ChannelPostRefused,
@@ -199,6 +199,21 @@ async def run_workflow(
     return {"run_id": run_id, "status": "running", "version": version}
 
 
+_RUN_COLUMNS = ("id, version, trigger_kind, run_mode, status, error, started_by, started_at, "
+                "finished_at, change_id")
+#: BRAIN-5f-3b: the record changes that wait for a free place come after the runs, and the next
+#: one to start is the first of them. So they hide no card and no failure. A derived table,
+#: because PostgreSQL sorts a union by its columns only.
+#: The limit holds for each of the two parts.
+_RUNS_SQL = (
+    f"SELECT * FROM ((SELECT {_RUN_COLUMNS}, 0 AS part FROM workflow_runs "
+    "WHERE workflow_id = :wid AND status <> 'queued' ORDER BY started_at DESC LIMIT :limit) "
+    f"UNION ALL (SELECT {_RUN_COLUMNS}, 1 AS part FROM workflow_runs "
+    "WHERE workflow_id = :wid AND status = 'queued' ORDER BY change_id LIMIT :limit)) r "
+    "ORDER BY part, CASE WHEN part = 0 THEN started_at END DESC, change_id"
+)
+
+
 @router.get("/{workflow_id}/runs")
 async def list_runs(
     workflow_id: str,
@@ -209,12 +224,7 @@ async def list_runs(
     async with _tenant_session() as db:
         rows = (
             await db.execute(
-                text(
-                    """SELECT id, version, trigger_kind, run_mode, status, error,
-                          started_by, started_at, finished_at
-                     FROM workflow_runs WHERE workflow_id = :wid
-                    ORDER BY started_at DESC LIMIT :limit"""
-                ),
+                text(_RUNS_SQL),
                 {"wid": workflow_id, "limit": limit},
             )
         ).fetchall()
@@ -595,6 +605,8 @@ async def stream_run(
                         "status": result.get("status", "ok"),
                         "output": result.get("output"),
                         "error": result.get("error"),
+                        # FO-61b: the step gave its sample data and did not run.
+                        **({SAMPLE_KEY: True} if result.get(SAMPLE_KEY) is True else {}),
                     }
                 )
             yield _sse({"event": "run", "status": row.status, "error": row.error})

@@ -41,6 +41,7 @@ import asyncpg
 import httpx
 import structlog
 from acb_common.db import BackgroundSlotTimeout
+from gateway.reach import mail_push
 from gateway.reach import requests as reach_requests
 from gateway.routes.email.automation import actions as actions_mod
 from gateway.routes.email.automation import analytics as analytics_mod
@@ -362,6 +363,10 @@ def world(monkeypatch, decide_env) -> SimpleNamespace:  # noqa: F811
         await _act("notify")
         return True, True
 
+    async def _own(*_a, **_kw):
+        await _act("owner")  # task 7046: this read holds no block either
+        return True
+
     async def _project(*_a, **_kw):
         await _act("project")
 
@@ -373,6 +378,7 @@ def world(monkeypatch, decide_env) -> SimpleNamespace:  # noqa: F811
     monkeypatch.setattr(replyzero_mod, "project_and_reconcile", _project)
     monkeypatch.setattr(llm_context, "acompletion_with_fallback", _completion)
     monkeypatch.setattr(actions_mod.outbound_guard, "request", _post)
+    monkeypatch.setattr(mail_push, "own_mailbox", _own)
     monkeypatch.setattr(reach_requests, "reach_status", _reach)
     monkeypatch.setattr(reach_requests, "may_nudge", AsyncMock(return_value=True))
     monkeypatch.setattr(reach_requests, "tell_me", AsyncMock())
@@ -441,7 +447,7 @@ async def test_no_act_of_the_rules_job_holds_a_session(world) -> None:
         "flags", "flags", "labels", "draft", "move:archive", "move:junk",
         "move:Cold Email", "move:trash"]
     assert [a[0] for a in world.acts] == [
-        "template", "template", "webhook", "notify", "project"]
+        "template", "template", "webhook", "owner", "notify", "project"]
     w = world.w
     assert _audit(world) == [("r-1", "APPLIED", [
         "MARK_READ", "STAR", "LABEL", "FORWARD", "CALL_WEBHOOK", "NOTIFY_ME",

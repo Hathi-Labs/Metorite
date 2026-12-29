@@ -1057,13 +1057,14 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
-Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g, S2b and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
 
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
 | S0 | 6504 | BUILT 2026-12-23. The connection. An agent with no Studio scope reads the one step that turns the tools on | HIGH, the edge | None | `tests/unit/test_mcp_edge_studio_folder.py`: a connection with no `studio:write` reads the step in `whoami` and `read_playbook`, and an org off the flag reads nothing |
 | S1 | 6505 | BUILT 2026-12-23, dark behind `STUDIO_MCP_PUBLISH_ORGS`. `studio_publish`, on the publish route of the page | HIGH, an outside write | S0 | `tests/unit/test_mcp_edge_studio_publish.py` (new) and `tests/unit/test_studio_mcp_publish_r8.py` (new, R8): a stale `tree_sha` writes no version |
 | S2 | 6506 | BUILT 2026-12-23, dark behind `STUDIO_MCP_PUBLISH_ORGS`. `studio_push` with `replace`, and a refusal that names the owner of the app | HIGH, an outside write | S1 | The two files of S1, and `tests/unit/test_studio_folder_r8.py`: one overwrite makes one revision |
+| S2b | 6521 | BUILT 2026-12-28. The zip upload replaces an existing app, and the Publish box moves its data. Dark behind the three flags of this section | HIGH, it changes records | S3d | `tests/unit/test_studio_zip_replace_r8.py` (new, R8): the check names each change and writes nothing. `workbench/control_plane/e2e/studio-zip-replace.spec.ts` (new) |
 | S3a-1 | 6507 | BUILT 2026-12-23, dark behind `STUDIO_DATA_HANDOVER_ORGS`. The backup job, and `studio_export_data` for the records | HIGH, a migration and data | S1 | `tests/unit/test_studio_data_backup_r8.py` (new, R8): the backup equals the data, and org A reads no backup of org B |
 | S3a-2 | 6507 | BUILT 2026-12-23, in one pull request with S3a-1, behind the same flag. The files of an export, through a download door on the edge. No answer holds the value of a sensitive field | HIGH, a new door | S3a-1 | `tests/unit/test_mcp_edge_studio_export.py`: a link of another connection, an old link and a revoked connection open nothing |
 | S3b-1 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_import_data`, which stages records and changes no live one | HIGH, a migration and an outside write | S3a-1 | `tests/unit/test_studio_data_import_r8.py` (new, R8): each refusal stages nothing, and no live row changes |
@@ -1128,6 +1129,39 @@ The slice also runs the real OAuth flow on the local stack. Each other fault tha
 3. **What an overwrite keeps.** The app keeps its id, so `app.json` of another app fits. The join puts the stored id in, as it puts `new_name` in for a new draft. The app keeps its stored logo and its stored graphics (`assets`, ART-1), so the join drops both keys of the folder. The app also keeps each `logic/` file that the folder does not name, because a module is read-only here (CE-3a). The answer lists those files in `kept`. A `logic/` file with other text is 409, as today. The refusal of a new dark key also stays.
 4. **Undo.** The revision before the overwrite stays in the list of G17, so the member can go back in Studio. After a migration, a revert that drops a live table is refused. The restore of S3c is then the way back.
 5. **The base is still needed.** An overwrite with a stale `base` gets 409, so it never removes an edit that the agent did not see.
+
+#### S2b: the zip upload replaces an app (task 6521)
+
+The owner asked for this in chat on 2026-12-23: "yes, add replace-existing-app to the zip upload too." The slice adds no route, no table and no flag. The panel is `BuildAppDialog.tsx`, and its rules are in `src/lib/studio/folderReplace.ts`.
+
+1. **The choice.** After the zip is read, the panel offers "Make a new app" or "Replace an app". Replace shows only when `GET /studio/packages` answers `can_replace` true and the member owns an app. `can_replace` is `STUDIO_MCP_PUBLISH_ORGS` for a person. The picker lists the apps that the member owns, because only the owner saves a draft.
+2. **The check.** `POST /studio/packages/{id}/tree/check` with `replace` true gives a person two more keys. `base` is the `tree_sha` that the check read. `changes` holds what the overwrite does, and the route writes nothing. An agent gets the answer of S2, with no new key.
+   - `files` holds `added`, `changed` and `removed`: the folder of the draft against the folder that the save would store. So a file with other spaces and the same content is no change. `kept` names each `logic/` file that stays.
+   - `data.shape` holds each problem of the plan of `sync_objects` against the live tables, with its kind and its words. `data.added` holds each table and each field that the live app does not have. A new or changed formula, roll-up or lookup over records is in `shape` too, as `rules_refused`. `data.refused` holds each problem that no publish takes, such as a change of an append-only table or of a sensitive field. The panel says that Publish refuses these, and the draft may still change. The panel has its own words for each kind in `shape`, because the words of the server say that a field cannot go. All three are empty for an app with no live table. `data.labels` gives the label of each table, and the panel shows the label in place of the name.
+   - A problem of the plan is not a problem of the check, because a draft may hold any shape.
+3. **The backup first.** With a problem in `data.shape`, the press makes a backup (S3a) and waits until it is `ready`. Then it sends the overwrite. The panel says this before the press, and it names the end date after it. A backup that fails stops the press, and the draft stays as it was. While `STUDIO_DATA_HANDOVER_ORGS` leaves the org out, no backup is possible. Then the panel says that Publish refuses this change, and the overwrite of the draft may still go. While only `STUDIO_DATA_MIGRATE_ORGS` leaves the org out, the backup runs, and the panel says that Publish refuses the change for now. The page reads this from `can_restore` of the backups list.
+4. **The overwrite** is `PUT /studio/packages/{id}/tree` with `base`, `files` and `replace` true, the route of S2. A stale `base` is 409, and the panel checks the folder again. A second press after a failed overwrite uses the same backup.
+5. **"Download the data"** makes one zip in the browser from the read routes of the backup: `backup.json`, `records/<table>.json`, `files.json`, the bytes of the files, and a `README.md` for the coding agent. It holds no sensitive value, as the export of S3a. The zip takes at most 200 MB of files. `files.json` and the panel name each file that it leaves out, and why.
+6. **Publish stays a separate press.** The Publish box shows a 409 `objects_out_of_sync` as today. While `STUDIO_DATA_MIGRATE_ORGS` holds the org, it also offers "Back up the data and publish". It says that each record keeps its values, that the values of a removed field and the records of a removed table go from the live app, and how long the backup stays. It names each table that goes.
+   - **What goes.** For a person in such an org, the 409 also holds `move`: each table and each field that goes, uncut, `live_version`, and `possible`. The box shows this list, because the member agrees to it. `possible` is false when no migration carries a problem, and then the box makes no offer.
+   - **Which backup.** `GET .../backups` gives `live_version`, and `used`, `staged` and `staged_removed` for each backup. The press takes the newest ready and unused backup of the live version that holds the records of a coding agent. Else it takes the newest ready and unused one, else it makes one. So an upload and a publish use one backup.
+   - Then it sends `POST /studio/packages/{id}/versions` with `backup_id` and `remove_objects`, the publish of S3b. It repeats the call while the answer is `running`.
+   - Each press reads the list of the backups again. When the staged records are not the ones that the box named, it publishes nothing and shows the new list. The box names the records that the agent sends and the ones that it asks to remove.
+   - Each press also sends `seen`: the live version and the two counts that the box named. The job compares them under the lock of the backup. A difference is 409 `live_changed` or `staged_changed`, and nothing goes live. So no import in the queue changes what the member agreed to.
+   - A press with no answer keeps its backup. When that backup was used, the next press reads its result. In each other case nothing went live, and the next press starts from the list of now.
+   - On `data_changed`, `no_backup`, `backup_used` or `backup_not_ready`, the press makes one new backup and tries once more. With the records of an agent it does not, because a new backup drops them. The box then says that the agent must export the data again, or that the member can delete that backup.
+   - `tables_removed` publishes nothing. The box adds the tables to its list, and the member presses again.
+   - The press also runs the import check and the compile check of each publish, so it can answer 422.
+   - A person may name the draft with `based_on` and `files_based_on` here, because the page holds those two. The route makes the `tree_sha` from them, and the lock compares it. An agent still sends `tree_sha`.
+   - A record that does not fit is 409 with its words, and nothing changes. The coding agent of the member then sends the records with `studio_import_data`, and it publishes with that backup. `records_do_not_fit` and `objects_out_of_sync` show each record or field in the Problems panel.
+   - The line of the box that no table or field can go (`HONEST_LINE`) hides while this offer shows, because it is then false.
+   - An app that the organization or a group installed gets a prepared version (S3d), and the box shows it.
+7. **The way back** is the Backups sheet of S3c.
+8. Check: these four, with a database of `dev_db.sh` for the first one.
+   - `uv run pytest tests/unit/test_studio_zip_replace_r8.py`: the check, each flag state, a stale base, an agent with two hashes (422), and the chain of overwrite, migrate and restore.
+   - `uv run pytest tests/unit/test_chat_parity.py`: each new page action has its row. The start of a backup is a debt that task 6981 pays.
+   - `npx vitest run src/lib/studio/folderReplace.test.ts src/lib/studio/publishMove.test.ts src/lib/studio/publish.test.ts src/lib/studio/dataBackups.test.ts`: the words, the zip with no withheld file, and which backup the press takes.
+   - `npx playwright test --project=ci e2e/studio-zip-replace.spec.ts`: the member uploads, replaces, downloads, publishes and restores, and a failed backup replaces nothing.
 
 #### S3: the data
 
@@ -2052,7 +2086,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
-| **SHARE-3a-2b** | open (task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
+| **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
@@ -2357,7 +2391,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-3a and 5g-1 to 5g-3 built, dark, 2026-12-27, task 6884) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3b and 5g-1 to 5g-3 built, dark, 2026-12-28, task 6848) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |

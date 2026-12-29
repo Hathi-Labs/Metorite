@@ -1027,6 +1027,11 @@ class _FakeDB:
             self.summary_clears.append((s, str(p.get("member") or "")))
             return _Rows([], rowcount=0)
 
+        # FILES-5a: a purge clears the files of the member's WhatsApp messages.
+        # `test_wac_files_r8.py` proves it on a real Postgres (R8).
+        if s.startswith("UPDATE whatsapp_bot_messages SET media = NULL"):
+            return _Rows([], rowcount=0)
+
         # STU-B6c-1: the clear takes the org lock of `package_install` before
         # its first read, also when no install names the member. The fake
         # answers the bound org (`ORG`) at read committed, and records the key.

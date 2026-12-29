@@ -168,6 +168,24 @@ before that frame, so no count exists. Rules 1 to 3 above bind this call too.
 
 Fence: `tests/unit/test_customer_console_stream_left.py` (R8).
 
+**The one exception: a stopped answer on Aroh (Ishaan, 2026-12-29, tasks 7069 and
+7139).** The setting `CUSTOMER_CONSOLE_BILL_CUT_ANSWERS` is off by default, and
+Metorite keeps rule 1. With it on, a `client_left` row bills an estimate:
+
+- The prompt, by `prompt_size.py`. A part of it takes the cached price: the share
+  that this customer had on this tier in the last 200 calls, 7 days at most. A
+  picture counts as 260 tokens, the low end.
+- The text, the reasoning and the tool calls that we relayed, at 4 bytes for one
+  token. Text that never came costs nothing.
+- An answer with no text at all stays free, because a provider can hang.
+  So does one that stood still for 30 seconds before the end.
+- A release of our own app can cut an answer too, and it looks the same here. The
+  customer then pays for the text that arrived.
+- The row keeps `client_left`. With a charge above zero, that word says that the
+  number is an estimate. `cut_answer.py` owns the rule.
+
+When the app stops, it waits at most 6 seconds for the open answers to settle.
+
 ### 3.2b The surface (added 2026-09-05)
 
 **Owner directive, 2026-09-05: make it very visible that this is not built and

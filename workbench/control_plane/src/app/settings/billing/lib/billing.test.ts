@@ -16,6 +16,7 @@ import {
   creditsToRupees,
   formatCredits,
   formatRupees,
+  shownRate,
   invoiceKindLabel,
   runway,
   sortInvoices,
@@ -134,5 +135,15 @@ describe("the invoice list", () => {
     const rows = [row({ id: "a" }), row({ id: "b", issuedOn: "2026-09-01" })];
     sortInvoices(rows);
     expect(rows[0].id).toBe("a");
+  });
+});
+
+describe("the price of a credit (task 7139)", () => {
+  it("is what the server sent, ₹10 with no word, and nothing with no saved price", () => {
+    expect(shownRate("1.0000")).toBe(1);
+    expect(shownRate(undefined)).toBe(10);
+    expect(shownRate(null)).toBeNull();
+    expect(shownRate("0")).toBeNull();
+    expect(creditsToRupees(5000, 1)).toBe(5000);
   });
 });

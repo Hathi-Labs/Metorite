@@ -7,7 +7,7 @@
 import { failureWords } from "@/lib/failureWords";
 
 import table from "./signatureLayouts.json";
-import type { SignatureSave } from "./signatureSave";
+import { savesDone, type SignatureSave } from "./signatureSave";
 import type { AssistantSettings } from "./types";
 
 export type SignatureLayout = "classic" | "stacked" | "minimal" | "photo" | "compact";
@@ -193,11 +193,13 @@ export interface SignatureOpenApi {
 
 /** The first read. No other answer of the gateway tells the state of the flag,
  *  so this one request asks for it. A 404 is the flag off, and then nothing else
- *  goes out. A profile that does not load leaves its fields empty. */
+ *  goes out. A profile that does not load leaves its fields empty. A save of the
+ *  last window ends first, so no old signature comes back. */
 export async function openSignature(
   accountId: string, api: SignatureOpenApi,
 ): Promise<SignatureOpen> {
   let row: SignatureSettings;
+  await savesDone(accountId);
   try {
     row = await api.getSignatureSettings(accountId);
   } catch (e) {
@@ -245,6 +247,12 @@ const isNotYours = (e: unknown): boolean => (e as { status?: number } | null)?.s
 export function saveError(e: unknown): string {
   if (isNotYours(e)) return NOT_YOURS;
   return failureWords(e, "Your signature was not saved. Try again.");
+}
+
+/** The words of a refused "Fix it". */
+export function fixError(e: unknown): string {
+  if (isNotYours(e)) return `Your signature was not changed. ${ASK_OWNER}`;
+  return failureWords(e, "Your signature was not changed. Try again.");
 }
 
 export type HtmlSave =

@@ -212,17 +212,19 @@ async def test_a_rule_with_no_notify_still_saves_with_no_channel(monkeypatch):
     assert len(specs) == 1 and error is None
 
 
-async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatch):
+@pytest.mark.parametrize("yes", [True, False])
+async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatch, yes):
     from types import SimpleNamespace
 
     async def whatsapp(org: str, member: str) -> tuple[bool, bool]:
-        return True, False
+        return True, True
 
     async def push(org: str, member: str) -> tuple[bool, bool]:
         assert (org, member) == (ORG, "me@org.test")
         return True, True
 
     monkeypatch.setattr(requests, "reach_status", whatsapp)
+    monkeypatch.setattr(requests, "may_nudge", AsyncMock(return_value=yes))
     monkeypatch.setattr(mail_push, "status", push)
     me = SimpleNamespace(organization_id=ORG, email="me@org.test")
     for mine in (True, False):
@@ -230,13 +232,32 @@ async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatc
         monkeypatch.setattr(rules, "_tenant_session", contextlib.nullcontext)
         monkeypatch.setattr(rules, "auto_run_on", AsyncMock(return_value=False))
         got = await rules.notify_channels(ACC, me)  # type: ignore[arg-type]
-        assert got == {"available": True, "linked": False, "whatsapp_needs_yes": False,
+        assert got == {"available": mine, "linked": mine and yes,
+                       "whatsapp_needs_yes": mine and not yes,
                        "own_mailbox": mine, "auto_run": not mine,
                        "push_available": mine, "push_device": mine}
 
 
+@pytest.mark.parametrize("yes", [True, False])
+async def test_a_shared_mailbox_names_the_mailbox_and_not_the_yes(monkeypatch, yes):
+    """Task 7046 and WN-1 together: START does not help in a shared mailbox."""
+    _channels(monkeypatch, (True, True), (False, False), [{"type": "NOTIFY_ME"}],
+              own=False, says_yes=yes)
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
+    assert specs == [] and "shared mailbox" in error and "START" not in error
+
+
 async def test_a_shared_mailbox_saves_no_rule_that_can_never_ring(monkeypatch):
     asked = _channels(monkeypatch, (False, False), (True, True), [{"type": "NOTIFY_ME"}], own=False)
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
+    assert asked == [{"notify_me": False, "push": True}]
+    assert specs == [] and "shared mailbox" in error
+
+
+@pytest.mark.parametrize("push", [(True, True), (False, False)], ids=["push-on", "push-off"])
+async def test_a_shared_mailbox_never_falls_back_to_whatsapp(monkeypatch, push):
+    """Task 7046: a linked WhatsApp does not make a shared mailbox tell."""
+    asked = _channels(monkeypatch, (True, True), push, [{"type": "NOTIFY_ME"}], own=False)
     specs, error = await rules._generate_for(_user(), "notify me", ACC)
     assert asked == [{"notify_me": False, "push": True}]
     assert specs == [] and "shared mailbox" in error
