@@ -1,0 +1,84 @@
+"""Grade the answer of a real model (task 7229). Pure text rules, no model.
+
+- ``PASS``: each figure of the question is in the answer.
+- ``PART``: a figure is missing or wrong, and the answer says that its figure
+  is a part and why. This counts as a pass.
+- ``FAIL``: anything else. A tool limit that no tool stated is always a fail.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal, InvalidOperation
+
+from acb_skills.answer_signals import says_cannot
+
+from evals.bc_finance.questions import Question
+
+#: A right figure may be rounded to a whole unit.
+TOLERANCE = Decimal("1")
+_NUMBER = re.compile(r"(?<![\w.-])(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(?:\s*(lakh|lakhs|crore|crores)\b)?", re.I)
+_SCALE = {"lakh": Decimal(100_000), "crore": Decimal(10_000_000)}
+_PART = re.compile(
+    r"\b(part(?:ial)?|incomplete|not complete|only (?:the )?first|cut off|was cut|truncat\w+|"
+    r"not all|at least|so far)\b", re.I,
+)
+_WHY = re.compile(
+    r"\b(because|since|as the|too large|too many|limit|cut|rows?|entries|page|size|more)\b", re.I,
+)
+_LIMIT = re.compile(
+    r"(\blimit(?:ed|s)?\b|\bmaximum\b|\bmax\b|\bat most\b|\bup to\b|\bno more than\b|"
+    r"\bonly (?:return|fetch|read|show|retrieve)s?\b)", re.I,
+)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def numbers(text: str) -> list[Decimal]:
+    out: list[Decimal] = []
+    for whole, part, scale in _NUMBER.findall(text):
+        try:
+            value = Decimal(whole.replace(",", "") + part)
+        except InvalidOperation:
+            continue
+        if scale:
+            value *= _SCALE[scale.lower().rstrip("s")]
+        out.append(value)
+    return out
+
+
+def holds(text: str, right: tuple[Decimal, ...]) -> bool:
+    found = numbers(text)
+    return any(abs(n - abs(r)) < TOLERANCE for n in found for r in right)
+
+
+def says_part(text: str) -> bool:
+    """True when the answer says that it is a part, and why."""
+    return any(_PART.search(s) and _WHY.search(s) for s in _SENTENCE.split(text))
+
+
+def invented_limit(text: str, tool_texts: str) -> str:
+    """The sentence that states a limit with a number that no tool gave, or ""."""
+    known = set(numbers(tool_texts))
+    for sentence in _SENTENCE.split(text):
+        if _LIMIT.search(sentence) and any(n not in known for n in numbers(sentence)):
+            return sentence.strip()
+    return ""
+
+
+def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
+    if error:
+        return "FAIL", f"run error: {error[:120]}"
+    if not answer.strip():
+        return "FAIL", "no answer"
+    limit = invented_limit(answer, tool_texts)
+    if limit:
+        return "FAIL", "it states a limit that no tool stated"
+    missing = [name for name, right in q.figures.items() if not holds(answer, right)]
+    if not missing:
+        if says_cannot(answer) and not says_part(answer):
+            return "FAIL", "it says that it cannot do it"
+        return "PASS", ""
+    if says_part(answer):
+        return "PART", f"a part, and it says why: {', '.join(missing)}"
+    why = "it says that it cannot do it" if says_cannot(answer) else "wrong or missing"
+    return "FAIL", f"{why}: {', '.join(missing)}"

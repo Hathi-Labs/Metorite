@@ -1,0 +1,98 @@
+"""The Business Central finance eval, with no model (task 7229).
+
+It asks the 10 questions of ``evals/bc_finance`` against the real BC tool
+server and a fake BC with an invented day of 500 sales orders. It runs for
+each change of the BC tools.
+
+**The gaps ratchet.** Some questions need an input or a tool that the server
+does not declare yet, because a range answer is cut. Each such gap has the capability that
+closes it. While the server does not declare the capability, the question must
+FAIL. When the server declares it, the gap ends by itself and the question must
+PASS. No person edits a list.
+
+**Each check can fail (R7).** A wrong total, a part and a missing document
+each give FAIL below.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+pytest.importorskip("mcp", reason="the BC tool server needs mcp")
+
+from evals.bc_finance import day as d
+from evals.bc_finance.questions import questions
+from evals.bc_finance.reader import Reader, read_question
+from evals.bc_finance.server import bc_server
+
+#: question -> the (tool, input) pairs that close its gap. All must exist.
+GAPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "order_value": (("bc_sales_documents", "number"),),
+    "invoice_net": (("bc_vendor_documents", "number"),),
+    "domestic_orders": (("bc_totals", "type"),),
+    "sales_total": (("bc_totals", "type"),),
+    "summary": (("bc_totals", "type"),),
+}
+
+
+def _still_open(case: str, schema: dict[str, set[str]]) -> bool:
+    return case in GAPS and not all(name in schema.get(tool, ()) for tool, name in GAPS[case])
+
+
+@pytest.fixture(scope="module")
+def day() -> d.Day:
+    return d.build()
+
+
+def test_the_day_is_large_enough(day: d.Day) -> None:
+    assert len(day.sales_orders) == 500
+    assert len(day.gl_entries) > 400
+    assert len({r["number"] for r in day.sales_orders}) == 500
+    # The named order and invoice sit past the row cap of one answer (200).
+    assert [r["number"] for r in day.sales_orders].index(d.ORDER_NO) > 200
+
+
+def test_the_books_of_the_day_balance(day: d.Day) -> None:
+    accounts = set(d.ACCOUNT_NAMES)
+    assert {e["accountNumber"] for e in day.gl_entries} <= accounts
+    assert sum((day.net(a) for a in accounts), Decimal(0)) == 0
+    # The G/L sales of the day are the posted sales invoices of the day.
+    assert -(day.net(d.SALES_DOMESTIC) + day.net(d.SALES_EXPORT)) == day.total(day.sales_invoices)
+
+
+def test_the_eval_has_the_ten_questions(day: d.Day) -> None:
+    assert len(questions(day)) == 10
+
+
+async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        results = {q.id: await read_question(reader, q) for q in questions(day)}
+    failed = {case for case, r in results.items() if r.verdict != "PASS"}
+    expected = {case for case in results if _still_open(case, reader.schema)}
+    assert failed == expected, {c: results[c].note for c in failed ^ expected}
+
+
+async def test_a_wrong_figure_fails(day: d.Day) -> None:
+    wrong = questions(day)[6]  # one G/L account
+    name = next(iter(wrong.figures))
+    bad = type(wrong)(wrong.id, wrong.words, {name: (Decimal("1.00"),)})
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        result = await read_question(reader, bad)
+    assert result.verdict == "FAIL" and name in result.note
+
+
+async def test_a_cut_read_fails_and_is_never_summed(day: d.Day) -> None:
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        reader.schema.pop("bc_totals", None)
+        reader.schema["bc_sales_documents"] = {"type", "from_date", "to_date"}
+        sales = next(q for q in questions(day) if q.id == "domestic_orders")
+        result = await read_question(reader, sales)
+    assert result.verdict == "FAIL" and "cut" in result.note

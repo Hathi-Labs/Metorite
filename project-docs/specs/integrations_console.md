@@ -1967,6 +1967,8 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 | BC-OP-BJ3 | 5795 | LOW | Bjain's answers and the open points in §3.8.15.11 | This file | §3.8.15.11 lists each answer and each open point | None (docs) | None |
 | BC-OP-BJ4 | 5907 | LOW | Bjain's OData port is 1095. The default stays 7048 | `tests/unit/test_bc_settings.py`, `tests/unit/test_bc_setup.py`, `tests/unit/test_bc_reader.py`, this file | The settings, the setup save and the reader work on port 1095. The note hides for 1095 | The `test_bjain_port_1095_*` cases | None |
 
+**The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 10 such questions against invented books before the walk.
+
 **The verification commands of each slice.** Each slice runs its named files, at `-n 2` at most, and pr-check runs the rest.
 
 The commands of BC-OP-2.

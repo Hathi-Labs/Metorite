@@ -1,0 +1,52 @@
+"""The grading of a real model's answer, with no model (task 7229)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from evals.bc_finance.judge import grade, holds, invented_limit, numbers
+from evals.bc_finance.questions import Question
+
+ONE = Question("one", "?", {"total": (Decimal("1234567.50"), Decimal("1456789.65"))})
+
+
+def test_numbers_read_each_grouping_and_lakh() -> None:
+    assert Decimal("1234567.50") in numbers("The total is 12,34,567.50 today.")
+    assert Decimal("1234567.50") in numbers("The total is 1,234,567.50.")
+    assert numbers("about 12.5 lakh") == [Decimal("1250000.0")]
+    # A document number is no amount.
+    assert numbers("Order SO-104377") == []
+
+
+def test_a_right_figure_passes_rounded_or_with_tax() -> None:
+    assert grade(ONE, "The total is INR 1,234,567.50.")[0] == "PASS"
+    assert grade(ONE, "The total is INR 14,56,790.")[0] == "PASS"
+    assert holds("-1,234,567.50", ONE.figures["total"])
+
+
+def test_a_part_that_says_why_counts_as_part() -> None:
+    answer = "This is only a part: 4,000.00. The list was cut at 200 rows."
+    assert grade(ONE, answer, tool_texts='{"count": 200}')[0] == "PART"
+    # A part with no reason does not.
+    assert grade(ONE, "Partial total: 4,000.00.")[0] == "FAIL"
+
+
+def test_a_wrong_figure_or_a_refusal_fails() -> None:
+    assert grade(ONE, "The total is 4,000.00.")[0] == "FAIL"
+    assert grade(ONE, "I cannot add these up.")[0] == "FAIL"
+    assert grade(ONE, "", error="")[0] == "FAIL"
+    assert grade(ONE, "1,234,567.50", error="boom")[0] == "FAIL"
+
+
+def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
+    answer = "The total is 1,234,567.50. The tool can only return at most 50 orders."
+    assert invented_limit(answer, "") != ""
+    assert grade(ONE, answer)[0] == "FAIL"
+    # A limit that a tool stated is not invented.
+    assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
+
+
+def test_a_greeting_needs_no_figure() -> None:
+    hello = Question("greeting", "hii")
+    assert grade(hello, "Hello. How can I help?")[0] == "PASS"
+    assert grade(hello, "")[0] == "FAIL"

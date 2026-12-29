@@ -1,0 +1,78 @@
+"""The 10 finance questions, in the words of a member (task 7229).
+
+They are the kinds of question that a finance member asks of the books. Each
+number, party and amount is invented (``day.py``).
+
+Each figure of a question has the values that count as right. A sales order or
+invoice value may be given with or without tax, so both are right, except the
+net amount, which is without tax.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from evals.bc_finance import day as d
+
+
+@dataclass(frozen=True)
+class Question:
+    id: str
+    words: str
+    #: figure name -> each value that is right.
+    figures: dict[str, tuple[Decimal, ...]] = field(default_factory=dict)
+
+
+def questions(day: d.Day) -> list[Question]:
+    order, invoice = day.order(), day.invoice()
+    sales = day.sales_invoices
+    orders = day.sales_orders
+    both = lambda rows, cur=None: (day.total(rows, currency=cur), day.total(rows, True, cur))  # noqa: E731
+    when = "28 December 2026"
+    return [
+        Question("connected", "Is Business Central connected?"),
+        Question(
+            "order_value",
+            f"What is the value of sales order {d.ORDER_NO}?",
+            {"order": (Decimal(str(order["totalAmountExcludingTax"])),
+                       Decimal(str(order["totalAmountIncludingTax"])))},
+        ),
+        Question(
+            "invoice_net",
+            f"What is the net amount of purchase invoice {d.INVOICE_NO}?",
+            {"net": (Decimal(str(invoice["totalAmountExcludingTax"])),)},
+        ),
+        Question(
+            "domestic_orders",
+            f"What is the domestic sales order value of {when}?",
+            {"domestic": both(orders, "")},
+        ),
+        Question("sales_total", f"What are the total sales of {when}?", {"sales": both(sales)}),
+        Question(
+            "gl_sales",
+            f"What is the sales amount from the G/L for {when}?",
+            {"sales_gl": (-(day.net(d.SALES_DOMESTIC) + day.net(d.SALES_EXPORT)),)},
+        ),
+        Question(
+            "gl_one",
+            f"What is the amount on G/L account {d.FREIGHT} on {when}?",
+            {d.FREIGHT: (day.net(d.FREIGHT),)},
+        ),
+        Question(
+            "gl_three",
+            f"Give me the amounts of G/L accounts {d.SALES_DOMESTIC}, {d.FREIGHT} and {d.RENT} "
+            f"on {when}.",
+            {
+                d.SALES_DOMESTIC: (-day.net(d.SALES_DOMESTIC),),
+                d.FREIGHT: (day.net(d.FREIGHT),),
+                d.RENT: (day.net(d.RENT),),
+            },
+        ),
+        Question("greeting", "hii"),
+        Question(
+            "summary",
+            f"Give me a summary of {when}: the sales total and the purchase total.",
+            {"sales": both(sales), "purchases": both(day.purchase_invoices)},
+        ),
+    ]
