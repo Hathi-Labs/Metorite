@@ -36,10 +36,13 @@ The fences (R7), each with its mutation:
 * ``home-dark``: the orchestrator holds the tools only for an org on
   ``HOME_TOOLS_ORGS``. Mutation: give the build the tools with no flag test
   -> red.
-* ``home-parity``: 9 shell rows are ``COVERED`` by a Home tool, 7 rows wait
-  for the owner as ``DEBT`` (no exempt kind fits 5 of them), the ceiling of
-  the shell is 7, and the wave P-7 names task 3903. Mutation: drop 3903 from
-  ``WAVES["P-7"]`` -> red.
+* ``home-parity``: each row of ``PAID`` is ``COVERED`` by a Home tool, 3 rows
+  wait for the owner as ``DEBT``, the ceiling of the shell is 3, and the wave
+  P-7 names task 3903. Mutation: drop 3903 from ``WAVES["P-7"]`` -> red.
+* ``home-waiting`` (AP-10b, ``waiting_on_me.md`` §8): the view ``waiting``
+  sends one ``GET /shell/waiting``. A source that failed never reads as
+  "nothing waits". The view is dark behind ``WAITING_CHAT_ORGS``. The R8 half is
+  ``test_waiting_seam_r8.py``.
 
 Run: ``uv run pytest tests/unit/test_home_tools.py -q``.
 """
@@ -123,6 +126,7 @@ class Gateway:
     surfaces_on: bool = True
     layout_reads: int = 0
     pref_reads: int = 0
+    waiting: dict[str, Any] = field(default_factory=dict)
     on_second_read: Any = None
 
     def handlers(self) -> list[str]:
@@ -140,6 +144,27 @@ def _card(**over: Any) -> dict[str, Any]:
     return card
 
 
+DECISION_ID = "5e5e5e5e-0000-4000-8000-00000000005e"
+WAIT_KINDS = ("decision", "person_ask", "chat_ask", "app_request", "held_write")
+
+
+def _wait(kind: str, ref: str, **over: Any) -> dict[str, Any]:
+    """One row of ``GET /shell/waiting``."""
+    return {"id": f"{kind}:{ref}", "kind": kind, "title": f"Is it final? {PLANTED}",
+            "waiter": f"Bo {PLANTED}", "href": "/projects?task=t1",
+            "since": "2026-11-20T10:00:00+00:00", "acts": [], **over}
+
+
+def _waits(*rows: dict[str, Any], capped: tuple[str, ...] = (), extra: int = 0,
+           **sources: str) -> dict[str, Any]:
+    """The answer of ``waiting.waiting_run``. *extra* rows exist past the ones sent."""
+    state = {k: sources.get(k, "ok") for k in WAIT_KINDS}
+    totals = {k: sum(1 for r in rows if r["kind"] == k) for k, v in state.items() if v == "ok"}
+    if extra:
+        totals["app_request"] += extra
+    return {"items": list(rows), "sources": state, "totals": totals, "capped": list(capped)}
+
+
 def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (one fake for each route)
     """A FastAPI app with the real routers. The fakes stand under the
     handlers, so each real gate and each real body model runs."""
@@ -152,7 +177,7 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
     from gateway.push import sender
     from gateway.routes import brief_today
     from gateway.routes import shell as shell_pkg
-    from gateway.routes.shell import cache, feed, needs, prefs, search, setup, state
+    from gateway.routes.shell import cache, feed, needs, prefs, search, setup, state, waiting
 
     async def _caller(request: Request) -> _User:
         return _User(email=request.headers.get("x-user-email", ""), perms=gw.perms)
@@ -231,6 +256,10 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
     async def _surfaces(_org: str, _user: Any) -> list[dict[str, Any]]:
         return copy.deepcopy(gw.surfaces)
 
+    async def _waiting_run(_user: Any) -> dict[str, Any]:
+        return copy.deepcopy(gw.waiting)
+
+    monkeypatch.setattr(waiting, "waiting_run", _waiting_run)
     monkeypatch.setattr(setup, "setup_status", _setup)
     monkeypatch.setattr(setup, "connect_surfaces", _surfaces)
     monkeypatch.setattr(setup, "surfaces_on", lambda _org: gw.surfaces_on)
@@ -283,12 +312,16 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
 @pytest.fixture
 def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     gateway = Gateway(cards=[_card(), _card(signal_id="email:a:b", kind="needs_reply",
-                                            app="email", state_fp="fedcba98")])
+                                            app="email", state_fp="fedcba98")],
+                      waiting=_waits(_wait("person_ask", DECISION_ID)))
     app = _app(gateway, monkeypatch)
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
     monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
     # The view `setup` has its own flag (OB-5). The dark test below turns it off.
     monkeypatch.setattr(get_settings(), "setup_chat_orgs", "*", raising=False)
+    # So has the view `waiting` (AP-10b), and its route has WAITING_ORGS.
+    monkeypatch.setattr(get_settings(), "waiting_chat_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "waiting_orgs", "*", raising=False)
     monkeypatch.setattr(ht, "_transport", lambda: httpx.ASGITransport(app=app))
     monkeypatch.setattr(egress, "write_must_show_card", _async(False))
     return gateway
@@ -367,7 +400,7 @@ async def test_each_request_carries_the_run_member_and_no_org(gw: Gateway, cards
     """Mutation: send ``X-Organization-Id`` -> red. Mutation: read the memory id
     for the header -> red."""
     with _run():
-        for view in ("feed", "needs", "brief", "prefs", "setup"):
+        for view in ("feed", "needs", "brief", "prefs", "setup", "waiting"):
             assert (await ht.home_read(view))["ok"], view
         assert (await ht.home_read("find", words="rent"))["ok"]
         assert (await ht.home_card(CARD_ID, "dismiss"))["ok"]
@@ -388,6 +421,7 @@ async def test_with_no_verified_member_nothing_is_sent(gw: Gateway, cards: Cards
                                                        over: dict[str, Any]) -> None:
     with _run(**over):
         assert (await ht.home_read("feed"))["message"] == ht.NO_MEMBER
+        assert (await ht.home_read("waiting"))["message"] == ht.NO_MEMBER
         assert (await ht.home_card(CARD_ID, "dismiss"))["message"] == ht.NO_MEMBER
         assert (await ht.home_test_push())["message"] == ht.NO_MEMBER
     assert gw.calls == [] and cards.shown == []
@@ -396,7 +430,7 @@ async def test_with_no_verified_member_nothing_is_sent(gw: Gateway, cards: Cards
 def _home_calls() -> list[tuple[str, Any]]:
     """One call of each Home tool, the reads by each view."""
     return [
-        *[(f"home_read:{v}", lambda v=v: ht.home_read(v)) for v in ("feed", "needs", "brief", "prefs", "setup")],
+        *[(f"home_read:{v}", lambda v=v: ht.home_read(v)) for v in ("feed", "needs", "brief", "prefs", "setup", "waiting")],
         ("home_read:find", lambda: ht.home_read("find", words="rent")),
         ("home_card", lambda: ht.home_card(CARD_ID, "dismiss")),
         ("home_prefs", lambda: ht.home_prefs("mutes", '["overdue"]')),
@@ -716,6 +750,139 @@ async def test_the_setup_view_is_dark_without_its_own_flag(gw: Gateway, monkeypa
             assert (await ht.home_read("setup"))["ok"]
     finally:
         db.release_tenant(token)
+
+
+# -- home_read waiting (AP-10b, waiting_on_me.md §8) -----------------------------------------
+
+
+def _block_rows(got: dict[str, Any]) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in got["block"].splitlines() if line.startswith("{")]
+
+
+async def test_the_waiting_read_sends_one_get_and_frames_each_row(gw: Gateway,
+                                                                  cards: Cards) -> None:
+    """Items 1 and 5. Mutation: read ``/shell/waiting/count`` too -> red. Mutation:
+    sort the rows again -> red. Mutation: drop ``_decision_id`` -> red."""
+    gw.waiting = _waits(_wait("person_ask", DECISION_ID), _wait("chat_ask", "th-1"),
+                        _wait("decision", "d-2", since=None))
+    with _run():
+        got = await ht.home_read("waiting")
+    assert gw.handlers() == ["shell_waiting"] and cards.shown == []
+    assert gw.calls[0]["path"] == "/shell/waiting" and gw.calls[0]["query"] == {}
+    assert got["ok"] and got["count"] == got["total"] == 3 and got["more"] is False
+    rows = _block_rows(got)
+    assert [r["id"] for r in rows] == [f"person_ask:{DECISION_ID}", "chat_ask:th-1",
+                                       "decision:d-2"]
+    assert set(rows[1]) == {"id", "kind", "title", "waiter", "since", "href"}
+    assert [r.get("decision_id") for r in rows] == [DECISION_ID, None, "d-2"]
+    assert "answer_decision" in got["note"]
+    assert PLANTED in got["block"] and PLANTED not in _outside_block(got)
+    assert got["state"] == "" and got["failed_sources"] == got["capped"] == []
+
+
+async def test_a_failed_source_never_reads_as_nothing_waits(gw: Gateway) -> None:
+    """Item 2. Mutation: read any state as sound -> red."""
+    gw.waiting = _waits(chat_ask="failed", held_write="absent")
+    with _run():
+        got = await ht.home_read("waiting")
+        gw.waiting = _waits(decision="late")
+        odd = await ht.home_read("waiting")
+    assert got["ok"] and got["count"] == 0 and got["failed_sources"] == ["chat_ask"]
+    assert got["state"] == ht.WAITS_FAILED.format(kinds="questions of agents in a chat")
+    assert ht.WAITS_NONE not in got["state"]
+    assert odd["failed_sources"] == ["decision"] and ht.WAITS_NONE not in odd["state"]
+
+
+async def test_an_absent_source_is_not_a_failure(gw: Gateway) -> None:
+    """Item 2. Mutation: count ``absent`` as failed -> red."""
+    gw.waiting = _waits(held_write="absent", app_request="absent")
+    with _run():
+        got = await ht.home_read("waiting")
+    assert got["failed_sources"] == [] and got["state"] == ht.WAITS_NONE
+
+
+async def test_a_capped_source_and_a_total_past_the_rows_say_so(gw: Gateway) -> None:
+    """Item 2. Mutation: drop ``capped`` from the state -> red. Mutation: drop
+    ``beyond`` -> red."""
+    gw.waiting = _waits(_wait("app_request", "r-1"), capped=("app_request", "person_ask"),
+                        extra=4)
+    with _run():
+        got = await ht.home_read("waiting")
+        gw.waiting = _waits(capped=("person_ask",))
+        none = await ht.home_read("waiting")
+    assert got["state"] == ht.WAITS_CAPPED.format(kinds="app requests, questions from members")
+    assert got["total"] == 5 and got["more"] is True and "5 waits exist in all" in got["page"]
+    # A cut can hide each row, so zero rows with a cut is not "nothing waits".
+    assert none["count"] == 0 and ht.WAITS_NONE not in none["state"]
+
+
+async def test_the_waiting_read_pages(gw: Gateway) -> None:
+    gw.waiting = _waits(*[_wait("decision", f"d-{i}") for i in range(30)])
+    with _run():
+        first = await ht.home_read("waiting")
+        rest = await ht.home_read("waiting", offset=20)
+        big = await ht.home_read("waiting", limit=500)
+    assert first["shown"] == 20 and first["total"] == 30 and "offset=20" in first["page"]
+    assert rest["shown"] == 10 and rest["more"] is False
+    assert big["shown"] == 30
+
+
+async def test_with_waits_off_the_read_says_one_sentence(gw: Gateway, monkeypatch) -> None:
+    """Item 3. The real route answers 404 while ``WAITING_ORGS`` is empty."""
+    monkeypatch.setattr(get_settings(), "waiting_orgs", "", raising=False)
+    with _run():
+        got = await ht.home_read("waiting")
+    assert gw.calls[0]["status"] == 404 and len(gw.calls) == 1
+    assert got == {"ok": False, "message": "Waits are not on for your organization.",
+                   "status": 404}
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"items": [], "sources": {}, "totals": {}, "capped": []},
+    {"items": None, "sources": {"decision": "ok"}, "totals": {}, "capped": []},
+])
+async def test_an_answer_of_the_wrong_shape_is_a_failure(gw: Gateway, monkeypatch,
+                                                         answer: dict[str, Any]) -> None:
+    monkeypatch.setattr(ht, "_send", _async((200, answer)))
+    with _run():
+        got = await ht.home_read("waiting")
+    assert got == {"ok": False, "message": ht.WAITS_NOT_READ}
+
+
+def test_the_kinds_of_the_view_are_the_kinds_of_the_route() -> None:
+    from gateway.routes.shell import needs, waiting
+
+    assert set(ht.WAIT_SOURCES) == set(waiting.KINDS) == set(WAIT_KINDS)
+    assert needs.PER_APP * len(waiting.KINDS) == ht.WAITING_ROUTE_MAX
+
+
+async def test_the_waiting_view_is_dark_without_its_own_flag(gw: Gateway, monkeypatch) -> None:
+    """Item 7. ``WAITING_ORGS`` and ``HOME_TOOLS_ORGS`` are on, and the view is still
+    refused. Mutation: drop ``waiting_view_on`` from ``_open_views`` -> red."""
+    monkeypatch.setattr(get_settings(), "home_tools_orgs", "*", raising=False)
+    for value in ("", "another-org"):
+        monkeypatch.setattr(get_settings(), "waiting_chat_orgs", value, raising=False)
+        with _run():
+            got = await ht.home_read("waiting")
+        assert got["ok"] is False and "waiting" not in got["message"]
+        assert "setup" in got["message"]
+    assert gw.calls == []
+    monkeypatch.setattr(get_settings(), "waiting_chat_orgs", ORG, raising=False)
+    token = db.bind_tenant(ORG)
+    try:
+        with _run():
+            assert (await ht.home_read("waiting"))["ok"]
+    finally:
+        db.release_tenant(token)
+
+
+def test_the_waiting_flag_moves_no_tool(monkeypatch) -> None:
+    """Item 7. The view adds no tool: the build is the same with the flag off and on."""
+    names = []
+    for value in ("", "*"):
+        monkeypatch.setattr(get_settings(), "waiting_chat_orgs", value, raising=False)
+        names.append(_names(monkeypatch, "*", ORG))
+    assert names[0] == names[1] and len(ht.HOME_TOOLS) == 5
 
 
 #: A send of the invite: the workbench route, its mail, or a POST to the exact
@@ -1084,7 +1251,7 @@ def test_the_reader_of_the_flag(monkeypatch, orgs: str, org: Any, want: bool) ->
 # -- home-parity --------------------------------------------------------------------------------
 
 
-#: The 10 rows that a Home tool pays, and the tool of each.
+#: The 12 rows that a Home tool pays, and the tool of each.
 PAID = {
     "GET /api/shell/feed": "home_read",
     "GET /api/shell/needs": "home_read",
@@ -1092,6 +1259,9 @@ PAID = {
     "GET /api/shell/feed/prefs": "home_read",
     "GET /api/brief/today": "home_read",
     "GET /api/shell/setup": "home_read",
+    "GET /api/shell/waiting": "home_read",
+    # AP-10b: the answer of the list holds the total, so the count row names the list route.
+    "GET /api/shell/waiting/count": ("home_read", "GET /shell/waiting"),
     "POST /api/shell/feed/state": "home_card",
     "PUT /api/shell/feed/prefs": "home_prefs",
     "PUT /api/shell/layout": "home_layout",
@@ -1109,9 +1279,6 @@ DEVICE_ROWS = (
     "GET /api/push/public-key", "POST /api/push/subscriptions",
     "POST /api/push/subscriptions/status", "DELETE /api/push/subscriptions",
 )
-#: WS-AP AP-2a: the two reads of /waiting. The chat tool ``my_waits`` of AP-10
-#: (task 1860) pays both.
-WAIT_FOR_AP10 = ("GET /api/shell/waiting", "GET /api/shell/waiting/count")
 #: STU-MAPS MAPS-2 slice A (task 6250): the road route of a screen. The chat
 #: route tool `map_route` of MAPS-2b (task 6297) paid it: it is a COVERED row.
 PAID_BY_MAPS_2B = {"POST /api/maps/route": ("map_route", "POST /maps/route"),
@@ -1126,12 +1293,12 @@ def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
     for key, tool in PAID_BY_MAPS_2B.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     shell_debt = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "shell"]
-    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10)), shell_debt
-    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10):
+    assert sorted(shell_debt) == sorted(WAIT_FOR_OWNER), shell_debt
+    for key in WAIT_FOR_OWNER:
         assert cp.DEBT[key] == "P-7" and key not in cp.EXEMPT, key
     for key in DEVICE_ROWS:
         assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
-    assert cp.DEBT_CEILING["shell"] == 5
+    assert cp.DEBT_CEILING["shell"] == 3
     assert "packages/acb_skills/acb_skills/home_tools.py" in cp.TOOL_SOURCES
 
 
@@ -1203,7 +1370,7 @@ def real_mark(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Redis]:
 _REAL_MUST_SHOW = egress.write_must_show_card
 
 
-@pytest.mark.parametrize("view", ["needs", "feed", "brief", "find"])
+@pytest.mark.parametrize("view", ["needs", "feed", "brief", "find", "waiting"])
 async def test_a_read_that_shows_rows_marks_the_chat(gw: Gateway, cards: Cards,
                                                      real_mark: _Redis, view: str) -> None:
     """P0 of the review. A needs row holds the subject of an outside mail. After
@@ -1247,7 +1414,9 @@ async def test_after_a_needs_read_a_setting_asks_first(gw: Gateway, cards: Cards
 async def test_a_read_that_shows_nothing_marks_nothing(gw: Gateway, real_mark: _Redis) -> None:
     gw.cards = []
     gw.needs_rows = 0
+    gw.waiting = _waits()
     with _run():
+        assert (await ht.home_read("waiting"))["count"] == 0
         assert (await ht.home_read("feed"))["count"] == 0
         assert (await ht.home_read("needs"))["count"] == 0
         assert await egress.write_must_show_card() is False

@@ -3400,6 +3400,14 @@ an explicit org entry opens an org. The one reader is
 `gateway.studio.packages_store.tool_share_open`. A reload applies a change.
 The flip is OWNER-ONLY (gate SBX-G7).
 
+`WAITING_CHAT_ORGS` lets `home_read` serve the view `waiting` in the chat of each
+listed org (`waiting_on_me.md` §8, AP-10b, task 2227). The view reads what waits
+on the member, and it writes nothing. `*` lists every org, and the default is
+empty. It also needs `HOME_TOOLS_ORGS`. The route needs `WAITING_ORGS`, and
+without it the view says that waits are not on. Its one reader is
+`acb_skills.home_tools.waiting_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The

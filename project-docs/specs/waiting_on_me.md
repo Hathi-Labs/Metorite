@@ -1,6 +1,6 @@
 # Waiting — one list of what waits on you, and of what you wait on (WS-AP)
 
-**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-12-24 · **Owner:** vjvarada
+**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-12-29 · **Owner:** vjvarada
 
 **Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default). **AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
 
@@ -12,7 +12,9 @@
 
 **AP-9c MERGED 2026-12-01, dark** (task 4658, `69f9dea900`, PR 3270). The owner named four P1 faults before the flip of `DECISIONS_ORGS`, and this slice fixes them. They are the empty reply, the choices of the chat card, the date of the person asked, and the focus of the form. No server change and no migration.
 
-**AP-10a MERGED, dark** (task 4371, `547a2c2f1`, PR 1940, beside AP-9a). PR 1944 is closed as replaced. Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`. AP-10b (task 2227: `my_waits` and `answer_wait`) is not built.
+**AP-10a MERGED, dark** (task 4371, `547a2c2f1`, PR 1940, beside AP-9a). PR 1944 is closed as replaced. Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`.
+
+**AP-10b BUILT 2026-12-29, dark** (task 2227): the view `waiting` of `home_read`, behind `WAITING_CHAT_ORGS` (empty by default). It also needs `HOME_TOOLS_ORGS` and `WAITING_ORGS`. The tool `answer_wait` is dropped.
 
 **AP-9d BUILT 2026-12-01, dark** (task 4690, branch `ap9d-mt-5b99513c`). The chat tool `answer_decision` sends the words of a reply to a person ask. A 422 of the route now shows the text of the server. `DECISIONS_ORGS` must hold the org. A person ask also needs `WAITING_ORGS` (§7.2).
 
@@ -422,7 +424,7 @@ Task card (side panel)                     Board card
 
 ### 5.6 The chat
 
-Every act on the page works in the chat (chat-first parity). AP-10a holds the tools to ask and to withdraw. AP-10b holds the tools to read the page and to answer.
+Every act on the page works in the chat (chat-first parity). AP-10a holds the tools to ask and to withdraw. AP-10b holds the read of the page. `answer_decision` answers a decision and a person ask.
 
 ```text
 You:   what's waiting on me?
@@ -477,7 +479,7 @@ Then, on the recommendation below: "go ahead with your recomendation". This is A
 - **The page `/waiting` (AP-2).** "For you" draws the three groups. "Near you" (§4.5) stays under them, with no count.
 - **My Day (AP-3).** "Needs you" keeps the top 5 rows of the Now and Clean-up groups. AP-3 reads the seam, so it needs no change of its own.
 - **The sidebar count (AP-2).** The count of "For you", as AP-17 counts it.
-- **The chat (AP-10).** `my_waits` lists the three new kinds. Resume and Close the run already work in the chat, through the class A read `needs_attention` and the routes of `external_agent_access.md` §12.7.
+- **The chat (AP-10).** The view `waiting` of `home_read` lists the three new kinds, when the seam serves them. Resume and Close the run already work in the chat, through the class A read `needs_attention` and the routes of `external_agent_access.md` §12.7.
 
 **Until AP-17 is built.** AP-2a draws the rows of the group "Now" only: the kinds of AP-1a and AP-1c, and the member's own agent questions. It draws no group heading, because the seam sends no `group` field. Its sidebar count is the count of the server, with no rule of its own. The page reads "For you" from the seam, so AP-17 adds the groups with no second list.
 
@@ -566,7 +568,11 @@ Most asks start as a comment today: "@Priya can you confirm supplier X?" AP-11 a
 
 ### 6.7 The chat
 
-`ask_person` and `withdraw_ask` are built (AP-10a). AP-10b holds `my_waits` and `answer_wait`, which are not built. The ask shows a card before it sends. The card shows the addressee, the question, each choice, the due date and the task. It says that only the addressee reads the question now, and that other readers of the task see the wait. When the addressee answers, the question and the answer go on the task as a comment. This is AP-Q5 as the owner answered it on 2026-11-29 (§13). A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
+`ask_person` and `withdraw_ask` are built (AP-10a). The ask shows a card before it sends. The card shows the addressee, the question, each choice, the due date and the task. It says that only the addressee reads the question now, and that other readers of the task see the wait. When the addressee answers, the question and the answer go on the task as a comment. This is AP-Q5 as the owner answered it on 2026-11-29 (§13). A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
+
+`home_read` with the view `waiting` reads "For you" (AP-10b, `my_waits`). It sends one `GET /shell/waiting` as the member of the run. Each row of the kind `decision` or `person_ask` names its decision id. A kind that failed or was cut is named in the answer. The view writes nothing, and it is dark behind `WAITING_CHAT_ORGS`. No tool `answer_wait` exists.
+
+**The limit.** A `chat_ask` row has a fixed title and names no record. So the assistant can match an open item to a record only for the kinds `decision` and `person_ask`.
 
 The addressee answers in the chat with `answer_decision`. For the key `reply`, the argument `reply` holds the words. The card shows them before they go (AP-9d).
 
@@ -679,7 +685,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-9c** | 4658 | The four P1 faults of the AP-9a review, before the flag flip | (1) A reply to a person ask labels its box "Your reply", and Send stays off while the box is empty. A 422 of the answer shows the server's own text. (2) The chat card of `ask_person` draws each choice on its own line. Only a list of the `words` kind stacks. (3) The person asked reads "By <day>" from `due_at`, which the read already sends to the decider. (4) The form takes the focus in "Who", and Cancel and Send give it back to the opener (§5.3). Fences: `app/projects/lib/waitFaults.test.ts` and `components/cardFieldLines.test.ts`. UI gate. **Built, dark** | STANDARD |
 | **AP-9d** | 4690 | The words of a reply in the chat: `answer_decision(decision_id, answer_key, reply?)` | For the key `reply` of a person ask, the tool sends the words of `reply` as `reason`. The card shows them as one fenced line, the same text that goes on the wire. A reply with no words, or with more than 500 characters, gets a refusal before any card, and the tool writes nothing. Words with another key get a refusal before any card. Another key sends no `reason`. A 422 of the route shows the text of the server, not a guess. The manifest maps `reason` to `answer_decision.reply`. Fence: `tests/unit/test_decisions_tool.py`. **BUILT 2026-12-01, dark** | HIGH (agent write tools) |
 | **AP-10a** | 4371 | The chat tools `ask_person` and `withdraw_ask` | `ask_person(task_id, addressee, question, choices?, due_at?)` refuses a run with no person present before any read and before the card. An addressee with no "@" gives a refusal before any read, and the refusal names `people_for`. It raises one card that shows the addressee, the question, each choice, the due date and the task. The card says that only the addressee reads the question now, that other readers of the task see the wait, and that an answer goes on the task as a comment. A cancel writes nothing. A confirm posts one ask, and the body holds no author. Each refusal of §7.2 guards 2 to 5 gives one sentence and no number. `withdraw_ask(task_id, ask_id?)` reads the asks of the task. With no `ask_id` it takes the only open ask, or it lists them. It shows a card with the task and the addressee, which says that nothing goes on the task, and removes an open ask of the caller. Another member's ask or a closed ask gives a refusal and no change. With either flag off, both tools say that waits are off and write nothing. Both tools sit in the new pack `projects-waiting`, which follows `projects`, because the reminders pack was at its budget. A held chat does not hold them. The new-chat-tool fence set passes, and the Projects debt and its ceiling in `chat_parity.py` read 7, the P-0 baseline. The OA-8e work set measures `projects-waiting` with the turn `pm_ask` (task 4383). The member names a person and a task, and no word of the pack, so the model loads the pack. The fake work gateway serves the three routes that the two tools call. No measured turn withdraws an ask, so a test calls both tools against the fake. Fence: `tests/unit/test_one_assistant_measure_oa8e.py`. AGENT-SAFE. **Merged, dark** (PR 1940. PR 1944 is closed as replaced) | HIGH (agent write tools) |
-| **AP-10b** | 2227 | The chat tools `my_waits` and `answer_wait` | **Not built.** AP-1c adds the `person_ask` kind to `GET /shell/waiting`, for the addressee only. `answer_wait` would duplicate `answer_decision`, which already answers a person ask. Check first that `my_decisions` lists a person ask with its `not_me` and `reply` options | STANDARD |
+| **AP-10b** | 2227 | `my_waits`, as the view `waiting` of `home_read`. `answer_wait` is dropped: `answer_decision` answers a decision and a person ask, and AP-6 owns the rest | Done when: (1) The view sends one `GET /shell/waiting` as the run's member. It gives id, kind, title, waiter, since and href, oldest first, framed as untrusted. (2) A failed source reads failed, never "nothing waits". A capped source says so. An absent source is not a failure. (3) A 404 gives one sentence: waits are not on. (4) A shared room or an unverified member sends no request. (5) A `person_ask` row names its decision id for `answer_decision`. (6) Two members and two orgs each read only their own rows (R8). (7) The new flag off: the view is refused, and the tool count does not move. (8) The two `/api/shell/waiting` rows move from DEBT to COVERED. (9) `GET /projects/decisions` as the addressee returns the ask with `reply` and `not_me` (R8), and `my_decisions` shows the ask id and both keys. The flag is `WAITING_CHAT_ORGS`. Fences: `test_home_tools.py`, `test_waiting_seam_r8.py`, `test_person_asks_r8.py` and `test_decisions_tool.py`. **BUILT 2026-12-29, dark** | STANDARD. AGENT-SAFE |
 | **AP-11** | 1861 | "Wait for Priya's reply" in the comment box | One Send writes the comment and the ask. A reply from Priya in the thread answers it | STANDARD |
 | **AP-12** | 1862 | The Team lens of §4.3 | R8 tests hold V7 and V6. The lens has no answer control. A reader without the right gets 403 | HIGH (visibility) |
 | **AP-13** | 1863 | A hand-off to a member can also send an ask "Tell me when it is done" | The delegate form shows the choice and the line "Priya will see that you wait". The ask closes when the task closes | STANDARD |
@@ -826,7 +832,7 @@ A run that SKIPS the R8 suites proves nothing (843 tests skip with no database).
 | Search provider | None. ⌘K finds the task |
 | Needs | The kinds of §3.2 that fill "For you". They come from the read seam of §7.3, which does not register in `needs.REGISTRY`. AP-3 decides how My Day reads them |
 | Home cards | My Day "Needs you", altitude `me` |
-| Agent | Mira, through the AP-10a tools (ask and withdraw). The AP-10b tools are not built |
+| Agent | Mira, through the AP-10a tools (ask and withdraw) and the view `waiting` of `home_read` (AP-10b, dark) |
 
 No palette, bell, assistant rail or ⌘K listener of its own.
 
@@ -889,3 +895,4 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-12-05 — AP-16 ask-for built (task 5270, owner ask). On production, 123 of 477 questions in 5 days named nobody. The `ask_on_task` text now says to name the decider, and a question with no `for` gets an audience line in its answer. The kit core says it once. The "Send to me" act moved to task 5284.
 - 2026-12-05 — AP-16 "Send to me" built (task 5284, owner answers `9be4c03b` and `d645ffb5`). A person takes a question with no decider. Migration 640 adds the activity type `addressed`. The newest `addressed` row decides whom the question is for.
 - 2026-12-24 — AP-BUG-4 specified (task 6720) after an audit of `action_broker/broker.py` at `d0217251d6`. §8 holds F1 to F9 and the rules. The rows that are stuck in `approved` stay as they are. Built the same day: the claim, the two catches and the guarded final status in `approve`.
+- 2026-12-29 — AP-10b built (task 2227), after an independent audit. `my_waits` is the view `waiting` of `home_read`, because `home_read` already reads the shell routes as the member. `answer_wait` is dropped. §6.7 and the row of §8 hold the contract. Flag `WAITING_CHAT_ORGS`, default empty.

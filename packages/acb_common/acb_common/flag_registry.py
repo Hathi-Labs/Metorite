@@ -4154,6 +4154,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agent_map_wait_share_r8.py.
     wait_share_orgs: str = ""
 
+    # ── What waits on you, in the chat (WS-AP AP-10b, task 2227) ────────────
+    #
+    # `waiting_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `waiting`, or `*` for each one. The view reads `GET /shell/waiting` as
+    # the member and writes nothing. It also needs `home_tools_orgs`, and the
+    # route needs `waiting_orgs`. Empty means off. The one reader is
+    # `acb_skills.home_tools.waiting_view_on`, and it fails closed. A SIGHUP
+    # applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    waiting_chat_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4424,6 +4436,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     triage_verdict_orgs
     usage_presence_orgs
     user_tool_share_orgs
+    waiting_chat_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
