@@ -123,3 +123,5 @@ def test_the_close_of_the_chat_hint_is_not_a_question() -> None:
     assert "chat_first_message_at" not in sql and "shell_prefs" not in sql
     assert "chat_message" in sql and "member_typed IS NOT FALSE" in sql
     assert "content" not in sql and "m.body" not in sql
+    # A tapped example counts, and the words of another person never do.
+    assert '"example_ask"' in sql and '"forwarded"' in sql

@@ -103,7 +103,8 @@ def _w_project(db, org, email):
 
 
 def _chat(db, org: str, owner: str, *, author: str, role: str = "user",
-          typed: bool | None = True, participant: str | None = None) -> None:
+          typed: bool | None = True, participant: str | None = None,
+          marks: tuple[str, ...] | None = ()) -> None:
     """One chat of *owner* with one row. Only a count of it is ever read."""
     sid = f"ob-{uuid.uuid4().hex}"
     with db.admin_engine.begin() as c:
@@ -117,8 +118,10 @@ def _chat(db, org: str, owner: str, *, author: str, role: str = "user",
                 {"s": sid, "p": participant, "o": org})
         c.execute(text(
             "INSERT INTO chat_message (id, session_id, role, author_email, member_typed, "
-            "organization_id, timestamp_ms) VALUES (:i, :s, :r, :a, :t, CAST(:o AS uuid), 1)"),
-            {"i": uuid.uuid4().hex, "s": sid, "r": role, "a": author, "t": typed, "o": org})
+            "organization_id, timestamp_ms, custom_events) "
+            "VALUES (:i, :s, :r, :a, :t, CAST(:o AS uuid), 1, CAST(:e AS jsonb))"),
+            {"i": uuid.uuid4().hex, "s": sid, "r": role, "a": author, "t": typed, "o": org,
+             "e": json.dumps([{"name": m, "value": {}} for m in marks])})
 
 
 def _w_chat(db, org, email):
@@ -336,6 +339,14 @@ async def test_closing_the_chat_hint_does_not_finish_ask_assistant(db_ns) -> Non
         ({"typed": False}, "open"),  # a tapped chip, a card act
         ({"role": "assistant"}, "open"),  # the hello and the brief
         ({"other_author": True}, "open"),  # another member wrote in my room
+        ({"typed": False, "marks": ("example_ask",)}, "done"),  # a tapped example
+        ({"typed": False, "marks": ("steered", "example_ask")}, "done"),  # beside a mark
+        ({"typed": False, "marks": ("edited",)}, "done"),  # the member wrote it again
+        ({"typed": False, "marks": ("card_answer",)}, "open"),  # a card answer
+        ({"typed": None, "marks": ("forwarded",)}, "open"),  # the words of another person
+        ({"typed": None, "marks": ("forwarded", "edited")}, "open"),
+        ({"role": "assistant", "marks": ("example_ask",)}, "open"),
+        ({"other_author": True, "typed": False, "marks": ("example_ask",)}, "open"),
     ],
 )
 async def test_only_a_question_of_the_member_finishes_ask_assistant(db_ns, row, status) -> None:
@@ -348,6 +359,33 @@ async def test_only_a_question_of_the_member_finishes_ask_assistant(db_ns, row, 
     async with tenant_engine_scope(_app_dsn(db)):
         got = await _status(org, email)
     assert got["ask_assistant"]["status"] == status
+
+
+def test_the_question_read_is_bounded_by_an_index(db_ns) -> None:
+    """EXPLAIN: no node reads the whole of ``chat_message``. The marks sit in a
+    filter on the rows that an index already found."""
+    from gateway.setup_status import REGISTRY
+
+    sql = next(s for s in REGISTRY if s.id == "ask_assistant").done_sql
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _chat(db, org, email, author=email)
+    with db.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+        c.execute(text("SET LOCAL enable_seqscan = off"))
+        [[plan]] = c.execute(text(f"EXPLAIN (FORMAT JSON) {sql}"), {"m": email}).all()
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", []):
+            yield from nodes(child)
+
+    reads = [n for n in nodes(plan[0]["Plan"]) if n.get("Relation Name") == "chat_message"
+             or "chat_message" in str(n.get("Index Name", ""))]
+    assert reads
+    assert all(n["Node Type"] != "Seq Scan" for n in reads), reads
+    assert any(n.get("Index Cond") for n in reads), reads
 
 
 async def test_a_question_in_a_shared_chat_counts_for_the_one_who_asked(db_ns) -> None:

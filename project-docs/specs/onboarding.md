@@ -95,7 +95,7 @@ it:
 | `invite_team` | Invite your team | Addresses on the card, then Send (OB-1c) | The org has a member other than the founder, invited or active |
 | `connect_email` | Connect your email | Opens the email connect flow (`email/components/ConnectChoices.tsx`) | The member has one row or more in `email_accounts` |
 | `first_project` | Start your first project | Opens the new project form. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
-| `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | The member typed one question in a chat (task 7135) |
+| `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | The member asked one question in a chat: typed, edited, or a tapped example (task 7135) |
 
 Under "More steps", for an admin:
 
@@ -137,6 +137,12 @@ the open setup items" of `personalization.md` §12.5. It is not a second card.
 - A link lands on the control of its step, not only on its page.
 - "Choose" brings "Connect your work" into view and gives it the focus.
 - After a clean invite send, one toast says "Added to your team."
+- **An example question counts.** A tap on a pill of the empty chat, a first
+  ask of My Day, a start pill of the Ask field or the question of the hello
+  finishes `ask_assistant`. The row carries the mark `example_ask` in
+  `custom_events`, and `member_typed` stays false.
+- **What does not count:** the interview, a card answer, a choice in a reply,
+  Continue, a brief, a turn of another member and a forwarded message.
 
 **When it shows.** It shows while one step or more is open and the member has
 not hidden it. When the last step is done, it says "You're set up" once, and

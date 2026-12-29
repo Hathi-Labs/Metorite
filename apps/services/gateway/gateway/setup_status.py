@@ -79,12 +79,19 @@ _MY_SETTINGS = (
 )
 
 
-#: "Done when" of ``ask_assistant`` (task 7135): a question that the member
-#: typed, in a chat that the member owns or joined. "A question" has the rule of
-#: the Usage tab (``routes/admin/usage.py`` ``QUESTIONS_SQL``): a ``user`` row of
-#: the member, and ``member_typed`` is not FALSE, so a tapped chip or a card act
-#: does not count. A tapped example ask is a tap too. It reads a count and a
-#: time, never the text. The close of the chat hint writes
+#: "Done when" of ``ask_assistant`` (task 7135): a question of the member, in a
+#: chat that the member owns or joined. Three rows of the member count:
+#:
+#: - ``member_typed`` is not FALSE: typed in the app, in WhatsApp, or a row from
+#:   before the mark (the rule of the Usage tab, ``routes/admin/usage.py``);
+#: - the mark ``example_ask``: the member tapped an example question
+#:   (``lib/exampleAsk.ts``), which is never typed;
+#: - the mark ``edited``: the member wrote the question again. The edit takes the
+#:   place of the first row, so without this the step would open again.
+#:
+#: A forwarded WhatsApp message holds the words of another person, so it never
+#: counts. A choice in a reply, a card act and Continue do not count. The read
+#: takes a count and a time, never the text. The close of the chat hint writes
 #: ``chat_first_message_at``, so that stamp is NOT this fact. The bound tenant
 #: bounds the read, as in the Usage tab.
 _ASKED_SQL = (
@@ -95,7 +102,11 @@ _ASKED_SQL = (
     f"WHERE s.organization_id = {_BOUND_ORG} AND lower(s.user_id) = lower(:m) "
     "UNION SELECT p.session_id FROM chat_session_participant p "
     f"WHERE p.organization_id = {_BOUND_ORG} AND lower(p.subject) = lower(:m)) "
-    "AND m.role = 'user' AND m.member_typed IS NOT FALSE "
+    "AND m.role = 'user' AND (m.member_typed IS NOT FALSE "
+    """OR m.custom_events @> CAST('[{"name": "example_ask"}]' AS jsonb) """
+    """OR m.custom_events @> CAST('[{"name": "edited"}]' AS jsonb)) """
+    "AND NOT COALESCE(m.custom_events, CAST('[]' AS jsonb)) "
+    """@> CAST('[{"name": "forwarded"}]' AS jsonb) """
     "AND lower(m.author_email) = lower(:m)"
 )
 

@@ -775,7 +775,7 @@ describe("the source keeps the flag's two sides apart", () => {
     // The typed words of the field keep the typed mark (WS-63 D-PZ-37).
     const chat = read("components/AgentChat.tsx");
     expect(chat).toContain(
-      "const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : { onKept });",
+      "const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept });",
     );
     expect(chat).toMatch(
       /if \(!sent\) \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, askTyped\);\s*setInput\(\(prev\) => mergeCappedText\(prev, autoSend\.text\)\);\s*\}/,
@@ -1191,16 +1191,16 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
     expect(src).toMatch(/starterPills\(\{\s*chatFirst: starterFeedWanted,\s*cards: starterFeedCards,/);
     // The empty state draws the rule's answer. Task 4419 removed the "Follow up" pills,
     // so two starter blocks remain: the empty chat and the day's brief.
-    expect(src).toMatch(/<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}\s*\/>/);
+    expect(src).toMatch(/<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleExample\}\s*\/>/);
     expect(src).not.toMatch(/smartSuggestions/);
     expect((src.match(/<SuggestionPills\b/g) ?? []).length).toBe(2);
   });
 
   it("the pills show under a phone chat that holds only the brief, and the gray line gives way (CF-4b)", () => {
     const src = chat();
-    // A tap goes through the SAME call as the old starter pills: `handleChoice`, with the message.
+    // A tap goes through the SAME call as the old starter pills, with the message and the example mark (task 7135).
     expect(src).toMatch(
-      /\{briefOnly && starterFeedWanted && !isLoading && \(\s*<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}/,
+      /\{briefOnly && starterFeedWanted && !isLoading && \(\s*<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleExample\}/,
     );
     // Task 4419: the "Follow up" pills are gone. The suggestion request skips the brief-only chat,
     // and the gray line shows the first starter there (`starting`).

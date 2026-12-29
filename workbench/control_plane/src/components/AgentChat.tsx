@@ -239,11 +239,13 @@ const HISTORY_LOADER_DELAY_MS = 300;
 // sender changed (a card), else the words go back to the box.
 type HeldSend = {
   text: string;
-  opts: { typed?: boolean; onKept?: () => void; assumeRun?: boolean };
+  opts: { typed?: boolean; example?: boolean; onKept?: () => void; assumeRun?: boolean };
   undo?: () => void;
 };
 /** The mark of a button or card send: hold it while the history loads. */
 const HOLD_WORDS = { hold: {} };
+/** The same hold, for a tap on an example question (`lib/exampleAsk.ts`). */
+const HOLD_EXAMPLE = { hold: {}, example: true };
 const heldBack = (undo?: () => void) => ({ hold: { undo } });
 /**
  * CF-8: on a phone the context ring joins the composer from this share of
@@ -437,7 +439,7 @@ interface AgentChatProps {
    * refused the send and the words wait in the composer. A steer that the
    * server refuses later calls it again with `kept` (STU-B2c-2c).
    */
-  autoSend?: { seq: number; text: string; typed?: boolean; files?: readonly File[] } | null;
+  autoSend?: { seq: number; text: string; typed?: boolean; example?: boolean; files?: readonly File[] } | null;
   onAutoSendConsumed?: (seq: number, outcome: AskOutcome) => void;
   /**
    * D99: the one assistant's name, "Metorite". The member talks to one
@@ -2384,7 +2386,7 @@ export default function AgentChat({
     // `opts.hold` (HRD-17c): a button or a card passes it. While the history
     // loads, the words wait in memory and go out after the load, once. The
     // typed box and the chat bar never pass it (they keep their words).
-    (text: string, opts?: { typed?: boolean; onKept?: () => void; hold?: { undo?: () => void }; assumeRun?: boolean }): boolean => {
+    (text: string, opts?: { typed?: boolean; example?: boolean; onKept?: () => void; hold?: { undo?: () => void }; assumeRun?: boolean }): boolean => {
       const trimmed = text.trim();
       // Guard ALL senders (suggestion pills, MCQ choices, HITL card submits,
       // the email "Fix" flow) — not just the textarea form — against sending
@@ -2397,7 +2399,7 @@ export default function AgentChat({
         if (!opts?.hold) return false;
         holdRef.current?.hold({
           text: trimmed,
-          opts: { typed: opts.typed, onKept: opts.onKept },
+          opts: { typed: opts.typed, example: opts.example, onKept: opts.onKept },
           undo: opts.hold.undo,
         });
         return true;
@@ -2409,15 +2411,16 @@ export default function AgentChat({
         ? sendRoute({ runActive: true, mode: effectiveRuntime })
         : sendRoute({ runActive: isRunActive, mode: effectiveRuntime });
       const typed = opts?.typed === true;
+      const example = opts?.example === true;
       if (route === "send") {
-        void (typed ? sendMessage(trimmed, { typed: true }) : sendMessage(trimmed));
+        void (typed ? sendMessage(trimmed, { typed: true }) : example ? sendMessage(trimmed, { example: true }) : sendMessage(trimmed));
         return true;
       }
       if (route === "unsupported") {
         setComposerNotice(STEER_UNSUPPORTED);
         return false;
       }
-      void (typed ? steerMessage(trimmed, { typed: true }) : steerMessage(trimmed)).then((out) => {
+      void (typed ? steerMessage(trimmed, { typed: true }) : example ? steerMessage(trimmed, { example: true }) : steerMessage(trimmed)).then((out) => {
         if (out.kind === "refused") giveBack(trimmed, out.notice, typed);
         if (out.kind === "refused") opts?.onKept?.();
       });
@@ -2468,7 +2471,7 @@ export default function AgentChat({
     // "Sent to the chat" only after a send, never while they wait in the box.
     const seq = autoSend.seq;
     const onKept = () => onAutoSendConsumed?.(seq, "kept");
-    const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : { onKept });
+    const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept });
     if (!sent) {
       boxMarkRef.current = filled(boxMarkRef.current, askTyped);
       setInput((prev) => mergeCappedText(prev, autoSend.text));
@@ -2635,6 +2638,15 @@ export default function AgentChat({
   const handleChoice = useCallback(
     (choice: string) => {
       submitText(choice, HOLD_WORDS);
+    },
+    [submitText]
+  );
+
+  /** Send a tapped example question: a starter pill, or the hello's own. It
+   *  finishes the Get started step, and a choice in a reply does not. */
+  const handleExample = useCallback(
+    (question: string) => {
+      submitText(question, HOLD_EXAMPLE);
     },
     [submitText]
   );
@@ -3587,7 +3599,7 @@ export default function AgentChat({
               {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`). */}
               <SuggestionPills
                 suggestions={starters}
-                onPick={handleChoice}
+                onPick={handleExample}
               />
             </div>
           )}
@@ -3643,7 +3655,7 @@ export default function AgentChat({
                   ))}
                 {/* Task 5535 item 5: the folded card stands for its late answer. */}
                 {!foldedCardDrawsTurn(msg.role === "user" ? cardAnswerOf(msg)?.requestId : undefined, foldedCardIds) &&
-                <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
+                <MessageBubble message={msg} sessionId={sessionId} onChoice={isHelloRow(msg.id) ? handleExample : handleChoice}
                   onHitlRespond={handleGenUiHitl}
                   onHitlDecline={handleGenUiDecline}
                   askAnswers={cardAskAnswers}
@@ -3719,7 +3731,7 @@ export default function AgentChat({
           {briefOnly && starterFeedWanted && !isLoading && (
             <SuggestionPills
               suggestions={starters}
-              onPick={handleChoice}
+              onPick={handleExample}
               align="start"
             />
           )}
