@@ -10,6 +10,8 @@
  *
  * Fence: `newChatItems.test.tsx`.
  */
+import type { ChatSession } from "@/lib/sessions";
+
 import type { FeedAnswer, FeedApp, FeedCard } from "./feed";
 
 /** The rows that the list draws, at most. The count says the rest. */
@@ -45,6 +47,17 @@ export function newChatItemsWanted(chat: {
   messageCount: number;
 }): boolean {
   return chat.flagOn && chat.isOrchestrator && !chat.isRoom && !chat.loadingHistory && chat.messageCount === 0;
+}
+
+/**
+ * Whether the chat list says that a chat is a room: another member owns it, or
+ * more than one member is in it. The dock reads no room (`useRoom` is off
+ * there), so it asks this. It costs no request. A chat that the list does not
+ * hold yet is the member's own new chat.
+ */
+export function listedAsRoom(chats: readonly Pick<ChatSession, "id" | "isOwner" | "participantCount" | "visibility">[], id: string): boolean {
+  const chat = chats.find((c) => c.id === id);
+  return !!chat && (chat.isOwner === false || (chat.participantCount ?? 0) > 1 || chat.visibility === "org");
 }
 
 const isQuestion = (card: Pick<FeedCard, "kind">): boolean => card.kind === "agent_asks";

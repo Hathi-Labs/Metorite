@@ -197,7 +197,7 @@ import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missing
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useNewChatItemsOn, useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import NewChatItemsList from "@/lib/shell/NewChatItemsList";
-import { newChatItems, newChatItemsWanted } from "@/lib/shell/newChatItems";
+import { listedAsRoom, newChatItems, newChatItemsWanted } from "@/lib/shell/newChatItems";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
 import { confirmInTrail } from "@/lib/studio/codingTrail";
 import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
@@ -899,12 +899,16 @@ export default function AgentChat({
   const starterFeedWanted =
     chatFirst && isOrchestrator && !loadingHistory && (messages.length === 0 || briefOnly);
   // NDG-1 (`proactive_reach.md` §19.2): the open items of a new chat read the
-  // same feed through the same key, so the two uses cost one request. The
-  // server's flag off, the list never reads the feed. `isRoom` is read below,
-  // at the draw: a room is known later than this line.
+  // same feed through the same key, so the two uses cost one request. With the
+  // server's flag off, the list never reads the feed. The room itself is read
+  // below, at the draw. The dock reads no room, so the chat list answers here.
   const newChatItemsFlag = useNewChatItemsOn();
   const newItemsFeedWanted = newChatItemsWanted({
-    flagOn: newChatItemsFlag, isOrchestrator, isRoom: false, loadingHistory, messageCount: messages.length,
+    flagOn: newChatItemsFlag,
+    isOrchestrator,
+    isRoom: newChatItemsFlag && messages.length === 0 && listedAsRoom(getSessions(), sessionId),
+    loadingHistory,
+    messageCount: messages.length,
   });
   const starterFeed = useCachedResource<FeedAnswer>(
     starterFeedWanted || newItemsFeedWanted ? feedKey() : null,

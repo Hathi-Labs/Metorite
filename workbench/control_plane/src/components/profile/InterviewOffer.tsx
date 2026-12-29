@@ -101,9 +101,11 @@ export function useInterviewOffer({
   /** True in a shared room. */
   isRoom?: boolean;
 }) {
-  const profileOn = useAssistantProfileState();
-  const enabled = profileOn === "on";
-  const wanted = enabled && isOrchestrator && !isRoom && messageCount === 0;
+  // The chat calls this hook in each state. Only an empty chat of the one
+  // assistant asks the profile, so a chat with a message sends no read.
+  const mayDraw = isOrchestrator && !isRoom && messageCount === 0;
+  const profileOn = useAssistantProfileState(mayDraw);
+  const wanted = mayDraw && profileOn === "on";
   const read = useCachedResource<Profile>(wanted ? OFFER_PROFILE_KEY : null, () => fetchProfile());
   const [hidden, setHidden] = useState(() => hiddenThisSession());
   const [busy, setBusy] = useState(false);

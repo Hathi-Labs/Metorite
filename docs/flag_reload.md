@@ -2267,9 +2267,8 @@ reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
 `NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
-(`proactive_reach.md` §19.2, NDG-1). For each listed org, the empty state of a
-new chat shows the count and at most 3 items of the "Needs you" group of My
-Day. It calls no model.
+(`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
+count and at most 3 items of the "Needs you" group of My Day. It calls no model.
 
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.

@@ -47,6 +47,7 @@ import {
   memberWrote,
   moduleRunsAllowed,
   moduleRunsOn,
+  newChatItemsAllowed,
   nudgeShows,
   readShellPrefs,
   saveShellPrefs,
@@ -431,6 +432,33 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", server({ ...NEVER }));
     await readShellPrefs();
     expect(skillOfferAllowed()).toBe(false);
+  });
+
+  it("the read sets the open items switch, and a new member resets it to off (NDG-1)", async () => {
+    vi.stubGlobal("fetch", server({ ...NEVER, new_chat_items: true }));
+    await readShellPrefs();
+    expect(newChatItemsAllowed()).toBe(true);
+    clearAll();
+    expect(newChatItemsAllowed()).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, new_chat_items: true }));
+    await readShellPrefs();
+    vi.stubGlobal("fetch", server({ ...NEVER }));
+    await readShellPrefs();
+    expect(newChatItemsAllowed()).toBe(false);
+  });
+
+  it("a failed read and a body that is no layout set the open items switch to off (NDG-1)", async () => {
+    for (const bad of [
+      async () => new Response("no", { status: 500 }),
+      async () => new Response(JSON.stringify([]), { status: 200 }),
+    ]) {
+      vi.stubGlobal("fetch", server({ ...NEVER, new_chat_items: true }));
+      await readShellPrefs();
+      expect(newChatItemsAllowed()).toBe(true);
+      vi.stubGlobal("fetch", bad);
+      await expect(readShellPrefs()).rejects.toThrow("shell layout");
+      expect(newChatItemsAllowed()).toBe(false);
+    }
   });
 
   it("the skill offer switch is never part of the stored layout", () => {

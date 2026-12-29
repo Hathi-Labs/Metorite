@@ -441,6 +441,9 @@ export function newChatItemsOn(body: unknown): boolean {
     && (body as { new_chat_items?: unknown }).new_chat_items === true;
 }
 
+/** Whether the shell read said that a new chat may list the open items. */
+export const newChatItemsAllowed = (): boolean => newChatItemsHere;
+
 /** Live: whether a new chat may list the open items (NDG-1). */
 export function useNewChatItemsOn(): boolean {
   return useSyncExternalStore(

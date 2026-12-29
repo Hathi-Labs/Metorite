@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { readFeedAnswer } from "./feed";
 import NewChatItemsList from "./NewChatItemsList";
-import { newChatItems, newChatItemsWanted, newChatRowAct } from "./newChatItems";
+import { listedAsRoom, newChatItems, newChatItemsWanted, newChatRowAct } from "./newChatItems";
 import { newChatItemsOn } from "./shellPrefs";
 import { offerState } from "@/components/profile/InterviewOffer";
 
@@ -96,6 +96,7 @@ describe("the offer, the list and the pills", () => {
     expect(chat()).toContain("if (!keepTopRef.current && isNearBottomRef.current)");
     expect(chat()).toContain("if (keepTopRef.current && !newItemsFeedWanted) isNearBottomRef.current = true;");
     expect(chat()).toContain("showScrollBtn && !newItemsFeedWanted");
+    expect(chat()).toContain("if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;");
   });
 
   it("the pills draw only with no list", () => {
@@ -119,6 +120,13 @@ describe("rule 2: where a row goes", () => {
     expect(newChatRowAct({ href: "", sessionId: null }, true)).toBeNull();
   });
 
+  it("only a chat question opens a chat, also when another card links to one", () => {
+    const talk = card("m", { app: "chat", kind: "mention", href: "/chat?do=open-chat&fill.session=t-7" });
+    const [row] = newChatItems(answer(talk))!.rows;
+    expect(row.sessionId).toBeNull();
+    expect(newChatRowAct(row, true)).toEqual({ href: "/chat?do=open-chat&fill.session=t-7" });
+  });
+
   it("another item opens its source", () => {
     const [row] = newChatItems(answer(card("1")))!.rows;
     expect(row.sessionId).toBeNull();
@@ -129,6 +137,26 @@ describe("rule 2: where a row goes", () => {
     const acts = [{ id: "o", label: "Open", way: "open", href: "/crm?deal=2" }];
     expect(newChatItems(answer(card("1", { href: "", acts })))!.rows[0].href).toBe("/crm?deal=2");
     expect(newChatItems(answer(card("1", { href: "https://evil.example" })))!.rows[0].href).toBe("");
+  });
+});
+
+describe("a room draws no list", () => {
+  it("the chat list names a room: another owner, a second member, or the whole company", () => {
+    const own = { id: "a", isOwner: true, participantCount: 1, visibility: "private" as const };
+    expect(listedAsRoom([own], "a")).toBe(false);
+    expect(listedAsRoom([{ id: "a" }], "a")).toBe(false);
+    expect(listedAsRoom([{ ...own, isOwner: false }], "a")).toBe(true);
+    expect(listedAsRoom([{ ...own, participantCount: 2 }], "a")).toBe(true);
+    expect(listedAsRoom([{ ...own, visibility: "org" }], "a")).toBe(true);
+    // Another chat of the list says nothing, and a chat not listed yet is new.
+    expect(listedAsRoom([{ ...own, participantCount: 2 }], "b")).toBe(false);
+    expect(listedAsRoom([], "a")).toBe(false);
+  });
+
+  it("the chat asks the chat list before the feed read, and the room read at the draw", () => {
+    const chat = readFileSync(path.join(__dirname, "../../components/AgentChat.tsx"), "utf8");
+    expect(chat).toContain("isRoom: newChatItemsFlag && messages.length === 0 && listedAsRoom(getSessions(), sessionId),");
+    expect(chat).toContain('const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"');
   });
 });
 
@@ -158,6 +186,12 @@ describe("rule 4: with nothing to say, the empty state is as before", () => {
     expect(draw(answer())).toBe("");
     expect(draw(answer(card("1", { group: "fyi" })))).toBe("");
     expect(draw(undefined)).toBe("");
+  });
+
+  it("the chat gives the switch of the server to the rule", () => {
+    const chat = readFileSync(path.join(__dirname, "../../components/AgentChat.tsx"), "utf8");
+    expect(chat).toContain("const newChatItemsFlag = useNewChatItemsOn();");
+    expect(chat).toMatch(/newChatItemsWanted\(\{\s*flagOn: newChatItemsFlag,/);
   });
 
   it("is off unless the server says the flag is on", () => {
