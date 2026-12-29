@@ -16,12 +16,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readHidden, readLine, Stopped } from './connect.mjs';
-import { APP_URL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
+import { INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
-import { appStatus, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { NAME, appStatus, hasScreen, installApp, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { LINGER, serviceHome, serviceStatus, uninstallService } from './service.mjs';
 import { allowedFolders, bindings, commandFolders, copies, homeDir, testOn } from './store.mjs';
 import { adminCheck } from './tree.mjs';
@@ -93,7 +93,6 @@ function place(c, from) {
 
 /** The Node that installed Foreman can go away: Homebrew and nvm put the version in its path. */
 const NO_NODE = 'Foreman did not find Node. Install Node 20 or newer, open a new terminal, then run the install command again:';
-const INSTALL = { posix: `bash <(curl --proto '=https' -fsSL ${APP_URL}/foreman/install.sh)`, win: `irm ${APP_URL}/foreman/install.ps1 | iex` };
 
 /**
  * foreman.cmd. cmd.exe reads it in an old code page, so it holds plain ASCII: a folder of the person comes from a
@@ -200,6 +199,26 @@ async function offerLinger(c) {
 }
 
 /**
+ * On a PC with a display, offer the Start menu and desktop entry (FORGE-8g). True when an entry is there at the end.
+ * The start at sign-in is not a part of it: the service starts the agents, and the entry opens the page.
+ * @param {Ctx} c
+ */
+async function offerEntry(c) {
+  const desktop = /** @type {any} */ ({
+    platform: c.platform, home: c.home, env: withoutTokens(c.env), node: c.node, foreman: path.join(c.app, 'foreman.mjs'),
+    run: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ env) => c.run(cmd, args, { env, shell: false, windowsHide: true, stdio: 'ignore', timeout: 30000 }),
+  });
+  // An entry that is there is written again, because it can name the program or the Node of before.
+  if (!appStatus(desktop).entry) {
+    const where = c.win ? 'the Start menu and the desktop' : c.platform === 'darwin' ? 'your Applications folder' : 'your applications menu';
+    const answer = await c.line(`Add ${NAME} to ${where}? Press Enter for yes, or type n for no: `)
+      .catch((e) => { if (e instanceof Stopped) return null; throw e; });
+    if (answer === null || !(yes(answer) || !answer.trim())) return false;
+  }
+  try { installApp({ ...desktop, part: 'entry' }); return true; } catch { c.say(`Foreman could not add ${NAME} to ${c.win ? 'the Start menu' : 'your applications'}. It works without that.`); return false; }
+}
+
+/**
  * Install or renew the Foreman. `from` holds the program that the installer checked.
  * @param {{from:string} & Parameters<typeof context>[0]} o
  */
@@ -244,18 +263,21 @@ export async function install({ from, ...o }) {
   if (before) foreman(['service', 'uninstall'], () => ''); // a service that runs would keep the old program
   foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
   await offerLinger(c);
+  const screen = hasScreen(c.env, c.platform);
+  const entry = screen && await offerEntry(c);
   const org = savedOrganization();
   const allowed = allowedFolders();
   // An older sign-in names no organization. Then each folder counts, as in `foreman watch --status`.
   const bound = bindings().some((b) => allowed.includes(b.folder) && (org === null || b.organizationId === org) && (projectId === null || b.projectId === projectId));
+  const show = screen ? `To see your agents and machines, ${entry ? `open "${NAME}" on the desktop, or ` : ''}run: ${type} open\n` : '';
   c.say(bound ? `
 Metorite Foreman is installed${isOff() ? `, and it starts no agent, because watching is off. To turn it on, run: ${type} watch --on` : ', and agents can start on this machine. In Metorite, open a task and press "Ask an agent".'}
-To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
+${show}To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
 To remove Foreman later, run: ${type} uninstall` : `
 Metorite Foreman is installed. One step is left: choose a folder where agents may work. Run:
   ${type} allow "<folder>" --project ${projectId ?? '<project id>'} --label "<short name>"
 ${projectId ? '' : 'The project id is the long id with 4 dashes in the address of the project in Metorite. '}Add --commands if agents may run commands there.
-To remove Foreman later, run: ${type} uninstall`);
+${show}To remove Foreman later, run: ${type} uninstall`);
   return { app: c.app, command: type };
 }
 

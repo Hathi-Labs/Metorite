@@ -395,6 +395,42 @@ test('F3 on Linux the installer offers to keep agents after a logout, for this p
   assert.deepEqual(m.shown, [], 'it is on already');
 }));
 
+for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer offers the entry, says how to open the screen, and uninstall removes it`, { skip, timeout: 60000 }, () => world(p, async ({ root, home, base, m, o }) => {
+  const env = { ...o.env, DISPLAY: ':0', GH_TOKEN: STRAY };
+  const from = program(root);
+  const desktop = { platform: p, home, env, node: o.node, foreman: 'f', run: () => ({ status: 0 }) };
+  const files = plan(desktop);
+  // Windows makes each link with PowerShell, so a pretend one stands for it.
+  const links = [];
+  const run = (cmd, args, opt) => { if (opt && opt.env && opt.env.FM_LNK) { links.push(opt.env); fs.writeFileSync(opt.env.FM_LNK, 'x'); return { status: 0 }; } return o.run(cmd, args, opt); };
+  const go = (/** @type {any} */ answer, x = {}) => { m.project = null; m.said.length = 0; m.shown.length = 0; m.lines = [answer]; return install({ ...o, env: { ...env, ...x }, run, from }); };
+
+  for (const no of ['n', null, new Stopped()]) {
+    await go(no);
+    assert.equal(m.shown.length, 1);
+    assert.match(m.shown[0], /^Add Metorite Foreman to .*\? Press Enter for yes, or type n for no: $/);
+    assert.ok(files.remove.every((f) => !fs.existsSync(f)), 'a no writes nothing');
+    assert.match(m.said.at(-1), /\nTo see your agents and machines, run: .*foreman.* open\n/);
+  }
+  await go('', { SSH_CONNECTION: 'x' });
+  assert.deepEqual(m.shown, [], 'a server gets no question');
+  assert.doesNotMatch(m.said.at(-1), /To see your agents/);
+
+  await go('');
+  assert.ok(files.entry.check.some((f) => fs.existsSync(f)));
+  assert.ok(files.login.check.every((f) => !fs.existsSync(f)), 'the entry alone: no second start at sign-in');
+  assert.match(m.said.at(-1), /open "Metorite Foreman" on the desktop, or run: /);
+  const text = files.entry.files.map((f) => fs.readFileSync(f.file, 'utf8')).join('\n') + JSON.stringify(links);
+  assert.ok(text.includes(path.join(base, 'app', 'foreman.mjs')), 'the entry opens the installed program');
+  assert.ok(!text.includes(STRAY));
+  if (p === 'win32') { assert.equal(links.length, 2); for (const l of links) assert.ok(fs.readFileSync(l.FM_ICON).subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])), 'a real icon file'); }
+
+  await go('n');
+  assert.deepEqual(m.shown, [], 'the second run renews the entry with no question');
+  await uninstall({ ...o, env, run });
+  assert.ok(files.remove.every((f) => !fs.existsSync(f)));
+}));
+
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
   await install({ ...o, from: program(root) });
   const desk = plan({ platform: p, home, env: o.env, node: 'n', foreman: 'f', run: () => ({ status: 0 }) }).remove;

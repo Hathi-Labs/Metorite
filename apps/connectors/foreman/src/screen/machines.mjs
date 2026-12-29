@@ -313,7 +313,7 @@ export function createFeed({ read, now = Date.now, gapMs = REFRESH_MS, oldAfterM
       };
     }
     if (fail) return { status: 'error', message: fail.message, updated: null, view: null };
-    return { status: 'loading', message: 'Foreman reads the machines from Metorite.', updated: null, view: null };
+    return { status: 'loading', message: 'Reading your machines from Metorite...', updated: null, view: null };
   }
   return api;
 }

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
+import { setupSteps } from '../src/screen/steps.mjs';
 import { startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
 import { appStatus, hasScreen, installApp, plan, uninstallApp } from '../src/screen/desktop.mjs';
@@ -65,6 +66,36 @@ test('the page and the state: account from the status command, a folder, no toke
   assert.deepEqual(st.folders.map((f) => f.folder), [sb.work]);
   assert.equal(st.metorite.connected, false);
   assert.doesNotMatch(JSON.stringify(st), /mbt_/);
+}));
+
+test('G2 the set-up list names the one next thing for each state, and done steps say no more', () => {
+  const all = { claude: { found: true, signedIn: 'yes' }, connected: true, runner: true, folder: true, on: true, watching: true, agentsUrl: 'https://app.example/x' };
+  const next = (x) => setupSteps({ ...all, ...x }).find((s) => !s.done);
+  assert.equal(next({}), undefined);
+  assert.equal(next({ claude: { found: true, signedIn: 'unknown' } }), undefined, 'not known is no fault to repair');
+  assert.equal(next({ claude: { found: false, signedIn: 'unknown' } }).command, undefined);
+  assert.equal(next({ claude: { found: true, signedIn: 'no' } }).command, 'claude');
+  assert.deepEqual([next({ connected: false }).id, next({ connected: false }).link.url], ['metorite', all.agentsUrl]);
+  assert.match(next({ folder: false }).command, /--project <project id> --label/);
+  assert.equal(next({ folder: false, runner: false }).command, 'foreman allow "<folder>"');
+  assert.equal(next({ watching: false }).command, 'foreman service install');
+  assert.equal(next({ watching: false, runner: false }).command, 'foreman watch');
+  assert.equal(next({ watching: false, on: false }).command, 'foreman watch --on');
+  for (const s of setupSteps(all)) assert.deepEqual(Object.keys(s), ['id', 'title', 'done']);
+});
+
+test('G2 the state holds the list, the program and its commands, and the icon has the same guard', { timeout: 60000 }, () => withScreen(async ({ s, call, raw }) => {
+  const st = JSON.parse((await call('/api/state')).text);
+  assert.deepEqual(st.setup.map((s) => [s.id, s.done]), [['claude', true], ['metorite', false], ['folder', true], ['watch', false]]);
+  assert.equal(st.program.installed, false);
+  assert.match(st.program.update, /\/foreman\/install\.(sh|ps1)/);
+  assert.equal(st.program.remove, 'foreman uninstall');
+  const icon = await call('/icon.svg');
+  assert.deepEqual([icon.status, icon.headers['content-type']], [200, 'image/svg+xml']);
+  assert.equal((await raw('/icon.svg')).status, 403);
+  // The screen reads and never changes this machine: a POST with every right header still finds no such route.
+  const headers = { origin: `http://127.0.0.1:${s.port}`, 'content-type': 'application/json' };
+  for (const p of ['/api/state', '/api/allow', '/api/setup']) assert.equal((await call(p, { method: 'POST', headers, body: '{}' })).status, 404, p);
 }));
 
 test('another user of the machine has no cookie: no data, and a code works one time', { timeout: 60000 }, () => withScreen(async ({ s, raw }) => {

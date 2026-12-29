@@ -75,70 +75,121 @@ function renderMachines(m) {
   if (extra) { foot.textContent = extra; foot.hidden = false; }
 }
 
-function render(s) {
-  renderMachines(s.machines);
-  const ml = $('maplink'); if (safe(s.machines.mapUrl)) { ml.href = s.machines.mapUrl; ml.hidden = false; } else ml.hidden = true;
-  const link = $('link'); link.replaceChildren();
+/** A command that the person types in a terminal, with one Copy. */
+function command(text, label) {
+  const d = el('div', 'cmd'); const b = el('button', 'copy', 'Copy'); b.type = 'button'; b.setAttribute('aria-label', label);
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; getSelection().selectAllChildren(d.firstChild); }
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  };
+  d.append(el('code', null, text), b);
+  return d;
+}
+
+/** What is left before an agent can start here. Only the first open step shows how, so there is one thing to do. */
+function renderSetup(steps) {
+  const left = steps.filter((x) => !x.done);
+  $('setupleft').textContent = `${steps.length - left.length} of ${steps.length} steps are done. Agents can start here when all are done.`;
+  $('steps').replaceChildren(...steps.map((x) => {
+    const li = el('li', x.done ? 'done' : x === left[0] ? 'now' : 'later');
+    const body = el('div', 'sbody'); const t = el('div', 'steptitle', x.title); if (x.done) t.append(el('span', 'sr', ' (done)')); body.append(t);
+    if (x === left[0]) {
+      if (x.note) body.append(el('p', 'muted', x.note));
+      if (x.command) body.append(command(x.command, 'Copy the command'));
+      if (x.link && safe(x.link.url)) { const p = el('p'); p.append(link(x.link.text, x.link.url, 'btn')); body.append(p); }
+    }
+    li.append(body); return li;
+  }));
+}
+
+const JOB_WORDS = { running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped', lost: 'Lost', gone: 'Ended', 'not answering': 'No answer' };
+
+function renderHome(s) {
+  const box = $('link'); box.replaceChildren();
   if (s.metorite.connected) {
-    link.append(row('State', 'Connected', 'ok'), row('Account', s.metorite.email || '-'), row('This machine', s.metorite.machine || '-'));
     const w = s.watcher;
-    link.append(row('New agents', !w.on ? 'Off' : w.watching ? 'On, watching' : 'On, no watcher runs', !w.on || !w.watching ? 'warn' : 'ok'));
-    if (w.state) link.append(row('Last look', w.state));
-  } else {
-    link.append(row('State', 'Not connected', 'warn'), el('p', 'muted', 'In a terminal, run: foreman connect'));
-  }
+    box.append(row('State', 'Connected', 'ok'), row('Account', s.metorite.email || '-'), row('This machine', s.metorite.machine || '-'),
+      row('New agents', !w.on ? 'Turned off' : w.watching ? 'Can start here' : 'Cannot start yet', w.on && w.watching ? 'ok' : 'warn'));
+    if (w.state) box.append(row('Last check', w.state));
+  } else box.append(row('State', 'Not connected', 'warn'));
   const a = $('account'); a.replaceChildren();
   const acc = s.account;
-  if (!acc.found) a.append(row('Claude Code', 'Not found on this machine', 'warn'));
+  if (!acc.found) a.append(row('Claude Code', 'Not found', 'warn'));
   else {
     a.append(row('Signed in', acc.signedIn === 'yes' ? 'Yes' : acc.signedIn === 'no' ? 'No' : 'Not known', acc.signedIn === 'yes' ? 'ok' : 'warn'));
     if (acc.name) a.append(row('Account', acc.name));
     if (acc.plan) a.append(row('Plan', acc.plan));
-    a.append(row('Limit', acc.limit && acc.limit.reached ? `Hit ${acc.limit.sinceText || 'lately'}` : 'None in 6 hours', acc.limit && acc.limit.reached ? 'bad' : 'ok'));
+    a.append(row('Limit', acc.limit && acc.limit.reached ? `Reached ${acc.limit.sinceText || 'lately'}` : 'Not reached lately', acc.limit && acc.limit.reached ? 'bad' : 'ok'));
     if (acc.usage && acc.usage.fiveHour) a.append(...usage('5 hours', acc.usage.fiveHour));
     if (acc.usage && acc.usage.weekly) a.append(...usage('Week', acc.usage.weekly));
     if (typeof acc.addonProblem === 'string') a.append(el('p', 'muted', acc.addonProblem.slice(0, 300)));
-    else if (!acc.usage) a.append(el('p', 'muted', 'This screen shows the account and the limit. The use in percent needs an add-on.'));
   }
+  const p = $('program'); p.replaceChildren(row('Version', s.version || '-'), row('Installed', s.program.since || '-'));
+  if (s.program.installed) p.append(el('p', 'muted', 'To update it, run the install command again:'), command(s.program.update, 'Copy the update command'));
+  else p.append(el('p', 'muted', 'This copy did not come from the install command. Update it in the way that you installed it.'));
+  p.append(el('p', 'muted', 'To remove it from this machine:'), command(s.program.remove, 'Copy the remove command'));
   const jobs = $('jobs'); jobs.replaceChildren();
-  if (!s.jobs.length) jobs.append(el('p', 'empty', 'No jobs yet.'));
+  if (!s.jobs.length) jobs.append(el('p', 'empty', 'None yet. In Metorite, open a task and press "Ask an agent".'));
   else {
     const l = el('div', 'list');
     for (const j of s.jobs) {
-      const d = el('div'); const st = el('span', 'chip ' + (j.status === 'running' ? 'ok' : j.status === 'failed' || j.status === 'lost' ? 'bad' : ''), j.status);
-      d.append(st, el('span', null, `${j.agent || 'agent'}${j.name ? ' "' + j.name + '"' : ''}${j.task ? ' task ' + j.task : ''}`), el('span', 'muted', j.startedText || '-'), el('span', 'path', j.folder || ''));
+      const d = el('div'); const st = el('span', 'chip ' + (j.status === 'running' ? 'ok' : j.status === 'failed' || j.status === 'lost' ? 'bad' : ''), JOB_WORDS[j.status] || j.status);
+      d.append(st, el('span', null, `${j.name || j.agent || 'agent'}${j.task ? ` \u00b7 task ${j.task}` : ''}`), el('span', 'muted', j.startedText || '-'), el('span', 'path', j.folder || ''));
       l.append(d);
     }
-    jobs.append(l, el('p', 'muted', `Up to ${s.maxRunning} jobs run at one time.`));
+    jobs.append(l, el('p', 'muted', `Up to ${s.maxRunning} agents work at one time.`));
   }
   const f = $('folders'); f.replaceChildren();
-  if (!s.folders.length) f.append(el('p', 'empty', 'No folder is allowed. In a terminal, run: foreman allow <folder>'));
-  else { const l = el('div', 'list'); for (const x of s.folders) { const d = el('div'); d.append(el('span', 'chip', x.commands ? 'files and commands' : 'files only'), el('span', 'path', x.folder), el('span')); l.append(d); } f.append(l); }
-  // Tabs
-  const tabs = $('tabs');
-  const want = ['machines', ...s.tabs.map((t) => t.id), 'home'].join('|');
-  if (tabs.dataset.want !== want) {
-    tabs.dataset.want = want; tabs.replaceChildren();
-    const add = (id, title) => { const b = el('button', null, title); b.setAttribute('role', 'tab'); b.dataset.id = id; b.onclick = () => show(id, s); tabs.append(b); };
-    add('machines', 'Machines'); for (const t of s.tabs) add(t.id, t.title); add('home', 'This PC');
-  }
-  mark(); show(current, s);
+  if (!s.folders.length) f.append(el('p', 'empty', 'No folder yet.'));
+  else { const l = el('div', 'list'); for (const x of s.folders) { const d = el('div'); const n = el('div'); if (x.label) n.append(el('div', null, x.label)); n.append(el('div', 'path', x.folder)); d.append(el('span', 'chip', x.commands ? 'files and commands' : 'files only'), n, el('span')); l.append(d); } f.append(l); }
 }
-function mark() { for (const b of $('tabs').children) b.setAttribute('aria-selected', String(b.dataset.id === current)); }
+
+/** Draw a part only when its data changed, so a poll never takes the focus or a selected text. */
+const drawn = {};
+function part(name, data, draw) { const sig = JSON.stringify(data); if (drawn[name] !== sig) { drawn[name] = sig; draw(); } }
+
+function render(s) {
+  part('setup', s.setup, () => renderSetup(s.setup));
+  part('machines', s.machines, () => {
+    renderMachines(s.machines);
+    const ml = $('maplink'); const url = s.metorite.connected && safe(s.machines.mapUrl); ml.hidden = !url; if (url) ml.href = url;
+  });
+  part('home', [s.metorite, { ...s.watcher, lastLookSeconds: 0 }, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version], () => renderHome(s));
+  part('tabs', s.tabs, () => {
+    const add = (id, title) => { const b = el('button', null, title); b.setAttribute('role', 'tab'); b.dataset.id = id; b.setAttribute('aria-controls', id === 'machines' || id === 'home' ? id : 'addon'); b.onclick = () => show(id, s); $('tabs').append(b); };
+    $('tabs').replaceChildren(); add('machines', 'Machines'); for (const t of s.tabs) add(t.id, t.title); add('home', 'This PC');
+  });
+  show(current, s);
+}
+function mark() { for (const b of $('tabs').children) { const on = b.dataset.id === current; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; } }
+$('tabs').onkeydown = (e) => {
+  const all = [...$('tabs').children]; const at = all.indexOf(document.activeElement);
+  const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : null;
+  if (at < 0 || to === null) return;
+  e.preventDefault(); const b = all[(to + all.length) % all.length]; b.click(); b.focus();
+};
 function show(id, s) {
   current = id; mark();
-  const fr = $('addon');
-  const t = id === 'home' || id === 'machines' ? null : (s || window.__state).tabs.find((x) => x.id === id);
-  if (!t && id !== 'home' && id !== 'machines') { current = 'machines'; mark(); return show('machines', s); }
+  const fr = $('addon'); const own = id === 'home' || id === 'machines';
+  const t = own ? null : (s || window.__state).tabs.find((x) => x.id === id);
+  if (!t && !own) return show('machines', s);
+  const state = s || window.__state;
+  // A person who turned new agents off knows it, so that step shows on This PC alone.
+  $('setup').hidden = !own || state.setup.every((x) => x.done || (id === 'machines' && x.id === 'watch' && !state.watcher.on));
+  // With no sign-in the list of steps says it all, so the empty Machines view says nothing more.
+  $('groups').hidden = !$('setup').hidden && state.machines.status === 'notconnected';
   $('machines').hidden = id !== 'machines'; $('home').hidden = id !== 'home';
   if (!t) { fr.hidden = true; fr.removeAttribute('src'); return; }
-  fr.hidden = false; if (fr.getAttribute('src') !== t.src) fr.src = t.src;
+  fr.hidden = false; fr.title = t.title; if (fr.getAttribute('src') !== t.src) fr.src = t.src;
 }
 async function tick() {
+  let next = 5000;
   try {
     const r = await fetch('/api/state', { cache: 'no-store' });
     if (!r.ok) throw new Error('bad');
     const s = await r.json(); window.__state = s; lastOk = Date.now(); $('stale').hidden = true; render(s);
+    if (s.machines.status === 'loading') next = 700; // the first list shows as soon as Metorite gives it
   } catch { if (Date.now() - lastOk > 12000) $('stale').hidden = false; }
+  setTimeout(tick, next);
 }
-tick(); setInterval(tick, 5000);
+tick();

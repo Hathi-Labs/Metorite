@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
+import { ICON } from './icon.mjs';
 import { launchCode, ownScreen, screenAnswers, startScreen } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
@@ -48,8 +49,8 @@ const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); 
 /**
  * The files that each system gets, in two parts: `entry` (Start menu, desktop: it opens the page in an app window) and
  * `login` (the start at sign-in: the server with no page). `check` names the files that show a part is set up.
- * @typedef {{files:{file:string,text:string,mode?:number}[],check:string[],after?:()=>void}} Part
- * @returns {{files:{file:string,text:string,mode?:number}[],remove:string[],entry:Part,login:Part}}
+ * @typedef {{files:{file:string,text:string|Buffer,mode?:number}[],check:string[],after?:()=>void}} Part
+ * @returns {{files:{file:string,text:string|Buffer,mode?:number}[],remove:string[],entry:Part,login:Part}}
  */
 export function plan(c) {
   const { platform: p, home, env, node, foreman } = c;
@@ -59,17 +60,18 @@ export function plan(c) {
     const q = (s) => s.replace(/"/g, '""');
     // The arguments of the shortcut ("open --app" or "screen") all go on to Foreman.
     const text = `' Starts the Metorite Foreman with no console window. The arguments are "open --app" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nargs = ""\r\nFor Each a In WScript.Arguments\r\nargs = args & " " & a\r\nNext\r\nsh.Run """${q(node)}"" ""${q(foreman)}""" & args, 0, False\r\n`;
+    const icon = { file: path.join(app, 'MetoriteForeman', 'foreman.ico'), text: ICON };
     const menu = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
     const startup = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`);
     const desk = path.join(env.USERPROFILE || home, 'Desktop', `${NAME}.lnk`);
     const lnk = (file, arg) => { const r = c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
-      '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
-    { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_NAME: NAME }); if (r && r.status !== 0) throw new Error(`Windows could not make the shortcut "${file}".`); };
+      '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.IconLocation=$env:FM_ICON;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
+    { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_ICON: icon.file, FM_NAME: NAME }); if (r && r.status !== 0) throw new Error(`Windows could not make the shortcut "${file}".`); };
     const links = (list) => () => { for (const [f, a] of list) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } };
     return {
-      files: [{ file: vbs, text }], remove: [menu, startup, desk, vbs],
-      entry: { files: [{ file: vbs, text }], check: [menu, desk], after: links([[menu, 'open --app'], [desk, 'open --app']]) },
-      login: { files: [{ file: vbs, text }], check: [startup], after: links([[startup, 'screen']]) },
+      files: [{ file: vbs, text }, icon], remove: [menu, startup, desk, vbs, icon.file],
+      entry: { files: [{ file: vbs, text }, icon], check: [menu, desk], after: links([[menu, 'open --app'], [desk, 'open --app']]) },
+      login: { files: [{ file: vbs, text }, icon], check: [startup], after: links([[startup, 'screen']]) },
     };
   }
   if (p === 'darwin') {
@@ -83,7 +85,7 @@ export function plan(c) {
     const loginFiles = [{ file: agent, text: plist('agent', `<key>Label</key><string>com.metorite.foreman</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(foreman)}</string><string>screen</string></array><key>RunAtLoad</key><true/>\n`) }];
     return { files: [...entryFiles, ...loginFiles], remove: [dir, agent], entry: { files: entryFiles, check: [dir] }, login: { files: loginFiles, check: [agent] } };
   }
-  const entry = (arg, extra = '') => `[Desktop Entry]\nType=Application\nName=${NAME}\nComment=Agents on this machine\nExec=${deskQuote(node)} ${deskQuote(foreman)} ${arg}\nTerminal=false\nCategories=Development;\n${extra}`;
+  const entry = (arg, extra = '') => `[Desktop Entry]\nType=Application\nName=${NAME}\nComment=Agents on this machine\nExec=${deskQuote(node)} ${deskQuote(foreman)} ${arg}\nIcon=${path.join(path.dirname(foreman), 'src', 'screen', 'web', 'icon.svg')}\nTerminal=false\nCategories=Development;\n${extra}`;
   const data = env.XDG_DATA_HOME || path.join(home, '.local', 'share');
   const conf = env.XDG_CONFIG_HOME || path.join(home, '.config');
   const apps = path.join(data, 'applications', 'metorite-foreman.desktop');
