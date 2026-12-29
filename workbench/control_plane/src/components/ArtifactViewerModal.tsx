@@ -432,7 +432,8 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
         }
 
         if (kind === "pdf") {
-          const blob = await res.blob();
+          // The type is ours: a `.pdf` name can carry an HTML body (task 7262).
+          const blob = new Blob([await res.arrayBuffer()], { type: "application/pdf" });
           const url = URL.createObjectURL(blob);
           blobUrlRef.current = url;
           if (!cancelled) setState({ status: "pdf", url });

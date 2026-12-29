@@ -67,13 +67,21 @@ const ROUTES: [string, () => Promise<{ GET: unknown }>, string, Record<string, u
   ["a recording", () => import("@/app/api/notes/[...path]/route"), "/api/x", { path: ["r1", "audio"] }],
 ];
 
-async function ask(load: () => Promise<{ GET: unknown }>, url: string, params: Record<string, unknown>, type: string) {
+async function ask(load: () => Promise<{ GET: unknown }>, url: string, params: Record<string, unknown>, type: string, policy?: string) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("<script>1</script>", {
-    status: 200, headers: { "Content-Type": type, "Content-Disposition": 'inline; filename="a"' },
+    status: 200, headers: { "Content-Type": type, "Content-Disposition": 'inline; filename="a"', ...(policy ? { "Content-Security-Policy": policy } : {}) },
   })));
   const { GET } = await load();
   return (GET as Handler)(new NextRequest(`http://app.test${url}`), { params: Promise.resolve(params as never) });
 }
+
+it("keeps the policy that the gateway sends with an app bundle and a mail picture", async () => {
+  const own = "default-src 'none'; sandbox";
+  for (const [name, load, url, params] of ROUTES.filter(([n]) => /bundle|picture/.test(n))) {
+    const res = await ask(load, url, params, "text/html", own);
+    expect(res.headers.get("content-security-policy"), name).toBe(own);
+  }
+});
 
 describe.each(ROUTES)("%s", (_name, load, url, params) => {
   it("runs no script on our origin", async () => {
@@ -118,8 +126,20 @@ function guarded(args: string): boolean {
   return /^null\b/.test(args)
     || /\bfileHeaders\(/.test(args)
     || /\bsseHeaders\(\)/.test(args)
-    || /["']Content-Type["']:\s*["'](?:application\/(?:json|zip)|text\/(?:event-stream|plain)[^"']*)["']/i.test(args)
-    || /^["'`]/.test(args); // our own words, never a file
+    // JSON, a zip and a stream: no browser reads one of them as a page.
+    || /["']Content-Type["']:\s*["'](?:application\/(?:json|zip)|text\/event-stream)[^"']*["']/i.test(args)
+    || /^(?:"[^"]*"|'[^']*'|`[^`$]*`)\s*,/.test(args); // our own words, never a file
+}
+
+/** *source* with no comment, so a comment cannot name the guard. */
+const code = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+/** True when one function returns the answer of the gateway as it is. */
+function passesOn(source: string): boolean {
+  return code(source).split(/^(?=(?:export )?(?:async )?function |(?:export )?const \w+ = )/m).some((part) =>
+    /return (?:await )?gatewayFetch\(/.test(part)
+    || [...part.matchAll(/(?:const|let) (\w+)(?:: \w+)? = await gatewayFetch\(/g)]
+      .some((m) => new RegExp(`\\breturn ${m[1]}\\s*[;\\n}]`).test(part)));
 }
 
 describe("each route.ts", () => {
@@ -130,13 +150,13 @@ describe("each route.ts", () => {
 
   it("passes a body on only through fileHeaders", () => {
     expect(files.length).toBeGreaterThan(100);
-    const bad = files.flatMap((f) => answers(readFileSync(f, "utf8")).filter((a) => !guarded(a))
+    const bad = files.flatMap((f) => answers(code(readFileSync(f, "utf8"))).filter((a) => !guarded(a))
       .map((a) => `${relative(SRC, f)}: ${a.slice(0, 90)}`));
     expect(bad).toEqual([]);
   });
   it("returns no answer of the gateway as it is", () => {
     const bad = files.filter((f) => relative(SRC, f).startsWith("app")
-      && /[\\/](?:route|relay)\.ts$/.test(f) && /return (?:await )?gatewayFetch\(/.test(readFileSync(f, "utf8")));
+      && /[\\/](?:route|relay)\.ts$/.test(f) && passesOn(readFileSync(f, "utf8")));
     expect(bad.map((f) => relative(SRC, f))).toEqual([]);
   });
   it("draws an SVG of the viewer from its own address, and never from a blob", () => {
@@ -144,7 +164,17 @@ describe("each route.ts", () => {
     expect(viewer).toContain("mayRun(blob.type) ? fileUrl : URL.createObjectURL(blob)");
   });
   it("sees a route that forgets the guard", () => {
-    const [args] = answers("return new NextResponse(res.body, { status: 200, headers });");
-    expect(guarded(args)).toBe(false);
+    for (const line of [
+      "return new NextResponse(res.body, { status: 200, headers });",
+      "return new Response(res.body /* no fileHeaders(x) */, { headers: res.headers });",
+      'return new Response(res.body, { headers: { "Content-Type": "text/plain" } });',
+      'return new Response(res.body, { headers: { "Content-Type": "text/html" } });',
+      "return new Response(`${await res.text()}`, { headers: { a: b } });",
+    ]) expect(answers(code(line)).map(guarded), line).toEqual([false]);
+    for (const body of [
+      "return gatewayFetch(url);", "return await gatewayFetch(url);",
+      "const res = await gatewayFetch(url);\n  if (!res.ok) return no();\n  return res;",
+    ]) expect(passesOn(`export async function GET() {\n  ${body}\n}`), body).toBe(true);
+    expect(passesOn("export async function GET() {\n  const res = await gatewayFetch(url);\n  return NextResponse.json(res.ok);\n}")).toBe(false);
   });
 });

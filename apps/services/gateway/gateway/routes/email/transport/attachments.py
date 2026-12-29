@@ -48,7 +48,7 @@ from email_ingestion.providers.base import ProviderFileRefused, ProviderSignInUn
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
-from gateway.file_headers import one_type
+from gateway.file_headers import one_type, type_guard
 from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
@@ -555,6 +555,7 @@ async def download_attachment(
             # the line breaks, and it carries a name outside Latin-1, which
             # answered 500 before task 6029.
             "Content-Disposition": attachment_disposition(name),
+            **type_guard(media_type),
             "Content-Length": str(len(got.content)),
             "X-Cache": "HIT" if got.cached else "MISS",
         },

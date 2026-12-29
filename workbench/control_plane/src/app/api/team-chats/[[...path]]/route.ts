@@ -111,7 +111,7 @@ function fileWordsAnswer(code: unknown, status: number): NextResponse {
   const known = code === "no_chat" ? "no_file" : typeof code === "string" ? code : "";
   return new NextResponse(fileWords(known), {
     status,
-    headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+    headers: fileHeaders({ ...NO_STORE, "Content-Type": "text/plain; charset=utf-8" }),
   });
 }
 

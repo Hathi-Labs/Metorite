@@ -44,12 +44,18 @@ def may_run(value: str | None) -> bool:
     return base is None or _RUNS.fullmatch(base) is not None
 
 
-def file_headers(media_type: str | None, name: str) -> dict[str, str]:
-    """The headers of the file *name*, which the browser may show."""
-    headers = {
-        "Content-Disposition": attachment_disposition(name, inline=True),
-        "X-Content-Type-Options": "nosniff",
-    }
+def type_guard(media_type: str | None) -> dict[str, str]:
+    """``nosniff``, and the sandbox policy for a type that a browser runs. A
+    route that writes its own ``Content-Disposition`` adds these."""
+    headers = {"X-Content-Type-Options": "nosniff"}
     if may_run(media_type):
         headers["Content-Security-Policy"] = FILE_SANDBOX
     return headers
+
+
+def file_headers(media_type: str | None, name: str) -> dict[str, str]:
+    """The headers of the file *name*, which the browser may show."""
+    return {
+        "Content-Disposition": attachment_disposition(name, inline=True),
+        **type_guard(media_type),
+    }

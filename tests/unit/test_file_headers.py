@@ -135,3 +135,44 @@ def test_no_route_writes_its_own_inline_file_header() -> None:
         if re.search(r"""inline; filename=""", path.read_text(encoding="utf-8"))
     }
     assert own <= {"projects/attachments.py"}, own
+
+
+#: Each route that answers a file from the disk or the store. A new one joins
+#: this list with the guard, or the test below fails.
+_FILE_ANSWERS = re.compile(r"\bFileResponse\(")
+
+
+def test_each_answer_from_the_disk_has_the_guard() -> None:
+    bare = []
+    for path in _ROUTES.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for found in _FILE_ANSWERS.finditer(source):
+            answer = source[found.start():found.start() + 1_600]
+            if "type_guard(" not in answer and '"X-Content-Type-Options": "nosniff"' not in answer:
+                bare.append(str(path.relative_to(_ROUTES)))
+    assert bare == []
+
+
+@pytest.mark.parametrize(("name", "how", "runs"), [
+    ("a.html", "attachment", True), ("a.svg", "attachment", True), ("feed.atom", "attachment", True),
+    ("a.pdf", "inline", False), ("a.png", "inline", False),
+])
+def test_the_library_sends_a_type_that_runs_as_a_sandboxed_download(
+    monkeypatch: pytest.MonkeyPatch, name: str, how: str, runs: bool,
+) -> None:
+    from gateway.routes import artifacts as library
+
+    async def _row(*_a: object, **_k: object) -> dict[str, str]:
+        return {"path": f"outputs/{name}", "agent_name": "a", "instance": "", "scope": "org"}
+
+    async def _bytes(*_a: object, **_k: object) -> bytes:
+        return _SCRIPT
+
+    monkeypatch.setattr(library.registry, "enabled", lambda: True)
+    monkeypatch.setattr(library.registry, "get_artifact", _row)
+    monkeypatch.setattr("acb_memory.get_file", _bytes)
+    got = asyncio.run(library.get_artifact_content(
+        "0f8fad5b-d9cb-469f-a165-70867728950e", format_=None, _user=_USER))
+    assert got.headers["content-disposition"].startswith(how)
+    assert got.headers.get("content-security-policy") == (FILE_SANDBOX if runs else None)
+    assert got.headers["x-content-type-options"] == "nosniff"
