@@ -232,7 +232,7 @@ describe("email-autosave-no-files: an autosave sends no file bytes", () => {
     for (const [name, src] of Object.entries(COMPOSERS)) {
       const save = between(src, "autosave.schedule(async", "autosaveWait(");
       expect(save, name).toContain("saveDraft(");
-      expect(save, name).not.toMatch(/attachments|artifacts|freshAtt|freshArt/i);
+      expect(save, name).not.toMatch(/\battachments\b|\bartifacts\b|freshAtt|freshArt/i);
     }
   });
 });

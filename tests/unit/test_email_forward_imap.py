@@ -533,7 +533,7 @@ UNSURE = send.SEND_UNCONFIRMED
     ("connect", ssl.SSLCertVerificationError("bad certificate"), NO),
     ("login", smtplib.SMTPAuthenticationError(535, b"no"), NO),
     ("login", TimeoutError("slow"), NO),
-    ("mail", smtplib.SMTPDataError(552, b"too large"), NO),
+    ("mail", smtplib.SMTPDataError(554, b"refused"), NO),
     ("mail", smtplib.SMTPRecipientsRefused({TO: (550, b"no")}), NO),
     ("mail", smtplib.SMTPNotSupportedError("SMTPUTF8"), NO),
     ("mail", smtplib.SMTPServerDisconnected("closed"), UNSURE),

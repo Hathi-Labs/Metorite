@@ -123,7 +123,8 @@ async def test_gmail_waits_longer_than_30_s_for_a_mail_with_files(
         waits[(request.method, path)] = request.extensions["timeout"]["read"]
         return await real(request)
 
-    transport, client = httpx.MockTransport(_spy), httpx.AsyncClient
+    # The class itself, because ``fake`` replaced ``httpx.AsyncClient``.
+    transport, client = httpx.MockTransport(_spy), httpx._client.AsyncClient
 
     def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         kwargs["transport"] = transport
