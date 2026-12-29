@@ -1256,7 +1256,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **F5, the old commands.** `foreman connect` and `foreman connect --runner` stay as they were.
 - **FORGE-8f-1, known limits.** No real server with root only ran the steps of F4, and no real Windows ran the questions. Task 5964 holds that walk.
 - **FORGE-8f-1, fences.** `connect.test.mjs`, `setup.test.mjs` and `test_foreman_install_served.py`.
-- **FORGE-8f-2, the dialog (task 7000, 2026-12-28).** It amends D3, D4, D9, D10, D11, D12 and D13 of FORGE-8d-1. It adds no route of Metorite, no flag and no migration. The local screen gains `/icon.svg`.
+- **FORGE-8f-2, the dialog (task 7000, 2026-12-28).** It amends D3, D4, D9, D10, D11, D12 and D13 of FORGE-8d-1. It adds no route, no flag and no migration.
   - **G1, one code.** The dialog shows one code with one Copy. The code is the one of F1. A close asks first until the member copied it.
   - **G2, three steps.** Run the command, paste the code, give a folder. The tabs are Windows, Mac, Linux and Server. The Server tab holds the Linux command. It says that the command shows root how to make a user (F4).
   - **G3, a project.** The form needs one project, because an agent starts only in a folder of the project of its task.
