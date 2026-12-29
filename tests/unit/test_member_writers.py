@@ -63,9 +63,10 @@ WRITERS: dict[str, dict[str, int]] = {
     # The cache stamp of a Console answer: forget, and touch.
     "packages/acb_auth/acb_auth/console_resolve.py": {"UPDATE org_membership": 2},
     # The Console plane: the founder, the invite and the join, then the status
-    # and the role.
+    # and the role. The fifth UPDATE lowers a removed person to `member`, just
+    # before an admin invites that person again (task 7134).
     CONSOLE + "main.py": {"INSERT org_membership": 1},
-    CONSOLE + "store.py": {"INSERT org_membership": 1, "UPDATE org_membership": 4},
+    CONSOLE + "store.py": {"INSERT org_membership": 1, "UPDATE org_membership": 5},
     "scripts/aroh_console_ai_arm.py": {"INSERT org_membership": 1, "DELETE org_membership": 1},
     # The founder of a new company, in three versions of one SQL function.
     MIGRATIONS + "179_org_provisioning.sql": {"INSERT app_user": 1},
