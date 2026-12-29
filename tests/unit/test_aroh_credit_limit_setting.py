@@ -108,8 +108,9 @@ def test_one_switch_moves_the_three_settings() -> None:
     assert '  [CREDIT_CONTACT]="${credit_contact:-}"' in render
 
 
-def test_infra_always_writes_the_key_and_no_file_has_the_limit_on() -> None:
+def test_infra_always_writes_the_key_and_only_production_has_the_limit_on() -> None:
     infra = _read(GCP / "infra.sh")
     assert 'm="$m,aroh-credit-limit=${AROH_CREDIT_LIMIT:-off}"' in infra
     for conf in GCP.glob("*.conf"):
-        assert _env_of(conf).get("AROH_CREDIT_LIMIT", "off") == "off", conf.name
+        want = "on" if conf.name == "gcp.prod.conf" else "off"
+        assert _env_of(conf).get("AROH_CREDIT_LIMIT", "off") == want, conf.name
