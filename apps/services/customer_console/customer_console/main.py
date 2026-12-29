@@ -1257,6 +1257,8 @@ class OrgSummaryView(BaseModel):
     wire so the operator reads the real state rather than an inferred one.
     """
 
+    #: The target of the stamp "Changed by" (OPC-ID-5). A rename moves the slug.
+    id: str
     slug: str
     name: str
     status: str
@@ -2554,6 +2556,7 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
+        known = store.operator_by_email(conn, email) is not None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2578,7 +2581,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "operator.add",
-            {"email": email, "role": row["role"]},
+            # A second add of the same person changes nothing, so no stamp (§6).
+            {"email": email, "role": row["role"], **({"changed": False} if known else {})},
             actor=staff.audit_actor,
             target_kind="operator",
             target_id=email,
@@ -2828,12 +2832,35 @@ def list_activity_actions(staff: Operator) -> dict[str, Any]:
         return {"actions": store.activity_actions(conn)}
 
 
+@app.get("/activity/last")
+def read_last_changes(
+    staff: Operator, target: Annotated[list[str] | None, Query()] = None
+) -> dict[str, Any]:
+    """Who changed each thing last, and when (OPC-ID-5, spec §6).
+
+    ``?target=tier:tier-fast&target=org:<id>``, at most 100. A target with no
+    record is absent from the answer. A `viewer` may read it, because each row
+    is in `GET /activity` too. It returns no detail: the log holds that.
+    """
+    try:
+        pairs = operator_activity.parse_targets(target or [])
+    except operator_activity.TargetInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_engine().begin() as conn:
+        rows = store.last_changes(conn, targets=pairs)
+    return {"last": [{**r, "created_at": _iso(r["created_at"])} for r in rows]}
+
+
 @app.get("/activity")
 def read_activity(
     staff: Operator,
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
@@ -2852,7 +2879,13 @@ def read_activity(
     An unknown `actor`, `action` or `org_slug` returns an EMPTY page, not a
     404. A refusal that told the caller a company exists would be the same
     oracle §5 spent CP-12c closing.
+
+    OPC-ID-5: `target_kind` with or without `target_id` narrows to a thing.
+    `since` is included and `until` is not. Each one needs its UTC offset, so
+    the server never guesses the zone of a day.
     """
+    if target_id is not None and target_kind is None:
+        raise HTTPException(status_code=400, detail="target_id needs target_kind")
     try:
         mark = operator_activity.decode_cursor(cursor)
     except operator_activity.CursorInvalid as exc:
@@ -2873,6 +2906,10 @@ def read_activity(
             actor=actor,
             action=action,
             org_slug=org_slug,
+            target_kind=target_kind,
+            target_id=target_id,
+            since=since,
+            until=until,
         )
         # The red line of Team, Activity. It answers for the box, and only the
         # first page draws it. The page of one customer does not, and the count
@@ -2901,6 +2938,8 @@ def read_activity(
                 "created_at": _iso(r["created_at"]),
                 "org_slug": r["org_slug"],
                 "org_name": r["org_name"],
+                "target_kind": r["target_kind"],
+                "target_id": r["target_id"],
             }
             for r in rows
         ],
@@ -8433,6 +8472,7 @@ def list_organizations(_: Operator) -> OrgListView:
         active = r["subscription_status"] == "active"
         organizations.append(
             OrgSummaryView(
+                id=r["id"],
                 slug=r["slug"],
                 name=r["name"],
                 status=r["status"],

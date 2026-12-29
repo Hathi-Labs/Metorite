@@ -47,6 +47,8 @@ export const hooks = {
   useMemo: (make: () => unknown) => make(),
   useCallback: (f: unknown) => f,
   useId: () => `id-${place}#${n++}`,
+  // No provider here: a screen with no page around it gets the first value.
+  useContext: (c: unknown) => (c as { _currentValue: unknown })._currentValue,
   useTransition: () => [false, (f: () => void) => f()],
 };
 

@@ -12,6 +12,7 @@ only. No setting has a value yet, and no flag moved. OPC-ID-2 (task 6969),
 OPC-ID-3 (task 6971) and OPC-ID-4a (task 6972) had open pull requests on that
 day. OPC-ID-4b (task 7024) merged. OPC-ID-9a (task 7017), the role `super_admin`,
 is built on its branch and ships dark behind `OPERATOR_SUPER_ADMIN` (§11.3).
+OPC-ID-5 (task 6973), the stamp and the filters of §6, is built in PR 5318.
 
 OPC-ID-9b part A (task 7018), the customers of a staff person, is built on its
 branch and ships dark behind `OPERATOR_CUSTOMER_SCOPE` (§11.4).
@@ -600,12 +601,19 @@ actions in `cc/operator_activity.py`. It leaves out `refused`, `asked`,
 `failed`, a try call, and a row that changed nothing. So the stamp never
 names a person who only tried.
 
+**A payment sets no stamp.** The customer pays, and the record is on the order.
+So a customer's header still names the last person who changed it by hand. When
+a person of the customer made the change, the stamp says "Priya (customer)".
+
 **The stamp.** "Changed by Priya, 3 days ago". One press opens Team, Activity
 with a filter on that target. The row shows the old value, the new value and
-the reason. A target with no record says "No record before 2026-12-28".
+the reason. A target with no record says "No record before 28 Dec 2026", the
+date form of the console. In a table the heading says "Changed by", so a cell
+says "Priya, 3 days ago" or "No record". A read that failed says "Not known".
 
 **Activity gets 4 filters:** the person, the customer, the target and the
-dates. Today it has the person, the action and the customer.
+dates. The filter on the action stays beside them, because a refusal is found
+with it. The dates are India days.
 
 ---
 

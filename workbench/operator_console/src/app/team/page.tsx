@@ -1,10 +1,13 @@
 import { redirect } from "next/navigation";
 
 import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations, listUnroutedSignins } from "@/lib/console";
+import { targetNames } from "@/lib/activity";
 import { partitionRoster } from "@/lib/format";
+import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import { unroutedView } from "@/lib/unrouted";
 import { Notice } from "../ui/Layout";
+import { targetFrom } from "@/lib/stamp";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import Activity from "./Activity";
@@ -41,16 +44,23 @@ async function unrouted(deps: Parameters<typeof listUnroutedSignins>[0]) {
   }
 }
 
-export default async function ActivityPage() {
+type Search = Promise<Record<string, string | string[] | undefined>>;
+
+// `?target=tier:tier-fast` opens the log on one thing. A stamp links there.
+export default async function ActivityPage({ searchParams }: { searchParams: Search }) {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
+  const { target } = await searchParams;
+  const start = typeof target === "string" && targetFrom(target) ? target : "";
   const deps = { authToken: session.authToken };
-  const [actions, staff, orgs, strangers] = await Promise.all([
+  const [actions, staff, orgs, catalog, strangers] = await Promise.all([
     choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
     choices(listOperators(deps), (b: { operators: { email: string }[] }) => b.operators.map((o) => o.email)),
-    choices(listOrganizations(deps), (b: { organizations: { slug: string; name: string }[] }) => b.organizations),
+    choices(listOrganizations(deps), (b: { organizations: { id?: string; slug: string; name: string }[] }) => b.organizations),
+    // Only for the names of the tiers. Without them, the filter makes a name from the id.
+    readAiCatalog(deps),
     unrouted(deps),
   ]);
 
@@ -66,6 +76,8 @@ export default async function ActivityPage() {
       <Activity
         // Only a session of a person carries a token of its own (`session.ts`).
         named={session.authToken !== undefined}
+        start={start}
+        names={targetNames(catalog.origin === "live" ? catalog.data.tiers : [], orgs ?? [])}
         actions={actions ?? []}
         staff={staff ?? []}
         orgs={[...named(roster), ...named(purged, ", deleted")]}

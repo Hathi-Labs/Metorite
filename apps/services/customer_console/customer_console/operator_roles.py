@@ -165,6 +165,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # who answers "I cannot sign in" needs it. An address, a box and two times.
     # ⚠️ It names no customer, so it is global: a person with assigned customers gets 403.
     ("GET", "/signins/unrouted"): _R(VIEWER, GLOBAL),
+    ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
     # without asking, and a number nobody may read is a number nobody
