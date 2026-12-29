@@ -26,7 +26,7 @@
  * Pure and DOM-guarded, so the node-env vitest holds it.
  */
 
-import { PAUSE_PATH } from "@/lib/shell/nudgePause";
+import { PAUSE_PATH } from "@/lib/shell/pauseRules";
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
