@@ -305,6 +305,8 @@ more. Every other control opens in a bottom sheet.
 
 D-OP-7 holds this split.
 
+**Plan joins the row (D285, planned).** EM-4 (task 7176) adds one canvas, Plan, beside Overview. `project_management_app.md` §13.10.6 owns it.
+
 **View tabs (D-OP-17, proposed, built in OP-12, owner preview pending).** On
 the desktop and the tablet, the View popover no longer holds the canvas strip
 or the list of saved views. They are one tab row under the title bar:

@@ -367,13 +367,15 @@ The rules of `projects-plan` and W1 of the agent instructions hold these ten ste
 9. **Premortem [M+T].** `premortem`, then mitigation tasks on one card.
 10. **One plan to approve [M].** `propose_plan` shows the whole plan on one card. After the approval, a weekly check reads `buffer_status`, `analytics_stuck` and readiness.
 
-`propose_plan` gains `into_project_id`, so a plan can fill a project that exists. Today it refuses that case and sends the model to `create_tasks` (§29.2 of `projects_ai_chat.md`).
+`propose_plan` gains `into_project_id`, so a plan can fill a project that exists. EM-5 builds it (task 7177, `project_management_app.md` §13.10.7). Today it refuses that case and sends the model to `create_tasks` (§29.2 of `projects_ai_chat.md`).
 
 ---
 
 ## 4. Data
 
 No migration. No new table. Each read uses an existing gateway route. A slice may need a new read route, for example the links of a whole tree in one call. That route runs against a real database first (R8).
+
+⚠️ *D285 (2026-12-29): the finish becomes a milestone record (`project_management_app.md` §13.10.8). The buffer stays a task.*
 
 The buffer and the finish are ordinary tasks with the tags `Buffer` and `Milestone` (D168.3). The member can see them, move them and delete them. `set_chain` finds them again by tag. When the member deletes one, the next `set_chain` proposes it again on its card.
 

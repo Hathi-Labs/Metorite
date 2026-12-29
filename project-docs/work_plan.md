@@ -5383,7 +5383,7 @@ The owner then answered four questions in chat.
 
 1. **Three or more related changes come on ONE card**, with a tick box for each change. One change is one card. Two changes are two cards that wait together, as a stack. **Amended by D173 (2026-11-03): the two cards show as ONE card with tabs, not as a stack.**
 2. **A status colour is one of the six hues** of `statusAccent.ts`. Any other colour, such as a hex code, maps to the nearest hue. A card shows a swatch, not the code.
-3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. No schema change. Project fields and a buffer chart may follow later, by a new decision.
+3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. ⚠️ *Amended by D285 (2026-12-29): the finish is a milestone record.* No schema change. Project fields and a buffer chart may follow later, by a new decision.
 4. **An eval for this work costs at most USD 0.50** unless the owner agrees to more.
 
 Fence: named per slice in `project_planning.md` §10. Advisory until each slice builds.
@@ -5983,6 +5983,8 @@ The owner accepted the recommendation of the plan audit session on 2026-11-08, i
 Fence: none new. Names in this record resolve under `tests/unit/test_doc_names_resolve.py`. The rules stay advisory until WM-5, SW-21 and WM-2 build their tests (R7).
 
 ⚠️ *Amended by D240 (2026-11-30): a Goal may hold measures, have a period and belong to a team. Point 2 still refuses a check-in record.*
+
+⚠️ *Points 2 and 3 amended by D285 (2026-12-29): a member also sees Milestone, on each project.*
 
 ### D200 — A small, low-risk screen change merges after the captures, and the owner reviews it afterwards (2026-11-08)
 
@@ -7580,6 +7582,27 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 **What does not change.** D192.5 stands: no score and no rank of a person. D64.5 stands: no tenant content opens to staff.
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
+
+### D285 — A member sees one more word, Milestone, on each project. An epic needs only a name, and Mira sets up both. It amends D199.2, D199.3 and D168.3 (DECIDED, owner, 2026-12-29)
+
+D285 (2026-12-29, owner, in chat, recorded on task 7166). Owning spec: **`specs/project_management_app.md` §13.10**. Board: epic 7172.
+
+```text
+"I might want to group multiple tasks into one particular milestone or epic that needs to be executed on and met."
+"Approve the epics and milestones flow, write the spec and tasks. Ensure that it fits into the cohesive whole from a philosophy and UI/UX point of view and can also be orchestrated and set up via the Mira Chat."
+```
+
+The owner approved a clickable mock. It sets five rules.
+
+1. **The words.** An epic is a result that needs several tasks. A milestone is a date by which chosen work must be done. This amends D199.2: a member sees Goal, Epic, Milestone and Task.
+2. **Milestones are for each project.** They no longer stay inside the Plan-driven preset (D199.3). The roadmap still adds no object.
+3. **A milestone is a record beside the tasks, not a task.** It has a name and a date. Its state comes from the dates of its work, and nobody sets it. The finish line of D168.3 becomes a milestone. The project buffer stays a task.
+4. **A name is enough.** An epic saves with 0 to 7 checks. No task needs an epic or a milestone, and capture never asks for one (D274).
+5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access.
+
+**What does not change.** One task store (D52). An epic sits inside no epic. Phase gates stay with LP-7 (D197). A typed "yes" never approves (D168.1).
+
+Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_pm_milestones_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.** On 2026-12-29, open branches held D280 to D284.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
