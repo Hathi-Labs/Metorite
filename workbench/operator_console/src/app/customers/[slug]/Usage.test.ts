@@ -80,13 +80,13 @@ describe("the Usage tab", () => {
   it("says it when more people used AI than were active, and when a call has no person", () => {
     const real = (people: number) => ({
       windowDays: 30, tracking: "on" as const, since: "2026-10-01", lastDay: "2026-12-28", unmeasuredDays: 0, minutes: 0,
-      active: [1, 7, 30].map((days) => ({ days, people, before: people })), days: [], modules: [], acts: [],
+      active: [1, 7, 30].map((days) => ({ days, people, before: people, unmeasured: 0 })), days: [], modules: [], acts: [],
     });
     const with_ = (people: number) => words(renderToStaticMarkup(createElement(Usage, {
       slug: "kite", use: { value: USE, error: null }, active: { value: real(people), error: null }, range: rangeFrom({}, NOW), now: NOW,
     })));
-    expect(with_(0)).toContain("AI use Estimate More people used AI than were active. AI use is an estimate, and real use is measured.");
-    expect(with_(9)).not.toContain("More people used AI");
+    expect(with_(0)).toContain("people used AI and 0 were active. AI use is an estimate, and real use can be an hour late.");
+    expect(with_(9)).not.toContain("were active");
     expect(words(ok())).toContain("Some AI calls run with no person, or the person is not known.");
     expect(words(ok({ modules: [USE.modules[0]] }))).not.toContain("Some AI calls");
   });

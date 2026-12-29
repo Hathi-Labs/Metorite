@@ -46,7 +46,7 @@ const USE = {
 };
 const ACTIVE = {
   windowDays: 30, tracking: "never", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
-  active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [],
+  active: [1, 7, 30].map((days) => ({ days, people: null, before: null, unmeasured: null })), days: [], modules: [], acts: [],
 };
 /** What the Console says to the Usage read. A throw is a lost answer. */
 let usePeople: () => Response;

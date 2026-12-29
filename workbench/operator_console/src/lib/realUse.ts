@@ -13,6 +13,15 @@ const whole = (n: number): string => n.toLocaleString("en-IN");
 /** "1 day", "3 days". */
 export const daysWords = (n: number): string => `${whole(n)} ${n === 1 ? "day" : "days"}`;
 
+/** The days with no report, and 0 when only today has none yet: just after
+ *  midnight that is no fault. */
+const lost = (use: ActiveUse, days: number | null): number =>
+  days === null || (days === 1 && use.tracking === "on" && use.active[0].unmeasured === 1) ? 0 : days;
+
+/** "2 days not measured", or null with no such day. */
+const lostWords = (use: ActiveUse, days: number | null): string | null =>
+  lost(use, days) ? `${daysWords(lost(use, days))} not measured` : null;
+
 /** The line beside the heading, or null when the count runs as it must. */
 export function stateWords(use: ActiveUse, countsFrom: string | null, now: Date): string | null {
   if (use.tracking === "never") return "Not measured";
@@ -21,8 +30,13 @@ export function stateWords(use: ActiveUse, countsFrom: string | null, now: Date)
   }
   // The count runs, and no day since the start date has a report yet.
   if (use.since === null) return countsFrom ? `Counts start on ${formatDay(countsFrom, now)}` : "No counts yet";
-  return null;
+  // Each card of the period misses these days. A period with none measured says so itself.
+  return use.days.some((d) => d.people !== null) ? lostWords(use, use.unmeasuredDays) : null;
 }
+
+/** The lost days of the period, for a customer whose heading says another thing. */
+export const lostOfPeriod = (use: ActiveUse): string | null =>
+  use.tracking === "stopped" ? lostWords(use, use.unmeasuredDays) : null;
 
 /** The first measured day, when it is after the first day of the period. */
 export function activeSince(use: ActiveUse, range: UsageRange, today: string): string | null {
@@ -38,15 +52,17 @@ export type ActiveFigure = {
   value: string | null;
   tip: string;
   change: { way: "up" | "down" | "same"; words: string; tip: string } | null;
-  /** Under a count of today, which is a part of a day. */
+  /** Today is a part of a day, and a longer window can miss days. */
   note: string | null;
 };
 
-/** The figures of 1, 7 and 30 days. Each ends today, for each period. */
-export function activeFigures(use: ActiveUse, now: Date): ActiveFigure[] {
+/** The figures of 1, 7 and 30 days. 🔴 Each ends today, for each period, so a
+ *  period that ended before today needs the words. */
+export function activeFigures(use: ActiveUse, range: UsageRange, now: Date): ActiveFigure[] {
   const today = todayIst(now);
   return use.active.map((a) => {
-    const name = a.days === 1 ? "Active today" : `Active in ${a.days} days`;
+    const past = range.to !== undefined && range.to !== null && range.to < today;
+    const name = a.days === 1 ? "Active today" : `Active in ${a.days} days${past ? " to today" : ""}`;
     const part = a.people !== null && use.since !== null && use.since > daysBefore(today, a.days - 1);
     // 🔴 A part of a day against a full day reads as a loss each morning.
     const way = a.days === 1 ? null : changeOf(a);
@@ -54,7 +70,7 @@ export function activeFigures(use: ActiveUse, now: Date): ActiveFigure[] {
       days: a.days,
       label: part ? `${name}, since ${formatDay(use.since, now)}` : name,
       value: a.people === null ? null : whole(a.people),
-      tip: a.days === 1 ? "People who used the product today" : `Different people in the last ${a.days} days, today included`,
+      tip: a.days === 1 ? "People who used the product today. The count can be an hour late" : `Different people in the last ${a.days} days, today included`,
       change:
         way === null || a.before === null
           ? null
@@ -63,19 +79,23 @@ export function activeFigures(use: ActiveUse, now: Date): ActiveFigure[] {
               words: way === "same" ? "Same as before" : `was ${whole(a.before)}`,
               tip: `The ${a.days} days before: ${whole(a.before)}. Today is not over`,
             },
-      note: a.days === 1 && a.people !== null ? "So far today" : null,
+      note: a.people === null ? null : a.days === 1 ? "So far today" : lostWords(use, a.unmeasured),
     };
   });
 }
 
-/** True when more people used AI than were active. AI use is an estimate, and
- *  real use is measured. 🔴 Only a window with a known window before it counts:
- *  its days all have a report, so the difference is not a gap. */
-export const aiIsAbove = (use: ActiveUse, ai: PeopleUse): boolean =>
-  use.active.some((a) => {
-    const people = a.days === 7 ? ai.people7 : a.days === 30 ? ai.people30 : null;
-    return a.people !== null && a.before !== null && people !== null && people > a.people;
-  });
+/** The line when more people used AI than were active, or null. It names the
+ *  window and both counts, because the AI cards show the period of the page.
+ *  🔴 Only a window with a report for each day counts. Else a gap is the reason. */
+export function aiAboveWords(use: ActiveUse, ai: PeopleUse, now: Date): string | null {
+  for (const a of use.active) {
+    const used = a.days === 7 ? ai.people7 : a.days === 30 ? ai.people30 : null;
+    const full = a.unmeasured === 0 && use.since !== null && use.since <= daysBefore(todayIst(now), a.days - 1);
+    if (!full || a.people === null || used === null || used <= a.people) continue;
+    return `In the last ${a.days} days, ${whole(used)} people used AI and ${whole(a.people)} ${a.people === 1 ? "was" : "were"} active. AI use is an estimate, and real use can be an hour late.`;
+  }
+  return null;
+}
 
 /** The time of the period, or null when it is not known or nobody opened a module. */
 export const totalTime = (use: ActiveUse): string | null =>

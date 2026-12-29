@@ -8,6 +8,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { tapKeeps } from "@/lib/tip";
 import s from "./ui.module.css";
 
 export default function Tip() {
@@ -45,13 +46,13 @@ export default function Tip() {
       const above = r.top - tip.offsetHeight - 6;
       tip.style.top = `${above < 4 ? r.bottom + 6 : above}px`;
     };
-    // A tap points and clicks at once. On a chart it must show the words.
-    let touch = false;
+    // A tap points and clicks at once.
+    let pointer = "";
     const point = (e: PointerEvent) => {
-      touch = e.pointerType === "touch";
+      pointer = e.pointerType;
     };
     const click = () => {
-      if (!(touch && on?.hasAttribute("data-tip-of"))) hide();
+      if (!tapKeeps(pointer, on)) hide();
     };
     const key = (e: KeyboardEvent) => e.key === "Escape" && hide();
     document.addEventListener("mouseover", show);

@@ -13,7 +13,7 @@ import { actWords, minutesWords, shareWords, type ActiveUse } from "@/lib/active
 import { formatDay } from "@/lib/format";
 import { moduleIcon, moduleWords, peopleWords } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
-import { activeFigures, activeSince, daysWords, stateWords, totalTime } from "@/lib/realUse";
+import { activeFigures, activeSince, lostOfPeriod, stateWords, totalTime } from "@/lib/realUse";
 import type { Got } from "./load";
 import { Lost } from "./Lost";
 import u from "./usage.module.css";
@@ -52,7 +52,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
   const since = activeSince(use, range, todayIst(now));
   const from = (words: string) => (since ? `${words}, since ${formatDay(since, now)}` : words);
   const total = totalTime(use);
-  const missing = use.unmeasuredDays ?? 0;
+  const missing = lostOfPeriod(use);
   // A period with no measured day at all is not a period with no use.
   const measured = use.days.some((d) => d.people !== null);
   const empty = (rows: unknown[]) => (!measured ? NONE : rows.length === 0 ? "None" : null);
@@ -60,7 +60,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
     <Stack>
       <div className={u.top}>
         <dl className={u.figures}>
-          {activeFigures(use, now).map((f) => (
+          {activeFigures(use, range, now).map((f) => (
             <div key={f.days}>
               <dt data-tip={f.tip}>{f.label}</dt>
               <dd className={f.value === null ? u.unknown : undefined}>{f.value ?? NONE}</dd>
@@ -76,7 +76,7 @@ function Cards({ use, range, now }: { use: ActiveUse; range: UsageRange; now: Da
         </dl>
         <Card
           title={from("Active people per day")}
-          end={measured && missing > 0 && <span className={u.end}>{daysWords(missing)} not measured</span>}
+          end={measured && missing && <span className={u.end}>{missing}</span>}
         >
           {measured ? (
             <BarChart

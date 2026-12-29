@@ -15,7 +15,7 @@ import { formatPct } from "@/lib/money";
 import { figures, knownSince, moduleIcon, moduleWords, peopleWords, type PeopleUse } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
 import type { ActiveUse } from "@/lib/activeUse";
-import { aiIsAbove } from "@/lib/realUse";
+import { aiAboveWords } from "@/lib/realUse";
 import type { Got } from "./load";
 import { Lost } from "./Lost";
 import RealUse from "./RealUse";
@@ -42,6 +42,7 @@ export default function Usage({
 }) {
   const path = `/customers/${encodeURIComponent(slug)}`;
   const keep = { tab: "usage" };
+  const above = active?.value && use.value ? aiAboveWords(active.value, use.value, now) : null;
   const estimate = (
     <span className={u.mark} data-tip="Some automatic work and some AI buttons can count wrongly">
       Estimate
@@ -61,9 +62,7 @@ export default function Usage({
             <h2 className={u.section}>AI use</h2>
             {estimate}
           </div>
-          {active.value && use.value && aiIsAbove(active.value, use.value) && (
-            <p className={u.line}>More people used AI than were active. AI use is an estimate, and real use is measured.</p>
-          )}
+          {above && <p className={u.line}>{above}</p>}
         </>
       )}
       {use.value === null ? (

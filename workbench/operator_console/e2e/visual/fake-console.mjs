@@ -53,7 +53,7 @@ function activeOf(query) {
   const iso = (ms) => new Date(ms + 5.5 * 3_600_000).toISOString().slice(0, 10);
   const ago = (n) => iso(Date.now() - n * DAY);
   const none = { windowDays: 30, tracking: "on", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
-    active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [] };
+    active: [1, 7, 30].map((days) => ({ days, people: null, before: null, unmeasured: null })), days: [], modules: [], acts: [] };
   if (["robin-unknown", "lark-empty"].includes(slug)) return [200, { ...none, tracking: "never" }];
   if (slug === "crane-starts") return [200, none];
   // Days ago: the first report, the last one, and the days with none between.
@@ -67,7 +67,9 @@ function activeOf(query) {
     return [0, 6].includes(new Date(ago(n)).getUTCDay()) ? 3 : 11 + ((n * 7) % 8);
   };
   const days = [];
-  for (let n = Math.min(begin, last + span - 1); n >= last; n--) days.push({ day: ago(n), people: on(n) });
+  // A period after today has no day.
+  const ahead = (query.get("from") ?? "") > ago(0);
+  if (!ahead) for (let n = Math.min(begin, last + span - 1); n >= last; n--) days.push({ day: ago(n), people: on(n) });
   const measured = days.filter((d) => d.people !== null).length;
   const figures = { "wren-since": [[17, null], [19, null]], "heron-stopped": [[null, null], [18, null]],
     "swan-quiet": [[0, 16], [18, 19]], "egret-more": [[5, 6], [8, 9]] }[slug] ?? [[19, 18], [21, 17]];
@@ -84,7 +86,8 @@ function activeOf(query) {
   return [200, {
     windowDays: span, tracking: slug === "heron-stopped" ? "stopped" : "on", since: ago(begin), lastDay: ago(end),
     unmeasuredDays: days.length - measured, minutes: measured ? minutes : null, days,
-    active: [1, 7, 30].map((n, i) => ({ days: n, people: figures[i][0], before: figures[i][1] })),
+    active: [1, 7, 30].map((n, i) => ({ days: n, people: figures[i][0], before: figures[i][1],
+      unmeasured: Array.from({ length: Math.min(n, begin + 1) }, (_, d) => on(d)).filter((p) => p === null).length })),
     modules: part ? uses.map((m) => ({ ...m, share: minutes ? m.minutes / minutes : null })) : [],
     acts: part ? [
       { act: "workflow_run", people: 5, count: Math.ceil(64 * part) }, { act: "app_made", people: 4, count: Math.ceil(12 * part) + 3 },
