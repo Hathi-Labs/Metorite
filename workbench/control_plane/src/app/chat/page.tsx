@@ -36,7 +36,7 @@ import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import SidePanelEditor from "@/components/SidePanelEditor";
 import { openDoc } from "@/lib/sidePanelStore";
 import { autoOpenArtifact, syncPanelToSession } from "@/lib/autoOpenArtifact";
-import { mergeFileEntry } from "@/lib/shell/chatHistory";
+import { isQuietItemChat, mergeFileEntry } from "@/lib/shell/chatHistory";
 import FileUploadButton from "@/components/FileUploadButton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useMobileDrawer } from "@/components/AppShell";
@@ -361,12 +361,14 @@ function SessionList({
   const [query, setQuery] = useState("");
   const visibleSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter((s) =>
+    // NDG-3: an item chat that nobody wrote in stays out of the list.
+    const listed = sessions.filter((s) => s.id === activeId || !isQuietItemChat(s));
+    if (!q) return listed;
+    return listed.filter((s) =>
       [s.title ?? s.name, s.lastPreview ?? "", s.agentName]
         .join(" ").toLowerCase().includes(q),
     );
-  }, [sessions, query]);
+  }, [sessions, query, activeId]);
   // Group sessions by agentName
   const groups = useMemo(() => {
     const map = new Map<string, ChatSession[]>();

@@ -2310,31 +2310,30 @@ async def _reminder_band(user: UserContext, signals: list[Signal],
         return empty, False
 
 
-async def feed_cards(user: UserContext, now: datetime | None = None, *,
-                     read: bool = False) -> FeedRun:
-    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
-    of one member, unordered. The read (:func:`feed_answer`) and the My Day
-    pass both call it, so there is no second compute path (§10.9 item 1).
+@dataclass(frozen=True)
+class Gathered:
+    """What the providers found for one member, before the fold and the join."""
 
-    ``now`` is the pass's clock. None takes the feed's one clock after the
-    providers ran, as the read always did. ``read=True`` adds what only the
-    read needs: the needs view, taken before the feed-only providers, and
-    the Handled reads, beside the state join.
-    """
+    needs: needs.Run
+    signals: list[Signal]
+    found: dict[str, Found]
+    sources: dict[str, str]
+    capped: list[str]
+
+
+async def _gather(user: UserContext, *, slots: int) -> Gathered:
+    """Run each provider the member holds: the needs providers, then the
+    feed-only ones. :func:`feed_cards` and :func:`read_item` both call it, so
+    an item opens by the same reads that show it on My Day."""
     # The needs providers first, in today's order and on today's budget.
     run = await needs.needs_run(user)
-    # The needs view, at the needs route's own default limit, whatever the
-    # feed's limit: the client keeps it under the key of ?limit=30.
-    needs_view = needs.needs_answer(run, needs.DEFAULT_LIMIT) if read else None
     # Then the feed-only providers, on a budget of their own: two at a time,
     # each with its own limit from its start, under one ceiling (MD-3b).
     # MY_DAY_PROVIDERS picks the gated ones (`needs.feed_only_providers`).
-    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
     extra = await needs.run_providers(
         user, needs.feed_only_providers(), budget_s=FEED_BUDGET_S,
         timeout_s=FEED_PROVIDER_TIMEOUT_S, event=needs.FEED_EVENT,
-        slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY,
-        ceiling_s=FEED_TOTAL_S)
+        slots=slots, ceiling_s=FEED_TOTAL_S)
 
     sources = {**run.sources, **extra.sources}
     capped = [*run.capped, *extra.capped]
@@ -2352,10 +2351,59 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
             logger.warning("shell.feed signals failed",
                            extra={"provider": key, "error": type(exc).__name__})
             sources[key] = "failed"
+    return Gathered(run, signals, found, sources, capped)
+
+
+def _zone(found: dict[str, Found]) -> ZoneInfo:
+    return state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+
+
+@dataclass(frozen=True)
+class ItemRead:
+    """One item, read again as the member (NDG-3). ``card`` is None when no
+    source gives the item now. ``failed`` says that a source did not answer,
+    so a missing card proves nothing."""
+
+    card: dict[str, Any] | None
+    failed: bool
+
+
+async def read_item(user: UserContext, signal_id: str, now: datetime) -> ItemRead:
+    """The card of ``signal_id`` as this member may see it NOW, or no card.
+
+    It runs the providers of the feed, so a grant that the member lost gives
+    no card. It joins no state: a card that the member snoozed or dismissed
+    is still open in its app, and a tap on its push opens it."""
+    got = await _gather(user, slots=FEED_CONCURRENCY)
+    tz = _zone(got.found)
+    cards = build_cards(got.signals, now, tz, now.astimezone(tz).date())
+    card = next((c for c in cards if c["signal_id"] == signal_id
+                 and not state.expired(c, now)), None)
+    return ItemRead(card, any(v == "failed" for v in got.sources.values()))
+
+
+async def feed_cards(user: UserContext, now: datetime | None = None, *,
+                     read: bool = False) -> FeedRun:
+    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
+    of one member, unordered. The read (:func:`feed_answer`) and the My Day
+    pass both call it, so there is no second compute path (§10.9 item 1).
+
+    ``now`` is the pass's clock. None takes the feed's one clock after the
+    providers ran, as the read always did. ``read=True`` adds what only the
+    read needs: the needs view, taken before the feed-only providers, and
+    the Handled reads, beside the state join.
+    """
+    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
+    got = await _gather(user, slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY)
+    signals, found, sources, capped = got.signals, got.found, got.sources, got.capped
+    # The needs view, at the needs route's own default limit, whatever the
+    # feed's limit: the client keeps it under the key of ?limit=30. It reads
+    # the run of the needs providers alone.
+    needs_view = needs.needs_answer(got.needs, needs.DEFAULT_LIMIT) if read else None
 
     if now is None:
         now = needs._now()  # the feed's one clock (needs._now)
-    tz = state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+    tz = _zone(found)
     today = now.astimezone(tz).date()
     # The state join: after the fold, before the order (§6.8 item 7). The
     # Handled reads run at the same time, inside the join's own budget

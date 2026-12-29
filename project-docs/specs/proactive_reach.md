@@ -1034,7 +1034,9 @@ chat are two doors to it. One store holds the state: the My Day feed and
   makes a second chat.
 - **An archived chat, or a chat over 75 % of its context, does not reopen.** A
   new chat carries a summary, by `chat_organization.md` §7.1. The link moves to
-  the new chat.
+  the new chat. NDG-3 carries the **stored** summary and makes no model call.
+  With no stored summary, the new chat holds the finding and the link to the old
+  chat. A chat that is held for outside text gives no summary.
 - **Code writes the first message** from the finding, as a reminder does
   (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
   from outside as data.
@@ -1042,9 +1044,16 @@ chat are two doors to it. One store holds the state: the My Day feed and
   opens nothing.
 - **An act closes the item on each surface.** An act in the chat uses the same
   route as the act on the card. When the source closes the item, the chat gets
-  one line that says why.
-- **A batch of several items opens My Day**, not a chat.
-- A chat that the member never wrote in stays out of the chat list.
+  one line that says who closed it. NDG-3 writes the line at the next open, and
+  only from the Handled read of the app (`Provider.handled`). Today My Tasks and
+  Approvals have that proof. With no proof, the route writes nothing.
+- **A batch of several items opens My Day**, not a chat. The batch ids start
+  with `calendar:`, `crm:digest:`, `crm:questions:`, `crm:waiting:`,
+  `machines:idle:`, `org:usage:` or `questions:`.
+- **A reminder keeps its own link** (`/chat?reminder=<id>`), because
+  `calendar_events_reminders.md` §5.7 owns that chat.
+- A chat that the member never wrote in stays out of the chat list. The server
+  marks it with `isItemChat`.
 
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 
