@@ -168,6 +168,24 @@ before that frame, so no count exists. Rules 1 to 3 above bind this call too.
 
 Fence: `tests/unit/test_customer_console_stream_left.py` (R8).
 
+**The one exception: a stopped answer on Aroh (Ishaan, 2026-12-29, tasks 7069 and
+7139).** The setting `CUSTOMER_CONSOLE_BILL_CUT_ANSWERS` is off by default, and
+Metorite keeps rule 1. With it on, a `client_left` row bills an estimate:
+
+- The prompt, by `prompt_size.py`. A part of it takes the cached price: the share
+  that this customer had on this tier in the last 200 calls, 7 days at most. A
+  picture counts as 260 tokens, the low end.
+- The text, the reasoning and the tool calls that we relayed, at 4 bytes for one
+  token. Text that never came costs nothing.
+- An answer with no text at all stays free, because a provider can hang.
+  So does one that stood still for 30 seconds before the end.
+- A release of our own app can cut an answer too, and it looks the same here. The
+  customer then pays for the text that arrived.
+- The row keeps `client_left`. With a charge above zero, that word says that the
+  number is an estimate. `cut_answer.py` owns the rule.
+
+When the app stops, it waits at most 6 seconds for the open answers to settle.
+
 ### 3.2b The surface (added 2026-09-05)
 
 **Owner directive, 2026-09-05: make it very visible that this is not built and
@@ -485,6 +503,15 @@ charge at settle time.
    strands credits until somebody runs it.
 3. The prompt-token estimate is a character count divided by four. It sizes a
    reservation and never a charge.
+
+**Changed 2026-12-29 (task 7139).** `prompt_size.py` owns the estimate of item 3.
+It counts a picture as 5,000 tokens and not as text. A PDF counts by its size,
+also inside an `image_url` part. It counts the tool schemas, the earlier
+reasoning and the answer schema too. The hold uses the tier and the task that the
+call bills, so a picture question on a chat model has a hold. The hold uses the same floor as `decide_spend`: a trial stops at 0, and each
+other organization that may use AI stops at -100, `past_due` too. Its 402 has the reason `insufficient_credits`
+and the `top_up` body, so the meter writes a refusal row. Fence:
+`test_customer_console_router.py::TestTheHoldRefusalIsTheSameWall`.
 
 ### 5.4 `MIN_CHARGE`
 

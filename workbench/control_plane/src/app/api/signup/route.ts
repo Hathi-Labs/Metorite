@@ -18,8 +18,8 @@
  * The owner is the SESSION email — resolved server-side by `gatewayHeaders()`,
  * attached as `X-User-Email`, and the gateway takes the owner from THAT, never
  * from the body. The deployment is the box's own. So this hop forwards ONLY the
- * four signup fields (`slug`, `display_name`, `registered_state`, `gstin`) and
- * relays no `email` / `org` / `deployment_label` — the tenant/identity claims
+ * six signup fields (`slug`, `display_name`, `registered_state`, `gstin`,
+ * `team_size`, `domain_join`) and relays no `email` / `org` / `deployment_label` — the tenant/identity claims
  * the gateway 400s as `InvalidBody` (`signup.py:111`). The gateway is the fence;
  * this door simply never carries them.
  *
@@ -56,7 +56,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const str = (v: unknown) => (typeof v === "string" ? v : "");
 
-  // ONLY the five signup fields. Identity comes from the session (R11), so no
+  // ONLY the six signup fields. Identity comes from the session (R11), so no
   // email / org / deployment_label is ever placed here — a caller that smuggles
   // one is simply not relayed it.
   const forward = {
@@ -73,6 +73,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // team size, state or GSTIN, and Aroh's gateway settings take all three as
     // optional. Metorite's form sends all three, as before.
     team_size: body.team_size,
+    // SGN-5: the founder's choice, a boolean, and never a domain. The gateway
+    // takes the domain from the session address. Absent stays absent: a form
+    // that showed no line made no choice.
+    domain_join: body.domain_join,
   };
 
   try {

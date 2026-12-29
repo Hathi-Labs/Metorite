@@ -28,6 +28,7 @@ import {
 } from "./statusCategory";
 import { type ReceiptPlace, doneReceipt, moveReceipt } from "./statusReceipt";
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
+import { startOfAdd } from "@/app/projects/lib/myTasks";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import {
   type DeferredCommit,
@@ -40,7 +41,7 @@ import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
 import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
 import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
-import { type CaptureLineState, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, keptManyWords, manyRefused } from "./captureLine";
+import { type CaptureLineState, type Filed, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, homeOf, keptManyWords, manyRefused } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -558,6 +559,8 @@ export type ClarifyDecision =
       timeEstimateMins?: number;
       /** break this task into concrete child subtasks (local or ClickUp). */
       subtasks?: string[];
+      /** PF-4 — what the member did with the guess, for the log. */
+      filed?: Filed;
     } & SyncFields)
   | ({ kind: "calendar"; nextAction: string; dueAt: string; context?: string } & Omit<
       SyncFields,
@@ -662,6 +665,7 @@ function decisionToOrganizeBody(d: ClarifyDecision): OrganizeBody {
     body.custom_fields = d.customFields;
   if ("includeSubtasks" in d && d.includeSubtasks) body.include_subtasks = true;
   if (d.kind === "project") body.outcome = d.outcome;
+  if (d.kind === "next" && d.filed) body.filed = d.filed;
   if (d.kind === "delegate")
     body.assignee = {
       name: d.person.name,
@@ -821,6 +825,12 @@ interface UndoSnapshot {
    *  Undo re-patches their scheduled_start/end + flexible from the snapshot
    *  rows, so a mis-drag on the calendar is always one tap from safe. */
   scheduleRevertIds?: string[];
+  /** PF-4 — the writes of a sorted card. An Undo waits for them, so it is the last word. Never rejects. */
+  sent?: Promise<unknown>;
+  /** PF-4 — put the place and the date of a sorted card back, after the disposition. */
+  restore?: () => Promise<void>;
+  /** The member undid it, so a write that did not go yet stays away. */
+  undone?: boolean;
   /** The live writes of this change have not all answered yet. The Undo
    *  toast waits, so it never offers Undo for a write that failed (UXD-1). */
   pending?: boolean;
@@ -1087,6 +1097,92 @@ function clarifyLabel(d: ClarifyDecision, place: TaskPlace): string {
   }
 }
 
+const DATE_STAYED = "The task is sorted, but its date did not change. Open the task and set the date.";
+
+/** The due instant of a line: the task's own when the day did not change, else the end of the picked day. */
+const dueOf = (line: CaptureLineState): string | undefined =>
+  line.dueAt ?? (line.day ? dueInstantForDay(line.day) : undefined);
+
+/**
+ * File ONE saved task into a company project (PF-3, PF-4). The project answers
+ * first, because it can ask for a field. *land* runs with that answer, for a
+ * capture that is not in the list yet.
+ */
+async function fileOne(
+  get: Getter,
+  id: string,
+  line: CaptureLineState,
+  opts: { note?: Promise<string | undefined>; land?: () => void; /** Runs when the server filed it. */ filed?: () => void } = {},
+): Promise<FileResult> {
+  const body = filingBody(line);
+  if (!body || !line.project) return "failed";
+  const project = line.project;
+  const [plan, note] = await Promise.all([
+    projectsApi
+      .previewMove({ task_ids: [id], destination_project_id: project.id })
+      .catch((err: unknown) => err as Error),
+    opts.note,
+  ]);
+  opts.land?.();
+  if (plan instanceof Error) {
+    get().reportSyncFailure(filingRefused(project.name, plan, homeOf(line)));
+    return "kept";
+  }
+  if ((plan.required_missing ?? []).length > 0) {
+    get().openPromote(id, project.id, line, opts.filed);
+    return "kept";
+  }
+  get().schedulePromote({
+    id,
+    projectName: project.name,
+    words: filingWords(line, note),
+    commit: async () => {
+      const outcome = await get().sendFiling(id, project.name, body, line);
+      opts.filed?.();
+      return outcome;
+    },
+  });
+  return "filing";
+}
+
+/**
+ * PF-3c — the box of My tasks (§9f.6 item 2). The task is in its list at once,
+ * so it is never in To sort. The project comes after that, as for a capture.
+ */
+async function fileInList(
+  set: Setter,
+  get: Getter,
+  line: CaptureLineState,
+  opts?: { filed?: () => void },
+): Promise<FileResult> {
+  const { project, list } = line;
+  if (!list) return "failed";
+  let server: MyTask;
+  try {
+    server = await apiCapture(line.title, undefined, undefined, {
+      disposition: list.disposition,
+      startDate: startOfAdd(list, line.day ?? undefined),
+      ...(line.day ? { dueAt: dueInstantForDay(line.day) } : {}),
+      ...(filingBody(line) ? {} : { filed: line.filed }),
+    });
+  } catch (err) {
+    get().reportSyncFailure(err instanceof Error && err.message ? `Couldn't add it: ${err.message}` : "Couldn't add it.");
+    return "failed";
+  }
+  set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)] }));
+  if (!project) return "kept";
+  if (project.kind === "project") return fileOne(get, server.id, line, { filed: opts?.filed });
+  try {
+    await apiMoveTask(server.id, { projectId: project.id });
+  } catch (err) {
+    get().reportSyncFailure(filingRefused(project.name, err, homeOf(line)));
+    return "kept";
+  }
+  void get().refreshItem(server.id);
+  void get().loadAreas();
+  return "filed";
+}
+
 /** Apply a one-tap disposition (shared by quick + bulk dispose). */
 function disposeOne(item: MyTask, disposition: Disposition): MyTask {
   const now = new Date().toISOString();
@@ -1299,7 +1395,7 @@ interface TaskState {
    */
   fileMany: (lines: readonly CaptureLineState[]) => Promise<FileResult>;
   /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
-  sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
+  sendFiling: (id: string, projectName: string, body: OrganizeBody, line?: Pick<CaptureLineState, "dueAfter" | "list" | "person">) => Promise<PromoteOutcome>;
   /**
    * Cancel the pending promote. True when nothing was sent. With *key*, only
    * that one: a toast of an older promote must not cancel the newer one.
@@ -1331,9 +1427,11 @@ interface TaskState {
     | { key: string; taskId?: string; title: string; description?: string }
     | { key: string; failed: true }
     /** PF-3 — Undo of a filing. The task is in To sort, and the toast says so. */
-    | { key: string; kept: true }
+    | { key: string; kept: true; title?: string }
     | null;
   clearPromoteNotice: () => void;
+  /** PF-4 — the tasks whose filing is on its way to the server. To sort hides them until the answer. */
+  sendingIds: ReadonlySet<string>;
   /**
    * S6g — capture straight onto a destination (the `#` token or the chip).
    * The capture lands in my root first, so a failed move loses nothing. An
@@ -1374,12 +1472,24 @@ interface TaskState {
    */
   fileCapture: (
     line: CaptureLineState,
-    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined> },
+    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined>; /** PF-3c — runs when the project took the task. */ filed?: () => void },
   ) => Promise<FileResult>;
+  /**
+   * PF-3 and PF-4 — file a task that is in To sort already, with one Undo
+   * window. A project that asks for a field opens the one promote dialog.
+   */
+  fileTask: (id: string, line: CaptureLineState) => Promise<FileResult>;
+  /**
+   * PF-4 — the main button of the sort card (§9f.7 items 2 and 3). A company
+   * project takes the path of `fileTask`. My own lists, and the project that
+   * the task is in already, take the path of Clarify, because nothing is published.
+   */
+  fileSorted: (id: string, line: CaptureLineState) => Promise<FileResult>;
   /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). `filing` is the
-   *  PF-3 line whose project needs a field: the dialog then sends that request. */
-  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState } | null;
-  openPromote: (id: string, destination?: string, filing?: CaptureLineState) => void;
+   *  PF-3 line whose project needs a field: the dialog then sends that request.
+   *  `filed` runs when the server took it. */
+  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState; filed?: () => void } | null;
+  openPromote: (id: string, destination?: string, filing?: CaptureLineState, filed?: () => void) => void;
   closePromote: () => void;
   /** Skip the current item (leave it in the inbox to process later) and move on. */
   skipToNextInbox: () => void;
@@ -1879,6 +1989,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   setSourceFilter: (f) => set({ sourceFilter: f }),
   pendingPromote: null,
   promoteNotice: null,
+  sendingIds: new Set(),
   clearPromoteNotice: () => set({ promoteNotice: null }),
 
   schedulePromote: ({ id, ids, projectName, commit, dropped, onCancel, words, wordsOf }) => {
@@ -1911,13 +2022,19 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       pendingCancel = null;
       const now = get().pendingPromote;
       const still = (now?.key === key ? now.ids : undefined) ?? ids ?? [id];
-      set((s) =>
-        s.pendingPromote?.key === key
+      // A second promote takes the place of this one while it is on its way, so
+      // the ids are held apart. Without them the row shows in To sort again.
+      set((s) => ({
+        sendingIds: new Set([...s.sendingIds, ...still]),
+        ...(s.pendingPromote?.key === key
           ? { pendingPromote: { ...s.pendingPromote, sending: true } }
-          : {},
-      );
+          : {}),
+      }));
       const clear = () =>
-        set((s) => (s.pendingPromote?.key === key ? { pendingPromote: null } : {}));
+        set((s) => ({
+          sendingIds: new Set([...s.sendingIds].filter((i) => !still.includes(i))),
+          ...(s.pendingPromote?.key === key ? { pendingPromote: null } : {}),
+        }));
       // A commit that throws, or returns no promise, is a failure, not a crash.
       let sent: ReturnType<typeof commit>;
       try {
@@ -1929,6 +2046,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         (outcome) => {
           clear();
           if (!outcome) throw new Error("The move answered nothing.");
+          // An Undo of an EARLIER act restores the rows of its snapshot. This
+          // move is sent and has no Undo, so the snapshot takes its row. The
+          // object stays the same, or the toast would start its time again.
+          const snap = get().undoSnapshot;
+          if (snap) {
+            const now = new Map(get().items.filter((i) => still.includes(i.id)).map((i) => [i.id, i]));
+            snap.items = snap.items.map((i) => (snap.changedIds?.includes(i.id) ? i : (now.get(i.id) ?? i)));
+          }
           // Read AFTER the move: `promoteItem` re-reads the company list when
           // the destination is new to it.
           const projectId = outcome.left ? outcome.projectId : outcome.item.projectId;
@@ -1971,7 +2096,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const { key, filing } = get().pendingPromote ?? {};
     set({
       pendingPromote: null,
-      promoteNotice: key ? (filing ? { key, kept: true } : { key, failed: true }) : null,
+      promoteNotice: key ? (filing ? { key, kept: true, ...(filing.kept ? { title: filing.kept } : {}) } : { key, failed: true }) : null,
     });
     hook?.();
     return true;
@@ -2018,8 +2143,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   promoteDialog: null,
-  openPromote: (id, destination, filing) =>
-    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}) } }),
+  openPromote: (id, destination, filing, filed) =>
+    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}), ...(filed ? { filed } : {}) } }),
   closePromote: () => set({ promoteDialog: null }),
 
   subtaskPrompt: null,
@@ -2055,6 +2180,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
     const body = filingBody(line);
     if (!title) return "failed";
+    if (line.list && get().backend === "live") return fileInList(set, get, line, opts);
     // A task that no organize request files says its log word at the capture.
     const said = { ...dates, filed: line.filed };
     if (!project) {
@@ -2075,31 +2201,71 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return "failed";
     }
     void get().refreshPersonalRoot();
-    // From here the task is in To sort, whatever happens next.
-    const land = () =>
-      set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)], lastCaptureIds: [server.id] }));
-    const [plan, note] = await Promise.all([
-      projectsApi
-        .previewMove({ task_ids: [server.id], destination_project_id: project.id })
-        .catch((err: unknown) => err as Error),
-      opts?.note,
-    ]);
-    land();
-    if (plan instanceof Error) {
-      get().reportSyncFailure(filingRefused(project.name, plan));
-      return "kept";
-    }
-    if ((plan.required_missing ?? []).length > 0) {
-      get().openPromote(server.id, project.id, line);
-      return "kept";
-    }
-    get().schedulePromote({
-      id: server.id,
-      projectName: project.name,
-      words: filingWords(line, note),
-      commit: () => get().sendFiling(server.id, project.name, body),
+    // From here the task is in To sort, whatever happens next. It lands with
+    // the answer of the project, so it does not flash there first.
+    return fileOne(get, server.id, line, {
+      note: opts?.note,
+      land: () =>
+        set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)], lastCaptureIds: [server.id] })),
     });
-    return "filing";
+  },
+
+  fileTask: (id, line) =>
+    fileOne(get, id, line, { filed: () => set((s) => ({ processedThisSession: s.processedThisSession + 1 })) }),
+
+  fileSorted: async (id, line) => {
+    const item = get().items.find((i) => i.id === id);
+    if (!item || !line.title) return "failed";
+    // The member changed the date, and organize cannot write this change. It
+    // goes AFTER the filing, so an Undo or a refusal leaves the date alone.
+    const dueAfter = item.dueAt && !line.dueAt && (!line.day || line.person) ? (dueOf(line) ?? "") : undefined;
+    const to = line.project;
+    if (get().backend === "live" && to?.kind === "project" && to.id !== item.projectId) return get().fileTask(id, { ...line, dueAfter });
+    const { areas, personalRootId } = get();
+    const inArea = areas.some((a) => a.id === item.projectId);
+    const moves = Boolean((to && to.id !== item.projectId) || (!to && inArea));
+    const sent = get().clarify(id, {
+      kind: "next",
+      nextAction: line.title,
+      context: item.context ?? "",
+      dest: { source: "LOCAL", provider: "local" },
+      // "My tasks" for a task in an Area takes it out of the Area.
+      projectId: to?.id ?? (inArea ? (personalRootId ?? undefined) : undefined),
+      dueAt: dueOf(line),
+      subtasks: line.steps,
+      filed: line.filed,
+      ...(line.person ? { assignee: { name: line.person.name, email: line.person.email } } : {}),
+    });
+    if (get().backend !== "live") {
+      if (dueAfter !== undefined) get().updateItem(id, { dueAt: dueAfter });
+      return "filed";
+    }
+    const snap = get().undoSnapshot;
+    const write = Promise.resolve(sent).then(
+      async () => {
+        if (dueAfter === undefined || snap?.undone) return;
+        try {
+          const server = await apiPatchItem(id, { due_at: dueAfter });
+          if (!snap?.undone) set((s) => ({ items: s.items.map((i) => (i.id === id ? server : i)) }));
+        } catch {
+          get().reportSyncFailure(DATE_STAYED);
+        }
+      },
+      // `clarify` said the refusal already.
+      () => undefined,
+    );
+    if (!snap?.changedIds?.includes(id)) return "filed";
+    // Another person has the task now, so there is no Undo here.
+    if (line.person) snap.sharedChangeTaskId = id;
+    snap.sent = write;
+    const home = item.projectId ?? personalRootId;
+    snap.restore = async () => {
+      if (moves && home) await apiMoveTask(id, { projectId: home });
+      if ((dueOf(line) ?? "") !== (item.dueAt ?? "")) await apiPatchItem(id, { due_at: item.dueAt ?? "" });
+      await get().refreshItem(id);
+      if (moves) void get().loadAreas();
+    };
+    return "filed";
   },
 
   fileMany: async (all) => {
@@ -2215,13 +2381,22 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return "filing";
   },
 
-  sendFiling: async (id, projectName, body) => {
+  sendFiling: async (id, projectName, body, line) => {
     try {
-      const item = await apiOrganize(id, body);
+      let item = await apiOrganize(id, body);
+      // What organize cannot write. The task is filed, so a refusal here is no refused filing.
+      const waits = line?.list?.disposition === "WAITING" && !line.person;
+      if (line?.dueAfter !== undefined || waits) {
+        const rest = { ...(line?.dueAfter !== undefined ? { due_at: line.dueAfter } : {}), ...(waits ? { disposition: "WAITING" as const } : {}) };
+        item = await apiPatchItem(id, rest).catch(() => {
+          get().reportSyncFailure(waits ? `It is in ${projectName}, but it is not in ${VIEW_TITLES.waiting}.` : DATE_STAYED);
+          return item;
+        });
+      }
       set((s) => ({ items: s.items.map((i) => (i.id === id ? item : i)) }));
       return { left: false, item };
     } catch (err) {
-      get().reportSyncFailure(filingRefused(projectName, err));
+      get().reportSyncFailure(filingRefused(projectName, err, homeOf(line ?? {})));
       throw err;
     }
   },
@@ -4205,6 +4380,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // The change wrote the shared task too. Restoring my overlay alone would
     // show a state the board does not have, so there is no undo here.
     if (snap.sharedChangeTaskId) return;
+    snap.undone = true;
     const { items, projects, processed, selectedItemId, changedIds,
       deletedItems, softDeletedIds, removedIds, archivedIds, archivedTo,
       scheduleRevertIds, untriagedIds, statusRevert, refiled } = snap;
@@ -4248,7 +4424,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (result === "closed") closedAgain.add(statusRevert.id);
     });
     const after = (write: () => Promise<unknown>) => {
-      const writes = statusFirst.then(write);
+      const writes = statusFirst.then(() => snap.sent).then(write);
       if (statusRevert) holdRow(statusRevert.id, writes);
       sync(writes);
     };
@@ -4399,8 +4575,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               .catch(() => {})
               .then(() => (statusRevert ? get().refreshItem(id) : undefined));
           }),
-        ).then(() => {
+        ).then(async () => {
           if (keptClosed.length) get().reportSyncFailure(STAYS_CLOSED);
+          try {
+            await snap.restore?.();
+          } catch {
+            get().reportSyncFailure("Not all of it came back. Open the task and look at its place and its date.");
+            await Promise.all(changedIds.map((id) => get().refreshItem(id)));
+          }
         }),
       );
     } else if (statusRevert) {

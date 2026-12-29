@@ -103,7 +103,7 @@ LIST = "list"
 TOTAL = "total"
 #: It changes or uses a thing that each customer shares. 403.
 GLOBAL = "global"
-#: The own session and the own window of the caller. It lets the person in.
+#: The own session, window and passkeys of the caller. It lets the person in.
 SELF = "self"
 #: It holds no word and no number of a customer. It lets the person in, so the
 #: row says why.
@@ -126,6 +126,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # OPEN: the plans and the prices that each customer sees.
     ("GET", "/billing/catalog"): _R(VIEWER, OPEN),
     ("GET", "/credits/balance"): _R(VIEWER, CUSTOMER),
+    ("GET", "/credits/check"): _R(VIEWER, LIST),
     # The ledger history behind that balance. Same argument: the rows are
     # what a customer reads in a dispute, and "was this bank transfer
     # already credited?" must not need a privilege to answer.
@@ -161,6 +162,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    # Task 711: the sign-ins that found no customer. VIEWER, because the person
+    # who answers "I cannot sign in" needs it. An address, a box and two times.
+    # ⚠️ It names no customer, so it is global: a person with assigned customers gets 403.
+    ("GET", "/signins/unrouted"): _R(VIEWER, GLOBAL),
     ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
@@ -183,8 +188,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # because the breakdown above already shows the same rows by address.
     ("GET", "/admin/usage/people"): _R(VIEWER, CUSTOMER),
     # USG-3: active people, modules and acts of one customer, in counts only. The
-    # two doors of the box beside it have no row, so each staff person gets 403.
+    # doors of the box beside it have no row, so each staff person gets 403.
     ("GET", "/admin/usage/active"): _R(VIEWER, CUSTOMER),
+    # USG-6: failed answers, errors, votes, input and records of one customer, in totals.
+    ("GET", "/admin/usage/health"): _R(VIEWER, CUSTOMER),
     # USG-1: only if the Usage reads are on. It names no customer, so it is OPEN.
     ("GET", "/admin/usage/status"): _R(VIEWER, OPEN),
     # The own scope and the own customers of the caller, or one customer: in the
@@ -247,6 +254,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # other member doors. It adds one owner and demotes nobody. The operator
     # BFF checks EDITOR before it calls this door and the tenant door.
     ("POST", "/registry/members/make-owner"): _R(EDITOR, CUSTOMER),
+    # The join by domain (SGN-4b). For the key of a box only: its door 403s
+    # every operator. It needs a row for the reason the `/registry/orgs` row
+    # gives. VIEWER opens nothing here, because no operator gets past the 403.
+    # GLOBAL for the same reason: no person has a customer to be in scope of.
+    ("POST", "/registry/members/domain-join"): _R(VIEWER, GLOBAL),
     # The org-RENAME door (CP-8, 2026-10-27). EDITOR, with no window: it
     # changes a label, grows nothing and moves no money. The operator BFF
     # checks EDITOR before the tenant rename, so a higher rank here would let
@@ -386,6 +398,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # who somehow held one must be able to see and drop it.
     ("GET", "/operators/elevate"): _R(VIEWER, SELF),
     ("DELETE", "/operators/elevate"): _R(VIEWER, SELF),
+    # OPC-PK-2a-ii, dark behind `OPERATOR_PASSKEY_SIGNIN`. Each person has the own
+    # passkeys, and a reset is a staff write on another person.
+    ("GET", "/operators/me/passkeys"): _R(VIEWER, SELF),
+    ("DELETE", "/operators/me/passkeys/{passkey_id}"): _R(VIEWER, SELF),
+    ("POST", "/operators/{operator_id}/passkeys/reset"): _R(ADMIN, GLOBAL),
     # OPC-ID-9b. ADMIN for the reason above. `patch_operator_scope` then lets only
     # a super admin in, and `patch_operator_named_usage` never the shared key.
     ("PATCH", "/operators/{operator_id}/scope"): _R(ADMIN, GLOBAL),

@@ -401,10 +401,14 @@ def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
 
+    # The box sends the slug of the org of the person with each call.
+    slug = conn.execute(
+        text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": org_id}
+    ).scalar_one_or_none()
     ok = 0
     for m in members:
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=deployment_id, email=m.email
+            conn, deployment_id=deployment_id, email=m.email, works_in=slug
         )
         if (
             len(visible) == 1

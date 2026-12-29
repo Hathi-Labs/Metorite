@@ -211,6 +211,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "agent_sessions": frozenset({"waiting_agent_requests"}),
     # FORGE-10b (task 5963): the restart reads the stopped agents that its card names.
     "restart_agents": frozenset({"stopped_agents"}),
+    # FORGE-4c-2 (task 6139): the same read gives the agent of a silent machine.
+    "restart_silent_agent": frozenset({"stopped_agents"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -364,6 +366,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     },
     # ── the restart of stopped agents (FORGE-10b, metorite_forge.md §14.2) ─
     ("POST", "/projects/agent-seats/{connection_id}/lost-jobs"): {"run_ids": "restart_agents"},
+    # FORGE-4c-2: the machine of the new agent.
+    ("POST", "/projects/agent-runs/{run_id}/restart-silent"): {
+        "connection_id": "restart_silent_agent"},
     # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "connection_id": "start_agent",
@@ -1077,8 +1082,13 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
-    # WS-64 PF-3 (one_projects_app.md §9f.5 item 7).
+    # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
     ("POST", "/projects/my/tasks"): {
+        "disposition": "The add row of My tasks sends the list on the screen. The chat has no "
+                       "list on a screen, and set_my_overlay.disposition moves a task to a list.",
+        "start_date": "The add row sends it under Today. In the chat, update_task sets the "
+                      "start date of a task.",
+        # WS-64 PF-3 (one_projects_app.md §9f.5 item 7).
         "filed": "The capture line of the app says what the member did with its guess. It is one "
                  "word for the log. The chat makes no guess of this kind, so it has no word.",
     },
@@ -1701,6 +1711,8 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.relations": "task_detail",
     "projectsApi.taskSubtree": "delete_task",
     "projectsApi.createTask": "create_task",
+    # WS-64 MW-2: the add row of My tasks.
+    "projectsApi.addMyTask": "create_personal_task",
     "projectsApi.patchTask": "update_task",
     "projectsApi.archiveTask": "archive_task",
     "projectsApi.unarchiveTask": "unarchive_task",
@@ -1759,6 +1771,9 @@ UI_ACTIONS: dict[str, str] = {
     # FORGE-10b: the agents of an own machine that stopped, and "Start them again".
     "agentRunsApi.stoppedAgents": "stopped_agents",
     "agentRunsApi.startAgain": "restart_agents",
+    # FORGE-4c-2: the agent of a silent machine with a saved answer, and "Start again".
+    "agentRunsApi.silentAgents": "stopped_agents",
+    "agentRunsApi.restartSilent": "restart_silent_agent",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",

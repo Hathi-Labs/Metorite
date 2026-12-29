@@ -194,6 +194,15 @@ the p95 must be
 0.5 s or less (`my_day_feed.md` §5.9 item 7). Fence:
 `tests/unit/test_aroh_my_day_followups.py`.
 
+**The approval mark of a Needs Reply mail (task 6428).** `env/app.env.template`
+sets `EMAIL_APPROVAL_ASK_ORGS=*` on each Aroh box. A new mail that asks for an
+approval then gets a mark. My Day says "Asks for your approval", and Email shows
+the chip "Approval" (`email_app_master_plan.md` §26). To turn it off, set the
+value empty, then release. The old marks stay in the database. Before you turn
+it on again, clear them for each org (`docs/flag_reload.md`). No parity overlay
+may hold this name, because an overlay line wins over the template. Fence:
+`tests/unit/test_aroh_approval_ask.py`.
+
 ## 5c. Metorite parity (task 6346)
 
 Ishaan, 2026-12-15: "let's give Aroh the same setup as Metorite". Aroh runs

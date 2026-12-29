@@ -9,8 +9,8 @@ with that token. So a new ``Operator`` route with no row passes its own tests
 and refuses every real operator in production. Usage slice 2 shipped exactly
 that for ``GET /admin/usage/breakdown``, and review caught it.
 
-⚠️ **Hermetic, and it must stay so.** It reads ``main.py``'s AST and the
-matrix constant. It needs no database, so it can never skip.
+⚠️ **Hermetic, and it must stay so.** It reads ``main.py``'s AST, the route
+table and the matrix constant. It needs no database, so it can never skip.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ OPERATOR_DOORS = {
     "ProvisionCaller",
     "SeatAdminCaller",
     "MemberAdminCaller",
+    "DomainJoinCaller",
 }
 
 
@@ -77,6 +78,21 @@ def test_every_operator_route_has_a_matrix_row():
         "Operator routes with no role row answer 403 to every signed-in "
         f"operator: {missing}. Add each to operator_roles.MATRIX."
     )
+
+
+def test_every_route_with_the_staff_door_has_a_matrix_row():
+    """The same rule, read from the route table. The scan above sees a decorator
+    only, and the routes of ``OPERATOR_PASSKEY_SIGNIN`` come from a loop."""
+    from customer_console import main, operator_roles
+
+    def staff_door(dependant) -> bool:
+        return any(d.call is main._scoped_operator or staff_door(d) for d in dependant.dependencies)
+
+    found = {(method, r.path) for r in main.app.routes if hasattr(r, "dependant")
+             and staff_door(r.dependant) for method in r.methods}
+    assert {("GET", "/operators/me/passkeys"), ("DELETE", "/operators/me/passkeys/{passkey_id}"),
+            ("POST", "/operators/{operator_id}/passkeys/reset")} <= found and len(found) > 60
+    assert not found - operator_roles.MATRIX.keys()
 
 
 def test_every_door_name_is_still_a_real_alias():
