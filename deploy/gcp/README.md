@@ -127,6 +127,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `outlook-oauth-id` | operator, optional | Outlook mailbox connect: the client ID of the Entra app of the mail connect (task 6209). Its web redirect URI is `https://app.<base>/api/email/oauth/microsoft/callback`. Its delegated Microsoft Graph permissions are `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`, `User.Read` and `offline_access`. The connect uses the authority `common`, so the supported account types are "any organizational directory and personal Microsoft accounts". It may be the Entra app of `auth-microsoft-id`, so that one publisher verification covers both: then change the supported account types of that app to the ones above (sign-in uses the tenant `organizations`, which still works). It works only when `aroh-outlook-connect` is `on` (§5) |
 | `outlook-oauth-secret` | operator, optional | Outlook mailbox connect: a client secret of the same Entra app. Record its expiry date |
 | `cc-org-key` | operator, optional | The AI Router: the organization key (`cc_live_`) that "New customer" on the operator console shows once (task 5952). It becomes `CUSTOMER_CONSOLE_ORG_KEY` of the gateway. It works only when `aroh-router-serving` is `on` (§5). One key names one organization, so a box with a second customer needs the deployment key instead |
+| `maps-ors-api-key` | operator, optional | The map routes: the key of openrouteservice (HeiGIT). It becomes `MAPS_ORS_API_KEY` of the gateway. It also turns the routes on for every org at the next render, so read §7b before you add it (task 7196) |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -252,7 +253,8 @@ writes nothing on the box:
 
 The script prints each flag that it does not copy, with the reason. It skips
 a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
-orgs. It skips `MAPS_ROUTE_ORGS` too: task 7196 owns it. Two lists spend model
+orgs. It skips `MAPS_ROUTE_ORGS` too: the key of the routes decides it (§7b).
+Two lists spend model
 credits, so they stay with the owner:
 `ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
 
@@ -669,6 +671,127 @@ newer release in memory. After a rollback across a flip of this key, run
 `infra.sh restart acb-agent-edge`. Then check both lists before you trust them.
 
 A `flag_flip.sh` on the box lasts until the next render only (§5c).
+
+## 7b. The map routes (task 7196)
+
+A route draws the road between two points, with the distance and the time. The
+gateway asks openrouteservice for it. HeiGIT runs that service. Ishaan, 2026-12-29:
+"yes, turn on agent access and map route access" (D270).
+
+**The key is the switch.** Each render reads the optional secret
+`maps-ors-api-key`:
+
+| The secret | `MAPS_ORS_API_KEY` | `MAPS_ROUTE_ORGS` |
+|---|---|---|
+| Readable, with a good value | the key | `*`, every org |
+| Missing, refused, empty, or with a character that is not allowed | blank | blank, no org |
+
+A bad or missing key never stops a deploy. The render prints one line that names
+the secret and never the value. A good value holds only `A-Z a-z 0-9 . _ - + / =`.
+
+- No conf file, no metadata key and no overlay holds the key or the flag.
+- A route needs the tiles too, and only the parity overlay opens them. While
+  parity is off or waits for the deployment arm (§5c), no org gets a route.
+- The render checks the characters only. It does not ask openrouteservice. With
+  a key that the service refuses, the button shows and each route fails.
+
+### Turn the routes on
+
+⚠️ **Do the steps in this order.** After step 4, the next boot or the next release
+turns the routes on for every org by itself. Nobody gets a second question.
+
+1. **Ishaan:** publish the line in the Aroh privacy notice that names
+   openrouteservice (HeiGIT) as a processor of map points. Open the public page,
+   and read the line there.
+2. **Ishaan:** make an account at openrouteservice, and make a key in it. Use a
+   key of its own for Aroh. Each gateway counts its own calls only, so a key on
+   two boxes can go past the plan.
+3. **Ishaan:** prove the key with one live route. MAPS-2 done-when 11 asks for it
+   before the routes go on. Run this in `bash`, at the root of a checkout.
+   Paste the key at the empty prompt, and press Enter. The screen shows nothing:
+
+   ```bash
+   IFS= read -rs ORS_KEY; echo
+   MAPS_ORS_API_KEY="$ORS_KEY" uv run python tests/live/live_maps_route.py
+   ```
+
+   The last line must be `0 failure(s)`. It sends two fixed points in Bengaluru.
+   If it fails, run `unset ORS_KEY`, and stop here.
+4. **Ishaan:** put the key in Secret Manager, in the same terminal:
+
+   ```bash
+   gcloud secrets create aroh-prod-maps-ors-api-key --project=aroh-prod \
+     --replication-policy=user-managed --locations=asia-south1 --labels=app=aroh,env=prod
+   printf %s "$ORS_KEY" | gcloud secrets versions add aroh-prod-maps-ors-api-key \
+     --project=aroh-prod --data-file=-
+   unset ORS_KEY
+   ```
+
+   The key goes on stdin, so no command line and no shell history holds it. For a
+   new key later, leave out the `create` command.
+5. Release a NEW commit that holds task 7196 (`RELEASE.md` §9.2). A release of
+   the live commit stops before the render, so it changes nothing. A reset or a
+   `redeploy` of a commit that holds task 7196 renders too.
+
+**No new role on production.** `sa-aroh-prod` reads each secret of `aroh-prod`
+through its project role (§12).
+
+**On the test stack, a person gives one role.** Use the names
+`aroh-test-maps-ors-api-key`, `metorite-513907` and `env=test` in step 4. Then
+the Google admin runs this command. An agent never runs it:
+
+```bash
+# For a person: the Google admin of metorite-513907.
+gcloud secrets add-iam-policy-binding aroh-test-maps-ors-api-key --project=metorite-513907 \
+  --member=serviceAccount:sa-aroh-app-test@metorite-513907.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+```
+
+`gcp.conf` does not turn parity on, so the test stack shows no route until it does.
+
+### Check it, with no value on the screen
+
+1. `gcloud secrets versions list aroh-prod-maps-ors-api-key --project=aroh-prod`
+   shows the state of each version. It shows no value.
+2. The release prints `the map routes are ready`. When it prints
+   `the map routes are off`, the same line gives the reason.
+3. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags` must show
+   `MAPS_ROUTE_ORGS all` and `MAPS_ORGS all`.
+4. Sign in to the app, open a map screen that asks for a route, and read the
+   distance.
+
+### What the plan limits mean
+
+One key serves every Aroh customer together. The free plan gives 2,000 routes a
+day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
+
+- The gateway stops at 1,900 calls in a UTC day and at 40 in a minute, for all
+  orgs together. Past the day count, each member reads "Road routes are used up
+  for today. Try again tomorrow."
+- One org may use 400 lookups a day, and one member 20 a minute. So five busy orgs
+  can use the whole day.
+- The same route again within 24 hours in the same org comes from the cache. It
+  spends nothing.
+- More than that needs another plan, or our own router (MAPS-6).
+
+### Turn the routes off
+
+1. **Ishaan:** disable each enabled version, or delete the secret:
+
+   ```bash
+   gcloud secrets versions disable <version> --secret=aroh-prod-maps-ors-api-key --project=aroh-prod
+   ```
+
+2. Release a NEW commit. Until that render, the gateway keeps the old key and the
+   routes stay on. For the live commit, only `infra.sh redeploy <commit SHA>`
+   renders again. It resets the VM, so the app is down until the boot ends.
+3. Read `MAPS_ROUTE_ORGS off` in the output of `infra.sh flags`.
+4. **Ishaan:** delete the key in the openrouteservice account too.
+
+⚠️ **A rollback can turn the routes on again.** `infra.sh rollback` renders
+nothing, so the gateway starts on the `.env` of the older release. When that file
+holds the key, the routes are back. Step 4 makes that old key useless, but the
+button then shows and each route fails. Release a new commit to close them.
 
 ## 8. Blockers, each with its owner
 
