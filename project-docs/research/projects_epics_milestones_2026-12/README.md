@@ -4,6 +4,22 @@
 
 **Owner.** Owner ask and approval, 2026-12-29, in chat. Epic 7172. The contract is `project-docs/specs/project_management_app.md` §13.10, with decision D285.
 
+## On hold: one word, "milestone" (2026-12-29)
+
+The owner decided on 2026-12-29: "Yes, use only milestones, and update the mock
+first". People see the words Goal, Milestone and Task, and never "epic".
+
+- `milestones_only.html` is the new mock. The owner has not approved it yet.
+- `milestones_only_check.cjs` clicks through it: `node milestones_only_check.cjs <folder for the captures>`.
+- `index.html` is the older mock, with two words. Do not build from it.
+
+After the approval, rewrite `project_management_app.md` section 13.10, D285 and
+the EM tasks to one word. A milestone is then the existing Epic-type task with
+its outcome, its checks and an optional due date. A separate milestone table is
+probably not necessary. Section 13.10.3 also gains this rule: a milestone is a
+result that gets finished, and a subproject is a separate area with its own
+people or steps.
+
 ## The owner's words
 
 ```text
