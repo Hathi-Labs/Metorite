@@ -202,6 +202,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -265,6 +266,21 @@ LIMIT_ORDER = (*LIMIT_KINDS.values(), SIGNED_OUT)
 END_SUBTYPES = ("turn_duration", "stop_hook_summary")
 MEANINGFUL_TYPES = ("user", "assistant", "system")
 TAIL_BYTES = 262144
+# The last ``session-owner`` row can sit before a long turn, so this tail is longer.
+OWNER_TAIL_BYTES = 4_000_000
+# The exit code of a wake that did not run: a session of another account, no start note.
+NO_START_NOTE = 78
+# A copy of a long session reads the whole transcript. Measured: 3 to 7 s.
+COPY_S = 90
+# After this many tries of a copy, also of one that fails, the lane starts fresh.
+COPY_TRIES = 3
+# A forced wake can take a copy, a stop and a resume, so it needs this much of the pass.
+WAKE_S = 270
+FRESH_NOTE = (
+    "The earlier session of this lane ({sid}) belongs to another Claude account, so you start "
+    "fresh. Its files are still in {cwd}. Before new work, read the task of the lane in Metorite, "
+    "its branch and its open pull request, and continue from there. The start note of the lane: "
+)
 # Only an API error record (isApiErrorMessage) or a tool result is read. Tool
 # output such as a `git fetch` log holds "fetch failed" in a normal turn.
 NETWORK_RE = re.compile(
@@ -891,13 +907,15 @@ def plan(
     busy: set[str] = frozenset(),  # type: ignore[assignment]
     causes: dict[str, Stop] | None = None,
     skips: list[tuple[str, str]] | None = None,
+    moved: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> list[tuple[str, str, str]]:
     """The wakes of one pass: (lane, session id, reason). Pure, so a test can call it.
 
     ``causes`` holds the :class:`Stop` of each lane (CIV-LIVE). A lane with no
     entry is ``normal``. Each ended lane that does not wake gets one
     (lane, why) entry in ``skips``. The backoff step of a network lane is
-    ``state["_net"][lane]``."""
+    ``state["_net"][lane]``. ``moved`` names the lanes that this account change
+    already woke. They follow the normal rules again (task 7141)."""
     wakes = []
     causes = causes or {}
     skips = [] if skips is None else skips
@@ -914,15 +932,16 @@ def plan(
         if age is None:
             continue
         stop = causes.get(name, Stop("normal"))
+        force = force_all and name not in moved
         reason = (
             "account change"
-            if force_all
+            if force
             else (a["state"] if a.get("state") in ENDED else "stale-working")
         )
         if stop.cause == "signout":
             skips.append((name, "no wake on a sign-out, a person must sign in"))
             continue
-        if stop.cause == "network" and not force_all:
+        if stop.cause == "network" and not force:
             step = int(net.get(name, 0))
             wait = NETWORK_BACKOFF_S[min(step, len(NETWORK_BACKOFF_S) - 1)]
             if age < wait:
@@ -933,7 +952,7 @@ def plan(
             # The backoff takes the place of the 10-minute age and the 30-minute cap.
             wakes.append((name, a["sessionId"], reason))
             continue
-        if stop.cause in LIMIT_KINDS and not force_all:
+        if stop.cause in LIMIT_KINDS and not force:
             until = usage_until(stop, now, age)
             if now < until:
                 what = "usage limit" if stop.cause == "usage" else "no API credits"
@@ -942,7 +961,7 @@ def plan(
         if age < IDLE_S:
             skips.append((name, f"transcript {int(age // 60)} min old, under 10 min"))
             continue
-        if not force_all and now - state.get(name, 0) < CAP_S:
+        if not force and now - state.get(name, 0) < CAP_S:
             skips.append((name, "woken in the last 30 min"))
             continue
         wakes.append((name, a["sessionId"], reason))
@@ -1183,6 +1202,229 @@ def account_email() -> str:
     return ""
 
 
+def live_owner() -> tuple[str, str] | None:
+    """(account, organization) of the live login, or None when it is not known."""
+    for base in (os.environ.get("CLAUDE_CONFIG_DIR"), str(HOME)):
+        if not base:
+            continue
+        try:
+            doc = json.loads((Path(base) / ".claude.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        return _owner_key(doc.get("oauthAccount") if isinstance(doc, dict) else None)
+    return None
+
+
+def _owner_key(rec: object) -> tuple[str, str] | None:
+    if not isinstance(rec, dict) or not rec.get("accountUuid"):
+        return None
+    return str(rec["accountUuid"]), str(rec.get("organizationUuid") or "")
+
+
+def session_owner(tail: str) -> tuple[str, str] | None:
+    """(account, organization) that owns a session: its last ``session-owner`` row. Pure."""
+    for line in reversed(tail.splitlines()):
+        if '"session-owner"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "session-owner":
+            return _owner_key(rec)
+    return None
+
+
+def session_model(tail: str) -> str | None:
+    """The model of the last real answer of a session. Pure."""
+    for line in reversed(tail.splitlines()):
+        if '"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        msg = rec.get("message") if isinstance(rec, dict) else None
+        model = msg.get("model") if isinstance(msg, dict) else None
+        # "<synthetic>" marks an error text that no model wrote.
+        if isinstance(model, str) and re.fullmatch(r"claude-[A-Za-z0-9.-]{1,60}", model):
+            return model
+    return None
+
+
+def fresh_note(lane: str) -> str | None:
+    """The note that starts a lane again: its start note, or the note that
+    ``box.sh start`` wrote to ``~/lanes/<lane>.txt``."""
+    if note := start_notes({lane}).get(lane):
+        return note
+    with contextlib.suppress(OSError):
+        return (LANES_DIR / f"{lane}.txt").read_text(encoding="utf-8").strip() or None
+    return None
+
+
+def _session_tail(sid: str) -> str:
+    path = next(iter((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl")), None)
+    try:
+        return read_tail(path, OWNER_TAIL_BYTES) if path else ""
+    except OSError:
+        return ""
+
+
+def of_another_account(sid: str) -> bool:
+    """True when the session belongs to an account that is not live (task 7141).
+
+    Claude Code 2.1.347 and later then opens a resume, and also a fork, on the
+    dialog "This session belongs to another account", with exit 0. The note is
+    never sent. :func:`_copy_session` is the way on. An owner that nobody can read counts as the live one."""
+    owner = session_owner(_session_tail(sid))
+    if owner is None:
+        return False
+    live = live_owner()
+    if live is None:
+        log(f"session {sid[:8]}: the live account cannot be read, so its owner is not checked")
+        return False
+    return owner != live
+
+
+def _copy_session(name: str, sid: str, where: str | None, copy: str) -> tuple[str | None, str]:
+    """Copy a session of another account for the live account (task 7141, owner
+    2026-12-29). Returns (the id of the copy or None, why not). Never raises.
+
+    Both options are of Claude Code itself. ``/context`` is a local command, so no
+    model turn runs. The copy counts only when its own transcript names the live
+    account. A copy that another account owns would stop on the same dialog.
+    The keeper chooses the id ``copy``, so it can also clean up after a timeout."""
+    live = live_owner()
+    try:
+        r = subprocess.run(
+            [
+                "claude",
+                "-p",
+                "/context",
+                "--resume",
+                sid,
+                "--fork-session",
+                "--allow-account-switch",
+                "--session-id",
+                copy,
+                "-n",
+                name,
+                "--output-format",
+                "json",
+                "--strict-mcp-config",
+                "--settings",
+                '{"disableAllHooks":true}',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=COPY_S,
+            cwd=where,
+            stdin=subprocess.DEVNULL,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        _retire(copy)
+        return None, f"{type(exc).__name__}"
+    if r.returncode:
+        _retire(copy)
+        return None, f"exit {r.returncode}: {(r.stderr or r.stdout or '').strip()[:100]!r}"
+    if live is None or session_owner(_session_tail(copy)) != live:
+        _retire(copy)
+        return None, f"the live account does not own the copy {copy[:8]}"
+    return copy, ""
+
+
+def _retire(sid: str) -> None:
+    """Move the transcript of a copied session out of the list. Nothing is deleted:
+    a person can move it back from ``~/.claude/switched-sessions/<project>/``."""
+    try:
+        path = next((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl"), None)
+        if path is None:
+            return
+        to = HOME / ".claude" / "switched-sessions" / path.parent.name
+        to.mkdir(parents=True, exist_ok=True)
+        path.replace(to / path.name)
+    except OSError as exc:
+        log(f"session {sid[:8]}: the old transcript stays in the list ({type(exc).__name__})")
+
+
+def _copy_record(old: str) -> Path:
+    return LANES_DIR / "copies" / f"{old}.json"
+
+
+def _read_copy(path: Path) -> tuple[str, str, int]:
+    """(the copy that resumed or "", the last copy that was tried, the tries) of one
+    record. Never raises."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return str(doc["copy"]), str(doc["tried"]), int(doc["tries"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", "", 0
+
+
+def _note_copy(old: str, copy: str, tried: str, tries: int) -> bool:
+    """Write the record. False when it could not, because then nothing counts the copy."""
+    path = _copy_record(old)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"copy": copy, "tried": tried, "tries": tries}), "utf-8")
+    except OSError as exc:
+        log(f"copy {tried[:8]} of {old[:8]}: no record ({type(exc).__name__})")
+        return False
+    return True
+
+
+def settle_copies(agents: list[dict]) -> None:
+    """Put each old session away once ``claude agents`` lists its copy (task 7141).
+
+    ``claude --bg`` exits 0 when it spawns the session, whether or not it lives. So
+    the old transcript stays until then, and the lane can wake again from it."""
+    listed = {a.get("sessionId") for a in agents}
+    for path in sorted((LANES_DIR / "copies").glob("*.json")):
+        copy = _read_copy(path)[0]
+        if not copy or copy not in listed:
+            continue
+        _retire(path.stem)
+        log(f"session {path.stem[:8]} is put away, its copy {copy[:8]} is in the list")
+        path.unlink(missing_ok=True)
+
+
+def _counted_copy(name: str, sid: str, where: str | None) -> tuple[str | None, str, int]:
+    """:func:`_copy_session`, at most ``COPY_TRIES`` times for one session. Returns (the
+    copy or None, why not, the tries). The record comes before the copy, so each try
+    counts, also when the copy fails or the pass dies in it."""
+    _, before, tries = _read_copy(_copy_record(sid))
+    if before:
+        _retire(before)  # it never showed up, so only one copy stays in the list
+    if tries >= COPY_TRIES:
+        return None, f"{tries} copies never started", tries
+    copy = str(uuid.uuid4())
+    if not _note_copy(sid, "", copy, tries + 1):
+        return None, "the copy cannot be counted", tries
+    copied, reason = _copy_session(name, sid, where, copy)
+    if copied:
+        # Before the stop and the resume, so a pass that dies there leaves a record
+        # that the next pass settles.
+        _note_copy(sid, copied, copied, tries + 1)
+    return copied, reason, tries + 1
+
+
+def without_put_away(agents: list[dict]) -> list[dict]:
+    """The sessions, less each one that :func:`_retire` put away (task 7141).
+
+    Claude can still list such a session under the name of its lane. It has no
+    transcript, so as the newest one it would keep the lane down with no word. A
+    session with a live process stays, so that no lane gets a second one."""
+    root = HOME / ".claude"
+    away = {p.stem for p in (root / "switched-sessions").glob("*/*.jsonl")}
+    return [
+        a
+        for a in agents
+        if a.get("sessionId") not in away
+        or pid_alive(a.get("pid"))
+        or any((root / "projects").glob(f"*/{a['sessionId']}.jsonl"))
+    ]
+
+
 def log(line: str) -> None:
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     LANES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1192,23 +1434,52 @@ def log(line: str) -> None:
 
 def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]:
     """Stop the ended session when it still has a process, then resume it under the
-    lane's name. Returns (exit code, a short reason). Never raises."""
+    lane's name. Returns (exit code, a short reason). Never raises.
+
+    A session of another account continues in a copy with the same name (task 7141,
+    owner 2026-12-29). When the copy fails, the lane starts fresh from its start note."""
+    other = of_another_account(sid)
     # Claude refuses to resume from an untrusted directory such as the home
     # directory ("Workspace not trusted", exit 1). Resume from the cwd of the lane.
     cwd = agent.get("cwd")
     where = cwd if cwd and Path(cwd).is_dir() else None
+    # The copy comes before the stop, so a lane that cannot continue stays as it is.
+    old, copied, fresh, tries, resumed = sid, None, None, 0, False
+    if other:
+        copied, reason, tries = _counted_copy(name, sid, where)
+        if copied:
+            sid = copied
+        else:
+            log(f"copy {name} session={sid[:8]} failed: {reason}")
+            fresh = fresh_note(name)
+            if not fresh:
+                why = " the session belongs to another account, and the lane has no start note"
+                return NO_START_NOTE, why
     try:
         if agent.get("pid"):
             # A resume of a session that still runs starts a copy, and then the lane
             # has two live sessions. So no resume until the stop worked.
             short = agent.get("id")
             if not short:
+                _drop_copy(old, copied, tries)
                 return 1, " the session runs and has no short id to stop"
             r = subprocess.run(
                 ["claude", "stop", short], capture_output=True, text=True, timeout=60, cwd=where
             )
             if r.returncode:
+                _drop_copy(old, copied, tries)
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
+        if fresh:
+            # Both options, always: a start with neither can wait on a permission
+            # prompt that nobody sees (docs/home_box.md §3.3).
+            rc, why = _start(
+                name,
+                FRESH_NOTE.format(sid=sid[:8], cwd=cwd or "unknown") + fresh,
+                model=session_model(_session_tail(sid)) or "sonnet",
+                permission_mode=PERMISSION_MODE,
+            )
+            return rc, f" fresh start, the old session belongs to another account{why}"
+        resumed = True
         r = subprocess.run(
             in_lane_slice(
                 [
@@ -1219,6 +1490,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
                     "-n",
                     name,
                     f"--remote-control={name}",
+                    # A copy has no options of its own yet. Without a mode it can wait on
+                    # a permission prompt that nobody sees.
+                    *(_copy_args(old) if copied else ()),
                     *LANE_ARGS,
                     note,
                 ]
@@ -1228,9 +1502,33 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             timeout=120,
             cwd=where,
         )
-    except (subprocess.TimeoutExpired, OSError) as exc:
+    except subprocess.TimeoutExpired:
+        # After the resume it can still have started. The next pass sees whether it is listed.
+        if not resumed:
+            _drop_copy(old, copied, tries)
+        return 1, " TimeoutExpired"
+    except OSError as exc:
+        _drop_copy(old, copied, tries)
         return 1, f" {type(exc).__name__}"
+    if copied and r.returncode:
+        _drop_copy(old, copied, tries)
+    elif copied:
+        return 0, f" continues in the copy {copied[:8]}, the old session belongs to another account"
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
+
+
+def _drop_copy(old: str, copied: str | None, tries: int) -> None:
+    """A wake that failed leaves no second session in the list. The record keeps the
+    count, and no id, so :func:`settle_copies` cannot put the old session away."""
+    if copied:
+        _retire(copied)
+        _note_copy(old, "", "", tries)
+
+
+def _copy_args(sid: str) -> list[str]:
+    """The model of the old session and the permission mode of a lane."""
+    model = session_model(_session_tail(sid)) or "sonnet"
+    return ["--model", model, "--permission-mode", PERMISSION_MODE]
 
 
 def _count_lines(path: Path) -> int:
@@ -1306,6 +1604,8 @@ def _orch_wake(
     if a:
         sid = a["sessionId"]
         rc, why = _wake(ORCH_LANE, sid, a, note=ORCH_NOTE)
+        if rc == NO_START_NOTE:
+            _no_note(ORCH_LANE, sid, state, now)
         log(f"wake {ORCH_LANE} session={sid[:8]} reason=orch-events ({why_new}) exit={rc}{why}")
     elif ORCH_LANE in notes:
         sid = ""
@@ -1344,6 +1644,11 @@ def _causes(
             stop = stop_cause(read_tail(path), alive=pid_alive(a.get("pid")))
         except Exception as exc:  # one bad tail must not stop the pass for all lanes
             log(f"cause {name}: read failed ({type(exc).__name__}), so cause=normal")
+            stop = Stop("normal")
+        old_login = stop.cause in LIMIT_KINDS or stop.kind == "claude"
+        if old_login and of_another_account(sid):
+            # The limit, or the dead login, is of the account that left (task 7141).
+            # The live account does not wait for it.
             stop = Stop("normal")
         causes[name] = stop
         seen[name] = (running, stop.cause)
@@ -1410,6 +1715,28 @@ def _write_limits(
             log(f"limit-state: not written ({type(exc).__name__})")
 
 
+def _no_note(lane: str, sid: str, state: dict, now: float) -> None:
+    """Tell metorite-78 once for each session that a lane cannot start again."""
+    told = state.get("_no_note")
+    if not isinstance(told, dict):
+        told = state["_no_note"] = {}
+    if told.get(lane) == sid:
+        return
+    told[lane] = sid
+    write_note(
+        f"NOTE\tlane-keeper\t{_hhmm(now)} UTC: {lane} is down. Its session belongs to another "
+        f"Claude account, and it has no start note. Write ~/lanes/start/{lane}.txt.\n"
+    )
+
+
+def _moved_lanes(state: dict, email: str) -> set[str]:
+    """The lanes that the change to ``email`` already woke."""
+    doc = state.get("_moved")
+    if not isinstance(doc, dict) or doc.get("to") != email or not isinstance(doc["lanes"], list):
+        return set()
+    return {str(n) for n in doc["lanes"]}
+
+
 def _wake_all(
     agents: list[dict],
     wakes: list[tuple[str, str, str]],
@@ -1417,15 +1744,30 @@ def _wake_all(
     state: dict,
     net: dict,
     now: float,
+    t0: float,
+    email: str,
 ) -> bool:
-    """Run the wakes of :func:`plan`. True when a wake of an account change failed."""
+    """Run the wakes of :func:`plan`. True when a wake of an account change failed.
+
+    The state goes to disk after each wake, and a wake starts only with room for it
+    in the pass (task 7141). ``_moved`` names the lanes that this account change
+    already woke, so :func:`plan` gives them the normal rules in the next pass."""
     failed_forced = False
+    moved = _moved_lanes(state, email)
+    first = True
     by_sid = {a["sessionId"]: a for a in agents if a.get("sessionId")}
     # LANE-LIFE-4: the wake tries of each dead spell. Only life_plan in mode
     # ``on`` makes this record, so mode off and dry write nothing new here.
     spells = state.get("_dead_wakes") if life_mode() == "on" else None
     spells = spells if isinstance(spells, dict) else {}
     for name, sid, reason in wakes:
+        forced = reason == "account change"
+        # The first wake always runs, so a slow switch command cannot stop all wakes.
+        if not first and _left(t0) < WAKE_S:
+            log(f"wake {name} waits for the next pass: no time is left in this one")
+            failed_forced = failed_forced or forced
+            continue
+        first = False
         cause = causes.get(name, Stop("normal")).cause
         rc, why = _wake(name, sid, by_sid.get(sid, {}))
         log(f"wake {name} session={sid[:8]} reason={reason} cause={cause} exit={rc}{why}")
@@ -1437,8 +1779,16 @@ def _wake_all(
             state[name] = now
             if cause == "network":
                 net[name] = int(net.get(name, 0)) + 1  # the next network stop waits longer
-        elif reason == "account change":
+        elif rc == NO_START_NOTE:
+            # A repeat cannot help, and it would wake every other lane again.
+            state[name] = now
+            _no_note(name, sid, state, now)
+        elif forced:
             failed_forced = True
+        if forced and rc in (0, NO_START_NOTE):
+            moved.add(name)
+            state["_moved"] = {"to": email, "lanes": sorted(moved)}
+        _save_state(state)
     return failed_forced
 
 
@@ -2064,7 +2414,9 @@ def read_agents() -> list[dict] | None:
         return None
     if isinstance(data, dict):
         data = data.get("agents")
-    return [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    if not isinstance(data, list):
+        return None
+    return without_put_away([a for a in data if isinstance(a, dict)])
 
 
 def stop_session(
@@ -3004,6 +3356,8 @@ def run_pass(
         ).stdout
     )
     agents = json.loads(raw)
+    settle_copies(agents)
+    agents = without_put_away(agents)
     projects = HOME / ".claude" / "projects"
     ages = {
         a["sessionId"]: transcript_age(a["sessionId"], now, projects)
@@ -3038,10 +3392,11 @@ def run_pass(
         busy=busy,
         causes=causes,
         skips=skips,
+        moved=_moved_lanes(state, email) if force_all else set(),
     )
     for name, why in skips:
         log(f"skip {name} cause={causes.get(name, Stop('normal')).cause}: {why}")
-    failed_forced = _wake_all(agents, wakes, causes, state, net, now)
+    failed_forced = _wake_all(agents, wakes, causes, state, net, now, t0, email)
     _stop_log(state, seen, now, causes)
     skip_lanes = _csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES)
     notes = start_notes(lanes)
@@ -3064,6 +3419,7 @@ def run_pass(
     )
     if not failed_forced:
         state["_account"] = email
+        state.pop("_moved", None)
     _save_state(state)  # a temp file, then a rename
     if life is not None:
         # The acts run last: a slow release can never cost a lane its wake,

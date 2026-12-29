@@ -196,6 +196,25 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 - A session counts as a lane only when its name starts with a prefix of
   `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
   process beats a stopped session of the same name.
+- **After an account change, a lane continues in a copy** (task 7141, owner
+  2026-12-29). A session continues only under the account that started it. A resume
+  opens on a dialog that nobody sees, and still exits 0. So the keeper reads the
+  last `session-owner` row. It copies the session with `--fork-session` and
+  `--allow-account-switch`, which are options of Claude Code. The copy keeps the
+  name, the model and the history, and the live account owns it.
+  - The history goes through the new account. The admins of its organization may
+    be able to read it.
+  - `~/lanes/copies/` names each copy. When `claude agents` lists the copy, the old
+    transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
+  - Each try counts before it runs, also when the copy, the stop or the resume
+    fails. After 3 tries, the keeper makes no more copies of that session.
+  - A copy that did not start goes to `~/.claude/switched-sessions/` too. The
+    keeper ignores a session of that folder that has no process.
+  - A limit of the account that left does not hold the lane.
+  - When the copy fails, the lane starts fresh from its start note, or from
+    `~/lanes/<lane>.txt`. A lane with no note stays down, and one NOTE goes to
+    `merge-queue.log`.
+  - A lane with `#` in `keeper-lanes.txt` stays paused. No copy is made.
 - Each start and each resume of the keeper passes
   `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes
