@@ -57,6 +57,19 @@ function itemOf(card: FeedCard): NewChatItem {
   return { signalId: card.signal_id, app: card.app, title: card.title, why: card.why, href, sessionId: chatOf(card, href) };
 }
 
+/** What a tap on a row does: open a chat in place, follow a link, or nothing. */
+export type NewChatRowAct = { open: string } | { href: string } | null;
+
+/**
+ * With the one assistant, a chat question opens where the member is, as the
+ * "Open" of a finished run does (`RunSignals.tsx`). Else a row is the card's
+ * own link, which opens the chat or the source.
+ */
+export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId">, oneAssistant: boolean): NewChatRowAct {
+  if (item.sessionId && oneAssistant) return { open: item.sessionId };
+  return item.href ? { href: item.href } : null;
+}
+
 /** The list, or null: no answer yet, a failed read, or no open item. */
 export function newChatItems(answer: Pick<FeedAnswer, "cards"> | undefined): NewChatItems | null {
   const open = answer?.cards.filter((c) => c.group === "needs_you") ?? [];

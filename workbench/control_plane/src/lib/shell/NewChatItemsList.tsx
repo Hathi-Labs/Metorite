@@ -13,8 +13,8 @@ import { PillNavigateContext } from "@/components/ui/EntityPill";
 
 import { openAssistant } from "./assistant";
 import { shellChatOn } from "./chatFlag";
-import { feedAppIcon } from "./feed";
-import type { NewChatItem, NewChatItems } from "./newChatItems";
+import { feedAppIcon, GROUP_LABELS } from "./feed";
+import { newChatRowAct, type NewChatItem, type NewChatItems } from "./newChatItems";
 
 // A finger gets a 44 px row with its reason. From `sm`, one line: the list
 // shares a half screen with the greeting and the pills.
@@ -37,17 +37,15 @@ function Row({ item, oneAssistant }: { item: NewChatItem; oneAssistant: boolean 
   // On a phone the dock gets out of the way first, as it does for a chat link.
   const before = useContext(PillNavigateContext);
   const shared = { variant: "ghost", size: "none", radius: "keep", layout: ROW_LAYOUT, className: ROW } as const;
-  const chat = item.sessionId;
-  // With the one assistant, a chat question opens where the member is, as the
-  // "Open" of a finished run does (`RunSignals.tsx`). Else it is its own link.
-  if (chat && oneAssistant) {
+  const act = newChatRowAct(item, oneAssistant);
+  if (act && "open" in act) {
     return (
-      <Button {...shared} onClick={() => openAssistant({ sessionId: chat })}>
+      <Button {...shared} onClick={() => openAssistant({ sessionId: act.open })}>
         <RowBody item={item} />
       </Button>
     );
   }
-  if (!item.href) {
+  if (!act) {
     return (
       <div className={`${ROW} ${ROW_LAYOUT}`}>
         <RowBody item={item} />
@@ -55,7 +53,7 @@ function Row({ item, oneAssistant }: { item: NewChatItem; oneAssistant: boolean 
     );
   }
   return (
-    <Button {...shared} href={item.href} onClick={() => before?.(item.href)}>
+    <Button {...shared} href={act.href} onClick={() => before?.(act.href)}>
       <RowBody item={item} />
     </Button>
   );
@@ -66,12 +64,12 @@ export default function NewChatItemsList({ items }: { items: NewChatItems | null
   if (!items) return null;
   return (
     <section
-      aria-label="Needs you"
+      aria-label={GROUP_LABELS.needs_you}
       data-new-chat-items=""
       className="w-full max-w-sm shrink-0 rounded-xl border border-border bg-card p-1 text-left animate-fade-in"
     >
       <h3 className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-muted-foreground">
-        <span>Needs you</span>
+        <span>{GROUP_LABELS.needs_you}</span>
         <span data-new-chat-count="">{items.count}</span>
       </h3>
       <ul className="space-y-0.5">

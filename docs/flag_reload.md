@@ -581,16 +581,6 @@ the line moves the message, as Ctrl+Shift+Enter does.
 `GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
 stays OWNER-GATE (`enforcement-flip`).
 
-`NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
-(`proactive_reach.md` §19.2, NDG-1). For each listed org, the empty state of a
-new chat shows the count and at most 3 items of the "Needs you" group of My
-Day. It calls no model.
-
-`*` lists every org, and the default is empty. Its one reader is
-`acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
-`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
-stays OWNER-GATE (`enforcement-flip`).
-
 `CHAT_MOVE_ORGS` turns on the move of a typed message to a new chat
 (`chat_organization.md` §7.4, CO-19a). For each listed org,
 `POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`, and the
@@ -2275,6 +2265,16 @@ Its one reader is `gateway.routes.shell.state.learn_allowed`, and each feed
 read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
+
+`NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
+(`proactive_reach.md` §19.2, NDG-1). For each listed org, the empty state of a
+new chat shows the count and at most 3 items of the "Needs you" group of My
+Day. It calls no model.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
+`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
 
 `NOTES_AUTO_DISPATCH_ORGS` turns on the background dispatch of Notes action
 items for each listed org (`note_taker_app.md`, task 4778 slice B2). After

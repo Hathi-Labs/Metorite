@@ -3472,6 +3472,9 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // NDG-1: null until the feed answers with an open item. The empty state
+  // changes its layout only while this is not null.
+  const openItems = newItemsFeedWanted && !isRoom ? newChatItems(starterFeed.data) : null;
 
   return (
     <CodingTrailContext.Provider value={codingTrail}>
@@ -3536,7 +3539,7 @@ export default function AgentChat({
 
       {/* Message thread */}
       {/* CF-8: a 16 px gutter on the phone sheet, the full width between. */}
-      <div ref={threadRef} className={`${emptyHero ? "flex flex-[1_1_0%] flex-col justify-end-safe" : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
+      <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${openItems ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
         {/* Scroll-to-bottom floating button */}
         {showScrollBtn && (
           <button onClick={scrollToBottom}
@@ -3578,7 +3581,8 @@ export default function AgentChat({
           )}
           {!loadingHistory && messages.length === 0 && (
             <div className={`flex flex-col items-center justify-center gap-3 text-center ${emptyHero ? "pb-2" : "min-h-[50vh]"}`} {...(DESIGN_REFRESH ? { "data-chat-empty": "" } : {})}>
-              <AgentAvatar
+              {/* NDG-1: the half screen holds the list, so the mark steps aside. */}
+              {!(emptyHero && openItems) && <AgentAvatar
                 libraryId={agentAvatars[currentAgentName]}
                 size={48}
                 className="tech-glow"
@@ -3587,7 +3591,7 @@ export default function AgentChat({
                     <div className="w-2.5 h-2.5 rounded-full bg-success" />
                   </div>
                 }
-              />
+              />}
               <div className="text-muted-foreground text-sm font-medium glass:text-headline glass:font-semibold" {...(DESIGN_REFRESH ? { "data-chat-greeting": "" } : {})}>
                 Chat with <span className="text-foreground">{currentAgentLabel}</span>
               </div>
@@ -3597,7 +3601,7 @@ export default function AgentChat({
               {/* PZ-27: the "Get to know me" offer. It shows only when its own rule holds. */}
               <InterviewOffer isOrchestrator={isOrchestrator} messageCount={messages.length} isRoom={isRoom} />
               {/* NDG-1: the open items of "Needs you". None, or no answer yet, draws nothing. */}
-              {newItemsFeedWanted && !isRoom && <NewChatItemsList items={newChatItems(starterFeed.data)} />}
+              <NewChatItemsList items={openItems} />
               {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`). */}
               <SuggestionPills
                 suggestions={starters}

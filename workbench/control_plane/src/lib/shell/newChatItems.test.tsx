@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { readFeedAnswer } from "./feed";
 import NewChatItemsList from "./NewChatItemsList";
-import { newChatItems, newChatItemsWanted } from "./newChatItems";
+import { newChatItems, newChatItemsWanted, newChatRowAct } from "./newChatItems";
 import { newChatItemsOn } from "./shellPrefs";
 
 const card = (id: string, over: Record<string, unknown> = {}) => ({
@@ -60,6 +60,15 @@ describe("rule 2: where a row goes", () => {
     const [row] = newChatItems(answer(question))!.rows;
     expect(row.sessionId).toBe("t-9");
     expect(draw(answer(question))).toContain('href="/chat?do=open-chat&amp;fill.session=t-9"');
+  });
+
+  it("with the one assistant, a chat question opens in place, and another item stays a link", () => {
+    const [q] = newChatItems(answer(question))!.rows;
+    const [task] = newChatItems(answer(card("1")))!.rows;
+    expect(newChatRowAct(q, true)).toEqual({ open: "t-9" });
+    expect(newChatRowAct(q, false)).toEqual({ href: "/chat?do=open-chat&fill.session=t-9" });
+    for (const one of [true, false]) expect(newChatRowAct(task, one)).toEqual({ href: "/projects?task=1" });
+    expect(newChatRowAct({ href: "", sessionId: null }, true)).toBeNull();
   });
 
   it("another item opens its source", () => {
