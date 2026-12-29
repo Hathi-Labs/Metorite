@@ -27980,7 +27980,7 @@ PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark on 2026-12-21. It builds §
 
 PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark on 2026-12-22. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. PR 4736 (`c80750dfb8`) merged the APR-5 prep (task 6428) dark.
 
-APR-6 (task 6430) is built on branch `aroh-apr6-mt-4a3041a2` on 2026-12-29, not merged. An approval ask from a colleague of the owner now gets the mark. The live eval ran on 2026-12-29 on `17052d8919` and met the bar (§26.7 APR-6 item 11). It must run again on the final head before the merge.
+APR-6 (task 6430) is built on branch `aroh-apr6-mt-4a3041a2` on 2026-12-29, not merged. An approval ask from a colleague of the owner now gets the mark. The live eval ran on 2026-12-29 on the code of `1eac911d80` and met the bar in three rounds (§26.7 APR-6 item 11). Run it again when a request changes.
 
 **The flag.** PR 5353 (`d09172a427`) sets `EMAIL_APPROVAL_ASK_ORGS=*` in the Aroh gateway env on 2026-12-29. Ishaan approved it. So the mark for outside mail is on for Aroh (task 6428). The walk of APR-5 has no record here yet.
 
@@ -28151,7 +28151,7 @@ APR-6 is done when:
 8. `write_thread_status` still forces AWAITING when a colleague sent last, and it writes the mark NULL.
 9. `_determine_status_of` and `read_thread_status` send the same request for a colleague-last thread.
 10. The eval holds the colleague cases `ap13` to `ap23` and the rule-match twins `ap13rm` and `ap14rm`. `score.py` reports them on their own lines. The README of the eval says what each case tests.
-11. The live eval on the `tier-decide` model of Aroh meets the bar below. It ran on 2026-12-29 on `17052d8919` and met the bar. The request of a long thread changed after that run. So it must run again on the final head before the merge.
+11. The live eval on the `tier-decide` model of Aroh meets the bar below. It ran on 2026-12-29 on the code of `1eac911d80` and met the bar in three rounds. Run it again when a request changes.
 12. A long thread with a long Cc list keeps exactly the messages of main. It holds the customer's question where main holds it. The test shape is one question, nine colleague replies and 25 people on Cc.
 
 The bar of item 11. `score.py` prints MET or NOT MET for the first five lines:
