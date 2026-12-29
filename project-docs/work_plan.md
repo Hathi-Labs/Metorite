@@ -7583,6 +7583,18 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
 
+### D280 — Quotes come before the document editor, and an upload fills the knowledge base after one permission. It amends the order of 2026-12-10 and D-KB-4 (DECIDED, owner, 2026-12-29)
+
+Asked and answered in chat on 2026-12-29. Task 6034. Owning specs: `specs/company_context.md` §16.5, `specs/crm_complete.md` §16 (10g) and `specs/organization_identity.md` §4a.
+
+1. **The CRM keeps its name.** Quotes and proposals live in it. There is no Sales Center, as on 2026-12-10.
+2. **The quote comes first.** It opens on the deal screen, so it does not wait for the library or the editor.
+3. **All companies get it.** No company is a pilot. A new flag still starts dark, and it goes to `*` after its preview.
+4. **An upload fills the knowledge base.** Metorite asks the member on one card. The press publishes when that member may publish in the space.
+5. **Terms and tax settings come from old quotations.** An admin confirms them. An accountant can check the tax rules later, and that check blocks nothing.
+
+**Fence.** Advisory until each slice builds its test. `tests/unit/test_decision_ids.py` fails when two D280 entries merge. **Re-check this number at merge.**
+
 ### D285 — A member sees one more word, Milestone, on each project. An epic needs only a name, and Mira sets up both. It amends D199.2, D199.3 and D168.3 (DECIDED, owner, 2026-12-29)
 
 D285 (2026-12-29, owner, in chat, recorded on task 7166). Owning spec: **`specs/project_management_app.md` §13.10**. Board: epic 7172.
@@ -7602,7 +7614,7 @@ The owner approved a clickable mock. It sets five rules.
 
 **What does not change.** One task store (D52). An epic sits inside no epic. Phase gates stay with LP-7 (D197). A typed "yes" never approves (D234). The assign rule of a project decides who may add a person (D-OP-18).
 
-Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_pm_milestones_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.** On 2026-12-29, open branches held D280 to D284.
+Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_pm_milestones_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.** On 2026-12-29, open branches held D281 to D284, and main held D280.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
