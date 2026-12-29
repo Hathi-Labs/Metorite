@@ -108,6 +108,21 @@ _TOTAL_SQL = (
     f"WHERE organization_id = {_BOUND_ORG}"
 )
 
+_STAGED_OF_SQL = (
+    "SELECT backup_id::text, count(*), count(*) FILTER (WHERE data IS NULL) FROM studio_migration_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = ANY(CAST(:bids AS uuid[])) GROUP BY 1"
+)
+
+
+async def staged_counts(db: Any, backup_ids: Sequence[str]) -> dict[str, tuple[int, int]]:
+    """How many records an agent staged for each backup of *backup_ids*, and how many of them it
+    asks to remove (STU-MCP S2b). A backup with none has no entry."""
+    if not backup_ids:
+        return {}
+    return {str(r[0]): (int(r[1]), int(r[2])) for r in (await db.execute(
+        text(_STAGED_OF_SQL), {"bids": list(backup_ids)})).all()}
+
+
 NOT_IN_BACKUP = ("The backup holds no record of this id. Leave id out for a new record, or send "
                  "an id that an import gave.")
 TWICE = "This call holds the record more than once."

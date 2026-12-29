@@ -7119,7 +7119,7 @@ function ProjectsWorkspace() {
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* AH-6: the dashboard draws its own header (`PageHeader`). */}
           {showHome ? null : (
-          <header className="shrink-0 border-b border-border">
+          <header className="shrink-0 border-b border-border glass:border-(color:--frame-line)">
             {/* Title row — what you are looking at, and nothing else. */}
             <div
               className={`flex min-w-0 gap-2 px-3 pt-2 glass:px-4 glass:pt-3.5 glass:pb-1${

@@ -515,10 +515,11 @@ start_model() {
 # files_run: a new MinIO container for --files. The password reaches docker by
 # NAME only (-e MINIO_ROOT_PASSWORD), so it is never on the argv of a process.
 files_run() {
+  local owner; owner="$(id -un 2>/dev/null)" || owner="$(id -u)"
   port_busy "$FILES_PORT" && fail "port $FILES_PORT (the object store) is in use by another process"
   say "  starting the object store (MinIO) on :$FILES_PORT"
   MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \
-    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" \
+    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" --label "metorite.user=$owner" \
     -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
     -p "$DB_BIND:$FILES_PORT:9000" "$FILES_IMAGE" server /data >/dev/null
 }
@@ -1206,11 +1207,14 @@ start_containers() {
   # so a container restart lays them down again (build_database starts from
   # an empty database). It applies to a NEW container. Move an old one with
   # --down, then start again. DEV_UP_PG_TMPFS=0 keeps the data on disk.
-  local -a ram=()
+  # On disk, the volume carries the name of the user (task 7145): two users
+  # share one Docker daemon, and a volume does not show its owner.
+  local owner; owner="$(id -un 2>/dev/null)" || owner="$(id -u)"
+  local -a data=(--mount "type=volume,dst=/var/lib/postgresql/data,volume-label=metorite.user=$owner")
   if box_limits && [ "${DEV_UP_PG_TMPFS:-1}" != 0 ]; then
     local size="${DEV_UP_PG_TMPFS_SIZE:-2g}"
     [ "$DATA" = prod ] && size="${DEV_UP_PG_TMPFS_SIZE:-6g}"
-    ram=(--tmpfs "/var/lib/postgresql/data:size=$size")
+    data=(--tmpfs "/var/lib/postgresql/data:size=$size")
     pg_args+=(-c fsync=off -c synchronous_commit=off -c full_page_writes=off)
   fi
   # A container of the other mode holds the other data. Never build on it.
@@ -1224,7 +1228,7 @@ start_containers() {
       dk start "$NAME-pg" >/dev/null
     else
       box_stack_cap
-      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" "${ram[@]}" \
+      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" --label "metorite.user=$owner" "${data[@]}" \
         -e POSTGRES_USER=acb -e POSTGRES_PASSWORD=acb -e POSTGRES_DB=acb_dev \
         "${mounts[@]}" \
         -p "$DB_BIND:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
@@ -1234,7 +1238,8 @@ start_containers() {
     if dk inspect "$NAME-redis" >/dev/null 2>&1; then
       dk start "$NAME-redis" >/dev/null
     else
-      dk run -d --name "$NAME-redis" --label "metorite.dev_up=$REPO" \
+      dk run -d --name "$NAME-redis" --label "metorite.dev_up=$REPO" --label "metorite.user=$owner" \
+        --mount "type=volume,dst=/data,volume-label=metorite.user=$owner" \
         -p "$DB_BIND:$REDIS_PORT:6379" "$REDIS_IMAGE" >/dev/null
     fi
   fi
@@ -1498,8 +1503,9 @@ cmd_down() {
   stop_one gateway "$GW_PORT"
   stop_one model "$MODEL_PORT"
   stop_operator
-  dk rm -f "$NAME-pg" "$NAME-redis" >/dev/null 2>&1 || true
-  # -v: the volume of /data holds the stored files, and --down removes the data.
+  # -v: the volumes hold the database, the Redis data and the stored files, and
+  # --down removes the data. Without -v each volume stays on the disk (task 7145).
+  dk rm -f -v "$NAME-pg" "$NAME-redis" >/dev/null 2>&1 || true
   dk rm -f -v "$NAME-files" >/dev/null 2>&1 || true
   rm -rf "$STATE_DIR"
   say "removed the dev stack of this worktree (slot $SLOT), data included"

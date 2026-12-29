@@ -41,6 +41,7 @@ from tests.unit._customer_console_ladder import (
     ensure_deployment,
     mint_deployment_key,
 )
+from tests.unit.test_operator_code_signin_r8 import ON as PASSKEY_SIGNIN_ON
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
@@ -408,6 +409,34 @@ class TestTheRedeem:
         with db.begin() as conn:
             conn.execute(text(f"UPDATE operator SET {change} WHERE id = :i"), {"i": ada["id"]})
         assert _why(_redeem(client, key, ticket, org, "form_close")) == why
+
+    @pytest.mark.parametrize("how", ["reset", "reactivation"])
+    def test_a_ticket_ends_when_the_person_starts_again(
+        self, client, db, key, org, monkeypatch, how
+    ):
+        """OPC-PK-2a-ii. A reset and a reactivation take each way in. A ticket of
+        another person, one of the shared key and a new one still open their act."""
+        ada, bob = _person(db), _person(db)
+        old, other, shared = (_ask(client, who, org).json()["ticket"]
+                              for who in (ada["auth"], bob["auth"], SHARED))
+        if how == "reset":
+            for name, value in PASSKEY_SIGNIN_ON.items():
+                monkeypatch.setenv(name, value)
+            said = [client.post(f"/operators/{ada['id']}/passkeys/reset", headers=SHARED,
+                                json={"reason": "a lost phone"})]
+        else:
+            said = [client.patch(f"/operators/{ada['id']}", headers=SHARED, json={"status": s})
+                    for s in ("deactivated", "active")]
+        assert {r.status_code for r in said} == {200}, said[-1].text
+        assert _why(_redeem(client, key, old, org)) == "ticket_before_reset"
+        assert _redeem(client, key, other, org).status_code == 200
+        assert _redeem(client, key, shared, org).status_code == 200
+        monkeypatch.delenv("OPERATOR_PASSKEY_SIGNIN", raising=False)
+        with db.begin() as conn:
+            conn.execute(text("UPDATE operator_session SET revoked_at = NULL "
+                              "WHERE operator_id = :o"), {"o": ada["id"]})
+        new = _ask(client, ada["auth"], org).json()["ticket"]
+        assert _redeem(client, key, new, org).status_code == 200
 
     def test_the_id_of_the_record_opens_nothing(self, client, db, key, org):
         """Done-when 36."""

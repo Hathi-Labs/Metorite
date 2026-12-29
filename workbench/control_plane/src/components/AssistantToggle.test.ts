@@ -62,7 +62,7 @@ describe("the assistant button lives in the top bar", () => {
 
   it("Projects' project header does not carry it — the place it moved from", () => {
     const source = read("app/projects/page.tsx");
-    const start = source.indexOf('<header className="shrink-0 border-b border-border">');
+    const start = source.indexOf('<header className="shrink-0 border-b border-border ');
     const stop = source.indexOf("</header>", start);
     expect(start).toBeGreaterThan(-1);
     expect(stop).toBeGreaterThan(start);
