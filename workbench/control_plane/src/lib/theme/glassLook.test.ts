@@ -73,6 +73,7 @@ const GLASS_ONLY_TOKENS = [
   "--page-card-radius",
   "--page-card-pad",
   "--page-card-gap",
+  "--page-card-min",
   "--control-line",
   "--side-line",
   "--peek-edge",

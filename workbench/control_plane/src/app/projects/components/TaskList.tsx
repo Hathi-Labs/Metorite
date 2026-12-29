@@ -625,7 +625,7 @@ export function TaskList({
     <div
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="page-card page-card-gap min-w-fit outline-none"
+      className="page-card page-card-gap glass:min-w-(--page-card-min) outline-none"
       aria-label="Task list — arrow keys move, Shift extends the selection, Enter opens"
     >
       <table className="w-full min-w-[640px] text-sm">

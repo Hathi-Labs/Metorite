@@ -472,6 +472,7 @@ html[data-look="glass"] {
   --page-card-radius: 0px;
   --page-card-pad: 0px;
   --page-card-gap: 0px;
+  --page-card-min: auto;
   --control-line: var(--border);
   --side-line: var(--sidebar-border);
   --peek-edge: 0 0 0 0 transparent;
@@ -743,6 +744,8 @@ html[data-look="glass"][data-brand="aroh"] {
   --page-card-radius: var(--aroh-radius-card);
   --page-card-pad: 1.25rem;
   --page-card-gap: 1rem;
+  /* The card grows with a table that is wider than the page. */
+  --page-card-min: fit-content;
   --control-line: var(--input);
   --side-line: transparent;
   /* A peek floats over a page of its own tone, so it keeps a ring. */

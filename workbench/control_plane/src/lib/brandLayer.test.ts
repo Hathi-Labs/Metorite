@@ -515,7 +515,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
     "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
-    "--page-card", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap",
+    "--page-card", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap", "--page-card-min",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
@@ -702,6 +702,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       "border-top-color: var(--surface-edge)", "border-left-color: var(--surface-edge)", ":is(input, select, textarea).border.border-border",
       ".rounded-full.border-2.border-border", "outline: var(--forced-edge) solid CanvasText",
     ]) expect(part, s).toContain(s);
+    expect(part).toMatch(/:is\(section, div, p\)\.rounded-xl[^{]*\{\s*border-color: var\(--surface-edge\)/);
     // A colour here would skip the brand layer, and Metorite would change with it.
     for (const [, prop, value] of part.matchAll(/[{;]\s*(border[\w-]*|background[\w-]*|box-shadow|outline):\s*([^;}]+)/g)) {
       expect(value.trim(), prop).toMatch(/^var\(--[\w-]+\)( solid CanvasText)?$/);

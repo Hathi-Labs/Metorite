@@ -662,7 +662,7 @@ export function TableView({
       ref={gridRef}
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="page-card page-card-gap min-w-fit outline-none"
+      className="page-card page-card-gap glass:min-w-(--page-card-min) outline-none"
       aria-label="Task table — arrow keys move the cell cursor, Enter edits, Esc cancels"
     >
       {error ? (
