@@ -28291,7 +28291,7 @@ The question rides on the `decide` request that the mail sends anyway. `decide_f
 |---|---|
 | (not selected) | A history import. The automatic run does not select it (`runner._NEW_MAIL_ONLY`) |
 | `old` | The mail arrived more than 4 hours ago (`push_message.INTERRUPT_TTL_S`), or it has no time |
-| `own_side` | The owner, or an address of the owner's organization, sent the mail |
+| `own_mail` | The owner sent the mail |
 | `newsletter` | The mail has an unsubscribe link, the sender is in `email_newsletters`, or the address reads as a newsletter or an offer (`cleanup._shape_category`) |
 | `login_code` | The mail holds the name of a one-time code and the code itself (`notify_flag.is_login_code`) |
 | `cold` | `email_cold_senders` holds the sender as cold |
@@ -28299,7 +28299,7 @@ The question rides on the `decide` request that the mail sends anyway. `decide_f
 
 1. The login code test is narrow. A failed payment, a sign-in alert, a password change notice and a reset link are not login codes. The test must not use `actions._SENSITIVE_RE` or `_is_reply_candidate`. Those two also match the notices that matter most.
 2. A FIRST cold mail has no test before the match, because the cold check runs after it. So that mail costs the question. When the cold check of the same run labels it, code does not store the answer.
-3. ⚠️ `own_side` also excludes a colleague. An approval that a colleague asks for by mail gets no notice. PR 2 must settle this before the flip.
+3. The mail of a colleague is asked. An approval that a colleague needs is one of the reasons. On a thread that a colleague wrote last, the question does not ride on path a. It takes path b or c.
 
 ### 28.4 The mail is data
 

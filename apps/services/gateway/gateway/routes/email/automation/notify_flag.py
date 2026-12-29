@@ -20,7 +20,7 @@ Each mail asks one time in one run. The question never rides on
 because of it goes again without it (``decide_features.ask``).
 
 **Code excludes before the question** (:func:`_free_reason` with no statement,
-then :func:`_stored_reason` with one): an old mail, mail of the owner's side, a
+then :func:`_stored_reason` with one): an old mail, the owner's own mail, a
 login code, a newsletter, a cold sender, and a mail that is not the newest one
 of its thread. The select of the automatic run leaves out a history import.
 
@@ -225,8 +225,9 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
 
     if _is_old(getattr(row, "received_at", None)):
         return "old"
-    if (email.get("sender_scope") or "external") != "external":
-        return "own_side"
+    # The owner's own mail only. A colleague can wait for an approval too.
+    if email.get("sender_scope") == "self":
+        return "own_mail"
     shape = _shape_category(str(email.get("from") or ""), False)
     if shape is not None and shape[0] in ("Newsletter", "Marketing"):
         return "newsletter"

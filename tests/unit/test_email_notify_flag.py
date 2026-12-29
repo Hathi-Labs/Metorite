@@ -399,8 +399,7 @@ async def _plan(row: Any = None, stored: dict[str, bool] | None = None, job: Any
 @pytest.mark.parametrize(("kw", "why"), [
     ({"row": _row(received_at=datetime.now(UTC) - timedelta(hours=4, minutes=1))}, "old"),
     ({"row": _row(received_at=None)}, "old"),
-    ({"sender_scope": "self"}, "own_side"),
-    ({"sender_scope": "internal"}, "own_side"),
+    ({"sender_scope": "self"}, "own_mail"),
     ({"from": "newsletter@client.example"}, "newsletter"),
     ({"from": "offers@client.example"}, "newsletter"),
     ({"body": "Your login code is 402913."}, "login_code"),
@@ -415,6 +414,12 @@ async def test_code_excludes_the_mail_before_the_question(kw, why):
 async def test_a_plain_new_mail_is_asked():
     got, why = await _plan(row=_row(received_at=datetime.now(UTC) - timedelta(hours=3)))
     assert why is None and got.message_id == MID and not got.asked
+
+
+async def test_the_mail_of_a_colleague_is_asked():
+    """An approval that a colleague asks for is a reason of the list."""
+    got, why = await _plan(sender_scope="internal")
+    assert why is None and got
 
 
 async def test_one_thread_asks_one_time_in_a_run():
