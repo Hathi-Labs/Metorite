@@ -254,6 +254,7 @@ opens_an_org() {
 tell_stop() {
   local out
   out="$(
+    # shellcheck source=deploy/gcp/envfile.sh
     . "$GCP_DIR/envfile.sh"
     export_names "$1" GATEWAY_INTERNAL_TOKEN
     GATEWAY_DRAIN_URL="http://127.0.0.1:$2/internal/drain" bash "$GCP_DIR/../hostinger/gateway-drain.sh" cut
