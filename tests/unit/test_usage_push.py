@@ -68,7 +68,7 @@ async def test_a_push_answers_the_dropped_positions(console) -> None:
     assert list(console.held) == [("acme", ANA, TODAY)]
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 422, 429, 500, 503])
+@pytest.mark.parametrize("status", [401, 403, 404, 408, 413, 422, 429, 500, 503])
 async def test_each_other_status_is_a_failure_with_no_text_of_the_answer(console, status) -> None:
     console.fault = lambda _path: status  # The fake echoes the body in this answer.
     for call in (_push(ANA), console_resolve.forget_usage_on_console(
@@ -134,9 +134,10 @@ async def test_the_client_tells_a_refusal_and_no_answer_apart(console) -> None:
     def broken(_path: str) -> None:
         raise httpx.ReadError("gone")
 
-    assert await kind_of(lambda _p: 422) is console_resolve.ConsoleUsageRefused
+    for status in (413, 422):
+        assert await kind_of(lambda _p, s=status: s) is console_resolve.ConsoleUsageRefused
     assert await kind_of(broken) is console_resolve.ConsoleUsageNoAnswer
-    for status in (404, 503):
+    for status in (404, 408, 503):
         assert await kind_of(
             lambda _p, s=status: s) is console_resolve.ConsoleUsageUnavailable
 

@@ -1312,7 +1312,7 @@ class ConsoleUsageUnavailable(Exception):
 
 
 class ConsoleUsageRefused(ConsoleUsageUnavailable):
-    """HTTP 422: the Console refused this body. Another body can still pass."""
+    """HTTP 413 or 422: the Console refused this body. Another body can still pass."""
 
 
 class ConsoleUsageNoAnswer(ConsoleUsageUnavailable):
@@ -1336,15 +1336,15 @@ async def _post_usage(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
             raise  # Ours: an HTTP status.
         # The text of a transport error can echo a request. Keep the class.
         raise ConsoleUsageNoAnswer(type(cause).__name__) from None
-    if status == 422:
-        raise ConsoleUsageRefused("HTTP 422")
+    if status in (413, 422):
+        raise ConsoleUsageRefused(f"HTTP {status}")
     if status != 200:
         raise ConsoleUsageUnavailable(f"HTTP {status}")
     return body
 
 
 async def push_usage_days_on_console(
-    *, org_slug: str, day: date, people: list[dict[str, Any]],
+    *, org_slug: str, day: date, people: list[dict[str, Any]], not_measured: bool = False,
 ) -> list[int]:
     """Replace the usage rows of each of *people* for one India day.
 
@@ -1353,9 +1353,13 @@ async def push_usage_days_on_console(
     membership there. Raises :class:`ConsoleUsageUnavailable` for each other
     answer, and for a 200 that names no legal positions: the caller must not
     mark a person whose rows the Console may not hold.
+
+    *not_measured* goes with no people. It takes back the mark of a measured day.
     """
-    body = await _post_usage(USAGE_DAYS_DOOR, {
-        "org_slug": org_slug, "day": day.isoformat(), "people": people})
+    payload: dict[str, Any] = {"org_slug": org_slug, "day": day.isoformat(), "people": people}
+    if not_measured:
+        payload["not_measured"] = True
+    body = await _post_usage(USAGE_DAYS_DOOR, payload)
     dropped = body.get("dropped")
     if not isinstance(dropped, list) or not all(
             type(at) is int and 0 <= at < len(people) for at in dropped):

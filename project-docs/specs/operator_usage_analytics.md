@@ -335,28 +335,46 @@ status is an answer.
 
 **The report.** An accepted push says that its own day is measured, and no other
 day. So a run sends one push for today (India) with `people: []` when all of these
-are true. It names nobody, and the box keeps no state of it.
+are true. It names nobody.
 
 - The push flag is on, and the capture is on (`USAGE_PRESENCE_ORGS`).
 - The run had no accepted push for today.
-- The Console refused no batch of today in this run.
+- The box holds no refusal of today (see below).
 
 With the capture off or a refusal, a report would make the Console show 0 people
 for a day that nobody measured. A pause and a failed forget send none.
 
+**A refused day.** A quiet run can mark a day, and then the Console can refuse a
+batch of that day. So the body has one optional field, `not_measured`, which
+is false by default.
+
+- A refused batch writes one row in `usage_push_refused` (`organization_id`, `day`,
+  `told`), unless the run had an accepted batch of that day. The row names nobody.
+- The box then sends `{org_slug, day, people: [], not_measured: true}`. After a 200
+  it sets `told`. If the send fails, the next run sends it again.
+- While the row is there, no quiet run sends the report of that day.
+- An accepted batch of the day deletes the row, and the day is measured again. The
+  row goes also when the day leaves the 34 days.
+- With `not_measured` and people the Console answers 422. With no people it removes
+  the mark of the day, when nobody has a row on that day. The day then reads as null.
+
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
-the Console accepted.
+the Console accepted or refused.
 
 - The job looks at the last 34 India days only. It deletes each older mark.
 - It sends a person and day when the digest differs. A person with a mark and no
   rows now is sent with `rows: []`, and that clears the day in the Console.
-- It writes a mark only after a 200, and never for a person that the Console
-  dropped. The column `usage_push_member.dropped_on` holds the India day of the
-  drop, and no address. The job tries that person again on the next India day.
-- A batch that gets 422 does not stop the other batches and days. It gets no
-  mark. The run fails at the end, with the count of the refused batches.
-- Each other failure stops the run, because the next call would get it too.
+- A mark holds the last content that the Console took or refused. There is none for
+  a person that the Console dropped. The column `usage_push_member.dropped_on` holds
+  the India day of the drop, and no address. The job tries that person again on the
+  next India day.
+- **413 and 422 refuse the content.** The same content of a person and day never goes
+  again, and new content does. The other batches and days go on. The job writes one
+  log line with the org, the number of people and the status. The run fails at the
+  end, with the count of the refused batches.
+- **408 and 503 say "later".** They stop the run of this org, and the next run sends
+  the same content. They pause no other org. Each other failure stops the run too.
 
 **Who was ever sent.** The table `usage_push_member` holds `organization_id` and
 `user_id`, and `dropped_on` from above. The job writes and commits the row before
@@ -406,16 +424,17 @@ the order is the totals lock, then `app_user`, then the usage rows.
   checks the hour again, because a new purge can come during the call.
 - A row that waits stops each push of that ADDRESS. So a person who is invited
   again waits for the second forget. The other people of the org go on.
-- **A forget that fails stops the pushes of that org.** If not, a later forget
+- **A forget that fails stops the pushes of that org.** It goes again in
+  the next run after each status, also after a 413 or a 422. If not, a later forget
   would delete new rows of a person who was invited again.
 - A row that waits more than 1 day gives an error log line each day, with the
   org and the age, and no address. The row goes after 13 months at the latest,
   because the Console holds no named row by then.
 
-**The three tenant tables of the push** have FORCE RLS. `usage_push_mark` and
+**The four tenant tables of the push** have FORCE RLS. `usage_push_mark` and
 `usage_push_member` cascade from `app_user` and go in `_PURGE_DELETES`.
-`usage_forget` has no key to `app_user`, because it outlives the person. It goes
-with the organization.
+`usage_forget` has no key to `app_user`, because it outlives the person. It and
+`usage_push_refused` go with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
 `usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
@@ -562,7 +581,8 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 ### USG-3
 
 **Files.** One migration in `infra/customer_console/`, one in `infra/postgres/`
-(`usage_push_mark`, `usage_push_member`, `usage_forget`), `cc/usage_days.py` (new),
+(`usage_push_mark`, `usage_push_member`, `usage_forget`,
+`usage_push_refused`), `cc/usage_days.py` (new),
 `cc/main.py` (two doors and one read), `gw/usage_push.py`,
 `packages/acb_auth/acb_auth/console_resolve.py` (two client functions),
 `gw/routes/admin/members.py` (the forget row), `Usage.tsx`.
@@ -608,13 +628,14 @@ Each rule is advisory until its slice builds the test.
 | An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A dropped person has no mark, and is sent again once a day | the same file | USG-3 |
-| A refused batch does not stop the other batches and days | the same file | USG-3 |
+| Refused content (413, 422) stops no other batch, and never goes again | the same file | USG-3 |
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
 | A forget that waits stops the pushes of its address only | the same file | USG-3 |
 | A push that the Console ends late does not outlive the forget | the same file | USG-3 |
 | A job in the pause comes back at its end, and nothing is lost | the same file | USG-3 |
 | Seven dead orgs do not starve a healthy one, in any order | the same file, and `tests/unit/test_usage_push.py` | USG-3 |
 | A dead Console costs the worker at most 30 s in 10 minutes | `tests/unit/test_usage_push.py` | USG-3 |
+| A refused day is not measured until a batch of it is accepted | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A run with no push of today reports in, but not with the capture off or today refused | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
 | Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |

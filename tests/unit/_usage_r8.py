@@ -120,5 +120,6 @@ def clean(w: World) -> None:
             "DELETE FROM agent_connection WHERE client_id = 'usg'",
             "DELETE FROM app_user WHERE email ILIKE '%@usg.test'",
             "DELETE FROM usage_forget",
+            "DELETE FROM usage_push_refused",
         ):
             w.run(org, sql)

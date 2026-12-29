@@ -39,7 +39,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = next((ROOT / "infra" / "postgres").glob("[0-9]*_usage_push.sql"))
-TABLES = ("usage_push_mark", "usage_push_member", "usage_forget")
+TABLES = ("usage_push_mark", "usage_push_member", "usage_forget", "usage_push_refused")
 YESTERDAY = TODAY - timedelta(days=1)
 
 
@@ -211,17 +211,91 @@ async def test_a_refusal_of_today_sends_no_report(w, monkeypatch) -> None:
         await w.push()
     assert w.console.reports == []
     w.used(ana, YESTERDAY)
-    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 2 batches"):
-        await w.push()
+    assert await w.push() is True
     assert w.console.reports == [], "a report would say that nobody was active today"
     # A refusal of an older day only does not touch the report.
     w.console.refuse = lambda _body: False
+    w.used(ana, TODAY, "tasks")
     await w.push()
     w.used(ana, YESTERDAY, "tasks")
     w.console.refuse = lambda body: body["day"] == YESTERDAY.isoformat()
     with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 1 batches"):
         await w.push()
     assert w.console.reports == [(w.slug(w.a), "2026-12-28")]
+
+
+@_DB_GATE
+async def test_a_day_with_a_refused_batch_is_not_measured_until_one_is_accepted(w) -> None:
+    """A quiet run marks the day, and then a batch of it is refused. Without
+    ``not_measured`` the Console would show 0 people for the day. Three days."""
+    slug, ana = w.slug(w.a), w.member()
+    for n in range(3):
+        day, now = TODAY + timedelta(days=n), NOW + timedelta(days=n)
+        w.console.today = day
+        w.console.reports.clear()
+        await w.push(now=now)
+        assert (slug, day) in w.console.measured
+        w.used(ana, day)
+        w.console.refuse = lambda _body: True
+        with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 1 batches"):
+            await w.push(now=now)
+        w.console.refuse = lambda _body: False
+        assert (slug, day) not in w.console.measured
+        for _ in range(2):  # The same content does not go again, so these are quiet.
+            assert await w.push(now=now) is True
+        assert w.console.measured == set()
+        assert w.console.reports == [(slug, day.isoformat())], "the first run only"
+        assert w.console.unmeasured == [
+            (slug, (TODAY + timedelta(days=m)).isoformat()) for m in range(n + 1)], "one time each"
+    # An accepted batch measures the day again, and a quiet run reports again.
+    w.used(ana, day, "tasks")
+    await w.push(now=now)
+    assert w.console.measured == {(slug, day)}
+    await w.push(now=now)
+    assert len(w.console.reports) == 2 and len(w.console.unmeasured) == 3
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fault", [503, 422])
+async def test_a_not_measured_that_fails_goes_again(w, fault) -> None:
+    slug, ana = w.slug(w.a), w.member()
+    w.used(ana, YESTERDAY)
+    w.console.refuse = lambda _body: True
+    w.console.unmeasured_fault = fault
+    for _ in range(2):
+        with pytest.raises(usage_push.UsagePushFailed, match=f"HTTP {fault}"):
+            await w.push()
+    w.console.unmeasured_fault = None
+    assert await w.push() is True
+    assert await w.push() is True
+    assert w.console.unmeasured == [(slug, YESTERDAY.isoformat())] * 3
+    assert w.console.measured == {(slug, TODAY)}, "the report of today goes all the same"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("bad", [0, 1])
+async def test_an_accepted_batch_of_the_day_ends_the_refusal(w, monkeypatch, bad) -> None:
+    monkeypatch.setattr(usage_push, "PEOPLE", 1)
+    people = sorted((w.member() for _ in range(2)), key=lambda who: who["id"])
+    for who in people:
+        w.used(who)
+    w.console.refuse = lambda b: b["people"][0]["email"] == people[bad]["email"].lower()
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 2 batches"):
+        await w.push()
+    assert w.console.unmeasured == [] and w.console.measured == {(w.slug(w.a), TODAY)}
+    assert w.held(people[1 - bad]) == [TODAY]
+
+
+@_DB_GATE
+async def test_an_old_refusal_goes(w) -> None:
+    ana = w.member()
+    w.used(ana)
+    w.console.refuse = lambda _body: True
+    with pytest.raises(usage_push.UsagePushFailed):
+        await w.push()
+    w.console.today += timedelta(days=40)
+    await w.push(now=NOW + timedelta(days=40))
+    assert w.run(w.a, "SELECT day FROM usage_push_refused") == []
 
 
 @_DB_GATE
@@ -295,18 +369,65 @@ async def test_a_dropped_person_is_tried_once_a_day(w) -> None:
 
 
 @_DB_GATE
-async def test_a_refused_day_does_not_stop_the_older_days(w) -> None:
+@pytest.mark.parametrize("status", [413, 422])
+async def test_a_refused_day_goes_again_only_with_other_content(w, monkeypatch, status) -> None:
+    lines: list[tuple] = []
+    monkeypatch.setattr(usage_push._log, "warning",
+                        lambda event, **kw: lines.append((event, kw)), raising=False)
     ana = w.member()
     for back in range(3):
         w.used(ana, TODAY - timedelta(days=back))
+    w.console.refusal = status
     w.console.refuse = lambda body: body["day"] == TODAY.isoformat()
     with pytest.raises(usage_push.UsagePushFailed, match=r"^the Console refused 1 of 3 batches$"):
         await w.push()
-    assert w.marks(ana) == [TODAY - timedelta(days=2), YESTERDAY]
-    w.console.refuse = lambda _body: False
+    assert w.held(ana) == [TODAY - timedelta(days=2), YESTERDAY], "the older days go on"
+    assert lines == [("usage_push.refused", {"org": w.a, "people": 1, "answer": f"HTTP {status}"})]
+    assert w.console.unmeasured == [(w.slug(w.a), TODAY.isoformat())]
     w.console.calls.clear()
+    w.console.refuse = lambda _body: False
     assert await w.push() is True
-    assert w.console.sent() == [(ana["email"].lower(), TODAY, 1)]
+    assert w.console.calls == [], "the same content never goes again"
+    w.used(ana, TODAY, "tasks")
+    assert await w.push() is True
+    assert w.console.sent() == [(ana["email"].lower(), TODAY, 2)]
+    assert w.held(ana)[-1] == TODAY
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", [408, 503])
+async def test_a_busy_console_gets_the_same_content_in_the_next_run(w, status) -> None:
+    ana, bo = w.member(), w.member(w.b)
+    w.used(ana)
+    w.used(bo)
+    w.console.fault = lambda _path: status
+    for org in (w.a, w.b):  # Two customers in a row.
+        with pytest.raises(usage_push.UsagePushFailed, match=f"HTTP {status}"):
+            await w.push(org)
+    assert [usage_push._turns.wait_until(org, NOW) for org in (w.a, w.b, "c")] == [None] * 3
+    assert w.console.unmeasured == [] and w.marks(ana) == []
+    w.console.fault = lambda _path: None
+    assert await w.push() is True
+    assert w.held(ana) == [TODAY]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", [408, 413, 422, 503])
+async def test_a_forget_that_the_console_does_not_take_stays(w, status) -> None:
+    """No status may end a forget. The person would stay in the Console."""
+    ana = w.member()
+    w.used(ana)
+    w.run(w.a, "INSERT INTO usage_forget (organization_id, email) "
+               "VALUES (CAST(:org AS uuid), 'gone@usg.test')")
+    w.later()
+    w.console.fault = lambda path: status if path == FORGET else None
+    with pytest.raises(usage_push.UsagePushFailed, match=f"HTTP {status}"):
+        await w.push()
+    assert w.console.paths() == [FORGET] and w.forgets() == ["gone@usg.test"]
+    assert [usage_push._turns.wait_until(org, NOW) for org in (w.a, w.b)] == [None] * 2
+    w.console.fault = lambda _path: None
+    await w.push()
+    assert w.forgets() == [] and w.held(ana) == [TODAY]
 
 
 @_DB_GATE
@@ -321,7 +442,7 @@ async def test_a_refused_batch_does_not_stop_the_other_batches(w, monkeypatch) -
         await w.push()
     assert str(caught.value) == "the Console refused 2 of 4 batches"
     assert len(w.console.calls) == 4
-    assert [w.marks(who) for who in people] == [[], [TODAY], [], [TODAY]]
+    assert [w.held(who) for who in people] == [[], [TODAY], [], [TODAY]]
 
 
 @_DB_GATE
@@ -949,6 +1070,7 @@ _VALUES = {
     "usage_push_mark": ("user_id, day, digest", f"CAST(:u AS uuid), current_date, '{'a' * 64}'"),
     "usage_push_member": ("user_id", "CAST(:u AS uuid)"),
     "usage_forget": ("email", "CAST(:u AS text) || '@usg.test'"),
+    "usage_push_refused": ("day", "current_date"),
 }
 
 
@@ -1003,7 +1125,7 @@ def test_a_deleted_member_takes_the_marks_and_leaves_the_forget(w) -> None:
     for table in TABLES:
         w.run(w.a, _insert(table), o=w.a, u=ana["id"])
     w.run(w.a, "DELETE FROM app_user WHERE id = CAST(:u AS uuid)", u=ana["id"])
-    assert [len(w.run(w.a, f"SELECT 1 AS x FROM {t}")) for t in TABLES] == [0, 0, 1]
+    assert [len(w.run(w.a, f"SELECT 1 AS x FROM {t}")) for t in TABLES] == [0, 0, 1, 1]
 
 
 @_DB_GATE

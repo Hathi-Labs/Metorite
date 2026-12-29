@@ -2,8 +2,8 @@
 
 Spec: ``project-docs/specs/operator_usage_analytics.md`` §5.3 (task 7036, D279).
 The box calls the Console, and the Console never calls the box. This module is
-the ONE writer of ``usage_push_mark``, ``usage_push_member`` and
-``usage_forget``. ``acb_auth.console_resolve`` is the one Console client.
+the ONE writer of ``usage_push_mark``, ``usage_push_member``, ``usage_forget`` and
+``usage_push_refused``. ``acb_auth.console_resolve`` is the one Console client.
 
 **The job.** :func:`seed` is a ``worker.seed_hooks`` hook. It queues one
 :data:`KIND` job for each UTC hour of an org that ``USAGE_PUSH_ORGS`` lists, and
@@ -28,16 +28,23 @@ behind dead ones. A job that must wait makes one new job for that time. See
 
 **The report.** An accepted push says that its day is measured. So a run with no
 push of today sends one for today with no people. It does so only with the capture
-on (``usage_presence.presence_allowed``) and with no batch of today refused. In
-each other case, a report would say that nobody was active, and nobody knows that.
+on (``usage_presence.presence_allowed``) and with no refusal of today. In each
+other case, a report would say that nobody was active, and nobody knows that.
+
+**A refused day.** A refused batch leaves a row in ``usage_push_refused``,
+unless the run had a batch of that day accepted. The run then tells the Console
+that the day is not measured, and it tries that until a 200. The row stays, so a
+later quiet run sends no report of the day. An accepted batch of the day deletes it.
 
 **What changed.** The database makes the SHA-256 of the sorted rows of each
 person and India day, for the last :data:`DAYS` days. A digest that differs from
 the mark is sent. A mark with no rows now is sent with ``rows: []``, and that
-clears the day in the Console. A mark is written only after a 200, and never for
-a person that the Console dropped. That person is tried again on the next India
-day (``usage_push_member.dropped_on``). A batch that the Console refuses (422)
-gets no mark, the other batches go on, and the run fails at its end.
+clears the day in the Console. A mark holds the last content that the Console took
+or refused. There is none for a person that the Console dropped. That person is tried again on the next India
+day (``usage_push_member.dropped_on``). A batch that the Console refuses (413 or
+422) gets its marks too, so the same content never goes again. The other batches
+go on, and the run fails at its end. Each other status is a failure of the run, and
+the next run sends the same content.
 
 **The lock.** One advisory lock for each org keeps two runs apart. The run holds
 it in a transaction of its own through the calls, because the pooler allows no
@@ -220,6 +227,27 @@ _DROPPED_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND user_id = ANY(CAST(:ids AS uuid[]))"
 )
 
+_OLD_REFUSED_SQL = (
+    f"DELETE FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
+    "AND day < CAST(:first AS date)"
+)
+_REFUSED_SQL = (
+    "INSERT INTO usage_push_refused (organization_id, day) "
+    f"VALUES ({_BOUND_ORG}, CAST(:day AS date)) ON CONFLICT DO NOTHING"
+)
+_ACCEPTED_SQL = (
+    f"DELETE FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
+    "AND day = CAST(:day AS date)"
+)
+_REFUSALS_SQL = (
+    f"SELECT day, told FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
+    "ORDER BY day DESC"
+)
+_TOLD_SQL = (
+    f"UPDATE usage_push_refused SET told = true WHERE organization_id = {_BOUND_ORG} "
+    "AND day = CAST(:day AS date)"
+)
+
 _WAITS_SQL = f"SELECT EXISTS (SELECT 1 FROM usage_forget WHERE organization_id = {_BOUND_ORG})"
 #: Each row that waits, and if a 200 to a send from now on may delete it. The
 #: database clock is on both sides, so the clock of the box has no part in it.
@@ -389,10 +417,22 @@ async def _send_forgets(org: str, slug: str, until: float) -> bool:
 # ── The push ────────────────────────────────────────────────────────────────
 
 
-async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> bool:
+async def _mark(db: Any, day: date, people: list[dict[str, Any]]) -> None:
+    """Note the content of each of *people* that has rows on *day*."""
+    marks = [p for p in people if p["digest"]]
+    if marks:
+        await db.execute(text(_MARK_SQL), {
+            "day": day, "ids": [p["user_id"] for p in marks],
+            "digests": [p["digest"] for p in marks]})
+
+
+async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date,
+                      *, day_taken: bool = False) -> bool:
     """Send one day of at most :data:`PEOPLE` people, and mark what was taken.
-    False when each person must wait, so nothing went."""
-    from acb_auth.console_resolve import push_usage_days_on_console
+    False when each person must wait, so nothing went. *day_taken* is true when
+    the run had another batch of the day accepted: a refusal is then no refusal
+    of the day."""
+    from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
     async with tenant_session(org) as db:
         # The evidence commits before the call.
@@ -402,19 +442,24 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
     people = [dict(r) for r in rows]
     if not people:
         return False
-    dropped = set(await _call(org, push_usage_days_on_console(
-        org_slug=slug, day=day,
-        people=[{"email": p["email"], "department": None, "role": "unknown",
-                 "rows": p["rows"] or []} for p in people])))
+    try:
+        dropped = set(await _call(org, push_usage_days_on_console(
+            org_slug=slug, day=day,
+            people=[{"email": p["email"], "department": None, "role": "unknown",
+                     "rows": p["rows"] or []} for p in people])))
+    except ConsoleUsageRefused as exc:
+        _log.warning("usage_push.refused", org=org, people=len(people), answer=str(exc))
+        async with tenant_session(org) as db:
+            if not day_taken:
+                await db.execute(text(_REFUSED_SQL), {"day": day})
+            await _mark(db, day, people)
+        raise
     taken = [p for at, p in enumerate(people) if at not in dropped]
-    marks = [p for p in taken if p["digest"]]
     clear = [p["user_id"] for p in taken if not p["digest"]]
     out = [p["user_id"] for at, p in enumerate(people) if at in dropped]
     async with tenant_session(org) as db:
-        if marks:
-            await db.execute(text(_MARK_SQL), {
-                "day": day, "ids": [p["user_id"] for p in marks],
-                "digests": [p["digest"] for p in marks]})
+        await db.execute(text(_ACCEPTED_SQL), {"day": day})
+        await _mark(db, day, taken)
         if clear:
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
         if out:
@@ -426,32 +471,45 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     """Send each person and day that changed. False when the time is over.
 
     A batch that the Console refuses stops no other batch. The run raises at the
-    end, with the count only. Then comes the report of today (see the module)."""
+    end, with the count only. After the batches come the report of today and the
+    refused days (see the module)."""
     from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
     first, last = window(now)
     async with tenant_session(org) as db:
         await db.execute(text(_OLD_MARKS_SQL), {"first": first})
+        await db.execute(text(_OLD_REFUSED_SQL), {"first": first})
         changed = (await db.execute(text(_CHANGED_SQL), {"first": first, "last": last})).all()
     days: dict[date, list[str]] = {}
     for day, user_id in changed:
         days.setdefault(day, []).append(user_id)
     batches = [(day, ids[at:at + PEOPLE])
                for day, ids in days.items() for at in range(0, len(ids), PEOPLE)]
-    refused, today_done, in_time = 0, False, True
+    refused, in_time = 0, True
+    accepted: set[date] = set()
     for day, ids in batches:
         if _clock.monotonic() > until:
             in_time = False
             break
         try:
-            sent = await _send_batch(org, slug, day, ids, last)
+            if await _send_batch(org, slug, day, ids, last, day_taken=day in accepted):
+                accepted.add(day)
         except ConsoleUsageRefused:
-            refused, sent = refused + 1, True
-        today_done = today_done or (sent and day == last)
-    if not today_done and usage_presence.presence_allowed(org):
+            refused += 1
+    async with tenant_session(org) as db:
+        told = {r.day: bool(r.told) for r in await db.execute(text(_REFUSALS_SQL))}
+    extra = [(day, True) for day, known in told.items() if not known]
+    if last not in accepted and last not in told and usage_presence.presence_allowed(org):
+        extra.insert(0, (last, False))
+    for day, not_measured in extra:
         in_time = in_time and _clock.monotonic() <= until
-        if in_time:
-            await _call(org, push_usage_days_on_console(org_slug=slug, day=last, people=[]))
+        if not in_time:
+            break
+        await _call(org, push_usage_days_on_console(
+            org_slug=slug, day=day, people=[], not_measured=not_measured))
+        if not_measured:
+            async with tenant_session(org) as db:
+                await db.execute(text(_TOLD_SQL), {"day": day})
     if refused:
         raise UsagePushFailed(f"the Console refused {refused} of {len(batches)} batches")
     return in_time
@@ -537,7 +595,9 @@ async def seed(org: str, now: datetime) -> None:
 
 
 async def _tidy(db: Any, now: datetime) -> tuple[int, datetime | None]:
-    await db.execute(text(_OLD_MARKS_SQL), {"first": window(now)[0]})
+    first = window(now)[0]
+    await db.execute(text(_OLD_MARKS_SQL), {"first": first})
+    await db.execute(text(_OLD_REFUSED_SQL), {"first": first})
     await db.execute(text(_PRUNE_FORGETS_SQL), {"now": now})
     late = (await db.execute(text(_LATE_SQL), {"before": now - FORGET_WAITS})).one()
     return int(late.n), late.oldest

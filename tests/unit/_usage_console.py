@@ -49,6 +49,7 @@ class DaysBody(_Closed):
     org_slug: str
     day: date
     people: list[Person] = Field(max_length=500)
+    not_measured: bool = False
 
 
 class ForgetBody(_Closed):
@@ -66,6 +67,12 @@ class FakeConsole:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         #: ``(slug, day)`` of each push with no people. It is not in ``calls``.
         self.reports: list[tuple[str, str]] = []
+        #: ``(slug, day)`` of each ``not_measured``. It is not in ``calls`` either.
+        self.unmeasured: list[tuple[str, str]] = []
+        #: The days that the Console holds as measured, by slug.
+        self.measured: set[tuple[str, date]] = set()
+        #: The status of a ``not_measured`` before the door runs, or None.
+        self.unmeasured_fault: int | None = None
         #: The Console slugs whose calls get no answer.
         self.dead: set[str] = set()
         #: Runs after a forget is done and before the answer.
@@ -74,7 +81,8 @@ class FakeConsole:
         self.fault: Callable[[str], int | None] = lambda _path: None
         #: Runs after the rows of a push arrive and before the answer.
         self.during: Callable[[], Awaitable[None]] | None = None
-        #: True for a push that the door answers with 422.
+        #: True for a push that the door refuses, with :attr:`refusal`.
+        self.refusal = 422
         self.refuse: Callable[[dict[str, Any]], bool] = lambda _body: False
         #: Not None: a push arrives and hangs, and :meth:`finish` commits it late.
         self.hung: list[httpx.Request] | None = None
@@ -91,15 +99,19 @@ class FakeConsole:
         assert request.method == "POST"
         assert request.headers["authorization"] == f"Bearer {KEY}"
         path, raw = request.url.path, json.loads(request.content)
-        if path == DAYS and not raw["people"]:
+        if raw.get("not_measured"):
+            self.unmeasured.append((raw["org_slug"], raw["day"]))
+        elif path == DAYS and not raw["people"]:
             self.reports.append((raw["org_slug"], raw["day"]))
         else:
             self.calls.append((path, raw))
         if raw["org_slug"] in self.dead:
             raise httpx.ConnectTimeout("no answer")
         status = self.fault(path)
-        if status is None and path == DAYS and self.refuse(raw):
-            status = 422
+        if status is None and raw.get("not_measured"):
+            status = self.unmeasured_fault
+        if status is None and path == DAYS and raw["people"] and self.refuse(raw):
+            status = self.refusal
         if status is not None:
             return httpx.Response(status, json={"detail": f"refused {raw}"})
         try:
@@ -113,8 +125,18 @@ class FakeConsole:
                 del self.held[key]
             self.during_forget()
             return httpx.Response(200, json={"forgotten": True})
+        return self._take(body)
+
+    def _take(self, body: DaysBody) -> httpx.Response:
         if not self.today - timedelta(days=35) <= body.day <= self.today:
             return httpx.Response(422, json={"detail": "refused"})
+        if body.not_measured:
+            if body.people:
+                return httpx.Response(422, json={"detail": "refused"})
+            if not any(k[0] == body.org_slug and k[2] == body.day for k in self.held):
+                self.measured.discard((body.org_slug, body.day))
+            return httpx.Response(200, json={"dropped": []})
+        self.measured.add((body.org_slug, body.day))
         dropped = []
         for at, person in enumerate(body.people):
             assert re.fullmatch(r"[^\sA-Z]+@[^\sA-Z]+", person.email)

@@ -1867,6 +1867,13 @@ CREATE POLICY usage_forget_tenant_isolation ON usage_forget
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE usage_push_refused ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_push_refused FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_push_refused_tenant_isolation ON usage_push_refused;
+CREATE POLICY usage_push_refused_tenant_isolation ON usage_push_refused
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_skills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_skills FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_skills_tenant_isolation ON studio_skills;
