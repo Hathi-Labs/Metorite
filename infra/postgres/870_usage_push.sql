@@ -1,5 +1,5 @@
 -- ============================================================================
--- 869_usage_push.sql - what the box pushed of module use to the Console, and
+-- 870_usage_push.sql - what the box pushed of module use to the Console, and
 --                      whom the Console must forget (USG-3, Metorite task 7036)
 -- ============================================================================
 -- Spec: project-docs/specs/operator_usage_analytics.md §5.3.
