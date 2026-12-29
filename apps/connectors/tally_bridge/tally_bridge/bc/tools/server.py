@@ -834,7 +834,7 @@ def _register_documents(
 
     @mcp.tool(
         name="bc_sales_documents",
-        description="Sales documents by date, customer number or their own number. Totals: bc_totals.",
+        description="Sales documents by date, customer number or own number. Totals: bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_sales_documents(
@@ -853,7 +853,7 @@ def _register_documents(
 
     @mcp.tool(
         name="bc_vendor_documents",
-        description="Purchase documents by date, vendor number or their own number. Totals: bc_totals.",
+        description="Purchase documents by date, vendor number or own number. Totals: bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_vendor_documents(

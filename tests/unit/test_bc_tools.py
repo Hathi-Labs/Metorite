@@ -344,7 +344,7 @@ async def test_items_keep_the_cost_decimals_and_the_stock_as_text(fake):
 
 async def test_gl_entries_filter_the_range_and_the_account(fake):
     args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30",
-            "account": "13100"}
+            "accounts": ["13100"]}
     body = _ok(await _call(_server(fake.url), "bc_gl_entries", args))
     assert [r["entry"] for r in body["rows"]] == [2, 3]
     assert body["rows"][1]["credit"] == "750.25" and body["rows"][1]["debit"] == "0.00"
