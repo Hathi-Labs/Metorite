@@ -61,6 +61,12 @@ def brand_key() -> str:
     return DEFAULT_BRAND
 
 
+def build_brand_key() -> str:
+    """The brand key of the BUILD only, never of the ``BRAND`` setting."""
+    value = _build_default().strip().lower()
+    return value if value in PRODUCT_NAMES else DEFAULT_BRAND
+
+
 def product_name() -> str:
     """The product name of this process: "Metorite" by default."""
     return PRODUCT_NAMES[brand_key()]

@@ -14,6 +14,7 @@ MACOS = Path(SPECPATH)
 ROOT = MACOS.parent.parent
 sys.path.insert(0, str(ROOT))
 
+from tally_bridge import __version__  # noqa: E402
 from tally_bridge.brand import DEFAULT_BRAND, PRODUCT_NAMES  # noqa: E402
 
 STATIC = (str(ROOT / "tally_bridge" / "setup" / "static"), "tally_bridge/setup/static")
@@ -22,7 +23,7 @@ STATIC = (str(ROOT / "tally_bridge" / "setup" / "static"), "tally_bridge/setup/s
 BRAND_DEFAULT = ROOT / "tally_bridge" / "brand_default.txt"
 BRAND = BRAND_DEFAULT.read_text(encoding="utf-8").strip() if BRAND_DEFAULT.exists() else DEFAULT_BRAND
 APP_NAME = f"{PRODUCT_NAMES[BRAND]} Connector"
-VERSION = os.environ.get("CONNECTOR_VERSION") or "0.1.0"
+VERSION = os.environ.get("CONNECTOR_VERSION") or __version__
 # CONN-7c: build_macos.sh -l writes the LINK_URL default here.
 LINK_DEFAULT = ROOT / "tally_bridge" / "link_url_default.txt"
 # The uninstall script lands in Contents/Resources, so the person has it.
