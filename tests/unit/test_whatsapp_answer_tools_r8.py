@@ -42,6 +42,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 (fixtures
 )
 from tests.unit.test_team_channel_unmatched_r8 import (  # noqa: F401 (a fixture)
     ASHA,
+    ASHA_LID,
     BINA,
     _in_group,
     _link,
@@ -97,7 +98,7 @@ async def test_an_admin_runs_a_group_from_the_chat(ans, gateway, cards) -> None:
 @_DB_GATE
 async def test_an_admin_says_who_a_person_is(ans, gateway, cards) -> None:  # noqa: F811
     cid = await _link(ans)
-    _in_group(ans, {"phone": ASHA}, {"phone": BINA, "lid": "777000111@lid"})
+    _in_group(ans, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA, "lid": "777000111@lid"})
     seen = await _ask(ans, "admin", "whatsapp_people", group=cid, ask_again=True)
     assert seen["ok"] is True and BINA not in seen["groups"] and '"not_known":1' in seen["groups"]
     pid = next(p["id"] for p in await _persons(ans) if p["phone"] == BINA)
