@@ -1,11 +1,11 @@
 -- ============================================================================
--- 870_usage_push.sql - what the box pushed of module use to the Console, and
+-- 872_usage_push.sql - what the box pushed of module use to the Console, and
 --                      whom the Console must forget (USG-3, Metorite task 7036)
 -- ============================================================================
 -- Spec: project-docs/specs/operator_usage_analytics.md §5.3.
 -- R1 · R5 · R6.
 --
--- R1: main holds 869 (task 7002) on 2026-12-29, so this file takes 870. Check the
+-- R1: main holds 869, and open work holds 870 and 871, so this file takes 872. Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- What:
