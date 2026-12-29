@@ -383,7 +383,7 @@ export function TaskList({
       <div
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="page-card page-card-gap rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring glass:rounded-[max(var(--page-card-radius),var(--radius-md))] glass:[&>section:first-child>h3]:rounded-t-(--page-card-radius)"
         aria-label="Task list — arrow keys move, Shift extends the selection, Enter opens"
         data-list-phone=""
       >

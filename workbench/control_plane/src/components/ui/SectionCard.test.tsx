@@ -28,5 +28,7 @@ describe("SectionCard, the one section of a settings page (task 7095)", () => {
     for (const f of ["TaskList", "TableView"]) {
       expect(read(`app/projects/components/${f}.tsx`), f).toContain("page-card page-card-gap");
     }
+    // The list has two layouts, the table and the phone rows. Each has the card.
+    expect(read("app/projects/components/TaskList.tsx").match(/page-card page-card-gap/g)).toHaveLength(2);
   });
 });
