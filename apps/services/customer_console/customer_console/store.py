@@ -6965,7 +6965,9 @@ def act_ticket_for_close(
     row = conn.execute(
         text(
             "SELECT * FROM operator_ticket WHERE id = CAST(:i AS UUID) "
-            "AND operator_id IS NOT DISTINCT FROM CAST(:o AS UUID) FOR UPDATE"
+            "AND operator_id IS NOT DISTINCT FROM CAST(:o AS UUID) "
+            # After that time `act_ticket_sweep` takes the words of the record.
+            "AND (closed_at IS NOT NULL OR expires_at > now() - interval '1 day') FOR UPDATE"
         ),
         {"i": ticket_id, "o": operator_id},
     ).mappings().first()
@@ -6975,16 +6977,29 @@ def act_ticket_for_close(
 def act_ticket_close(conn: Connection, ticket_id: str, *, result: str) -> None:
     """Keep what came of the act. The caller holds the lock of the row.
 
-    The words that a person typed go. No redeem reads them after this, and the
-    record holds them with each API key taken out.
+    The address and the words that a person typed go. No redeem reads them after
+    this, and the record holds the words with each API key taken out.
     """
     conn.execute(
         text(
-            "UPDATE operator_ticket SET closed_at = now(), result = :r, value = '', label = '' "
-            "WHERE id = CAST(:i AS UUID)"
+            "UPDATE operator_ticket SET closed_at = now(), result = :r, "
+            "target = '', value = '', label = '' WHERE id = CAST(:i AS UUID)"
         ),
         {"i": ticket_id, "r": result},
     )
+
+
+def act_ticket_sweep(conn: Connection) -> None:
+    """Take the address and the typed words out of a ticket that nobody closed.
+
+    The Console has no scheduler, so each ask does it, one day after the expiry.
+    It skips a locked row, so an ask never waits for another act.
+    """
+    conn.execute(text(
+        "UPDATE operator_ticket SET target = '', value = '', label = '' WHERE id IN ("
+        "SELECT id FROM operator_ticket WHERE expires_at <= now() - interval '1 day' "
+        "AND (target <> '' OR value <> '' OR label <> '') LIMIT 200 FOR UPDATE SKIP LOCKED)"
+    ))
 
 
 def organization_placed_here(

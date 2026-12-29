@@ -503,9 +503,29 @@ class TestTheRecord:
             assert client.post("/orgs/tickets/close", headers=SHARED, json={
                 "record": r["record"], "result": "done"}).status_code == 200
         with db.begin() as conn:
-            assert conn.execute(text("SELECT value, label FROM operator_ticket WHERE id = :i"),
-                                {"i": r["record"]}).one() == ("", "")
+            assert conn.execute(text("SELECT target, value, label FROM operator_ticket WHERE id = :i"),
+                                {"i": r["record"]}).one() == ("", "", "")
         assert _records(db, org)[-1].detail["reason"] == ACTS["form_close"][1]
+
+    @pytest.mark.parametrize("age, kept", [("23 hours", True), ("25 hours", False)])
+    def test_the_words_of_a_ticket_that_nobody_closed_go_after_a_day(
+        self, client, db, org, age, kept
+    ):
+        """The app can stop before it closes. The next ask then takes the words out."""
+        r = _ask(client, SHARED, org, "form_close", label="A form").json()
+        with db.begin() as conn:
+            conn.execute(text("UPDATE operator_ticket SET expires_at = now() - CAST(:a AS interval) "
+                              "WHERE id = :i"), {"a": age, "i": r["record"]})
+        new = _ask(client, SHARED, org, "form_close", label="A form").json()
+        with db.begin() as conn:
+            words = {str(row.id): (row.target, row.value, row.label) for row in conn.execute(
+                text("SELECT id, target, value, label FROM operator_ticket"))}
+        assert words[new["record"]] == (*ACTS["form_close"], "A form")
+        assert words[r["record"]] == ((*ACTS["form_close"], "A form") if kept else ("", "", ""))
+        # A late close still says what came of the act, and only while it has the words.
+        late = client.post("/orgs/tickets/close", headers=SHARED, json={
+            "record": r["record"], "result": "failed"})
+        assert late.status_code == (200 if kept else 404)
 
     def test_only_the_person_who_asked_can_close(self, client, db, org):
         ada, bob = _person(db), _person(db)

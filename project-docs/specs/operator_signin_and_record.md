@@ -511,6 +511,7 @@ change no decision.
 | The words of a form | A takedown keeps its own 4 actions, so it never writes two `asked` rows |
 | A lost answer | The result `unconfirmed` stays a third result beside `done` and `failed` |
 | A close before the redeem | A closed ticket opens nothing (`ticket_closed`). So a slow box cannot do an act that the record calls failed |
+| The words in the table | A close takes the address and the typed words out of the row. For a ticket that nobody closed, the next ask does it one day after the expiry. A close after that answers 404 |
 | A slow Console | The console app waits 5 seconds for an ask and for a close. A late ask counts as a failed one |
 | A lost ask in `report` | A takedown can then have two `asked` rows, one from the ticket and one from the old route. `require` has no such case |
 | Before `require` | The box key must be proven. The log must show `operator_ticket_used` for a real act in `report`, and no `ticket_no_capability` |

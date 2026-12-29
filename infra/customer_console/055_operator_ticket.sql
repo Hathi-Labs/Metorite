@@ -17,8 +17,8 @@
 -- each deploy replays this file, and the ladder has no ledger.
 --
 -- R6: expand only. One new table. Idempotent.
--- R1: 048 was the highest number on main at build time. Open pull requests
--- hold 049 to 054. Check again at merge.
+-- R1: 052 was the highest number on main on 2026-12-29. Open pull requests
+-- hold 050, 053 and 054. Check again at merge.
 --
 -- Fence (R7): `tests/unit/test_operator_ticket.py` (R8).
 

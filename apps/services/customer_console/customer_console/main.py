@@ -7560,6 +7560,7 @@ def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
             "value": value,
             "label": req.label,
         }
+        store.act_ticket_sweep(conn)
         ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
         _audit_ticket(conn, row | {"id": ticket_id}, "asked", actor=staff.audit_actor)
     return {
