@@ -319,7 +319,10 @@ def test_an_account_sum_is_decimal_and_its_code_has_no_case():
         {"id": n, "accountNumber": "ab1", "debitAmount": big, "creditAmount": big}
         for n in range(1, 2_001)
     ]
-    assert f"{sum(float(big) for _ in rows):.2f}" != f"{big * 2_000:.2f}"  # float is wrong here
+    running = 0.0
+    for _ in rows:
+        running += float(big)
+    assert f"{running:.2f}" != f"{big * 2_000:.2f}"  # a float sum is wrong here
     sums = bc_server._AccountTotals(["AB1"])
     sums.add(rows)
     want = f"{big * 2_000:.2f}"
