@@ -351,7 +351,9 @@ export function splitPatch(patch: Record<string, unknown>): SplitPatch {
     if (key === "important") {
       out.task.importance = importanceFor(Boolean(value));
     } else if (key in TASK_KEYS) {
-      out.task[TASK_KEYS[key]] = value;
+      // This app says "no date" with "". The project route reads "" as a broken
+      // date (422), and null as none.
+      out.task[TASK_KEYS[key]] = key === "due_at" && value === "" ? null : value;
     } else if (OVERLAY_KEYS.includes(key)) {
       out.personal[key] = value;
     } else if (key === "workflow_stage") {

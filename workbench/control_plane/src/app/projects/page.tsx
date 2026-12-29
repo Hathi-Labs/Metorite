@@ -6443,6 +6443,20 @@ function ProjectsWorkspace() {
   // its node and closes the card, as `projects.open_project` selects one. A
   // node the Center filter hides cannot be selected, so that path is text.
   const openWhere = (task: TaskRow): TaskWhere => {
+    // WS-64 MW-2 — the personal root holds a task with no project (D53.3).
+    if (task.project_id === personalHeadRootId) {
+      return {
+        path: [],
+        none: {
+          label: "No project",
+          moveLabel: "Move to a project",
+          onMove: () => {
+            setMoveTasksError(null);
+            setMovingTasks([task.id]);
+          },
+        },
+      };
+    }
     const shown = taskWhere(visibleRoots, task.project_id);
     if (!shown.length) return { path: taskWhere(allRoots, task.project_id) };
     return {
@@ -7223,7 +7237,7 @@ function ProjectsWorkspace() {
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* AH-6: the dashboard draws its own header (`PageHeader`). */}
           {showHome ? null : (
-          <header className="shrink-0 border-b border-border">
+          <header className="shrink-0 border-b border-border glass:border-(color:--frame-line)">
             {/* Title row — what you are looking at, and nothing else. */}
             <div
               className={`flex min-w-0 gap-2 px-3 pt-2 glass:px-4 glass:pt-3.5 glass:pb-1${

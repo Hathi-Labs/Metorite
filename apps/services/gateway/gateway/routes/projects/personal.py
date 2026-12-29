@@ -254,9 +254,19 @@ class CaptureIn(BaseModel):
     #: task (D52-D54), so "block 8:30 to 10:30" is a capture with a block.
     scheduled_start: str | None = None
     scheduled_end: str | None = None
+    #: The list that the add row of My tasks files into: one of
+    #: :data:`ADD_DISPOSITIONS` (WS-64 MW-2, `one_projects_app.md` §9d.3 item
+    #: 2). Such a task is planned, so it is never in To sort. None is a capture.
+    disposition: str | None = None
+    #: The shared start date, ``YYYY-MM-DD``. An add under Today starts today.
+    start_date: str | None = None
     #: PF-3 — see :data:`Filed`. A capture that stays in To sort sends it.
     filed: Filed | None = None
 
+
+#: The lists that an add may state (WS-64 MW-2). DONE goes through the done
+#: lane, and TRASH and REFERENCE are no place for new work.
+ADD_DISPOSITIONS = ("NEXT", "WAITING", "SOMEDAY")
 
 #: How many captures one batch request may carry. The Tasks app's multi-line
 #: capture pastes a list, and a list is tens of lines, not thousands. Bounded
@@ -741,6 +751,7 @@ async def capture(
                 "title": title,
                 "description": payload.notes,
                 "due_at": payload.due_at,
+                "start_date": payload.start_date,
                 # Task 6270: a dispatched run or a sandbox call stamps `agent`.
                 "source": acting_task_source(user, "manual"),
             }, overlay)
@@ -767,7 +778,8 @@ async def create_personal_task(
     forgot the event would create tasks no automation ever sees.
 
     `values` carries the task columns beside the ones this helper owns:
-    `title`, `description`, `due_at`, `source`, `parent_task_id`, `origin`.
+    `title`, `description`, `due_at`, `start_date`, `source`, `parent_task_id`,
+    `origin`.
 
     **A capture states INBOX** (S8a, `task_manager_app.md` §13.5a decision 4).
     A row with no overlay DERIVES its disposition off the lane, and the
@@ -846,7 +858,8 @@ async def create_personal_task(
 
 
 def _capture_overlay(payload: CaptureIn) -> dict[str, Any] | None:
-    """The overlay a capture states, or None. A 422 for a bad block.
+    """The overlay a capture states, or None. A 422 for a bad block, list or
+    start date.
 
     Called once before the write, so a bad block refuses the capture before
     any row exists, and once more to build the overlay. A block makes the
@@ -875,6 +888,18 @@ def _capture_overlay(payload: CaptureIn) -> dict[str, Any] | None:
         overlay.update({k: _as_utc(v) for k, v in parsed.items()})
         overlay["disposition"] = "NEXT"
         overlay["clarified_at"] = now()
+    if payload.disposition is not None:
+        if payload.disposition not in ADD_DISPOSITIONS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"A new task takes one of these lists: {list(ADD_DISPOSITIONS)}.",
+            )
+        # A block is work with a time, so it stays NEXT.
+        if not block:
+            overlay["disposition"] = payload.disposition
+            overlay["clarified_at"] = now()
+    # The 422 of a malformed date, before any write.
+    coerce_write_values({"start_date": payload.start_date})
     return overlay or None
 
 
@@ -928,6 +953,7 @@ async def capture_batch(
                     "title": _clean_title(item),
                     "description": item.notes,
                     "due_at": item.due_at,
+                    "start_date": item.start_date,
                     # Task 6270: a dispatched run or a sandbox call stamps `agent`.
                     "source": acting_task_source(user, "manual"),
                 }, overlay)

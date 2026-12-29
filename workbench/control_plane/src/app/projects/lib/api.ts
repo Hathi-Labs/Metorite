@@ -3126,6 +3126,17 @@ export const projectsApi = {
   taskCandidates: (taskId: string) =>
     call<import("./candidates").CandidatesResponse>(`tasks/${taskId}/candidates`),
 
+  /**
+   * WS-64 MW-2 — the add row of My tasks: a private task in the list on the
+   * screen, never in To sort. The route makes the personal root on first use.
+   */
+  addMyTask: (payload: {
+    title: string;
+    disposition: string;
+    start_date?: string;
+    due_at?: string;
+  }) => call<TaskRow>("my/tasks", { method: "POST", body: JSON.stringify(payload) }),
+
   /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })

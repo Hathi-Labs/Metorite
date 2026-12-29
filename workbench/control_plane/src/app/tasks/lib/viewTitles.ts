@@ -53,6 +53,10 @@ export const TASK_WORDS = {
   bringBack: "Bring back now",
   looksRight: "Looks right",
   change: "Change",
+  doneAlready: "Done already",
+  notATask: "Not a task",
+  oneAtATime: "One at a time",
+  asList: "List",
 } as const;
 
 /** A project that is done or stopped, and its open tasks (§9.8.5, task 7122). */
