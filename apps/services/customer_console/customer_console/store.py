@@ -1057,6 +1057,12 @@ def add_credit(
 #: costs 1 to 5 credits, and a very long one can cost more than its reserve.
 LAST_CREDIT_OVERLAP = Decimal(800)
 
+#: The most that ONE call reserves when its full reserve does not fit in what is
+#: left. A call with a long document could reserve the whole overlap alone, and
+#: each colleague then got a refusal with credits left. At this size, 10 calls
+#: fit, however large each one is.
+LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
+
 
 class HoldRefused(Exception):
     """The balance could not cover this reservation."""
@@ -1102,7 +1108,8 @@ def place_hold(
     counting what the running answers reserve. The answers that run then may
     reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
     So a colleague's answer does not stop mine near the end, and a burst of
-    calls on the last credit still has a bound.
+    calls on the last credit still has a bound. A call that does not fit in what
+    is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is more.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1115,7 +1122,7 @@ def place_hold(
         room = balance + LAST_CREDIT_OVERLAP
         if settled_balance(conn, org_id=org_id) <= 0 or room <= 0:
             raise HoldRefused(credits, balance)
-        credits = min(credits, room)
+        credits = min(credits, room, max(balance, LAST_CREDIT_CALL))
     elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 

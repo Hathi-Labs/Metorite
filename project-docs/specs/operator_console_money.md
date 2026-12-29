@@ -187,9 +187,11 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **Answers side by side at the end.** A reserve does not count as spent, on a page
   or at the gate. While credits are left, the running answers of a company may
   reserve up to 800 credits more than is left (`store.LAST_CREDIT_OVERLAP`), so 10
-  helpers of one agent run together. After that a call is refused. This bounds the
-  reserves. A very long answer can cost more than its reserve. So one answer never blocks a colleague, and a burst of
-  calls on the last credit has a bound. The other doors (speech, pictures, search)
+  helpers of one agent run together. After that a call is refused.
+  A call that does not fit in what is left reserves what is left, or 80 credits
+  when that is more (`store.LAST_CREDIT_CALL`). So one large document never blocks
+  a colleague. This bounds the reserves. A very long answer can cost more than its
+  reserve, and the company then ends further below zero. The other doors (speech, pictures, search)
   reserve nothing, and they stop when the credits are used.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. A balance under 500 credits, or under 3 days of recent use, is

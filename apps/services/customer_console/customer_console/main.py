@@ -12375,7 +12375,12 @@ def _place_call_hold(
         top_up = decision.top_up
         if top_up and _to_last_credit():
             # The credits that are left, and not the sum under the open reserves.
-            top_up = {**top_up, "balance_credits": str(_balance(conn, org_id))}
+            left = _balance(conn, org_id)
+            top_up = {
+                **top_up,
+                "balance_credits": str(left),
+                "credits_required": str(max(Decimal(0), refused.needed - left)),
+            }
         return HTTPException(
             status_code=402,
             detail={
@@ -17166,7 +17171,8 @@ def _sandbox_admit_gates(
             detail={
                 "reason": "insufficient_credits",
                 "hold_credits": str(refused.needed),
-                "balance_credits": str(refused.balance),
+                "balance_credits": str(
+                    _balance(conn, caller.organization_id) if _to_last_credit() else refused.balance),
             },
         )
     return hold, None
