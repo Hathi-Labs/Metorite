@@ -727,6 +727,22 @@ class TestTheHiddenChats:
         back = run_feed(user)
         assert "chat:t-ask" in _signal_ids(back) and "hidden_chats" not in back
 
+    @pytest.mark.parametrize("until", ["later_today", "tomorrow", "next_week"])
+    def test_a_new_question_ends_the_name_of_a_time_snooze(
+        self, fakes, asks, monkeypatch, until,  # noqa: F811
+    ):
+        """The card stays snoozed (rule 1). The row of the run must show the
+        new question, so the answer must not name the chat."""
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="snooze", until=until)
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        asks.add("t-ask", minutes_ago=1)
+        after = run_feed(user)
+        assert "chat:t-ask" not in _signal_ids(after)
+        assert "hidden_chats" not in after
+
     def test_an_answered_question_and_another_app_are_not_named(
         self, fakes, asks, monkeypatch,  # noqa: F811
     ):

@@ -810,14 +810,22 @@ class Applied:
 
 def held_ids(cards: list[dict[str, Any]], rows: dict[str, dict[str, Any]],
              now: datetime) -> frozenset[str]:
-    """The cards that rule 1 or rule 2 hides now (WAIT-1a). It asks
-    :func:`held`, the test of the two rules, with the same fingerprint. So a
-    new question in a chat takes its id out of the set and shows its card. An
-    expired card waits on nobody, so it is not in the set."""
-    return frozenset(
-        c["signal_id"] for c in cards
-        if (row := rows.get(c["signal_id"])) is not None and not expired(c, now)
-        and held(row, state_fp(c["signal_id"], c.get("facts") or {}), now))
+    """The cards that the member hid, and that did not change since (WAIT-1a).
+    It asks :func:`held`, the test of rules 1 and 2. A time snooze hides the
+    card until its end, also after a change. So the set asks for the same
+    fingerprint too: a new question in a chat takes its id out of the set, and
+    the page then shows the question on the run's row. An expired card waits
+    on nobody, so it is not in the set."""
+    hidden = set()
+    for c in cards:
+        sid = c["signal_id"]
+        row = rows.get(sid)
+        if row is None or expired(c, now):
+            continue
+        fp = state_fp(sid, c.get("facts") or {})
+        if row.get("fingerprint") == fp and held(row, fp, now):
+            hidden.add(sid)
+    return frozenset(hidden)
 
 
 def snooze_edge(rows: dict[str, dict[str, Any]], now: datetime) -> datetime | None:
