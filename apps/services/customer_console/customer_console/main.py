@@ -2679,37 +2679,30 @@ def passkey_signin_verify(
     return _passkey_answer(said, "passkey", call.client)
 
 
-def _own_person(staff: StaffIdentity) -> str:
-    """The id of the person who calls. **409** for the shared key: it is no person,
-    so it has no passkeys of its own."""
-    if not staff.is_session or staff.operator_id is None:
+def _own_person(staff: StaffIdentity) -> tuple[str, str]:
+    """The ids of the person who calls and of the session. **409** for the shared
+    key: it is no person, so it has no passkeys of its own."""
+    if staff.session_id is None or staff.operator_id is None:
         raise HTTPException(status_code=409, detail="the shared key is no person and has no passkeys")
-    return staff.operator_id
-
-
-def _session_token(request: Request) -> str:
-    """The token of a session that :data:`Operator` let in."""
-    return request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    return staff.operator_id, staff.session_id
 
 
 def list_my_passkeys(staff: Operator) -> dict[str, Any]:
     """Route 7. The live passkeys of the person who calls, the oldest first."""
-    operator_id = _own_person(staff)
+    operator_id, _ = _own_person(staff)
     with get_engine().begin() as conn:
         rows = store.operator_passkeys_live(conn, operator_id)
     return {"passkeys": [_passkey_view(r) for r in rows]}
 
 
-def remove_my_passkey(
-    passkey_id: uuid.UUID, staff: Operator, request: Request
-) -> dict[str, Any]:
+def remove_my_passkey(passkey_id: uuid.UUID, staff: Operator) -> dict[str, Any]:
     """Route 8. Remove one of the own passkeys, while one stays.
 
     The last one goes only through a reset by another admin. So a person never locks
     out the own account here, and no mail opens it again.
     """
-    _own_person(staff)
-    said = operator_passkey.remove(_session_token(request), str(passkey_id))
+    _, session_id = _own_person(staff)
+    said = operator_passkey.remove(session_id, str(passkey_id))
     if said == "old session":
         raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
     if said == "unknown":
@@ -2735,7 +2728,7 @@ class PasskeyResetRequest(BaseModel):
 
 
 def reset_passkeys(
-    operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator, request: Request
+    operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator
 ) -> dict[str, Any]:
     """Route 9. Another admin resets a person who lost the device (§3.4).
 
@@ -2752,10 +2745,6 @@ def reset_passkeys(
         raise HTTPException(status_code=400, detail="give a reason")
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
-        # Again, after the lock. Else two admins who reset each other at the same
-        # time leave the list with no admin who has a passkey.
-        if staff.is_session and not operator_passkey.session_lives(conn, _session_token(request)):
-            raise HTTPException(status_code=401, detail="Unauthorized")
         target = _staff_target(conn, staff, str(operator_id))
         try:
             operators.guard_super_admin_row(writer, str(target["role"]))
@@ -3016,13 +3005,22 @@ def _admin_refusal(exc: Exception) -> HTTPException:
 
 
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
-    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+    """Take the lock of the staff list, and say who writes. **403** when not allowed,
+    and **401** when the session ended while this call waited.
 
-    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
-    again, because the door read the role before the lock. The scope of a person
-    (:func:`patch_operator_scope`) is a staff write too.
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the session and
+    the writer again, because the door read them before the lock. Else two admins who
+    stop each other at the same time both win, and nobody is left. The scope of a
+    person (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
+    if staff.session_id is not None:
+        try:
+            operator_sessions.verify_again(
+                store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
+            )
+        except operator_sessions.SessionRejected:
+            raise HTTPException(status_code=401, detail="Unauthorized") from None
     me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
     writer = operators.StaffWriter(
         role=str(me["role"]) if me and me["status"] == "active" else None,

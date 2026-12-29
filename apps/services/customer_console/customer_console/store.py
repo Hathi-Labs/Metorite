@@ -5425,6 +5425,14 @@ def operator_session_insert(
     return str(row[0])
 
 
+_SESSION_AND_PERSON = """
+            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
+                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
+                   o.email, o.role, o.status
+              FROM operator_session s
+              JOIN operator o ON o.id = s.operator_id"""
+
+
 def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
     """The session AND the operator behind it, in one read.
 
@@ -5433,23 +5441,17 @@ def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] 
     trusted from sign-in time. That is what lets a deactivation take effect
     at once instead of whenever the session happened to expire.
     """
-    row = (
-        conn.execute(
-            text(
-                """
-            SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
-                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
-                   o.email, o.role, o.status
-              FROM operator_session s
-              JOIN operator o ON o.id = s.operator_id
-             WHERE s.prefix = :prefix
-            """
-            ),
-            {"prefix": prefix},
-        )
-        .mappings()
-        .first()
-    )
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.prefix = :prefix"), {"prefix": prefix}
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_session_by_id(conn: Connection, session_id: str) -> dict[str, Any] | None:
+    """The same row, for a call that the door let in and that then waited for a lock."""
+    row = conn.execute(
+        text(f"{_SESSION_AND_PERSON} WHERE s.id = CAST(:id AS UUID)"), {"id": session_id}
+    ).mappings().first()
     return dict(row) if row else None
 
 
@@ -7280,7 +7282,8 @@ def act_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None
     row = conn.execute(
         text(
             "SELECT t.*, o.email AS operator_email, o.role AS operator_role, "
-            "o.status AS operator_status FROM operator_ticket t "
+            "o.status AS operator_status, o.setup_opened_at AS operator_setup_opened_at "
+            "FROM operator_ticket t "
             "LEFT JOIN operator o ON o.id = t.operator_id "
             "WHERE t.prefix = :p FOR UPDATE OF t"
         ),

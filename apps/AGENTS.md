@@ -65,8 +65,8 @@ under `project-docs/specs/`.
     - Routes 3 and 4 write at most one refusal record a minute, for each person and reason. Each call writes its log line.
     - A challenge works one time, for one flow, ticket or session, for 5 minutes. A person has at most 5 live passkeys, and only a session of at most 10 minutes adds or removes one.
     - A person removes one of the own passkeys while one stays. Only ANOTHER admin, or the shared key, resets them all. Count the passkeys after the lock of the staff row, and never before it.
-    - ⚠️ `store.operator_passkey_stop_all` is the one way to take each way in from a person, in the lock order. A reset, a deactivation and a reactivation call it. A new table that lets a person in goes in there.
-    - A reset asks `operator_passkey.session_lives` after `main._staff_writer`. Else two admins who reset each other at the same time both win.
+    - ⚠️ `store.operator_passkey_stop_all` is the one way to take each way in from a person, in the lock order. A reset, a deactivation and a reactivation call it. A new table that lets a person in goes in there. The act ticket of the door (`operator_ticket`) is not in it. It has no lock there, so `operator_tickets.refusal` refuses one that is older than `operator.setup_opened_at`.
+    - `main._staff_writer` reads the session of the caller again after the lock of the staff list, and answers 401 when it ended. Else two admins who stop each other at the same time both win. Each staff write calls it first, so add no second session read to a route.
     - Routes 7 to 9 use the door `Operator`, and their class `_PasskeyStaffRoute` answers 503 before the door. They come from a loop, so `test_operator_matrix_coverage.py` reads the route table too.
     - `store._HAS_SIGNED_IN` says who signed in before: a directory sign-in or a LIVE passkey. The staff list and `operators.guard_super_admin_gift` read it. Do not read `directory_subject` for that question.
     - Fence: `test_operator_passkey_r8.py` (R8). Its device is `_soft_authenticator.py`, for tests only.

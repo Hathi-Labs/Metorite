@@ -1777,6 +1777,10 @@ def test_with_the_role_super_admin_on_only_a_super_admin_resets(
     assert _open_rows(eng, top)["operator_passkey"] == 1
     assert _reset(client, top, person).status_code == 200
     assert _records(eng, "operator.passkey_reset")[0]["actor"] == top.email
+    # With the flag off, the shared key resets a super admin too (§4.3).
+    monkeypatch.delenv("OPERATOR_SUPER_ADMIN")
+    assert _reset(client, KEY, top).status_code == 200
+    assert _open_rows(eng, top)["operator_passkey"] == 0
 
 
 def test_a_person_with_assigned_customers_resets_nobody(client, eng, mail, monkeypatch) -> None:
@@ -1877,6 +1881,103 @@ def test_two_admins_who_reset_each_other_leave_one_with_a_passkey(client, eng, m
         assert sorted(r.result(30).status_code for r in racing) == [200, 401]
     assert len(_records(eng, "operator.passkey_reset")) == 1
     assert _one(eng, "SELECT count(*) FROM operator_passkey WHERE removed_at IS NULL") == 1
+
+
+def _wait_for_the_staff_list(conn, calls: int) -> None:
+    """Return when *calls* calls stand in the queue of the lock that *conn* holds."""
+    for _ in range(1000):
+        if conn.execute(text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        )).scalar_one() == calls:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{calls} calls did not wait for the staff list")
+
+
+_WRITES = {
+    "add": ("POST", "/operators", {"email": "new@staff.example", "role": "viewer"}),
+    "role": ("PATCH", "/operators/{id}", {"role": "editor"}),
+    "status": ("PATCH", "/operators/{id}", {"status": "deactivated"}),
+    "scope": ("PATCH", "/operators/{id}/scope", {"customer_scope": "assigned"}),
+    "named usage": ("PATCH", "/operators/{id}/named-usage", {"named_usage": True}),
+    "reset": ("POST", "/operators/{id}/passkeys/reset", {"reason": "a lost phone"}),
+}
+
+
+@pytest.mark.parametrize("write", _WRITES)
+def test_a_staff_write_reads_the_session_again_after_the_wait(
+    client, eng, mail, monkeypatch, write,
+) -> None:
+    """The door let the call in. Then a reset of the caller committed first."""
+    monkeypatch.setenv("OPERATOR_SUPER_ADMIN", "1")  # the scope route needs it
+    who, other = _set_up(client, eng, mail, role="super_admin"), _set_up(client, eng, mail)
+    method, path, body = _WRITES[write]
+    path = path.format(id=other.id)
+
+    def people():
+        with eng.begin() as conn:
+            return conn.execute(text(
+                "SELECT email, role, status, customer_scope, named_usage FROM operator "
+                "ORDER BY email")).all()
+
+    before = people()
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        waiting = pool.submit(client.request, method, path, headers=who.header, json=body)
+        _wait_for_the_staff_list(conn, 1)
+        store.operator_window_open(conn, who.id)
+        store.operator_passkey_stop_all(conn, who.id, address_hash=None, removed_by=None)
+        act.commit()
+        assert _said(waiting.result(30)) == (401, {"detail": "Unauthorized"})
+    # And a call that comes after the commit gets the same answer at the door.
+    again = client.request(method, path, headers=who.header, json=body)
+    assert _said(again) == (401, {"detail": "Unauthorized"})
+    assert people() == before and _open_rows(eng, other)["operator_passkey"] == 1
+
+
+def test_a_reset_and_a_deactivation_of_each_other_leave_one_admin(client, eng, mail) -> None:
+    """200 rounds. One admin resets the other one, who deactivates the first one. The
+    call that is first in the queue wins, and the other call gets 401."""
+    one, two = _admin(eng), _admin(eng)
+    seen = set()
+
+    def ready(person) -> dict[str, str]:
+        issued = operator_sessions.issue(now=datetime.now(UTC))
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE operator SET status = 'active' WHERE id = CAST(:i AS UUID)"),
+                         {"i": person.id})
+            store.operator_passkey_stop_all(conn, person.id, address_hash=None, removed_by=None)
+        passkey_id = _give_passkey(eng, person)
+        with eng.begin() as conn:
+            store.operator_session_insert(
+                conn, operator_id=person.id, prefix=issued.prefix, key_hash=issued.key_hash,
+                expires_at=issued.expires_at, auth_method="passkey", passkey_id=passkey_id)
+        return _bearer(issued.token)
+
+    with ThreadPoolExecutor(2) as pool:
+        for n in range(200):
+            first, second = ready(one), ready(two)
+            calls = [
+                lambda h=first: _reset(client, h, two),
+                lambda h=second: client.patch(f"/operators/{one.id}", headers=h,
+                                              json={"status": "deactivated"})]
+            with eng.connect() as conn:
+                act = conn.begin()
+                store.lock_staff_list(conn)
+                racing = {}
+                for place, call in enumerate((n % 2, 1 - n % 2), start=1):
+                    racing[call] = pool.submit(calls[call])
+                    _wait_for_the_staff_list(conn, place)
+                act.commit()
+            said = racing[0].result(30).status_code, racing[1].result(30).status_code
+            assert sorted(said) == [200, 401], (n, said)
+            assert _one(eng, "SELECT count(*) FROM operator o WHERE o.status = 'active' AND EXISTS "
+                             "(SELECT 1 FROM operator_passkey p WHERE p.operator_id = o.id "
+                             "AND p.removed_at IS NULL)") == 1, n
+            seen.add(said)
+    assert seen == {(200, 401), (401, 200)}
 
 
 def test_200_rounds_of_resets_removals_and_sign_ins_make_no_deadlock(client, eng, mail) -> None:

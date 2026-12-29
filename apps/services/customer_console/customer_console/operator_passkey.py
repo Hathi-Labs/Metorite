@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -96,7 +97,6 @@ __all__ = [
     "enrol",
     "enrol_options",
     "remove",
-    "session_lives",
     "sign_in",
     "signin_options",
 ]
@@ -203,7 +203,7 @@ def _by_ticket(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
 
 
 def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
-    caller = _fresh_session(conn, prefix, secret)
+    caller = _fresh_session(conn, lambda c: _live_session(c, prefix, secret))
     if isinstance(caller, Refused):
         return caller
     email = str(caller.person["email"])
@@ -215,12 +215,15 @@ def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused
     return caller
 
 
-def _fresh_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused:
-    """The person of a session of at most :data:`FRESH_SESSION`, locked."""
+def _fresh_session(
+    conn: Connection, read: Callable[[Connection], dict[str, Any]]
+) -> _Caller | Refused:
+    """The person of a session of at most :data:`FRESH_SESSION`, locked. *read* gives
+    the row of the session, or raises ``SessionRejected``."""
     try:
-        found = _live_session(conn, prefix, secret)
+        found = read(conn)
         person = store.operator_lock_by_id(conn, str(found["operator_id"]))
-        session = _live_session(conn, prefix, secret)  # again, after the wait
+        session = read(conn)  # again, after the wait
     except operator_sessions.SessionRejected:
         return Refused(None, "state")
     if person is None:  # a foreign key holds the row, so this does not come
@@ -518,19 +521,25 @@ def _check_known(
     return Refused(email, "counter" if only_the_counter else "passkey", fault=good)
 
 
-# ── Route 8, and what route 9 asks here ─────────────────────────────────────
+# ── Route 8: remove one of mine ─────────────────────────────────────────────
 
 
-def remove(token: str, passkey_id: str) -> Literal["removed", "old session", "unknown", "last"]:
+def remove(session_id: str, passkey_id: str) -> Literal["removed", "old session", "unknown", "last"]:
     """Route 8. The person removes one of the own passkeys, while one stays. The
     sessions that this passkey made end too, also the one that asks.
 
     ⚠️ The count of passkeys comes after the lock of the staff row. So two removals
     at the same time never leave a person with none.
     """
-    prefix, secret = split_key(token) or ("", "")
+
+    def read(conn: Connection) -> dict[str, Any]:
+        row = store.operator_session_by_id(conn, session_id)
+        operator_sessions.verify_again(row, now=datetime.now(UTC))
+        assert row is not None  # `verify_again` refused it already
+        return row
+
     with get_engine().begin() as conn:
-        caller = _fresh_session(conn, prefix, secret)
+        caller = _fresh_session(conn, read)
         if isinstance(caller, Refused):
             return "old session"
         # The same answer for a removed one, for one of another person and for none.
@@ -549,17 +558,6 @@ def remove(token: str, passkey_id: str) -> Literal["removed", "old session", "un
             str(caller.person["email"]),
         )
     return "removed"
-
-
-def session_lives(conn: Connection, token: str) -> bool:
-    """Is the session of this call still good? For a staff write that waited for a
-    lock: a reset can have ended the session during the wait."""
-    prefix, secret = split_key(token) or ("", "")
-    try:
-        _live_session(conn, prefix, secret)
-    except operator_sessions.SessionRejected:
-        return False
-    return True
 
 
 # ── The session, the records, and what comes after the answer ───────────────

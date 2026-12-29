@@ -410,10 +410,12 @@ or incomplete setting, each one answers 503 (§5).
 | 6 | 401 `not accepted` | An unknown passkey, a removed passkey, an inactive person, a refused answer, an old or used challenge, a user handle that is not the person's |
 | 8 | 409 | The passkey is the last one of the person |
 | 8 | 404 | The passkey is not of this person |
+| 8 | 401 `not accepted` | The session is older than 10 minutes. The session stays good for each other route |
 | 9 | 409 | The row is the admin's own row, or the row is not `active` |
 | 9 | 404 | No row has that id |
 | 9 | 400 | The reason is blank |
 | 9 | 403 | The role does not permit a staff write |
+| 9, and each staff write | 401 `Unauthorized` | The session of the caller ended while the call waited for the staff list |
 
 **One body for each refusal of routes 2, 4 and 6.** The body never says which
 check failed. The log and the record say it (§7).
@@ -486,7 +488,7 @@ Google or Supabase stays refused. The tests are PK
 Route 9 is a staff write. It takes the role that a staff write takes on that
 box. That role is `admin`. With `OPERATOR_SUPER_ADMIN` on, it is `super_admin`,
 and the shared key resets nobody (task 7017). With the flag off, only a super
-admin resets the row of a super admin. The guard of the last admin does not
+admin or the shared key resets the row of a super admin. The guard of the last admin does not
 apply: a reset changes no role and no status.
 
 Route 9 gets a row in `MATRIX` of `CC/operator_roles.py`, because the door refuses
@@ -1719,7 +1721,7 @@ task. `work_plan.md` §6, entry "WS-31 / CP-12", holds the same list.
 | 6968 | OPC-ID-1, the Google flip | **Changed.** The code is on `main`, and it stays. The Google flip on Aroh is dead: it can admit nobody. The flip is now the passkey flip of §13.2. Done-whens 5 and 7 move to §15.1 |
 | 6971 | OPC-ID-3, the shape of a record | Unchanged, and on `main`. The records of §7 use its shape |
 | 6972 | OPC-ID-4a, the money rows | Unchanged, and on `main` |
-| 6975 | OPC-ID-6, the door ticket | Unchanged. A ticket binds a `cc_sess_` session, and the session is the same |
+| 6975 | OPC-ID-6, the door ticket | **Changed, small.** A ticket binds an `operator_id`, and not a session. So a staff ticket from before a reset or a reactivation does not redeem: `refusal` in `CC/operator_tickets.py` compares it with `setup_opened_at` |
 | 6977 | OPC-ID-7 | **Changed.** The subject check and the reset of the Google link are dead (done-whens 43 to 45). The record of a refused sign-in moves to this plan (§7). "Reactivate" and the person's IP stay (done-whens 46 and 47). Parts a, b and c are not built: they are for Google only. Part d is pull request 5326 of another lane. Part e waits for OPC-PK-1b |
 | 6978 | OPC-ID-8, the staff secret goes | **Changed.** It comes after the passkey flip and before the super admin flag of task 7017 (§13.2). It owns the change of the fallback rule of `deploy/gcp/infra.sh`. Point 1 of its gate reads "2 admins signed in with a passkey in the last 7 days". Its way back has no Google. It needs Ishaan's yes (R-7). Its gate gets one more point: a person ran the rescue script on `aroh-prod-1` one time |
 | 7017 | OPC-ID-9a, `super_admin` | **Changed, small.** Route 9 is a staff write, so only `super_admin` calls it with that flag on. It needs the passkey flip, and not OPC-ID-1. Its flag needs the fallback off, so it comes after OPC-ID-8 (§13.2). Its staff-list lock is lock 2 of §3.4 |
