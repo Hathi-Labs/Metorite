@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/operator_signin_and_record.md`` §4.3 (OPC-ID-6,
 task 6975). **Policy only. No SQL.** The rows are in
 :mod:`customer_console.store`, and the three routes are in ``main.py``.
 
-The two tokens of the gateway door name nobody. So the Console makes a ticket
+Each act at the gateway door can name its person. So the Console makes a ticket
 for a named session, and the box redeems it one time. A box never sends a name.
 """
 from __future__ import annotations

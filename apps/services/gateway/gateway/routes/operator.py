@@ -44,7 +44,7 @@
    bootstrap sweep uses the same function. The name and the owner come from
    the Console and never from the caller. The act is OPT-IN too.
 
-**The ticket (OPC-ID-6, task 6975, dark).** The two tokens name nobody. With
+**The ticket (OPC-ID-6, task 6975, dark).** Each act can name its person. With
 ``GATEWAY_OPERATOR_TICKET`` on, each of the seven writes also needs a ticket in
 ``X-Operator-Ticket``, which the Console made for one named person and one act.
 The two reads and the two checks need none.
