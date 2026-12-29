@@ -449,10 +449,12 @@ func TestTheLineRecoversAfterALongOutage(t *testing.T) {
 
 	// A panic takes one message out, and frees the lock and the line.
 	r.store = nil
-	one, _ := directOf(says("O8", linkMe))
-	one.since = time.Now()
-	r.waitDirect(one)
-	eventually(t, "an empty line", func() bool { return !line.mustWait() })
+	for i, text := range []string{linkMe, "hello"} {
+		one, _ := directOf(says(fmt.Sprint("P", i), text))
+		one.since = time.Now()
+		r.waitDirect(one)
+		eventually(t, "an empty line", func() bool { return !line.mustWait() })
+	}
 	r.store = b.device(t, testOrg).store
 	wants(t, "a send after a panic", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), 200, "")
 }

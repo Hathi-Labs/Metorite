@@ -30,6 +30,8 @@ import (
 //   - A direct message goes to the gateway only when it is a link message, or
 //     when its sender is on the list of the linked people of this device. The
 //     text of each other one goes nowhere: no store of ours, no state file, no log.
+//     While the link message of a person waits for the gateway, the next texts of
+//     that person wait in memory too. They go on only when the link worked.
 //   - A person comes on that list only after a link message that the person sent
 //     to this number, and that the gateway took. A send goes to a person of the
 //     list only, at the address that the person wrote from.
@@ -410,18 +412,19 @@ func (r *relay) retryOne(one directBody) (done bool) {
 		return true
 	}
 	r.direct.busy.Lock()
+	defer r.direct.busy.Unlock()
 	if one.Kind != kindLink {
 		// The list can be another one now: a link before this text came, or ended.
 		known, err := r.isListed(&one)
-		if err != nil || !known {
-			r.direct.busy.Unlock()
-			if err == nil {
-				r.state.dropped(dropDirect)
-			}
-			return err == nil
+		if err != nil {
+			return false
+		}
+		if !known {
+			r.state.dropped(dropDirect)
+			return true
 		}
 	}
-	return r.giveLocked(r.ctx, one)
+	return r.giveDirect(r.ctx, one)
 }
 
 // waitDirect keeps one message in memory, and tries it again beside the line of

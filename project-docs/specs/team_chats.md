@@ -850,7 +850,7 @@ The message then goes to the new door `/internal/team-chats/direct`. The gateway
 
 - The first try waits 3 seconds at most, and 2 more for a send that runs. While older direct messages wait, there is no first try.
 - The service then tries again in memory for one hour, in the order of the messages. A fault of this door never disconnects the device and never counts as a break.
-- A text that comes while the link message of the same person waits also waits, behind it. One person has 20 messages in the line at most, and one device 200.
+- A text that comes while the link message of the same person waits also waits, behind it and in memory only. It goes to the gateway only when that link worked, and else the service drops it. One person has 20 messages in the line at most, and one device 200.
 - The service acknowledges a message only when its first try worked. WhatsApp can then give the other ones again after a new connection. The gateway knows the id, and it does nothing twice.
 - **A message can come late, after a newer one.** So the gateway orders STOP and START by `sent_at`, and never by arrival. The consent of WN-1 works that way.
 - A body that the door refuses as wrong (400, 413 or 422) is dropped, so it cannot stop the line.
@@ -891,6 +891,7 @@ The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A t
 **The gateway half (part 2).** It starts after the consent of WN-1 (task 7152) is on `main`.
 
 - **The time-out.** `/v2/direct` waits 15 seconds in `wa_control.py`, as `/v2/answer` does.
+- **A repeated id.** The door gives the same `person` as before for an id that it knows, and it does nothing else.
 - **The link.** The org is the org of the signed header. A code of another org links nobody. The link row records that it came through this device, with the address of the person. A text counts as the member's only when its `sender_id` is that address.
 - **The recipient.** Before each send, the gateway reads again in the bound org: the active member, the current link through this device, and for a nudge the yes. The body of `/v2/direct` holds the phone of that row, and never a phone of a request.
 - **STOP and START** change the yes as WN-1 does. The fixed reply is an `answer`.
