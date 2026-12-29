@@ -6958,8 +6958,8 @@ def provider_health_for_box(caller: ServeReadCaller) -> dict[str, Any]:
     return {"providers": provider_balance.alert_rows(report)}
 
 
-@app.post("/registry/serving/stops", status_code=204)
-def serving_box_stops(caller: ServeReadCaller) -> None:
+@app.post("/registry/serving/stops")
+def serving_box_stops(caller: ServeReadCaller) -> Response:
     """The gateway of a box says that it stops now (task 7069).
 
     The answers that this stop cuts are then free (:mod:`cut_answer`). It writes
@@ -6969,6 +6969,7 @@ def serving_box_stops(caller: ServeReadCaller) -> None:
     if caller is None:
         raise HTTPException(status_code=400, detail="only a box that serves AI says this")
     note_restart()
+    return Response(status_code=204)
 
 
 @app.post("/providers/health/check")
