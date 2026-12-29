@@ -720,3 +720,57 @@ Fences: `test_crm_company_map_r8.py` (R8), `app/company-map/lib/companyMap.test.
 | **MAP-10** | 7112 | 3 | The Sales stretch inside the CRM, as the view "Flow" (D283). It uses the read and the component of MAP-2 and MAP-3. A stage on the Company map opens it with the same filter | The CRM and the Company map show the same figures on one fixture. A fence fails on a second read or a second drawing. A member whom the CRM refuses sees neither | STANDARD, UI, D145 preview |
 
 The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 has no demo yet. It joins the ladder after the ONT Rung 6 demo (task 5310).
+
+### 13.11 Offer the document that the moment needs (D284, 2026-12-29)
+
+**Status: ACCEPTED, 2026-12-29. Nothing is built.** The owner said in chat: "Once those systems are done and the ability to create those artifacts, proposals, and documents is there, the ontology system should also be proactive in asking whether it should create one of those documents as and when needed."
+
+**The rule.** When the facts show that a document is due and none exists, Mira asks one person: "Shall I draft it?" The person says yes, and the app that owns the document makes the draft. A person sends it (§13.1).
+
+**One list of document types.** The app that owns a document adds one row. No app builds its own offer. A row fills the eight parts of §13.2, and it names these five things.
+
+| Field | Example for a quote |
+|---|---|
+| The moment | An enquiry asks for a price, and 1 business day passed |
+| The check | No quote exists for this enquiry, and no person started one |
+| The facts | The customer, the products, the quantity, the price, the tax details |
+| The person | The owner of the deal |
+| The act | The draft act of the CRM quote (task 7089) |
+
+**The first rows.** Each one waits for the app that makes its document.
+
+| Moment | Mira offers | To | The document comes from | Slice |
+|---|---|---|---|---|
+| An enquiry asks for a price, and no quote exists | A quote | The owner of the deal | 7089 | PW-4 |
+| A deal enters the stage that the admin marked for proposals | A proposal | The owner of the deal | 7099 | PW-5 |
+| A sent quote has no answer, and its end date is near | A new version of the quote | The owner of the deal | 7089 | PW-5 |
+| A part runs short, and no valid supplier price exists | A price request (RFQ) to its known suppliers | The buyer | Not planned yet. `operations_apps.md` §1.2 keeps only the comparison of RFQs out of v1 | PW-6 |
+| A part runs short, and a valid supplier price exists | A purchase order | The buyer | OPM-3 (task 2827) | PW-6 |
+| A deal is won | The order confirmation | The owner of the deal | OPM-11 | PW-7 |
+| An order is delivered and has no invoice | A draft invoice. Mira posts nothing | The person who makes invoices | CRX-3c | PW-7 |
+| A warranty or a service contract ends in 30 days | A renewal quote | The owner of the customer | 7089, and the after-sales app | PW-7 |
+
+**Who decides the moment.** Code decides it, from an event of an app or from a finding of the company model (`company_model.md` §11.2). A model never decides that a document is due. It writes the words of the draft, and code computes each figure.
+
+**What the company model adds.** The simple moments need one app only, so they do not wait for the model. The model adds the moments that cross departments. Example: "The motor for 3 orders runs short on 14 January. No supplier price is valid. Shall I ask your 2 suppliers for a price?"
+
+**How it behaves.**
+
+1. **One item, one chat (D276).** The offer shows on the My Day card of its deal, part or customer, and in the chat of that item. It is never a second card for the same item.
+2. **Four answers.** "Draft it", Snooze, "Not this time" and "Stop offering this". "Stop offering this" holds for this person and this type of document.
+3. **"Always draft these for me".** Mira shows this choice after the person accepted 3 offers of one type. Then the draft waits ready, with no question. It still sends nothing. The choice shows its credit cost, and the person can turn it off.
+4. **A missing fact is named.** "I have no price for the 5 kW motor." Mira never fills a gap with a guess. When a source is not connected, the offer gives the setup item (`personalization.md` §18.15).
+5. **Access.** The person gets an offer only when they may read each record that caused it, and only when they may make that document. Else the offer goes to the next person of the one router (LOOP-30). A price or a stock figure from the books follows §13.3.
+6. **The load.** The cap of 5 cards of one kind holds (§13.2). An offer is not a setup question, so it does not use the budget of the setup coach.
+7. **An app that is off gives no offer.** Mira never offers a document that the company cannot make in Metorite today.
+
+**The slices.**
+
+| Id | Task | What | Done when | Fence (R7) | Tier |
+|---|---|---|---|---|---|
+| **PW-4** | 7124 | The list of document types, the offer card with its four answers, and the quote as the first type | An enquiry with no quote gives one offer, and one with a quote gives none. A missing price is named. "Draft it" sends nothing. A member who may not open the deal gets no offer | `test_document_offers.py`, `test_document_offers_r8.py` | HIGH, dark. Waits for 7089 |
+| **PW-5** | 7125 | The proposal, and the new version of a quote | Each moment gives one offer, and none when the document exists | `test_document_offers.py` | STANDARD. Waits for PW-4 and 7099 |
+| **PW-6** | 7126 | The price request and the purchase order | An open purchase order that covers the need gives no offer. The offer names only the orders that this person may open | `test_document_offers_r8.py` | HIGH. Waits for PW-4, OPM-3, ONT-4d and an RFQ document |
+| **PW-7** | 7127 | The order confirmation, the draft invoice and the renewal quote | Each moment gives one offer to the right person | `test_document_offers.py` | Set at dispatch. Waits for PW-4 and the owning apps |
+
+PW-4 joins the demo of PW rung 3 (task 5817). Until the slices build, each fence is planned and its rule is advisory.

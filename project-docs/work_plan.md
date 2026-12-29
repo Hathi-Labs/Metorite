@@ -7602,6 +7602,15 @@ The owner proposed it in chat on 2026-12-29 and accepted the shape ("go ahead wi
 4. **A section lives in an app, never in a Center** (D49). A new app is designed with its section.
 5. **First slice:** the Sales section inside the CRM (MAP-10). The production and after-sales sections wait for their apps.
 
+### D284 — Mira offers to draft the document that the moment needs: a quote, a proposal, a price request, an order or an invoice. It extends D262 (DECIDED, owner, 2026-12-29)
+
+The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agent.md` §13.11. Tasks 7124 to 7127.
+
+1. **Mira asks first.** "Shall I draft it?" goes to the one person who owns the deal, the part or the customer. A person sends each document (D262).
+2. **One list of document types.** The app that owns a document adds its row. No app builds its own offer.
+3. **Code decides that a document is due**, from an event or from a finding of the company model. A model writes only the words.
+4. **The quote comes first.** It waits for task 7089 and not for the company model. The purchasing documents wait for their app and for ONT-4d.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
