@@ -5720,8 +5720,8 @@ async def get_sender_categories(account_id: str) -> str:
 _RULE_ENGINE_TYPES = frozenset({
     "ARCHIVE", "LABEL", "MARK_READ", "STAR", "MARK_SPAM", "TRASH",
     "MOVE_FOLDER", "REPLY", "DRAFT_EMAIL", "FORWARD", "CALL_WEBHOOK",
-    # WS-59 RE-5: "Tell me on WhatsApp" tells the mailbox owner only, so it
-    # is not outward.
+    # "Notify me" tells the mailbox owner only, by a web push or on WhatsApp
+    # (WS-59 RE-5, task 6997), so it is not outward.
     "NOTIFY_ME",
 })
 _OUTWARD_RULE_TYPES = frozenset({"FORWARD", "CALL_WEBHOOK"})
@@ -6082,7 +6082,7 @@ async def _target_refusal(
 
 async def _outward_rule_refusal(
     title: str, rules: list[dict[str, Any]], act: str,
-    *, known_urls: frozenset[str] = frozenset(),
+    *, known_urls: frozenset[str] = frozenset(), scope: str = "",
 ) -> str | None:
     """None when the save may go on. Else the text that the tool answers.
 
@@ -6117,6 +6117,8 @@ async def _outward_rule_refusal(
             "card. Ask the user for fewer rules or fewer targets at a time."
         )
     context += "\n\nEach rule, with each action:\n" + _rule_lines(rules)
+    if scope:  # task 7002: "once" or the end date changes, so the card says it
+        context = f"{scope}\n\n{context}"
     if len(context) > _CARD_CONTEXT_LIMIT:
         return (
             "Not saved. These are too many rules to show on one card. Ask "
@@ -6157,6 +6159,8 @@ def _rule_acts(actions: Any) -> str:
             continue
         a_type = a.get("type")
         word = _RULE_ACT_WORDS.get(a_type) or f"does {_card_name(a_type)}"
+        if a_type == "NOTIFY_ME" and str(a.get("label") or "").strip().lower() == "push":
+            word = "sends you a notification"
         if a.get("label") and a_type in ("LABEL", "MOVE_FOLDER"):
             if a.get("label_ai"):
                 word += f' with a label that the AI picks from "{_card_name(a.get("label"))}"'
@@ -6198,6 +6202,56 @@ def _draft_field_lines(actions: Any) -> list[str]:
     return lines
 
 
+def _rule_end_day(rule: dict[str, Any]) -> str:
+    """The last day of a rule: ``expires_on`` of a change, else ``ends_on``, the
+    saved day on the clock of the member. "" when the rule has no end."""
+    if "expires_on" in rule:
+        return str(rule.get("expires_on") or "")
+    if rule.get("ends_on"):
+        return str(rule["ends_on"])
+    try:
+        end = datetime.fromisoformat(str(rule.get("expires_at") or ""))
+    except ValueError:
+        return ""
+    return (end - timedelta(seconds=1)).date().isoformat()
+
+
+def _rule_once_words(rule: dict[str, Any]) -> str:
+    """What a card says of a one-time rule and of an end date (task 7002). ""
+    for a rule that has neither."""
+    words = []
+    if rule.get("one_time") is True:
+        words.append("acts on ONE email, then turns off")
+    day = _rule_end_day(rule)
+    if day:
+        words.append(f"ends after {_card_text(day, 10)}")
+    return ", ".join(words)
+
+
+def _rule_scope(rule: dict[str, Any]) -> str:
+    """The sentence of a card that says which mail a rule acts on."""
+    end = _rule_end_day(rule)
+    if rule.get("one_time") is True:
+        text = "The rule acts on the next email that matches, and then it turns off."
+        if end:
+            return f"{text} It ends after {_card_text(end, 10)}, also with no match."
+        return text if "expires_on" in rule else f"{text} With no match, it ends after 30 days."
+    text = "The rule acts on each new email that matches"
+    return f"{text}, until {_card_text(end, 10)}." if end else f"{text}."
+
+
+def _bad_end_day(value: str | None) -> str | None:
+    """The refusal of an ``expires_on`` that is not a day to come. "" clears it."""
+    if not value:
+        return None
+    try:
+        if date.fromisoformat(value) >= datetime.now(UTC).date() - timedelta(days=1):
+            return None
+    except ValueError:
+        pass
+    return "Not saved. expires_on must be a day to come, as YYYY-MM-DD."
+
+
 def _rule_lines(rules: list[dict[str, Any]]) -> str:
     """The ``context`` of an inward rule card: each rule, what it matches and
     what it does, one line each. Under each rule, each filled field of each
@@ -6212,6 +6266,7 @@ def _rule_lines(rules: list[dict[str, Any]]) -> str:
             f'- rule "{_card_name(rule.get("name") or "?")}": '
             f"{_rule_acts(rule.get('actions'))}"
             + (f" ({'; '.join(conds)})" if conds else "")
+            + (f" [{once}]" if (once := _rule_once_words(rule)) else "")
         )
         lines.extend(_draft_field_lines(rule.get("actions")))
     return "\n".join(lines)
@@ -6229,6 +6284,42 @@ def _rule_card_fits(listing: str) -> bool:
     """True when the card can show *listing* whole. ``request_confirmation``
     cuts ``context`` at :data:`_CARD_CONTEXT_LIMIT` with no marker."""
     return len(listing) <= _CARD_CONTEXT_LIMIT
+
+
+async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> str | None:
+    """Why a new "Notify me" cannot reach the member yet, or None (task 6997).
+
+    A rule that can never ring must not save in silence. A gateway that gives
+    no answer blocks nothing: History then says why a mail did not ring."""
+    wanted = {"push" if str(a.get("label") or "").strip().lower() == "push" else "whatsapp"
+              for a in actions or [] if a.get("type") == "NOTIFY_ME"}
+    if not wanted:
+        return None
+    try:
+        got = await _get("/email/rules/notify-channels", {"account_id": account_id})
+    except GatewayError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    if "push" in wanted and got.get("own_mailbox") is False:
+        return (f"{unchanged} This is a shared mailbox. A notification works only in a "
+                "mailbox of the user's own.")
+    if got.get("auto_run") is False:
+        return (f"{unchanged} The rules of this mailbox do not run on new mail yet. Tell the "
+                "user to turn on \"Run rules automatically on new mail\" first.")
+    if "push" in wanted and got.get("push_device") is False:
+        if got.get("push_available") is False:
+            return f"{unchanged} Notifications are not on for this organization yet."
+        return (f"{unchanged} Tell the user to turn on notifications in My Profile first, on "
+                "the phone or browser that they use. Then create the rule again.")
+    if "whatsapp" in wanted and got.get("linked") is False:
+        first = ("WhatsApp messages are not on for this organization yet."
+                 if got.get("available") is False
+                 else "Tell the user to link WhatsApp in My Profile first.")
+        other = (" Or offer a notification on the phone or browser: label \"push\"."
+                 if got.get("push_available") else "")
+        return f"{unchanged} {first}{other}"
+    return None
 
 
 async def _inward_rule_card(
@@ -6453,6 +6544,10 @@ async def get_rules_and_settings(
         )
         state = "auto" if r.get("automated") else "manual"
         on = "on" if r.get("enabled") else "off"
+        if r.get("one_time") is True:
+            on += "/done" if r.get("used_at") and not r.get("enabled") else "/one-time"
+        if r.get("expires_at"):
+            on += f"/ends {_rule_end_day(r)}"
         lines.append(
             f"• id={r.get('id')} | {r.get('name')} [{state}/{on}] — "
             f"if: {r.get('instructions') or '(static)'} → {actions}"
@@ -6493,6 +6588,8 @@ async def create_rule(
     second_action_type: str | None = None,
     second_action_label: str | None = None,
     actions: list[dict[str, Any]] | None = None,
+    one_time: bool = False,
+    expires_on: str | None = None,
 ) -> str:
     """Create an automation rule (inbox-zero parity — full condition + action set).
 
@@ -6506,8 +6603,10 @@ async def create_rule(
     Actions:
         action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
                      MOVE_FOLDER | REPLY | FORWARD | DRAFT_EMAIL | CALL_WEBHOOK |
-                     NOTIFY_ME ("Tell me on WhatsApp"; label is "normal" or
-                     "urgent").
+                     NOTIFY_ME (tells the user only. label "push" sends a
+                     notification to their phone or browser, and is the
+                     choice for "notify me". label "normal" or "urgent"
+                     sends WhatsApp, only when the user names WhatsApp).
         label: label/folder name for LABEL / MOVE_FOLDER.
         forward_to: recipient for a FORWARD action.
         draft_subject / draft_content: subject + body for REPLY / DRAFT_EMAIL
@@ -6526,11 +6625,21 @@ async def create_rule(
             card that names each address and the whole url. Do not combine it
             with action_type, forward_to or the draft fields.
         automated: true = apply automatically; false = propose for approval.
+        one_time: true when the user waits for ONE email ("tell me when the
+            bank replies", "next time"). The rule acts once, then turns off.
+            false for "always" or "whenever".
+        expires_on: the last day of the rule, YYYY-MM-DD ("until Friday"). A
+            one-time rule with no day ends after 30 days.
 
     Mailbox: leave ``account_id`` out when the user named no mailbox. One
     mailbox then acts. With two or more, the tool asks which one and creates
     nothing (§11.3 rule 4).
     """
+    if bad_day := _bad_end_day(expires_on):
+        return bad_day
+    if one_time and not automated:
+        return ("Not saved. A one-time rule acts on its own, so automated must be "
+                "true. Ask the user which one they want.")
     listed: list[dict[str, Any]] = []
     if actions is not None:
         if forward_to or draft_subject or draft_content or second_action_type:
@@ -6579,7 +6688,14 @@ async def create_rule(
         "body_pattern": body_pattern,
         "actions": actions,
     }
+    if one_time:
+        rule["one_time"] = True
+    if expires_on:
+        rule["expires_on"] = expires_on
     unchanged = f"The rule '{name}' was not created."
+    refusal = await _notify_not_ready(account_id, actions, unchanged)
+    if refusal:
+        return refusal
     refusal = await _outward_rule_refusal(
         "Create a rule that sends mail out of the mailbox?", [rule], unchanged,
     )
@@ -6589,13 +6705,14 @@ async def create_rule(
         box = await _named(account_id)
         refusal = await _inward_rule_card(
             f'Save the rule "{_card_name(name)}" that {_rule_acts(actions)}?',
-            f"Mailbox: {box}. The rule acts on each new email that matches.",
+            f"Mailbox: {box}. {_rule_scope(rule)}",
             unchanged, [rule],
         )
         if refusal:
             return refusal
     res = await _post("/email/rules", rule)
-    return (f"Created rule '{name}' (id={res.get('id')}) in {await _named(account_id)}."
+    once = " It acts on the next email that matches, and then it turns off." if one_time else ""
+    return (f"Created rule '{name}' (id={res.get('id')}) in {await _named(account_id)}.{once}"
             f"\n{await _mailbox_line(account_id)}")
 
 
@@ -6909,6 +7026,8 @@ async def update_rule(
     run_on_threads: bool | None = None,
     remove_action_types: list[str] | None = None,
     actions: list[dict[str, Any]] | None = None,
+    one_time: bool | None = None,
+    expires_on: str | None = None,
 ) -> str:
     """Edit an existing rule: its name, its conditions, its actions, or turn
     it on or off.
@@ -6928,8 +7047,10 @@ async def update_rule(
         automated: true = act automatically; false = propose for approval.
         run_on_threads: also act on replies in a thread, not only new mail.
         add_action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
-                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD.
+                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD | NOTIFY_ME.
         add_action_label: label/folder for an added LABEL / MOVE_FOLDER action.
+            For NOTIFY_ME: "push" for a notification ("notify me"), or
+            "normal" or "urgent" for WhatsApp.
         remove_action_types: remove each action of these types, e.g. ["ARCHIVE"].
         actions: the WHOLE new action list, which replaces every action. Each
             item is {type, label?, delay_minutes?, label_ai?}. Use it to change
@@ -6944,7 +7065,13 @@ async def update_rule(
             action.
         enabled: set true/false to enable or disable the rule (reversible —
             prefer this over delete_rule when the user wants to pause a rule).
+            true on a one-time rule that is done lets it act once more.
+        one_time: true = act on the next match only, then turn off. false =
+            act on each match.
+        expires_on: the last day of the rule, YYYY-MM-DD. "" removes the end.
     """
+    if bad_day := _bad_end_day(expires_on):
+        return bad_day.replace("Not saved.", "Nothing changed.", 1)
     replaced: list[dict[str, Any]] = []
     if actions is not None:
         if add_action_type or remove_action_types:
@@ -6968,6 +7095,7 @@ async def update_rule(
     # added action or a re-enable of a rule that sends mail out sends more
     # mail out, so each one asks too.
     was_outward = _has_outward_action(rule.get("actions"))
+    timing = one_time is not None or expires_on is not None
     first_read = _rule_fingerprint(rule)
     old_actions = [dict(a) for a in rule.get("actions") or [] if isinstance(a, dict)]
     # H-404: the list can hold a forward and a webhook now, so a rule that
@@ -6984,6 +7112,10 @@ async def update_rule(
         or run_on_threads is True
         or (operator == "OR"
             and str(rule.get("conditional_operator") or "").upper() != "OR")
+        # Task 7002: a rule that stops being one-time, or that ends later.
+        or (one_time is False and rule.get("one_time") is True)
+        or (expires_on is not None and bool(old_end := _rule_end_day(rule))
+            and (not expires_on or expires_on > old_end))
     )
     if name is not None:
         rule["name"] = name.strip()
@@ -7000,8 +7132,15 @@ async def update_rule(
         rule["automated"] = automated
     if run_on_threads is not None:
         rule["run_on_threads"] = run_on_threads
+    # The gateway keeps a rule off that ended while the card waited.
     if enabled is not None:
         rule["enabled"] = enabled
+    else:
+        rule["enabled_was"] = rule.get("enabled")
+    if one_time is not None:
+        rule["one_time"] = one_time
+    if expires_on is not None:
+        rule["expires_on"] = expires_on or None
     if remove_action_types:
         gone = {str(t).strip().upper() for t in remove_action_types}
         kept = [a for a in rule.get("actions") or []
@@ -7033,6 +7172,13 @@ async def update_rule(
     # model to pause a rule that warns the member (a NOTIFY_ME alert).
     pause_only = _pause_asks_no_card(enabled, widens)
     unchanged = f"The rule '{rule.get('name')}' was not changed."
+    if add_action_type or actions is not None:
+        had = {str(a.get("label") or "") for a in old_actions if a.get("type") == "NOTIFY_ME"}
+        refusal = await _notify_not_ready(
+            account_id, [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
+            unchanged)
+        if refusal:
+            return refusal
     carded = False
     # A change that removes the last outward action asks the inward card,
     # because the outward card asks nothing for a rule that sends nothing.
@@ -7040,6 +7186,7 @@ async def update_rule(
         refusal = await _outward_rule_refusal(
             "Change a rule that sends mail out of the mailbox?", [rule], unchanged,
             known_urls=_rule_urls(old_actions),
+            scope=_rule_scope(rule) if timing else "",
         )
         if refusal:
             return refusal
@@ -7049,7 +7196,8 @@ async def update_rule(
             f'Change the rule "{_card_name(rule.get("name") or rule_id)}"?',
             f"Mailbox: {await _named(account_id)}. After the change the rule "
             f"{_rule_acts(rule.get('actions'))}"
-            + (", and it is on." if rule.get("enabled") else ", and it is off."),
+            + (", and it is on." if rule.get("enabled") else ", and it is off.")
+            + (f" {_rule_scope(rule)}" if timing else ""),
             unchanged, [rule], widens=widens,
             changes=_action_changes(old_actions, list(rule.get("actions") or [])),
         )
@@ -7078,7 +7226,7 @@ async def update_rule(
     await _patch(f"/email/rules/{rule_id}", rule)
     others = (name, instructions, from_pattern, to_pattern, subject_pattern,
               body_pattern, conditional_operator, automated, run_on_threads,
-              remove_action_types, actions, add_action_type)
+              remove_action_types, actions, add_action_type, one_time, expires_on)
     if enabled is not None and all(v is None or v == [] for v in others):
         return f"Rule '{rule.get('name')}' is now {'enabled' if enabled else 'disabled'}."
     return (f"Updated rule '{rule.get('name')}': it now "
@@ -11212,7 +11360,8 @@ _RULE_FIELDS = (
     ("from_pattern", "From"), ("to_pattern", "To"),
     ("subject_pattern", "Subject"), ("body_pattern", "Body"),
     ("conditional_operator", "Operator"), ("automated", "Automatic"),
-    ("run_on_threads", "Threads"),
+    ("run_on_threads", "Threads"), ("one_time", "One-time"),
+    ("expires_at", "Ends"), ("used_at", "Used"),
 )
 
 
@@ -13737,7 +13886,8 @@ async def create_rules_from_prompt(
         n = len(specs)
         refusal = await _card_refusal(
             f"Save {n} rule{'s' if n != 1 else ''} in {box}?",
-            f"Mailbox: {box}. Each rule acts on each new email that matches. "
+            f"Mailbox: {box}. Each rule acts on each new email that matches, "
+            "unless its line says that it acts on one email or ends. "
             "Each rule is in the list below.",
             unchanged, listing,
         )

@@ -1,7 +1,7 @@
 """``/admin/organization/domain-join``: an owner decides who can join by the mail domain.
 
 Spec: ``project-docs/specs/signin_and_joining.md`` §4.2 (SGN-3, task 6616).
-Dark behind ``DOMAIN_JOIN_ORGS``: with the org off the list, both routes answer
+Dark behind ``DOMAIN_JOIN_ORGS``: with the org off the list, each route answers
 404, and Settings draws no "Who can join" control.
 
 **Who.** An owner only. :data:`_OWNER_SQL` reads the owner role from the
@@ -13,6 +13,10 @@ acts as a member. The act opens the company, so a person does it.
 **What.** The domain of the address of the SESSION. The body holds one word,
 ``join``, and any other key is a 422. So a request can never name a domain, an
 org or an address (contract R3 and R11).
+
+**Off, and withdrawn** (SGN-4a, task 6944). ``join: false`` keeps the claims, so
+the company keeps its queue of requests. DELETE takes no body and deletes each
+claim of the company. Its audit rows are in the transaction of the delete.
 
 The SQL of the claims is in ``acb_auth.access``, which is the one module that
 names the table (``tests/unit/test_organization_domain_source.py``).
@@ -29,8 +33,9 @@ from acb_auth import UserContext, require_permission
 from acb_auth.access import (
     DomainNotClaimable,
     close_company_to_domains,
+    domain_claims,
     open_company_to_domain,
-    open_domains,
+    withdraw_company_domains,
 )
 from acb_auth.public_mail import domain_of, is_public_mail_domain
 from acb_common.domain_join_flag import domain_join_allowed
@@ -42,6 +47,7 @@ from gateway.routes.admin._common import (
     record_admin_change,
     require_admin_user,
     router,
+    write_admin_change,
 )
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import text
@@ -78,6 +84,9 @@ class DomainJoin(BaseModel):
     join: bool
     #: The domains whose people can join now.
     domains: list[str]
+    #: Each domain that the company holds, with the join on or off. DELETE
+    #: takes these away.
+    claimed: list[str]
 
 
 class DomainJoinChange(BaseModel):
@@ -105,12 +114,14 @@ async def _owner_org(db: Any, user: UserContext) -> tuple[str, str]:
 
 async def _state(db: Any, org_id: str, user: UserContext) -> DomainJoin:
     domain = domain_of(user.email)
-    domains = await open_domains(db, org_id)
+    claims = await domain_claims(db, org_id)
+    domains = [name for name, is_open in claims.items() if is_open]
     return DomainJoin(
         domain=domain,
         public=domain is None or is_public_mail_domain(domain),
         join=bool(domains),
         domains=domains,
+        claimed=list(claims),
     )
 
 
@@ -151,4 +162,23 @@ async def set_domain_join(
     for domain in changed:
         _log.info(action, org=org_id, by=admin.email, domain=domain)
         record_admin_change(admin.email, action, f"org:{slug}", domain=domain)
+    return state
+
+
+@router.delete(
+    "/organization/domain-join",
+    summary="Withdraw each mail domain of the organization",
+    dependencies=[require_permission("admin:settings:manage")],
+)
+async def withdraw_domain_join(admin: UserContext = Depends(require_admin_user)) -> DomainJoin:
+    """A second call finds no claim. It is a 200, and it writes no audit row."""
+    async with _tenant_session() as db:
+        org_id, slug = await _owner_org(db, admin)
+        gone = await withdraw_company_domains(db, org_id)
+        for domain in gone:
+            await write_admin_change(
+                db, admin.email, "org.domain_join_withdrawn", f"org:{slug}", domain=domain)
+        state = await _state(db, org_id, admin)
+    for domain in gone:
+        _log.info("org.domain_join_withdrawn", org=org_id, by=admin.email, domain=domain)
     return state

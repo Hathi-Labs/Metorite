@@ -828,7 +828,10 @@ def test_the_render_refuses_a_star_or_a_bad_chat_summary_entry(tmp_path: Path, v
 
 # The orgs that a named approver put on the list, on task 6305. Add an id here
 # only with that record. The repository is public, so name no customer.
-APPROVED_SUMMARY_ORGS = ("02c40b56-9155-4ab2-a94a-2fdb753f26e7",)
+APPROVED_SUMMARY_ORGS = (
+    "02c40b56-9155-4ab2-a94a-2fdb753f26e7",
+    "97250726-b685-4a02-a783-3ab93f0f86bc",
+)
 
 
 @needs_bash

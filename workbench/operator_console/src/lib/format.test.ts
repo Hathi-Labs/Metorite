@@ -7,7 +7,6 @@ import {
   formatUsd,
   formatRate,
   formatPaise,
-  seatsDigest,
   formatDate,
   formatDateTime,
   lifecycleActions,
@@ -17,7 +16,8 @@ import {
   trialHint,
   statusHelp,
   plansNotice,
-  lifecycleHint,
+  formatDay,
+  formatWhen,
   TOMBSTONE_RE,
   partitionRoster,
   isSeated,
@@ -49,18 +49,16 @@ describe("formatPaise", () => {
   });
 });
 
-describe("seatsDigest", () => {
-  it("summarises assigned/purchased per plan in catalog order", () => {
-    expect(
-      seatsDigest([
-        seat({ plan_slug: "core", assigned: 1, purchased: 2 }),
-        seat({ plan_slug: "sales", assigned: 0, purchased: 3 }),
-      ]),
-    ).toBe("core 1/2, sales 0/3");
+describe("formatDay and formatWhen", () => {
+  const now = new Date("2026-12-28T06:00:00Z");
+  it("give the day and the time of India", () => {
+    // 20:00 UTC is the next day there.
+    expect(formatDay("2026-12-26T20:00:00Z", now)).toBe("27 Dec");
+    expect(formatWhen("2026-12-27T08:30:00Z", now)).toBe("27 Dec, 14:00");
+    expect(formatDay(null, now)).toBe("—");
   });
-
-  it("shows a dash for an org with no seats", () => {
-    expect(seatsDigest([])).toBe("—");
+  it("name the year of a far day, so 3 Mar is never the wrong one", () => {
+    expect(formatDay("2025-03-03T00:00:00Z", now)).toContain("2025");
   });
 });
 
@@ -182,21 +180,6 @@ describe("TOMBSTONE_RE (CP-2g — the purged-slug shape)", () => {
   });
 });
 
-describe("lifecycleHint", () => {
-  it("nudges when a paid subscription sits under a trial lifecycle", () => {
-    const hint = lifecycleHint("trial", "active");
-    expect(hint).not.toBeNull();
-    expect(hint).toContain("End the trial");
-  });
-
-  it("stays silent when the two statuses agree, or when unpaid", () => {
-    expect(lifecycleHint("trial", "trial")).toBeNull();
-    expect(lifecycleHint("trial", null)).toBeNull();
-    expect(lifecycleHint("active", "active")).toBeNull();
-    expect(lifecycleHint("suspended", "active")).toBeNull();
-  });
-});
-
 describe("canActivate", () => {
   it("is false only for an already-active subscription", () => {
     expect(canActivate("trial")).toBe(true);
@@ -230,6 +213,21 @@ describe("daysUntil / trialHint", () => {
     expect(daysUntil("not-a-date", now)).toBeNull();
   });
 
+  it("🔴 counts India days, so the words agree with the date beside them", () => {
+    // 19:03 IST on 28 Dec: the live screen said "in 2 days" beside "29 Dec".
+    const evening = new Date("2026-12-28T13:33:00Z");
+    for (const [end, words, day] of [
+      ["2026-12-28T18:29:00Z", "ends today", "28 Dec"],
+      ["2026-12-28T18:30:00Z", "ends tomorrow", "29 Dec"],
+      ["2026-12-29T18:29:00Z", "ends tomorrow", "29 Dec"],
+      ["2026-12-29T18:30:00Z", "ends in 2 days", "30 Dec"],
+      ["2026-12-27T18:29:00Z", "ended yesterday", "27 Dec"],
+    ]) {
+      expect(trialHint(end, evening)).toBe(words);
+      expect(formatDay(end, evening)).toBe(day);
+    }
+  });
+
   it("renders the human hint for future, today and past", () => {
     expect(trialHint("2026-09-04T12:00:00Z", now)).toBe("ends in 12 days");
     expect(trialHint("2026-08-24T12:00:00Z", now)).toBe("ends tomorrow");
@@ -253,13 +251,7 @@ describe("statusHelp", () => {
     // one people get wrong. Three surfaces said the opposite once.
     expect(statusHelp("suspended")).toContain("Sign-in still works");
     expect(statusHelp("suspended")).not.toContain("refused");
-    // WS-50 slice 3: the customer page says it through the life bar's next
-    // step, which `lib/lifecycle.ts` owns.
-    const life = readFileSync(join(__dirname, "lifecycle.ts"), "utf8");
-    expect(life).toContain("they can sign in to pay, but AI and seat changes are locked");
-    const actions = readFileSync(
-      join(__dirname, "..", "app", "customers", "[slug]", "Actions.tsx"), "utf8");
-    expect(actions).toContain("Sign-in KEEPS working so they can pay");
+    // The line of the Suspend dialog says it too: `lifecycle.test.ts`.
   });
 });
 
@@ -290,7 +282,7 @@ describe("plansNotice", () => {
   // not borrow the wiring-fault sentence.
   it("distinguishes an empty catalog from a failed read", () => {
     const empty = plansNotice(200, 0);
-    expect(empty).toContain("empty price list");
+    expect(empty).toContain("is empty");
     expect(empty).not.toBe(plansNotice(401, 0));
   });
 
@@ -498,16 +490,13 @@ describe("the credit ledger read (manual payments)", () => {
   });
 
   it("the wiring: the page reads the ledger, the form demands a reference for manual", () => {
-    // No renderer runs here, so the wiring is fenced by source scan - the
-    // same idiom as catalog.test.ts. An unverifiable manual grant must not
-    // be one click away.
-    const page = readFileSync(
-      join(__dirname, "..", "app", "customers", "[slug]", "page.tsx"), "utf8");
-    expect(page).toContain("creditLedger");
-    expect(page).toContain("Credit history");
-    const actions = readFileSync(
-      join(__dirname, "..", "app", "customers", "[slug]", "Actions.tsx"), "utf8");
-    expect(actions).toContain('reason === "manual" && !ref.trim()');
+    // An unverifiable manual grant must not be one click away. The rule itself
+    // runs in `customerForms.test.ts`, and the form must use it.
+    const read = (name: string) =>
+      readFileSync(join(__dirname, "..", "app", "customers", "[slug]", name), "utf8");
+    expect(read("load.ts")).toContain("creditLedger(slug, d)");
+    expect(read("page.tsx")).toContain("Credit history");
+    expect(read("HeadActs.tsx")).toContain("blocked: creditsBlocked(form)");
   });
 });
 

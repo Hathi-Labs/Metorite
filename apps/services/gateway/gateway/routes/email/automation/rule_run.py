@@ -77,10 +77,13 @@ _MARKER = json.dumps([{"error": RUN_NOT_ENDED}])
 #: would also write over the mark, and an act could then run twice.
 STOPPED_SQL = f"""COALESCE(er.action_errors @> CAST('{_MARKER}' AS jsonb), FALSE)"""
 
-#: True when the rule of ``er`` has an action that Repair runs.
+#: True when the rule of ``er`` has an action that Repair runs. A one-time rule
+#: acts on one mail only, so Repair leaves it out (task 7002).
 CAN_REPAIR_SQL = f"""EXISTS (SELECT 1 FROM email_actions act
                 WHERE act.rule_id = er.rule_id AND act.type NOT IN
-                ({", ".join(f"'{t}'" for t in sorted(REPAIR_SKIPS))}))"""
+                ({", ".join(f"'{t}'" for t in sorted(REPAIR_SKIPS))})
+                AND NOT EXISTS (SELECT 1 FROM email_rules once
+                WHERE once.id = er.rule_id AND once.one_time))"""
 
 
 class NotOpened(Exception):

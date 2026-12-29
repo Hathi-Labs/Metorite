@@ -53,8 +53,6 @@ describe("no client fetch without a catch", () => {
     // other's sentence — "sign in again" once degraded to "the Console
     // answered 401" with no way to tell what to do.
     for (const f of [
-      join(APP, "operators", "OperatorAdmin.tsx"),
-      join(APP, "activity", "ActivityFeed.tsx"),
       join(APP, "login", "InterimForm.tsx"),
       join(APP, "login", "callback", "page.tsx"),
     ]) {
@@ -62,5 +60,10 @@ describe("no client fetch without a catch", () => {
         /body\.detail \?\? body\.error|body\.error \?\? body\.detail/,
       );
     }
+    // These two read a refusal through `lib/send.ts`, which reads both shapes
+    // (`send.test.ts`).
+    expect(readFileSync(join(APP, "team", "Staff.tsx"), "utf8")).toMatch(/import \{ send\b[^}]*\} from "@\/lib\/send"/);
+    expect(readFileSync(join(APP, "team", "Staff.tsx"), "utf8")).not.toMatch(/\bfetch\(/);
+    expect(readFileSync(join(APP, "team", "Activity.tsx"), "utf8")).toContain("refusalText(res.status, raw)");
   });
 });

@@ -144,6 +144,7 @@ reading it as one is what F5 was. Fence:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -181,6 +182,7 @@ __all__ = [
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
     "SEAT_WAITING",
+    "TICKET_REDEEM_DOOR",
     "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
@@ -193,6 +195,7 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleTicketUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
     "assign_seat_on_console",
@@ -210,6 +213,7 @@ __all__ = [
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
+    "redeem_ticket_on_console",
     "release_seat_on_console",
     "remove_member_on_console",
     "rename_org_on_console",
@@ -802,6 +806,11 @@ async def _post_deployment_door(
     headers = {"Authorization": f"Bearer {key}"}
     if extra_headers:
         headers.update(extra_headers)
+    # The person who acts: the body of a member door, or the member header of the
+    # sandbox door.
+    headers.update(await _session_org_headers(
+        payload.get("actor_email") or headers.get("X-CC-Member")
+    ))
 
     try:
         # The default timeout calls the factory with no argument, as before.
@@ -1051,7 +1060,8 @@ async def invite_member_on_console(
         async with client:
             response = await client.post(
                 f"{base}/registry/members",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}",
+                         **await _session_org_headers(actor_email)},
                 json=payload,
             )
     except Exception as exc:
@@ -1377,6 +1387,41 @@ async def sandbox_record_on_console(
     }
     return await _post_sandbox_door(
         SANDBOX_RECORD_DOOR, body, member=member, member_proven=member_proven
+    )
+
+
+# ── The ticket of an operator act (OPC-ID-6) ────────────────────────────────
+#
+# `operator_signin_and_record.md` §4.3. The one caller is
+# `gateway/routes/operator.py`.
+
+#: The Console door that uses a ticket one time. Capability ``door_redeem``.
+TICKET_REDEEM_DOOR = "/registry/tickets/redeem"
+
+
+class ConsoleTicketUnavailable(Exception):
+    """The Console said nothing about the ticket: the box is unwired, the network
+    failed, or the status was 5xx, 401, 408 or 429. A 403 is a verdict."""
+
+
+async def redeem_ticket_on_console(
+    *, ticket: str, org_slug: str, act: str, target: str, value: str
+) -> tuple[int, dict[str, Any]]:
+    """Use the ticket of ONE operator act, and say what this box is about to do.
+
+    A 200 holds ``record``, ``actor`` and ``actor_kind``. ⚠️ There is no retry:
+    a lost answer can have used the ticket, and a second call then says "used".
+
+    Raises:
+        ConsoleTicketUnavailable: there is no answer.
+    """
+    if not is_wired():
+        raise ConsoleTicketUnavailable("unwired")
+    return await _post_deployment_door(
+        TICKET_REDEEM_DOOR,
+        {"ticket": ticket, "org_slug": org_slug, "act": act,
+         "target": target, "value": value},
+        unavailable=ConsoleTicketUnavailable,
     )
 
 
@@ -3093,6 +3138,57 @@ def _attribution_headers(
     return headers
 
 
+#: The organization of the session, by its CONSOLE slug (task 7058). The Console
+#: compares it with its own answer, and never selects with it.
+SESSION_ORG_HEADER = "X-CC-Session-Org"
+
+#: One model call must not cost one read. A person who changes organization
+#: waits this long at most.
+_SESSION_ORG_TTL_SECONDS = 60.0
+
+#: A slow directory must not hold a chat turn. A memory search has 2 seconds in
+#: all, so this is shorter.
+_SESSION_ORG_TIMEOUT_SECONDS = 1.0
+
+_session_orgs: dict[str, tuple[float, str | None]] = {}
+
+
+async def _session_org_headers(member: str | None) -> dict[str, str]:
+    """The header that names the organization where *member* works on THIS box.
+
+    🔴 **Read from our own directory, never from the request** (R11). The two
+    planes keep their own rows, so the Console compares.
+
+    With no answer it sends no header, and the Console decides alone, as it did
+    before. A directory that is down must not stop each AI call of the box.
+    """
+    key = (member or "").strip().lower()
+    if not key:
+        return {}
+    now = time.monotonic()
+    hit = _session_orgs.get(key)
+    if hit is None or hit[0] < now:
+        try:
+            from acb_auth.access import active_org_of
+
+            found = await asyncio.wait_for(
+                active_org_of(key), _SESSION_ORG_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            _log.warning("console_resolve.session_org_unread", error=type(exc).__name__)
+            return {}
+        slug = None
+        if found is not None:
+            org_id, slug = found
+            # The first org of a box can have another slug on the Console.
+            slug = next((c for c, t in console_org_aliases().items() if t == org_id), slug)
+        if len(_session_orgs) >= 10_000:
+            _session_orgs.clear()
+        hit = (now + _SESSION_ORG_TTL_SECONDS, slug)
+        _session_orgs[key] = hit
+    return {SESSION_ORG_HEADER: hit[1]} if hit[1] else {}
+
+
 def _require_proven_member_on_deployment(
     kind: str, member: str | None, member_proven: bool
 ) -> None:
@@ -3182,6 +3278,8 @@ async def chat_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)
@@ -3352,6 +3450,8 @@ async def decide_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_DECIDE_TIMEOUT_SECONDS)
@@ -3427,6 +3527,8 @@ async def embeddings_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(timeout)
@@ -3519,6 +3621,8 @@ async def images_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(IMAGES_TIMEOUT_SECONDS)
@@ -3626,6 +3730,8 @@ async def transcribe_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_TRANSCRIBE_TIMEOUT_SECONDS)
@@ -3685,6 +3791,8 @@ async def ai_allowed_on_console(
         member=member, agent=agent, module_slug=module_slug, run_id=None,
         member_proven=member_proven,
     ))
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
     try:
         async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
             response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
@@ -3777,6 +3885,8 @@ async def stream_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)

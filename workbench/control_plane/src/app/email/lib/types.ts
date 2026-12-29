@@ -577,7 +577,8 @@ export type RuleActionType =
   | "FORWARD"
   | "DRAFT_EMAIL"
   | "CALL_WEBHOOK"
-  // WS-59 RE-5: "Tell me on WhatsApp". `label` holds "normal" or "urgent".
+  // "Notify me". `label` holds "push" (task 6997), or "normal" or "urgent" for
+  // WhatsApp (WS-59 RE-5).
   | "NOTIFY_ME";
 
 /** A draft attachment sourced from the email-assistant workspace. */
@@ -625,6 +626,16 @@ export interface AutomationRule {
   subject_pattern?: string | null;
   body_pattern?: string | null;
   system_type?: string | null;
+  /** The rule acts on one email, then turns off (task 7002). */
+  one_time?: boolean;
+  /** When the rule ends, and its last day on the clock of the member. */
+  expires_at?: string | null;
+  ends_on?: string | null;
+  armed_at?: string | null;
+  used_at?: string | null;
+  /** Only a save sends these two. See `withOnce` in `lib/ruleOnce.ts`. */
+  expires_on?: string | null;
+  enabled_was?: boolean;
   actions: RuleAction[];
 }
 

@@ -99,7 +99,7 @@ def _new_org(client) -> dict:
 
 
 def _move(client, slug: str, target: str) -> None:
-    r = client.post("/orgs/lifecycle", headers=OP, json={"org_slug": slug, "target": target})
+    r = client.post("/orgs/lifecycle", headers=OP, json={"org_slug": slug, "target": target, "reason": "test"})
     assert r.status_code == 200, r.text
 
 
