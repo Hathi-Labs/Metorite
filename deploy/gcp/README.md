@@ -433,8 +433,9 @@ finds the deny.
 **To turn it on.**
 
 1. Set `AROH_WA_LINK=on` in `gcp.prod.conf`, and merge.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the `AROH-WA` line.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the `AROH-WA` line.
 
 On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
 
@@ -444,8 +445,9 @@ On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
    same pull request, change the pin of
    `test_the_test_stack_is_off_and_production_is_on` in
    `tests/unit/test_aroh_wa_link.py` to `off`. Merge it.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (§12a). Read the line `AROH-WA state=off`.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   A boot deploys this sha, so never give it a commit that has no backup yet.
+3. Release the new commit (§12a). Read the line `AROH-WA state=off`.
 
 The deploy stops and disables the unit, and the render writes the secret
 empty. The store key, the secret and the state of each device stay on the
@@ -491,36 +493,63 @@ The key `aroh-web-push` turns on two switches of the gateway together:
 `WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS`. The tick of the reminders sends
 each push, so one switch without the other sends no push.
 
-**What members get.** Each member can turn on notifications on a phone or a
-computer. The app then sends the calendar reminders, the "Notify me" pushes of
-the email rules and the pushes of due tasks. The parity overlay opens the last
-one (`DUE_PUSH_ORGS`). Nobody gets a push before they turn it on for a device.
+**What members get.** A push goes only to a device where the member turned
+notifications on. These things change for every org:
+
+- The app sends the calendar reminders, the "Notify me" pushes of the email
+  rules and the pushes of due tasks (`DUE_PUSH_ORGS=*` of the parity overlay).
+- A chat on a phone asks the member to turn on notifications
+  (`PUSH_PROMPT_ORGS=*` of the same overlay).
+- Reminders work with no device too. They show cards in My Day. A reminder of an
+  action checks back, and it moves to a new time when nobody answers.
+
+The pushes of `PUSH_INTERRUPTS_ORGS` stay off. No WhatsApp message, no mail and
+no AI call comes from this switch.
 
 **The key pair.** The VM makes one key pair at the first render with `on`
 (`web_push.sh`). It is in `/etc/aroh/web-push-vapid`, for root only. A boot, a
 release and a rollback keep it. It never goes to Secret Manager, the metadata,
 a log or a person.
 
-**To turn it on.**
+**To turn it on.** Use a checkout of the newest main.
 
 1. Set `AROH_WEB_PUSH=on` in `gcp.prod.conf`, and merge.
-2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
-3. Release that commit (`RELEASE.md` §1). It must be newer than the live
-   commit, because a release of the live commit renders nothing.
-4. Read `curl -s https://api.aroh.si/version`. `web_push` and
-   `calendar_reminders` must be true.
-5. Turn on notifications on one phone, set a reminder, and wait for it.
+2. Read the live sha: `curl -s https://api.aroh.si/version`.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+   ⚠️ Never give it the new sha. Each boot deploys the sha of `configure`, so a
+   restart before step 4 would then migrate with no backup.
+4. Release the new commit at once:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <new sha>`. A release
+   of the live sha renders nothing.
+5. Read `curl -s https://api.aroh.si/version`. `web_push` and
+   `calendar_reminders` must be true. When they are false, look for the note
+   `!! aroh-web-push is on` in the output of the release.
+6. Turn on notifications on one phone, set a reminder, and wait for it.
 
-When step 4 shows false, look for the note `!! aroh-web-push is on` in the
-output of the release.
+**To turn it off at once.**
 
-**To turn it off.** Set `AROH_WEB_PUSH=off` in `gcp.prod.conf`, and change the
-pin in `tests/unit/test_aroh_web_push.py`. Merge, then do steps 2 to 4. The key
-pair stays, so `on` again needs no new permission from a member.
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` **ONCE**. ⚠️ Do
+   this only while the last release is the one from before the flip. A second
+   rollback turns push on again.
+2. Read the live sha again. It must be the sha from before the flip.
+3. Set `AROH_WEB_PUSH=off` in `gcp.prod.conf`, and run `configure <live sha>` at
+   once. Until then, the next boot or release turns push on again.
+4. Merge the `off` edit. In the same pull request, change the pin in
+   `tests/unit/test_aroh_web_push.py`.
 
-⚠️ **Do not delete the key file.** A browser binds its permission to the key
-pair. A new pair, also after a rebuild of the VM, ends each subscription. Each
-member must then turn notifications on again.
+When a rollback does not fit, do step 3, merge, and release a new commit. ⚠️ After
+an `off` release, a rollback turns push on again. The key pair stays, so a later
+`on` needs no new permission from a member.
+
+⚠️ **Do not delete the key file while it holds a good pair.** A browser binds its
+permission to the key pair. A new pair, also after a rebuild of the VM, ends each
+subscription, and each member must turn notifications on again.
+
+**When the file is damaged.** The release prints `holds no valid key pair`, and
+push and reminders go off for every org. First restore the file from a disk
+snapshot, if one exists. If none exists, delete the file as root, and release a
+new commit. The VM then makes a new pair, and each member turns notifications on
+again.
 
 ## 6. How to open the stack
 
