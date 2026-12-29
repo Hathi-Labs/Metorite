@@ -3376,6 +3376,16 @@ def removed_row_yields() -> bool:
     return said.strip().lower() in ("1", "true", "yes", "on")
 
 
+#: Task 7134. The switch of :func:`return_as_plain_member`. Off by default.
+RETURN_AS_MEMBER_FLAG = "CUSTOMER_CONSOLE_RETURN_AS_MEMBER"
+
+
+def return_as_member() -> bool:
+    """Does a removed person come back with the role ``member``? **Off** unless set."""
+    said = os.environ.get(RETURN_AS_MEMBER_FLAG, "")
+    return said.strip().lower() in ("1", "true", "yes", "on")
+
+
 def deployment_visible_orgs(
     conn: Connection, *, deployment_id: str, email: str, works_in: str | None = None
 ) -> list[dict[str, Any]]:
@@ -4140,6 +4150,42 @@ def app_usage(
     }
 
 
+def return_as_plain_member(
+    conn: Connection, *, org_id: str, identity_id: str
+) -> str | None:
+    """Give a ``removed`` membership the role ``member`` before it is invited again.
+
+    Task 7134. A removed person comes back as a plain member, as after a new
+    invitation. Returns the role that this call replaced. Returns None when it
+    wrote nothing: the switch is off, the row is not ``removed``, or the role is
+    ``member`` already. Call it before :func:`add_invited_member`, in the same
+    transaction. An operator can make the person an owner again
+    (``POST /registry/members/make-owner``).
+    """
+    if not return_as_member():
+        return None
+    who = {"org": org_id, "i": identity_id}
+    # The lock names no status. It waits for an open write of the same row, and
+    # then it reads the status that the invitation will find.
+    row = conn.execute(
+        text(
+            "SELECT status, role FROM org_membership "
+            "WHERE organization_id = :org AND user_identity_id = :i FOR UPDATE"
+        ),
+        who,
+    ).first()
+    if row is None or row[0] != "removed" or row[1] == "member":
+        return None
+    conn.execute(
+        text(
+            "UPDATE org_membership SET role = 'member' "
+            "WHERE organization_id = :org AND user_identity_id = :i"
+        ),
+        who,
+    )
+    return str(row[1])
+
+
 def add_invited_member(
     conn: Connection, *, org_id: str, identity_id: str, seat_tier: str | None = None
 ) -> tuple[bool, str]:
@@ -4166,7 +4212,8 @@ def add_invited_member(
     ``removed`` membership, and they worked with no seat and no bill. Repeated,
     that is a seat-cap bypass. Now the re-invited row is ``invited``, the first
     sign-in activates it through :func:`activate_invited_member`, and the seat
-    is allocated as for anybody else. The row keeps its ``role``.
+    is allocated as for anybody else. The row keeps its ``role`` here. The door
+    calls :func:`return_as_plain_member` first (task 7134).
 
     The caller is told which happened (``created``) and what the row says now
     (``status_now``), so a re-invite is legible rather than a silent 200. A
@@ -4374,7 +4421,7 @@ def lock_org_owners(conn: Connection, *, org_id: str) -> None:
 def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
     """Set one membership's registry ``role`` to ``owner``.
 
-    The ONE role writer besides ``provision``'s founder INSERT. It has two
+    The only writer of ``owner`` besides ``provision``'s founder INSERT. It has two
     callers. The member-remove door hands ownership on when it removes the
     last active owner (P1-b, the owner's decision of 2026-10-15). The operator
     door ``POST /registry/members/make-owner`` (task 6438) adds an owner and

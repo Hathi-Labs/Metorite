@@ -3403,8 +3403,8 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
 
-Turn on in this order: `SIGNIN_LANDING_ENABLED`, then `MEMBER_RETURN_MIRROR_ENABLED`,
-then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
+Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
 before the last one. It asks with the organization of the person row.
 
 Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
@@ -6753,7 +6753,11 @@ conflict. The person then signed in, the resolve wrote no seat, and they
 worked with no bill.
 
 The fix: the Console invite door now applies the tenant rule. Its
-conflict arm moves `removed` to `invited` and keeps the role. It does not
+conflict arm moves `removed` to `invited` and keeps the role. With
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` on (task 7134, off by default), it sets the
+role to `member`, so a removed person comes back as a plain member. The audit row
+`member.add` then holds the old role, and an operator can make the person an owner
+again with `POST /registry/members/make-owner`. The invitation does not
 change `active` or `suspended`. The first sign-in activates the row and
 allocates the seat. The invite mirror in the gateway logs
 `member_invite_console_status_mismatch` when the Console keeps a status other
@@ -6761,7 +6765,7 @@ than `invited` or `active`. Fence:
 `TestRemoveThenReInviteIsBilledAgain` (R8).
 
 **Review round 1, P1-b — FIXED (owner decision 2026-10-15, in chat: "Acting
-admin inherits").** Only `provision` writes `org_membership.role`, so the
+admin inherits").** On that date, only `provision` wrote `org_membership.role`, so the
 founder is the only registry owner. The door used to refuse to remove the
 founder for good. A registry with no owner is not an option either, because
 the seat-admin doors (`/registry/seats`, `/registry/seats/release` and
@@ -6784,7 +6788,7 @@ The rule as built:
   `new_owner_email` and answers `owner_transferred_to: null`. The door does
   not refuse it, because the operator BFF acts on the tenant plane first. A
   400 after that act would leave the planes in disagreement.
-- The removed row keeps its `role`. `store.deployment_placed_orgs` now
+- The row keeps its `role` while it is `removed`. `store.deployment_placed_orgs` now
   returns one row for each org and puts the active owner first, because an
   org can hold two `owner` rows after a transfer.
 - The gateway needs no new call: its mirror is the deployment arm, so the

@@ -11177,7 +11177,9 @@ def add_member_admin(
 
     **The write mints no role, and it follows the tenant upsert.**
     ``store.add_invited_member`` inserts ``status='invited'`` at the ``role``
-    column default. On a conflict it rewrites ONE status: a ``removed`` row goes
+    column default. With its switch on, ``store.return_as_plain_member`` first
+    gives a ``removed`` row the role ``member`` (task 7134).
+    On a conflict it rewrites ONE status: a ``removed`` row goes
     back to ``invited``, as the tenant plane's ``_PROVISION_MEMBER_SQL`` does
     on a re-invite (review round 1, P1-a, 2026-10-15). An ``active`` member is
     not demoted and a ``suspended`` one is not un-suspended. A reinstatement
@@ -11219,6 +11221,7 @@ def add_member_admin(
         identity_id = store.ensure_identity(
             conn, email=req.member_email, display_name=req.display_name
         )
+        old_role = store.return_as_plain_member(conn, org_id=org_id, identity_id=identity_id)
         created, status_now = store.add_invited_member(conn, org_id=org_id, identity_id=identity_id)
         # Audited on BOTH paths, and the payload says which — a re-invite that
         # changed nothing is a real event an operator may need to see beside the
@@ -11227,7 +11230,12 @@ def add_member_admin(
             conn,
             org_id,
             "member.add",
-            {"email": req.member_email, "created": created, "status": status_now},
+            {
+                "email": req.member_email,
+                "created": created,
+                "status": status_now,
+                **(changes({"role": old_role}, {"role": "member"}) if old_role else {}),
+            },
             actor=actor,
             target_kind="member",
             target_id=req.member_email,
