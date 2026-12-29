@@ -40,6 +40,8 @@ pytestmark = _DB_GATE
 
 #: Noon in India, so that no step of the test crosses its midnight.
 NOON = datetime(2026, 12, 20, 6, 30, tzinfo=UTC)
+#: A second day, because the tests of this file share one database.
+QUIET = NOON - timedelta(days=60)
 
 
 def _nudge(p, member: str, at: datetime, *, org=None, state="sent", channel="whatsapp",
@@ -79,11 +81,11 @@ async def test_the_counts_of_a_day(promoted, seeded):  # noqa: F811
 
 
 async def test_a_day_that_nobody_measured_is_null_and_not_zero(promoted, seeded):  # noqa: F811
-    _nudge(promoted, ME, NOON - timedelta(days=2))
+    _nudge(promoted, ME, QUIET - timedelta(days=2))
     async with _as_member(promoted, promoted.org_b):
-        got = await report.nudge_days(promoted.org_b, 7, now=NOON)
+        got = await report.nudge_days(promoted.org_b, 7, now=QUIET)
         assert [r["returned"] for r in got] == [None]
-        assert await report.nudge_days(promoted.org_b, 2, now=NOON) == []
+        assert await report.nudge_days(promoted.org_b, 2, now=QUIET) == []
 
 
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811
@@ -118,8 +120,10 @@ async def test_the_door_is_off_until_a_deployment_names_it(promoted, seeded, mon
         return promoted.org_b
 
     monkeypatch.setattr(operator, "_form_org", org_of)
+    async with _as_member(promoted, promoted.org_b):
+        before = await operator.read_nudge_report("acme", 1, "t" * 40)
     _nudge(promoted, ME, datetime.now(UTC))
     async with _as_member(promoted, promoted.org_b):
-        got = await operator.read_nudge_report("acme", 7, "t" * 40)
-    assert got["days"][0]["sent"] == 1
+        got = await operator.read_nudge_report("acme", 1, "t" * 40)
+    assert got["days"][0]["sent"] == sum(d["sent"] for d in before["days"]) + 1
     assert ME not in repr(got) and "secret" not in repr(got)

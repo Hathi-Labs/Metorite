@@ -36,13 +36,14 @@ WITH nudge AS (
            CAST(sent_at AT TIME ZONE '{USAGE_TZ}' AS date) AS day
       FROM reach_outbox
      WHERE organization_id = {_ORG} AND channel = 'whatsapp' AND state = 'sent'
-       AND sent_at >= CAST(:lo AS timestamptz)
+       AND sent_at >= CAST(:lo AS timestamptz) AND sent_at < CAST(:hi AS timestamptz)
 ), used AS (
     SELECT lower(u.email) AS who, max(m.minute) AS last,
            CAST(m.minute AT TIME ZONE '{USAGE_TZ}' AS date) AS day
       FROM usage_minute m
       JOIN app_user u ON u.id = m.user_id AND u.organization_id = {_ORG}
      WHERE m.organization_id = {_ORG} AND m.minute >= CAST(:lo AS timestamptz)
+       AND m.minute < CAST(:hi AS timestamptz)
      GROUP BY 1, 3
 )
 SELECT n.day, count(*) AS sent, count(DISTINCT n.who) AS members,
@@ -61,6 +62,7 @@ async def nudge_days(org: str, days: int, *, now: datetime | None = None) -> lis
     tz = ZoneInfo(USAGE_TZ)
     today = (now or datetime.now(UTC)).astimezone(tz).date()
     lo = datetime.combine(today - timedelta(days=min(days, DAYS_MAX) - 1), time(), tz)
+    hi = datetime.combine(today + timedelta(days=1), time(), tz)
     async with tenant_session(org) as db:
-        rows = (await db.execute(text(_REPORT_SQL), {"lo": lo})).mappings().all()
+        rows = (await db.execute(text(_REPORT_SQL), {"lo": lo, "hi": hi})).mappings().all()
     return [dict(r) for r in rows]
