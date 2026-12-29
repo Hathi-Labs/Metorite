@@ -24,9 +24,15 @@ export interface DataBackup {
   tables: number;
   /** The version that waits for the owner (S3d), or null. */
   preparedVersion: number | null;
+  /** A migration used it, so no publish takes it again (S2b). */
+  used: boolean;
+  /** The records that a coding agent sent for it. A publish with this backup takes them. */
+  staged: number;
+  /** The part of `staged` that removes a record. */
+  stagedRemoved: number;
 }
 
-export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean } | { kind: "off" } | { kind: "failed" };
+export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean; liveVersion: number | null } | { kind: "off" } | { kind: "failed" };
 
 export interface RestoreDone {
   version: number | null;
@@ -78,6 +84,7 @@ export function parseBackup(raw: unknown): DataBackup | null {
     records: whole(counts.record), files: whole(counts.file),
     tables: Array.isArray(raw.objects) ? raw.objects.length : 0,
     preparedVersion: typeof raw.prepared_version === "number" ? raw.prepared_version : null,
+    used: raw.used === true, staged: whole(raw.staged), stagedRemoved: whole(raw.staged_removed),
   };
 }
 
@@ -89,6 +96,7 @@ export async function listBackups(pkg: string, fetchImpl: typeof fetch = fetch):
     if (!isObject(body) || !Array.isArray(body.backups)) return { kind: "failed" };
     return {
       kind: "rows", canRestore: body.can_restore === true,
+      liveVersion: typeof body.live_version === "number" ? body.live_version : null,
       rows: body.backups.map(parseBackup).filter((b): b is DataBackup => b !== null),
     };
   } catch {
@@ -110,7 +118,7 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 /** A refusal of the READ of a job, which says nothing about the job (task 6887): a sign-in, a closed switch, a
  * limit, or a key whose backup went. A 403 with a code is the end of the job itself. The twin of the rule in
  * `_bkp_restore` of `studio_tools.py`. */
-function lostRead(status: number, body: unknown): boolean {
+export function lostRead(status: number, body: unknown): boolean {
   const code = isObject(body) && isObject(body.detail) ? text(body.detail.code) : null;
   return code === "key_used" || [401, 404, 429].includes(status) || (status === 403 && code === null);
 }
@@ -208,7 +216,7 @@ export async function deleteBackup(pkg: string, id: string, fetchImpl: typeof fe
   }
 }
 
-const day = (iso: string): string => {
+export const day = (iso: string): string => {
   const d = new Date(iso);
   return Number.isFinite(d.getTime()) ? d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
 };
