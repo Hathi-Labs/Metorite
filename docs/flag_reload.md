@@ -2406,6 +2406,10 @@ on the rule that a card seen in My Day sends no WhatsApp interrupt. `*` lists
 every org, and the default is empty. Empty answers 404 on `PUT /reach/settings`.
 A stored setting still binds after a flip back, so a hidden subject stays hidden.
 
+The flag also shows the page Settings, Notifications, and it gives the
+orchestrator the chat tools `reach_get_preferences` and `reach_set_preferences`
+(WN-3, task 7154). So set it on the gateway and on the orchestrator.
+
 Its one reader is `gateway.reach.flags.settings_allowed`, and a reload applies at
 the next call. The owner approves the flip, `enforcement-flip`.
 
