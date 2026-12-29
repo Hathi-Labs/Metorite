@@ -772,6 +772,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       "--page-panel-shadow": "var(--card-shadow)",
       "--page-solid": "var(--card)",
       "--peek-edge": "0 0 0 0 transparent",
+      "--page-rail": "var(--card)",
       // The class `page-card` draws nothing on Metorite.
       "--page-card": "transparent",
       "--page-card-solid": "var(--background-grouped)",
