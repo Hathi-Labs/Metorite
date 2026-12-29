@@ -943,15 +943,20 @@ def _gen_day(value: Any, today: date) -> date | None:
     return day if day >= today else None
 
 
-async def _push_available(user: Any, account_id: str) -> tuple[bool, bool, bool]:
+async def _push_available(
+    user: Any, account_id: str, *, whatsapp: bool = False,
+) -> tuple[bool, bool, bool]:
     """``(available, device, own)`` of the "Notify me" push for *user* on the
-    mailbox *account_id* (task 6997). Only the owner's own mailbox can ring."""
+    mailbox *account_id* (task 6997). Only the owner's own mailbox can ring.
+    *whatsapp* is True when WhatsApp is available, and ``own`` binds it too
+    (task 7046)."""
     from gateway.reach import mail_push
 
     org = str(getattr(user, "organization_id", None) or "")
     try:
         available, device = await mail_push.status(org, user.email)
-        if available and not await mail_push.own_mailbox(org, user.email, account_id):
+        if (available or whatsapp) and not await mail_push.own_mailbox(
+                org, user.email, account_id):
             return False, False, False
         return available, device, True
     except Exception as exc:
@@ -1008,7 +1013,9 @@ async def _generate_for(
     deliver, a "Notify me" rule gives no spec, and the error names the step."""
     wa_on, linked = await _notify_me_available(user)
     wa_yes = linked and await _may_nudge(user)
-    push_on, device, own = await _push_available(user, account_id)
+    push_on, device, own = await _push_available(user, account_id, whatsapp=wa_on)
+    if not own:  # a shared mailbox tells nobody, on no channel (task 7046)
+        wa_on = linked = wa_yes = False
     blocked = (push_on or wa_on or not own) and not (wa_yes or device)
     specs = await _llm_generate_rules(
         prompt, today=await _today_of(user), notify_me=wa_yes or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
@@ -1280,8 +1287,8 @@ async def notify_channels(
     True when the phone is linked and the yes is missing (WN-1). And
     ``push_available`` and ``push_device`` are the web push. The Rules UI
     reads it to offer the action. It takes the member from the session only.
-    With *account_id*, push is off for a mailbox that is not the member's own,
-    and ``own_mailbox`` says so. ``auto_run`` is False when the rules of the
+    With *account_id*, both are off for a mailbox that is not the member's own,
+    and ``own_mailbox`` says so (task 7046). ``auto_run`` is False when the rules of the
     member's own mailbox do not run on new mail, so no rule can ring."""
     from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
@@ -1296,8 +1303,8 @@ async def notify_channels(
     if account_id is not None and own:
         async with _tenant_session() as db:
             auto_run = await auto_run_on(db, account_id)
-    return {"available": available, "linked": linked and not needs_yes,
-            "whatsapp_needs_yes": needs_yes, "own_mailbox": own, "auto_run": auto_run,
+    return {"available": available and own, "linked": linked and own and not needs_yes,
+            "whatsapp_needs_yes": needs_yes and own, "own_mailbox": own, "auto_run": auto_run,
             "push_available": push_available and own, "push_device": push_device and own}
 
 

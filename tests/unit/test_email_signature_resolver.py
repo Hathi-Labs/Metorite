@@ -2777,4 +2777,4 @@ def test_sg3e_each_writer_of_the_pasted_signature_calls_the_seam() -> None:
                 and writes.search(" ".join(n.value.split())) for n in ast.walk(ast.parse(source))):
             found.append(path.name)
             assert "await keep_pasted(" in source, path
-    assert found == ["assistant.py"]
+    assert sorted(found) == ["assistant.py", "signature.py"]

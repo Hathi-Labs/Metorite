@@ -95,6 +95,32 @@ export function ConsentBody({ answer, purpose, labels }: {
   );
 }
 
+/** The terms of an install: what the new version adds, why a copy waits, then the plain rows. The share window draws it too (SHARE-3a-2b). */
+export function InstallTerms({ answer, purpose, labels }: {
+  answer: ConsentAnswer; purpose?: string | null; labels?: Record<string, string>;
+}) {
+  const widens = answer.widens ?? [];
+  return (
+    <>
+      {widens.length > 0 ? (
+        <div className="rounded-lg border border-border bg-secondary/40 p-2.5" aria-label="What the new version adds">
+          <h3 className="mb-1 text-xs font-semibold text-foreground">The new version asks for more</h3>
+          <ul className="flex flex-col gap-1">
+            {widens.map((line, i) => (
+              <li key={i} className="flex items-start gap-2 text-sm text-foreground">
+                <Badge tone="warning" size="sm">New</Badge>
+                <span className="min-w-0 break-words"><WithCode text={line} /></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {answer.copy_blocked.map((line) => <p key={line} className="text-xs text-muted-foreground" data-copy-blocked>{line}</p>)}
+      <ConsentBody answer={answer} purpose={purpose} labels={labels} />
+    </>
+  );
+}
+
 /** The state line under the title of the dialog. */
 function stateLine(answer: ConsentAnswer): string {
   const action = actionOf(answer);
@@ -115,7 +141,6 @@ export function InstallDialogBody({ view, onInstall, onClose, purpose, labels }:
   const { answer, busy, changed, problem, result } = view;
   if (!answer) return null;
   const action = actionOf(answer);
-  const widens = answer.widens ?? [];
   const done = action.kind === "done";
   return (
     <div className="flex min-h-0 flex-col" data-install-dialog>
@@ -128,21 +153,7 @@ export function InstallDialogBody({ view, onInstall, onClose, purpose, labels }:
           </p>
         ) : null}
         {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
-        {widens.length > 0 ? (
-          <div className="rounded-lg border border-border bg-secondary/40 p-2.5" aria-label="What the new version adds">
-            <h3 className="mb-1 text-xs font-semibold text-foreground">The new version asks for more</h3>
-            <ul className="flex flex-col gap-1">
-              {widens.map((line, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                  <Badge tone="warning" size="sm">New</Badge>
-                  <span className="min-w-0 break-words"><WithCode text={line} /></span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {answer.copy_blocked.map((line) => <p key={line} className="text-xs text-muted-foreground" data-copy-blocked>{line}</p>)}
-        <ConsentBody answer={answer} purpose={purpose} labels={labels} />
+        <InstallTerms answer={answer} purpose={purpose} labels={labels} />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
         <Button type="button" variant="secondary" size="sm" onClick={onClose}>{done ? "Close" : "Not now"}</Button>

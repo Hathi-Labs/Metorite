@@ -122,8 +122,9 @@ async def pause_nudges(length: str) -> dict[str, Any]:
 
         act = ("Resume the nudges now" if choice == RESUME
                else f"Pause the nudges {LENGTHS[choice]}")
-        context = str(card_body("Approve to change when Metorite may reach you. Reject to "
-                                "keep it as it is.", [("act", f"{act}. {STILL_COME}")]))
+        context = str(card_body(branded("Approve to change when Metorite may reach you. Reject to "
+                                        "keep it as it is."),
+                                [("act", f"{act}. {STILL_COME}")]))
         decision = await home_tools._decide("Change the pause of your nudges?", context, member)
         if decision != "approved":
             return home_tools._fail(f"The pause did not change. The decision was {decision}.",

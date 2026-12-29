@@ -1603,7 +1603,7 @@ Each fence is advisory until its slice builds.
 
 ## 9d. Personal work: Done in the inbox, a task with no project, the two space names, and My tasks in the sidebar (2026-11-18)
 
-**Status:** 🔨 MW-1 is built (task 3753, not merged). MW-2 to MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
+**Status:** 🔨 MW-1 is merged (task 3753, PR 4915). MW-2 is built (task 3754, 2026-12-27). MW-3 and MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
 
 ### 9d.1 The owner's asks
 
@@ -1661,9 +1661,10 @@ The owner also asked for a brainstorm about Calendar and the chat. The reply to 
 2. **A task with no project, in the member's eyes.** D53.3 does not change: the personal root holds the task. The change is what the member sees and where the task lands.
    - A quick add in My tasks takes the chip on screen. Today gives Next with a start date of today. Next, Waiting and Someday give that disposition. All and New give Next.
    - The task never lands in the inbox. Only Capture and the inbox's own add make a capture (D170).
-   - The List view gets the same add row as the Board.
+   - One add row sits above the List, the Board and the Table. Its words name the list, such as "Add a task to Today". Done and Archive draw no add row. A day of the Calendar takes the same rule, with that day as the due date.
+   - An add under New lands in Next, so the new row does not show under New. A toast says "Added to Next" and offers "Show Next". Behind a filter, the toast says that the filter can hide the task.
    - A task in the personal root shows no project chip on its row. The task panel shows "No project", with "Move to a project" (D53.4).
-   - If the create route takes no disposition, the slice adds one optional field to it. No migration.
+   - `POST /projects/my/tasks` takes two optional fields: `disposition` (NEXT, WAITING or SOMEDAY) and `start_date`. Any other list is a 422, and nothing is saved. With no `disposition`, the task is a capture, as before. No migration.
 3. **The two names, with tips.** The name and the tip come from the two constants of §9d.2. So every place that reads them changes at once.
    - "Personal" becomes **"Personal space"**. Tip: "Only you can see this space. It is separate from your company's spaces. Keep your personal projects and tasks here."
    - "Spaces" becomes **"Org spaces"**. Tip, accepted (Q-MW-1): "Your company's shared spaces. A new space is open to everyone in the company. Its lead can limit it to a team." The owner's words were "shared with everybody in the company". That is false for a space that its lead limited, so the owner accepted this text.
@@ -1703,7 +1704,7 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 ### 9d.6 Fences
 
 - MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row (`app/tasks/lib/inboxDone.test.ts`). `tests/unit/test_chat_parity.py` stays green, because the request already exists.
-- MW-2: a vitest of the chip-to-disposition rule. An R8 test that the create route stores the disposition that it takes.
+- MW-2: a vitest of the chip-to-disposition rule (`app/projects/lib/myTasks.test.ts`). An R8 test that the create route stores the disposition that it takes (`tests/unit/test_projects_my_tasks_add_r8.py`).
 - MW-3: a vitest that each name and tip comes from its one constant, and that the rail draws no native `title`.
 - MW-4: `lib/nav.test.ts` (`LIVE_SET`), and a vitest of the active rule for `app=my-tasks`.
 
@@ -1794,7 +1795,7 @@ Each fence is advisory until its slice builds (R7).
 
 ## 9f. The plain flow: plain words, the guess before Enter, and the sort card (2026-12-23)
 
-**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-1 (§9f.4) is BUILT 2026-12-23 (task 6576). PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. PF-3a, the safety of the guess (§9f.5), is BUILT 2026-12-27, dark behind the same flag. PF-3 (§9f.6) is BUILT 2026-12-27, for one task and for a paste of several lines, dark behind the same flag. The box of My tasks is not built (PF-3c). PF-4, the sort card (§9f.7), is BUILT 2026-12-27, dark behind the same flag. The eval of PF-2 has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
+**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-1 (§9f.4) is BUILT 2026-12-23 (task 6576). PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. PF-3a, the safety of the guess (§9f.5), is BUILT 2026-12-27, dark behind the same flag. PF-3 (§9f.6) is BUILT 2026-12-27, for one task and for a paste of several lines, dark behind the same flag. The box of My tasks (PF-3c) is BUILT 2026-12-27, dark behind the same flag. PF-4, the sort card (§9f.7), is BUILT 2026-12-27, dark behind the same flag. The eval of PF-2 has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
 
 **Intent page.** `project-docs/research/projects_plain_flow_2026-12/README.md` holds the owner's words, the mock and the counts. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -1893,7 +1894,7 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 One shared component draws the line under each capture box: To sort, My tasks, My Day (`MyDayCapture.tsx`) and Quick Capture. The interaction in one sentence: the member types, the line says where the task goes, and Enter files it there.
 
 1. **A strong guess.** "Goes to Website redesign · You · Tomorrow", then "Enter to add · Tab to change". Each part is a button that opens its own picker. The project picker is `WherePicker`.
-2. **A weak guess.** "Goes to To sort", with up to two projects to press: `project`, then the first of `others` (§9f.5 item 8). A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
+2. **A weak guess.** "Goes to To sort", with up to two projects to press: `project`, then the first of `others` (§9f.5 item 8). A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2). There the task is in the list on the screen at once (`fileInList`), and the project comes after the Undo time. A project keeps it in Waiting or Maybe later, when the member typed it there. A line with a person goes to Waiting, from each list. Undo and a refusal keep it in My tasks. A paste of several lines in this box makes one title, as today.
 3. **What the words set.** `#` picks a project, as today. `@` picks a person. A date word sets the due date, and a line with two different days sets none. A day that names no due day sets none: "every Monday", "last Friday", "Monday's minutes", "Black Friday". "Ask", "tell" or "remind" before the name of one member sets that person. The app shows the person before Enter, and offers only people who can open the project. When two members match the name, or the second word is the name of somebody else, the person stays "You". A lower-case word after `@name` is no part of the name, as in "@ravi check the pump".
 4. **Enter never waits.** The request starts 250 ms after the last key. The line drops a request that has no answer after 2 seconds. When no answer has arrived, the line goes where a weak guess goes. The app does not move the task when the answer comes later.
 5. **The member's pick wins.** A guess that arrives after a pick changes nothing. An answer for an older text is dropped.
@@ -1932,7 +1933,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 | PF-3a The guess is safe to show | 6925 | 2 | "Call Ravi at 5 PM" does not file in the project PM. A finished project is weak at most. A read past its limit answers `none` | HIGH. AGENT-SAFE. Dark |
 | PF-3 The capture line, one task | 6578 | 2 | In To sort, My Day and Quick Capture, one Enter files a strong guess, and it is not in To sort. A slow guess never blocks Enter. Undo stops the filing, and nobody is notified | STANDARD UI. AGENT-SAFE. Dark |
 | PF-3b Many lines | 6578 | 2 | Item 9 of §9f.6. One Enter files up to 20 lines, with one Undo | STANDARD UI. AGENT-SAFE. Dark |
-| PF-3c The box of My tasks | 3754 | 2 | Item 2 (My tasks) of §9f.6. It needs the quick add of MW-2, so MW-2 builds it. The box never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
+| PF-3c The box of My tasks | 6955 | 2 | Item 2 (My tasks) of §9f.6. It needs the quick add of MW-2, so it merges after MW-2. The box never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
 | The flip of `PLAIN_FLOW_ORGS` | 6580 | 2 | HathiLabs first. Every organization after seven days with 80% of strong guesses kept | OWNER-GATE (`enforcement-flip`) |
 | PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Undo works on the last card | STANDARD UI. AGENT-SAFE. Dark |
 

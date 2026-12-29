@@ -42,7 +42,7 @@ def gw(monkeypatch) -> Any:
 
     app.dependency_overrides[get_current_user] = caller
 
-    async def set_pause(org, member, length, now):
+    async def store_pause(org, member, length, now):
         ns.kept[(org, member)] = (
             pause.end_of(length, now, ZoneInfo("Asia/Kolkata")) if length else None)
 
@@ -56,7 +56,7 @@ def gw(monkeypatch) -> Any:
         ns.asked.append(context)
         return ns.decision
 
-    monkeypatch.setattr(pause, "set_pause", set_pause)
+    monkeypatch.setattr(pause, "store_pause", store_pause)
     monkeypatch.setattr(pause, "read_pause", read_pause)
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "t")
     monkeypatch.setattr(get_settings(), "gateway_internal_token", "t", raising=False)

@@ -19,7 +19,7 @@ rows to "now", which is what the real clock does at the end of a pause.
 * M4. ``pause.holds``: answer True for a reminder kind, or drop ``is_mail``.
   ``test_reach_pause.py::test_what_a_pause_holds``. A pause check on the reminder
   path of ``read_facts`` turns ``test_r8_the_members_own_reminder_still_comes`` red.
-* M5. ``pause.set_pause``: drop ``move_held``.
+* M5. ``pause.store_pause``: drop ``move_held``.
   ``test_r8_a_resume_sends_the_batch_at_once``.
 * M6. ``pause.paused_until``: drop the flag check.
   ``test_r8_with_the_flag_off_a_stored_pause_holds_nothing``.
@@ -93,7 +93,7 @@ def w(ask, monkeypatch):  # noqa: F811
 
 def _pause(w: Any, org: str, member: str, length: str | None, at: datetime) -> datetime | None:
     async def work() -> datetime | None:
-        return await pause.set_pause(org, member, length, at)
+        return await pause.store_pause(org, member, length, at)
     return _in_org(w, org, work)
 
 

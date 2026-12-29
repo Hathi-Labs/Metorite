@@ -281,3 +281,32 @@ def test_r8_the_rules_job_tells_beside_the_one_rule_that_files(mail, monkeypatch
         "held": {"Statements": "SKIPPED", "Tell me": "SKIPPED"},
         "alone": {"Tell me": "APPLIED"},
     }[case]
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["own", "shared"])
+def test_r8_whatsapp_follows_the_owner_rule_of_the_push(mail, monkeypatch, shared) -> None:
+    """Task 7046. Before the fix, a shared mailbox recorded the request for the
+    member who connected it, with the sender and the subject in the title."""
+    from gateway.reach import requests
+
+    monkeypatch.setattr(requests, "reach_status", AsyncMock(return_value=(True, True)))
+    # The yes of WN-1. A yes does not open a shared mailbox.
+    monkeypatch.setattr(requests, "may_nudge", AsyncMock(return_value=True))
+    monkeypatch.setattr(runner, "_rules_job_mailbox", AsyncMock(
+        return_value=SimpleNamespace(provider=AsyncMock(), keep=AsyncMock())))
+    _rule_row(mail, "Tell me", "NOTIFY_ME", "urgent")
+    mid = _message(mail)
+    if shared:
+        with mail.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": mail.account})
+    _in_org(mail, mail.p.org_b, lambda: runner._run_rules_job(mail.account, 10, False, ALICE))
+    with mail.p.admin_engine.begin() as c:
+        told = [r.member_email for r in c.execute(text(
+            "SELECT member_email FROM reach_requests WHERE entity_id = :m"), {"m": mid})]
+        issues = c.execute(text(
+            "SELECT to_jsonb(e)::text FROM email_executed_rules e "
+            "WHERE message_id = CAST(:m AS uuid)"), {"m": mid}).scalar()
+        c.execute(text("DELETE FROM reach_requests WHERE entity_id = :m"), {"m": mid})
+    assert told == ([] if shared else [ALICE.lower()])
+    assert (mail_push.NOT_YOURS in issues) is shared

@@ -32,7 +32,8 @@ This composes with BLUF and does not fight it. BLUF sets the **order**, so the
 answer comes first. STE sets the **language**.
 
 **The fence:** `.claude/hooks/ste-lint.mjs` runs on every markdown write
-(PostToolUse) and on every commit (pre-commit, added lines only). Its test is
+(PostToolUse). No checkout installs its pre-commit hook, so a commit does not
+run it. To check staged lines, run it with `--staged`. Its test is
 `node .claude/hooks/ste-lint.test.mjs`. In build, the hook only warns. A
 `harden` PR sets `STE_LINT_BLOCK=1`, and then it blocks (§4). Old text is
 grandfathered. Do not open a pull request that only repairs old text.

@@ -1,0 +1,16 @@
+[
+  {"json": "1e-7", "bytes": 5},
+  {"json": "0.00001", "bytes": 5},
+  {"json": "0.0001", "bytes": 6},
+  {"json": "-0.000015", "bytes": 8},
+  {"json": "1.5e-10", "bytes": 7},
+  {"json": "1e-300", "bytes": 6},
+  {"json": "5e-324", "bytes": 6},
+  {"json": "0.1", "bytes": 3},
+  {"json": "123456.789", "bytes": 10},
+  {"json": "9007199254740991", "bytes": 16},
+  {"json": "[1e-7,-1e-7]", "bytes": 14},
+  {"json": "{\"a\":\"\\\"\\\\\\n\\t\\u0001\\u007f\"}", "bytes": 23},
+  {"json": "\"\u00e9\u20ac\ud83d\ude00\u2028\"", "bytes": 14},
+  {"json": "{\"1\":true,\"b\":[null,false]}", "bytes": 27}
+]

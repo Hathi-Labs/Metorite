@@ -167,7 +167,7 @@ async def reach_pause_write(req: PauseBody,
     if not user.email or not pause.allowed(org):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     now = datetime.now(UTC)
-    await pause.set_pause(org, user.email, req.length, now)
+    await pause.store_pause(org, user.email, req.length, now)
     return _pause_body(*await pause.read_pause(org, user.email, now))
 
 

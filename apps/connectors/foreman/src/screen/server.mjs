@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The local server of the screen. Loopback only, one fixed address, guarded on each call (guard.mjs).
- * It serves three static files, one JSON state, and the routes of add-ons (addons.mjs).
+ * It serves four static files, one JSON state, and the routes of add-ons (addons.mjs).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ const cookieOf = (req) => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
 const web = (n) => fs.readFileSync(fileURLToPath(new URL(`./web/${n}`, import.meta.url)));
-const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/screen.css': ['screen.css', 'text/css; charset=utf-8'], '/screen.js': ['screen.js', 'text/javascript; charset=utf-8'] };
+const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/screen.css': ['screen.css', 'text/css; charset=utf-8'], '/screen.js': ['screen.js', 'text/javascript; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const HEAD = {
   'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
   'content-security-policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
