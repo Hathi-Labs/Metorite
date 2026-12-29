@@ -76,7 +76,8 @@ def _on(monkeypatch, value: str = ORG) -> None:
     "profit/loss for June", "income/expense this year", "customer 10000", "account 40100 in June",
     "sales by customer", "March sales", "sales this financial year", "sales for the past month",
     "overdue customers", "how much does Acme owe", "aaj ki sales", "is mahine ka sales",
-    "Acme se kitna paisa aana hai", "Acme ka udhaar kitna hai",
+    "Acme se kitna paisa aana hai", "Acme ka udhaar kitna hai", "how much did we spend last month", "What did we earn in June?",
+    "Who are our biggest customers?", "did customer 10000 pay?",
     "G/L total for account 6110", "g/l 40100", "what is the total of customer 10000",
     "total sales yesterday",
     "show invoice SI-00123",
@@ -101,6 +102,7 @@ def test_a_question_for_the_books_reads_as_one(message: str) -> None:
     "Move the task to next week",
     "In order to finish 3 tasks, plan my day",
     "Move WS-39 to done", "Summarise the COVID-19 policy", "Tally the votes",
+    "schedule the outstanding tasks",
     "Draft a mail to the customer about the meeting on 15 June",
     "Remind me to call the vendor at 5 pm", "Order lunch for 5 people",
     "Fix the bug in src/app/page-22", "Read https://example.com/2026/06/15/sales-orders-12",
@@ -121,7 +123,8 @@ BOOKS = [{"role": "user", "content": ASK}, {"role": "assistant", "content": "It 
 @pytest.mark.parametrize("message", ["and for 14 June?", "And yesterday?", "what about last month", "same for May", "yes",
                                      "read the rest", "are you sure?", "break it down by day",
                                      "show more", "next page", "continue", "details please",
-                                     "month wise", "aur kal ka?"])
+                                     "month wise", "aur kal ka?", "in total?",
+                                     "excluding tax", "now for purchase", "which one is highest?"])
 def test_a_short_follow_up_of_a_books_question_counts(message: str) -> None:
     assert tier_policy.asks_for_books(message, BOOKS) == "follow_up"
     # The history can hold the message of this turn as its last item.
@@ -254,6 +257,20 @@ def test_the_site_needs_the_flag_the_connector_and_the_question(monkeypatch) -> 
 
 
 # ── Rule 2: a real run, on the wire ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("message", "kind"), [(ASK, "analysis"), ("hii", "chat")])
+def test_the_parallel_start_begins_on_the_kind_of_the_answer(monkeypatch, message, kind) -> None:
+    """Both builders ask the one helper. Else the turn starts on one tier, and the answer
+    starts it again on the other."""
+    _flags(monkeypatch, PA)
+    _on(monkeypatch)
+    monkeypatch.setattr(executor, "_current_run_org", lambda: ORG)
+    monkeypatch.setattr(executor, "_agent_default_tier", lambda *a, **k: "tier-balanced")
+    policy = executor._provisional_tier_policy(
+        PA, _agent("business-central"), run_id="r", thread_id=None, think_mode="auto",
+        event_payload={"message": message}, config={}, agent_md_model="")
+    assert policy.kind == kind
 
 
 def _run(monkeypatch, message: str, *, flag: bool, parallel: bool) -> tuple[Any, list, list]:

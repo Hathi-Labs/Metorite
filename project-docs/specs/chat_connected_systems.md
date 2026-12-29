@@ -25,6 +25,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-14 | 5297 | 2026-12-05 | this change | none |
 | CSY-13 | 5299 | 2026-12-05 | this change | `CONNECTED_SYSTEMS_ORGS` |
 | CSY-9 | 3409 | 2026-12-05 | this change | none: an admin read |
+| The use of an answer (§3.9) | 7241 | 2026-12-30 | this change | `CONNECTOR_ANSWER_RULES_ORGS` |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,

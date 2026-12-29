@@ -310,7 +310,7 @@ _BOOKS_STRONG = re.compile(
     r"\bg\s?/\s?l\b|\bgl\s+(?:account|entr|balance|total)|(?<!non-)(?<!non )\bprofits?\b"
     r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|gross\s+margin"
     r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
-    r"|payables?|outstandings?|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
+    r"|payables?|outstandings?(?!\s+(?:tasks?|issues?|items?|work)\b)|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
     r"|debtors?|creditors?|ow(?:es?|ed)|udha+r|bikri"
     r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
     r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)|(?:sales?|purchases?)\s+by"
@@ -322,7 +322,7 @@ _BOOKS_STRONG = re.compile(
 #: Words that ask for the books only beside a measure, a figure or a period,
 #: such as "sales yesterday" or "orders of 28 Dec". "Bill" alone is a name.
 _BOOKS_WEAK = re.compile(
-    r"\b(?:sales?|sell|sold|purchases?|orders|payments?|receipts?"
+    r"\b(?:sales?|sell|sold|spen[dt]|earn(?:ed)?|purchases?|orders|payments?|receipts?"
     r"|expenses?|income|stock|inventory|kharcha|(?-i:bills?|Bills)|bill\s+(?:no|number))\b",
     re.IGNORECASE,
 )
@@ -340,7 +340,8 @@ _BOOKS_SUM_OF = re.compile(rf"\d|{_IN_MONTH}", re.IGNORECASE)
 _BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
 _BOOKS_MEASURE = re.compile(
     r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
-    r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+)\b",
+    r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+"
+    r"|biggest|largest|highest|most|did)\b",
     re.IGNORECASE,
 )
 _BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
@@ -355,6 +356,7 @@ _BOOKS_FOLLOW_UP = re.compile(
     rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|aur|ok(?:ay)?,?\s+(?:do|go)|why"
     rf"|continue|more|details?|{_MONTH})\b"
     r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest)|next\s+page|are\s+you\s+sure"
+    r"|in\s+total|(?:ex|in)cluding|without\s+tax|now\s+for|which\s+(?:one|is)"
     r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|(?:show|give)\s+(?:me\s+)?more"
     r"|by\s+(?:day|week|month|party)|(?:day|week|month|party)[\s-]*wise)\b",
     re.IGNORECASE,

@@ -160,12 +160,15 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("bc_gl_entries", "bc_balance_at_date"),
          "Do NOT subtract two balances of an income or expense account, such as sales, when a "
          "financial year starts on a day of the period, also on its first day. The closing "
-         "entries of the old year change that balance, so the result is wrong. Read "
-         "bc_gl_entries for the account in ranges so short that more is false, and add them. "
-         "Read and give the old year and the new year apart. A closing entry at the end of "
-         "the old year is not a sale or a cost: leave it out, and say that you did. "
-         "If that is too many reads, say that you have no safe total. When you do not know "
-         "the first day of the financial year, say which day you took."),
+         "entries of the old year change that balance, so the result is wrong. Read and "
+         "give the old year and the new year apart. For the new year, read bc_gl_entries for "
+         "the account from its first day, in ranges so short that more is false, and add the "
+         "debits minus the credits. For the old year, the two balances are safe up to the day "
+         "BEFORE its last day. Read bc_gl_entries for its last day, and leave out each "
+         "closing entry: it takes the balance of the whole year back to zero, and it is not a "
+         "sale or a cost. Say that you left it out. When you cannot tell which entry closes "
+         "the year, or it needs too many reads, say that you have no safe total. When you do "
+         "not know the first day of the financial year, say which day you took."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "Use bc_gl_entries to see single entries. Never add them up when more is true."),
         (("bc_sales_documents", "bc_vendor_documents"),

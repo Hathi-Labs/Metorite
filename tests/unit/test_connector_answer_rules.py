@@ -281,10 +281,64 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
 
 @pytest.mark.parametrize("said", [
     "Do NOT subtract two balances of an income or expense account", "also on its first day",
-    "the old year and the new year apart", "leave it out, and say that you did",
+    "the old year and the new year apart", "Say that you left it out",
+    "up to the day BEFORE its last day", "leave out each closing entry",
+    "you cannot tell which entry closes the year",
 ])
 def test_the_guide_covers_the_year_start(said: str) -> None:
     assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
+
+
+async def test_the_recipe_for_a_year_start_gives_the_true_total(fake) -> None:  # noqa: F811
+    """15 March to 15 April over a year that starts on 1 April, with the real tools. The
+    sum of all entries of the period is wrong, and ``more`` is false. The recipe is right."""
+    rows = [("2026-03-10", 8000, "sale"), ("2026-03-20", 600, "sale"), ("2026-03-31", 100, "sale"),
+            ("2026-03-31", -8700, "SYNTHETIC close income statement"), ("2026-04-05", 250, "sale")]
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        {"entryNumber": i, "postingDate": day, "documentType": "", "documentNumber": f"SYN-{i}",
+         "accountNumber": ACCOUNT, "description": text,
+         "debitAmount": max(-net, 0), "creditAmount": max(net, 0)}
+        for i, (day, net, text) in enumerate(rows, 1)]
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    for on in ("2026-03-14", "2026-03-30"):
+        credit = sum(n for d, n, _ in rows if d <= on)
+        by_date[on] = [{"number": ACCOUNT, "display": "SYNTHETIC Sales", "accountType": "Posting",
+                        "balanceAtDateDebit": "", "balanceAtDateCredit": f"{credit:,.2f}"}]
+    server = _server(fake.url)
+
+    async def entries(first: str, last: str, *, closing: bool) -> Decimal:
+        body = _ok(await _call(server, "bc_gl_entries", {
+            "company": TRADING, "from_date": first, "to_date": last, "account": ACCOUNT}))
+        assert body["more"] is False
+        return sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in body["rows"]
+                    if closing or "close" not in r["description"]), Decimal(0))
+
+    async def balance(on: str) -> Decimal:
+        return _net(_ok(await _call(server, "bc_balance_at_date", {
+            "company": TRADING, "date": on, "account": ACCOUNT})))
+
+    assert await entries("2026-03-15", "2026-04-15", closing=True) != Decimal("-950")
+    old = (await balance("2026-03-30") - await balance("2026-03-14")
+           + await entries("2026-03-31", "2026-03-31", closing=False))
+    new = await entries("2026-04-01", "2026-04-15", closing=False)
+    assert (old, new) == (Decimal("-700"), Decimal("-250"))
+
+
+@pytest.mark.parametrize(("kind", "said"), [
+    ("business-central", "for the day BEFORE the first day, and for the last day"),
+    ("business-central", "take balance_debit minus balance_credit"),
+    ("business-central", "subtract the first result from the last"),
+    ("business-central", "A result below zero is a net credit"),
+    ("business-central", "say for which date no balance came back"),
+    ("business-central", "Never add them up when more is true"),
+    ("business-central", "add the debits minus the credits"),
+    ("tally", "subtract opening from closing"),
+    ("tally", "Do not add the rows then"),
+])
+def test_the_arithmetic_of_a_guide_is_pinned(kind: str, said: str) -> None:
+    """The tests above do this arithmetic with the real tools. A changed word here needs
+    a new proof there."""
+    assert said in sb.kind_guide(kind, KINDS[kind]())
 
 
 @pytest.mark.parametrize("said", [
