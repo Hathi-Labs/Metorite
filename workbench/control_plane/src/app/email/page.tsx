@@ -1112,7 +1112,7 @@ export default function EmailPage() {
       {/* ═══ DESKTOP: Left sidebar — accounts + folders ═══ */}
       {!isMobile && (
         <div
-          className={`flex-shrink-0 border-r border-border transition-all duration-200 overflow-hidden ${
+          className={`flex-shrink-0 border-r border-border glass:border-(color:--frame-line) transition-all duration-200 overflow-hidden ${
             leftOpen ? "w-56" : "w-0"
           }`}
         >
@@ -1489,7 +1489,7 @@ export default function EmailPage() {
           {/* DESKTOP: email list pane */}
           {!isMobile && (
             <div
-              className={`flex-shrink-0 border-r border-border transition-all duration-200 overflow-hidden ${
+              className={`flex-shrink-0 border-r border-border glass:border-(color:--frame-line) transition-all duration-200 overflow-hidden ${
                 listOpen ? "w-96" : "w-0"
               }`}
               {...(DESIGN_REFRESH ? { "data-rf-mail-pane": listOpen ? "list" : "list-off" } : {})}

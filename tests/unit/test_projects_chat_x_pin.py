@@ -254,7 +254,10 @@ def test_the_counts_the_spec_states() -> None:
     FORGE-10a (task 5963) added the read and the press of the lost jobs, which
     waited for the chat twin of FORGE-10b: 46 stay, and 55 in all. FORGE-10b
     (task 5963) built that twin, stopped_agents and restart_agents, and both
-    routes left class X: 46 stay, and 53 in all."""
+    routes left class X: 46 stay, and 53 in all. FORGE-4c-1 (task 6139) added
+    the read and the press of a silent machine, which waited for the chat tool of
+    FORGE-4c-2: 46 stay, and 55 in all. FORGE-4c-2 (task 6139) built that tool,
+    restart_silent_agent, and both routes left class X: 46 stay, and 53 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 7
@@ -265,6 +268,16 @@ def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None
     """FORGE-10b. The read has no card. The press has one."""
     for verb, tool, cls in (("GET", "stopped_agents", "A"), ("POST", "restart_agents", "B")):
         row = m.route_for(verb, "/projects/agent-seats/{connection_id}/lost-jobs")
+        assert row is not None and (row.tool, row.cls) == (tool, cls)
+
+
+def test_the_routes_of_a_silent_machine_left_class_x_for_their_tools() -> None:
+    """FORGE-4c-2 (K12). The read has no card. The press has one."""
+    for verb, path, tool, cls in (
+        ("GET", "/projects/agent-seats/silent-jobs", "stopped_agents", "A"),
+        ("POST", "/projects/agent-runs/{run_id}/restart-silent", "restart_silent_agent", "B"),
+    ):
+        row = m.route_for(verb, path)
         assert row is not None and (row.tool, row.cls) == (tool, cls)
 
 

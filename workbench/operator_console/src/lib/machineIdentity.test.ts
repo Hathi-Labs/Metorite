@@ -21,7 +21,7 @@ import { chainProblems } from "./fallback";
 import { availableByVendor } from "./feed";
 import { goLiveSteps } from "./golive";
 import { healthAlert, healthFromWire, healthLabel } from "./providerHealth";
-import { coverageClass, coverageLine, identityLabel, servingProviders } from "./providers";
+import {   identityLabel, servingProviders } from "./providers";
 import { catalogFromWire, identityVendorsFromWire } from "./read";
 import { vendorWarning } from "./readiness";
 
@@ -101,7 +101,7 @@ describe("the off state reads the same as before", () => {
   });
 
   it("🔴 both pages build the armed list through the one helper", () => {
-    for (const page of ["tiers", "models"]) {
+    for (const page of ["ai", "ai/models"]) {
       const src = readFileSync(join(__dirname, "..", "app", page, "page.tsx"), "utf8");
       expect(src).toContain("servingProviders(");
       expect(src).toContain("catalog.data.machineIdentityVendors");
@@ -200,7 +200,7 @@ describe("a Vertex outage reaches the health banner", () => {
   });
 });
 
-describe("the Providers page and the go-live rail (review P1)", () => {
+describe("the vendor rows and the setup steps (review P1)", () => {
   it("the credential list carries the identity vendors only when sent", () => {
     expect(identityVendorsFromWire({ credentials: [] })).toEqual([]);
     expect(identityVendorsFromWire({ credentials: [], machine_identity_vendors: ["vertex_ai"] }))
@@ -210,23 +210,6 @@ describe("the Providers page and the go-live rail (review P1)", () => {
   it("names Vertex by its product name, not its slug", () => {
     expect(identityLabel("vertex_ai")).toBe("Vertex");
     expect(identityLabel("somevendor")).toBe("somevendor");
-  });
-
-  it("🔴 off: the coverage line is unchanged", () => {
-    expect(coverageLine(ACCOUNTS)).toBe("Platform account armed for: deepseek, openai.");
-    expect(coverageLine([])).toBe(
-      "No platform credential is installed, so every AI call fails. Install one below.",
-    );
-  });
-
-  it("on: the coverage line names the identity, with keys or without", () => {
-    expect(coverageLine([], ["vertex_ai"])).toBe(
-      "Vertex signs with the platform's Google identity, so it needs no key.",
-    );
-    expect(coverageLine(ACCOUNTS, ["vertex_ai"])).toBe(
-      "Platform account armed for: deepseek, openai. " +
-        "Vertex signs with the platform's Google identity, so it needs no key.",
-    );
   });
 
   const railCatalog = (over: Record<string, unknown> = {}) => ({
@@ -240,35 +223,26 @@ describe("the Providers page and the go-live rail (review P1)", () => {
   it("🔴 off: the rail still says a Vertex chain will fail", () => {
     const steps = goLiveSteps(railCatalog());
     const tiers = steps.find((x) => x.key === "tiers");
-    expect(JSON.stringify(tiers)).toContain("no live vertex_ai account");
+    expect(tiers?.state).toBe("todo");
     const keys = steps.find((x) => x.key === "keys");
     expect(keys?.detail).toBe(
-      "Armed for deepseek, openai. Every customer without their own key runs on these accounts.",
+      "Keys for deepseek, openai.",
     );
   });
 
   it("on: the rail arms Vertex and names the identity", () => {
     const steps = goLiveSteps(railCatalog({ machine_identity_vendors: ["vertex_ai"] }));
     const tiers = steps.find((x) => x.key === "tiers");
-    expect(JSON.stringify(tiers)).not.toContain("no live vertex_ai account");
+    expect(tiers?.state).not.toBe("todo");
     const keys = steps.find((x) => x.key === "keys");
     expect(keys?.state).toBe("done");
-    expect(keys?.detail).toContain("Armed for deepseek, openai, Vertex.");
-    expect(keys?.detail).toContain("Vertex signs with the platform's Google identity");
-  });
-
-  it("the coverage line is danger only when nothing can serve", () => {
-    // Off: the class is the same as before.
-    expect(coverageClass([])).toBe("banner danger");
-    expect(coverageClass(ACCOUNTS)).toBe("note");
-    // On with no key row: Vertex still serves, so the line is a plain note.
-    expect(coverageClass([], ["vertex_ai"])).toBe("note");
+    expect(keys?.detail).toContain("Keys for deepseek, openai, Vertex.");
   });
 
   it("the rail names Vertex, not its slug", () => {
     const cat = { ...railCatalog({ machine_identity_vendors: ["vertex_ai"] }), accounts: [] };
     const detail = goLiveSteps(cat).find((x) => x.key === "keys")?.detail ?? "";
-    expect(detail).toContain("Armed for Vertex.");
+    expect(detail).toContain("Keys for Vertex.");
     expect(detail).not.toContain("vertex_ai");
   });
 

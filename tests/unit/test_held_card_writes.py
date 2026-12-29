@@ -73,6 +73,8 @@ KEPT_PROJECTS = frozenset({
     "start_agent", "stop_agent",
     # FORGE-10b: the card names each task, and the call sends only the run ids.
     "restart_agents",
+    # FORGE-4c-2: the card names the task and both machines, and the call sends no text.
+    "restart_silent_agent",
     "answer_agent_question", "add_subtasks", "add_task_ref", "assign", "capture_intake", "comment", "complete",
     "create_area", "create_field", "create_personal_task", "create_project",
     "create_status", "create_tag", "create_tags", "create_task", "create_tasks",

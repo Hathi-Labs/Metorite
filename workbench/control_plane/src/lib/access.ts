@@ -51,6 +51,12 @@ export type Access = {
     /** ISO-8601 trial deadline, or absent/null when there is none to show. */
     trial_ends_at?: string | null;
   };
+  /**
+   * True when this deployment hides the free-trial notice (task 6959). The
+   * workbench server adds it from `TRIAL_NOTICE_HIDDEN`, never the gateway.
+   * Absent on Metorite. Display only: it changes no state and no access.
+   */
+  trial_notice_hidden?: boolean;
   roles: string[];
   legacy_role: string;
   /** Feature slugs this member may reach, e.g. ["chat", "email"]. */

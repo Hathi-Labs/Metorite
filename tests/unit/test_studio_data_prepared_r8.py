@@ -691,6 +691,33 @@ def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # 
         "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
+def test_r8_the_read_counts_a_table_that_the_door_refuses_to_the_org(world) -> None:  # noqa: F811
+    """Task 6942. The version of the org gives the field too, but its table has another ``access`` than the
+    live one. So the door gives other apps nothing there until the press moves the org. Mutation:
+    ``_install_gives`` answers the installed version alone -> red."""
+    def gives(d: Any) -> None:
+        d["exports"] = [{"object": "invoice", "fields": ["title"], "copy": True}]
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, gives), None))
+        await _install(world, "org")
+        seen = []
+        for change in (lambda d: d.update(purpose="Same."),
+                       lambda d: (d["roles"].append("clerk"),
+                                  _object(d, "invoice")["access"].append({"role": "clerk", "read": "all"}))):
+            _ok(await _publish(world, await _draft(world, change), None))
+            bid = (await _export(world))["backup_id"]
+            sha = await _draft(world, lambda d: d.update(name=f"{d['name']} next"))
+            _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+            _ok(await _publish(world, sha, bid))
+            seen.append(_ok(await _read(world, bid))["sync"])
+        return seen
+
+    same, moved = _run(world, go)
+    assert same == {"chat_readers": []}
+    assert moved["exported"] == moved["copied"] == [["invoice", "title"]]
+
+
 def test_r8_no_copy_stops_when_only_the_version_of_the_org_had_the_mark(world) -> None:  # noqa: F811
     """BRAIN-9e. The live version has no mark, so no copy works. The mark of the version that the org
     has opens nothing alone. Mutation: ``effect`` asks each version of *before* -> red."""

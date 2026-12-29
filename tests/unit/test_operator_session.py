@@ -415,13 +415,14 @@ def test_no_operator_gated_audit_call_hardcodes_the_shared_actor(client):
     offenders = []
     for match in re.finditer(r"^def (\w+)\(", src, re.MULTILINE):
         start = match.start()
-        end = src.find("\n@app.", start)
-        body = src[start: end if end != -1 else len(src)]
-        if "staff: Operator" not in body:
+        # The function only. Some routes come from a loop, so no `@app.` ends them.
+        end = re.search(r"\n(?:@|(?:async )?def |class |for )", src[start:])
+        body = src[start: start + end.start() if end else len(src)]
+        if not re.search(r"staff: (Operator|StaffIdentity)\b", body):
             continue
         for call in re.finditer(r"_audit\(", body):
             tail = body[call.start(): call.start() + 600]
-            if "actor=staff.actor" not in tail.split(")\n")[0] + ")":
+            if "actor=staff.audit_actor" not in tail.split(")\n")[0] + ")":
                 offenders.append(match.group(1))
 
     assert not offenders, (

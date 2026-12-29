@@ -18,8 +18,14 @@ import { type Components } from "react-markdown";
 import Icon from "@/components/Icon";
 import { externalHost } from "@/lib/inAppLink";
 
+/**
+ * A link wraps between words, as plain text does. Only a word that is longer
+ * than the line breaks, such as a web address (task 7088). `break-words` and not
+ * `anywhere`, as for a table cell below: `anywhere` lets a table squeeze the
+ * column of a link until its words break. A wide table scrolls in its own box.
+ */
 export const LINK_CLASS =
-  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity break-all";
+  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity break-words";
 
 export const INLINE_CODE_CLASS =
   "bg-secondary text-foreground rounded px-1.5 py-0.5 font-mono text-[0.82em] border border-border/50";
@@ -54,9 +60,10 @@ export function OutsideLink({ href, children }: { href: string; children?: React
       {host !== null && (
         // `inline-flex` is an atomic inline, so the link's underline stops
         // here, and the host reads as a label, not as more of the link text.
-        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground" title={href}>
+        // A host that is longer than the line breaks inside its label (task 7088).
+        <span className="ml-1 inline-flex max-w-full items-center gap-0.5 text-[10px] text-muted-foreground" title={href}>
           <Icon name="ExternalLink" size={10} />
-          {showHost ? host : null}
+          {showHost ? <span className="min-w-0 break-words">{host}</span> : null}
         </span>
       )}
     </a>

@@ -308,6 +308,15 @@ describe("accountMenu: the account, You, Settings and sign-out, from one list", 
     expect(on.find(([id]) => id === "help")).toEqual(["help", ["get-started", "take-tour"]]);
     expect(on.find(([id]) => id === "settings")![1]).not.toContain("take-tour");
     expect(rows(accountMenu(member, { ...opts, getStarted: true })).find(([id]) => id === "help")).toEqual(["help", ["get-started"]]);
+    // The support address of the brand draws "Contact us" at the end, with or without the card.
+    const mail = "help@example.com";
+    const help = (o: object) => accountMenu(member, { ...opts, ...o }).find((g) => g.id === "help")?.items;
+    expect(help({ contact: mail })).toEqual([{ kind: "contact", mail }]);
+    expect(help({ contact: mail, tour: true, getStarted: true })).toEqual([GET_STARTED_ITEM, TAKE_TOUR_ITEM, { kind: "contact", mail }]);
+    const both = rows(accountMenu(member, { ...opts, contact: mail, tour: true }));
+    expect(both.find(([id]) => id === "help")).toEqual(["help", ["take-tour", "contact"]]);
+    expect(both.find(([id]) => id === "settings")![1]).not.toContain("take-tour");
+    expect(help({ contact: "" })).toBeUndefined();
     // Off: no group, and the tour stays where it was.
     const off = accountMenu(member, { ...opts, tour: true });
     expect(off.map((g) => g.id)).not.toContain("help");

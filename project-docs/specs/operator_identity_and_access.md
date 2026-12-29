@@ -4,15 +4,43 @@
 after CP-12j.** Done-whens 1, 5 and 30 to 41 are MET, and 2 to 29 stay true.
 🔴 The owner still owes H-54, and no sign-in works until they finish it.
 
+📌 **The plan to turn this on is `operator_signin_and_record.md` (task 6967,
+2026-12-28).** It owns the turn-on of each console, the shape of one record
+and the end of the shared key. It changes no decision of this file. It amends
+one line of §7: `control_audit` gets 3 columns for the kind of the actor and
+the target.
+
+⛔ **D278 changes how a person proves who they are (2026-12-28, task 7027).**
+A person signs in with a code by mail one time, and then with a passkey. The
+console offers no Google sign-in, and it reads no staff domain. §3a holds the
+amendment, and `operator_passkey_signin.md` owns the build. Ishaan decided it
+for the Aroh console. Vijay decided it for the Metorite console on 2026-12-29.
+The staff list, the roles, the sessions and the record do not change.
+
 ⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
 no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
 holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
+
+**◐ OPC-ID-1, the code half, BUILT 2026-12-28** (task 6968). The deploy config
+of Aroh now holds each sign-in value, so a release keeps a flip. A correct staff
+secret clears an old session cookie. It ships dark: no `.conf` sets a value. The
+state of each box and the flip are open, and the owner holds them.
 
 ⛔ **CP-12i added a SECOND admission mode on 2026-09-02 (D71).** The owner
 assigns operators Gmail and outside addresses, so the Workspace directory
 cannot describe the staff. §4.1b holds the mode, the email fallback and the
 per-operator method pin. It ships dark — `OPERATOR_ADMISSION_MODE` defaults
 to `directory`, and a box nobody changes keeps all three checks.
+
+**◐ OPC-ID-2 BUILT 2026-12-28 (task 6969).** The shared key writes a record of
+each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
+
+**◐ OPC-ID-3 BUILT 2026-12-28 (task 6971).** Each record holds the kind of the
+actor and the target. A purge keeps the names of our staff.
+
+**Task 7057, BUILT 2026-12-28.** A named session now opens `GET /billing/catalog`,
+as §5 says. The door read `cc_sess_` as a customer key and answered 401. The
+fence is `TestTheCatalogsNamedSession` in `test_customer_console_payments.py`.
 
 **◐ CP-12a BUILT 2026-08-26** (`ws31-cp12a-staff-identity`) — the substrate
 half. Migration 009, `customer_console/operators.py`, five `store.py` reads and
@@ -358,16 +386,69 @@ D70 moves the provider to Google Workspace and the claim to `hd`.
 | **D71.6** | **`registry` mode moves the security boundary to WHO MAY WRITE AN OPERATOR ROW** | Named so nobody rediscovers it. In `directory` mode a mistaken row still admits nobody outside our Workspace. Here the row is the only wall, and spec §5 reserves that write to `admin` |
 | **D64.1** | ⛔ **AMENDED by D70.1.** Was: Supabase Auth, with the Microsoft provider, authenticates staff | D35.3's *intent* is kept — one directory, ours. D35.3's *mechanism* is dropped. We do not stand up a second identity integration to say the same thing |
 | **D64.2** | **Three checks admit an operator, and all three must pass** | The directory answers *who are you*. The operator registry answers *may you*. This is **D34.4 applied to staff**, not a new idea. ⛔ Check 1 reads `hd` since D70, not `tid` |
-| **D64.3** | **Three roles: `viewer`, `editor`, `admin`** | `admin` is the only role that administers operators |
+| **D64.3** | **Three roles: `viewer`, `editor`, `admin`** | `admin` is the only role that administers operators. ⛔ **Amended by D277:** a fourth role, `super_admin`, dark behind `OPERATOR_SUPER_ADMIN` (`operator_signin_and_record.md` §11) |
 | **D64.4** | ⛔ **AMENDED by D72 (2026-09-18) — elevation is OFF by default and the role alone decides.** Was: no standing destructive privilege; an `admin` holds the *right to elevate*, not the privilege | The mechanism is kept and tested, behind `OPERATOR_ELEVATION_REQUIRED`. The rank matrix is untouched. ⚠️ Revisit at the **first operator who is not an owner** — see `work_plan.md` §3 D72 |
 | **D64.5** | **Operators reach the commercial record only** | NG-1 and NG-2. Widening this is an owner decision |
 | **D64.6** | **Four-eyes and per-action step-up are deferred**, with the triggers written down | §9 |
+
+### 3a. D278 — a code by mail, then a passkey (2026-12-28)
+
+<!-- ste-tier: strict -->
+
+**Who decided.** Ishaan decided D278 for the Aroh console on 2026-12-28. Vijay
+decided it for the Metorite console on 2026-12-29 (answer a2d462ac, task
+7027). Each console keeps the rules of the table above until its own flip.
+
+**The cause.** The mail of `dewin.in` is on Microsoft 365. A Google account
+on a `dewin.in` address is not a Workspace account. Its ID token has
+`email_verified` true and no `hd` claim. So check 1 of §4.1 refuses each
+person of the Aroh staff, and it always will. D70.3 predicted this case.
+
+**The proof.** A walk on the Aroh test stack on 2026-12-28 gave two 403 answers
+in `directory` mode. Case 1 of the walk passed only in `registry` mode.
+
+Ishaan, chat, 2026-12-28:
+
+```text
+yes, build the email code and passkey sign-in let's build everything that's
+required for this. Same on Metorite and Aroh.
+```
+
+He also said two more things. The operator console has no Google sign-in. No
+rule limits the staff to one mail domain: an admin can add a person with any
+address.
+
+| The clause | It said | With D278 on a box |
+|---|---|---|
+| **D64.2** | Three checks admit a person: the directory, the mail domain and the staff row | The staff row is the gate. The Console reads no directory claim and no mail domain |
+| **D70.1** | Supabase Auth with the Google Workspace provider proves the person | The Console proves the person: a code by mail for the set-up, then a passkey |
+| **D70.3** | The `hd` claim is necessary | No Google token arrives, so the Console reads no `hd`. The reason of D70.3 stands |
+| **D71.3** | A mail code admits a person when 3 conditions hold | A code by mail admits nobody. It opens only the set-up of the first passkey |
+| **D71.4** | `allowed_methods` pins a person to a method | The Console does not read the column. Each person uses a passkey |
+
+**What stands.** D71.1 and D71.2: the mode on such a box is `registry`. D71.5:
+only `OPERATOR_BOOTSTRAP_EMAIL` starts an empty staff list. D71.6 and D277:
+the boundary is who writes a staff row. D64.3 to D64.6 and D72 do not change.
+
+**The answer to D70.2.** D70.2 refused a mail code because control of a
+mailbox became staff access. With D278, a mailbox alone admits nobody who has
+a passkey. A code works only in the set-up window that an admin opens.
+
+**One setting.** `OPERATOR_PASSKEY_SIGNIN` turns it on, and the default is
+off. A box that nobody changes keeps §4.1, §4.1a and §4.1b as they are.
+
+**Where the rest lives.** `operator_passkey_signin.md` owns the flows, the
+routes, the tables, the limits, the threats and the slices OPC-PK-1 to
+OPC-PK-4. `work_plan.md` §3 holds the decision record.
 
 ---
 
 ## 4. The identity model
 
 ### 4.1 The three checks
+
+⛔ **D278, 2026-12-28.** On a box with `OPERATOR_PASSKEY_SIGNIN` on, checks 1
+and 2 do not run, and check 3 stays. §3a holds the amendment.
 
 An operator is admitted when all three pass. Any one that fails refuses the
 sign-in, and the console says which class of refusal it was without naming which
@@ -426,6 +507,9 @@ does not name.
 
 **Board:** task 4242 (AROH-5), epic 4236. AROH-0 point 4 chose plain Google
 OpenID Connect, not Identity Platform. **Ships dark.**
+
+⛔ **D278, 2026-12-28.** This token source cannot admit the Aroh staff (§3a).
+Slice OPC-PK-3a of `operator_passkey_signin.md` removes it. Do not turn it on.
 
 **The setting.** `OPERATOR_TOKEN_SOURCE` picks where the sign-in token comes
 from. It has two values:
@@ -497,6 +581,9 @@ check the flow.
 
 ⛔ **The owner took this on 2026-09-02, and it reverses part of D70.2.**
 Read §4.1 first. This section states only what changes.
+
+⛔ **D278, 2026-12-28 (§3a).** With passkey sign-in on, the mode is `registry`.
+The mail code of D71.3 and the pin of D71.4 are not read on such a box.
 
 **Why the directory check had to become optional.** The owner assigns
 operators Gmail and outside addresses. `hathilabs.com` describes some staff
@@ -632,7 +719,10 @@ and it reads `apps/services/customer_console/.env`. The Next app reads its own.
 | **`OPERATOR_SIGNIN_PROVIDER`** | ✅ | ✅ | `operators.signin_provider` · `identity.ts::signinProvider` |
 | `OPERATOR_SUPABASE_URL` | ✅ | ✅ | `operator_signin` · `login/page.tsx` |
 | **`OPERATOR_SUPABASE_ANON_KEY`** | ✅ | ✅ **BOTH since CP-12j** | `operator_signin` · `lib/otp.ts::emailCodeConfig` |
-| `OPERATOR_GOOGLE_HD` | ✅ | — | `operators.staff_directory_id` |
+| `OPERATOR_GOOGLE_HD` | ✅ | ✅ a hint only | `operators.staff_directory_id` · `lib/googleSignin.ts` |
+| **`OPERATOR_TOKEN_SOURCE`** | ✅ | ✅ **BOTH** | `operator_signin.token_source` · `lib/googleSignin.ts` |
+| **`OPERATOR_GOOGLE_CLIENT_ID`** | ✅ | ✅ **BOTH** | `operator_google` · `lib/googleSignin.ts` |
+| `OPERATOR_GOOGLE_CLIENT_SECRET` | — | ✅ | `lib/googleSignin.ts` |
 | `OPERATOR_STAFF_DOMAINS` | ✅ | — | `operators` |
 | `OPERATOR_BOOTSTRAP_EMAIL` | ✅ | — | `operators` |
 | `OPERATOR_CONSOLE_ORIGIN` | — | ✅ | `login/page.tsx` |
@@ -655,7 +745,9 @@ unset value prints "Sign-in is not configured on this deployment" in place of
 the button. So the Next app needs THREE values before the flag flip. H-56 step
 1 named none of them until 2026-09-01.
 
-Fence: none. This is a deployment fact, and no test can see the box.
+Fence: none for the box. This is a deployment fact, and no test can see the box.
+For the Aroh templates and the Hostinger examples, the fence is
+`tests/unit/test_aroh_operator_signin_settings.py` (OPC-ID-1).
 `HANDOFF.md` H-54 carries the owner's copy of the table, and §10 G2 names the
 gate.
 
@@ -774,6 +866,10 @@ point of the log. A control that only the powerful can read is not a control.
 
 ### 6.2 The first operator
 
+⛔ **D278, 2026-12-28 (§3a).** With passkey sign-in on, the first admin proves
+the address with a code by mail and then sets up a passkey. The one-time rule
+below stands.
+
 The `operator` table starts empty, and an empty table admits nobody. The Console
 reads `OPERATOR_BOOTSTRAP_EMAIL` **only when the table holds zero rows**, and
 inserts that one email as an `admin`.
@@ -879,8 +975,10 @@ Console's ladder is not the tenant ladder, so `gen_tenant_migration.py` does not
 scan it. Say this in the pull request body. A reviewer who does not know it will
 correctly challenge it.
 
-**`control_audit` gains no column.** The `actor` column becomes the operator's
-email instead of the literal `operator`. That shape is already in use: `main.py`
+**`control_audit` gains no second actor column.** OPC-ID-3 (task 6971) adds
+`actor_kind`, `target_kind` and `target_id`: `operator_signin_and_record.md` §4.1.
+
+The `actor` column becomes the operator's email instead of the literal `operator`. That shape is already in use: `main.py`
 records an email in `actor` under the deployment-key scheme, and CP-2g's purge
 scrubber already rewrites email-shaped actors. **Reuse both. Do not add a
 second actor column.**
@@ -1233,6 +1331,11 @@ Any one of these, and the recommendation above is no longer enough:
 | **DEF-6** | **Tamper-evident audit storage**, off-box and append-only | The first external audit. Today `control_audit` sits in the same database an admin can reach |
 | **DEF-7** | **Mailing the break-glass alert to `OPERATOR_ALERT_EMAIL`** | ⚠️ **CP-12e logs a WARNING instead, deliberately.** The Resend seam lives in the GATEWAY (`routes/email_otp.py`), and reaching across a service boundary for one message would put a second email seam inside the Console. The log line is the durable record and the thing an alert rule fires on. The trigger is **log alerting existing at all** — until something watches the Console's logs, mail from the Console would be the only alerting we have, which is worse than one place to look |
 
+**DEF-7 after D278 (2026-12-28).** OPC-PK-1a of `operator_passkey_signin.md` adds
+the mail seam of the Console plane, `operator_mail.py`. It sends the sign-in
+code only. The alert of DEF-7 still stays in the log. Both owners decided
+D278: Ishaan for Aroh, and Vijay for Metorite on 2026-12-29.
+
 ---
 
 ## 10. Owner-gate register
@@ -1261,6 +1364,7 @@ uv run pytest tests/unit/test_operator_session.py -q
 uv run pytest tests/unit/test_operator_roles.py -q
 uv run pytest tests/unit/test_operator_admin.py -q
 uv run pytest tests/unit/test_operator_elevation.py -q
+uv run pytest tests/unit/test_operator_breakglass.py -q
 uv run pytest tests/unit/test_operator_activity.py -q
 uv run pytest tests/unit/test_operator_signin.py -q
 uv run pytest tests/unit/test_operator_google_token.py -q   # AROH-5, no database

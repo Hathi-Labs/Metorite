@@ -238,12 +238,10 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
     record and no chat. Pure. ⚠️ Run it in a thread."""
     held, new = _stored_levels(was), with_levels(after, _stored_levels(now))
     old = with_levels(live, held)
-    olds, gave = [old], [old]
+    olds = [old]
     for m in installed:
         if (reads := as_installed(old, m)) not in olds:
             olds.append(reads)
-        # Another app reads the exports of the installed version, by the same door (task 6927).
-        gave.append(reads and {**reads, "exports": m.get("exports")})
     revealed = sorted({row for o in olds for row in raw_opened(o, new)[0]})
     lowered = raw_opened(old, new)[1]
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
@@ -251,7 +249,7 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
                      "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
-                     **app_exports.newly_open(gave, new, history)},
+                     **app_exports.newly_open(old, installed, new, history)},
             "more_roles": [list(row) for row in sorted({r for o in olds for r in raw_more_roles(o, new)})],
             "closed_objects": closed_objects(old, new), "labels": labels}
 
@@ -795,13 +793,19 @@ async def list_backups(package_id: str,
                        user: UserContext = Depends(handover_user)) -> dict[str, Any]:
     """The backups of an app of the caller, the newest first. ``can_restore`` says
     whether the restore is open for the org. A prepared version older than the live one
-    has no ``prepared_version``: a later publish took its place, so no press can publish it."""
+    has no ``prepared_version``: a later publish took its place, so no press can publish it.
+    S2b: ``used`` says that a migration used the backup, and ``staged`` counts the records that
+    an agent sent for it, so the Publish box of the page takes the backup that holds them."""
     pid = _package_id(package_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
         live = await store.live_version(db, pid) or 0
-    return {"backups": [_waits(b, live) for b in rows],
+        staged = await data_migrate.staged_counts(db, [b.id for b in rows if b.used_at is None])
+    return {"live_version": live, "backups": [
+                {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, (0, 0))[0],
+                 "staged_removed": staged.get(b.id, (0, 0))[1]}
+                for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 
 

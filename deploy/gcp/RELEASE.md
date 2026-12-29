@@ -325,31 +325,48 @@ minutes. Post on the task 15 minutes before it.
 
 `AROH_SIGNIN_LANDING` in the conf file is the setting. The owner of Aroh
 approves the flip. Only a render reads the setting, so `configure` alone
-changes nothing on the box.
+changes nothing on the box until the next boot, which renders again.
+
+`AROH_SEAT_WAITING` goes with it (task 6956). It renders `SEAT_WAITING_ORGS`, so
+a member with no free seat sees the waiting card. `infra.sh` refuses the landing
+without it. The flip release must hold SGN-7, its
+migration 866 and both settings in its `render_env.sh` (tasks 6733 and 6956).
+
+⚠️ The live release BEFORE the flip must know both settings, or neither. Check
+`deploy/gcp/render_env.sh` at the live sha for `aroh-signin-landing` and
+`aroh-seat-waiting`. A release that knows only the first one renders the landing
+alone at a boot between `configure` and the switch, or after a rollback. If it
+knows only the first one, release this file's commit first, with both off.
 
 ⚠️ Write `AROH_CONF=gcp.prod.conf` in each command. Without it, the command
 acts on the test VM. Use a checkout of the newest main: `configure` writes the
 whole conf file and `startup.sh`, not one key.
+When the flip ships from a release branch, use the checkout of that branch until
+its conf pull request is on main. A `configure` from main writes both keys `off`
+until then.
 
 **Before `on`, each of these must hold:**
 
 1. The report ends with `CLEAN`, and its `BOX` line shows the right number of
    aliases: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh report signin_landing`.
-2. The Entra app sends `xms_edov`. One real token shows it. The report cannot
+2. The Entra app sends `xms_edov`. One real token shows it as the JSON value
+   `true`, with no quotes. The landing refuses `"1"`, `"true"` and `1`. The report cannot
    check this claim. Without it, the landing refuses each Microsoft sign-in.
 3. The last release printed `AROH-CC-KEY ... state=armed`.
 
 **On:**
 
-1. Set `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`, with a pull request. It
-   changes `test_no_box_has_it_on_yet` too.
+1. Set `AROH_SEAT_WAITING=on` and `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`,
+   with a pull request. `test_aroh_signin_landing_flag.py` and
+   `test_aroh_seat_waiting_setting.py` name the boxes that have them on.
 2. Write the metadata: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
-3. Release a NEW commit. A release of the live sha stops with
+3. Release a NEW commit at once, with no restart of the VM before it. If the
+   release is refused, do steps 3 and 4 of "Off" with the sha that serves. A release of the live sha stops with
    `state=unchanged` before the render, so it does not change the flag. Keep
    the sha of its `AROH-SWITCH from=` line: that folder has the flag off.
 4. Check that this release printed `AROH-CC-KEY ... state=armed`. If not, the
    render kept the landing off.
-5. Read `SIGNIN_LANDING_ENABLED` in the output of
+5. Read `SIGNIN_LANDING_ENABLED` and `SEAT_WAITING_ORGS` in the output of
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It shows the
    gateway side. After a sign-in, a `signin.landed` line proves both sides:
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh logs 30m acb-gateway`.
@@ -360,10 +377,14 @@ whole conf file and `startup.sh`, not one key.
    ⚠️ A second rollback goes back to the folder with the landing on. Do this
    only while the folder from before the flip is the one that a rollback takes.
 2. Read the new `AROH-LIVE` line. Its sha must be the sha from before the flip.
-3. Set `AROH_SIGNIN_LANDING=off` in `gcp.prod.conf`, and run
+3. Set `AROH_SIGNIN_LANDING=off` in `gcp.prod.conf`, set `AROH_SEAT_WAITING=off`
+   too, and run
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <sha of step 2>`.
    With the sha of the flip release, the next boot deploys that release again.
+   Do this at once: until then, a boot can turn the landing on again. The card
+   goes off too, because no sign-in clears its list with the landing off.
 4. Merge the `off` edit. Without it, the next `configure` writes `on` again.
+   Change the two tests of "On" step 1 in the same pull request, or pr-check fails.
 
 When a rollback does not fit, do step 3 with the live sha, merge the edit, and
 release a new commit. This is slower: it takes a backup and does a full build.
@@ -428,7 +449,7 @@ VM.
 | `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
 | `infra.sh report <name>` | One fixed read-only report of the live release: `signin_landing` (`project-docs/specs/signin_and_joining.md` §4.8). It prints counts for each org id, and no address. `ops_report.sh` drops each line of another form. Rows on serial port 2 (task 6733) |
 | `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
-| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
+| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Then the fixed list of Console settings in `ops_console_flags.py`, each with `on` or `off`. `OPERATOR_CUSTOMER_SCOPE` can also say `report` or `enforce`. It reads the env files, not the running services. Read-only, and it never prints a value (tasks 6366 and 7073) |
 
 ⚠️ **`restart` stops the unit for its start time.** A restart of `acb-gateway`
 ends the chat runs in flight, and api answers 502 for 10 to 25 s. Use a

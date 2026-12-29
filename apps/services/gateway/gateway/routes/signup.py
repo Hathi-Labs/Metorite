@@ -71,6 +71,7 @@ from acb_auth.console_resolve import (
 from acb_auth.offboard import organization_id_for_slug, purge_tenant_organization
 from acb_common import get_logger, get_settings
 from acb_common.provisioning import (
+    AlreadyProvisioned,
     OwnerBelongsElsewhere,
     SlugOwnedByAnother,
     mark_console_mirrored,
@@ -79,6 +80,11 @@ from acb_common.provisioning import (
 )
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from gateway.routes.signup_domain import (
+    claim_founder_domain,
+    offered_domain,
+    wants_claim,
+)
 
 _log = get_logger("gateway.signup")
 
@@ -128,7 +134,9 @@ INVALID_TEAM_SIZE = "InvalidTeamSize"
 #: R11: the tenant/identity claims a caller must not assert in the body. The
 #: owner is the SESSION email; the deployment is the Console key's own. Present
 #: is 400, never ignored — an ignored field is a caller who believes it worked.
-_FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label"})
+#: SGN-5: ``domain`` too. The server takes it from the session address, so the
+#: body holds the founder's choice only (``domain_join``, a boolean).
+_FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label", "domain"})
 
 #: The GST identification number's structure (customer_console.md CP-2c item 4).
 #: Optional, but validated when present so a typo is caught at signup rather
@@ -142,14 +150,13 @@ _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 #:   2026-09-15 (D123.3)**. An agent proposed fifty and the owner set ten, so
 #:   it is a decision and not a default. Do not re-argue it in code.
 #: * ``signup_default_core_seats`` (``SIGNUP_DEFAULT_CORE_SEATS``) is the Core
-#:   seats of a body that sends no team size. Metorite keeps ONE (D123.3). One
-#:   is the right FLOOR there: a solo founder buys nothing they do not need, so
-#:   the Metorite form asks instead of guessing.
+#:   seats of a body that sends no team size. It is **FIVE on both products**
+#:   (SGN-6: Q3 of ``signin_and_joining.md`` §6.2, which Vijay approved on
+#:   2026-12-27, task 6610). One seat was a dead end: the founder took the only
+#:   seat, and the first colleague they invited was refused at the cap.
 #:
-#: Aroh sets 250 and 25 (``deploy/gcp/env/app.env.template``, Ishaan's setting
-#: of 2026-12-15). Its form asks only for the company name, and one seat was a
-#: dead end there: the founder took the only seat, and the first colleague
-#: they invited was refused at the cap.
+#: Aroh sets only the max, to 250 (``deploy/gcp/env/app.env.template``). Its
+#: form asks only for the company name, so its body sends no team size.
 #:
 #: Every Core seat granted here is a free TRIAL seat on an unpaid organization,
 #: because the Console opens a 14-day trial in the same transaction. So the
@@ -317,8 +324,7 @@ def _team_size(
     Absent/blank ⇒ ``default``. Otherwise it must be a whole number in
     ``1..maximum``. Each that is not passed is the live gateway setting:
     ``signup_default_core_seats`` and ``signup_max_team_size`` (task 6341).
-    Metorite's defaults are 1 and 10 (D123.3), so a body that never learned
-    about this field keeps the old behaviour exactly.
+    Their defaults are 5 (SGN-6, on both products) and 10 (D123.3).
 
     ⚠️ **``bool`` is refused before ``int``, and that ordering is the whole
     reason this is not a one-liner.** ``isinstance(True, int)`` is True in
@@ -411,9 +417,9 @@ async def _mirror_to_console(
             email,
             gstin=gstin,
             billing_state=registered_state,
-            # The Core seats the new org is born with. Sent because the Console
-            # defaults to 1, which left the founder holding the only seat and
-            # every colleague they invited refused at the cap.
+            # The Core seats the new org is born with: the number the founder
+            # gave, or `signup_default_core_seats`. Always sent, so the count
+            # that this route stored is the count that the Console grants.
             core_seats=team_size,
         )
     except ConsoleProvisionSlugTaken:
@@ -449,6 +455,41 @@ async def _slug_has_a_tenant_org(slug: str) -> bool:
         return True
 
 
+def _claim_needs_proof(slug: str, choice: Any, existed: bool) -> bool:
+    """SGN-5: must step 1 prove that it makes the company? Only for a yes.
+
+    With *existed* the slug is taken, or its read failed. No proof is possible
+    then, and a line says that the founder's yes made no claim.
+    """
+    if not wants_claim(choice):
+        return False
+    if existed:
+        _log.info("signup.domain_claim_skipped", slug=slug,
+                  reason="no proof that the company is new")
+    return not existed
+
+
+async def _make_tenant_org(
+    slug: str, display_name: str | None, email: str, *, prove_new: bool
+) -> tuple[str, bool]:
+    """Step 1 of a sign-up: ``(organization id, this call made it)``.
+
+    The claim needs a proof that THIS request made the company. The read of the
+    slug before step 1 is no proof: two requests of one founder can both read
+    "free", and the slower one would then turn on a join that the owner had
+    turned off. So with *prove_new* the first try is ``create_only``, which
+    holds the lock of the slug. A slug that is taken then gets the call of
+    before, and the second value is ``False``.
+    """
+    if prove_new:
+        try:
+            return await provision_local_organization(
+                slug, display_name, owner_email=email, create_only=True), True
+        except AlreadyProvisioned:
+            _log.info("signup.domain_claim_skipped", slug=slug, reason="the company existed")
+    return await provision_local_organization(slug, display_name, owner_email=email), False
+
+
 async def _undo_tenant_org(slug: str, org_id: str, existed: bool) -> None:
     """Remove the tenant org that step 1 made, after a Console refusal.
 
@@ -474,6 +515,19 @@ async def _undo_tenant_org(slug: str, org_id: str, existed: bool) -> None:
         _log.info("signup.tenant_undone", slug=slug)
     except Exception as exc:
         _log.error("signup.tenant_undo_failed", slug=slug, error=str(exc)[:200])
+
+
+@router.get("/domain-offer")
+async def read_domain_offer(
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> dict[str, str | None]:
+    """The mail domain that the form offers its reader, or ``null`` (SGN-5).
+
+    ``null`` means that the form draws no line: a flag is off, or the address
+    is at a public mail service. It names the reader's own domain only, so it
+    says nothing about another company.
+    """
+    return {"domain": offered_domain(user.email if user else None)}
 
 
 @router.post("/provision")
@@ -515,7 +569,7 @@ async def provision_signup(
         return _bad_request(
             "InvalidBody",
             "the owner is the authenticated session and the deployment is the "
-            "box's own; a body email/org/deployment_label is refused (R11)",
+            "box's own; a body email/org/deployment_label/domain is refused (R11)",
         )
 
     slug = str(raw.get("slug") or "").strip()
@@ -585,8 +639,10 @@ async def provision_signup(
         # Migration 206's trigger writes the founder's directory row, inside
         # the statement that creates the `app_user` row. The id is bound for
         # the undo of task 6336 only: it proves that the org is this request's.
-        org_id = await provision_local_organization(
-            slug, display_name or None, owner_email=email
+        org_id, made_new = await _make_tenant_org(
+            slug, display_name or None, email,
+            # SGN-5: the founder asked for the claim of their mail domain.
+            prove_new=_claim_needs_proof(slug, raw.get("domain_join"), existed),
         )
     except OwnerBelongsElsewhere:
         # The rare TOCTOU race pre-flight 0a normally catches. Re-read
@@ -637,8 +693,8 @@ async def provision_signup(
     # leaving it out made this repair undo itself. Step 0a's `AlreadyMember`
     # blocks every resubmit once step 1 has committed, so the CP-2e reconciler is
     # the ONLY route back from a failed step 2 — and it rebuilds the Console call
-    # from these columns alone. Without the count it re-drove with none, the
-    # Console applied its default of 1, and `grant_seats` runs once only.
+    # from these columns alone. With no count it cannot know what the founder
+    # asked, and `grant_seats` runs once only.
     await persist_org_billing_profile(
         slug,
         gstin=gstin or None,
@@ -666,6 +722,11 @@ async def provision_signup(
     # (`console_mirrored_at IS NULL` in the WHERE), so a miss only leaves the org
     # for a later idempotent-on-slug pass — it can never double-mirror.
     await mark_console_mirrored(slug)
+
+    # ── Step 3 · the founder's mail domain (SGN-5) ───────────────────────────
+    # Last, and only for a company that THIS request made. It never raises, so
+    # a claim that fails neither undoes nor refuses the sign-up.
+    await claim_founder_domain(org_id, slug, email, made_new=made_new)
 
     # Owner on both planes; the flow works dark (the tenant `app_user` admits
     # sign-in while the resolve flag is OFF).

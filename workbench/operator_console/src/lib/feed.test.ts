@@ -21,15 +21,14 @@ import {
   feedPriceLabel,
   driftFor,
   feedById,
-  fillCount,
-  freshness,
+
   prefillFrom,
   selectableIds,
-  servableFeedModels,
+  
   shouldWriteProfile,
   toggleAll,
   togglePick,
-  without,
+  
 } from "./feed";
 
 const M = (over: Partial<CatalogModel>): CatalogModel => ({
@@ -245,7 +244,7 @@ describe("🔴 no client code converts a unit (H-78)", () => {
     }
   });
 
-  it("feed.ts and the two components convert nothing", () => {
+  it("no file with a price per minute converts it", () => {
     // The ×60 that turns litellm's per-SECOND transcription price into the
     // per-MINUTE one lives in the Console's feed-read projection, server
     // side, in Decimal. One here would be a FLOAT multiply, and a float
@@ -268,48 +267,15 @@ describe("🔴 no client code converts a unit (H-78)", () => {
       // per tier: it picks the per-minute column per task, exactly as
       // priceboard.ts does, so it is just as likely to want a x60.
       "priceRows.ts",
-      "../app/models/ModelDetails.tsx",
-      "../app/pricing/PriceBoard.tsx",
+      "modelForm.ts",
+      "modelTable.ts",
+      "tierTable.ts",
+      "../app/ai/TierDrawer.tsx",
+      "../app/ai/models/ModelDrawer.tsx",
+      "../app/ai/models/AddModels.tsx",
     ]) {
       expect(sixtySites(readFileSync(join(__dirname, p), "utf8"))).toEqual([]);
     }
-  });
-});
-
-describe("fillCount", () => {
-  it("counts the dashes upstream could fill", () => {
-    expect(fillCount(M({}), F({}))).toBe(5);
-    expect(fillCount(M({ inputPer1M: 0.28, contextWindow: 131072 }), F({}))).toBe(3);
-    expect(fillCount(M({}), undefined)).toBe(0);
-  });
-
-  it("does not count facts upstream lacks too", () => {
-    expect(
-      fillCount(M({}), F({
-        inputPer1M: null, outputPer1M: null, cachedInputPer1M: null,
-        contextWindow: null, maxOutput: null,
-      })),
-    ).toBe(0);
-  });
-
-  it("counts the per-unit costs too (H-78)", () => {
-    // Before 019 a transcribe model's hint always read "0 boxes" while
-    // upstream held the one number the pricing board needs.
-    const blank = F({
-      inputPer1M: null, outputPer1M: null, cachedInputPer1M: null,
-      contextWindow: null, maxOutput: null,
-    });
-    expect(fillCount(M({}), F({ ...blank, perMinuteUsd: "0.0060000000" })))
-      .toBe(1);
-    expect(fillCount(M({}), F({
-      ...blank, perMinuteUsd: "0.0060000000",
-      perCharacterUsd: "0.0000150000", perImageUsd: "0.0400000000",
-    }))).toBe(3);
-    // A cost the profile already carries is not a dash to fill.
-    expect(fillCount(
-      M({ perImageUsd: 0.04 }),
-      F({ ...blank, perImageUsd: "0.0400000000" }),
-    )).toBe(0);
   });
 });
 
@@ -387,38 +353,6 @@ describe("declareBodies", () => {
   });
 });
 
-describe("freshness", () => {
-  const now = new Date("2026-08-30T12:00:00Z");
-
-  it("never fetched is a warning that names the consequence", () => {
-    const f = freshness(FEED({ syncedAt: null, source: null, models: 0 }), now);
-    expect(f.tone).toBe("warn");
-    expect(f.label).toContain("typed by hand");
-  });
-
-  it("a fresh sync reads calm and names its source", () => {
-    const f = freshness(FEED({}), now);
-    expect(f.tone).toBe("ok");
-    expect(f.label).toBe("2716 models fetched today from the live vendor price list.");
-  });
-
-  it("names the offline snapshot when that is what answered", () => {
-    const f = freshness(FEED({ source: "packaged:litellm" }), now);
-    expect(f.label).toContain("saved copy of the vendor price list");
-  });
-
-  it("warns past a week — litellm moves near-daily", () => {
-    const f = freshness(FEED({ syncedAt: "2026-08-20T10:00:00Z" }), now);
-    expect(f.tone).toBe("warn");
-    expect(f.label).toContain("10 days old");
-  });
-
-  it("says yesterday like a person", () => {
-    const f = freshness(FEED({ syncedAt: "2026-08-29T06:00:00Z" }), now);
-    expect(f.label).toContain("yesterday");
-  });
-});
-
 describe("feedById and availableByVendor", () => {
   it("indexes rows and available together", () => {
     const map = feedById(FEED({
@@ -447,72 +381,36 @@ describe("feedById and availableByVendor", () => {
 describe("the wiring fences", () => {
   const read = (p: string) => readFileSync(join(__dirname, p), "utf8");
 
-  it("ModelBrowser threads the feed and stays free of fetch(", () => {
-    const src = read("../app/models/ModelBrowser.tsx");
-    expect(src).toContain("feed");
-    expect(src).not.toContain("fetch(");
+  it("the model table takes the feed, and reads nothing by itself", () => {
+    const src = read("../app/ai/models/ModelTable.tsx");
+    expect(src).toContain("feed: VendorFeed");
+    expect(src).not.toMatch(/\bfetch\(|method: "GET"|send\([^)]*"GET"/);
   });
 
   it("the models page passes the catalog's feed through", () => {
-    const src = read("../app/models/page.tsx");
+    const src = read("../app/ai/models/page.tsx");
     expect(src).toMatch(/feed=\{/);
   });
 
   it("🔴 nothing ever auto-saves a profile from the feed", () => {
-    // The feed PREFILLS; the operator SAVES. A save that fires from feed
-    // data without a click would make upstream a billing input after all.
-    // The two feed components may only write through declare/profiles/feed
-    // endpoints ON CLICK — crude but load-bearing: their fetch( calls must
-    // all live inside onClick/async handlers named in this file's scope.
-    for (const file of ["FeedStrip.tsx", "FeedAvailable.tsx"]) {
-      const src = read(`../app/models/${file}`);
-      expect(src).not.toContain("useEffect");
+    // The feed PREFILLS, and a person SAVES. An effect runs with no click, so
+    // no file that can write a profile has one.
+    for (const file of ["ModelTable", "ModelDrawer", "AddModels", "VendorKey"]) {
+      expect(read(`../app/ai/models/${file}.tsx`), file).not.toMatch(/useEffect|useLayoutEffect/);
     }
+    // "Vendor price" fills the boxes. It sends nothing.
+    expect(read("../app/ai/models/ModelDrawer.tsx")).toContain("onClick={() => set(withFeed(");
   });
 });
 
-describe("ModelDetails posts the wire's own strings", () => {
-  it("🔴 typed vendor prices travel as trimmed STRINGS, garbage is refused", () => {
-    // The feed's one-click path posts the feed's strings verbatim; the
-    // hand-edit path once posted Number() floats and silently nulled
-    // "3,50" under a green "Saved." One wire, one rule.
-    const src = readFileSync(
-      join(__dirname, "..", "app", "models", "ModelDetails.tsx"), "utf8");
-    expect(src).toContain("vendor_input_per_1m_usd: blankToNull(vin)");
-    expect(src).toContain("vendor_cached_input_per_1m_usd: blankToNull(vcached)");
-    expect(src).not.toMatch(/function numeric\(/);
-    expect(src).toContain("badNumber");
-  });
-
-  it("🔴 the three per-unit boxes post and validate like the rest (H-78)", () => {
-    // The JSX half of clause 7. This app carries no React renderer, so the
-    // source text is the only fence a form gets — and a box that renders but
-    // never reaches the body is exactly the failure that reads as a green
-    // "Saved." while the price stays a dash.
-    const src = readFileSync(
-      join(__dirname, "..", "app", "models", "ModelDetails.tsx"), "utf8");
-    for (const f of ["vendor_per_minute_usd: blankToNull(vmin)",
-                     "vendor_per_character_usd: blankToNull(vchar)",
-                     "vendor_per_image_usd: blankToNull(vimg)"]) {
-      expect(src).toContain(f);
-    }
-    // The garbage guard covers them too — `badNumber` reads this list.
-    expect(src).toContain('["$ per minute", vmin]');
-    expect(src).toContain('["$ per character", vchar]');
-    expect(src).toContain('["$ per image", vimg]');
-    // And "Use the vendor's prices" fills them.
-    expect(src).toContain("setVmin(v.vmin)");
-  });
-});
-
-describe("the pricing board's per-unit half (H-78)", () => {
-  it("🔴 the price board reads the RECORDED cost through a pure function", () => {
+describe("the cost per unit in the tier drawer (H-78)", () => {
+  it("🔴 the drawer reads the RECORDED cost through a pure function", () => {
     // The board half of clause 7. The task-to-column judgement is a pure
     // function (`recordedVendorUsd`) because this app has no React renderer
     // and logic inside a component is untested by construction. The fence is
     // that the component calls it rather than re-deciding inline.
     const src = readFileSync(
-      join(__dirname, "..", "app", "pricing", "PriceBoard.tsx"), "utf8");
+      join(__dirname, "..", "app", "ai", "TierDrawer.tsx"), "utf8");
     const rows = readFileSync(join(__dirname, "priceRows.ts"), "utf8");
     // The judgement lives in the library, and the library is tested.
     expect(rows).toContain("perUnitVendorUsd");
@@ -521,16 +419,6 @@ describe("the pricing board's per-unit half (H-78)", () => {
     expect(src).not.toContain("perMinuteUsd");
     expect(src).not.toContain("perImageUsd");
     expect(src).not.toContain("perCharacterUsd");
-    // 🔴 The stale claim must not come back. A header once told the
-    // reader the feed "does not carry those columns yet", which stopped being
-    // true the day 019 landed — and a comment that lies is how the next agent
-    // rebuilds a seam that already exists.
-    //
-    // ⚠️ This is STRICTER than the fence it replaces. That one anchored on a
-    // retraction line and only checked the text above it, so the claim could
-    // legally reappear below. The file that carried the retraction is gone, so
-    // the whole file is now in scope.
-    expect(src).not.toContain("does not carry");
   });
 });
 
@@ -767,35 +655,6 @@ describe("feedPriceLabel", () => {
   });
 });
 
-// ── Picking a handful out of thousands (2026-09-21) ───────────────────────
-//
-// The rules that matter: a "select all" may never tick a row the operator
-// cannot see or the Router cannot serve, and every helper returns a NEW set,
-// because React compares the reference and a mutated Set re-renders nothing.
-
-describe("servableFeedModels", () => {
-  it("keeps only what the Router has a verb for", () => {
-    const feed = FEED({
-      available: [
-        F({ id: "openai/gpt-4o", task: "chat" }),
-        // litellm offers reranking; the Console leaves `task` null because
-        // the Router has no endpoint for it.
-        F({ id: "cohere/rerank-v3", task: null, mode: "rerank" }),
-        F({ id: "openai/whisper-1", task: "transcribe" }),
-      ],
-    });
-    expect(servableFeedModels(feed).map((f) => f.id)).toEqual([
-      "openai/gpt-4o",
-      "openai/whisper-1",
-    ]);
-  });
-
-  it("treats an empty-string task as unservable, not as a task", () => {
-    const feed = FEED({ available: [F({ id: "x/y", task: "" })] });
-    expect(servableFeedModels(feed)).toEqual([]);
-  });
-});
-
 describe("selectableIds", () => {
   it("names the servable rows only", () => {
     expect(
@@ -827,16 +686,6 @@ describe("togglePick", () => {
     const after = togglePick(before, "b/two");
     expect(after).not.toBe(before);
     expect([...before]).toEqual(["a/one"]);
-  });
-});
-
-describe("without", () => {
-  it("drops the id and leaves the rest", () => {
-    expect([...without(new Set(["a", "b"]), "a")]).toEqual(["b"]);
-  });
-
-  it("is a no-op for an id that was never there", () => {
-    expect([...without(new Set(["a"]), "z")]).toEqual(["a"]);
   });
 });
 

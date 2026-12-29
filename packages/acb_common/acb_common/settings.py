@@ -1246,22 +1246,29 @@ class Settings(FlagRegistry):
 
     # ── The sign-up rules of a deployment (task 6341) ─────────────────────────
     #
-    # Three settings, one per rule. Metorite keeps every default: D123.3 (a cap
-    # of ten, and one seat when the body sends no team size) and D33.4a (the
-    # registered state is required, and a GSTIN is checked). Aroh sets all
-    # three in `deploy/gcp/env/app.env.template`: 250, 25 and true. Its form
-    # asks only for the company name (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
+    # Three settings, one per rule. The seats are one number on both products:
+    # five (Q3 of `signin_and_joining.md` §6.2, which Vijay approved on
+    # 2026-12-27, task 6610). Metorite keeps the other two defaults: D123.3 (a
+    # cap of ten) and D33.4a (the registered state is required, and a GSTIN is
+    # checked). Aroh sets those two in `deploy/gcp/env/app.env.template`: 250
+    # and true. Its form asks only for the company name
+    # (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
     #
     # The upper bound on a team size that a signup may ask for. The `le` is the
     # signup route's TEAM_SIZE_CEILING (250), and
     # `tests/unit/test_signup_provision_route.py` pins the two together.
     signup_max_team_size: int = Field(default=10, ge=1, le=250)
 
-    # The Core seats a signup gets when the body sends no team size. A 0, a
-    # negative or a value over the ceiling fails at start, never at a
+    # The Core seats a signup gets when the body sends no team size: FIVE, on
+    # both products (SGN-6, Q3). No env template sets it, so the two products
+    # read this one number. It equals the default of the Console
+    # (`ProvisionRequest.core_seats`) and the first value of both sign-up forms.
+    # A 0, a negative or a value over the ceiling fails at start, never at a
     # customer's sign-up. `_signup_seats_fit` refuses a value over
-    # `signup_max_team_size` at start too.
-    signup_default_core_seats: int = Field(default=1, ge=1, le=250)
+    # `signup_max_team_size` at start too. So a box that sets
+    # `SIGNUP_MAX_TEAM_SIZE` under 5 must set this one too, or it does not start.
+    # Fence: `tests/unit/test_aroh_self_signup.py`.
+    signup_default_core_seats: int = Field(default=5, ge=1, le=250)
 
     # True: a blank registered state provisions, as NULL. False (the default,
     # D33.4a): a blank state is a 400 `MissingState`. A GSTIN that is sent is
@@ -1276,6 +1283,31 @@ class Settings(FlagRegistry):
     # (`signin_and_joining.md` §4.1, reading A1). A flip on a live box is
     # OWNER-GATE, after the report of §4.8 (`scripts/signin_landing_report.py`).
     signin_landing_enabled: str = ""
+
+    # ── The founder's mail domain at sign-up (SGN-5, task 6618) ───────────────
+    #
+    # `SIGNUP_DOMAIN_CLAIM_ENABLED`. Only the exact "true" arms it. On, the new
+    # company form shows "People with an @acmelabs.com address can join", with
+    # the switch on, and the sign-up claims the domain of the session address
+    # (`signin_and_joining.md` §3.1). Only the GATEWAY reads it, and the form
+    # asks `GET /signup/domain-offer`, so the two sides cannot disagree.
+    # A change needs a restart of the gateway.
+    #
+    # ⚠️ Turn it on LAST. The line promises a join. So `signin_landing_enabled`
+    # is on, SGN-4 is live, and `DOMAIN_JOIN_ORGS` is `*`. The code checks the
+    # two flags, because no list of ids can hold a company that does not exist
+    # yet. It cannot check SGN-4, nor that a colleague finds a free seat or the
+    # waiting card (SGN-6, SGN-7: §7 of the spec). A flip on a live box is OWNER-GATE
+    # (`enforcement-flip`). The one reader is `gateway.routes.signup_domain`.
+    signup_domain_claim_enabled: str = ""
+
+    # ── A member who comes back (task 7084) ───────────────────────────────────
+    #
+    # With the exact "true", `PATCH /admin/members/{email}` also sends a person
+    # who was removed or suspended, and is active or invited again, to the
+    # Console, as an invitation does. Turn it on before
+    # CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS of the Console. The flip is OWNER-GATE.
+    member_return_mirror_enabled: str = ""
 
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #

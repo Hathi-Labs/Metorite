@@ -132,6 +132,17 @@ async def _old_load_rules(db: Any, account_id: str) -> list[dict[str, Any]]:
     return rules._sort_rules_canonical(out)
 
 
+def _old_keys(got: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*got* without the keys that task 7002 added. A plain rule holds the empty
+    value in each."""
+    new = ("one_time", "expires_at", "armed_at", "used_at")
+    out = []
+    for r in got:
+        assert not any(r[k] for k in new)
+        out.append({k: v for k, v in r.items() if k not in new})
+    return out
+
+
 _OLD_UNREAD_SQL = """SELECT COUNT(*) FROM email_messages
                      WHERE account_id = :account_id AND is_read = false"""
 
@@ -249,7 +260,7 @@ async def test_load_rules_equals_the_old_code() -> None:
     new_db, old_db = _five_rules(), _five_rules()
     new = await rules._load_rules(new_db, ACCOUNT)
     old = await _old_load_rules(old_db, ACCOUNT)
-    assert new == old
+    assert _old_keys(new) == old
     assert len(old_db.statements) == 6, "the reference is not the old N+1 shape"
     by_name = {r["name"]: r for r in new}
     assert [a["label"] for a in by_name["Needs Reply"]["actions"]] == [
@@ -540,7 +551,7 @@ class TestLoadRulesOnARealDatabase:
                 read = (await db.execute(
                     text(rules._ACCOUNT_ACTIONS_SQL), {"aid": mine})).fetchall()
             assert len(rec.statements) == 2, [s for s, _ in rec.statements]
-            assert new == old
+            assert _old_keys(new) == old
             # The actions read stays on the account: 8 + 1 + 2 + 3 rows,
             # not the 28 of both mailboxes.
             assert len(read) == 14

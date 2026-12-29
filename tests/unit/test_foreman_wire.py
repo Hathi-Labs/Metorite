@@ -86,6 +86,25 @@ def test_an_unknown_key_is_refused(key: str) -> None:
             foreman_sync.ForemanSyncIn.model_validate(bad)
 
 
+@pytest.mark.parametrize("value", ["2.1.326", "999999.999999.999999", "unknown"])
+def test_a_cli_may_say_that_it_needs_an_update(value: str) -> None:
+    """CLI-4a (§20.8)."""
+    got = foreman_sync.ForemanSyncIn.model_validate(
+        _with(agents=[{"agent": "claude", "version": "2.1.300", "needs_update": value}]))
+    assert len(value) <= agent_oauth.FOREMAN_VERSION_MAX
+    assert foreman_sync._agent(got.agents[0]) == {
+        "agent": "claude", "version": "2.1.300", "signed_in": "unknown", "proof": "untested",
+        "needs_update": value}
+
+
+@pytest.mark.parametrize("sent", [{}, {"needs_update": None}])
+def test_with_no_needs_update_the_stored_item_is_as_before(sent: dict[str, Any]) -> None:
+    """CLI-4a: the key stays out, and a null of another key stays in."""
+    got = foreman_sync.ForemanSyncIn.model_validate(_with(agents=[{"agent": "claude", **sent}]))
+    assert foreman_sync._agent(got.agents[0]) == {
+        "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested"}
+
+
 @pytest.mark.parametrize("over", [
     {"instance": "0123456789ABCDEF"}, {"instance": "0" * 15}, {"instance": "0" * 16 + "\n"},
     {"machine": "0" * 31}, {"machine": "g" * 32},
@@ -93,6 +112,10 @@ def test_an_unknown_key_is_refused(key: str) -> None:
     {"agents": [{"agent": f"a{n}"} for n in range(9)]},
     {"agents": [{"agent": "Claude Code"}]}, {"agents": [{"agent": "a", "signed_in": True}]},
     {"agents": [{"agent": "a", "proof": "sure"}]},
+    *({"agents": [{"agent": "claude", "needs_update": bad}]} for bad in (
+        "", "2.1", "2.1.326.1", "v2.1.326", "2.1.x", "Unknown", "soon", " 2.1.326",
+        "2.1.326\n", "2.1.\u202e326", "unknown\x00", "\u0662.1.326", "1234567.0.0",
+        "2.1." + "9" * 20, 2, True, ["2.1.326"])),
     {"folders": [{"label": "a", "project_id": str(uuid.uuid4())}] * 33},
     {"folders": [{"label": "/home/vj", "project_id": str(uuid.uuid4())}]},
     {"folders": [{"label": "C:\\work", "project_id": str(uuid.uuid4())}]},

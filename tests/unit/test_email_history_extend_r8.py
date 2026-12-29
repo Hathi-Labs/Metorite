@@ -653,8 +653,8 @@ async def test_a_removal_and_a_stop_before_the_first_batch_keep_a_start(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """HIST-4 and task 6934: nobody knows what a mailbox with no start holds, so
     its point is the day of the extend. A removal keeps the run, and a Stop
-    then names that day and never NULL. With no Stop, the run reads from that
-    day down to the removal."""
+    then names the last sync before it (EM-T6i) and never NULL. With no Stop,
+    the run reads from that day down to the removal."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
     near = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
@@ -670,7 +670,7 @@ async def test_a_removal_and_a_stop_before_the_first_batch_keep_a_start(
         await _stop(m)
         row = _row(m)
         assert row.import_phase == "done"
-        assert row.import_since == row.window_chosen_at
+        assert row.import_since == row.import_reached_at == row.history_before
         await _sync(m, monkeypatch, _Mailbox({"old": _ago(170)}), deep=True)
         assert _stored(m) == {}, "the member stopped it"
 

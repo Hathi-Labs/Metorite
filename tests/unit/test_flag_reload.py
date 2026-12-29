@@ -392,6 +392,7 @@ _READERS = {
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
+    "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STT_LIFECYCLE_ORGS": ("gateway.routes.notes.stt_gate", "lifecycle_gate_on"),
     "STUDIO_APP_EXPORTS_ORGS": ("gateway.routes.studio.flags", "app_exports_allowed"),
@@ -441,6 +442,7 @@ _READERS = {
     "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "USAGE_PRESENCE_ORGS": ("gateway.usage_presence", "presence_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (

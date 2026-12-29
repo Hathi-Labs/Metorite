@@ -36,6 +36,10 @@ dependencies = [
     # Console from the workspace venv (uv sync at the root, then uv run), which
     # holds acb-common already. This line declares the edge.
     "acb-common",
+    # Checks each answer of a passkey (py_webauthn, OPC-PK-2a-i, task 7029). Only
+    # operator_passkey.py imports it, and the server has no cryptography of its own
+    # for a passkey. Read the changes of a new major version before you take it.
+    "webauthn>=3.1.0,<4",
 ]
 
 [build-system]

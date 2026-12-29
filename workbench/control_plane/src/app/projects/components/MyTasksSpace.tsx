@@ -232,7 +232,7 @@ export function MyTasksChips({
   onChip: (next: MyTasksChip) => void;
 }) {
   return (
-    <div className="border-b border-border px-3 py-1.5 glass:px-4 glass:py-2" data-my-tasks-chips="">
+    <div className="border-b border-border glass:border-(color:--frame-line) px-3 py-1.5 glass:px-4 glass:py-2" data-my-tasks-chips="">
       <ScrollStrip label="My tasks lists" className="gap-1" revealKey={chip}>
         {MY_TASKS_CHIPS.map((entry) => {
           const count = chipCount(summary, entry.id);

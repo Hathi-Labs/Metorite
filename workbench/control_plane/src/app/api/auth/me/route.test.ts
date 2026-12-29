@@ -8,7 +8,7 @@
 //
 // Mutation: change the 503 branch back to `NO_ACCESS, { status: 200 }`, and
 // the first test fails.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/gateway", () => ({
   GATEWAY_URL: "http://gw.test",
@@ -75,5 +75,31 @@ describe("/api/auth/me under a gateway that cannot reach the directory", () => {
     const res = await GET();
     expect(res.status).toBe(200);
     expect(((await res.json()) as { features: string[] }).features).toEqual(["projects"]);
+  });
+});
+
+// Task 6959: the server adds the display setting, read at request time.
+describe("/api/auth/me and TRIAL_NOTICE_HIDDEN", () => {
+  const body = { email: "a@example.com", organization: { registry_status: "trial" } };
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([undefined, "", "false", "1", "TRUE"])("adds nothing for %j", async (value) => {
+    vi.stubEnv("TRIAL_NOTICE_HIDDEN", value);
+    stubGateway(200, body);
+    const { GET } = await import("./route");
+    expect(await (await GET()).json()).toEqual(body);
+  });
+
+  it("adds the setting for true, and keeps the state of the company", async () => {
+    vi.stubEnv("TRIAL_NOTICE_HIDDEN", "true");
+    stubGateway(200, body);
+    const { GET } = await import("./route");
+    expect(await (await GET()).json()).toEqual({ ...body, trial_notice_hidden: true });
   });
 });

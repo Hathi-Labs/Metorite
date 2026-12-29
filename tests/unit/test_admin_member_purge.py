@@ -530,6 +530,11 @@ async def test_the_response_says_what_happened_table_by_table(
         "team_chat_readers": 1,
         # FO-77: the fake holds no matched phone of the member.
         "team_chat_matches": 0,
+        # SGN-7: the fake holds no waiting row of the member.
+        "seat_waiting": 0,
+        # USG-2: the fake holds no usage row of the member.
+        "usage_minutes": 0,
+        "usage_days": 0,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
@@ -2206,16 +2211,19 @@ ORG_DIR = REPO_ROOT / "workbench/control_plane/src/app/settings/organization"
 
 
 def _page() -> str:
-    return (ORG_DIR / "OrganizationAdmin.tsx").read_text(encoding="utf-8")
+    # Task 7049 (2026-12-29): the danger acts and their dialogs moved from the
+    # roster row to the Danger zone of the person page. The claims are the same.
+    return (ORG_DIR / "MemberDangerZone.tsx").read_text(encoding="utf-8")
 
 
 def _member_row() -> str:
-    body = _page().split("function MemberRow(", 1)
-    assert len(body) == 2, "the roster row is no longer its own component"
+    """The Danger zone component, where the control is."""
+    body = _page().split("export default function MemberDangerZone(", 1)
+    assert len(body) == 2, "the Danger zone is no longer its own component"
     return body[1].split("\nfunction ", 1)[0]
 
 
-def test_delete_permanently_is_not_offered_on_the_viewers_own_row() -> None:
+def test_delete_permanently_is_not_offered_on_the_viewers_own_page() -> None:
     """Reuses `rowActions`, like Suspend and Remove — the gateway refuses
     anyway, and a button whose only outcome is a 409 is worse than none.
 
@@ -2230,12 +2238,12 @@ def test_delete_permanently_is_not_offered_on_the_viewers_own_row() -> None:
         "Delete permanently is not rendered behind `{actions.canPurge && (` — "
         "merely mentioning the flag first does not gate anything"
     )
-    assert "onPurge(member)" in row
-    assert row.count("onPurge(member)") == 1, (
-        "a second, ungated call site further down the row"
+    assert row.count('setAsking("purge")') == 1, (
+        "a second, ungated call site further down the section"
     )
-    # The row opens the dialog; it never issues the DELETE itself.
-    assert "fetch(" not in row
+    # The button opens the dialog. Only the dialog's confirm sends the DELETE.
+    assert row.count("await purgeMember()") == 1
+    assert "await purgeMember()" in row.split("<PurgeDialog", 1)[1]
 
 
 def test_every_purge_count_has_a_label() -> None:
@@ -2319,8 +2327,8 @@ def test_the_purge_call_reads_the_counts_back_and_surfaces_refusals() -> None:
     """The gateway returns counts; throwing them away would make the response
     unauditable at exactly the place a human is looking.
 
-    And the N6a rule: no early return on a refusal — the row on screen is the
-    stale thing, so `load()` runs on every response.
+    And the N6a rule: a refusal reads the person again, because what is on
+    screen is the stale thing. `act` owns that for each danger act.
     """
     page = _page()
     body = page.split("const purgeMember = async (", 1)
@@ -2329,15 +2337,15 @@ def test_the_purge_call_reads_the_counts_back_and_surfaces_refusals() -> None:
 
     assert "/purge" in body, "the hard-delete route is not the one being called"
     assert 'method: "DELETE"' in body
-    assert "setError(body.detail" in body, (
+    assert "await act(" in body, (
+        "the purge does not go through the sender that shows a refusal"
+    )
+    assert "onDeleted(summarisePurge(" in body, "the counts never reach the screen"
+    sender = page.split("const act = async (", 1)[1].split("\n  };", 1)[0]
+    assert "await onChanged();" in sender
+    assert "onError(body?.detail ?? failed)" in sender, (
         "the gateway's refusal is swallowed, so a 409 looks like nothing "
         "happening"
-    )
-    assert "setNotice(" in body, "the counts never reach the screen"
-    assert "await load();" in body
-    assert "return;" not in body, (
-        "purgeMember returns early on a refusal, leaving the stale row on "
-        "screen"
     )
 
 

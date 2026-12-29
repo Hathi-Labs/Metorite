@@ -146,8 +146,8 @@ class FlagRegistry(BaseSettings):
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
-    # `agent_sessions`, `stop_agent`, `stopped_agents` and `restart_agents` work in
-    # the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
+    # `agent_sessions`, `stop_agent`, `stopped_agents`, `restart_agents` and
+    # `restart_silent_agent` work in the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
     # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
@@ -422,7 +422,8 @@ class FlagRegistry(BaseSettings):
     # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
     # organization ids whose reconnect of Zoho Books takes the organization
     # of the row with no pick sheet and keeps the grant of the row
-    # (`api_connections.md` §2.11), in the grammar of `crm_orgs`, or `*`.
+    # (`api_connections.md` §2.11), and whose chat gives an admin the link to
+    # connect again (FLOW-5, `integrations_console.md` §3.11.5), in the grammar of `crm_orgs`, or `*`.
     # Default empty means NO organization: each consent works as before. The
     # routes also need `api_connections_orgs`. The one reader is
     # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
@@ -3237,6 +3238,23 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_seamless_tools.py.
     seamless_tools_orgs: str = ""
 
+    # ── Sign-in: a person with no free seat waits (WS-SGN SGN-7, task 6620,
+    #    signin_and_joining.md §3.2 and §4.5) ───────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, a sign-in with no free seat gives
+    # the code `seat-waiting`, the person reads the waiting card, and the
+    # gateway writes one row that the admins of the org read. Off, that person
+    # reads `AccessDenied` as before, and no row is written.
+    #
+    # It acts on the landing path only, so it does nothing alone. Turn it on
+    # with `SIGNIN_LANDING_ENABLED`, or before it. The one reader is `acb_auth.seat_waiting.seat_waiting_allowed`,
+    # and only the gateway reads it. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). 🔴 OWNER-ONLY on a box: it changes what a real
+    # person reads at sign-in. Read the report of §4.8 before the first flip.
+    # Fence: tests/unit/test_seat_waiting_r8.py.
+    seat_waiting_orgs: str = ""
+
     # `semantic_model_orgs` (WS-SEM SEM-7, task 3737, 2026-11-18) lists the
     # organization ids whose CRM plan takes the semantic kinds `measure`,
     # `join` and `query`, in the grammar of `crm_orgs`. Default empty means
@@ -4056,6 +4074,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── Aroh Usage: which modules a member uses (USG-2, task 7035,
+    #    operator_usage_analytics.md §5.1 and §8) ────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, the app shell records the module
+    # on the screen once a minute (`usage_minute`), and one job for each hour
+    # writes the daily totals (`usage_day`). The capture and the job both need
+    # JOB_QUEUE, because no prune runs without it. The rows hold ids, counts and keys of a closed list, and no tenant text. Off,
+    # no statement runs, and `POST /usage/presence` answers `{"on": false}`.
+    # The retention runs with the flag on and off. The one reader is
+    # `gateway.usage_presence.presence_allowed`, and only the gateway reads it.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). 🔴 OWNER-ONLY on a
+    # box: it records named people, so the notice of §9 comes first. Task 7039
+    # is the dated flip task.
+    # Fences: tests/unit/test_usage_presence.py, tests/unit/test_usage_totals_r8.py.
+    usage_presence_orgs: str = ""
+
     # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
     #
     # A DENY list: the organization ids whose `tools` target is off, or `*`
@@ -4364,6 +4399,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
+    seat_waiting_orgs
     setup_chat_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
@@ -4386,6 +4422,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    usage_presence_orgs
     user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs

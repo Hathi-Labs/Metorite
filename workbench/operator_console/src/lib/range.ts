@@ -23,6 +23,9 @@ export type UsageRange = {
   days: number;
   /** The words a page prints: "last 30 days", "1 Aug – 31 Aug 2026". */
   label: string;
+  /** `?older=1`: count the records from before each customer's start date too
+   *  (OPC-8). Off by default. */
+  older?: boolean;
   /** Set when a custom range in the URL could not be used, and why. */
   error: string | null;
 };
@@ -53,6 +56,11 @@ export function todayIst(now: Date): string {
 
 const toUtcDate = (iso: string): Date => new Date(`${iso}T00:00:00Z`);
 const isoOf = (d: Date): string => d.toISOString().slice(0, 10);
+/** A real calendar day. "2026-12-00" and "2026-02-30" have the shape of one. */
+const isDay = (iso: string): boolean => {
+  const d = toUtcDate(iso);
+  return ISO.test(iso) && !Number.isNaN(d.getTime()) && isoOf(d) === iso;
+};
 const spanDays = (from: string, to: string): number =>
   Math.round((toUtcDate(to).getTime() - toUtcDate(from).getTime()) / 86_400_000) + 1;
 
@@ -82,10 +90,15 @@ function fixed(key: RangeKey, from: string, to: string): UsageRange {
 
 /** The range a page's URL asks for. An unusable custom range falls back to
  *  the last 30 days and says why, rather than guessing what was meant. */
-export function rangeFrom(
-  params: { range?: string | string[]; from?: string | string[]; to?: string | string[] },
-  now: Date,
-): UsageRange {
+export function rangeFrom(params: RangeParams, now: Date): UsageRange {
+  const older = (Array.isArray(params.older) ? params.older[0] : params.older) === "1";
+  const range = periodFrom(params, now);
+  return older ? { ...range, older } : range;
+}
+
+type RangeParams = Partial<Record<"range" | "from" | "to" | "older", string | string[]>>;
+
+function periodFrom(params: RangeParams, now: Date): UsageRange {
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
   const key = one(params.range);
   const today = todayIst(now);
@@ -100,7 +113,7 @@ export function rangeFrom(
   if (key === "custom") {
     const from = one(params.from);
     const to = one(params.to) || today;
-    if (!ISO.test(from) || !ISO.test(to)) {
+    if (!isDay(from) || !isDay(to)) {
       return rolling("30d", "Choose both dates to see a custom range.");
     }
     if (to < from) return rolling("30d", "The end date is before the start date.");
@@ -114,9 +127,24 @@ export function rangeFrom(
 
 /** The query string the Console takes for this range. */
 export function consoleQuery(r: UsageRange): string {
-  return r.from && r.to
-    ? `from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`
-    : `days=${r.days}`;
+  const period =
+    r.from && r.to ? `from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}` : `days=${r.days}`;
+  return r.older ? `${period}&older=true` : period;
+}
+
+/** The period in the parameters of a page link, with `older` when it is on. */
+export function rangeKeep(r: UsageRange): Record<string, string> {
+  return {
+    ...(r.key === "custom" ? { from: r.from ?? "", to: r.to ?? "" } : {}),
+    ...(r.older ? { older: "1" } : {}),
+  };
+}
+
+/** The window of the same length that ends the day before this one starts. */
+export function rangeBefore(r: UsageRange, now: Date): { from: string; to: string; days: number } {
+  const start = toUtcDate(r.from ?? todayIst(now)).getTime() - (r.from ? 0 : (r.days - 1) * 86_400_000);
+  const day = (n: number) => isoOf(new Date(start - n * 86_400_000));
+  return { from: day(r.days), to: day(1), days: r.days };
 }
 
 /** A page link for a preset, keeping any other parameters (such as a tab). */
