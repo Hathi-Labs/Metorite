@@ -41,9 +41,10 @@ HOST = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 #: reviewer found. The other blocks are of SGN-5b, checked on 2026-12-29:
 #: relays, private and member mail, Fastmail, India, the world, and the big brands.
 #:
-#: The last block is a sweep over 14 brands. It is each ``<brand>.<country>`` whose
-#: mail server is in a domain that the brand owns, such as ``mx00.gmx.net``. ⚠️ A
-#: mail server below the host itself proves nothing: ``gmx.com.bo`` sells pipes.
+#: The last block is a sweep over 14 brands. Each host here is a
+#: ``<brand>.<country>`` with its mail server in a domain that the brand owns, such
+#: as ``mx00.gmx.net``. ⚠️ A mail server below the host itself proves nothing:
+#: ``gmx.com.bo`` sells pipes. ``mail.com.ru`` stays out: it can be a customer.
 #:
 #: ⚠️ A host is here when strangers can hold an address there, also when the
 #: provider uses it for its staff. A leak costs more than a refused switch.

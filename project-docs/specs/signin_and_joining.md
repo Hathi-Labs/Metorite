@@ -39,6 +39,9 @@ in Settings. The tests are `tests/unit/test_signup_domain_r8.py` (R8),
 `tests/unit/test_signup_domain_route.py`, `cp/app/signup/domainJoin.test.tsx`
 and `cp/e2e/signup-domain.spec.ts`.
 
+SGN-5b (task 7232) makes the list of public mail domains wider, and it has no
+flag. An operator reads the claims that exist before the flip of SGN-5 (§3.7).
+
 **SGN-6 (task 6619) is ACTIVE and built, 2026-12-27.** Vijay approved it on
 2026-12-27 with 3A (Q3): 5 seats on both products. Ishaan chose 3A for Aroh on
 2026-12-23. SGN-6 has no flag, so each release that holds it gives 5 seats to a
