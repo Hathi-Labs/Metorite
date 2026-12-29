@@ -1722,20 +1722,26 @@ def test_nobody_resets_the_own_passkeys(client, eng, mail) -> None:
     assert _records(eng, "operator.passkey_reset") == []
 
 
+#: The text of the shared type `Reason` (task of PR 5337).
+NO_RECORD_KEEPS_IT = "a text here holds a sign that no record can keep"
+
+
 @pytest.mark.parametrize(("body", "status", "detail"), [
     ({"reason": "  "}, 400, "give a reason"), ({"reason": None}, 400, "give a reason"),
     ({"reason": ""}, 400, "give a reason"), ({"other": 1}, 400, "give a reason"),
     ({"reason": "x" * 501}, 422, "the request is not valid"),
     ({"reason": 5}, 422, "the request is not valid"),
-    ({"reason": "a\x00b"}, 422, "the request is not valid"),
+    ({"reason": "a\x00b"}, 422, NO_RECORD_KEEPS_IT),
 ])
 def test_a_reset_needs_a_reason(client, eng, mail, body, status, detail) -> None:
     admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
     assert _said(_reset(client, admin, person, **body)) == (status, {"detail": detail})
     assert _open_rows(eng, person)["operator_passkey"] == 1
     path = f"/operators/{person.id}/passkeys/reset"
-    for raw in ("", "[]", '{"reason": "\\ud800"}', '{"reason": "x"}'.ljust(16_385)):
+    for raw in ("", "[]", '{"reason": "x"}'.ljust(16_385)):
         assert _said(_post(client, path, raw, **admin.header)) == NOT_VALID, raw[:20]
+    lone = _post(client, path, '{"reason": "\\ud800"}', **admin.header)
+    assert _said(lone) == (422, {"detail": NO_RECORD_KEEPS_IT})
     assert _said(client.post(path, headers=admin.header)) == NOT_VALID, "no body at all"
     assert client.get("/operators", headers=person.header).status_code == 200
 

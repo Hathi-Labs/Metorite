@@ -2838,14 +2838,6 @@ def remove_my_passkey(passkey_id: uuid.UUID, staff: Operator) -> dict[str, Any]:
 class PasskeyResetRequest(BaseModel):
     reason: Reason = None
 
-    @field_validator("reason")
-    @classmethod
-    def _can_be_stored(cls, value: str | None) -> str | None:
-        # The database takes no NUL and no lone surrogate.
-        if value and re.search("[\x00\ud800-\udfff]", value):
-            raise ValueError("this is not text")
-        return value
-
 
 def reset_passkeys(
     operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator
