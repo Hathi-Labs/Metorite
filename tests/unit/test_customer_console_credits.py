@@ -710,7 +710,7 @@ class TestTheUnbilledFleetRead:
         )
         # WS-50 slice 7 added the optional range bounds. Still no limit.
         # OPC-ID-9b added the customers of one staff person. That is no limit either.
-        assert set(params) == {"conn", "days", "start", "end", "held_by"}
+        assert set(params) == {"conn", "days", "start", "end", "held_by", "older"}
 
     def test_it_counts_organizations_AND_calls(self):
         """One customer with 400 leaks is a broken integration. 400 customers

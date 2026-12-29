@@ -41,6 +41,7 @@ _NAMES_A_CUSTOMER = re.compile(
 GLOBAL_WITH_A_SLUG = {
     ("POST", "/orgs/provision"): "it makes the customer, so no customer exists yet",
     ("PATCH", "/operators/{operator_id}/scope"): "only a super admin, who holds all customers",
+    ("POST", "/orgs/clean-start"): "an act for the whole fleet, with a list of customers",
 }
 
 #: Limited routes that two credentials open, so ``_scoped_operator`` is not their
@@ -174,7 +175,7 @@ def test_each_customer_row_takes_a_name_and_reaches_the_scope():
 PLAIN_DATA = frozenset({
     "action", "actor", "amount_paise", "api_base", "app", "confirm", "credits", "days",
     "display_name", "enabled", "end", "expires_at", "export_window_days", "form", "kind",
-    "label", "limit", "max_redemptions", "mode", "name", "note", "percent_bp", "plan_slug",
+    "label", "limit", "max_redemptions", "mode", "name", "note", "older", "percent_bp", "plan_slug",
     "price_paid_inr", "provider", "reason", "seat_tier", "seats", "secret", "source", "start",
     "step", "target", "term_months",
     "actor_email", "email", "member_email", "new_owner_email",

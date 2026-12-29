@@ -64,8 +64,9 @@ from collections.abc import (
     Callable,
     Collection,
     Coroutine,
+    Iterator,
 )
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -115,6 +116,7 @@ from customer_console import (
     apps,
     catalog,
     catalog_health,
+    clean_start,
     deployment_keys,
     feed,
     key_check,
@@ -134,6 +136,7 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    usage_days,
     vertex_identity,
 )
 from customer_console import router as router_mod
@@ -408,6 +411,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     sweeper = asyncio.create_task(_hold_sweeper())
     # Always on too. With no scheduled downgrade it reads one empty table.
     tiers = asyncio.create_task(_tier_change_sweeper())
+    # Always on, also with the Usage flag off. A named row lives 13 months.
+    named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
     try:
         yield
@@ -416,6 +421,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         sweeper.cancel()
         tiers.cancel()
+        named_use.cancel()
         watch.cancel()
 
 
@@ -622,6 +628,29 @@ class LifecycleRequest(BaseModel):
     #: le: ten years. Uncapped, a huge value passed pydantic and 500ed
     #: on `interval out of range` — bounds belong at the door.
     export_window_days: int = Field(default=30, ge=1, le=3650)
+
+
+class CleanStartRequest(BaseModel):
+    """The clean start of a list of customers (OPC-8, spec §3a).
+
+    ``dry_run`` is true by default, so a caller that forgets it changes nothing.
+    """
+
+    #: The approved list. Never "all": a person names each customer.
+    org_slugs: list[str] = Field(min_length=1, max_length=200)
+    #: The name of this run. The same name changes no customer twice.
+    run: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,59}$")
+    credits: Decimal = Field(default=Decimal(5000), ge=0, le=100_000, decimal_places=4)
+    #: The last day of the trial, in India. That whole day is in the trial.
+    trial_ends_on: date
+    #: The usage pages count from 00:00 in India of this day.
+    counts_from: date
+    reason: Reason = None
+    #: Suspended customers get AI back, so they need their own tick.
+    include_suspended: bool = False
+    #: Customers with a captured online payment lose the plan that they paid for.
+    include_paid: bool = False
+    dry_run: bool = True
 
 
 class OrgPurgeRequest(BaseModel):
@@ -1288,6 +1317,8 @@ class OrgSummaryView(BaseModel):
     live_keys: int = 0
     export_until: str | None
     credit_balance: str
+    #: The usage pages count from here (migration 052). None: from the beginning.
+    counts_from: str | None = None
     mrr_paise: int
     seats: list[SeatPlanView]
 
@@ -1308,6 +1339,8 @@ class OrgListView(BaseModel):
 
     organizations: list[OrgSummaryView]
     scope: AssignedNote = None
+    #: Whether this Console serves the clean start (OPC-8), so a screen shows it.
+    clean_start: bool = False
 
 
 class UsageRequest(BaseModel):
@@ -1729,7 +1762,7 @@ def _refused_customer(request: Request) -> tuple[str | None, dict[str, bool]]:
         return None, {}
     if "customer" in looked:
         return looked["customer"], {}
-    # These two read a slug with no `_find_org`, so nobody can promise it for them.
+    # These take a slug outside the check of the person, so nobody can promise it for them.
     template = (request.method, operator_breakglass.route_template(request))
     return None, {} if template in operator_roles.GLOBAL_WITH_A_SLUG else {"no_name_read": True}
 
@@ -1848,6 +1881,33 @@ def _starter_credits() -> Decimal:
 
 #: A ceiling far above any sane gift and below the ledger column's limit.
 STARTER_CREDITS_MAX = Decimal("1000000")
+
+
+#: The furthest fixed trial end that a setting may name. A typo such as 2072
+#: must not give a new company a trial of 45 years.
+TRIAL_FIXED_MAX_DAYS = 730
+
+
+def _fixed_trial_end(now: datetime) -> datetime | None:
+    """The fixed trial end of a NEW organization, or None for the normal length.
+
+    `CUSTOMER_CONSOLE_TRIAL_ENDS_ON` is a date such as 2027-03-31 (task 7055).
+    The trial holds that whole day in India, as the clean start does. When the
+    day is over, the normal length applies again with no act by anybody. Blank
+    is the default. A value that is not a date, or that is more than two years
+    away, also gives the normal length, and a log line names it.
+    """
+    raw = os.environ.get("CUSTOMER_CONSOLE_TRIAL_ENDS_ON", "").strip()
+    if not raw:
+        return None
+    try:
+        end = clean_start.trial_end(date.fromisoformat(raw))
+        if end > now + timedelta(days=TRIAL_FIXED_MAX_DAYS):
+            raise ValueError(raw)
+    except (ValueError, OverflowError):
+        _log.warning("console.trial_ends_on_ignored value=%r", raw)
+        return None
+    return end if end > now else None
 
 
 def _starter_daily_cap() -> int:
@@ -7311,12 +7371,14 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 """
                 INSERT INTO org_subscription (organization_id, status,
                                               trial_ends_at)
-                VALUES (:org, 'trial', now() + interval '14 days')
+                VALUES (:org, 'trial',
+                        COALESCE(CAST(:fixed_end AS timestamptz),
+                                 now() + interval '14 days'))
                 ON CONFLICT (organization_id) DO NOTHING
                 RETURNING organization_id
                 """
             ),
-            {"org": org_id},
+            {"org": org_id, "fixed_end": _fixed_trial_end(datetime.now(UTC))},
         ).first()
 
         # 🔴 **Starter credits for every NEW organization** (owner decision,
@@ -7532,6 +7594,119 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     }
 
 
+#: Opens the clean start. Default OFF. Each Console that sells to paying
+#: customers keeps it off.
+_CLEAN_START_ENV = "OPERATOR_CLEAN_START"
+#: A year with a wrong digit is a slip, so the act refuses it.
+_CLEAN_START_MAX_DAYS = 730
+
+
+def _clean_start_on() -> bool:
+    return os.environ.get(_CLEAN_START_ENV, "").strip().lower() in _TRUTHY
+
+
+class CleanStartSide(BaseModel):
+    """One side of the table. Money as strings, as everywhere."""
+
+    status: str
+    subscription_status: str | None
+    trial_ends_at: str | None
+    provider: str | None
+    current_period_end: str | None
+    counts_from: str | None
+    balance: str
+    lots_left: str
+
+
+class CleanStartRow(BaseModel):
+    slug: str
+    #: would_change, changed, already_done, skipped or failed.
+    outcome: str
+    #: suspended, closed, paid_online, not_found or error. None when it changed.
+    why: str | None = None
+    before: CleanStartSide | None = None
+    after: CleanStartSide | None = None
+
+
+class CleanStartView(BaseModel):
+    run: str
+    dry_run: bool
+    rows: list[CleanStartRow]
+
+
+def _clean_start_side(side: dict[str, Any]) -> CleanStartSide:
+    dates = {"trial_ends_at", "current_period_end", "counts_from"}
+    money = {"balance", "lots_left"}
+    return CleanStartSide(
+        **{
+            k: _iso(v) if k in dates else str(v.quantize(CREDIT_QUANTUM)) if k in money else v
+            for k, v in side.items()
+        }
+    )
+
+
+@app.post("/orgs/clean-start")
+def clean_start_orgs(req: CleanStartRequest, staff: Operator) -> CleanStartView:
+    """Put each named customer on a free trial with a given balance (OPC-8).
+
+    The rules are in :mod:`customer_console.clean_start`. **One transaction for
+    each customer**, so a failure stops that customer only, and the answer
+    names it. No mail goes out.
+    """
+    if not _clean_start_on():
+        raise HTTPException(status_code=404, detail="clean_start_off")
+    reason = _typed_reason(req.reason)
+    if reason is None:
+        raise HTTPException(
+            status_code=400, detail="give a reason, for the record. Nothing was changed"
+        )
+    today = datetime.now(ZoneInfo(store.RANGE_TZ)).date()
+    if req.counts_from not in (today, today + timedelta(days=1)):
+        raise HTTPException(status_code=400, detail="the start date is today or tomorrow")
+    if not today < req.trial_ends_on <= today + timedelta(days=_CLEAN_START_MAX_DAYS):
+        raise HTTPException(
+            status_code=400, detail="the trial must end after today, and within two years"
+        )
+
+    rows: list[CleanStartRow] = []
+    # Once each, in the order of the list.
+    for slug in dict.fromkeys(req.org_slugs):
+        try:
+            with get_engine().begin() as conn:
+                found = _find_org(conn, slug, staff)
+                if found is None:
+                    rows.append(CleanStartRow(slug=slug, outcome="skipped", why="not_found"))
+                    continue
+                r = clean_start.clean_start(
+                    conn,
+                    org_id=found,
+                    run=req.run,
+                    credits=req.credits,
+                    trial_ends_on=req.trial_ends_on,
+                    counts_from=req.counts_from,
+                    reason=reason,
+                    include_suspended=req.include_suspended,
+                    include_paid=req.include_paid,
+                    dry_run=req.dry_run,
+                    actor=staff.audit_actor,
+                )
+            # After the commit, so a row never says "changed" for a lost write.
+            rows.append(
+                CleanStartRow(
+                    slug=slug,
+                    outcome=r["outcome"],
+                    why=r["why"],
+                    before=_clean_start_side(r["before"]),
+                    after=_clean_start_side(r["after"]),
+                )
+            )
+        except Exception:
+            # Rolled back. The next customer still gets its turn.
+            _log.exception("console.clean_start_failed slug=%s", slug)
+            rows.append(CleanStartRow(slug=slug, outcome="failed", why="error"))
+    return CleanStartView(run=req.run, dry_run=req.dry_run, rows=rows)
+
+
 #: What `/orgs/purge` deletes vs keeps vs scrubs, module-level so the receipt
 #: and the suite pin the SAME lists (the N8 `_PURGE_DELETES`/`_PURGE_KEEPS`
 #: idiom). Deleted = personal data (emails, identity links), live secrets,
@@ -7573,6 +7748,10 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
+    # Migration 051 (USG-3). The use of each person, and the days of the reports.
+    # The purge takes `usage_days.lock_use` first, so no push comes after it.
+    "usage_person_day",
+    "usage_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -7597,6 +7776,10 @@ _ORG_PURGE_KEEPS_TABLES: tuple[str, ...] = (
     "payment_order",
     "usage_event",
     "usage_rollup",
+    # Migration 051 (USG-3). Totals of the customer. They name nobody. They stay
+    # as long as the tombstone row, with no end date.
+    "usage_company_day",
+    "usage_company_active",
     "control_audit",
     "discount_code",
     "discount_redemption",
@@ -7611,6 +7794,8 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
+    "usage_company_day (totals of a day, no person)",
+    "usage_company_active (how many people were active, no person)",
     "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
@@ -7775,6 +7960,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                     "window), then mark deleted, then purge."
                 ),
             )
+        usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
         for table in _ORG_PURGE_DELETES:
             deleted[table] = conn.execute(
@@ -8563,6 +8749,7 @@ def list_organizations(staff: Operator) -> OrgListView:
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
                 credit_balance=str(r["credit_balance"]),
+                counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
                 # rather than raise inside a page that lists them all.
@@ -8571,7 +8758,8 @@ def list_organizations(staff: Operator) -> OrgListView:
             )
         )
 
-    return OrgListView(organizations=organizations, **_assigned_note(held_by))
+    return OrgListView(
+        organizations=organizations, clean_start=_clean_start_on(), **_assigned_note(held_by))
 
 
 _TERM_ROW = text(
@@ -10197,6 +10385,35 @@ async def _tier_change_sweeper() -> None:
         except Exception as exc:  # the loop outlives any single failure
             _log.warning("seats.tier_sweep_failed error=%s", type(exc).__name__)
         await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
+
+
+USAGE_DAYS_SWEEP_EVERY_SECONDS = 86_400
+
+
+def _sweep_usage_days_once() -> int:
+    """Delete each named usage row of more than 13 months, in small transactions,
+    and each usage row of a customer that is gone."""
+    with get_engine().begin() as conn:
+        gone = usage_days.sweep_orphans(conn)
+    while True:
+        with get_engine().begin() as conn:
+            batch = usage_days.sweep_batch(conn)
+        if not batch:
+            return gone
+        gone += batch
+
+
+async def _usage_days_sweeper() -> None:
+    """The 13 months of ``usage_person_day``, for all customers. It runs at the
+    start and then once a day. It asks no flag and needs no push (USG-3)."""
+    while True:
+        try:
+            gone = await asyncio.to_thread(_sweep_usage_days_once)
+            if gone:
+                _log.info("usage_days.swept rows=%s", gone)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("usage_days.sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(USAGE_DAYS_SWEEP_EVERY_SECONDS)
 
 
 @app.post("/registry/seats/release")
@@ -15849,17 +16066,22 @@ def admin_usage_by_org(
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> OrgUsageView:
     """Every organization's AI usage, with margin, runway and the silent flag.
 
     Credits and costs are **strings**. They are money, the ledger stores
     `NUMERIC(14,4)`, and `float` is the standard way to make a total disagree
     with the sum of its rows.
+
+    With ``older`` false, each customer counts from its start date (migration
+    052). ⚠️ The 7-day burn and "last seen" always read everything: they say how
+    fast the credits go now, and an alert depends on them.
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
         held_by = _held_by(conn, staff, "GET /admin/usage/orgs")
-        page = store.usage_by_org(conn, days=days, start=lo, end=hi, held_by=held_by)
+        page = store.usage_by_org(conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
         rows = page["rows"]
         balances = store.credit_balance_by_org(conn, held_by=held_by)
         # The burn window is its own read rather than a slice of the first —
@@ -15881,8 +16103,9 @@ def admin_usage_by_org(
         # 🔴 UNCAPPED, for the reason `last_seen_by_org` is. A leak bills zero
         # by definition, so the leaking organization sorts last and falls off
         # the page — the worse the leak, the more certainly it hides.
-        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi, held_by=held_by)
-        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, held_by=held_by)
+        unbilled = store.unbilled_fleet_total(
+            conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
+        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
         # The same row `/catalog/tiers` and the breakdown read.
         price = conn.execute(
             text(
@@ -15966,6 +16189,7 @@ def admin_usage_daily(
     org_slug: str | None = None,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> UsageSeriesView:
     """AI usage per day, for the platform or for one organization.
 
@@ -15980,7 +16204,7 @@ def admin_usage_daily(
         else:
             held_by = _held_by(conn, staff, "GET /admin/usage/daily")
         series = store.usage_daily(
-            conn, days=days, org_id=org_id, start=lo, end=hi, held_by=held_by
+            conn, days=days, org_id=org_id, start=lo, end=hi, held_by=held_by, older=older
         )
 
     return UsageSeriesView(
@@ -16650,6 +16874,7 @@ def admin_usage_breakdown(
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> OrgBreakdownView:
     """One customer's spend by app, by agent and by person, with OUR cost.
 
@@ -16672,6 +16897,10 @@ def admin_usage_breakdown(
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            # The later of the two starts. The reads below take one start.
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
         apps = store.usage_by_app(conn, org_id=org_id, days=days, start=lo, end=hi)
         members = store.usage_by_member(conn, org_id=org_id, days=days, start=lo, end=hi)
         cost_app = store.usage_cost_by(conn, org_id=org_id, by="app", days=days, start=lo, end=hi)
@@ -16779,6 +17008,9 @@ class AiPeopleView(BaseModel):
     #: The first full India day after the last day with no recorded proof. Tomorrow,
     #: when a call of today has none. None when each day is known.
     knownFrom: str | None
+    #: The start date of the customer (migration 052), an India day. None when it
+    #: has none, or when the reader asked for the older records too.
+    countsFrom: str | None
     days: list[AiPeopleDay]
     modules: list[AiPeopleModule]
 
@@ -16801,21 +17033,208 @@ def admin_usage_people(
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> AiPeopleView:
     """How many people of one customer started AI, for each day and module."""
     _usage_served()
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        use = store.ai_people(conn, org_id=_org_id(conn, org_slug, staff), days=days, start=lo, end=hi)
+        org_id = _org_id(conn, org_slug, staff)
+        use = store.ai_people(conn, org_id=org_id, days=days, start=lo, end=hi, older=older)
     return AiPeopleView(
         windowDays=days,
         people=use["people"],
         people7=use["people7"],
         people30=use["people30"],
         knownFrom=use["known_from"],
+        countsFrom=use["counts_from"],
         days=[AiPeopleDay(**d) for d in use["days"]],
         modules=[AiPeopleModule(**m) for m in use["modules"]],
     )
+
+
+# ── Aroh Usage, slice USG-3: the push of the box, and the read of it ────────
+#
+# Spec: `operator_usage_analytics.md` §5.3 and §5.4. `usage_days.py` holds the
+# bodies and each statement.
+#
+# 🔴 The key decides which customers a box may write. The body names one, and
+# `usage_days.placed_org` finds it only on the box of the key. An unknown slug and
+# a slug of another box give the SAME 404.
+#
+# Neither door writes `control_audit`: a box that sends on a timer is no event.
+
+
+class ActivePeople(BaseModel):
+    #: 1, 7 or 30. The window ends today.
+    days: int
+    #: None is "not known", and never 0.
+    people: int | None
+    #: The same count for the window before. None unless each day of both windows
+    #: is measured.
+    before: int | None
+
+
+class ActiveDay(BaseModel):
+    day: date
+    #: 0 is a measured day with nobody. None is a day with no report of the box.
+    people: int | None
+
+
+class ActiveModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``.
+    module: str
+    #: None when the period starts before the 13 months of the named rows.
+    people: int | None
+    #: An estimate, so the page says "about".
+    minutes: int
+    visits: int
+    #: The part of all minutes, 0 to 1. None when there are no minutes.
+    share: float | None
+
+
+class ActiveAct(BaseModel):
+    #: A key of ``usage_keys.ACT_KEYS``.
+    act: str
+    people: int | None
+    count: int
+
+
+class ActiveUseView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+
+    windowDays: int
+    #: ``never``: no day is measured. ``on``: the newest one is today or yesterday,
+    #: with a report in the last 26 hours. ``stopped``: each other case.
+    tracking: Literal["never", "on", "stopped"]
+    #: The first and the last day with a report of the box.
+    since: date | None
+    lastDay: date | None
+    #: The days of the period from ``since`` to today with no report.
+    unmeasuredDays: int | None
+    active: list[ActivePeople]
+    days: list[ActiveDay]
+    minutes: int | None
+    modules: list[ActiveModule]
+    acts: list[ActiveAct]
+
+
+@app.get("/admin/usage/active")
+def admin_usage_active(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
+) -> ActiveUseView:
+    """How the people of one customer used the platform, in counts. With ``older``
+    false it counts from the start date of the customer (migration 052)."""
+    _usage_served()
+    days, lo, _hi = _usage_window(days, start, end)
+    last = usage_days.today()
+    first = last - timedelta(days=days - 1)
+    if lo is not None:
+        first = lo.date()
+        last = first + timedelta(days=days - 1)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        use = usage_days.active_use(
+            conn, org_id=org_id, first=first, last=last,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
+                         unmeasuredDays=use.pop("unmeasured"), **use)
+
+
+def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
+    if caller is None:
+        raise HTTPException(status_code=403, detail="only a box may call this door")
+    return caller
+
+
+def _usage_body(model: type[BaseModel]) -> Any:
+    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
+    key makes the process read and parse nothing."""
+    async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
+        _box_only(caller)
+        return await usage_days.read_body(request, model)
+
+    return Depends(read)
+
+
+@contextmanager
+def _usage_door(
+    request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
+) -> Iterator[tuple[Any, str]]:
+    """The connection and the customer of one call of a box, in one transaction.
+
+    ⚠️ Each fault becomes a 503 with a word of ours. A database error holds the
+    parameters of the statement, so its text can hold an address. A call that waited
+    too long is a fault too, and nothing of it commits.
+    """
+    try:
+        with get_engine().begin() as conn:
+            usage_days.set_lock_wait(conn)
+            org_id = usage_days.placed_org(
+                conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
+            if org_id is None:
+                raise HTTPException(status_code=404, detail="no such organization")
+            yield conn, org_id
+            usage_days.check_deadline(request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _log.error("usage_days.door_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="the usage record failed") from None
+
+
+def usage_days_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageDaysRequest = _usage_body(usage_days.UsageDaysRequest),
+) -> dict[str, list[int]]:
+    """Replace the rows of each person for one India day. With no people it is the
+    report of a box that has nothing to send. The answer is the positions of the
+    people with no membership, and never an address. ``not_measured`` takes the mark
+    of a day away, after the Console refused a batch of it.
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
+    then keeps no mark, so it sends the same days again.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    age = (usage_days.today() - req.day).days
+    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        if req.not_measured:
+            usage_days.unmark(conn, org_id=org_id, day=req.day)
+            return {"dropped": []}
+        dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
+    return {"dropped": dropped}
+
+
+def usage_forget_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageForgetRequest = _usage_body(usage_days.UsageForgetRequest),
+) -> dict[str, bool]:
+    """Delete each named row of these people. ⚠️ It asks no flag, and it works while
+    the app of the customer is off: a person who is gone must go here too. The box
+    sends each forget twice."""
+    with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
+        usage_days.forget(conn, org_id=org_id, emails=req.emails)
+    return {"forgotten": True}
+
+
+# ``QuietRoute`` is not an argument of ``app.post``.
+for _path, _door in (
+    ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/forget", usage_forget_of_box),
+):
+    app.router.add_api_route(
+        _path, _door, methods=["POST"], route_class_override=usage_days.QuietRoute)
 
 
 @app.get("/my/tiers")

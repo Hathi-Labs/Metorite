@@ -119,6 +119,7 @@ LIMITED_CLASSES: frozenset[str] = frozenset({TOTAL, GLOBAL})
 #: Routes of the class ``global`` that still take the slug of a customer.
 GLOBAL_WITH_A_SLUG: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/orgs/provision"), ("PATCH", "/operators/{operator_id}/scope"),
+    ("POST", "/orgs/clean-start"),
 })
 
 
@@ -186,6 +187,9 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # USG-1: how many people of one customer used AI, in counts only. VIEWER,
     # because the breakdown above already shows the same rows by address.
     ("GET", "/admin/usage/people"): _R(VIEWER, CUSTOMER),
+    # USG-3: active people, modules and acts of one customer, in counts only. The
+    # two doors of the box beside it have no row, so each staff person gets 403.
+    ("GET", "/admin/usage/active"): _R(VIEWER, CUSTOMER),
     # USG-1: only if the Usage reads are on. It names no customer, so it is OPEN.
     ("GET", "/admin/usage/status"): _R(VIEWER, OPEN),
     # The own scope and the own customers of the caller, or one customer: in the
@@ -269,6 +273,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
 
     # ── The sharp edges. Admin, and CP-12e adds a window ────────────────────
     ("POST", "/orgs/lifecycle"): _R(ADMIN, CUSTOMER, elevated=True),
+    # Puts customers on a free trial with a given balance (OPC-8). It closes a
+    # paid period and gives AI away, so it ranks with the lifecycle. GLOBAL and not
+    # LIST: it is an act for the whole fleet, so an assigned person never gets it.
+    ("POST", "/orgs/clean-start"): _R(ADMIN, GLOBAL, elevated=True),
     ("POST", "/keys"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/keys/revoke"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/discounts"): _R(ADMIN, CUSTOMER, elevated=True),

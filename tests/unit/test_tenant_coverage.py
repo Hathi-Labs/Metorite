@@ -1288,6 +1288,21 @@ def test_the_seat_waiting_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["usage_minute", "usage_day"])
+def test_the_usage_tables_are_tenant_scoped(table: str) -> None:
+    """USG-2 (``operator_usage_analytics.md`` §5). A row names a member of one
+    organization and a module that they used. The table may not be exempt, and
+    the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_goal_record_table_is_tenant_scoped() -> None:
     """WS-WEB WEB-10 (``web_research.md`` §6). A goal record holds the
     objective of one member of one organization. The table may not be
