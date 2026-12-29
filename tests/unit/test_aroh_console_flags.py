@@ -91,6 +91,11 @@ def test_an_export_line_counts_only_for_the_operator_app(tmp_path: Path) -> None
     """systemd ignores it. Next loads .env.local itself and takes it."""
     r = _run(tmp_path, "export OPERATOR_USAGE=1\n", "export OPERATOR_IDENTITY_ENABLED=1\n")
     assert "OPERATOR_USAGE off" in r.stdout and "OPERATOR_IDENTITY_ENABLED on" in r.stdout
+    for plain, state in (("0", "off"), ("1", "on")):  # the plain line wins, in each order
+        other = "1" if plain == "0" else "0"
+        lines = [f"OPERATOR_IDENTITY_ENABLED={plain}\n", f"export OPERATOR_IDENTITY_ENABLED={other}\n"]
+        for text in ("".join(lines), "".join(reversed(lines))):
+            assert f"OPERATOR_IDENTITY_ENABLED {state}" in _run(tmp_path, "", text).stdout
 
 
 @pytest.mark.parametrize("missing", ["console", "operator"])

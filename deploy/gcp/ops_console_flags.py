@@ -68,21 +68,24 @@ def read(path: str, names: set[str], export: bool = False) -> dict[str, str]:
     """The listed names of one env file, as systemd EnvironmentFile reads them.
 
     systemd takes a space round the `=`, and it ignores an `export` line. Next
-    also loads .env.local itself, and it takes that line: export=True.
+    also loads .env.local itself, and it takes that line: export=True. A plain
+    line still wins, because Next keeps what systemd gave it.
     """
     found: dict[str, str] = {}
+    exported: dict[str, str] = {}
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             name, eq, value = line.strip().partition("=")
             name = name.strip()
+            into = found
             if export and name.startswith("export "):
-                name = name[7:].strip()
+                name, into = name[7:].strip(), exported
             if eq and name in names:
                 value = value.strip()
                 if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
                     value = value[1:-1]
-                found[name] = value.strip().lower()  # the last line wins
-    return found
+                into[name] = value.strip().lower()  # the last line wins
+    return {**exported, **found}
 
 
 def main() -> int:
