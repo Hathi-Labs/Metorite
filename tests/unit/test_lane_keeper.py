@@ -750,6 +750,7 @@ def test_civ_live_the_reset_time_comes_from_the_text_when_no_field_has_it(keeper
     [
         ("Jan 1, 2027, 2am (UTC)", (2027, 1, 1, 2, 0)),
         ("Jan 1, 2am (UTC)", (2027, 1, 1, 2, 0)),
+        ("Jan 1, 2am (utc)", (2027, 1, 1, 2, 0)),
         ("Dec 27, 12:30am (Asia/Kolkata)", (2026, 12, 26, 19, 0)),
         ("Dec 27, 2026, 12:30am (Asia/Kolkata)", (2026, 12, 26, 19, 0)),
         # 12:34 UTC is 18:04 in Kolkata, so 6pm there is tomorrow.
@@ -760,6 +761,7 @@ def test_civ_live_the_reset_time_comes_from_the_text_when_no_field_has_it(keeper
         ("Jan 1, 2027, 2am (America)", None),
         ("Jan 1, 2027, 2am (../../etc/passwd)", None),
         ("Feb 30, 2027, 2am (UTC)", None),
+        ("2:75pm (UTC)", None),
         ("Dec 1, 2026, 2am (UTC)", None),
         ("Jan 1, 2028, 2am (UTC)", None),
     ],

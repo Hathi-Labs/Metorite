@@ -263,7 +263,8 @@ file holds no raw address and no error text.
 
 `limit-waker.timer` runs `limit_waker.py` every 10 minutes (task 7208). It
 wakes each live session whose last answer is a usage limit, 2 minutes after the
-reset. It covers the sessions that `keeper-lanes.txt` does not list.
+reset. It also covers the sessions that `keeper-lanes.txt` does not list. It types
+the note with `~/lanes/wake_box.sh`, which is on the box only.
 
 - It reads the limit with `limit_of` of `lane_keeper.py`, so one parser exists.
   Keep both files in `~/.local/lib/metorite/`, from the same commit.
@@ -274,7 +275,9 @@ reset. It covers the sessions that `keeper-lanes.txt` does not list.
 - To see what it would do, run
   `python3 ~/.local/lib/metorite/limit_waker.py --dry`.
 
-Install it, or update it after a merge:
+Install it, or update it after a merge. ⚠️ This also replaces the installed
+keeper. First make sure that the box does not run a keeper from an open pull
+request: compare its SHA-256 with the file on `main`.
 
 ```bash
 cd ~/Metorite && git fetch -q origin main

@@ -363,11 +363,13 @@ def _reset_raw(rec: dict, text: str, base: float | None) -> float | None:
         return None
     # The message names the time zone of the machine, such as (Asia/Kolkata).
     try:
-        b = dt.datetime.fromtimestamp(base, ZoneInfo(m["tz"]))
+        b = dt.datetime.fromtimestamp(base, dt.UTC if m["tz"].upper() == "UTC" else ZoneInfo(m["tz"]))
     except (KeyError, ValueError, OSError):
         return None
     hour = int(m["h"]) % 12 + (12 if m["ap"].lower() == "pm" else 0)
     minute = int(m["m"] or 0)
+    if minute > 59:
+        return None
     if m["mon"]:
         # The nearest date at or after the record. "Nov 23" on a Nov 25 record
         # is Nov 23 of next year, and the 8-day cap then drops it.
