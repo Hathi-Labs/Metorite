@@ -155,7 +155,8 @@ def test_a_short_reply_to_a_question_of_the_assistant_counts() -> None:
 
 def test_a_books_turn_never_lowers_a_kind() -> None:
     for kind in tier_policy.KIND_TIERS:
-        chosen = tier_policy.choose("tier-balanced", tier_policy.books_kind(kind, "words"))
+        chosen = tier_policy.choose(default="tier-balanced", effort="auto",
+                                    kind=tier_policy.books_kind(kind, "words"))
         assert chosen.tier == "tier-powerful"
         assert tier_policy.books_kind(kind, "") == kind
     assert tier_policy.books_kind("chat", "words") == "analysis"

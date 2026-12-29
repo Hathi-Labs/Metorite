@@ -46,7 +46,7 @@ from tests.unit._native_maf_harness import (
     tool_turn,
 )
 from tests.unit.test_bc_tools import TRADING, _call, _ok, _server, fake  # noqa: F401
-from tests.unit.test_connector_link_injection import _member
+from tests.unit.test_connector_link_injection import _member, chat  # noqa: F401 - a fixture
 from tests.unit.test_connector_link_transport import (  # noqa: F401 - fixtures
     ORG,
     Program,
@@ -199,7 +199,7 @@ def test_the_guide_stands_in_the_brief_of_its_own_server(monkeypatch) -> None:
 
 @pytest.mark.parametrize(("kind", "want"), [
     ("business-central", "business-central"), ("tally", "tally"), ("", "tally")])
-async def test_a_real_link_attach_keeps_the_kind(lnk, monkeypatch, kind: str, want: str) -> None:  # noqa: F811
+async def test_a_real_link_attach_keeps_the_kind(chat, lnk, monkeypatch, kind: str, want: str) -> None:  # noqa: F811
     monkeypatch.setattr(get_settings(), "bc_connector_orgs", "*", raising=False)
     set_flag(monkeypatch, "*")
     _member(monkeypatch, "member@example.com")
