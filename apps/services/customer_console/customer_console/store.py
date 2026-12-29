@@ -5390,15 +5390,23 @@ def operator_session_insert(
     expires_at: datetime,
     ip: str | None = None,
     user_agent: str | None = None,
+    auth_method: str | None = None,
+    passkey_id: str | None = None,
 ) -> str:
-    """Store a freshly minted session. Only the HASH is passed here."""
+    """Store a freshly minted session. Only the HASH is passed here.
+
+    *auth_method* is ``passkey`` or ``setup``, and *passkey_id* names the passkey.
+    A session of the old route has neither, and
+    :func:`operator_sessions.verify` refuses it on a box with the passkey sign-in.
+    """
     row = conn.execute(
         text(
             """
             INSERT INTO operator_session
-                (operator_id, prefix, key_hash, expires_at, ip, user_agent)
+                (operator_id, prefix, key_hash, expires_at, ip, user_agent,
+                 auth_method, passkey_id)
             VALUES (CAST(:op AS UUID), :prefix, :hash, :expires,
-                    CAST(:ip AS INET), :ua)
+                    CAST(:ip AS INET), :ua, :method, CAST(:passkey AS UUID))
             RETURNING id
             """
         ),
@@ -5409,6 +5417,8 @@ def operator_session_insert(
             "expires": expires_at,
             "ip": ip,
             "ua": user_agent,
+            "method": auth_method,
+            "passkey": passkey_id,
         },
     ).first()
     assert row is not None
@@ -5428,7 +5438,7 @@ def operator_session_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] 
             text(
                 """
             SELECT s.id, s.operator_id, s.key_hash, s.expires_at,
-                   s.last_seen_at, s.revoked_at,
+                   s.last_seen_at, s.revoked_at, s.issued_at, s.auth_method,
                    o.email, o.role, o.status
               FROM operator_session s
               JOIN operator o ON o.id = s.operator_id
@@ -5501,6 +5511,15 @@ def operator_sessions_revoke_all(conn: Connection, operator_id: str) -> int:
 # ── Operator administration (CP-12d) ────────────────────────────────────────
 
 
+#: Did the person of the row ``o`` sign in one time or more? A sign-in of the
+#: directory writes ``directory_subject``. A sign-in with a code makes a passkey in
+#: the same act, so a person with a LIVE passkey did it too (OPC-PK-2a-i).
+_HAS_SIGNED_IN = (
+    "(o.directory_subject IS NOT NULL OR EXISTS (SELECT 1 FROM operator_passkey p "
+    "WHERE p.operator_id = o.id AND p.removed_at IS NULL)) AS has_signed_in"
+)
+
+
 def operator_by_id(
     conn: Connection, operator_id: str, *, for_update: bool = False
 ) -> dict[str, Any] | None:
@@ -5509,10 +5528,10 @@ def operator_by_id(
     row = (
         conn.execute(
             text(
-                "SELECT id, email, role, status, directory_subject, created_at, "
-                "customer_scope, named_usage "
-                "FROM operator WHERE id = CAST(:id AS UUID)"
-                + (" FOR NO KEY UPDATE" if for_update else "")
+                "SELECT o.id, o.email, o.role, o.status, o.directory_subject, o.created_at, "
+                f"o.customer_scope, o.named_usage, {_HAS_SIGNED_IN} "
+                "FROM operator o WHERE o.id = CAST(:id AS UUID)"
+                + (" FOR NO KEY UPDATE OF o" if for_update else "")
             ),
             {"id": operator_id},
         )
@@ -5532,9 +5551,8 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
     rows = (
         conn.execute(
             text(
-                """
-            SELECT o.id, o.email, o.role, o.status, o.created_at,
-                   o.directory_subject IS NOT NULL AS has_signed_in,
+                f"""
+            SELECT o.id, o.email, o.role, o.status, o.created_at, {_HAS_SIGNED_IN},
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
                        AND s.revoked_at IS NULL
@@ -5616,18 +5634,29 @@ def operator_lock_by_email(conn: Connection, email: str) -> dict[str, Any] | Non
     form of the lock is the one of :func:`operator_by_id`: no code changes ``id``
     or ``email``, so a child row, such as a session, does not wait.
     """
+    return _operator_lock(conn, "lower(email) = :who", email)
+
+
+def operator_lock_by_id(conn: Connection, operator_id: str | None) -> dict[str, Any] | None:
+    """The same row and the same lock, for a route that knows the person from a
+    ticket, a session or a passkey. ``None`` runs the statement and finds nobody."""
+    return _operator_lock(conn, "id = CAST(:who AS UUID)", operator_id)
+
+
+def _operator_lock(conn: Connection, where: str, who: str | None) -> dict[str, Any] | None:
     row = (
         conn.execute(
             text(
-                """
+                f"""
             SELECT id, email, role, status, setup_opened_at,
-                   COALESCE(setup_open_until > clock_timestamp(), FALSE) AS window_open
+                   COALESCE(setup_open_until > clock_timestamp(), FALSE) AS window_open,
+                   passkey_user_handle
               FROM operator
-             WHERE lower(email) = :email
+             WHERE {where}
                FOR NO KEY UPDATE
             """
             ),
-            {"email": email},
+            {"who": who},
         )
         .mappings()
         .first()
@@ -5832,7 +5861,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row and has ended the sessions. Slice
+    The caller holds the ``operator`` row. A deactivation has ended the sessions
+    before this call, and a first passkey ends none. Slice
     OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
     """
     conn.execute(
@@ -5872,32 +5902,277 @@ def operator_ticket_insert(
 def operator_signin_sweep(
     conn: Connection, *, code_days: int, ticket_hours: int, rows: int
 ) -> None:
-    """Delete the oldest old rows, at most *rows* of each table. ``SKIP LOCKED``,
-    so it waits for no route.
+    """Delete the oldest old codes and tickets, at most *rows* of each table."""
+    _sweep_old(conn, "operator_signin_code", hours=24 * code_days, rows=rows)
+    _sweep_old(conn, "operator_setup_ticket", hours=ticket_hours, rows=rows)
+
+
+def operator_challenge_sweep(conn: Connection, *, hours: int, rows: int) -> None:
+    """The same for the challenges of WebAuthn."""
+    _sweep_old(conn, "operator_webauthn_challenge", hours=hours, rows=rows)
+
+
+def _sweep_old(conn: Connection, table: str, *, hours: int, rows: int) -> None:
+    """Delete at most *rows* rows of *table* that are older than *hours*. ``SKIP
+    LOCKED``, so it waits for no route.
 
     ⚠️ Keep the ``MATERIALIZED`` list. As ``id IN (SELECT ...)`` the planner can
     run the subquery again for each row, and each run skips the locked rows and
     finds *rows* more.
     """
-    for table, age in (
-        ("operator_signin_code", {"days": code_days, "hours": 0}),
-        ("operator_setup_ticket", {"days": 0, "hours": ticket_hours}),
-    ):
+    conn.execute(
+        text(
+            f"""
+            WITH old AS MATERIALIZED (
+                SELECT id FROM {table}
+                 WHERE created_at < clock_timestamp() - make_interval(hours => :hours)
+                 ORDER BY created_at
+                 LIMIT :rows
+                   FOR UPDATE SKIP LOCKED)
+            DELETE FROM {table} AS t USING old WHERE t.id = old.id
+            """
+        ),
+        {"hours": hours, "rows": rows},
+    )
+
+
+# ── The passkeys and the challenges (OPC-PK-2a-i) ───────────────────────────
+#
+# Spec: operator_passkey_signin.md §3.4, §4.1 and §6.2. The rules are in
+# `customer_console.operator_passkey`, and the lock order is the one above.
+#
+# An INSERT takes no lock that another route waits for: nobody sees the new row.
+# So a session can come after the passkey that made it.
+
+
+def operator_ticket_by_prefix(conn: Connection, prefix: str) -> dict[str, Any] | None:
+    """A set-up ticket and its person. ``live`` is false when it was used, was
+    ended or is too old. The caller checks the secret half."""
+    row = (
         conn.execute(
             text(
-                f"""
-                WITH old AS MATERIALIZED (
-                    SELECT id FROM {table}
-                     WHERE created_at < clock_timestamp()
-                                        - make_interval(days => :days, hours => :hours)
-                     ORDER BY created_at
-                     LIMIT :rows
-                       FOR UPDATE SKIP LOCKED)
-                DELETE FROM {table} AS t USING old WHERE t.id = old.id
                 """
+            SELECT t.operator_id, t.key_hash, o.email,
+                   (t.consumed_at IS NULL AND t.expires_at > clock_timestamp()) AS live
+              FROM operator_setup_ticket t
+              JOIN operator o ON o.id = t.operator_id
+             WHERE t.prefix = :prefix
+            """
             ),
-            {**age, "rows": rows},
+            {"prefix": prefix},
         )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_user_handle(conn: Connection, operator_id: str, *, new: bytes) -> bytes:
+    """The WebAuthn user id of one person. The first call keeps *new*."""
+    return bytes(
+        conn.execute(
+            text(
+                "UPDATE operator SET passkey_user_handle = COALESCE(passkey_user_handle, :new) "
+                "WHERE id = CAST(:id AS UUID) RETURNING passkey_user_handle"
+            ),
+            {"id": operator_id, "new": new},
+        ).scalar_one()
+    )
+
+
+def operator_passkeys_live(conn: Connection, operator_id: str | None) -> list[dict[str, Any]]:
+    """The live passkeys of one person. ``None`` runs the same statement for a
+    stranger, and finds none.
+
+    ⚠️ A statement of its own, AFTER the lock of the staff row. A subquery in the
+    statement that waits for the lock reads the list of before the wait.
+    """
+    return [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT id, credential_id, transports FROM operator_passkey "
+                "WHERE operator_id = CAST(:id AS UUID) AND removed_at IS NULL "
+                "ORDER BY created_at, id"
+            ),
+            {"id": operator_id},
+        ).mappings()
+    ]
+
+
+def operator_passkey_insert(
+    conn: Connection,
+    *,
+    operator_id: str,
+    credential_id: bytes,
+    public_key: bytes,
+    sign_count: int,
+    transports: list[str],
+    aaguid: str,
+    backup_eligible: bool,
+    backup_state: bool,
+    label: str,
+) -> dict[str, Any] | None:
+    """Store one passkey. ``None`` when the credential id is there already, for
+    each person and also on a removed row."""
+    row = (
+        conn.execute(
+            text(
+                """
+            INSERT INTO operator_passkey
+                (operator_id, credential_id, public_key, sign_count, transports, aaguid,
+                 backup_eligible, backup_state, label)
+            VALUES (CAST(:op AS UUID), :credential, :key, :count, CAST(:transports AS TEXT[]),
+                    CAST(:aaguid AS UUID), :eligible, :state, :label)
+            ON CONFLICT (credential_id) DO NOTHING
+            RETURNING id, label, created_at, last_used_at
+            """
+            ),
+            {
+                "op": operator_id,
+                "credential": credential_id,
+                "key": public_key,
+                "count": sign_count,
+                "transports": transports,
+                "aaguid": aaguid,
+                "eligible": backup_eligible,
+                "state": backup_state,
+                "label": label,
+            },
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_passkey_owner(conn: Connection, credential_id: bytes) -> dict[str, Any] | None:
+    """Whose passkey is this? A read with NO lock, so that the caller can lock the
+    person first. A removed passkey has an owner too, for the record."""
+    row = (
+        conn.execute(
+            text(
+                "SELECT id, operator_id FROM operator_passkey WHERE credential_id = :credential"
+            ),
+            {"credential": credential_id},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_passkey_lock(conn: Connection, passkey_id: str | None) -> dict[str, Any] | None:
+    """The LIVE passkey, locked until the commit, or ``None``. Two sign-ins with
+    one passkey then compare the counter one after the other."""
+    row = (
+        conn.execute(
+            text(
+                "SELECT id, public_key, sign_count FROM operator_passkey "
+                "WHERE id = CAST(:id AS UUID) AND removed_at IS NULL FOR NO KEY UPDATE"
+            ),
+            {"id": passkey_id},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def operator_passkey_used(
+    conn: Connection, passkey_id: str, *, sign_count: int, backup_state: bool
+) -> None:
+    """Keep what the library read in a correct answer."""
+    conn.execute(
+        text(
+            "UPDATE operator_passkey SET sign_count = :count, backup_state = :state, "
+            "last_used_at = clock_timestamp() WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": passkey_id, "count": sign_count, "state": backup_state},
+    )
+
+
+def operator_challenge_insert(
+    conn: Connection,
+    *,
+    purpose: str,
+    flow_hash: str,
+    challenge: bytes,
+    operator_id: str | None,
+    life_s: int,
+) -> None:
+    """Store one challenge. *operator_id* is ``None`` for a sign-in."""
+    conn.execute(
+        text(
+            """
+            INSERT INTO operator_webauthn_challenge
+                (purpose, flow_hash, challenge, operator_id, expires_at)
+            VALUES (:purpose, :flow, :challenge, CAST(:op AS UUID),
+                    clock_timestamp() + make_interval(secs => :life))
+            """
+        ),
+        {
+            "purpose": purpose,
+            "flow": flow_hash,
+            "challenge": challenge,
+            "op": operator_id,
+            "life": life_s,
+        },
+    )
+
+
+def operator_challenge_open(conn: Connection, *, purpose: str, flow_hash: str) -> bytes | None:
+    """The open challenge of one flow, or ``None``. It does not use it.
+
+    For ``register`` only. The caller holds the staff row, so nobody else uses the
+    challenge, and the caller ends it LAST, in the lock order.
+    """
+    row = conn.execute(
+        text(
+            """
+            SELECT challenge FROM operator_webauthn_challenge
+             WHERE flow_hash = :flow AND purpose = :purpose AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1
+            """
+        ),
+        {"flow": flow_hash, "purpose": purpose},
+    ).first()
+    return bytes(row[0]) if row else None
+
+
+def operator_challenge_use(conn: Connection, *, purpose: str, flow_hash: str) -> bytes | None:
+    """Use the open challenge of one flow, one time, or return ``None``.
+
+    One statement, so two calls at the same time cannot both get it.
+    """
+    row = conn.execute(
+        text(
+            """
+            UPDATE operator_webauthn_challenge SET consumed_at = clock_timestamp()
+             WHERE flow_hash = :flow AND purpose = :purpose AND consumed_at IS NULL
+               AND expires_at > clock_timestamp()
+            RETURNING challenge
+            """
+        ),
+        {"flow": flow_hash, "purpose": purpose},
+    ).first()
+    return bytes(row[0]) if row else None
+
+
+def operator_challenges_end(
+    conn: Connection, operator_id: str, *, flow_hash: str | None = None
+) -> None:
+    """End the open challenges of one person, or only those of one flow."""
+    conn.execute(
+        text(
+            "UPDATE operator_webauthn_challenge SET consumed_at = clock_timestamp() "
+            "WHERE operator_id = CAST(:id AS UUID) AND consumed_at IS NULL "
+            "AND (CAST(:flow AS TEXT) IS NULL OR flow_hash = :flow)"
+        ),
+        {"id": operator_id, "flow": flow_hash},
+    )
 
 
 # ── Operator elevation (CP-12e) ─────────────────────────────────────────────

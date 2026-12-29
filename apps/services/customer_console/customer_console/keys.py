@@ -37,6 +37,7 @@ __all__ = [
     "is_discount_code",
     "is_operator_session",
     "is_org_key_prefix",
+    "is_setup_ticket",
     "mint_key",
     "names_another_scheme",
     "split_key",
@@ -182,6 +183,11 @@ def is_deployment_key(stored_prefix: str) -> bool:
 def is_operator_session(stored_prefix: str) -> bool:
     """True when a canonical prefix names an **operator session** (CP-12b)."""
     return _names_env(stored_prefix, ENV_SESSION)
+
+
+def is_setup_ticket(stored_prefix: str) -> bool:
+    """True when a canonical prefix names a **set-up ticket** (OPC-PK-1b)."""
+    return _names_env(stored_prefix, ENV_SETUP)
 
 
 def is_discount_code(stored_prefix: str) -> bool:
