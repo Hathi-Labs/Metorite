@@ -65,7 +65,7 @@ MAX_BODY = 18000  # the server refuses a comment of more than 20,000 characters
 PR_LIMIT = 500
 TREE_JOBS = 4  # worktrees read at once, on a slow disk
 TREE_ROOM_S = 900.0  # the last read of a worktree can take 600 s, and the comment comes after it
-HEADS = 600  # PR heads in one git call: a command line has a limit
+HEADS = 400  # PR heads in one git call: a command line has a limit, on Windows 32,000 characters
 TASK_ID = os.environ.get("MAINT_TASK_ID") or "5b708d15-6bff-4519-aa33-6a4a77be95a3"
 STATE = maint.STATE / "stalled.json"
 KINDS = {
@@ -378,7 +378,8 @@ def keys_of(rows: list[Row], old: dict) -> dict[str, list]:
     keys = {(r.kind, r.target, r.step) for r in rows if r.kind != "not read"}
     keys |= {("not read", t, CONTINUE) for t in unread if t in old.get("unread", [])}
     hidden = {k for t in unread for k in HIDES.get(t, ())}
-    keys |= {tuple(k) for k in old.get("keys", []) if k[0] in hidden or k[1] in unread}
+    today = {k[:2] for k in keys}  # a row that was read today has its new step only
+    keys |= {tuple(k) for k in old.get("keys", []) if (k[0] in hidden or k[1] in unread) and tuple(k[:2]) not in today}
     return {"keys": sorted(map(list, keys)), "unread": unread}
 
 

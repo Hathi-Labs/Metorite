@@ -318,6 +318,14 @@ def test_a_row_that_was_not_read_did_not_go_away(st):
     assert "1 are new or changed, and 0 went away" in body
 
 
+def test_a_new_step_on_a_day_with_an_unread_source_is_news_once(st):
+    sent, row = [], st.Row("files", "wt-a", "2 files", "continue")
+    late = st.Row("not read", "the worktrees", "no time for 3 of 9", "continue")
+    for n, rows in enumerate(([row], [row._replace(step="ask the owner"), late], [row._replace(step="ask the owner")])):
+        st.post(rows, "box", NOW + n * D, lambda task, body: sent.append(body) or True)
+    assert len(sent) == 2
+
+
 def test_a_full_disk_stops_the_comment_and_not_only_the_state(st, monkeypatch):
     """Else the same comment goes out each day."""
     monkeypatch.setattr(st.Path, "write_text", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
