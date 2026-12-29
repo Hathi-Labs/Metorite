@@ -298,12 +298,25 @@ def credits_refused(exc: BaseException) -> bool:
 
     ``RoutedRefusal`` holds its status in ``status``, and an agent run keeps the
     failure in ``original``. A route then says the reason, not "unavailable".
+
+    🔴 Another 402 is not ours: a model vendor, or a connector of the customer.
+    So the Router must be the one that says it, by its type or by its reason.
     """
+    from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal  # routed imports us
+
+    def ours(e: BaseException) -> bool:
+        if isinstance(e, RoutedRefusal):
+            return e.status == 402
+        return _status_of(e) == 402 and (
+            _reason_of(e) == "insufficient_credits"
+            or getattr(e, "detail", None) == OUT_OF_CREDITS
+        )
+
     chain = _chain(exc)
     original = getattr(exc, "original", None)
     if isinstance(original, BaseException):
         chain += _chain(original)
-    return any(402 in (_status_of(e), getattr(e, "status", None)) for e in chain)
+    return any(ours(e) for e in chain)
 
 
 def refusal_code(status: int, body: Any) -> str:

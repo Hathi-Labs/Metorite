@@ -249,7 +249,9 @@ function CreditPanel({ data }: { data: BillingPayload }) {
             {left.kind === "days"
               ? `About ${left.days} ${left.days === 1 ? "day" : "days"} left at your recent rate`
               : left.kind === "empty"
-                ? "Out of credits. Get more credits to use AI again"
+                ? data.creditContact === undefined
+                  ? "Out of credits — top up to resume AI features"
+                  : "Out of credits. Get more credits to use AI again"
                 : left.reason === "no usage yet"
                   ? "No usage yet — we cannot estimate how long this will last"
                   : "More than 90 days at your recent rate"}

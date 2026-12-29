@@ -1989,11 +1989,18 @@ def _credit_notice_fields(conn, org_id: str, balance: Decimal) -> dict[str, Any]
     if not _spend_gate_enabled():
         return {}
     burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
-    held = store.open_holds_by_org(conn, org_id=org_id).get(org_id, Decimal(0))
     return {
-        "creditNotice": credit_notice(balance + held, burn.get(org_id, Decimal(0))),
+        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
         "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
     }
+
+
+def _overdraft() -> OverdraftPolicy:
+    """The grace below zero. None with the last-credit rule (Ishaan, 2026-12-29).
+
+    One source for the gate, the reserve and the staff read, so the three agree.
+    """
+    return OverdraftPolicy(grace_credits=Decimal(0)) if _to_last_credit() else OverdraftPolicy()
 
 
 def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
@@ -2013,12 +2020,18 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     against the tokens actually consumed. §4.4's soft-block does the rest: at
     zero a paying organization keeps working into the grace overdraft and only
     stops at the floor.
+
+    With the last-credit rule, the credits that a running answer reserves still
+    count here. The reserve of a chat call then refuses a second one as busy.
     """
-    balance = balance_of(store.credit_deltas(conn, org_id=caller.organization_id))
+    if _to_last_credit():
+        balance = store.settled_balance(conn, org_id=caller.organization_id)
+    else:
+        balance = balance_of(store.credit_deltas(conn, org_id=caller.organization_id))
     decision = decide_spend(
         balance,
         CREDIT_QUANTUM,
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(caller.organization_status == "trial"),
     )
     if not decision.allowed:
@@ -9072,6 +9085,9 @@ def list_organizations(_: Operator) -> OrgListView:
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
+        # The reserve of a running answer is not spent. With the gate off,
+        # nothing reserves, and this is the plain balance.
+        balance = Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0))
         seats: list[SeatPlanView] = []
         mrr_inr = Decimal(0)
         for line in r["seats"]:
@@ -9099,12 +9115,9 @@ def list_organizations(_: Operator) -> OrgListView:
                 trial_ends_at=_iso(r["trial_ends_at"]),
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
-                credit_balance=str(r["credit_balance"]),
+                credit_balance=str(balance),
                 credit_notice=(
-                    credit_notice(
-                        Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0)),
-                        burn.get(str(r["id"]), Decimal(0)),
-                    )
+                    credit_notice(balance, burn.get(str(r["id"]), Decimal(0)))
                     if gate_on
                     else None
                 ),
@@ -11930,7 +11943,7 @@ def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     decision = decide_spend(
         balance,
         Decimal(0),
-        policy=OverdraftPolicy(),
+        policy=_overdraft(),
         is_trial=(status == "trial"),
     )
     return {
@@ -12281,6 +12294,19 @@ async def _hold_sweeper() -> None:
         await asyncio.sleep(HOLD_SWEEP_EVERY_SECONDS)
 
 
+def _credits_reserved() -> HTTPException:
+    """Another answer uses the last credits now. Busy, and not used up.
+
+    A 429, so a client waits and tries again. A 402 stops the whole turn, and it
+    tells the member to get credits while the organization still has some.
+    """
+    return HTTPException(
+        status_code=429,
+        detail={"reason": "credits_reserved"},
+        headers={"Retry-After": "5"},
+    )
+
+
 def _place_call_hold(
     conn,
     *,
@@ -12305,7 +12331,8 @@ def _place_call_hold(
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
     `prompt_size` holds the estimate. It sizes a reservation that is released
-    minutes later, and it never bills.
+    minutes later. Only a stopped answer bills by it, at a low picture size
+    (`cut_answer`).
 
     🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
     paying organization go to -100. The hold stopped it at 0, so the grace
@@ -12347,12 +12374,15 @@ def _place_call_hold(
             org_id=org_id,
             request_id=request_id,
             credits=estimate.credits,
-            floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+            floor=_overdraft().grace_for(is_trial=is_trial),
             to_last_credit=last_credit,
         )
     except store.HoldRefused as refused:
+        if last_credit and store.settled_balance(conn, org_id=org_id) > 0:
+            return _credits_reserved()
         # The same policy and the same floor, so it refuses here too.
-        decision = decide_spend(refused.balance, refused.needed, is_trial=is_trial)
+        decision = decide_spend(
+            refused.balance, refused.needed, policy=_overdraft(), is_trial=is_trial)
         return HTTPException(
             status_code=402,
             detail={
@@ -13240,8 +13270,9 @@ def _meter_stream(
         client_left=client_left,
         cut=(
             None
-            # No text arrived: the provider may have hung, so this one is free.
-            if prompt_estimate is None or tally is None or not tally.chars
+            # No text, or a long silence before the end: the provider hung, and
+            # the caller gave up. That one is free.
+            if prompt_estimate is None or tally is None or not tally.chars or tally.stalled
             else ExtractedUsage(
                 prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
             )
@@ -13873,7 +13904,7 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             request_id=request_id,
             # Made here, on a worker thread, and not on the loop at the end.
             prompt_estimate=(
-                estimate_prompt_tokens(req.messages, req.tools)
+                estimate_prompt_tokens(req.messages, req.tools, picture=PICTURE_TOKENS_FOR_BILL)
                 if bill_cut_answers()
                 else None
             ),
@@ -16185,6 +16216,9 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
+        if _spend_gate_enabled():
+            # The same number as the notice, with each open reserve given back.
+            balance = store.settled_balance(conn, org_id=org_id)
         notice = _credit_notice_fields(conn, org_id, balance) | _shown_price(conn)
 
     return {
@@ -17129,9 +17163,12 @@ def _sandbox_admit_gates(
     try:
         store.place_hold(
             conn, org_id=caller.organization_id, request_id=request_id,
-            credits=hold,
+            credits=hold, to_last_credit=_to_last_credit(),
         )
     except store.HoldRefused as refused:
+        if (_to_last_credit()
+                and store.settled_balance(conn, org_id=caller.organization_id) > 0):
+            return Decimal(0), _credits_reserved()
         # A dict with the gate's own word, so the refusal row says
         # `insufficient_credits` as the balance gate does (decision 11).
         return Decimal(0), HTTPException(
