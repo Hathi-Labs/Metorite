@@ -31,8 +31,8 @@ SGN-4b and SGN-5. §4.4
 holds what it built. The tests are `tests/unit/test_domain_join_r8.py` (R8),
 `tests/unit/test_domain_join_route.py` and `tests/unit/test_member_writers.py`.
 
-SGN-4d-1, the list of the join screen and the proof in the session token, is
-BUILT and dark behind the same two flags (task 7269, 2026-12-29). It has no
+SGN-4d-1 is BUILT and dark behind the same two flags (task 7269, 2026-12-29). It
+adds the list of the join screen and the proof in the session token. It has no
 migration and no screen. Two workbench routes call the gateway, and no component
 calls them before SGN-4d-2 (task 6947). ⚠️ The proof claim needs
 `SIGNIN_LANDING_ENABLED` only, so Aroh production writes it at its next release.
