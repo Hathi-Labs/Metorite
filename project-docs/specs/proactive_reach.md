@@ -27,6 +27,10 @@ because it lives in the orchestrator's tool manifests (§11.4).
 with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
+**NDG-1 is BUILT, dark, 2026-12-29** (Metorite 7003, branch
+`mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
+"Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
+
 **What this spec owns.** How Metorite decides to contact a member outside the
 app, and how the message reaches them. That covers the outbound path, the
 attention budget, the delivery ledger, the channel adapters, the reply loop
@@ -1052,6 +1056,11 @@ chat are two doors to it. One store holds the state: the My Day feed and
   (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
 - The empty state of a new chat shows the count and at most 3 items of "Needs
   you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- **As built (NDG-1).** Only the one assistant draws the list, in the full view
+  and in the dock. A room draws none. The first chat of a day on a phone holds
+  the day's brief, so it draws none. The rows are the cards of the group
+  `needs_you`, so a card of "Now" is not in the list. A chat question carries
+  the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
@@ -1122,7 +1131,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |

@@ -1,0 +1,113 @@
+/**
+ * The open items in the empty state of a new chat (NDG-1,
+ * `proactive_reach.md` §19.2). The runner has no DOM, so this reads the drawn
+ * list, the pure rules and the source of the chat.
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { readFeedAnswer } from "./feed";
+import NewChatItemsList from "./NewChatItemsList";
+import { newChatItems, newChatItemsWanted } from "./newChatItems";
+import { newChatItemsOn } from "./shellPrefs";
+
+const card = (id: string, over: Record<string, unknown> = {}) => ({
+  signal_id: `tasks:${id}`,
+  app: "tasks",
+  kind: "overdue",
+  group: "needs_you",
+  title: `Task ${id}`,
+  why: "Due yesterday.",
+  href: `/projects?task=${id}`,
+  acts: [],
+  ...over,
+});
+
+const question = card("q", {
+  signal_id: "chat:t-9",
+  app: "chat",
+  kind: "agent_asks",
+  title: "Mira asked you a question",
+  href: "/chat?do=open-chat&fill.session=t-9",
+});
+
+const answer = (...cards: unknown[]) => readFeedAnswer({ cards });
+
+const draw = (a: ReturnType<typeof answer> | undefined) =>
+  renderToStaticMarkup(<NewChatItemsList items={newChatItems(a)} />);
+
+const EMPTY_CHAT = { flagOn: true, isOrchestrator: true, isRoom: false, loadingHistory: false, messageCount: 0 };
+
+describe("rule 1: the count and at most 3 rows of Needs you", () => {
+  it("counts the whole group, draws 3, and skips the other groups", () => {
+    const a = answer(card("now", { group: "now" }), card("1"), card("2"), card("3"), card("4"), card("f", { group: "fyi" }));
+    const items = newChatItems(a)!;
+    expect(items.count).toBe(4);
+    expect(items.rows.map((r) => r.title)).toEqual(["Task 1", "Task 2", "Task 3"]);
+    const html = draw(a);
+    expect(html).toContain('data-new-chat-count="">4<');
+    expect(html.match(/<li/g)).toHaveLength(3);
+    expect(html).not.toContain("Task 4");
+    expect(html).not.toContain("Task now");
+  });
+});
+
+describe("rule 2: where a row goes", () => {
+  it("a chat question carries its chat, and its link opens that chat", () => {
+    const [row] = newChatItems(answer(question))!.rows;
+    expect(row.sessionId).toBe("t-9");
+    expect(draw(answer(question))).toContain('href="/chat?do=open-chat&amp;fill.session=t-9"');
+  });
+
+  it("another item opens its source", () => {
+    const [row] = newChatItems(answer(card("1")))!.rows;
+    expect(row.sessionId).toBeNull();
+    expect(draw(answer(card("1")))).toContain('href="/projects?task=1"');
+  });
+
+  it("a card with no door opens its link act, and never an address outside the app", () => {
+    const acts = [{ id: "o", label: "Open", way: "open", href: "/crm?deal=2" }];
+    expect(newChatItems(answer(card("1", { href: "", acts })))!.rows[0].href).toBe("/crm?deal=2");
+    expect(newChatItems(answer(card("1", { href: "https://evil.example" })))!.rows[0].href).toBe("");
+  });
+});
+
+describe("rule 3: the list goes at the first message", () => {
+  it("is wanted in an empty chat only", () => {
+    expect(newChatItemsWanted(EMPTY_CHAT)).toBe(true);
+    expect(newChatItemsWanted({ ...EMPTY_CHAT, messageCount: 1 })).toBe(false);
+    expect(newChatItemsWanted({ ...EMPTY_CHAT, loadingHistory: true })).toBe(false);
+    expect(newChatItemsWanted({ ...EMPTY_CHAT, isOrchestrator: false })).toBe(false);
+    expect(newChatItemsWanted({ ...EMPTY_CHAT, isRoom: true })).toBe(false);
+  });
+
+  it("the chat draws it once, inside the empty state, and reads the feed once", () => {
+    const chat = readFileSync(path.join(__dirname, "../../components/AgentChat.tsx"), "utf8");
+    const mounts = chat.split("<NewChatItemsList");
+    expect(mounts).toHaveLength(2);
+    const before = mounts[0];
+    // The mount sits after the empty-state test and before the message list.
+    expect(before.lastIndexOf("!loadingHistory && messages.length === 0 && (")).toBeGreaterThan(-1);
+    expect(before.indexOf("{visibleMessages.map((msg")).toBe(-1);
+    expect(chat.match(/fetchFeed\(/g)).toHaveLength(1);
+  });
+});
+
+describe("rule 4: with nothing to say, the empty state is as before", () => {
+  it("draws nothing with no open item, a slow read or a failed read", () => {
+    expect(draw(answer())).toBe("");
+    expect(draw(answer(card("1", { group: "fyi" })))).toBe("");
+    expect(draw(undefined)).toBe("");
+  });
+
+  it("is off unless the server says the flag is on", () => {
+    expect(newChatItemsWanted({ ...EMPTY_CHAT, flagOn: false })).toBe(false);
+    expect(newChatItemsOn({ new_chat_items: true })).toBe(true);
+    for (const body of [null, {}, { new_chat_items: false }, { new_chat_items: "true" }]) {
+      expect(newChatItemsOn(body)).toBe(false);
+    }
+  });
+});

@@ -2915,6 +2915,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_my_work_plan_order_r8.py.
     my_work_plan_order_orgs: str = ""
 
+    # ── Open items in a new chat (proactive_reach.md §19.2, NDG-1) ─────────
+    #
+    # NEW_CHAT_ITEMS_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default. On, the empty state of a new chat shows the count and
+    # at most 3 items of the "Needs you" group of My Day. It reads
+    # `GET /shell/feed` and calls no model. The one reader is
+    # `acb_common.chat_continue_flag.new_chat_items_allowed`, which fails
+    # closed, and `GET /auth/me/shell` asks it. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip is gate `enforcement-flip`.
+    # Fences: tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py.
+    new_chat_items_orgs: str = ""
+
     # ── Notes: the background dispatch of action items (task 4778 slice B2) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

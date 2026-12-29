@@ -417,6 +417,44 @@ export function __setChatMoveOfferForTests(on: boolean): void {
   setChatMoveOffer(on);
 }
 
+// ── Open items in a new chat (NDG-1, `proactive_reach.md` §19.2) ───────────
+//
+// `new_chat_items` is a fact of the server: `NEW_CHAT_ITEMS_ORGS` on the
+// gateway holds the member's org. The empty state of a new chat lists the open
+// items of My Day only when it is true. The shell read is the one writer.
+// Before the read answers and after a failed read, it reads as off.
+
+let newChatItemsHere = false;
+const newChatItemsListeners = new Set<() => void>();
+// A new member: off until their own read says on.
+onClear(() => setNewChatItems(false));
+
+function setNewChatItems(on: boolean): void {
+  if (newChatItemsHere === on) return;
+  newChatItemsHere = on;
+  newChatItemsListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `new_chat_items: true`. */
+export function newChatItemsOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { new_chat_items?: unknown }).new_chat_items === true;
+}
+
+/** Live: whether a new chat may list the open items (NDG-1). */
+export function useNewChatItemsOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      newChatItemsListeners.add(l);
+      return () => {
+        newChatItemsListeners.delete(l);
+      };
+    },
+    () => newChatItemsHere,
+    () => false,
+  );
+}
+
 // ── The files of a deleted chat (WS-60 AM-10, `artifact_management.md`) ────
 //
 // `chat_files_stay` is a fact of the server: the artifact registry is on, so a
@@ -1057,6 +1095,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioMapsRoute(false);
     setStudioMapsPlace(false);
     setStudioArt(false);
+    setNewChatItems(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -1071,6 +1110,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioMapsRoute(false);
     setStudioMapsPlace(false);
     setStudioArt(false);
+    setNewChatItems(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -1090,6 +1130,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setChatMove(chatMoveOn(body));
   // And it tells the chat whether it shows the offer line of a new request (CO-19b).
   setChatMoveOffer(chatMoveOfferOn(body));
+  // And it tells the chat whether a new chat lists the open items (NDG-1).
+  setNewChatItems(newChatItemsOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
   chatFilesStayHere = chatFilesStayOn(body);

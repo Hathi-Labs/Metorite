@@ -195,7 +195,9 @@ import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFro
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missingIntegrations";
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
-import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import { useNewChatItemsOn, useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import NewChatItemsList from "@/lib/shell/NewChatItemsList";
+import { newChatItems, newChatItemsWanted } from "@/lib/shell/newChatItems";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
 import { confirmInTrail } from "@/lib/studio/codingTrail";
 import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
@@ -896,9 +898,19 @@ export default function AgentChat({
   const briefOnly = holdsOnlyBrief(messages);
   const starterFeedWanted =
     chatFirst && isOrchestrator && !loadingHistory && (messages.length === 0 || briefOnly);
-  const starterFeed = useCachedResource<FeedAnswer>(starterFeedWanted ? feedKey() : null, () => fetchFeed(), {
-    revalidateOnFocus: false,
+  // NDG-1 (`proactive_reach.md` §19.2): the open items of a new chat read the
+  // same feed through the same key, so the two uses cost one request. The
+  // server's flag off, the list never reads the feed. `isRoom` is read below,
+  // at the draw: a room is known later than this line.
+  const newChatItemsFlag = useNewChatItemsOn();
+  const newItemsFeedWanted = newChatItemsWanted({
+    flagOn: newChatItemsFlag, isOrchestrator, isRoom: false, loadingHistory, messageCount: messages.length,
   });
+  const starterFeed = useCachedResource<FeedAnswer>(
+    starterFeedWanted || newItemsFeedWanted ? feedKey() : null,
+    () => fetchFeed(),
+    { revalidateOnFocus: false },
+  );
   const starterFeedCards = starterFeed.data?.cards;
   // OB-10: a new member's fixed list is the three asks of their welcome answer.
   // Undefined while their layout loads, and then no fixed pill shows.
@@ -3584,6 +3596,8 @@ export default function AgentChat({
               )}
               {/* PZ-27: the "Get to know me" offer. It shows only when its own rule holds. */}
               <InterviewOffer isOrchestrator={isOrchestrator} messageCount={messages.length} isRoom={isRoom} />
+              {/* NDG-1: the open items of "Needs you". None, or no answer yet, draws nothing. */}
+              {newItemsFeedWanted && !isRoom && <NewChatItemsList items={newChatItems(starterFeed.data)} />}
               {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`). */}
               <SuggestionPills
                 suggestions={starters}
