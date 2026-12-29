@@ -306,7 +306,7 @@ describe("one surface for each app", () => {
   it("draws the content card in the card colour, and an app root takes it", () => {
     // Owner, 2026-10-31: the title bar and the app are one block.
     const shell = readFileSync(join(SRC, "components", "AppShell.tsx"), "utf8");
-    expect(shell).toMatch(/const FULL_MAIN =\s*"[^"]*glass:rounded-2xl glass:bg-card glass:shadow-card"/);
+    expect(shell).toMatch(/const FULL_MAIN =\s*"[^"]*glass:rounded-2xl glass:bg-\(--page-panel\) glass:\[box-shadow:var\(--page-panel-shadow\)\]"/);
     expect(GLOBALS).toMatch(
       /html\[data-look="glass"\] main \.h-full\.bg-background:not\(aside\):not\(\[class\*="glass:bg-"\]\) \{\s*background-color: transparent;/,
     );
