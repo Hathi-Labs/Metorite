@@ -468,6 +468,7 @@ html[data-look="glass"] {
      settings section, a list, a table. Here the page is the panel, so the
      class `page-card` draws nothing. */
   --page-card: transparent;
+  --page-card-solid: var(--background-grouped);
   --page-card-shadow: 0 0 0 0 transparent;
   --page-card-radius: 0px;
   --page-card-pad: 0px;
@@ -740,6 +741,8 @@ html[data-look="glass"][data-brand="aroh"] {
   --choice-fill: var(--secondary);
   /* The page has no panel, so its content sits on a card. */
   --page-card: var(--card);
+  /* A pinned column in that card. */
+  --page-card-solid: var(--card);
   --page-card-shadow: var(--card-shadow);
   --page-card-radius: var(--aroh-radius-card);
   --page-card-pad: 1.25rem;
@@ -4079,34 +4082,37 @@ html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .b
   background-color: var(--page-rail);
 }
 /* Each rule below leaves alone an element that names its own glass edge, and
-   an element in a hover or a focus state that names a colour for it. */
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+   an element in a hover or a focus state that names a colour for it. A card
+   inside a card has the same fill as its parent, so it keeps its faint line
+   and takes no shadow. */
+html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-top-color: var(--surface-edge);
   border-right-color: var(--surface-edge);
   border-bottom-color: var(--surface-edge);
 }
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-left-color: var(--surface-edge);
 }
-html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .page-card *, .bg-card *, .border-dashed, [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within) {
+html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .bg-card *, .border-dashed, [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within) {
   border-color: var(--surface-edge);
 }
-html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"], [aria-pressed="true"], [aria-checked="true"]) {
+html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not([class*="hover:border-"]:hover, [class*="focus-visible:border-"]:focus-visible, .w-4, .bg-card, [class*="bg-background/"], .border-dashed, [class*="glass:border-"], [aria-pressed="true"], [aria-checked="true"]) {
   border-color: var(--choice-line);
 }
 html[data-look="glass"] main :is(input, select, textarea).border.border-border:not([class*="hover:border-"]:hover, [class*="focus:border-"]:focus, [class*="focus-visible:border-"]:focus-visible, [class*="glass:border-"], [data-refused]),
+html[data-look="glass"] main button.w-4.rounded-full.border.border-border:not([class*="hover:border-"]:hover),
 html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--control-line);
 }
 @layer components {
-  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
+  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .border-dashed) {
     box-shadow: var(--surface-lift);
   }
-  html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .page-card *, .bg-card *, .border-dashed, [class*="glass:border-"], [class*="tech-glass"]) {
+  html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .bg-card *, .border-dashed, [class*="glass:border-"], [class*="tech-glass"]) {
     background-color: var(--page-card);
     box-shadow: var(--page-card-shadow);
   }
-  html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not([aria-pressed="true"], [aria-checked="true"]) {
+  html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not(.w-4, [aria-pressed="true"], [aria-checked="true"]) {
     background-color: var(--choice-fill);
   }
 }

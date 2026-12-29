@@ -69,6 +69,7 @@ const GLASS_ONLY_TOKENS = [
   "--choice-line",
   "--choice-fill",
   "--page-card",
+  "--page-card-solid",
   "--page-card-shadow",
   "--page-card-radius",
   "--page-card-pad",
