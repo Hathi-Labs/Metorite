@@ -71,6 +71,7 @@ from acb_auth.console_resolve import (
 from acb_auth.offboard import organization_id_for_slug, purge_tenant_organization
 from acb_common import get_logger, get_settings
 from acb_common.provisioning import (
+    AlreadyProvisioned,
     OwnerBelongsElsewhere,
     SlugOwnedByAnother,
     mark_console_mirrored,
@@ -79,6 +80,11 @@ from acb_common.provisioning import (
 )
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from gateway.routes.signup_domain import (
+    claim_founder_domain,
+    offered_domain,
+    wants_claim,
+)
 
 _log = get_logger("gateway.signup")
 
@@ -128,7 +134,9 @@ INVALID_TEAM_SIZE = "InvalidTeamSize"
 #: R11: the tenant/identity claims a caller must not assert in the body. The
 #: owner is the SESSION email; the deployment is the Console key's own. Present
 #: is 400, never ignored — an ignored field is a caller who believes it worked.
-_FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label"})
+#: SGN-5: ``domain`` too. The server takes it from the session address, so the
+#: body holds the founder's choice only (``domain_join``, a boolean).
+_FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label", "domain"})
 
 #: The GST identification number's structure (customer_console.md CP-2c item 4).
 #: Optional, but validated when present so a typo is caught at signup rather
@@ -447,6 +455,41 @@ async def _slug_has_a_tenant_org(slug: str) -> bool:
         return True
 
 
+def _claim_needs_proof(slug: str, choice: Any, existed: bool) -> bool:
+    """SGN-5: must step 1 prove that it makes the company? Only for a yes.
+
+    With *existed* the slug is taken, or its read failed. No proof is possible
+    then, and a line says that the founder's yes made no claim.
+    """
+    if not wants_claim(choice):
+        return False
+    if existed:
+        _log.info("signup.domain_claim_skipped", slug=slug,
+                  reason="no proof that the company is new")
+    return not existed
+
+
+async def _make_tenant_org(
+    slug: str, display_name: str | None, email: str, *, prove_new: bool
+) -> tuple[str, bool]:
+    """Step 1 of a sign-up: ``(organization id, this call made it)``.
+
+    The claim needs a proof that THIS request made the company. The read of the
+    slug before step 1 is no proof: two requests of one founder can both read
+    "free", and the slower one would then turn on a join that the owner had
+    turned off. So with *prove_new* the first try is ``create_only``, which
+    holds the lock of the slug. A slug that is taken then gets the call of
+    before, and the second value is ``False``.
+    """
+    if prove_new:
+        try:
+            return await provision_local_organization(
+                slug, display_name, owner_email=email, create_only=True), True
+        except AlreadyProvisioned:
+            _log.info("signup.domain_claim_skipped", slug=slug, reason="the company existed")
+    return await provision_local_organization(slug, display_name, owner_email=email), False
+
+
 async def _undo_tenant_org(slug: str, org_id: str, existed: bool) -> None:
     """Remove the tenant org that step 1 made, after a Console refusal.
 
@@ -472,6 +515,19 @@ async def _undo_tenant_org(slug: str, org_id: str, existed: bool) -> None:
         _log.info("signup.tenant_undone", slug=slug)
     except Exception as exc:
         _log.error("signup.tenant_undo_failed", slug=slug, error=str(exc)[:200])
+
+
+@router.get("/domain-offer")
+async def read_domain_offer(
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> dict[str, str | None]:
+    """The mail domain that the form offers its reader, or ``null`` (SGN-5).
+
+    ``null`` means that the form draws no line: a flag is off, or the address
+    is at a public mail service. It names the reader's own domain only, so it
+    says nothing about another company.
+    """
+    return {"domain": offered_domain(user.email if user else None)}
 
 
 @router.post("/provision")
@@ -513,7 +569,7 @@ async def provision_signup(
         return _bad_request(
             "InvalidBody",
             "the owner is the authenticated session and the deployment is the "
-            "box's own; a body email/org/deployment_label is refused (R11)",
+            "box's own; a body email/org/deployment_label/domain is refused (R11)",
         )
 
     slug = str(raw.get("slug") or "").strip()
@@ -583,8 +639,10 @@ async def provision_signup(
         # Migration 206's trigger writes the founder's directory row, inside
         # the statement that creates the `app_user` row. The id is bound for
         # the undo of task 6336 only: it proves that the org is this request's.
-        org_id = await provision_local_organization(
-            slug, display_name or None, owner_email=email
+        org_id, made_new = await _make_tenant_org(
+            slug, display_name or None, email,
+            # SGN-5: the founder asked for the claim of their mail domain.
+            prove_new=_claim_needs_proof(slug, raw.get("domain_join"), existed),
         )
     except OwnerBelongsElsewhere:
         # The rare TOCTOU race pre-flight 0a normally catches. Re-read
@@ -664,6 +722,11 @@ async def provision_signup(
     # (`console_mirrored_at IS NULL` in the WHERE), so a miss only leaves the org
     # for a later idempotent-on-slug pass — it can never double-mirror.
     await mark_console_mirrored(slug)
+
+    # ── Step 3 · the founder's mail domain (SGN-5) ───────────────────────────
+    # Last, and only for a company that THIS request made. It never raises, so
+    # a claim that fails neither undoes nor refuses the sign-up.
+    await claim_founder_domain(org_id, slug, email, made_new=made_new)
 
     # Owner on both planes; the flow works dark (the tenant `app_user` admits
     # sign-in while the resolve flag is OFF).
