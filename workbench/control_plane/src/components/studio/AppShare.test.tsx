@@ -26,7 +26,7 @@ const nothing = () => {};
 const who = { email: "priya@kiteandco.example", name: "Priya Nair" };
 const audience = (key: "people" | "notKeptAudience" | "archivedAudience" | "teamPeople"): Audience => parseAudience(real[key].body)!;
 const of = (over: Partial<ShareView> = {}, data: Audience = audience("people")): ShareView => ({ ...FIRST_SHARE_VIEW, found: { kind: "ok", data }, reading: false, ...over });
-const draw = (view: ShareView, over: Partial<ShareTabProps> = {}) => renderToStaticMarkup(createElement(ShareTab, { view, mayShare: true, rolesOn: true, search: async () => [], onStart: nothing,
+const draw = (view: ShareView, over: Partial<ShareTabProps> = {}) => renderToStaticMarkup(createElement(ShareTab, { view, mayShare: true, rolesOn: true, search: async () => [], searchPlaces: async () => [], onStart: nothing, onPlace: nothing,
   onPress: nothing, onAgain: nothing, onFix: nothing, onCancel: nothing, onPage: nothing, onReadAgain: nothing, ids: shareIds("t"), ...over }));
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => text(m[1]).trim()).filter(Boolean);
@@ -50,10 +50,13 @@ describe("the list", () => {
     expect(text(html)).toContain("Somebody else shared the app with this person, so you cannot take it back.");
     expect(buttons(html)).toEqual(["Remove", "Remove"]);
   });
-  it("a team is a fact with no control", () => {
+  it("a team has a row with a Remove, and the field of the teams stands before the people", () => {
     const html = draw(of({}, audience("teamPeople")));
     expect(text(html)).toContain("Members of the team Operations who have AI Studio can use this app.");
-    expect(html.match(/data-subject="group:/)).toBeNull();
+    expect(html).toContain('data-subject="group:operations"');
+    expect(html).toContain('aria-label="Remove the app from the team Operations"');
+    expect(html.indexOf('id="t-place"')).toBeGreaterThan(-1);
+    expect(html.indexOf('id="t-place"')).toBeLessThan(html.indexOf('id="t-field"'));
   });
   it("no right: the words, with no field and no Remove", () => {
     const html = draw(of(), { mayShare: false });
@@ -64,7 +67,9 @@ describe("the list", () => {
   it("not kept and archived: the one button that helps, in the place of the field", () => {
     const kept = draw(of({}, audience("notKeptAudience")));
     expect(buttons(kept)).toEqual(["Keep"]);
-    expect(kept).not.toContain('role="combobox"');
+    // The end date is of the own copy. A team does not need that copy, so its field stays.
+    expect(kept).not.toContain('id="t-field"');
+    expect(kept).toContain('id="t-place"');
     expect(buttons(draw(of({ archived: { until: null } }, audience("archivedAudience"))))).toEqual(["Restore"]);
   });
   it("the pages, an old list and a failed read", () => {
@@ -177,7 +182,7 @@ describe("the switch", () => {
     expect([at(true), at(false)]).toEqual([AppShareDialog, AppAccessDialog]);
     // No effect runs here, so the test reads the two lines that carry the count of the flow to the roles.
     const src = readFileSync(fileURLToPath(new URL("./AppAccessDialog.tsx", import.meta.url)), "utf8");
-    expect(src).toContain("share turn={view.acts} />");
+    expect(src).toContain("share turn={view.acts} onGone={() => void flow.current?.read()} />");
     expect(src).toContain("if (turn > 0) void flow.current?.refresh(); }, [turn]);");
   });
   it("with no install, the tab of the roles names the tab of the share", () => {

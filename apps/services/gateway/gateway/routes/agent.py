@@ -6414,6 +6414,7 @@ async def run_agent_sync(
             result=final_state.get("result"),
         )
     except AgentRunError as exc:
+        from acb_llm.run_errors import OUT_OF_CREDITS, credits_refused
         from orchestrator.executor import AgentNotFound
 
         if isinstance(exc.original, AgentNotFound):
@@ -6426,7 +6427,7 @@ async def run_agent_sync(
             run_id=run_id,
             agent=agent,
             status="failed",
-            error=str(exc.original),
+            error=OUT_OF_CREDITS if credits_refused(exc) else str(exc.original),
             mutation_pr=exc.mutation_pr,
         )
 

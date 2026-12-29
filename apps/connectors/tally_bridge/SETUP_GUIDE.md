@@ -18,7 +18,7 @@ data. Install the connector on that computer, and on no other one. Keep it on
 during office hours. Metorite can read the books only while it is on.
 
 **Get the installer.** Your Metorite admin gives you a file such as
-`MetoriteConnectorSetup-0.1.0.exe`.
+`MetoriteConnectorSetup-<version>.exe`.
 If your admin has the download on, the pairing screen in Metorite has a
 **Download the program** button. Otherwise the admin gives you the file by a
 private path, such as a USB drive. This build has no signature yet.
@@ -81,7 +81,9 @@ company in TallyPrime. Tick the years that you want.
 
 ### 4. Give this code to your administrator
 
-1. The card says "Give this code to your administrator". It shows a large
+1. The card says "Give this code to your administrator". It names the server
+   that the code is for. If it shows a warning, ask your admin before you give
+   the code. It shows a large
    code, such as `WDJB-MJHT`. The pairing starts only when this card opens.
 2. Give this code to an admin of your company in Metorite. The code works once.
 3. The line "Works once. Ends in 10 minutes." counts down. The page says

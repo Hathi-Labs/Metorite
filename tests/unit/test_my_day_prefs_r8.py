@@ -22,9 +22,12 @@ proved without the database.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
+import json
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -533,3 +536,298 @@ async def test_the_read_opens_the_standup_switch_for_a_listed_org_only(
             "mutes": ["overdue"], "team_digest_open": True, "team_digest_line_off": False}
         assert await _get(db.org_b, in_b) == {}
 
+
+
+# ── SH-12a: one item of `setup` at a time ──────────────────────────────────
+
+
+def _web_push_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Web push serves, so `phone_push` is in the list (task 7135)."""
+    from gateway.push import flags
+
+    monkeypatch.setattr(flags, "enabled", lambda: True)
+    monkeypatch.setattr(flags, "public_key", lambda: "key")
+    monkeypatch.setattr(flags, "subject", lambda: "mailto:ops@push.test")
+
+
+def _ahead(days: int) -> str:
+    return (datetime.now(UTC) + timedelta(days=days)).replace(microsecond=0).isoformat()
+
+
+async def _change(org: str, user: UserContext, field: str, value: str | None,
+                  item: str | None = None) -> dict:
+    from gateway.routes.shell.prefs import put_feed_prefs
+
+    change = {"field": field, "value": value} | ({"item": item} if item else {})
+    with _tenant(org):
+        return await put_feed_prefs(body={"key": "setup", "change": change}, user=user)
+
+
+def _seed_prefs(ns, org: str, email: str, prefs: dict) -> None:
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, organization_id, my_day_prefs) "
+            "VALUES (:u, CAST(:o AS uuid), CAST(:p AS jsonb))"),
+            {"u": email, "o": org, "p": json.dumps(prefs)})
+
+
+def _ten_changes(org: str, user: UserContext, at: str):
+    """Ten changes, each of its own field or item, and the `setup` they make."""
+    ids = ["invite_team", "connect_email", "first_project", "ask_assistant"]
+    calls = [_change(org, user, "skipped", at, i) for i in ids]
+    calls += [_change(org, user, "snoozed_until", at, i) for i in ids]
+    calls += [_change(org, user, "hidden_at", at), _change(org, user, "done_seen_at", at)]
+    want = {"hidden_at": at, "done_seen_at": at,
+            "skipped": dict.fromkeys(ids, at), "snoozed_until": dict.fromkeys(ids, at)}
+    return calls, want
+
+
+@pytest.mark.parametrize("start", [
+    None,                                   # no settings row: the inserts race
+    {"mutes": ["overdue"]},                 # a row with no `setup`
+    {"mutes": ["overdue"], "setup": "junk"},  # a stray scalar
+])
+async def test_setup_changes_at_the_same_time_lose_nothing(db, start) -> None:
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    if start is not None:
+        _seed_prefs(db, db.org_a, email, start)
+    at = _ahead(7)
+    async with tenant_engine_scope(_app_dsn(db)):
+        calls, want = _ten_changes(db.org_a, user, at)
+        await asyncio.gather(*calls)
+    [(org, stored)] = _stored(db, email)
+    assert org == db.org_a
+    assert stored["setup"] == want
+    assert stored.get("mutes") == (start or {}).get("mutes")
+
+
+async def _waits_on_lock(ns, task: asyncio.Task) -> None:
+    """Return when a session waits on a row lock. Fail if *task* ends first."""
+    for _ in range(200):
+        with ns.admin_engine.connect() as c:
+            waiting = c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock' AND query LIKE '%FROM user_settings%FOR UPDATE%' "
+                "OR datname = current_database() AND wait_event_type = 'Lock' "
+                "AND query LIKE '%INSERT INTO user_settings%'"
+            )).scalar()
+        if waiting:
+            return
+        assert not task.done(), "the write did not wait for the row lock"
+        await asyncio.sleep(0.05)
+    raise AssertionError("the write never waited on the row lock")
+
+
+@pytest.mark.parametrize("kind", ["change", "old_put"])
+async def test_a_setup_write_merges_what_committed_while_it_waited(db, kind) -> None:
+    """The proof that no write reads and then writes. A second session holds the
+    row and adds a snooze. The write waits, then keeps that snooze."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    at = _ahead(7)
+    _seed_prefs(db, db.org_a, email, {"setup": {"skipped": {}}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        holder = db.admin_engine.connect()
+        try:
+            tx = holder.begin()
+            holder.execute(text(
+                "UPDATE user_settings SET my_day_prefs = jsonb_set(my_day_prefs, "
+                "'{setup,snoozed_until}', CAST(:v AS jsonb)) WHERE user_id = :u"),
+                {"v": json.dumps({"know_me": at}), "u": email})
+            if kind == "change":
+                write = _change(db.org_a, user, "snoozed_until", at, "phone_push")
+            else:
+                write = _put(db.org_a, user, "setup", {"hidden_at": at})
+            task = asyncio.create_task(write)
+            await _waits_on_lock(db, task)
+            tx.commit()
+        finally:
+            holder.close()
+        answer = await asyncio.wait_for(task, 10)
+    [(_, stored)] = _stored(db, email)
+    if kind == "change":
+        assert stored["setup"] == {
+            "skipped": {}, "snoozed_until": {"know_me": at, "phone_push": at}}
+    else:
+        assert stored["setup"] == {"hidden_at": at, "done_seen_at": None, "skipped": {},
+                                   "snoozed_until": {"know_me": at}}
+        assert answer["setup"] == stored["setup"]
+
+
+async def test_an_old_whole_put_keeps_the_snooze(db) -> None:
+    """A stale browser tab sends the whole object with no ``snoozed_until``."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    at = _ahead(30)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _change(db.org_a, user, "snoozed_until", at, "know_me")
+        old = await _put(db.org_a, user, "setup",
+                         {"hidden_at": None, "done_seen_at": None,
+                          "skipped": {"first_project": at}})
+        assert old["setup"]["snoozed_until"] == {"know_me": at}
+        assert old["setup"]["skipped"] == {"first_project": at}
+        # Wake and unskip remove the one item each.
+        await _change(db.org_a, user, "snoozed_until", None, "know_me")
+        got = await _change(db.org_a, user, "skipped", None, "first_project")
+    assert got["setup"] == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
+
+
+async def test_a_change_makes_the_row_with_the_seed_and_stays_in_its_tenant(db) -> None:
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    at = _ahead(7)
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO people (id, name, email, status, skills, source, "
+            "source_key, organization_id, updated_by, updated_at, working_hours) "
+            "VALUES (gen_random_uuid(), 'Setup Seed', :e, 'active', ARRAY[]::text[], "
+            "'manual', :k, CAST(:o AS uuid), 'test', now(), CAST(:wh AS jsonb))"),
+            {"e": email, "k": f"manual:{email}", "o": db.org_a,
+             "wh": '{"start": "11:00", "end": "15:00"}'})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _change(db.org_a, user, "hidden_at", at)
+        assert await _get(db.org_b, user) == {}
+        await _change(db.org_b, user, "hidden_at", None)
+        a = await _get(db.org_a, user)
+    assert a["setup"]["hidden_at"] == at
+    with db.admin_engine.connect() as c:
+        hours = c.execute(text(
+            "SELECT day_start_hour, day_end_hour FROM user_settings "
+            "WHERE user_id = :u AND organization_id = CAST(:o AS uuid)"),
+            {"u": email, "o": db.org_a}).one()
+    assert tuple(hours) == (10, 16)
+
+
+async def test_setup_status_reads_the_snooze_and_a_wake_reaches_each_spelling(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snoozed step stays ``open`` and holds ``snoozed_until``. A past snooze
+    is none. A wake clears every spelling of the address, in its tenant only."""
+    from gateway.setup_status import setup_status
+
+    _web_push_on(monkeypatch)
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    at = _ahead(7)
+    _seed_prefs(db, db.org_a, mixed, {"setup": {
+        "snoozed_until": {"know_me": at, "ask_assistant": "2020-01-01T00:00:00+00:00"},
+        "skipped": {"phone_push": at}}})
+    _seed_prefs(db, db.org_b, low, {"setup": {"snoozed_until": {"know_me": at}}})
+
+    async def _steps() -> dict:
+        return {s["id"]: s for s in await setup_status(db.org_a, low)}
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        steps = await _steps()
+        # `know_me` is the member's own step, and this member never did it.
+        assert (steps["know_me"]["status"], steps["know_me"]["snoozed_until"]) == ("open", at)
+        assert "snoozed_until" not in steps["ask_assistant"]
+        assert steps["phone_push"]["status"] == "skipped"
+        await _change(db.org_a, _member(low), "snoozed_until", None, "know_me")
+        await _change(db.org_a, _member(low), "skipped", None, "phone_push")
+        after = await _steps()
+    assert "snoozed_until" not in after["know_me"]
+    assert after["phone_push"]["status"] == "open"
+    rows = {(org, u): p for u in (low, mixed) for org, p in _stored(db, u)}
+    assert rows[(db.org_b, low)]["setup"]["snoozed_until"] == {"know_me": at}
+
+
+#: A field that a later slice may add to `setup`. No writer here names it.
+_LATER = {"shown_from": {"know_me": "2026-11-02T10:00:00+00:00"}}
+
+
+async def test_a_snooze_write_keeps_a_field_it_does_not_name(db) -> None:
+    email = _address()
+    db.made.append(email)
+    at = _ahead(7)
+    _seed_prefs(db, db.org_a, email, {"setup": {**_LATER, "hidden_at": at}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _change(db.org_a, _member(email), "snoozed_until", at, "know_me")
+    [(_, stored)] = _stored(db, email)
+    assert stored["setup"] == {**_LATER, "hidden_at": at, "snoozed_until": {"know_me": at}}
+
+
+async def test_an_old_whole_put_keeps_a_field_it_does_not_name(db) -> None:
+    email = _address()
+    db.made.append(email)
+    _seed_prefs(db, db.org_a, email, {"setup": _LATER})
+    async with tenant_engine_scope(_app_dsn(db)):
+        answer = await _put(db.org_a, _member(email), "setup", {"hidden_at": None})
+    [(_, stored)] = _stored(db, email)
+    empty = {"hidden_at": None, "done_seen_at": None, "skipped": {}}
+    assert stored["setup"] == {**_LATER, **empty}
+    # The read still shows only the fields that it knows.
+    assert answer["setup"] == empty
+
+
+async def test_a_clear_of_one_item_keeps_the_others(db) -> None:
+    """Mutation: a clear that empties the whole map."""
+    email = _address()
+    db.made.append(email)
+    at = _ahead(7)
+    both = {"know_me": at, "phone_push": at}
+    _seed_prefs(db, db.org_a, email, {"setup": {"skipped": both, "snoozed_until": both}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _change(db.org_a, _member(email), "skipped", None, "know_me")
+        await _change(db.org_a, _member(email), "snoozed_until", None, "phone_push")
+    [(_, stored)] = _stored(db, email)
+    assert stored["setup"] == {"skipped": {"phone_push": at}, "snoozed_until": {"know_me": at}}
+
+
+async def test_writes_from_two_spellings_do_not_deadlock(db) -> None:
+    """Each round clears one item from both spellings at once. Without the
+    ordered lock, Postgres stops one write of a pair, and the route gives 503.
+    ``hide_push_details`` writes every spelling too, so it takes the same lock."""
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    at = _ahead(7)
+    for email in (low, mixed):
+        _seed_prefs(db, db.org_a, email, {"setup": {"skipped": {"know_me": at}}})
+    async with tenant_engine_scope(_app_dsn(db)):
+        for _ in range(12):
+            await asyncio.gather(*(
+                _change(db.org_a, _member(email), "skipped", None, "know_me")
+                for email in (low, mixed)))
+            await asyncio.gather(*(
+                _put(db.org_a, _member(email), "hide_push_details", True)
+                for email in (low, mixed)))
+    for email in (low, mixed):
+        [(_, stored)] = _stored(db, email)
+        assert stored == {"setup": {"skipped": {}}, "hide_push_details": True}
+
+
+async def test_the_newest_snooze_wins_over_the_spellings(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two stored spellings: the read takes the latest end. A new snooze then
+    replaces both, also when it is shorter. A done step shows no snooze."""
+    from gateway import setup_status
+
+    _web_push_on(monkeypatch)
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    _seed_prefs(db, db.org_a, low, {"setup": {"snoozed_until": {"know_me": _ahead(7)}}})
+    _seed_prefs(db, db.org_a, mixed, {"setup": {
+        "snoozed_until": {"know_me": _ahead(90), "phone_push": _ahead(90)},
+        "skipped": {"phone_push": _ahead(1)}}})
+
+    async def _steps() -> dict:
+        return {s["id"]: s for s in await setup_status.setup_status(db.org_a, low)}
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        steps = await _steps()
+        assert steps["know_me"]["snoozed_until"][:10] == _ahead(90)[:10]
+        # Only an open step can wait. This one is skipped.
+        assert steps["phone_push"]["status"] == "skipped"
+        assert "snoozed_until" not in steps["phone_push"]
+        shorter = _ahead(3)
+        await _change(db.org_a, _member(low), "snoozed_until", shorter, "know_me")
+        assert (await _steps())["know_me"]["snoozed_until"] == shorter

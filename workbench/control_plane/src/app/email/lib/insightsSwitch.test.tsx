@@ -58,8 +58,8 @@ describe("only the switch sends the marker", () => {
   it("drops the marker from each other save", () => {
     const bodies = [
       withoutAutoRunChoice(SENT),
-      settingsSaveBody(SENT, false),
-      settingsSaveBody(SENT, true),
+      settingsSaveBody(SENT, false, ["about"]),
+      settingsSaveBody(SENT, true, ["auto_run"]),
       autoRunChoiceBody(SENT, true),
       offerBody(SENT),
       undoBody(SENT, { follow_up_awaiting_days: 0, follow_up_days: 0, follow_up_auto_draft: false }),
@@ -84,7 +84,7 @@ describe("the save of the choice", () => {
   });
 
   it("gives no choice after a refusal, and names the reason in plain words", async () => {
-    for (const status of [403, 404, 500, undefined]) {
+    for (const status of [403, 404, 409, 500, undefined]) {
       const got = await saveInsightsChoice(STORED, false, async () => {
         throw refusal(status);
       });
@@ -92,7 +92,9 @@ describe("the save of the choice", () => {
       expect(got.error).toBe(
         status === 403 || status === 404
           ? "Only a member who manages this mailbox can change this."
-          : "The change was not saved. Try again.",
+          : status === 409
+            ? "The change was not saved. Try again."
+            : "We could not confirm the change. Load the page again.",
       );
     }
   });
@@ -138,7 +140,7 @@ describe("another setting changes before the switch answers", () => {
       state = withInsightsChoice(state, "a1", result.enabled) as AssistantSettings;
     });
     state = patchBody(state, { digest_frequency: "OFF" });
-    const digest = put(second.gate)(settingsSaveBody(state, false)).then((answer) => {
+    const digest = put(second.gate)(settingsSaveBody(state, false, ["digest_frequency"])).then((answer) => {
       state = withoutAutoRunChoice(answer);
     });
     if (order === "switch-last") {
@@ -216,7 +218,7 @@ describe("SettingsTab wiring", () => {
     expect(src).toContain("onChange={(v) => void chooseInsights(v)}");
     expect(src).toContain("await saveInsightsChoice(settings, on, saveAssistantSettings)");
     expect(src).toContain("setSettings((now) => withInsightsChoice(now, id, result.enabled))");
-    expect(src).toContain("error={insightsError}");
+    expect(src).toContain("error={here.insightsError}");
     expect(src).not.toContain("insights_choice");
   });
 });

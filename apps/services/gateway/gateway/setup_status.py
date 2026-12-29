@@ -16,6 +16,10 @@ makes a step done.
 * ``done`` wins. A member who skipped a step and then did it reads ``done``.
 * ``skipped`` comes from ``user_settings.my_day_prefs`` key ``setup``, key
   ``skipped`` (spec §7.2). This module only reads it. OB-1b writes it.
+* A snoozed step stays ``open`` and also holds ``snoozed_until`` (SH-12a),
+  from the key ``snoozed_until`` of ``setup``. An old card drops a status that
+  it does not know, and then it can say "You're set up" for good. So a snooze
+  is a field and not a status.
 * ``done_at`` is the time of the real row, or None where the row has no
   timestamp that we can read.
 
@@ -34,7 +38,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from acb_common.db import tenant_session
@@ -189,10 +193,11 @@ REGISTRY: tuple[Step, ...] = (
     ),
 )
 
-#: The skip marks of the member (spec §7.2). ``->`` gives NULL on a value
+#: The skip marks and the snoozes of the member (spec §7.2). ``->`` gives NULL on a value
 #: that is not an object, so a stray scalar reads as no mark.
 _SKIPPED_SQL = (
-    f"SELECT my_day_prefs->'{SETUP_PREFS_KEY}'->'skipped' AS skipped {_MY_SETTINGS}"
+    f"SELECT my_day_prefs->'{SETUP_PREFS_KEY}'->'skipped' AS skipped, "
+    f"my_day_prefs->'{SETUP_PREFS_KEY}'->'snoozed_until' AS snoozed_until {_MY_SETTINGS}"
 )
 
 
@@ -219,6 +224,24 @@ def _skipped_ids(rows: list[Any]) -> set[str]:
         if isinstance(value, dict):
             out.update(k for k, v in value.items() if isinstance(k, str) and v)
     return out
+
+
+def _snoozes(rows: list[Any], now: datetime) -> dict[str, str]:
+    """The snoozes that still run, over every spelling row. The latest end of a
+    step wins. A value that is no time with an offset is no snooze."""
+    ends: dict[str, datetime] = {}
+    for value in rows:
+        if not isinstance(value, dict):
+            continue
+        for step, raw in value.items():
+            try:
+                when = datetime.fromisoformat(str(raw).strip())
+            except ValueError:
+                continue
+            if when.utcoffset() is None or when <= now:
+                continue
+            ends[step] = max(when, ends.get(step, when))
+    return {step: when.isoformat() for step, when in ends.items()}
 
 
 def visible_steps(
@@ -250,16 +273,17 @@ async def setup_status(
 ) -> list[dict[str, Any]]:
     """The state of each setup step of *member* in *org*.
 
-    Each item is ``{id, app, status, done_at}``. *org* and *member* come from
+    Each item is ``{id, app, status, done_at}``, and an ``open`` item that the
+    member snoozed also holds ``snoozed_until``. *org* and *member* come from
     the caller's session (R5). *permission* and *feature* are the session's
     own checks, for example ``user.has_permission`` and ``user.can_use_feature``.
     """
     steps = visible_steps(org, member, permission=permission, feature=feature)
     answers: list[dict[str, Any]] = []
     async with tenant_session(org) as db:
-        marks = _skipped_ids([
-            r[0] for r in (await db.execute(text(_SKIPPED_SQL), {"m": member})).all()
-        ])
+        rows = (await db.execute(text(_SKIPPED_SQL), {"m": member})).all()
+        marks = _skipped_ids([r[0] for r in rows])
+        snoozes = _snoozes([r[1] for r in rows], datetime.now(UTC))
         for step in steps:
             row = (await db.execute(text(step.done_sql), {"m": member})).first()
             n, done_at = (row[0], row[1]) if row else (0, None)
@@ -269,10 +293,13 @@ async def setup_status(
                 status = SKIPPED
             else:
                 status = OPEN
-            answers.append({
+            answer = {
                 "id": step.id,
                 "app": step.app,
                 "status": status,
                 "done_at": _iso(done_at) if status == DONE else None,
-            })
+            }
+            if status == OPEN and step.id in snoozes:
+                answer["snoozed_until"] = snoozes[step.id]
+            answers.append(answer)
     return answers

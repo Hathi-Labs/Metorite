@@ -220,12 +220,13 @@ guards refuse every request until a key exists.
 To build the installer on a Windows machine with `uv` and Inno Setup 6:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
 The build installs only the versions in `uv.lock`, PyInstaller included (the
-`build` dependency group). The output is `dist\MetoriteConnectorSetup-0.1.0.exe`,
-or `dist\ArohConnectorSetup-0.1.0.exe` with `-Brand aroh`. It
+`build` dependency group). The version comes from `tally_bridge/__init__.py`.
+Raise it for each new release build. The output is `dist\MetoriteConnectorSetup-<version>.exe`,
+or `dist\ArohConnectorSetup-<version>.exe` with `-Brand aroh`. It
 is not signed yet, because signing waits for the owner's certificate (brief
 §10 question 8). The installer does these steps in this order:
 

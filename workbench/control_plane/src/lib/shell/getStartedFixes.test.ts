@@ -25,7 +25,11 @@ vi.mock("@/components/InviteForm", () => ({
 vi.mock("@/lib/shell/doJob", () => ({ ShellJob: () => null }));
 vi.mock("./doJob", () => ({ ShellJob: () => null }));
 vi.mock("./shellPrefs", () => ({ useShellPrefs: () => ({ layout: { preset: { id: "founder" } } }) }));
-vi.mock("./feed", () => ({ loadFeedPrefs: async () => ({}), saveFeedPref: async () => ({}) }));
+vi.mock("./feed", () => ({
+  loadFeedPrefs: async () => ({}),
+  saveFeedPref: async () => ({}),
+  saveSetupChange: async () => ({}),
+}));
 
 import { NOTIFICATIONS_ANCHOR } from "@/app/people/components/NotificationsSection";
 import { NEW_PROJECT_HREF } from "@/app/projects/lib/projectsHome";

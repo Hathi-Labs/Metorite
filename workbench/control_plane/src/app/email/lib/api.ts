@@ -2,7 +2,7 @@ import {
   Email, EmailAccount,
   AnalyticsOverview, SenderStat, NewsletterStatus, UnsubscribeResult,
   AutomationRule, RuleTestResult, ExecutedRule, AssistantSettings,
-  AssistantSettingsSave,
+  AssistantSettingsSave, SignatureRemoved,
   RecentTestResult, ColdSender, KnowledgeEntry,
   LearnedPattern, RunMessageResult, LearnedRulePattern, LabelInfo,
   RuleGuidance, MessageTimeline,
@@ -2454,6 +2454,24 @@ export async function saveSignatureSettings(
   return gatewayFetch<SignatureSettings>("/email/signature/settings", {
     method: "PUT",
     body: JSON.stringify(body),
+  });
+}
+
+/** The answer of `POST /email/signature/fix-images` (SG-3c). */
+export interface SignatureFix {
+  account_id: string;
+  signature: string;
+  signature_removed: SignatureRemoved[];
+  /** The different pictures that the server hosted. */
+  fixed: number;
+}
+
+/** Host each embedded picture of the stored signature. A 404 means that the
+ *  form is off, or that the member may not change this mailbox. */
+export async function fixSignatureImages(accountId: string): Promise<SignatureFix> {
+  return gatewayFetch<SignatureFix>("/email/signature/fix-images", {
+    method: "POST",
+    body: JSON.stringify({ account_id: accountId }),
   });
 }
 

@@ -31,6 +31,7 @@ import { LayoutBoundary } from "@/components/LayoutBoundary";
 import { type ModeOption, ModeSwitch } from "@/components/ModeSwitch";
 import ScrollStrip from "@/components/ScrollStrip";
 import Button from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
 import { SkeletonBoard, SkeletonRows } from "@/components/ui/Skeleton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
@@ -45,6 +46,7 @@ import {
   projectsKey,
 } from "../lib/api";
 import { type AttentionPage, LENS_LABEL } from "../lib/needsAttention";
+import { MyTasksAdd } from "./MyTasksAdd";
 import { EMPTY_FILTERS, type Filters, type GroupBy, NO_LANES, type BoardLanes, type SubtaskMode, groupTasks, isFiltered, toQuery } from "../lib/grouping";
 import { DEFAULT_SHOWN } from "../lib/shownFields";
 import { appendTasks, nextTaskPage } from "../lib/paging";
@@ -61,6 +63,8 @@ import {
   type MyTasksChip,
   type MyTasksMode,
   type OwnStatuses,
+  addForChip,
+  startOfAdd,
   chipCount,
   chipNeedsEveryPage,
   MY_TASKS_EMPTY_TEXT,
@@ -523,7 +527,12 @@ export default function MyTasksSpace({
     () => (axis === "category" ? stageGroups(shown, knownById) : groupTasks(shown, axis, { statuses })),
     [axis, shown, knownById, statuses],
   );
-  const pathOf = useCallback((task: TaskRow) => projectPath(task.project_id), [projectPath]);
+  // MW-2: the personal root is no project to the member, so its tasks draw no
+  // project chip.
+  const pathOf = useCallback(
+    (task: TaskRow) => (task.project_id === personalRootId ? [] : projectPath(task.project_id)),
+    [projectPath, personalRootId],
+  );
   const privateOf = useCallback(
     (task: TaskRow) => isPrivateProject?.(task.project_id) ?? false,
     [isPrivateProject],
@@ -538,12 +547,47 @@ export default function MyTasksSpace({
   );
 
   // A quick add files to the personal root, or nowhere: never "" (item 10).
+  const toast = useToast();
   const home = quickAddHome(personalRootId);
+  const adds = addForChip(chip, today);
   const reloadAll = () => {
     again();
     summary.refresh();
     if (todayIds && chip === "today") todaySet.refresh();
   };
+
+  /**
+   * WS-64 MW-2 — a typed title becomes a task in the chip on the screen. Under
+   * New, and behind a filter, the new row can be out of sight, so a toast says
+   * which list has it.
+   */
+  async function addTask(title: string, dueAt?: string): Promise<TaskRow> {
+    if (!adds) throw new Error("This list takes no new task.");
+    const start = startOfAdd(adds, dueAt);
+    const created = await projectsApi.addMyTask({
+      title,
+      disposition: adds.disposition,
+      ...(start ? { start_date: start } : {}),
+      ...(dueAt ? { due_at: dueAt } : {}),
+    });
+    added();
+    return created;
+  }
+
+  function added() {
+    if (adds && (adds.lands !== chip || filtered)) {
+      const list = MY_TASKS_CHIPS.find((c) => c.id === (adds.lands === "all" ? "next" : adds.lands))?.label;
+      toast.show({
+        key: "my-tasks-added",
+        title: `Added to ${list}`,
+        ...(filtered ? { description: "Your filter can hide it here." } : {}),
+        ...(adds.lands !== chip
+          ? { action: { label: `Show ${list}`, onClick: () => onView({ ...view, chip: adds.lands }) } }
+          : {}),
+      });
+    }
+    reloadAll();
+  }
 
   /**
    * Every write of the board: a drag, the Mark-done tick and the Status menu
@@ -768,6 +812,11 @@ export default function MyTasksSpace({
           {truncated}
         </div>
       ) : null}
+      {adds && listMode ? (
+        <div className="border-b border-border px-3 py-1.5 glass:px-4" data-my-tasks-add={adds.disposition}>
+          <MyTasksAdd key={chip} add={adds} onAdd={addTask} onAdded={added} onFiled={reloadAll} />
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-auto">
         <LayoutBoundary key={`my-tasks:${mode}`} layout={`My tasks ${mode}`}>
           {listLoaded && mode !== "overview" && gap.failed ? (
@@ -807,12 +856,13 @@ export default function MyTasksSpace({
               undated={month.undated}
               truncated={month.truncated}
               today={dayKey(new Date())}
-              // A day add files to the personal root with that due date. With
-              // no root yet there is no home, so the add is not drawn.
+              // A day add files to the personal root with that due date, in
+              // the list of the chip (MW-2).
               projectId={home ?? ""}
-              canQuickAdd={home !== null}
+              canQuickAdd={adds !== null}
+              onAdd={addTask}
               shownFields={shownFields}
-              onCreated={reloadAll}
+              onCreated={() => undefined}
               onSelect={onOpenTask}
               onMove={(task, patch) => {
                 setWriteError(null);

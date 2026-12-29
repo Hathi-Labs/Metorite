@@ -536,7 +536,7 @@ from acb_common.studio_folder import (
     unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
-from acb_common.studio_manifest import held_targets, manifest_hash
+from acb_common.studio_manifest import held_targets, manifest_hash, outside_reads
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
@@ -1386,15 +1386,17 @@ def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
                                     else o for o in objects]}
 
 
-def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None) -> dict[str, Any]:
+def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None,
+                core: bool = False) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
     version and its manifest, with no sample rows. It names no owner, no slug
     and no draft. The hash is the hash of the installed version. SHARE-1f: *can*
     is ``viewer.can_do`` of the session member. With None the answer has no
-    ``can``, as before SHARE-1f."""
+    ``can``, as before SHARE-1f. SHARE-3a-2b: *core* stands beside
+    ``can``. When it is true no role changes a record, so a screen does not ask for one."""
     return {"id": app.id, "name": app.name, "description": app.description,
             "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
-            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can})}
+            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can, "core": core})}
 
 
 def _live_out(package: store.Package, app: viewer.InstalledApp,
@@ -1465,11 +1467,13 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             who = viewer.row_viewer(user.email, app, user.organization_id)
             # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
-            # gets no write verb, so neither one reads a version (BRAIN-9c).
-            core = (any(viewer.may_write(who, name) for name in names)
-                    and await viewer.core_app(db, app, user.email))
+            # gets no write verb, so neither one reads a version (BRAIN-9c). SHARE-3a-2b: such a
+            # viewer gets ``core`` from the manifest in hand, for the words. It opens no right.
+            core = (await viewer.core_app(db, app, user.email)
+                    if any(viewer.may_write(who, name) for name in names)
+                    else outside_reads(app.manifest).core)
             can = viewer.can_do(app, who, rows, core)
-            return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:

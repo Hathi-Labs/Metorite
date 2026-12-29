@@ -31,7 +31,7 @@ import { useToast } from "@/components/ui/Toast";
 
 import ConnectWorkPanel from "./ConnectWorkPanel";
 import { ShellJob } from "./doJob";
-import { loadFeedPrefs, saveFeedPref } from "./feed";
+import { loadFeedPrefs, saveSetupChange } from "./feed";
 import {
   CONNECT_FAILED,
   EMPTY_PREF,
@@ -51,6 +51,7 @@ import {
   parseSteps,
   noteCleared,
   reopen,
+  setupChanges,
   withoutCleared,
   type ClearedMarks,
   skip,
@@ -258,9 +259,9 @@ function Card({
   // the whole card, and the menu would hand focus to a button that is gone.
   const focusNext = useRef<{ kind: "act"; id: string } | { kind: "heading" } | { kind: "capture" } | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  // One queue for all saves of the key, so an older save never lands last.
+  // One queue for all saves of the key, so an older change never lands last.
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
-  if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
+  if (queue.current === null) queue.current = createSaveQueue(saveSetupChange);
   const setUpWritten = useRef(false);
   // The marks that Undo and Help cleared here. A failed save leaves them on the server.
   const cleared = useRef<ClearedMarks>({ hidden_at: null, done_seen_at: null });
@@ -320,11 +321,11 @@ function Card({
     };
   }, []);
 
-  /** The screen first, then the save. A failed save changes nothing on screen. */
-  const commit = useCallback((next: SetupPref) => {
+  /** The screen first, then the save of what changed from `from`. A failed save changes nothing on screen. */
+  const commit = useCallback((from: SetupPref, next: SetupPref) => {
     prefRef.current = next;
     setPref(next);
-    void queue.current?.push(next);
+    void queue.current?.push(setupChanges(from, next));
   }, []);
 
   // HLP-1: Help → Get started. The menu asks, and the card answers with fresh
@@ -350,7 +351,7 @@ function Card({
       if (!document.activeElement?.matches("input, textarea, [contenteditable='true']")) focusNext.current = { kind: "heading" };
       if (!said) setUpWritten.current = false;
       setSetUp(said);
-      commit(next);
+      commit(from, next);
     };
     void answer();
     const onAsk = () => void answer();
@@ -403,7 +404,7 @@ function Card({
     // "You're set up" shows once: the pref is written as it shows, and the
     // latch keeps the line on screen until the member closes it.
     setSetUp(true);
-    commit(markDoneSeen(prefRef.current, new Date()));
+    commit(prefRef.current, markDoneSeen(prefRef.current, new Date()));
   }, [sayingSetUp, inviteOpen, commit]);
 
   // Runs after each render. It moves focus once, after a menu pick has changed the DOM.
@@ -486,7 +487,7 @@ function Card({
     const from = prefRef.current ?? EMPTY_PREF;
     const next = unhide(from);
     cleared.current = noteCleared(cleared.current, from, next);
-    commit(next);
+    commit(from, next);
   };
   const hideList = () => {
     focusNext.current = { kind: "capture" };
@@ -494,7 +495,8 @@ function Card({
     // late result changes nothing on screen, and Undo brings the card back with no form.
     setInviteOpen(false);
     setConnectOpen(false);
-    commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
+    const from = prefRef.current ?? EMPTY_PREF;
+    commit(from, hide(from, new Date()));
     // Undo brings the card back through the same queue. Help does too (HLP-1).
     toast.show({
       key: "get-started-hidden",
@@ -544,7 +546,8 @@ function Card({
       : view && view.finished.length > 0
         ? { kind: "heading" }
         : null;
-    commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
+    const from = prefRef.current ?? EMPTY_PREF;
+    commit(from, skip(from, id, new Date()));
   };
 
   return (
