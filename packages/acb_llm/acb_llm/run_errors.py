@@ -47,6 +47,7 @@ from acb_common import get_logger
 
 __all__ = [
     "BUDGET_CODES",
+    "OUT_OF_CREDITS",
     "RUN_ERROR_CODES",
     "budget_code",
     "classify_run_error",
@@ -57,6 +58,14 @@ __all__ = [
     "run_error_event",
     "run_ref",
 ]
+
+#: The ONE sentence for a member when the Router answers 402 (no credits).
+#: The WhatsApp bot (``bot_run.REPLY_CREDITS``) and ``analyze_image``
+#: (WS-VOX VOX-3) send it as it is. Fence: ``tests/unit/test_wac_bot_run.py``.
+OUT_OF_CREDITS = (
+    "Your organization is out of AI credits. An admin can add credits in "
+    "Settings, Billing."
+)
 
 _log = get_logger("acb_llm.run_errors")
 
@@ -308,7 +317,7 @@ def credits_refused(exc: BaseException) -> bool:
 
     if current_brand().key != "aroh":
         return False
-    from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal  # routed imports us
+    from acb_llm.routed import RoutedRefusal  # routed imports us
 
     def ours(e: BaseException) -> bool:
         if isinstance(e, RoutedRefusal):
