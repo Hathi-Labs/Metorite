@@ -28045,7 +28045,7 @@ The details of item 8:
 
 - When the owner sent last, the request reads no name and is the request of before, byte for byte. The NULL of the verdict makes the writer clear an old mark (APR-2 fix round 2).
 - When a colleague sent last, the newest message holds `to`, `cc` and `owner_cc_only`. Each older colleague message keeps these three empty, as before. With the flag off, or in `shadow`, they stay empty on the newest message too.
-- The newest message clips `to` and `cc` at 200 characters each (`_COLLEAGUE_RECIPIENTS_CLIP`). The recipients count in the fixed budget of 8,000 characters, so a long list pushes older messages out. `owner_cc_only` comes from the full lists, so the clip cannot change it.
+- The recipients of a colleague message do not count in the fixed budget of 8,000 characters (`_status_state`). So a long list pushes no older message out. `to` and `cc` have the usual clip of 1,000 characters each. `owner_cc_only` comes from the full lists.
 - The status guidance holds one clause more. "When a colleague of the owner sent the newest message, and it asks the owner for an approval, the owner owes the next step."
 - The colleague clauses of the mark question are two. The first replaces the clause on the newest message: "Weigh the newest message that the owner did not send." The second is: "An ask to another person, with the owner on Cc, is not an ask to the owner."
 - When the other party sent last, the request keeps each byte of APR-2.
@@ -28152,7 +28152,7 @@ APR-6 is done when:
 9. `_determine_status_of` and `read_thread_status` send the same request for a colleague-last thread.
 10. The eval holds the colleague cases `ap13` to `ap23` and the rule-match twins `ap13rm` and `ap14rm`. `score.py` reports them on their own lines. The README of the eval says what each case tests.
 11. The live eval on the `tier-decide` model of Aroh meets the bar below. It ran on 2026-12-29 on `17052d8919` and met the bar. The request of a long thread changed after that run. So it must run again on the final head before the merge.
-12. A long thread with a long Cc list keeps the messages of main, or one fewer at most. It holds the customer's question where main holds it. The test shape is one question, nine colleague replies and 25 people on Cc.
+12. A long thread with a long Cc list keeps exactly the messages of main. It holds the customer's question where main holds it. The test shape is one question, nine colleague replies and 25 people on Cc.
 
 The bar of item 11. `score.py` prints MET or NOT MET for the first five lines:
 

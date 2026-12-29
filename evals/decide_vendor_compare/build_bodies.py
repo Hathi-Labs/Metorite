@@ -65,9 +65,7 @@ def thread_status_body(case: dict, *, approval: bool = False) -> dict:
     def names(m: dict, key: str) -> str:
         if not recipients(m):
             return ""
-        clip = (1000 if m["side"] == "other_party"
-                else replyzero._COLLEAGUE_RECIPIENTS_CLIP)
-        return clip_fact(m.get(key, ""), clip)
+        return clip_fact(m.get(key, ""), 1000)
 
     messages = [
         {

@@ -819,11 +819,18 @@ def _status_state(
 
     ``last_message_side`` follows ``user_sent_last``, the same fact that
     decides FYI for the old call, so the two cannot disagree.
+
+    APR-6: the recipients of a colleague message do not count in the budget.
+    So a long Cc list never pushes an older message out, such as a customer's
+    question. Only the newest message can hold them, at most 1,000 characters
+    for each list, and a message with none counts as before.
     """
     kept: list[dict[str, Any]] = []
     size = 0
     for msg in reversed(messages):
-        cost = len(json.dumps(msg, ensure_ascii=False, default=str))
+        counted = msg if msg.get("side") != "owner_organisation" else {
+            **msg, "to": "", "cc": "", "owner_cc_only": False}
+        cost = len(json.dumps(counted, ensure_ascii=False, default=str))
         if kept and size + cost > _THREAD_PROMPT_BUDGET:
             break
         kept.append(msg)
@@ -1242,12 +1249,6 @@ def _fmt_thread_msg(
     return "\n".join(lines)
 
 
-#: The clip of ``to`` and of ``cc`` of a colleague message (APR-6). Those facts
-#: count in ``_THREAD_PROMPT_BUDGET``. With 1,000 characters each, one long
-#: recipient list pushed older messages out, such as a customer's question.
-_COLLEAGUE_RECIPIENTS_CLIP = 200
-
-
 def _thread_message(
     r: Any, self_email: str = "",
     extra_domains: frozenset[str] | set[str] = frozenset(),
@@ -1264,15 +1265,13 @@ def _thread_message(
     APR-6: with ``colleague_recipients``, a message of a colleague holds its
     recipients and the Cc-only flag too, so the question can see who is
     asked. :func:`build_thread_context` alone sets it, for the newest message.
-    The two lists are then short (``_COLLEAGUE_RECIPIENTS_CLIP``). The flag
-    comes from the full lists.
+    :func:`_status_state` leaves them out of its size count.
     """
     frm = r.from_address if isinstance(r.from_address, dict) \
         else json.loads(r.from_address or "{}")
     scope = _msg_scope(r, self_email, extra_domains, self_addresses)
     to = cc = ""
     cc_only = False
-    clip = 1000 if scope == "external" else _COLLEAGUE_RECIPIENTS_CLIP
     if scope == "external" or (colleague_recipients and scope == "internal"):
         to = _fmt_addr_list(getattr(r, "to_addresses", None))
         cc = _fmt_addr_list(getattr(r, "cc_addresses", None))
@@ -1289,8 +1288,8 @@ def _thread_message(
     return {
         "side": _SIDE.get(scope, "other_party"),
         "from": fact(frm.get("name") or frm.get("email") or "?", 320),
-        "to": fact(to, clip),
-        "cc": fact(cc, clip),
+        "to": fact(to, 1000),
+        "cc": fact(cc, 1000),
         "owner_cc_only": cc_only,
         "date": dt.isoformat() if hasattr(dt, "isoformat") else "",
         "subject": fact(getattr(r, "subject", None), 500),

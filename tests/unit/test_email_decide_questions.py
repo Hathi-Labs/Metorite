@@ -1958,34 +1958,34 @@ def _long_thread(*, body: int, to: int, cc: int) -> dict[str, Any]:
     return given
 
 
-@pytest.mark.parametrize(("body", "to", "cc", "main", "now"), [
-    (300, 1, 15, 10, 10), (300, 1, 25, 10, 10), (300, 25, 25, 10, 10),
-    (600, 1, 25, 9, 9), (1000, 25, 25, 6, 6), (1500, 25, 25, 4, 4),
+@pytest.mark.parametrize(("body", "to", "cc", "main"), [
+    (300, 1, 15, 10), (300, 1, 25, 10), (300, 25, 25, 10), (480, 1, 25, 10),
+    (560, 1, 3, 10), (600, 1, 25, 9), (1000, 25, 25, 6), (1500, 25, 25, 4),
 ])
 async def test_a_long_cc_list_costs_no_older_message(
-    monkeypatch, tenant, body, to, cc, main, now,
+    monkeypatch, tenant, body, to, cc, main,
 ) -> None:
-    """§26.7 APR-6 item 12. The recipients count in the fixed budget of the
-    thread. So only the newest message holds them, and each list is short.
-    The request then keeps the messages of main, with the customer's question
-    where main keeps it. With the flag off, the request IS the one of main."""
+    """§26.7 APR-6 item 12. Only the newest message holds the recipients, and
+    they do not count in the fixed budget of the thread. So the request keeps
+    exactly the messages of main, with the customer's question where main
+    keeps it. In the rows of 480 and 560, main is almost at the budget. With the flag off, the request IS the one of main."""
     given = _long_thread(body=body, to=to, cc=cc)
     _read, _verdict, off = await _ask_rows(monkeypatch, given, flag="")
     read, _verdict, on = await _ask_rows(monkeypatch, given, flag=ORG)
     before, thread = off["state"]["thread"], on["state"]["thread"]
-    assert (len(before), len(thread)) == (main, now)
+    assert (len(before), len(thread)) == (main, main)
     held = [m["side"] for m in before].count("other_party")
     assert [m["side"] for m in thread].count("other_party") == held == (main == 10)
-    assert on["state"]["earlier_messages_omitted"] == 10 - now
+    assert on["state"]["earlier_messages_omitted"] == 10 - main
 
     *older, newest = thread
-    assert older == before[len(before) - now:-1]
+    assert older == before[:-1]
     assert not [m for m in older if m["side"] == "owner_organisation"
                 and (m["to"] or m["cc"] or m["owner_cc_only"])]
-    # The clip drops the owner from the text. The flag reads the full lists.
-    assert newest["to"].startswith("Colleague Name 00 <") and len(newest["to"]) <= 200
-    assert newest["cc"].startswith("Colleague Name 00 <") and len(newest["cc"]) == 200
-    assert "owner@example.in" not in newest["cc"] and newest["owner_cc_only"] is True
+    # Each list has the clip of every other message. The flag reads the full lists.
+    assert newest["to"].startswith("Colleague Name 00 <") and len(newest["to"]) <= 1000
+    assert newest["cc"].startswith("Colleague Name 00 <") and len(newest["cc"]) <= 1000
+    assert newest["owner_cc_only"] is True
 
     # The eval builder makes the same thread from the full lists.
     build = _eval_module(monkeypatch, "build_bodies")
