@@ -24,7 +24,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-from customer_console.operators import ADMIN
+from customer_console.operators import ADMIN_ROLES
 
 _log = logging.getLogger("platform.operators")
 
@@ -130,8 +130,8 @@ def ttl(env: dict[str, str] | None = None) -> timedelta:
 
 
 def may_elevate(role: str | None) -> None:
-    """Only an ``admin`` may open a window. Raises :class:`ElevationRefused`."""
-    if role != ADMIN:
+    """Only an ``admin`` or a ``super_admin`` may open a window. Raises :class:`ElevationRefused`."""
+    if role not in ADMIN_ROLES:
         _log.warning(
             "operator.elevation_refused",
             extra={"elevation_why": "role", "elevation_role": role or "<none>"},

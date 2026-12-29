@@ -303,6 +303,7 @@ printf '%s|%s|%s|%s\n' "${SMOKE_CHAT_TURN:-}" "${SMOKE_CHAT_TURN_CAP_USD:-}" "${
 [ -n "${SMOKE_HANG:-}" ] && exec /bin/sleep "$SMOKE_HANG"
 echo "ok   1 create session"
 [ "${SMOKE_RC:-0}" = 1 ] && { echo "FAIL 2 save one row: HTTP 500"; exit 1; }
+[ "${SMOKE_RC:-0}" = 3 ] && { echo "SKIP chat turn on $SMOKE_BASE_URL"; exit 3; }
 echo "ok   2 save one row (saved: 1)"
 echo "PASS chat persistence on $SMOKE_BASE_URL as $SMOKE_MEMBER_EMAIL"
 """
@@ -542,6 +543,12 @@ class TestTheScript:
             assert value not in argv and value not in r.stdout + r.stderr
         assert "--turn-only" not in argv, "the flag goes to python in the environment"
 
+    def test_a_skipped_turn_keeps_its_own_exit_code(self, app) -> None:
+        """Task 6936: 3 is "nothing was checked". It is not 0 and not 1."""
+        r = app.run(args=("--turn-only",), SMOKE_RC="3")
+        assert r.returncode == 3, r.stdout + r.stderr
+        assert "PASS" not in r.stdout
+
     def test_an_unknown_argument_exits_2_and_runs_nothing(self, app) -> None:
         r = app.run(args=("--turn",))
         assert r.returncode == 2
@@ -581,6 +588,7 @@ case "$mode" in
   busy) echo "smoke_chat: BUSY." >&2; exit 75 ;;
   turnskip) echo "WARNING T1 turn skipped: 20 turns ran this month. No model turn ran."
             echo "WARNING T4 gateway log: journalctl exited 1. The log was not checked." ;;
+  turnok) echo "ok   T1 turn 2 this month"; echo "ok   T3 saved answer (99 chars)" ;;
   fail) echo "FAIL 2 save one row: HTTP 500"; exit 1 ;;
   env)  echo "smoke_chat: the smoke org is missing." >&2; exit 2 ;;
   auth) echo "acb@10.0.0.1: Permission denied (publickey)." >&2; exit 255 ;;
@@ -657,7 +665,17 @@ class TestTheWorkflowStep:
         assert ("::warning title=Model turn skipped::WARNING T1 turn skipped: 20 turns ran"
                 in r.stdout), r.stdout
         assert "::warning title=Model turn log not checked::WARNING T4" in r.stdout
+        # Task 6936: the last word of the job names what nobody checked.
+        assert "chat ANSWERS were NOT checked" in r.stdout
+        assert "::warning title=Chat answers not checked::" in r.stdout
+        assert "model turn answered" not in r.stdout
         assert _runs(runner) == 1
+
+    def test_a_turn_that_answered_is_named(self, runner, jobs) -> None:
+        r = runner.run(jobs, SMOKE_MODE="turnok")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "one real model turn answered" in r.stdout
+        assert "NOT checked" not in r.stdout and "Chat answers not checked" not in r.stdout
 
     def test_a_busy_lock_is_a_warning_and_not_a_red(self, runner, jobs) -> None:
         r = runner.run(jobs, SMOKE_MODE="busy")
@@ -915,7 +933,7 @@ exit "${STATE_RC:-0}"
 @needs_shell
 @pytest.mark.parametrize(("state_rc", "probe", "step_rc", "marker"), [
     ("0", "ok", 0, "OK      acb-smoke-chat.service is not failed"),
-    ("10", "ok", 1, "::error title=Chat does not save::"),
+    ("10", "ok", 1, "::error title=Chat does not save or does not answer::"),
     ("11", "ok", 1, "::error title=Chat smoke timer is off::"),
     ("255", "ok", 0, "::warning title=Chat smoke timer not read::"),
     ("0", "down", 0, "::warning title=Chat smoke timer not read::"),

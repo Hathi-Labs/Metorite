@@ -550,7 +550,7 @@ reads in C1 and C2 already exclude it, and a new read must do the same.
 | O1 | Grant credits to an organization | **Built** (`POST /credits/grant`) | — |
 | O2 | **Use by organization** | **Built** — `GET /admin/usage/orgs` (`main.py:5083`) over `usage_by_org` (`store.py:721`) | — |
 | O3 | **Use over time** | **Built** — `GET /admin/usage/daily` (`main.py:5148`) over `usage_daily` (`store.py:826`) | — |
-| O4 | Drill into one organization by member, app and tier | ◐ **Half built.** `GET /admin/usage/daily` takes `org_slug`, so the per-organization series exists. **No operator read returns one organization by member, by app or by tier** — only the customer routes in F8 do that | — |
+| O4 | Drill into one organization by member, app and agent | ✅ **Built for AI use.** `GET /admin/usage/daily` takes `org_slug`, and `GET /admin/usage/breakdown` returns one organization by app, agent and member. `GET /admin/usage/calls` returns the totals for each tier and for each vendor model, and each single call (task 156, 2026-12-29). It names no person and holds no text. It gives the hour of a call and not the exact time, because in a company of one person the exact time shows what that person did. The page is Customers, Calls. Module use that is not AI use is `operator_usage_analytics.md` | — |
 | O5 | The analytics in §6 | **Built** — `analytics.py` carries A1, A2, A3 and A6, and `GET /admin/usage/orgs` sends them. A4 and A7 stay unbuilt | — |
 
 ---

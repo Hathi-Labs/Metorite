@@ -414,6 +414,13 @@ export function readBreakdown(body: unknown): UsageBreakdown | null {
   };
 }
 
+/** "Projects assistant", from `projects-assistant`. */
+export function appWords(slug: string): string {
+  if (slug === "unattributed") return "Not attributed";
+  const w = slug.replace(/[-_]+/g, " ").trim();
+  return w.charAt(0).toUpperCase() + w.slice(1);
+}
+
 /**
  * "Showing 100 of 240" when the list was cut, else `null`.
  *

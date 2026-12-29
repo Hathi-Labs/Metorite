@@ -327,9 +327,9 @@ describe("icons are a theme choice", () => {
   const ICON_SOURCES = ["lib/icons.tsx"];
 
   /**
-   * An import of an icon library: `lucide-react`, or the Phosphor pack of an
-   * Aroh build (AROH-10h, task 6080), by any path into the package.
-   * `lib/iconPack.test.ts` holds the rest of the pack rule.
+   * An import of an icon library: `lucide-react`, or the Phosphor pack that an
+   * Aroh build drew until 2026-12-28 (task 7015). `lib/iconPack.test.ts` holds
+   * the rule that each brand draws one pack.
    */
   const ICON_LIBRARY = /from ["'](?:lucide-react|@phosphor-icons\/[^"']*)["']/;
 

@@ -709,7 +709,7 @@ class TestTheUnbilledFleetRead:
             "and a capped read drops exactly the row it exists to find"
         )
         # WS-50 slice 7 added the optional range bounds. Still no limit.
-        assert set(params) == {"conn", "days", "start", "end"}
+        assert set(params) == {"conn", "days", "start", "end", "older"}
 
     def test_it_counts_organizations_AND_calls(self):
         """One customer with 400 leaks is a broken integration. 400 customers

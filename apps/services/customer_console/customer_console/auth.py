@@ -81,7 +81,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -89,8 +89,9 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request
 
-from customer_console import payments, store
+from customer_console import operator_breakglass, payments, store
 from customer_console.apps import app_attribution
+from customer_console.audit import Actor, ActorKind
 from customer_console.credits import (
     BUILD_ID_INVALID,
     RUN_CEILING_INVALID,
@@ -103,6 +104,7 @@ from customer_console.db import get_engine
 from customer_console.keys import (
     is_deployment_key,
     is_operator_session,
+    names_another_scheme,
     split_key,
     verify_secret,
 )
@@ -113,6 +115,7 @@ __all__ = [
     "BILLING_PURCHASE_CAPABILITY",
     "BILLING_READ_CAPABILITY",
     "DOMAIN_JOIN_CAPABILITY",
+    "DOOR_REDEEM_CAPABILITY",
     "MEMBER_ADMIN_CAPABILITY",
     "ORGANIZATION_KEY_DEPENDENCIES",
     "PROVISION_CAPABILITY",
@@ -127,6 +130,7 @@ __all__ = [
     "CatalogCaller",
     "DeploymentCaller",
     "DomainJoinCaller",
+    "DoorRedeemCaller",
     "Internal",
     "KeyCaller",
     "MemberAdminCaller",
@@ -298,11 +302,21 @@ BILLING_PURCHASE_CAPABILITY = "billing_purchase"
 #: dark until then.
 SANDBOX_METER_CAPABILITY = "sandbox_meter"
 
-#: **The NINTH capability: a person joins a company by its domain** (SGN-4b,
+#: **The NINTH capability: a box redeems the ticket of an operator act**
+#: (OPC-ID-6, ``operator_signin_and_record.md`` §4.3). It opens
+#: ``POST /registry/tickets/redeem`` and no door that makes a ticket.
+#:
+#: ⚠️ The same three rules as the capabilities above. The door is dark until a
+#: key holds it. On Aroh, ``deploy/gcp/cc_key.sh`` gives it to the box key only
+#: while the owner has ``AROH_OPERATOR_TICKET`` on (task 6976).
+DOOR_REDEEM_CAPABILITY = "door_redeem"
+
+#: **The TENTH capability: a person joins a company by its domain** (SGN-4b,
 #: ``signin_and_joining.md`` §4.4). It opens ``POST /registry/members/domain-join``
 #: and nothing else.
 #:
-#: 🔴 **Its door is the ONE door where a deployment key names an organization.**
+#: 🔴 **Its door is the ONE door where a deployment key names an organization with
+#: no other proof.** (The redeem door above names one too, and a ticket binds it.)
 #: The owner approved that exception to R11 on 2026-12-27. The joiner is a
 #: member of nothing yet, so placement ∩ membership has no answer to give. The
 #: door accepts an org only when its current placement is the box of the key.
@@ -396,6 +410,16 @@ class StaffIdentity:
     def is_session(self) -> bool:
         """True when a PERSON proved this, not a shared secret."""
         return self.session_id is not None
+
+    @property
+    def actor_kind(self) -> ActorKind:
+        """The kind for ``control_audit.actor_kind``. Only a session is staff."""
+        return "staff" if self.is_session else "breakglass"
+
+    @property
+    def audit_actor(self) -> Actor:
+        """The name and the kind of each record that this credential writes."""
+        return Actor(self.actor, self.actor_kind)
 
 
 def _staff_session(token: str) -> StaffIdentity:
@@ -507,7 +531,7 @@ def require_operator(
     ⚠️ The return value changed in CP-12b from ``None`` to a
     :class:`StaffIdentity`. Routes that only need the gate keep writing
     ``_: Operator`` and are unaffected. Routes that AUDIT must pass
-    ``actor=staff.actor`` rather than the literal string, and
+    ``actor=staff.audit_actor`` rather than a literal actor, and
     ``test_operator_session.py`` fails on any that do not.
     """
     presented = ""
@@ -515,9 +539,11 @@ def require_operator(
         presented = authorization.removeprefix("Bearer ").strip()
 
     if presented and is_operator_session(presented):
-        identity = _staff_session(presented)
+        # Stash BEFORE the role check. A refusal of the check then has a name,
+        # and `main._audit_refusals` records who tried a write.
+        identity = _stash(request, _staff_session(presented))
         _enforce_role(request, identity)
-        return _stash(request, identity)
+        return identity
 
     expected = os.environ.get("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "").strip()
     if not expected:
@@ -525,25 +551,32 @@ def require_operator(
             status_code=503,
             detail="CUSTOMER_CONSOLE_OPERATOR_TOKEN is not configured",
         )
-    if not presented or not secrets.compare_digest(presented, expected):
+    if not presented:
+        # No key at all is not a guess, so it does not count.
         raise HTTPException(status_code=401, detail="Unauthorized")
+    # ⚠️ The compare comes BEFORE the limit, so a correct key always passes
+    # (``operator_signin_and_record.md`` §5.2 point 6). Bytes, because
+    # `compare_digest` raises on a str that is not ASCII, and a header can
+    # hold one: a wrong key would then answer 500 and not count.
+    if not secrets.compare_digest(presented.encode(), expected.encode()):
+        if names_another_scheme(presented, than=expected):
+            # A key of another class at the wrong door is not a guess of this
+            # one. A box with a wrong setting must not raise the alarm.
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        # The operator arm of a dual-arm door counts here too, or that door
+        # would be the way around the limit.
+        raise operator_breakglass.refuse_wrong_key(request)
     # ⚠️ The SHARED token carries no role, so the matrix cannot judge it and
     # deliberately does not try. It keeps reaching everything, which is what
     # makes it the BREAK-GLASS credential (§6.4) — and is exactly why using it
     # is an owner act (work_plan.md §6.1, CP-12 block (f)).
     #
-    # Every use is announced. This WARNING is the durable record and the thing
-    # an alert rule fires on; see `_break_glass_alert`'s note on why the
-    # Console does not send the mail itself.
-    _log.warning(
-        "operator.breakglass",
-        extra={
-            "bg_method": request.method,
-            "bg_path": getattr(
-                request.scope.get("route"), "path", None
-            ) or request.url.path,
-            "bg_alert_to": os.environ.get("OPERATOR_ALERT_EMAIL", "<unset>"),
-        },
+    # Every use is announced: a WARNING that an alert rule can fire on, and one
+    # row a minute for each route. The Console does not send the mail itself.
+    operator_breakglass.announce_use(
+        request,
+        actor=SHARED_TOKEN_ACTOR,
+        alert_to=os.environ.get("OPERATOR_ALERT_EMAIL", "<unset>"),
     )
     return _stash(request, StaffIdentity(actor=SHARED_TOKEN_ACTOR))
 
@@ -766,6 +799,9 @@ def organization_from_key_or_deployment(
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
     #: STU-J3b-2a. Both arms parse it with :func:`_build_id_of`.
     x_cc_build: Annotated[str | None, Header()] = None,
+    #: A check and never a choice: :func:`check_session_org`. The deployment
+    #: arm only, because an org key fixes its organization.
+    x_cc_session_org: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """The Router's door, opened by an ORG key or a DEPLOYMENT key (H-152).
 
@@ -861,6 +897,7 @@ def organization_from_key_or_deployment(
         x_cc_run=x_cc_run,
         x_cc_run_ceiling=x_cc_run_ceiling,
         x_cc_build=x_cc_build,
+        x_cc_session_org=x_cc_session_org,
     )
 
 
@@ -905,6 +942,73 @@ def _proven_member(
     return member
 
 
+#: Refuse each call whose box names another organization (task 7058). Off by
+#: default. The Console reads it on each request.
+SESSION_ORG_FLAG = "CUSTOMER_CONSOLE_SESSION_ORG_REFUSES"
+
+
+def session_org_refuses(env: Mapping[str, str] | None = None) -> bool:
+    """Does EVERY mismatch of the organization stop the call? **Off** unless set."""
+    source = os.environ if env is None else env
+    return (source.get(SESSION_ORG_FLAG) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def names_another_org(org: Mapping[str, Any], said: str | None) -> str | None:
+    """The slug that the box sent, when it is not *org*. Else None."""
+    named = (said or "").strip().lower()
+    return None if named in ("", str(org["slug"]).lower()) else named
+
+
+def check_session_org(
+    conn: Any,
+    org: Mapping[str, Any],
+    said: str | None,
+    *,
+    email: str,
+    deployment_id: str,
+    key_prefix: str,
+    door: str,
+) -> None:
+    """Compare OUR answer with the organization that the box signed the person in to.
+
+    The two planes keep their own membership rows, so they can differ (task 7058).
+
+    🔴 **``X-CC-Session-Org`` never selects** (R11). *org* is the answer of
+    placement ∩ membership, made before this runs. The header can only stop a
+    call. So a false header gains nothing: it refuses the call of its own sender.
+
+    Two mismatches, and only one waits for the flag:
+
+    * The person HAS a row in the named organization. This is always **409**.
+    * The person has none. One organization can have two slugs, so the flag decides.
+
+    A box that sends no header is an old box or an app box, and it passes.
+    """
+    named = names_another_org(org, said)
+    if named is None:
+        return
+    known = store.has_membership_row(
+        conn, deployment_id=deployment_id, email=email, slug=named
+    )
+    refuses = known or session_org_refuses()
+    # The line names OUR organization by id, and no person. It never repeats the
+    # header, which is text from outside. 🔴 The values are in the MESSAGE: this
+    # service has no formatter, so the journal does not show an `extra`.
+    _log.warning(
+        "deployment_key.session_org_mismatch door=%s known=%s refused=%s "
+        "organization_id=%s key_prefix=%s",
+        door, str(known).lower(), str(refuses).lower(), org["organization_id"], key_prefix,
+    )
+    if refuses:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "this person works in another organization on this deployment "
+                "than the Console has on record; ask an operator to correct it"
+            ),
+        )
+
+
 def _drop_closed_orgs(visible: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*visible* without each organization that nobody can sign in to (task 6641).
 
@@ -931,6 +1035,7 @@ def _caller_for_member(
     x_cc_run: str | None = None,
     x_cc_run_ceiling: str | None = None,
     x_cc_build: str | None = None,
+    x_cc_session_org: str | None = None,
 ) -> Caller:
     """The organization of a PROVEN member on this box, as a :class:`Caller`.
 
@@ -956,10 +1061,11 @@ def _caller_for_member(
                 conn, deployment_id=deployment_id, email=member
             )
             visible = _drop_closed_orgs(placed)
-            # 🔴 This read does not check the membership status, unlike the
-            # app read below. So when the drop leaves one organization, check
-            # it here. If not, a person who was removed from that live
-            # organization would spend its credits, where they got 409 before.
+            # 🔴 This read still returns a removed person, unlike the app read
+            # below. It hides an unaccepted invitation only. So when the drop
+            # leaves one organization, check it here. If not, a person who was
+            # removed from that live organization would spend its credits, where
+            # they got 409 before.
             if (
                 len(placed) > len(visible) == 1
                 and store.membership_status(
@@ -1005,6 +1111,13 @@ def _caller_for_member(
         )
 
     org = visible[0]
+    # The compare is first, so a healthy call opens no second transaction.
+    if names_another_org(org, x_cc_session_org):
+        with get_engine().begin() as conn:
+            check_session_org(
+                conn, org, x_cc_session_org, email=member,
+                deployment_id=deployment_id, key_prefix=prefix, door="ai",
+            )
     org_status = str(org.get("status") or "trial")
     # ⚠️ **The SAME lifecycle gate the organization arm applies.** Without this
     # the deployment arm would serve a `suspended` or `cancelled` tenant that
@@ -1109,8 +1222,16 @@ def customer_or_operator(
     property :func:`deployment_or_operator` states and the reason is identical.
     A token that parses as ``cc_<env>_<prefix>_<secret>`` goes to the customer
     arm and is refused there or nowhere; it is never retried as an operator
-    token. So an operator token shaped like a key stays refused, the rule
+    token. The one exception is the session scheme of the next paragraph. So an operator token shaped like a key stays refused, the rule
     ``test_a_key_shaped_operator_token_is_still_not_a_key`` already pins.
+
+    🔴 **One scheme of that shape is not a key: ``cc_sess_``, the session of a
+    named person** (CP-12b). It parses, so this door sent it to the customer
+    arm, and each person who signed in by name got a 401 (task 7057). It goes
+    to the operator arm ONLY, and it is never tried as a customer key. The test
+    is :func:`is_operator_session` on the whole token, the same call that
+    :func:`require_operator` makes, so the two cannot disagree on a token.
+    Fence: ``TestTheCatalogsNamedSession`` in ``test_customer_console_payments``.
 
     Anything else — including **no token at all** — goes to
     :func:`require_operator` unchanged, and that carries its **503 when the
@@ -1125,7 +1246,7 @@ def customer_or_operator(
     if authorization and authorization.startswith("Bearer "):
         token = authorization.removeprefix("Bearer ").strip()
 
-    if split_key(token) is None:
+    if is_operator_session(token) or split_key(token) is None:
         require_operator(request, authorization)
         return None
 
@@ -1152,6 +1273,9 @@ class DeploymentCaller:
     #: Checked in the dependency below, before the route body runs — never by an
     #: ``if`` inside an endpoint.
     capabilities: frozenset[str] = frozenset({RESOLVE_CAPABILITY})
+    #: ``X-CC-Session-Org`` as sent. A claim for :func:`check_session_org` to
+    #: compare, and nothing may select a row with it.
+    session_org: str | None = None
 
 
 def deployment_or_operator(capability: str):
@@ -1241,6 +1365,7 @@ def deployment_or_operator(capability: str):
             deployment_id=deployment_id,
             key_prefix=prefix,
             capabilities=frozenset(capabilities),
+            session_org=request.headers.get("x-cc-session-org"),
         )
 
     return _dependency
@@ -1365,10 +1490,13 @@ _serve_read_dependency = deployment_or_operator(SERVE_CAPABILITY)
 #: that creates it. :func:`sandbox_meter_caller` refuses its operator arm.
 _sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
 
-#: The join-by-domain door's key check (SGN-4b). A NINTH closure from the same
+#: The join-by-domain door's key check (SGN-4b). A TENTH closure from the same
 #: factory, registered in :data:`AUTHENTICATING_DEPENDENCIES` in the change that
 #: creates it. Its route refuses the operator arm itself.
 _domain_join_dependency = deployment_or_operator(DOMAIN_JOIN_CAPABILITY)
+
+#: The redeem of an operator ticket (OPC-ID-6). Its route refuses the operator arm.
+_door_redeem_dependency = deployment_or_operator(DOOR_REDEEM_CAPABILITY)
 
 #: The refusal for an operator token at the sandbox meter. Written once.
 _SANDBOX_OPERATOR_REFUSAL = (
@@ -1395,6 +1523,7 @@ def sandbox_meter_caller(
     ],
     x_cc_member: Annotated[str | None, Header()] = None,
     x_cc_member_proven: Annotated[str | None, Header()] = None,
+    x_cc_session_org: Annotated[str | None, Header()] = None,
 ) -> SandboxAdmitCaller:
     """The organization a sandbox step bills, derived and never claimed (SBX-7a).
 
@@ -1415,6 +1544,7 @@ def sandbox_meter_caller(
             prefix=deployment.key_prefix,
             x_cc_member=x_cc_member,
             x_cc_member_proven=x_cc_member_proven,
+            x_cc_session_org=x_cc_session_org,
         ),
         deployment_id=deployment.deployment_id,
     )
@@ -1513,6 +1643,12 @@ ProvisionCaller = Annotated[
     DeploymentCaller | None, Depends(_provision_dependency)
 ]
 
+#: The box that redeems an operator ticket (OPC-ID-6). ``None`` is an operator,
+#: and the route refuses it.
+DoorRedeemCaller = Annotated[
+    DeploymentCaller | None, Depends(_door_redeem_dependency)
+]
+
 #: The same two-arm shape for item (h)'s seat WRITE. ``None`` is the operator,
 #: who NAMES the org (a cross-org staff act, as at ``POST /billing/seats``); a
 #: :class:`DeploymentCaller` **is** the deployment, from which the org and the
@@ -1595,6 +1731,7 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _domain_join_dependency,
     _serve_read_dependency,
     _sandbox_meter_dependency,
+    _door_redeem_dependency,
     router_reader,
 })
 

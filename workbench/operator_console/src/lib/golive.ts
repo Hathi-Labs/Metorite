@@ -1,49 +1,34 @@
-// The go-live rail — the six steps between an empty console and a served
-// customer, each judged from the live catalog.
+// The setup steps between an empty console and a served customer, each one
+// judged from the live catalog. The AI page shows the open ones above its
+// table, one short line each, until all are done.
 //
-// 🔴 **This exists because the owner said the system was confusing.** Every
-// piece worked and nothing said how they compose: keys arm vendors, models
-// join the catalog, tiers point at models, prices make calls bill, a customer
-// needs a key and credits, and two flags turn it on. Six steps, in order,
-// with the state of each derived from the same reads the pages use — never a
-// second bookkeeping table that can disagree with the pages.
+// ⚠️ A step that this console cannot check is `info`, never `done`. A green
+// that nobody measured is a lie.
 //
-// ⚠️ **A step this console cannot VERIFY is `info`, never `done`.** The two
-// flags live in a box's environment; claiming them done from here would be a
-// green light nobody measured — the same lie the health dot told, removed for
-// the same reason.
+// ⚠️ Each judgement comes from its own module. The tier step is
+// `tierNextStep` (fallback.ts), so this list and the table cannot disagree.
 //
-// ⚠️ Judgements are IMPORTED where they already exist. The tier step is
-// `tierNextStep` (fallback.ts) verbatim — a second verdict on the same chains
-// would disagree with the tiers page within a month.
+// 📌 The last old step named two settings of the customer's box. This page
+// cannot see a box, so it left the list with the redesign (G19).
 
 import type { AiCatalog } from "./contract";
 import type { OrgRow } from "./format";
 import { type ChainContext, tierNextStep } from "./fallback";
-import { armedProviders, identityLabel, identityLine, reportsCost } from "./providers";
-import type { Tone } from "./tone";
+import { hasVendorPrice } from "./modelSearch";
+import { armedProviders, identityLabel, reportsCost } from "./providers";
 
 export type StepState = "done" | "partial" | "todo" | "info";
 
 export type GoLiveStep = {
-  /** Stable key, also the anchor. */
-  key: string;
-  n: number;
+  key: "keys" | "models" | "tiers" | "prices" | "customer";
+  /** What to do, in one short line. */
   title: string;
   state: StepState;
-  /** One or two sentences: what is true, and what to do about it. */
+  /** What is true now, in at most ten words. */
   detail: string;
-  /** Where the work happens. */
+  /** Where the act is. It opens the thing, not only its page. */
   href: string;
-  linkText: string;
 };
-
-export function stepTone(s: StepState): Tone {
-  if (s === "done") return "ok";
-  if (s === "partial") return "warn";
-  if (s === "todo") return "danger";
-  return "neutral";
-}
 
 /** Whether every live customer can actually be served — step 5's judgement.
  *
@@ -78,218 +63,102 @@ export function customersWithoutKeys(
   };
 }
 
-/** The six steps, judged. Pure, so `golive.test.ts` can hold every state. */
+const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** The steps, judged. Pure, so `golive.test.ts` can hold every state. */
 export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
   // AROH-4c (review P1): a vendor that signs with the platform's identity is
-  // armed with no row. Appended after the sorted rows, so the off state reads
-  // the same as before.
-  const signed = (cat.machineIdentityVendors ?? []).filter(
-    (v) => !armedProviders(cat.accounts).includes(v),
-  );
+  // armed with no row.
+  const signed = (cat.machineIdentityVendors ?? []).filter((v) => !armedProviders(cat.accounts).includes(v));
   const armed = [...armedProviders(cat.accounts), ...signed];
-  // The rail names an identity vendor as the banner does ("Vertex"). The key
-  // rows keep their slugs, so the off text is the same as before.
-  const armedNames = [...armedProviders(cat.accounts), ...signed.map(identityLabel)];
   const declared = cat.models.filter((m) => m.declared);
-  // 🔴 **A model on a REPORTING vendor needs no recorded price** (migration
-  // 031). Until OpenRouter, every unpriced model was a real hole: nothing
-  // could cost its calls. A vendor that states its own charge fills that hole
-  // with nobody typing a number, so nagging for one sends an operator to do
-  // work that changes nothing. `reportsCost` is the single list.
-  const unprofiled = declared.filter(
-    (m) => m.inputPer1M === null && !reportsCost(m.provider),
-  );
-  const costedByVendor = declared.filter(
-    (m) => m.inputPer1M === null && reportsCost(m.provider),
-  );
+  // 🔴 A vendor that states the cost of each call needs no price from us
+  // (migration 031). To ask for one sends a person to do work for nothing.
+  const unpriced = declared.filter((m) => !hasVendorPrice(m) && !reportsCost(m.provider, m.kinds));
 
-  const keys = customersWithoutKeys(orgs);
   const ctx: ChainContext = { models: cat.models, armed };
-  const tierVerdict = tierNextStep(cat.tiers, ctx);
+  const tiers = tierNextStep(cat.tiers, ctx);
 
-  // Priced or absorbed both count as DECIDED. `unpriced` is the omission.
-  // D67: the price is per (tier, job) — the thing a customer actually buys —
-  // so what needs pricing is every BOUND job, not every bound model.
-  const decidedTier = new Set(
-    cat.tierRates
-      .filter((r) => r.mode !== "unpriced")
-      .map((r) => `${r.tier}::${r.task}`),
-  );
-  const boundJobs = cat.tiers.flatMap((t) =>
-    t.jobs.filter((j) => j.chain.length > 0).map((j) => ({
-      tier: t.slug, task: j.task,
-    })),
-  );
-  const boundUndecided = boundJobs.filter(
-    (j) => !decidedTier.has(`${j.tier}::${j.task}`),
-  );
+  // Priced and free both count as DECIDED. `unpriced` is the omission. The
+  // price is on the tier and its job, because that is what a customer buys.
+  const decided = new Set(cat.tierRates.filter((r) => r.mode !== "unpriced").map((r) => `${r.tier}::${r.task}`));
+  const bound = cat.tiers.flatMap((t) => t.jobs.filter((j) => j.chain.length > 0).map((j) => `${t.slug}::${j.task}`));
+  const open = bound.filter((k) => !decided.has(k));
+  const keys = customersWithoutKeys(orgs);
 
-  const steps: GoLiveStep[] = [
+  return [
     {
       key: "keys",
-      n: 1,
-      title: "Install a vendor key",
+      title: "Add a vendor key",
       state: cat.accountsKnown && armed.length > 0 ? "done" : "todo",
-      // ⚠️ A failed credential READ is not the fact "no credential exists".
-      // Asserting "every AI call fails" from absent evidence sent operators
-      // hunting a fault that may not exist — say UNKNOWN and point at the
-      // refusal instead.
+      // ⚠️ A read that failed is not the fact "no key exists".
       detail: !cat.accountsKnown
-        ? "The credential list did not load, so whether vendor keys are " +
-          "armed is UNKNOWN — open Providers to see the Console's refusal."
+        ? "The keys did not load, so this is not known."
         : armed.length > 0
-          ? `Armed for ${armedNames.join(", ")}. Every customer without their own ` +
-            "key runs on these accounts." +
-            (signed.length > 0 ? ` ${identityLine(signed)}` : "")
-          : "No platform credential is installed, so every AI call fails. " +
-            "Two vendors is the useful minimum — the second is the backup.",
-      href: "/providers",
-      linkText: "Providers",
+          ? `Keys for ${[...armedProviders(cat.accounts), ...signed.map(identityLabel)].join(", ")}.`
+          : "With no key, every AI call fails.",
+      href: "/ai/models",
     },
     {
       key: "models",
-      n: 2,
-      title: "Declare the models",
-      state:
-        declared.length === 0
-          ? "todo"
-          : unprofiled.length > 0
-            ? "partial"
-            : "done",
+      title: declared.length === 0 || unpriced.length === 0 ? "Add a model" : `Enter ${n(unpriced.length, "vendor price", "vendor prices")}`,
+      state: declared.length === 0 ? "todo" : unpriced.length > 0 ? "partial" : "done",
       detail:
         declared.length === 0
-          ? "Nothing is declared, so no tier can point at anything. Declare " +
-            "each model you intend to sell, under the vendor's own id."
-          : unprofiled.length > 0
-            ? `${declared.length} declared · ${unprofiled.length} missing ` +
-              "vendor prices. A call on those cannot be COSTED, so their " +
-              "margin reads as unknown until the price is entered."
-            : costedByVendor.length > 0
-              ? `${declared.length} declared. ${costedByVendor.length} are ` +
-                "on a vendor that reports what each call cost, so they need " +
-                "no price from you — the rest have theirs recorded. Every " +
-                "call is costed."
-              : `${declared.length} declared, each with the vendor's prices ` +
-                "recorded — every call is costed.",
-      href: "/models",
-      linkText: "Models",
+          ? "A tier has nothing to use."
+          : unpriced.length > 0
+            ? "The cost of these models is not known."
+            : `${n(declared.length, "model", "models")}, each with a cost.`,
+      href: "/ai/models",
     },
     {
       key: "tiers",
-      n: 3,
-      title: "Point the tiers at models",
-      // The tiers page's own verdict, translated to a rail state.
-      state:
-        tierVerdict.tone === "ok"
-          ? "done"
-          : tierVerdict.tone === "warn"
-            ? "partial"
-            : "todo",
-      detail: `${tierVerdict.title}. ${tierVerdict.detail}`,
-      href: "/tiers",
-      linkText: "Tiers",
+      title: tiers.title,
+      // The table's own verdict.
+      state: tiers.tone === "ok" ? "done" : tiers.tone === "warn" ? "partial" : "todo",
+      detail: tiers.tone === "danger" ? "The first call fails." : tiers.tone === "warn" ? "If the model stops, the tier stops." : "Each one can serve.",
+      href: tierHref(tiers.tier ?? cat.tiers.find((t) => t.registered)?.slug),
     },
-    {
-      key: "prices",
-      n: 4,
-      title: "Price the tiers",
-      state:
-        boundJobs.length === 0
-          ? "info"
-          : boundUndecided.length === 0
-            // Tier rates alone are half the answer: until the credit has
-            // its rupee price, a bank transfer has no official conversion.
-            ? cat.creditPrice
-              ? "done"
-              : "partial"
-            : decidedTier.size === 0
-              ? "todo"
-              : "partial",
-      detail:
-        boundJobs.length === 0
-          ? "Nothing is bound yet, so there is nothing to price. Come back " +
-            "after step 3."
-          : boundUndecided.length === 0
-            ? `Every tier job a customer can call has a decided price ` +
-              `(${decidedTier.size} priced or absorbed). ` +
-              (cat.creditPrice
-                ? "A switch to a backup model changes our cost, never the customer's price."
-                : "One gap: a credit has no rupee price yet. Save it on the " +
-                  "Pricing page, or a bank transfer has no official number " +
-                  "of credits, and no page can show money in rupees.")
-            : `${boundUndecided.length} bound tier ${
-                boundUndecided.length === 1 ? "job" : "jobs"
-              } will answer customers and bill NOTHING — ` +
-              boundUndecided
-                .slice(0, 3)
-                .map((j) => `${j.tier} (${j.task})`)
-                .join(", ") +
-              `${boundUndecided.length > 3 ? "…" : ""}. Price them, or mark ` +
-              "them free on purpose. The rupee price of a credit is saved " +
-              "on the same Pricing page.",
-      href: "/pricing",
-      linkText: "Price the tiers",
-    },
+    // The price of a credit comes first: with none, no page can show rupees
+    // and a bank transfer has no number of credits.
+    bound.length === 0 || open.length === 0
+      ? {
+          key: "prices",
+          title: "Set the credit price",
+          state: bound.length === 0 ? "info" : cat.creditPrice ? "done" : "partial",
+          detail: bound.length === 0 ? "No tier has a model yet." : cat.creditPrice ? "Every tier has a decided price." : "A credit has no rupee price.",
+          href: "/ai?edit=credit",
+        }
+      : {
+          key: "prices",
+          title: `Price ${n(open.length, "tier", "tiers")}`,
+          state: decided.size === 0 ? "todo" : "partial",
+          detail: `${open.length === 1 ? "It answers and bills" : "They answer and bill"} nothing.`,
+          href: tierHref(open[0].split("::")[0]),
+        },
     {
       key: "customer",
-      n: 5,
-      title: "Arm a customer",
-      // 🔴 DERIVABLE since 2026-09-21. `GET /orgs` carries `live_keys`, so
-      // this step can finally say whether a customer can be served — see
-      // `customersWithoutKeys` for why `undefined` stays `info`.
-      state: !keys.known
-        ? "info"
-        : keys.missing.length === 0
-          ? "done"
-          : "todo",
+      title: keys.missing.length === 1 ? `Issue a key for ${keys.missing[0]}` : `Issue ${n(keys.missing.length, "customer key", "customer keys")}`,
+      state: !keys.known ? "info" : keys.missing.length === 0 ? "done" : "todo",
       detail: !keys.known
-        ? "On the customer's page: issue their API key (shown exactly " +
-          "once) and add credits. Their deployment sends that key with " +
-          "every AI call."
+        ? "Not known here."
         : keys.missing.length === 0
-          ? `Every active customer holds a key (${keys.live}). Grant them ` +
-            "credits on the customer's page if you have not."
-          : `${keys.missing.length} of ${keys.live} active ` +
-            `customer${keys.live === 1 ? "" : "s"} ` +
-            `${keys.missing.length === 1 ? "holds" : "hold"} NO API ` +
-            `key: ${keys.missing.slice(0, 3).join(", ")}` +
-            `${keys.missing.length > 3 ? "…" : ""}. Nothing their ` +
-            "deployment does can be served until one is issued — on their " +
-            "page, shown exactly once.",
-      href: "/",
-      linkText: "Customers",
-    },
-    {
-      key: "flags",
-      n: 6,
-      title: "Turn it on",
-      state: "info",
-      detail:
-        "Two settings on the customer's box, in this order. First " +
-        "ROUTER_SERVING_ENABLED, which sends their AI calls through the " +
-        "Router so each one is metered. Then CUSTOMER_CONSOLE_SPEND_GATE, " +
-        "which stops AI for a customer whose balance reaches zero. Price " +
-        "every tier first: an unpriced tier charges nothing, so a funded " +
-        "customer is served free and only a customer at zero is stopped. " +
-        "Check the box's log after you change them: this page cannot see " +
-        "the box.",
-      href: "/money",
-      linkText: "Open Money",
+          ? "Every active customer has a key."
+          : `No AI for ${keys.missing.slice(0, 3).join(", ")}${keys.missing.length > 3 ? "…" : ""}.`,
+      // The list does not mark them, so go to the first one. The next follows.
+      href: keys.missing.length > 0 ? `/customers/${keys.missing[0]}` : "/",
     },
   ];
-  return steps;
 }
 
-/** One line when the derivable steps are all green, so the rail can shrink.
- *  Null while anything still needs doing — the full rail must stay up. */
+/** The address that opens the drawer of one tier. */
+export function tierHref(slug: string | undefined): string {
+  return slug ? `/ai?tier=${encodeURIComponent(slug)}` : "/ai";
+}
+
+export const isOpen = (s: GoLiveStep): boolean => s.state === "todo" || s.state === "partial";
+
+/** One line when no step is open. Null while one is, so the list stays up. */
 export function railSummary(steps: GoLiveStep[]): string | null {
-  const judged = steps.filter((s) => s.state !== "info");
-  if (judged.every((s) => s.state === "done")) {
-    return (
-      "AI serving is configured: keys, models, tiers and prices are all " +
-      "set. What remains is per-customer (step 5) and the two switches " +
-      "(step 6)."
-    );
-  }
-  return null;
+  return steps.some(isOpen) ? null : "Setup is done.";
 }

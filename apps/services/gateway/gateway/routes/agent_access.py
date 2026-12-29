@@ -907,6 +907,13 @@ class AgentPlaceOut(BaseModel):
     # FORGE-8c (§11.4). On a hidden token of a machine with a Foreman: the id of
     # the row that stands for the machine. Absent on each other row.
     same_as: str | None = None
+    # FORGE-8f. On an own machine with a Foreman: the ids of the projects that
+    # have a folder there. An agent starts only in such a project. Absent on
+    # each other row. It holds no folder name.
+    projects: list[str] | None = None
+    # FORGE-8f. On an own machine with a Foreman: why no agent can start there,
+    # `signed_out` or `agent_missing`. Absent when one can.
+    agent_left: str | None = None
 
 
 #: CLD-1. The keys of a place that leave the answer while the flag is off.
@@ -914,11 +921,12 @@ _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 
 def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
-    """CLD-1. With the flag off, a place reads as it did before. FORGE-8c: the
-    key ``same_as`` is there only with a value."""
+    """CLD-1. With the flag off, a place reads as it did before. FORGE-8c and
+    FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a value."""
     place = connection.get("place") or {}
-    if place.get("same_as") is None:
-        place.pop("same_as", None)
+    for name in ("same_as", "projects", "agent_left"):
+        if place.get(name) is None:
+            place.pop(name, None)
     if not grouped:
         for key in _GROUPED_KEYS:
             place.pop(key, None)
@@ -1142,7 +1150,7 @@ async def _seats_of(
     from gateway.routes import box_health
     from gateway.routes.projects import agent_run_starts
 
-    seen: dict[str, datetime] = {}
+    seen: dict[str, box_health.OwnSeat] = {}
     agents: dict[str, frozenset[str]] = {}
     try:
         seen = await box_health.own_seats(email, runners)
@@ -1152,8 +1160,13 @@ async def _seats_of(
                 email, list(seen), boxes, now - agent_places.RUN_WINDOW)
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
-    return {cid: agent_places.SeatUse(at, agents.get(cid, frozenset()))
-            for cid, at in seen.items()}
+    # The same rule that gives a start order its CLI. A report with no list of
+    # CLIs says nothing, so nothing is left.
+    return {cid: agent_places.SeatUse(
+                s.seen, agents.get(cid, frozenset()), s.projects,
+                None if s.agents is None
+                else agent_run_starts.pick_agent(None, s.agents)[1] or None)
+            for cid, s in seen.items()}
 
 
 async def _cloud_places_of(email: str) -> list[dict[str, Any]]:

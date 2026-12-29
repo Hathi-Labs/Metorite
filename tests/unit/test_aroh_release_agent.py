@@ -245,6 +245,16 @@ SMTP_FROM={FAKE_MAIL}
 export DEMO_ENABLE=yes
 lower_ORGS=x
 """
+# The Console part (task 7073): two more env files with secrets in them.
+FAKE_CONSOLE_ENV = f"""CUSTOMER_CONSOLE_OPERATOR_TOKEN={FAKE_TOKEN}
+OPERATOR_BOOTSTRAP_EMAIL={FAKE_MAIL}
+# CUSTOMER_CONSOLE_SPEND_GATE=1
+OPERATOR_CLEAN_START=1
+OPERATOR_CUSTOMER_SCOPE=report
+"""
+FAKE_OPERATOR_ENV = f"""OPERATOR_CONSOLE_STAFF_SECRET={FAKE_TOKEN}
+OPERATOR_IDENTITY_ENABLED=yes
+"""
 
 
 @pytest.fixture()
@@ -259,11 +269,14 @@ def agent(tmp_path: Path):
     (lib / "remote_release.sh").write_text(FAKE_REMOTE, encoding="utf-8")
     shutil.copy(GCP / "ops_logs.py", lib / "ops_logs.py")
     shutil.copy(GCP / "ops_flags.py", lib / "ops_flags.py")
+    shutil.copy(GCP / "ops_console_flags.py", lib / "ops_console_flags.py")
     (tmp_path / "systemctl").write_text(FAKE_AGENT_SYSTEMCTL, encoding="utf-8")
     (tmp_path / "systemctl").chmod(0o755)
     (tmp_path / "curl").write_text(FAKE_CURL, encoding="utf-8")
     (tmp_path / "curl").chmod(0o755)
     (tmp_path / "app.env").write_text(FAKE_APP_ENV, encoding="utf-8")
+    (tmp_path / "console.env").write_text(FAKE_CONSOLE_ENV, encoding="utf-8")
+    (tmp_path / "operator.env").write_text(FAKE_OPERATOR_ENV, encoding="utf-8")
     (lib / "ops_sql.sh").write_text(FAKE_SQL, encoding="utf-8")
     (tmp_path / "journalctl").write_text(FAKE_JOURNAL, encoding="utf-8")
     (tmp_path / "journalctl").chmod(0o755)
@@ -281,6 +294,8 @@ def agent(tmp_path: Path):
         "AROH_AGENT_LIVE_LINK": str(tmp_path / "app"),
         "AROH_AGENT_SYSTEMCTL": str(tmp_path / "systemctl"),
         "AROH_AGENT_APP_ENV": str(tmp_path / "app.env"),
+        "AROH_AGENT_CONSOLE_ENV": str(tmp_path / "console.env"),
+        "AROH_AGENT_OPERATOR_ENV": str(tmp_path / "operator.env"),
         "AROH_AGENT_RESTART_TRIES": "3",
         "AROH_AGENT_CURL": str(tmp_path / "curl"),
         "AROH_TEST_BUSY": str(tmp_path / "busy"),
@@ -942,11 +957,33 @@ def test_agent_flags_prints_names_and_states_only(agent) -> None:
         "NATIVE_GEMINI_ENABLED off",
         "TOOL_PACKS_ORGS all",
         "AROH-FLAGS-SUMMARY flags=7 on=5 rc=0",
+        "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED off",
+        "CUSTOMER_CONSOLE_PROMPT_CACHE on",
+        "CUSTOMER_CONSOLE_SPEND_GATE off",
+        "OPERATOR_CLEAN_START on",
+        "OPERATOR_CUSTOMER_SCOPE report",
+        "OPERATOR_SUPER_ADMIN off",
+        "OPERATOR_USAGE off",
+        "OPERATOR_IDENTITY_ENABLED on",
+        "OPERATOR_PASSPHRASE_FALLBACK off",
+        "OPERATOR_PROVISION_BOTH_PLANES off",
+        "AROH-CONSOLE-FLAGS-SUMMARY settings=10 on=4 rc=0",
         "AROH-OPS-END rc=0",
     ]
     out = "\n".join((tmp / f).read_text(encoding="utf-8") for f in ("serial.log", "serial2.log")) + "\n".join(md.puts)
-    for leak in (FAKE_ORG, FAKE_TOKEN, FAKE_MAIL, "POSTGRES", "SMTP", "shadow"):
+    for leak in (FAKE_ORG, FAKE_TOKEN, FAKE_MAIL, "POSTGRES", "SMTP", "shadow", "STAFF_SECRET", "BOOTSTRAP", "OPERATOR_TOKEN"):
         assert leak not in out, leak
+
+
+def test_agent_flags_says_when_the_console_part_is_not_installed(agent) -> None:
+    md, tmp, start = agent
+    (tmp / "lib" / "ops_console_flags.py").unlink()
+    md.set_request(_ops(id="fl-2", cmd="flags", at=int(time.time())))
+    start()
+    md.wait_guest("aroh-release/state", "fl-2 done 2")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "AROH-FLAGS-SUMMARY flags=7 on=5 rc=0" in port2
+    assert "AROH-CONSOLE-FLAGS not installed" in port2 and "AROH-OPS-END rc=2" in port2
 
 
 def test_flags_answers_without_an_env_file(tmp_path: Path) -> None:

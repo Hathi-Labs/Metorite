@@ -88,25 +88,6 @@ export function driftFor(m: CatalogModel, f: FeedModel | undefined): Drift[] {
   return out;
 }
 
-/** How many facts upstream knows that the profile still shows a dash for.
- *  Drives the "the feed can fill N boxes" hint on an undertyped profile. */
-export function fillCount(m: CatalogModel, f: FeedModel | undefined): number {
-  if (!f) return 0;
-  let n = 0;
-  if (m.inputPer1M === null && f.inputPer1M !== null) n++;
-  if (m.outputPer1M === null && f.outputPer1M !== null) n++;
-  if (m.cachedInputPer1M === null && f.cachedInputPer1M !== null) n++;
-  if (m.contextWindow === null && f.contextWindow !== null) n++;
-  if (m.maxOutput === null && f.maxOutput !== null) n++;
-  // The three per-unit costs (H-78). A transcribe or image model has no
-  // token price at all, so without these its hint always read "0 boxes"
-  // while upstream held the one number the board needs.
-  if (m.perMinuteUsd === null && f.perMinuteUsd !== null) n++;
-  if (m.perCharacterUsd === null && f.perCharacterUsd !== null) n++;
-  if (m.perImageUsd === null && f.perImageUsd !== null) n++;
-  return n;
-}
-
 /** Can this declared model be costed straight from the feed, with no typing?
  *
  * 🔴 **The question the Models page never asked.** A declared model with no
@@ -270,46 +251,6 @@ export function declareBodies(f: FeedModel): {
   };
 }
 
-/** One line under the Models heading: how current the facts are, provably.
- *
- * ⚠️ "Never fetched" is `warn`, not `danger` — the console works without the
- *  feed, it just makes the operator type. Staleness past a week warns too:
- *  litellm updates near-daily, so a week-old sync means the button (or the
- *  autosync flag) stopped being pressed. */
-export function freshness(
-  feed: VendorFeed,
-  now: Date,
-): { label: string; tone: Tone } {
-  if (!feed.syncedAt) {
-    return {
-      label:
-        "Vendor facts have never been fetched. Every price and window on " +
-        "this page was typed by hand.",
-      tone: "warn",
-    };
-  }
-  const synced = new Date(feed.syncedAt);
-  const days = Math.floor((now.getTime() - synced.getTime()) / 86_400_000);
-  const from =
-    feed.source === "packaged:litellm"
-      ? "the saved copy of the vendor price list"
-      : "the live vendor price list";
-  const when =
-    days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
-  if (days > 7) {
-    return {
-      label:
-        `Vendor facts are ${days} days old (${feed.models} models, ${from}). ` +
-        "Upstream prices may have moved — fetch again.",
-      tone: "warn",
-    };
-  }
-  return {
-    label: `${feed.models} models fetched ${when} from ${from}.`,
-    tone: "ok",
-  };
-}
-
 /** Group the available list by vendor, filtered by the search box. */
 export function availableByVendor(
   feed: VendorFeed,
@@ -336,16 +277,6 @@ export function availableByVendor(
 // are pure functions with `feed.test.ts` behind them, exactly like
 // `declareBodies` and `blindButFillable` above.
 
-/** Every offered model the Router could actually serve.
- *
- * ⚠️ **`task` is the test, not `mode`.** litellm offers modes we have no verb
- * for (`rerank`, `moderation`); the Console leaves `task` null for those, and
- * declaring one would create a row nothing can call. A bulk add that included
- * them would fail on exactly the rows nobody chose deliberately. */
-export function servableFeedModels(feed: VendorFeed): FeedModel[] {
-  return feed.available.filter((f) => f.task !== null && f.task !== "");
-}
-
 /** The ids of `rows` that a "select all" may tick — the servable ones. */
 export function selectableIds(rows: FeedModel[]): string[] {
   return rows.filter((f) => f.task !== null && f.task !== "").map((f) => f.id);
@@ -357,13 +288,6 @@ export function togglePick(picked: Set<string>, id: string): Set<string> {
   const next = new Set(picked);
   if (next.has(id)) next.delete(id);
   else next.add(id);
-  return next;
-}
-
-/** A new set with `id` gone. */
-export function without(picked: Set<string>, id: string): Set<string> {
-  const next = new Set(picked);
-  next.delete(id);
   return next;
 }
 

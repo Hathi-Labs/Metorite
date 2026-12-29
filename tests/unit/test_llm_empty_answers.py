@@ -279,7 +279,7 @@ async def test_only_a_live_job_marks_its_read(monkeypatch, resolve) -> None:
     """``resolve`` is the live job, and a dry run is a preview."""
     from gateway.routes.email.automation import engine, replyzero
 
-    read = AsyncMock(return_value=None)
+    read = AsyncMock(return_value=SimpleNamespace(has_tells=False))
     monkeypatch.setattr(engine, "read_rule_match", read)
     monkeypatch.setattr(replyzero, "read_status_first", AsyncMock(return_value=None))
     monkeypatch.setattr(replyzero, "_thread_is_conversation", AsyncMock(return_value=False))

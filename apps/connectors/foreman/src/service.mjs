@@ -501,7 +501,7 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   setInterval(look, LOOK_MS).unref();
 }
 
-const LINGER = 'When you log out, Linux ends the watcher and its agents. To keep them running after logout, run: loginctl enable-linger';
+export const LINGER = 'When you log out, Linux ends the watcher and its agents. To keep them running after logout, run: loginctl enable-linger';
 
 /** `foreman service install | uninstall | status`. @param {string[]} rest @param {(data:any,text:string)=>void} out @param {Parameters<typeof context>[0]} [o] */
 export function serviceCommand(rest, out, o = {}) {
