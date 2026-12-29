@@ -202,6 +202,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -270,6 +271,10 @@ OWNER_TAIL_BYTES = 4_000_000
 NO_START_NOTE = 78
 # A copy of a long session reads the whole transcript. Measured: 3 to 7 s.
 COPY_S = 90
+# After this many copies that never showed up in ``claude agents``, the lane starts fresh.
+COPY_TRIES = 3
+# A forced wake can take a copy, a stop and a resume, so it needs this much of the pass.
+WAKE_S = 270
 FRESH_NOTE = (
     "The earlier session of this lane ({sid}) belongs to another Claude account, so you start "
     "fresh. Its files are still in {cwd}. Before new work, read the task of the lane in Metorite, "
@@ -1271,8 +1276,10 @@ def _copy_session(name: str, sid: str, where: str | None) -> tuple[str | None, s
 
     Both options are of Claude Code itself. ``/context`` is a local command, so no
     model turn runs. The copy counts only when its own transcript names the live
-    account. A copy that another account owns would stop on the same dialog."""
+    account. A copy that another account owns would stop on the same dialog.
+    The keeper chooses the id, so it can also clean up after a timeout."""
     live = live_owner()
+    copy = str(uuid.uuid4())
     try:
         r = subprocess.run(
             [
@@ -1283,6 +1290,8 @@ def _copy_session(name: str, sid: str, where: str | None) -> tuple[str | None, s
                 sid,
                 "--fork-session",
                 "--allow-account-switch",
+                "--session-id",
+                copy,
                 "-n",
                 name,
                 "--output-format",
@@ -1298,16 +1307,11 @@ def _copy_session(name: str, sid: str, where: str | None) -> tuple[str | None, s
             stdin=subprocess.DEVNULL,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
+        _retire(copy)
         return None, f"{type(exc).__name__}"
     if r.returncode:
+        _retire(copy)
         return None, f"exit {r.returncode}: {(r.stderr or r.stdout or '').strip()[:100]!r}"
-    try:
-        doc = json.loads(r.stdout)
-        copy = doc.get("session_id") if isinstance(doc, dict) else None
-    except ValueError:
-        copy = None
-    if not isinstance(copy, str) or not SESSION_ID_RE.fullmatch(copy) or copy == sid:
-        return None, "no session id in the answer"
     if live is None or session_owner(_session_tail(copy)) != live:
         _retire(copy)
         return None, f"the live account does not own the copy {copy[:8]}"
@@ -1323,9 +1327,46 @@ def _retire(sid: str) -> None:
             return
         to = HOME / ".claude" / "switched-sessions" / path.parent.name
         to.mkdir(parents=True, exist_ok=True)
-        path.rename(to / path.name)
+        path.replace(to / path.name)
     except OSError as exc:
         log(f"session {sid[:8]}: the old transcript stays in the list ({type(exc).__name__})")
+
+
+def _copy_record(old: str) -> Path:
+    return LANES_DIR / "copies" / f"{old}.json"
+
+
+def _read_copy(path: Path) -> tuple[str, int]:
+    """(the id of the copy, the copies made so far) of one record. Never raises."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return str(doc["copy"]), int(doc["tries"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", 0
+
+
+def _note_copy(old: str, copy: str, tries: int) -> None:
+    path = _copy_record(old)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"copy": copy, "tries": tries}), encoding="utf-8")
+    except OSError as exc:
+        log(f"copy {copy[:8]} of {old[:8]}: no record ({type(exc).__name__})")
+
+
+def settle_copies(agents: list[dict]) -> None:
+    """Put each old session away once ``claude agents`` lists its copy (task 7141).
+
+    ``claude --bg`` exits 0 when it spawns the session, whether or not it lives. So
+    the old transcript stays until then, and the lane can wake again from it."""
+    listed = {a.get("sessionId") for a in agents}
+    for path in sorted((LANES_DIR / "copies").glob("*.json")):
+        copy, _ = _read_copy(path)
+        if copy not in listed:
+            continue
+        _retire(path.stem)
+        log(f"session {path.stem[:8]} is put away, its copy {copy[:8]} runs")
+        path.unlink(missing_ok=True)
 
 
 def log(line: str) -> None:
@@ -1347,9 +1388,15 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
     cwd = agent.get("cwd")
     where = cwd if cwd and Path(cwd).is_dir() else None
     # The copy comes before the stop, so a lane that cannot continue stays as it is.
-    old, copied, fresh = sid, None, None
+    old, copied, fresh, tries, resumed = sid, None, None, 0, False
     if other:
-        copied, reason = _copy_session(name, sid, where)
+        before, tries = _read_copy(_copy_record(sid))
+        if before:
+            _retire(before)  # it never showed up, so only one copy stays in the list
+        if tries < COPY_TRIES:
+            copied, reason = _copy_session(name, sid, where)
+        else:
+            reason = f"{tries} copies never started"
         if copied:
             sid = copied
         else:
@@ -1382,6 +1429,7 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
                 permission_mode=PERMISSION_MODE,
             )
             return rc, f" fresh start, the old session belongs to another account{why}"
+        resumed = True
         r = subprocess.run(
             in_lane_slice(
                 [
@@ -1404,12 +1452,20 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             timeout=120,
             cwd=where,
         )
-    except (subprocess.TimeoutExpired, OSError) as exc:
+    except subprocess.TimeoutExpired:
+        if copied and resumed:
+            # It can still have started. The next pass sees whether it is listed.
+            _note_copy(old, copied, tries + 1)
+        else:
+            _drop_copy(copied)
+        return 1, " TimeoutExpired"
+    except OSError as exc:
+        _drop_copy(copied)
         return 1, f" {type(exc).__name__}"
     if copied and r.returncode:
         _drop_copy(copied)
     elif copied:
-        _retire(old)
+        _note_copy(old, copied, tries + 1)
         return 0, f" continues in the copy {copied[:8]}, the old session belongs to another account"
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
 
@@ -1540,6 +1596,11 @@ def _causes(
         except Exception as exc:  # one bad tail must not stop the pass for all lanes
             log(f"cause {name}: read failed ({type(exc).__name__}), so cause=normal")
             stop = Stop("normal")
+        old_login = stop.cause in LIMIT_KINDS or stop.kind == "claude"
+        if old_login and of_another_account(sid):
+            # The limit, or the dead login, is of the account that left (task 7141).
+            # The live account does not wait for it.
+            stop = Stop("normal")
         causes[name] = stop
         seen[name] = (running, stop.cause)
     return causes, seen
@@ -1626,15 +1687,31 @@ def _wake_all(
     state: dict,
     net: dict,
     now: float,
+    t0: float,
+    email: str,
 ) -> bool:
-    """Run the wakes of :func:`plan`. True when a wake of an account change failed."""
+    """Run the wakes of :func:`plan`. True when a wake of an account change failed.
+
+    The state goes to disk after each wake, and a wake starts only with room for it
+    in the pass (task 7141). ``_moved`` names the lanes that this account change
+    already woke, so a next pass goes on with the others and wakes none twice."""
     failed_forced = False
+    moved = state.get("_moved")
+    if not isinstance(moved, dict) or moved.get("to") != email:
+        moved = {"to": email, "lanes": []}
     by_sid = {a["sessionId"]: a for a in agents if a.get("sessionId")}
     # LANE-LIFE-4: the wake tries of each dead spell. Only life_plan in mode
     # ``on`` makes this record, so mode off and dry write nothing new here.
     spells = state.get("_dead_wakes") if life_mode() == "on" else None
     spells = spells if isinstance(spells, dict) else {}
     for name, sid, reason in wakes:
+        forced = reason == "account change"
+        if forced and name in moved["lanes"]:
+            continue
+        if _left(t0) < WAKE_S:
+            log(f"wake {name} waits for the next pass: no time is left in this one")
+            failed_forced = failed_forced or forced
+            continue
         cause = causes.get(name, Stop("normal")).cause
         rc, why = _wake(name, sid, by_sid.get(sid, {}))
         log(f"wake {name} session={sid[:8]} reason={reason} cause={cause} exit={rc}{why}")
@@ -1650,8 +1727,12 @@ def _wake_all(
             # A repeat cannot help, and it would wake every other lane again.
             state[name] = now
             _no_note(name, sid, state, now)
-        elif reason == "account change":
+        elif forced:
             failed_forced = True
+        if forced and rc in (0, NO_START_NOTE):
+            moved["lanes"].append(name)
+            state["_moved"] = moved
+        _save_state(state)
     return failed_forced
 
 
@@ -3217,6 +3298,7 @@ def run_pass(
         ).stdout
     )
     agents = json.loads(raw)
+    settle_copies(agents)
     projects = HOME / ".claude" / "projects"
     ages = {
         a["sessionId"]: transcript_age(a["sessionId"], now, projects)
@@ -3254,7 +3336,7 @@ def run_pass(
     )
     for name, why in skips:
         log(f"skip {name} cause={causes.get(name, Stop('normal')).cause}: {why}")
-    failed_forced = _wake_all(agents, wakes, causes, state, net, now)
+    failed_forced = _wake_all(agents, wakes, causes, state, net, now, t0, email)
     _stop_log(state, seen, now, causes)
     skip_lanes = _csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES)
     notes = start_notes(lanes)
@@ -3277,6 +3359,7 @@ def run_pass(
     )
     if not failed_forced:
         state["_account"] = email
+        state.pop("_moved", None)
     _save_state(state)  # a temp file, then a rename
     if life is not None:
         # The acts run last: a slow release can never cost a lane its wake,

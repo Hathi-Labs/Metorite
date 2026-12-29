@@ -204,7 +204,10 @@ Its fence is `tests/unit/test_lane_keeper.py`.
   name, the model and the history, and the live account owns it.
   - The history goes through the new account. The admins of its organization may
     be able to read it.
-  - The old transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
+  - `~/lanes/copies/` names each copy. When `claude agents` lists the copy, the old
+    transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
+  - After 3 copies that never start, the lane starts fresh from its start note.
+  - A limit of the account that left does not hold the lane.
   - When the copy fails, the lane starts fresh from its start note, or from
     `~/lanes/<lane>.txt`. A lane with no note stays down, and one NOTE goes to
     `merge-queue.log`.

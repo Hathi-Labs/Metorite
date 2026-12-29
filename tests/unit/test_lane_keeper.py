@@ -2364,15 +2364,18 @@ def _start_note(home, lane, text):
 COPY = "c0c0c0c0-0000-4000-8000-000000000000"
 
 
-def _copying(home, calls, owner=("acc-b", "org-1"), fail=""):
-    """A claude whose copy writes a transcript of ``owner``. ``fail`` names a verb that exits 1."""
+def _copying(home, calls, owner=("acc-b", "org-1"), fail="", slow=""):
+    """A claude whose copy writes a transcript of ``owner``. ``fail`` names a verb that exits
+    1, and ``slow`` one that times out after it did its work."""
 
     def run(argv, **kw):
         calls.append(argv)
         out = ""
         if "--fork-session" in argv:
+            assert argv[argv.index("--session-id") + 1] == COPY
             _owned(home, COPY, ("acc-a", "org-1"), owner)
-            out = json.dumps({"type": "result", "session_id": COPY})
+        if slow and slow in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
         return subprocess.CompletedProcess(argv, int(bool(fail) and fail in argv), out, "")
 
     return run
@@ -2387,13 +2390,14 @@ def test_task_7141_a_lane_of_another_account_continues_in_a_copy(keeper, monkeyp
     _login(home, "acc-b")
     _owned(home, "s-ci", ("acc-a", "org-1"))
     calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
     monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
     agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
     assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
     copy, stop, resume = calls
     assert copy == [
         *("claude", "-p", "/context", "--resume", "s-ci", "--fork-session"),
-        *("--allow-account-switch", "-n", "lane-ci", "--output-format", "json"),
+        *("--allow-account-switch", "--session-id", COPY, "-n", "lane-ci", "--output-format", "json"),
         *("--strict-mcp-config", "--settings", '{"disableAllHooks":true}'),
     ]
     assert stop == ["claude", "stop", "abcd1234"]
@@ -2401,7 +2405,101 @@ def test_task_7141_a_lane_of_another_account_continues_in_a_copy(keeper, monkeyp
     # With no mode, the copy can wait on a prompt that nobody sees.
     assert resume[7:11] == ["--model", "sonnet", "--permission-mode", "auto"]
     assert resume[-1] == mod.NOTE
+    # An exit 0 of --bg proves nothing, so the old one stays until the copy is listed.
+    assert (_where(home, COPY), _where(home, "s-ci")) == (["projects"], ["projects"])
+    both = [*json.loads(agents), _agent("lane-ci", COPY, "working", status="busy")]
+    mod.run_pass(json.dumps(both), now=NOW + 600)
     assert (_where(home, COPY), _where(home, "s-ci")) == (["projects"], ["switched-sessions"])
+    assert len(calls) == 3 and not list((home / "lanes" / "copies").iterdir())
+
+
+def test_task_7141_a_copy_that_never_starts_gets_three_tries_then_a_fresh_start(
+    keeper, monkeypatch
+):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done")])
+    for i in range(4):
+        assert len(mod.run_pass(agents, now=NOW + 3600 * i)) == 1
+    starts = [c for c in calls if "--bg" in c]
+    assert [("--resume" in c) for c in starts] == [True, True, True, False]
+    assert _where(home, "s-ci") == ["projects"]
+    assert _where(home, COPY) == ["switched-sessions"]
+
+
+@pytest.mark.parametrize("slow", ["--fork-session", "stop", "--bg"])
+def test_task_7141_a_timeout_leaves_one_session_in_the_list(keeper, monkeypatch, slow):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, [], slow=slow))
+    old = _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)
+    mod.run_pass(json.dumps([old]), now=NOW)
+    if slow == "--bg":  # it can still have started, and the next pass sees it
+        mod.run_pass(
+            json.dumps([old, _agent("lane-ci", COPY, "working", status="busy")]), now=NOW + 600
+        )
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["switched-sessions"], ["projects"])
+    else:
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+
+
+@pytest.mark.parametrize(
+    "error", [{"error": "rate_limit"}, {"error": "authentication_failed"}], ids=["limit", "login"]
+)
+def test_task_7141_a_stop_of_the_old_account_does_not_hold_the_lane(keeper, monkeypatch, error):
+    mod, home = keeper
+    _login(home, "acc-a")
+    _owned(home, "s-ci", ("acc-a", "org-1"), age_s=300)
+    f = home / ".claude" / "projects" / "-p" / "s-ci.jsonl"
+    rec = {
+        "type": "assistant",
+        "isApiErrorMessage": True,
+        "quotaLimits": {"resetsAt": NOW + 3 * 86400},
+        "message": {"content": [{"type": "text", "text": "You've hit your weekly limit"}]},
+        **error,
+    }
+    f.write_text(f.read_text(encoding="utf-8") + "\n" + json.dumps(rec), encoding="utf-8")
+    os.utime(f, (NOW - 300, NOW - 300))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done")])
+    assert mod.run_pass(agents, now=NOW) == [] and not calls
+    _login(home, "acc-b")
+    # Under 10 minutes old at the first pass after the switch, which is the normal moment.
+    mod.run_pass(agents, now=NOW + 60)
+    mod.run_pass(agents, now=NOW + 660)
+    assert [c[2] for c in calls] == ["/context", "--resume"]
+
+
+def test_task_7141_a_pass_that_ends_early_goes_on_and_wakes_no_lane_twice(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-a")
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done"), _agent("lane-a", "s-a", "done")])
+    for sid in ("s-ci", "s-a"):
+        _owned(home, sid, ("acc-c", "org-1"), ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(agents, now=NOW)
+    (home / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"emailAddress": "new@x.io"}}), encoding="utf-8"
+    )
+    calls.clear()
+    left = iter([999.0, 1.0])
+    monkeypatch.setattr(mod, "_left", lambda t0: next(left, 999.0))
+    mod.run_pass(agents, now=NOW + 60)
+    assert len(calls) == 1
+    mod.run_pass(agents, now=NOW + 660)
+    assert sorted(c[3] for c in calls) == ["s-a", "s-ci"]
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert state["_account"] == "new@x.io" and "_moved" not in state
 
 
 @pytest.mark.parametrize("fail", ["stop", "--bg"])
@@ -2409,6 +2507,7 @@ def test_task_7141_a_wake_that_fails_keeps_the_old_session_and_no_copy(keeper, m
     mod, home = keeper
     _login(home, "acc-b")
     _owned(home, "s-ci", ("acc-a", "org-1"))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
     monkeypatch.setattr(mod.subprocess, "run", _copying(home, [], fail=fail))
     mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
     assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
@@ -2419,6 +2518,7 @@ def test_task_7141_a_copy_that_the_live_account_does_not_own_never_resumes(keepe
     _login(home, "acc-b")
     _owned(home, "s-ci", ("acc-a", "org-1"))
     calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
     monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, owner=("acc-a", "org-1")))
     mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
     assert len(calls) == 1, "no stop and no start"
