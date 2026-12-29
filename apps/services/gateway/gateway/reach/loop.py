@@ -431,7 +431,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         # so the first pass after the pause sends them in one message. What the
         # member asked for goes: a request, and the alert before each block.
         did.append("paused")
-        asked = [c for c in candidates if (c.get("facts") or {}).get("notify_me") is True]
+        asked = [c for c in candidates if c.get(exceptions.RULE_KEY) == exceptions.ASKED_RULE]
         asks = await _request_cards(org, member, snap, did)
         await _message_step(org, member, snap, reach, asked, asks, did)
         return ",".join(did)
