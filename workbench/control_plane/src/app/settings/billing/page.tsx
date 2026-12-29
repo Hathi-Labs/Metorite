@@ -262,7 +262,7 @@ function CreditPanel({ data }: { data: BillingPayload }) {
           </p>
           {owed > 0 ? (
             <p className="mt-1 text-[11px] text-muted-foreground">
-              The last answer used {formatCredits(owed)} credits more than you had. Your next top-up pays them back.
+              You used {formatCredits(owed)} credits more than you had. Your next top-up pays them back.
             </p>
           ) : null}
         </div>
