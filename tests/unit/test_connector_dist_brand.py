@@ -125,7 +125,8 @@ def test_the_aroh_pin_is_at_most_one_patch_ahead():
     """Task 6758: Aroh 0.1.1 ships first. The Metorite pin moves only after its own approval.
 
     The pins were equal before this task. Aroh may now be one patch ahead in the
-    same major.minor, and nothing else.
+    same major.minor, and nothing else. So the next Aroh version needs the
+    Metorite pin at 0.1.1 first (task 7275), or one change that moves both pins.
     """
     a = json.loads(PINS["metorite"].read_text(encoding="utf-8"))
     b = json.loads(PINS["aroh"].read_text(encoding="utf-8"))
