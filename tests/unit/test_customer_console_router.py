@@ -4051,7 +4051,7 @@ class TestTheLastCredit:
 
         slug, _ = org_key
         _grant(client, slug, "5")
-        gate, done = threading.Barrier(6), []
+        gate, done = threading.Barrier(14), []
 
         def _go(name):
             gate.wait(10)
@@ -4063,13 +4063,14 @@ class TestTheLastCredit:
             except store.HoldRefused:
                 done.append("refused")
 
-        threads = [threading.Thread(target=_go, args=(f"n{i}",)) for i in range(6)]
+        threads = [threading.Thread(target=_go, args=(f"n{i}",)) for i in range(14)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(20)
-        # 72 + 72 + 61 is all of the 5 credits and the 200 of overlap.
-        assert sorted(done) == ["held"] * 3 + ["refused"] * 3
+        # 11 of 72 and one of 13 are the 5 credits and the 800 of overlap.
+        # So the 10 helpers of one agent run together at any balance above zero.
+        assert sorted(done) == ["held"] * 12 + ["refused"] * 2
         with db.begin() as c:
             assert store.open_holds_by_org(c, org_id=org_id) == {
                 org_id: 5 + store.LAST_CREDIT_OVERLAP}
