@@ -163,7 +163,7 @@ function UserWords({ message, sessionId, onPrimary = false }: {
   if (voiceTurnOf(message)) {
     return (
       <>
-        <p className={`text-[11px] text-muted-foreground ${onPrimary ? "glass:text-primary-foreground" : ""}`}>
+        <p className={`text-xs text-muted-foreground ${onPrimary ? "glass:text-primary-foreground" : ""}`}>
           {VOICE_LABEL}
         </p>
         <p className="whitespace-pre-wrap break-words">{content}</p>

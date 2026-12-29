@@ -120,7 +120,7 @@ class _Speech:
 def vb(fb):  # noqa: F811
     """``fb`` with a speech door and a counter. The decoder is a stand-in, so a
     test that needs the real one puts it back (``vb.decode``)."""
-    speech, counter, asked, sent = _Speech(), FakeRedis(), [], []
+    speech, counter, asked, sent, turns = _Speech(), FakeRedis(), [], [], []
     real = voice_note.to_wav
 
     async def _prefs(_db: Any, org: str, member: str, app: str) -> dict[str, str]:
@@ -130,8 +130,11 @@ def vb(fb):  # noqa: F811
     def _run_agent() -> Any:
         async def _go(*a: Any, **kw: Any) -> Any:
             from acb_common.assistant_profile import member_sent
+            from orchestrator import executor
 
             sent.append(member_sent())
+            # The REAL reader of the executor, with the payload of this run.
+            turns.append(executor._member_turns_for_run({}, a[1]))
             return await fb.model(*a, **kw)
         return _go
 
@@ -143,6 +146,7 @@ def vb(fb):  # noqa: F811
     fb.patch.setattr(voice, "_TWO_NOTES", asyncio.Semaphore(2))
     fb.patch.setattr(fb.bot.bot_run, "_executor", _run_agent)
     fb.speech, fb.counter, fb.asked, fb.said = speech, counter, asked, sent
+    fb.turns = turns
     fb.decode = lambda: fb.patch.setattr(voice_note, "to_wav", real)
     return fb
 
@@ -696,6 +700,42 @@ async def test_14_a_spoken_word_grounds_no_profile_write_and_a_typed_one_does(vb
     assert [c["typed"] for c in vb.model.calls] == ["", "Call me Asha"]
     # The member did send words, so a profile write asks first (D-PZ-37).
     assert vb.said == [True, True]
+
+
+# ── 21: the words reach a delegated task ────────────────────────────────────
+
+
+def _delegated(turns: list[str]) -> str:
+    """The head and the task of a specialist, for a run that holds *turns*."""
+    from acb_skills.handoff import MEMBER_TURNS, head_task
+    from acb_skills.write_artifact import artifact_context_scope, derive_artifact_context
+
+    with artifact_context_scope():
+        derive_artifact_context(**{MEMBER_TURNS: turns, "run_id": "run-top"})
+        return head_task("Draft the invitation.")
+
+
+async def test_21_a_spoken_correction_is_the_newest_word_of_a_delegated_task(vb) -> None:
+    typed, said = "We meet on Friday", "Change the meeting to Monday"
+    vb.speech.answers = [said]
+    await _send(vb, _change(vb.phone, typed))
+    await _send(vb, _voice(vb))
+    await _send(vb, _change(vb.phone, "Send it"))
+    assert vb.turns == [[typed], [typed, said], [typed, said, "Send it"]]
+    task = _delegated(vb.turns[1])
+    assert 0 < task.index(f"- {typed}\n") < task.index(f"- {said}\n")
+    # Point 14 stays: the words are not typed.
+    assert vb.model.calls[1]["typed"] == ""
+
+
+@pytest.mark.parametrize("guard", [True, False])
+async def test_21_a_forwarded_note_adds_no_word_to_a_delegated_task(vb, guard: bool) -> None:
+    vb.patch.setattr(vb.s, "whatsapp_forward_guard_orgs", vb.p.org_a if guard else "",
+                     raising=False)
+    await _send(vb, _change(vb.phone, "We meet on Friday"))
+    await _send(vb, _voice(vb, forwarded=True))
+    assert vb.turns == [["We meet on Friday"]] * 2
+    assert _WORDS not in _delegated(vb.turns[1])
 
 
 # ── 15: the chat goes during the call ───────────────────────────────────────

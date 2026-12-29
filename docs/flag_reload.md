@@ -3422,9 +3422,9 @@ sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
 §20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
 `WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
 that chat, and the run can open it. A voice note becomes text through the speech
-service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the member gets one plain line, and
-nothing is stored. The files of before stay in their chats. `*` lists every org,
-and the default is empty.
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
 asks it again before the fetch, so a reload applies at once. Any value other

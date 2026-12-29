@@ -2273,7 +2273,8 @@ async def _model_answer(req: RunRequest, message: str,
     the note is never the member's typed words, and memory never reads it.
 
     FILES-5b: *spoken* says that a machine wrote *message* from a voice note. So
-    it grounds no profile write, and such a write asks the member first.
+    it grounds no profile write, and such a write asks the member first. A task
+    that the run delegates still gets the words (``handoff.member_turns``).
     """
     from acb_common.assistant_profile import member_typed, profile_channel
     from acb_skills.ask_tools import refuse_cards
@@ -2316,7 +2317,8 @@ async def _model_answer(req: RunRequest, message: str,
         with refuse_cards(), (_no_egress(req.member_email) if guarded
                               else contextlib.nullcontext()), \
                 profile_channel("whatsapp", writes=writes), \
-                member_typed(typed, sent=sent), _approval(req, approved) as yes, (whatsapp_run(
+                member_typed(typed, sent=sent, spoken=sent if spoken else ""), \
+                _approval(req, approved) as yes, (whatsapp_run(
                 AGENT, org=req.organization_id,
                 views=views.runner(req.member_email, req.organization_id),
                 notify=_notifier(req), writes=writes,
