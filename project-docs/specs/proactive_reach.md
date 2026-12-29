@@ -28,9 +28,9 @@ with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
-rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
-sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
-`reach/flags.py` drops `*`, so no organization may reach (§20.2).
+rule, the settings, the email question and the slices WN-1 to WN-9. On
+2026-12-29, Reach sent nothing on WhatsApp in production, because the code dropped
+the `*` of `REACH_ORGS`. WN-1b makes `*` work, for the listed members (§20.2).
 
 **What this spec owns.** How Metorite decides to contact a member outside the
 app, and how the message reaches them. That covers the outbound path, the
@@ -926,7 +926,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
 | Flag | Default | Effect |
 |---|---|---|
 | `REACH_ENABLED` | off | The kill switch. Off: no plan and no send |
-| `REACH_ORGS` | empty | The orgs that may plan on WhatsApp. The code drops `*` today, so `*` allows no org. §20.2 holds the change |
+| `REACH_ORGS` | empty | The orgs that may plan on WhatsApp, or `*` for each org (§20.2). Empty allows none |
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
@@ -1212,9 +1212,9 @@ change each one.
 
 ### 20.2 What `REACH_ORGS=*` does
 
-**Today.** `reach/flags.py` drops `*` from `REACH_ORGS` and from `REACH_MEMBERS`.
-Production has `REACH_ORGS=*` (measured 2026-12-29). So the list is empty, and no
-organization may reach on WhatsApp.
+**Before WN-1b.** `reach/flags.py` dropped `*` from `REACH_ORGS`. Production has
+`REACH_ORGS=*` (measured 2026-12-29). So the list was empty, and no organization
+could reach on WhatsApp.
 
 **Who reads the two lists.** The list gates WhatsApp and nothing else.
 
@@ -1228,14 +1228,14 @@ Web push reads `WEB_PUSH_ENABLED`, `CALENDAR_REMINDERS`, `DUE_PUSH_ORGS`,
 `PUSH_INTERRUPTS_ORGS` and `TEAM_CHATS_DAY_PUSH_ORGS`. It reads only the number `REACH_DAILY_CAP` from Reach.
 Reach has no email channel (§2.2). The brief in the app reads `BRIEF_ORGS`.
 
-**The change.** `*` in `REACH_ORGS` comes to mean every organization, as in the
-other `*_ORGS` flags. `REACH_MEMBERS` keeps its meaning.
+**The rule now.** `*` in `REACH_ORGS` means every organization, as in the other
+`*_ORGS` flags. `REACH_MEMBERS` keeps its meaning, and it takes no `*`.
 
-**How the loop finds the organizations.** `run_tick` walks the ids of
-`flags.orgs()` today, and `*` is not an id. With `*`, the loop starts from the
-listed members. It asks `acb_auth.access.resolve_identity` for the home
-organization of each one, then runs one pass there. So the loop adds no
-tenant-discovery site and no list of all organizations. When that call
+**How the loop finds the organizations.** `run_tick` walks the listed members.
+Each one gets a pass in each organization that `REACH_ORGS` names. With `*`, the
+loop also asks `acb_auth.access.resolve_identity` for the home organization of
+the member, and runs one pass there. So the loop adds no tenant-discovery site
+and no list of all organizations. When that call
 gives no organization for a member, the member gets no pass. With
 `IDENTITY_CUTOVER` on, that is each member with two active memberships.
 
