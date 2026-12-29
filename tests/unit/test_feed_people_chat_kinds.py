@@ -300,8 +300,7 @@ class TestEachKindGivesItsCard:
         tz = ZoneInfo(fakes.zone)
         at = (fakes.now - timedelta(minutes=30)).astimezone(tz)
         when = "today" if at.date() == _today(fakes) else "yesterday"
-        assert c["why"] == (f"Asked {when} at {at.hour:02d}:{at.minute:02d}. "
-                            "It waits for your answer.")
+        assert c["why"] == (f"Asked {when} at {at.hour:02d}:{at.minute:02d}.")
         href = "/chat?do=open-chat&fill.session=t-ask"
         assert c["href"] == href
         assert c["acts"] == [{"id": "open-chat", "label": "Open chat", "class": "A",

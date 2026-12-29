@@ -1983,8 +1983,8 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         return template, line(facts, tz, today)
     if kind == "agent_asks":
         at = facts.get("waiting_since")
-        return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
-                        "It waits for your answer.")
+        # The row's own label says "Waiting for your answer", so this line does not.
+        return "asks", f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
     raise KeyError(kind)
 
 

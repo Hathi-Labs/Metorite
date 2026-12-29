@@ -1156,7 +1156,7 @@ The carry: none, because the source id is the app id.
 | Kind | It fires when | `why_key` and text | Act |
 |---|---|---|---|
 | `colleague_out` | A co-assignee of a task with a block today has a full absence on the local today of the member. The co-assignee is not the member and not `agent:*` | `colleague_out`: "{name} is away today. You share {task} with them." The folded clause is the same sentence | "Open the day", `day_href(today)` |
-| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}. It waits for your answer." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
+| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
 
 `colleague_out`:
 

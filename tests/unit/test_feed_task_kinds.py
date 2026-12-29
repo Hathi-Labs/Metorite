@@ -699,7 +699,7 @@ class TestOneTableForEveryKind:
         ("colleague_out", {"out": ["Priya"], "task": "the BOM"}, "colleague_out",
          "Priya is away today. You share the BOM with them."),
         ("agent_asks", {"waiting_since": "2026-10-12T10:30:00+00:00"}, "asks",
-         "Asked today at 10:30. It waits for your answer."),
+         "Asked today at 10:30."),
     ])
     def test_the_templates_of_the_later_slices(self, kind, facts, key, line):
         now = datetime(2026, 10, 12, 12, 0, tzinfo=ZoneInfo("UTC"))
