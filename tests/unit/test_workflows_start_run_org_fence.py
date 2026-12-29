@@ -64,6 +64,11 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "only after each check passed. The delivery key holds one run for each "
         "breach. The payload holds ids and names, and no field value: each member "
         "who reads the runs reads it, past the row rules.",
+    ("record_queue.py", "_start", "start_run"):
+        "The line of record changes (BRAIN-5f-3b). The org comes from the org loop of "
+        "`scan_due_waits`, after the allowlist check, and the waiting row was read in that "
+        "org's own session. The present owner of the workflow must read the app and the "
+        "value again, with the code of the event door. The start takes the waiting row.",
     ("broker_handlers.py", "_resume_run_handler", "resume_run"):
         "The approval door. The org is the approver's bound tenant, which RLS "
         "makes equal to the org of the run row. A person approved the run.",

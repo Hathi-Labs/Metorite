@@ -800,6 +800,7 @@ both ways — a route with no row, and a row with no route.
 | Read a billing summary | `GET /billing/summary` | yes | yes | yes |
 | Read the plan catalog | `GET /billing/catalog` | yes | yes | yes |
 | Read a credit balance | `GET /credits/balance` | yes | yes | yes |
+| Check that the credit numbers agree | `GET /credits/check` | yes | yes | yes |
 | Read the operator activity log | `GET /operators/activity` | yes | yes | yes |
 | Provision a new customer | `POST /orgs/provision` | no | yes | yes |
 | Activate a subscription | `POST /billing/subscriptions/activate` | no | yes | yes |

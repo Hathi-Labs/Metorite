@@ -73,6 +73,7 @@ from acb_auth import agent_oauth
 from acb_auth import app_requests as store
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
+from acb_common.studio_fields import FIELD_TYPES
 from acb_skills.untrusted import is_invisible
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -338,6 +339,65 @@ def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, An
     return out
 
 
+def is_field_key(value: Any) -> bool:
+    """True when *value* is a field key that a card may name."""
+    return isinstance(value, str) and _CARD_FILE_FIELD.fullmatch(value) is not None
+
+
+def _clean_place(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The place of one field of a Studio write: its key, and for a field of a
+    line the key of the lines field (``list``) with the place from 1 (``line``)."""
+    field, lines, place = raw.get("field"), raw.get("list"), raw.get("line")
+    if not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field):
+        raise ValueError("a field of a card has a field key")
+    if lines is None and place is None:
+        return {"field": field}
+    if (not isinstance(lines, str) or not _CARD_FILE_FIELD.fullmatch(lines)
+            or isinstance(place, bool) or not isinstance(place, int) or place < 1):
+        raise ValueError("a field of a line names its list and its place")
+    return {"field": field, "list": lines, "line": place}
+
+
+def _clean_type(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """One entry of ``card.fields.types``: the field, its type, its list for a
+    field of a line, and the bounds of a rating."""
+    field, kind, lines = raw.get("field"), raw.get("type"), raw.get("list")
+    if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
+            or kind not in FIELD_TYPES
+            or (lines is not None
+                and not (isinstance(lines, str) and _CARD_FILE_FIELD.fullmatch(lines)))):
+        raise ValueError("a type of a card names a field and a field type")
+    out: dict[str, Any] = {"field": field, "type": kind}
+    if lines is not None:
+        out["list"] = lines
+    for bound in ("min", "max"):
+        if raw.get(bound) is not None:
+            out[bound] = int(raw[bound])
+    return out
+
+
+def clean_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
+    """Task 6775. What the server knows of the fields of a Studio write:
+
+    * ``types``: the type of each field, one entry for each field of the record
+      and of each lines field, from the stored object and never from the caller;
+    * ``names``: for a relation, the name of each linked record in the order of
+      the value, or None for one that the member may not read. It holds no id;
+    * ``blanks``: each field whose blank text the store reads as no change.
+
+    The server builds it, so a bad shape is a fault of the server. It is in no
+    digest: the digest covers the call. The spend compares the ``types``. They are in
+    the order of their keys, so a field that only moves is no other type."""
+    names = [{**_clean_place(n), "names": [card_record_name(one) for one in n["names"]]}
+             for n in fields.get("names") or ()]
+    blanks = [_clean_place(b) for b in fields.get("blanks") or ()]
+    types = sorted((_clean_type(t) for t in fields.get("types") or ()),
+                   key=lambda t: (t.get("list") or "", t["field"]))
+    return {"types": types,
+            **({"names": names} if names else {}),
+            **({"blanks": blanks} if blanks else {})}
+
+
 #: BRAIN-8c. The most characters of a text of a record on a card: the name of
 #: the record and an old value. A longer one shows its start, and the entry says
 #: so (``cut``). A NEW value is never cut: ``open_request`` refuses a call that
@@ -390,6 +450,16 @@ def card_app_name(value: Any) -> str:
         return ""
     name = _place_name(value)["name"]
     return name if len(name) <= MAX_CARD_APP else name[:MAX_CARD_APP - 1].rstrip() + "…"
+
+
+def card_record_name(value: Any) -> str | None:
+    """Task 6775. The name of a linked record for a card: one line, with no
+    character that a member cannot see, cut with "…" at :data:`MAX_CARD_NAME`.
+    None for a record with no name to show."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    place = _place_name(value)
+    return place["name"] + ("…" if place.get("cut") else "")
 
 
 def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
@@ -819,6 +889,7 @@ _OPEN_OF_CHANGE_SQL = (
 
 async def open_studio_request(
     db: Any, *, org: str, member: str, app: str, binding: str, digest: str,
+    types: Sequence[Mapping[str, Any]] | None = None,
 ) -> Opened | None:
     """The open Studio request of one exact change, or ``None`` (STU-B2c-2a).
 
@@ -827,6 +898,10 @@ async def open_studio_request(
     one to commit, and then finds its request. A closed request (spent,
     declined or expired) is never the answer, so the caller opens a new one.
     One lock and one read, whatever the history of the change.
+
+    Task 6775: with *types*, a card that holds other field types is no answer.
+    Its units are of an older object, and its spend is refused. So the caller
+    opens a new card. A card with no types (older than this task) still answers.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -840,8 +915,19 @@ async def open_studio_request(
     if row is None:
         return None
     request = (from_jsonb(row.content_metadata) or {}).get("request") or {}
+    shown = card_types(request.get("card"))
+    if types is not None and shown is not None and shown != list(types):
+        return None
     return Opened(request_id=str(row.request_id), run_id=str(row.run_id), state=_state(row),
                   expires_at=str(request.get("expires_at")), created=False)
+
+
+def card_types(card: Any) -> list[Any] | None:
+    """Task 6775. The field types that a stored card shows, or None for a card
+    that holds none: an older card, or a card of another kind."""
+    fields = card.get("fields") if isinstance(card, Mapping) else None
+    types = fields.get("types") if isinstance(fields, Mapping) else None
+    return types if isinstance(types, list) else None
 
 
 async def _replay(db: Any, org: str, me: str, key_hash: str, *, app: str, op: str,
@@ -968,6 +1054,7 @@ async def open_request(
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
     files: Sequence[Mapping[str, Any]] | None = None,
+    fields: Mapping[str, Any] | None = None,
     change: Mapping[str, Any] | None = None,
     undo_in: str = "",
     class_line: str = "",
@@ -993,6 +1080,10 @@ async def open_request(
     each other request stays the same. The card shows each name as a value
     under the mark of the agent, and no id. The digest covers the call and the
     binding only.
+
+    Task 6775: *fields* is what the server knows of the fields of a Studio write
+    (:func:`clean_fields`): the types, the names of the linked records and the
+    blanks that change nothing. It goes in ``request.card.fields``.
 
     BRAIN-8c: *change* is the change of a core write (:func:`clean_change`),
     with names in place of ids. It goes in ``request.card.change``. *undo_in* is
@@ -1023,6 +1114,7 @@ async def open_request(
         raise ValueError("the org is not the org of the bound session")
 
     card_files = _clean_files(files)
+    card_fields = clean_fields(fields) if fields is not None else None
     card_change = clean_change(change) if change is not None else None
     stored = _clean_call(call)
     check_shown(stored)
@@ -1081,6 +1173,7 @@ async def open_request(
             "class_line": class_line or CLASS_LINES[cls].format(app=undo_in or name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
             **({"files": card_files} if card_files else {}),
+            **({"fields": card_fields} if card_fields is not None else {}),
             **({"change": card_change} if card_change is not None else {}),
         },
         "expires_at": expires,

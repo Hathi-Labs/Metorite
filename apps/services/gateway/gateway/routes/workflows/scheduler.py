@@ -52,6 +52,7 @@ from gateway.routes.workflows import (
     human_step,
     park,
     record_loss,
+    record_queue,
     unattended,
 )
 from gateway.routes.workflows.core import (
@@ -779,6 +780,10 @@ async def scan_due_waits(now: float | None = None) -> int:
 
     BRAIN-5f-3a: the same loop tells the owner of a workflow about each record
     change that got no card (``record_loss.scan``). It never raises.
+
+    BRAIN-5f-3b: before that, the loop starts the record changes that waited for a
+    free place (``record_queue.scan``). It never raises, and the answer does not
+    count its runs. It comes after the answered cards, because an answer frees a place.
     """
     now = now if now is not None else time.time()
     resumed = 0
@@ -806,6 +811,7 @@ async def scan_due_waits(now: float | None = None) -> int:
                 error=type(exc).__name__,
             )
         await _scan_studio_timers(org)
+        await record_queue.scan(org)
         await record_loss.scan(org)
         try:
             async with _tenant_session(org) as db:
