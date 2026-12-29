@@ -397,6 +397,10 @@ export const exchangeSession = (accessToken: string, d?: Deps) =>
 export const revokeSession = (d?: Deps) =>
   callConsole("/operators/session", { method: "DELETE" }, d ?? {});
 
+/** The sign-ins that found no customer (task 711). */
+export const listUnroutedSignins = (d?: Deps) =>
+  callConsole("/signins/unrouted", { method: "GET" }, d ?? {});
+
 export const listOperators = (d?: Deps) =>
   callConsole("/operators", { method: "GET" }, d ?? {});
 
