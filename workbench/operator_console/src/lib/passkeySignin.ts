@@ -30,7 +30,8 @@ export function passkeyWord(env: Env = process.env): "off" | "on" | "wrong" {
   return word === "on" ? "on" : "wrong";
 }
 
-/** The origin of this console, or null. The Console takes the same forms. */
+/** The origin of this console, or null. The Console is stricter about the name of
+ *  the host, and its refusal names the setting. */
 export function consoleOrigin(env: Env = process.env): string | null {
   const said = (env[ORIGIN_FLAG] ?? "").trim();
   if (!/^(https:\/\/[a-z0-9.-]+|http:\/\/localhost)(:\d{1,5})?$/.test(said)) return null;

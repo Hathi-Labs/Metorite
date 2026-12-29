@@ -112,6 +112,16 @@ def test_it_takes_no_copy_of_production(tmp_path: Path) -> None:
     assert "takes no --data prod" in done.stderr
 
 
+@needs_bash
+def test_it_refuses_a_stack_that_holds_the_copy_of_production(tmp_path: Path) -> None:
+    state = tmp_path / ".dev_up" / "state"
+    state.parent.mkdir()
+    state.write_text("SLOT=7\nNAME=none\nTOKEN=x\nDATA=prod\n", encoding="utf-8")
+    done = _run(tmp_path, "--operator")
+    assert done.returncode == 1
+    assert "this stack holds the prod data" in done.stderr
+
+
 def test_the_mail_file_holds_the_mail_for_this_user_only(tmp_path: Path) -> None:
     kept = tmp_path / "mail.jsonl"
     with dev_mail_sink.Sink(0, kept) as sink:

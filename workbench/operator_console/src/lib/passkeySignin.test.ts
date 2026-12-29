@@ -296,6 +296,18 @@ describe("the cookies", () => {
     expect(page).not.toMatch(/Email me a code|Staff passphrase|Sign in with a passkey/);
   });
 
+  it("🔴 a Console that cannot end the old session stops nobody", async () => {
+    const real = globalThis.fetch;
+    for (const end of [() => Promise.reject(new TypeError("network")), async () => new Response("{}", { status: 500 })]) {
+      vi.stubGlobal("fetch", (url: string, init: { method?: string }) => (init.method === "DELETE" ? end() : real(url, init)));
+      jar.clear();
+      jar.set("operator_session", SESSION);
+      say(200, { setup_token: TICKET, expires_at: LATER });
+      expect((await ROUTES["/operators/signin/code/verify"]()).status).toBe(200);
+      expect([...jar.keys()]).toEqual([SETUP_COOKIE, SETUP_FOR_COOKIE]);
+    }
+  });
+
   it("a flow of a passkey works one time, and a late answer says so", async () => {
     jar.set(PASSKEY_FLOW_COOKIE, FLOW);
     say(401, { detail: "not accepted" });
@@ -307,8 +319,10 @@ describe("the cookies", () => {
 
   it("a sign-out and the passphrase end the set-up", async () => {
     held();
+    jar.set(SETUP_FOR_COOKIE, "a@example.com");
     await signOut();
     expect(jar.has(SETUP_COOKIE)).toBe(false);
+    expect(jar.has(SETUP_FOR_COOKIE)).toBe(false);
     held();
     vi.stubEnv("OPERATOR_PASSPHRASE_FALLBACK", "1");
     vi.stubEnv("OPERATOR_CONSOLE_STAFF_SECRET", "a-long-passphrase");

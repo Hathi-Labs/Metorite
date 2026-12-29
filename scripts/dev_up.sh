@@ -718,6 +718,8 @@ stop_operator() {
 cmd_operator() {
   local app="$REPO/workbench/operator_console" p i
   [ "$DATA_ARG" != prod ] || fail "--operator has its own empty database. It takes no --data prod."
+  # A stack that runs can hold the copy of production already.
+  [ ! -f "$STATE" ] || [ "$(val DATA)" != prod ] || fail "this stack holds the prod data. Use --operator in another worktree."
   refuse_dotenv
   for p in .env .env.local .env.development .env.development.local; do
     [ ! -f "$app/$p" ] || fail "$app/$p exists, and Next.js reads it. Move it away first."

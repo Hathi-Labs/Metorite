@@ -208,8 +208,12 @@ try {
   }
   await shot(c.page, "8-too-many");
   // The last code can still be live, so the page keeps a field for it.
+  let posts = 0;
+  c.page.on("request", (r) => { if (r.method() === "POST") posts += 1; });
   await press(c.page, "I have a code");
   await c.page.getByLabel("Code").waitFor();
+  await c.page.waitForTimeout(300);
+  assert.equal(posts, 0, "\"I have a code\" sends nothing");
   assert.equal(await c.page.getByText("a code is on its way").count(), 0);
   await shot(c.page, "11-have-a-code");
   step(8, "the fourth code in one hour is refused, and a code from before still has its field");
