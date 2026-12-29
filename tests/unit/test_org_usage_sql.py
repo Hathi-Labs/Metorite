@@ -684,6 +684,18 @@ class TestTheCsv:
         assert "₹" in lines[-1][0]
         assert not any("₹" in cell for line in lines[:-1] for cell in line)
 
+    @pytest.mark.parametrize(("sent", "end"), [
+        ("1.0000", "4.0000 credits for the whole company (₹4.00)"),
+        (None, "4.0000 credits for the whole company"),
+    ])
+    def test_the_price_that_the_console_sent_wins(self, sent, end) -> None:
+        """Task 7139. One saved price for the deployment, and no price: no rupees."""
+        from gateway.routes.admin.usage import report_csv
+
+        report = _report([])
+        report["company"] |= {"credits": "4.0000", "inr_per_credit": sent}
+        assert _parse(report_csv(report))[-1][0].endswith(end)
+
     @pytest.mark.parametrize("credits,rupees", [
         # Task 6482. Half-even on the exact Decimal gave 9.68 and 14.26.
         ("0.9685", "9.69"),

@@ -189,11 +189,27 @@ CSV_HEADINGS: tuple[str, ...] = (
     "Member", "Days active", "Questions", "AI used", "Apps used", "Last active",
 )
 
-#: The rupee value of one credit. The web app's ``RUPEES_PER_CREDIT``
+#: The rupee value of one credit when the Console sends no price (task 7139: on
+#: Aroh it sends the saved one, as ``inrPerCredit``). The web app's ``RUPEES_PER_CREDIT``
 #: (``settings/billing/lib/billing.ts``) is the same number, and
 #: ``test_org_usage_sql.py`` holds the two equal. Only the company line of
 #: the CSV shows a rupee value (D273 point 5).
 RUPEES_PER_CREDIT = Decimal(10)
+
+
+def rate_of(company: dict[str, Any]) -> Decimal | None:
+    """The price of a credit for one company line. ``None``: show no rupees."""
+    if "inr_per_credit" not in company:
+        return RUPEES_PER_CREDIT
+    raw = company["inr_per_credit"]
+    return None if raw is None else Decimal(str(raw))
+
+
+class ConsoleCredits(dict[str, Decimal]):
+    """The credits by email, and the price that the Console sent, if it did."""
+
+    #: Empty, or the one key ``inr_per_credit`` of the company line.
+    price: dict[str, str | None]
 
 
 def _cut(x: float, places: int) -> Decimal:
@@ -244,17 +260,17 @@ def usage_credits_text(credits: Any) -> str:
     return _intl(x, places, keep_zeros=False)
 
 
-def _rupees(credits: Any) -> float:
+def _rupees(credits: Any, rate: Decimal = RUPEES_PER_CREDIT) -> float:
     """``creditsToRupees(Number(credits))``: a double, as in the browser. So
     the card, the CSV and the tab agree to the paisa."""
-    return _double(credits) * float(RUPEES_PER_CREDIT)
+    return _double(credits) * float(rate)
 
 
-def usage_rupees_text(credits: Any) -> str:
+def usage_rupees_text(credits: Any, rate: Decimal = RUPEES_PER_CREDIT) -> str:
     """The rupee value of *credits* as the tab writes it:
     ``formatRupees(creditsToRupees(Number(credits)))``. The sign comes before
     the rupee sign, as Intl writes it."""
-    body = _intl(_rupees(credits), 2, keep_zeros=True)
+    body = _intl(_rupees(credits, rate), 2, keep_zeros=True)
     sign, digits = ("-", body[1:]) if body.startswith("-") else ("", body)
     return f"{sign}\u20b9{digits}"
 
@@ -512,7 +528,7 @@ def _row_credits(row: Any) -> Decimal:
 
 async def _console_credits(
     actor_email: str, start: date, end: date, *, limit_s: float | None = None
-) -> dict[str, Decimal] | None:
+) -> ConsoleCredits | None:
     """The credits of each member over the window, keyed by lower-cased email.
 
     ``None`` when the Console gives no answer that the report can use: an
@@ -548,8 +564,12 @@ async def _console_credits(
         # number beside the counts of another span would be a wrong number.
         _log.warning("usage_report.console_window", days=payload.get("windowDays"))
         return None
-    out: dict[str, Decimal] = {}
+    out = ConsoleCredits()
+    out.price = {}
     try:
+        if "inrPerCredit" in payload:
+            raw = payload["inrPerCredit"]
+            out.price = {"inr_per_credit": None if raw is None else str(Decimal(str(raw)))}
         for row in rows:
             key = str(row.get("member") or _UNATTRIBUTED).strip().lower()
             out[key] = out.get(key, Decimal(0)) + _row_credits(row)
@@ -777,8 +797,11 @@ def report_csv_rows(report: dict[str, Any]) -> list[list[Any]]:
     words = f"Company: {company['used']} of {company['members']} members used the app"
     if company["credits"] is not None:
         # The cut of ``usage_rupees_text``, with no grouping: the cell is plain.
-        rupees = format(_cut(_rupees(company["credits"]), 2), "f")
-        words += f". {company['credits']} credits for the whole company (₹{rupees})"
+        words += f". {company['credits']} credits for the whole company"
+        rate = rate_of(company)
+        if rate is not None:
+            rupees = format(_cut(_rupees(company["credits"], rate), 2), "f")
+            words += f" (₹{rupees})"
     out.append([words, None, company["questions"], company["credits"], None, None])
     return out
 
@@ -865,6 +888,7 @@ async def _report(
             "used": sum(1 for r in members if r["days_active"] > 0),
             "questions": sum(r["questions"] for r in members),
             "credits": _money(total) if total is not None else None,
+            **getattr(credits, "price", {}),
         },
         "rest": {
             "credits": _money(total - shown_credits) if total is not None else None,

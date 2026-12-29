@@ -126,6 +126,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # OPEN: the plans and the prices that each customer sees.
     ("GET", "/billing/catalog"): _R(VIEWER, OPEN),
     ("GET", "/credits/balance"): _R(VIEWER, CUSTOMER),
+    ("GET", "/credits/check"): _R(VIEWER, LIST),
     # The ledger history behind that balance. Same argument: the rows are
     # what a customer reads in a dispute, and "was this bank transfer
     # already credited?" must not need a privilege to answer.
