@@ -345,7 +345,23 @@ class TestWhenItEnds:
         world.ask(older, days_past=1.2, state="closed", settled_ago=0.8)
         assert await _threads(world, monkeypatch) == set()
 
-    async def test_an_older_card_settled_before_the_expiry_keeps_it(self, world, monkeypatch):
+    @pytest.mark.parametrize("settled", ["answered", "closed"])
+    async def test_an_older_card_settled_after_the_question_came_ends_it(
+        self, world, monkeypatch, settled,
+    ):
+        """The member scrolled up and said yes to the older card, after the newer
+        one came. The act is done, so the newer card may not offer it again."""
+        tid = world.chat()
+        old = world.ask(tid, days_past=1.2, state=settled, settled_ago=7.5)
+        world.ask(tid, days_past=1)
+        assert await _threads(world, monkeypatch) == set()
+        # The known limit: the row of the older card goes first (`prune`).
+        world.run("DELETE FROM chat_pending_ask WHERE request_id = :r", r=old)
+        assert await _threads(world, monkeypatch) == {tid}
+
+    async def test_an_older_card_settled_before_the_question_came_keeps_it(
+        self, world, monkeypatch,
+    ):
         tid = world.chat()
         world.ask(tid, days_past=1.2, state="answered", settled_ago=8.1)
         world.ask(tid, days_past=1)

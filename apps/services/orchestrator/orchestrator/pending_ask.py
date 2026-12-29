@@ -636,19 +636,24 @@ _EXPIRED_COLUMNS = "p.request_id, p.thread_id, p.actor_email, p.asked_at, p.expi
 #:   the prune is late;
 #: * its chat has no row, as in ``GET /chat/active-sessions``;
 #: * the member came back to the chat after the expiry. That is a message of
-#:   the member, a newer question of the member's own run, or another card that
-#:   the member settled. The run of that act has the conversation, so the item
-#:   ends for good, as a message closes a parked question (ASK-1);
-#: * a card that the chat asked the member LATER is settled, at any time. ⚠️ The
-#:   later card can hold the same act, changed by the member's words. After its
-#:   yes the act is done, so "Ask again" could run it twice.
+#:   the member, or a newer question of the member's own run. The run of that
+#:   act has the conversation, so the item ends for good, as a message closes a
+#:   parked question (ASK-1);
+#: * another card of the chat was settled AFTER this question came, before or
+#:   after the expiry. ⚠️ Either card can hold the same act, changed by the
+#:   member's words. After the yes to one the act is done, so "Ask again" on
+#:   the other could run it twice.
 #:
 #: Settled is :data:`SETTLED`. ``answered`` is always the member. ``closed`` is
 #: a decline, an edit or a typed message of the member. It is ALSO a Stop, a
 #: timeout, the end of a run, and a card that a newer one spent, and the row
-#: does not say which. So each ``closed`` counts: the item can go too soon, and
-#: it never offers a finished act again. A message before the expiry, with no
-#: later card settled, keeps the item.
+#: does not say which. So each settled card counts, also one about something
+#: else: the item can go too soon. A message before the expiry, with no card
+#: settled since the question, keeps the item.
+#:
+#: ⚠️ Known limit: :func:`prune` deletes an older card up to 7 days before the
+#: newer one. So where the member said yes to the older card only, the item of
+#: the newer card can come back for those days (``proactive_reach.md`` §19.2).
 #:
 #: The org and the member predicates stand beside RLS, as in ``move_ask``.
 _EXPIRED_SQL = (
@@ -664,8 +669,7 @@ _EXPIRED_SQL = (
     "    WHERE n.organization_id = p.organization_id AND n.thread_id = p.thread_id "
     "      AND n.actor_email = p.actor_email "
     "      AND (n.asked_at > p.expires_at "
-    "           OR (n.state = ANY(:settled) "
-    "               AND (n.asked_at > p.asked_at OR n.answered_at > p.expires_at)))) "
+    "           OR (n.state = ANY(:settled) AND n.answered_at > p.asked_at))) "
     "ORDER BY p.asked_at DESC LIMIT 200"
 )
 

@@ -1099,14 +1099,22 @@ chat are two doors to it. One store holds the state: the My Day feed and
   the org of the session.
 - **One chat, one item.** A live question of the chat always wins. The item
   leaves for good when the member writes in the chat after the expiry, or when a
-  question comes after it. It also leaves when the member answers or declines
-  another card there after the expiry.
-- **A later card that is settled ends it, at any time.** The member can change an
-  approval in words, and Mira then shows a new card. After the yes on that card,
-  "Ask again" could run the act twice. A `closed` row does not say who closed it:
-  a decline, a Stop or a timeout. So each `closed` counts. The item can leave too
-  soon, and it never offers a finished act again. A message before the expiry,
-  with no later card settled, keeps the item.
+  question comes after it.
+- **Another card of the chat that is settled after the question came ends it,**
+  before or after the expiry. The member can change an approval in words, and
+  Mira then shows a new card. After the yes on one of the two cards, "Ask again"
+  on the other could run the act twice. A `closed` row does not say who closed
+  it: a decline, a Stop or a timeout. So each settled card counts.
+- **The item can leave too soon.** The settled card can be about something else,
+  and then the open question leaves with no word. It stays in its chat, and it
+  showed for 7 days before. A message before the expiry, with no card settled
+  since the question, keeps the item.
+- **Known limit: the delete of the older card.** The prune deletes its row up to
+  7 days before the row of the newer card. Where the member said yes to the older
+  card only, the item can come back for those days. The words say "If it still
+  matters", the chat holds the finished act, and a new card needs a new yes. The
+  same act on a card in another chat does not end the item either. Read both
+  points before the flag flip.
 - **"Ask again" sends one fixed message** into the same chat, through
   `openAssistant` with `joinOnly`. No route takes the act, so the stored call
   cannot run. It needs a press, and it never runs on a load. After the send, the
