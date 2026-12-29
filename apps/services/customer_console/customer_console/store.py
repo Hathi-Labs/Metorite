@@ -6967,7 +6967,9 @@ def act_ticket_for_close(
             "SELECT * FROM operator_ticket WHERE id = CAST(:i AS UUID) "
             "AND operator_id IS NOT DISTINCT FROM CAST(:o AS UUID) "
             # After that time `act_ticket_sweep` takes the words of the record.
-            "AND (closed_at IS NOT NULL OR expires_at > now() - interval '1 day') FOR UPDATE"
+            # The real time, because a wait for the lock can cross that moment.
+            "AND (closed_at IS NOT NULL "
+            "OR expires_at > clock_timestamp() - interval '1 day') FOR UPDATE"
         ),
         {"i": ticket_id, "o": operator_id},
     ).mappings().first()
@@ -6996,9 +6998,12 @@ def act_ticket_sweep(conn: Connection) -> None:
     It skips a locked row, so an ask never waits for another act.
     """
     conn.execute(text(
-        "UPDATE operator_ticket SET target = '', value = '', label = '' WHERE id IN ("
-        "SELECT id FROM operator_ticket WHERE expires_at <= now() - interval '1 day' "
-        "AND (target <> '' OR value <> '' OR label <> '') LIMIT 200 FOR UPDATE SKIP LOCKED)"
+        # MATERIALIZED, as in `operator_signin_sweep`: the limit holds for the statement.
+        "WITH old AS MATERIALIZED (SELECT id FROM operator_ticket "
+        "WHERE expires_at <= now() - interval '1 day' "
+        "AND (target <> '' OR value <> '' OR label <> '') LIMIT 200 FOR UPDATE SKIP LOCKED) "
+        "UPDATE operator_ticket t SET target = '', value = '', label = '' "
+        "FROM old WHERE t.id = old.id"
     ))
 
 
