@@ -40,6 +40,23 @@ if len(der) != 121 or der[5:7] != b"\x04\x20" or der[-65] != 4:
 print(*(base64.urlsafe_b64encode(p).decode().rstrip("=") for p in (der[7:39], der[-65:])))'
 }
 
+# matches PAIR: 0 when the public half belongs to the private half. openssl
+# computes the point from the scalar. The gateway sends no push with two halves
+# that do not match, and /version still says that push is on. So the render
+# must see it here.
+matches() {
+  local point
+  point="$(printf '%s' "${1% *}" | python3 -I -c '
+import base64, sys
+scalar = base64.urlsafe_b64decode(sys.stdin.read() + "=")
+sys.stdout.buffer.write(bytes.fromhex("30310201010420") + scalar + bytes.fromhex("a00a06082a8648ce3d030107"))' \
+    | openssl ec -inform DER -pubout -outform DER 2>/dev/null \
+    | python3 -I -c '
+import base64, sys
+print(base64.urlsafe_b64encode(sys.stdin.buffer.read()[-65:]).decode().rstrip("="))')" || return 1
+  [ "$point" = "${1#* }" ]
+}
+
 cmd_keys() {
   local tmp pair
   # The first boot of a new disk has no such folder yet.
@@ -54,7 +71,7 @@ cmd_keys() {
     rm -f "$tmp"
   fi
   pair="$(cat "$KEYS")"
-  [[ "$pair" =~ $PAIR ]] || fail "web_push: $KEYS holds no valid key pair. Do not delete it before you read README.md section 5f"
+  { [[ "$pair" =~ $PAIR ]] && matches "$pair"; } || fail "web_push: $KEYS holds no valid key pair. Do not delete it before you read README.md section 5f"
   printf '%s' "$pair"
 }
 

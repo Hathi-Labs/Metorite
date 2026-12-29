@@ -94,6 +94,22 @@ def test_a_bad_file_is_a_failure_and_stays_as_it_is(tmp_path: Path, held: str):
 
 
 @needs_tools
+def test_two_halves_that_do_not_match_are_a_failure(tmp_path: Path):
+    """The gateway sends nothing with such a pair, and /version still reads on."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    private = _keys(a).stdout.split(" ")[0]
+    public = _keys(b).stdout.split(" ")[1]
+    keys = a / "etc" / "web-push-vapid"
+    keys.write_text(f"{private} {public}\n", encoding="utf-8")
+    r = _keys(a)
+    assert r.returncode != 0 and r.stdout == ""
+    assert private not in r.stderr
+    assert keys.read_text(encoding="utf-8") == f"{private} {public}\n"
+
+
+@needs_tools
 def test_a_failed_openssl_leaves_no_file(tmp_path: Path):
     fake = tmp_path / "bin"
     fake.mkdir()
