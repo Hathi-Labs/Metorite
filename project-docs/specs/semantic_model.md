@@ -3239,7 +3239,7 @@ from the code, not from an older spec text.
 | `crm_sync/catalogue.py` `model_joins` (l.1699) and `shape_only` (l.1929) | The one reader of the joins of a model, and the pure check of a body |
 | `crm_sync/terms.py` (the module text) | PURE functions. It reads no database and calls no model. It holds the CRM terms, `link_field` (SEM-2a) and the tax id term (SEM-22). It holds no type and no family |
 | `connections/semantic_model.py` `read_approved` (l.425) | The approved row of ONE connection in the bound org. No reader gives the approved rows of all connections |
-| `packages/acb_common/acb_common/company_types.py` | Not on `main`. ONT-1a (task 5312) writes it |
+| `packages/acb_common/acb_common/company_types.py` | Built by ONT-1a (task 5312) after this audit. It holds `CORE_TYPES` and `validate_model` |
 | `packages/acb_common/acb_common/company_packs/` | Not on `main`. ONT-1c (task 5314) writes the Manufacturer pack |
 
 #### 10.13.1 The split
@@ -3257,10 +3257,10 @@ from the code, not from an older spec text.
 
 1. **The store and the reader of the pack choice.** No spec names where the
    admin's choice of a pack is kept. The owners are ONT-1b (task 5313, the store `company_models`) and ONT-1f (task 5317, the screen that writes and reads the choice).
-2. **The id and the meaning text of a type.** `company_model.md` §3.6 gives
+2. **The id and the meaning text of a pack type.** `company_model.md` §3.6 gives
    pack types as display names, with no slug id and no meaning text. The
-   owners are ONT-1a (task 5312) for a core type and ONT-1c (task 5314) for a
-   pack type.
+   owner is ONT-1c (task 5314). The core half is done: ONT-1a (task 5312)
+   gives each core type its id and meaning in `company_types.py`.
 
 SEM-20b and SEM-20c do not wait on these facts. Their tests give a fake list
 with slug ids and meaning texts.
