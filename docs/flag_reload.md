@@ -2245,6 +2245,11 @@ member the notice, and a person measures the read on production
 question waits on a member shows as a card in the feed of that member. It also
 needs `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS` must list `chat`.
 
+⚠️ The flag also opens Reach for these cards. `gateway/reach/loop.py` reads the
+same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on
+(`REACH_ENABLED`, `REACH_ORGS` and `REACH_MEMBERS`) can get a WhatsApp message
+for a chat question.
+
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.my_day_chat_allowed`, and it fails closed. Each
 read of the feed asks it, and the read cache keys on it. So a reload applies at

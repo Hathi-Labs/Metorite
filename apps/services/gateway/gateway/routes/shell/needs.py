@@ -332,6 +332,10 @@ class Found:
     None. The Calendar provider sets it to the next block start of today
     minus 30 minutes, for a block outside the window of ``block_soon``. The
     feed's read cache reads it (``my_day_feed.md`` §8.4 item 2, MD-5a).
+
+    ``partial`` is True when a read of one row failed, so a card may be
+    missing (WAIT-1a). The read cache does not keep that answer, and Reach
+    plans nothing from it. The cards that the source did find still show.
     """
 
     rows: list[Item]
@@ -340,6 +344,7 @@ class Found:
     signals: Callable[[], list[Signal]] | None = None
     zone: str | None = None
     next_edge: str | None = None
+    partial: bool = False
 
 
 class SourceAbsent(Exception):

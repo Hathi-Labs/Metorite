@@ -87,6 +87,7 @@ def my_day_chat_allowed(organization_id: str | None) -> bool:
 
     WAIT-1a (``chat_run_continuity.md`` §8): a chat question that waits on the
     member shows as a card of My Day. ``CHAT_DURABLE_ASKS`` must be on too, and
-    ``MY_DAY_PROVIDERS`` must list ``chat``.
+    ``MY_DAY_PROVIDERS`` must list ``chat``. Reach reads the same feed, so a
+    member with Reach on can also get a WhatsApp message for the question.
     """
     return _listed(organization_id, "my_day_chat_orgs")

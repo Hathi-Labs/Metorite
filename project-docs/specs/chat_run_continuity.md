@@ -2244,7 +2244,7 @@ Postgres. The exact path adds the native session row.
 The live stream stays 24 h after the park (D-RES-7). The run cap counts no
 parked card. So a card that the chat asked on Friday can resume on Monday.
 
-- **My Day.** WAIT-1 and WAIT-2 (§8, tasks 1550 and 1551) show the waiting
+- **My Day.** WAIT-1 and WAIT-2 (§8, tasks 1550 and 7254) show the waiting
   card on My Day. A tap opens the chat at the card. RESUME-7 adds Approve and
   Not now on the My Day card itself (D-RES-5). That Approve takes the same
   path, and the reply goes on with no chat open.
@@ -2545,7 +2545,7 @@ Each slice is one PR. A foundation rides with the first rung that needs it
 | RESUME-5 (task 3265) | 2 | Park at the stop. **BUILT** 2026-11-19, branch `resume5`, dark behind `CHAT_RESUME_ORGS` AND `CHAT_LATE_APPROVE_ORGS`, with `CHAT_DURABLE_ASKS` on (§4.12.5, "What RESUME-5 built") | A stop with a card open parks its run. The row is `parked`, the reply has no "interrupted" mark, and an Approve after the restart resumes it in the same reply (`sameReply` true). A card that opens after the call does not park. Flags off, the bytes are as before | `tests/unit/test_gateway_drain.py`, `tests/unit/test_pending_ask_flow.py`, `tests/unit/test_resume_continuation.py`, `tests/unit/test_resume_continuation_r8.py` (R8) | HIGH (the deploy path). AGENT-SAFE to build (dark). The flag flip is OWNER-GATE (`enforcement-flip`). The `gateway-drain.sh` edit is under the dated `deploy-write` grant | RESUME-1 |
 | RESUME-6 (task 3266) | 2 | A cut run goes on by itself | A cut run with no open write goes on in the same reply with no notice. A run with an open write shows Continue, as today. Flag off, nothing goes on by itself | `tests/unit/test_resume_after_release.py` | HIGH (the run loop, the deploy path) | RESUME-2, RESUME-3 |
 | RESUME-D2 (task 3267) | 2 | Chat · Rung 2 demo · A release does not stop the chat | The owner runs the script below at a release slot | none | demo | RESUME-4 to RESUME-6, RESUME-D1 |
-| RESUME-7 (task 3268) | 3 | Approve and Not now on the My Day card | An Approve on My Day resumes the card with no chat open. It follows each consent rule of §4.12.4 | `tests/unit/test_my_day_card_approve.py` | HIGH (consent) | RESUME-2, WAIT-1 (1550), WAIT-2 (1551) |
+| RESUME-7 (task 3268) | 3 | Approve and Not now on the My Day card | An Approve on My Day resumes the card with no chat open. It follows each consent rule of §4.12.4 | `tests/unit/test_my_day_card_approve.py` | HIGH (consent) | RESUME-2, WAIT-1 (1550), WAIT-2 (7254) |
 | RESUME-8 (task 3269) | 3 | Retire the HRD-22 grant and the old words | RESUME-8 retires ONLY the 409 resend and the client envelope. It KEEPS `grant_from_offer`, `take_grant` and the offer written at the park, because case C needs them (owner question O1, pending the owner's answer on task 3461). No code path shows "The assistant restarted" | `tests/unit/test_resume_retired_paths.py` | STANDARD | RESUME-D1, and 7 days with RESUME on for each org |
 | RESUME-D3 (task 3270) | 3 | Chat · Rung 3 demo · Approve tomorrow, from My Day | The owner runs the script below | none | demo | RESUME-7, WAIT-1, WAIT-2, H-289 |
 | PARK-LINE (task 3595, slice 3595-a) | 0 | A parked reply says what it ran. **BUILT** 2026-11-17, no flag | See the rule below the table | `tests/unit/test_park_made_line.py` | HIGH (the run loop). AGENT-SAFE to build. No flag, so it is live at the merge | none |
@@ -3023,18 +3023,25 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 |---|---|---|---|---|
 | WAIT-1 | 1550 | Turn on durable asks: `CHAT_DURABLE_ASKS` and the `agent_asks` provider. First on this PC, then in production for one org, then for all | An unanswered approval in a chat that the member closed shows in My Day after the park. A tap opens that chat at the card. The answer reaches the run, or a new run asks again on a new card | MEDIUM. The production flag flip is named in the PR, with the box and the evidence |
 | WAIT-1a | 1550 | The code that WAIT-1 needs before its flip. **BUILT, dark** | The list "WAIT-1a, as built" below | STANDARD |
-| WAIT-2 | 1551 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
+| WAIT-2 | 7254 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
 | WAIT-3 | — | The proactive agent (WS-AUTO) and decisions (ALN-2a) use the same group | A proposal of the proactive agent shows in "Needs you" beside the chat cards. WS-AUTO and WS-ALN build it on their own boards | — |
 
 **WAIT-1a, as built (2026-12-29).** No migration. With `MY_DAY_CHAT_ORGS` empty, production does not change.
 
 - **The switch.** `MY_DAY_CHAT_ORGS` opens the chat source for each listed org. `MY_DAY_PROVIDERS` must list `chat` too, and that list covers the whole process. Either order of the two is safe, because one alone shows nothing. The new-chat list of NDG-1 reads the same feed, so it shows a chat question only after both.
-- **Once, and counted once.** The feed's card wins over the row of "AI waiting on you" (`lib/shell/aiWaiting.ts`). The card is the one item of the chat (`my_day_feed.md` §4.5). It holds the snooze and the dismiss, and the new-chat list reads it.
-- **No lost question.** A row stays while the feed cannot speak for its chat. That is no answer, a failed read, a cap, or a card behind the "N new" pill.
+- **Once, and counted once.** A row of "AI waiting on you" stays unless there is a positive reason (`lib/shell/aiWaiting.ts`). A feed with no card for the chat is no reason. The three reasons are:
+  1. The feed holds the card of the chat, outside Later, and the column draws it. The card is the one item of the chat (`my_day_feed.md` §4.5).
+  2. The member just hid the card with its menu.
+  3. The answer names the chat in `hidden_chats`, because the snooze or the dismiss of the member still holds. A new question ends that.
+- **Later.** After three visits a card folds into Later, which counts nothing. The row then shows and gives the question its one count.
+- **A failed room lookup.** It does not read as "this member may not send". The other cards stay, the source reads as capped, and the read cache does not keep the answer. When every lookup fails, the source reads `failed`. Reach plans nothing from either answer.
+- **A room where the member may only read.** The feed shows no card. The run store does not check that right, so the row stays, as before.
+- **Reach.** Reach reads the same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on can get a WhatsApp message for a chat question.
+- **The order of the slices.** WAIT-2 (7254) must be live before `MY_DAY_CHAT_ORGS` lists a customer organization. Until then, two chats that wait give two cards with the same words.
 - **The name.** The title names the assistant, which is the product name of the brand (D-PZ-8 in `personalization.md`). It never shows the name of an agent.
 - **A local proof.** `scripts/dev_up.sh` takes `DEV_UP_DURABLE_ASKS`, `DEV_UP_ASK_PARK_SECONDS` and `DEV_UP_MY_DAY_PROVIDERS`. `DEV_UP_ORGS_ON="MY_DAY_CHAT_ORGS"` sets the switch.
 
-**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. WAIT-1a: `tests/unit/test_feed_people_chat_kinds.py` holds the switch and the name. `tests/unit/test_feed_people_chat_kinds_r8.py` (R8) shows that the feed lists a parked card for its member only. `lib/shell/aiWaiting.test.ts` holds the one place and the one count.
+**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. WAIT-1a: `tests/unit/test_feed_people_chat_kinds.py` holds the switch and the name. `tests/unit/test_feed_people_chat_kinds_r8.py` (R8) shows that the feed lists a parked card for its member only. They also hold the failed lookup and `hidden_chats`. `lib/shell/aiWaiting.test.ts` and `aiWaiting.live.test.tsx` hold the one place and the one count.
 
 WAIT-2: a test that the card text is fenced and names the chat. Advisory until each slice builds.
 

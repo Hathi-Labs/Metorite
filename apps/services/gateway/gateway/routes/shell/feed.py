@@ -1084,10 +1084,16 @@ async def _chat(user: UserContext) -> Found:
     # The room check costs one session for each thread, so the provider
     # checks CHAT_THREADS threads at most (§5.9 item 7). `capped` then says
     # that some threads were not checked, so they may hold more cards.
-    for tid, row in threads[:CHAT_THREADS]:
+    checked = threads[:CHAT_THREADS]
+    failed = 0
+    for tid, row in checked:
         # The rule of `list_pending_asks`: only while the member may send.
         room = await asyncio.to_thread(_resolve_room, tid, email, org)
-        if room is None or not getattr(room, "can_send", False):
+        if room is None or getattr(room, "resolve_failed", False):
+            # The lookup failed. That is not "this member may not send".
+            failed += 1
+            continue
+        if not getattr(room, "can_send", False):
             continue
         # The NEWEST question of the thread (§5.9 item 4). So a new question
         # changes the state fingerprint, and a dismissed card comes back.
@@ -1104,8 +1110,13 @@ async def _chat(user: UserContext) -> Found:
             at=asked,
             expires_at=_iso(row.get("latest_expires_at") or row.get("expires_at")),
         ))
-    return Found([], 0, capped=len(threads) > CHAT_THREADS,
-                 signals=lambda: signals[:PER_APP])
+    if checked and failed == len(checked):
+        # No room could be read: the source failed, never an empty `ok`.
+        raise RuntimeError("every chat room lookup failed")
+    # Some lookups failed: the other cards show, and `partial` keeps the
+    # answer out of the read cache, so the next poll looks again.
+    return Found([], 0, capped=failed > 0 or len(threads) > CHAT_THREADS,
+                 signals=lambda: signals[:PER_APP], partial=failed > 0)
 
 
 # The gates (§5.9 item 14). Each is gated, so it runs only while
@@ -1973,7 +1984,7 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
     if kind == "agent_asks":
         at = facts.get("waiting_since")
         return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
-                        "The run waits for your answer.")
+                        "It waits for your answer.")
     raise KeyError(kind)
 
 
@@ -2291,6 +2302,11 @@ class FeedRun:
     #: False when the band read failed, so the answer is served and not stored.
     band_ok: bool = True
 
+    @property
+    def partial(self) -> bool:
+        """True when a source read a part of its rows only (``Found.partial``)."""
+        return any(f.partial for f in self.found.values())
+
 
 async def _reminder_band(user: UserContext, signals: list[Signal],
                          sources: dict[str, str], now: datetime) -> tuple[dict[str, Any], bool]:
@@ -2436,6 +2452,12 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
         body["reminders_ahead"] = fr.band["rows"]
     if (fr.band or {}).get("subjects"):
         body["reminder_subjects"] = fr.band["subjects"]
+    # WAIT-1a: the chats that still wait, and whose card the member's own
+    # snooze or dismiss hides. "AI waiting on you" then hides its row too.
+    # Sent only when there are some, so an answer with none keeps its bytes.
+    chats = sorted(sid for sid in joined.held if sid.startswith("chat:"))
+    if chats:
+        body["hidden_chats"] = chats
     # The next time edge (§8.4 item 2): what the clock changes, and when.
     edges = [*cache.signal_edges(fr.signals), *cache.day_edges(joined.day, tz, now)]
     edges += [e for e in (needs._instant(a.next_edge) for a in fr.found.values())
@@ -2445,5 +2467,7 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
     # `ok` True, so the answer is served and not stored.
     # PZ-57 review P2: a failed concern read is served, never stored.
-    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
+    # WAIT-1a: a source that read a part of its rows is served, never stored.
+    kept = (joined.ok and joined.cacheable and fr.band_ok and concern_ok
+            and not fr.partial)
     return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))

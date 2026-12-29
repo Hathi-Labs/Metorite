@@ -89,6 +89,12 @@ def _one_instant(monkeypatch):
     monkeypatch.setattr(personal, "datetime", _Frozen)
 
 
+def _settings():
+    from acb_common import get_settings
+
+    return get_settings()
+
+
 def _user(email: str, org: str, *, hr: bool = True) -> UserContext:
     grants = {f"feature:{f}" for f in FEATURES}
     if hr:
@@ -330,6 +336,54 @@ class TestTheParkedCard:
         ids = [s.signal_id for s in found.signals()]
         assert parked not in ids
         assert ids == [f"chat:{seeded['t_a']}"]
+
+    async def test_a_dismiss_hides_the_chat_for_that_member_only(
+        self, as_app, seeded, parked, monkeypatch,
+    ):
+        """``hidden_chats`` on the real rows of ``my_day_card_state``. A new
+        question in the chat takes the id out and shows the card."""
+        from gateway.routes.shell import state
+
+        me = _user(ME, as_app.org_b)
+        first = await _feed(as_app, monkeypatch, me, listed="chat")
+        assert "hidden_chats" not in first
+        c = _by_kind(first, "agent_asks")[parked]
+        body = state.StateBody.model_validate({"items": [{
+            "signal_id": parked, "state_fp": c["state_fp"], "kind": c["kind"],
+            "action": "dismiss"}]})
+        rid = uuid.uuid4().hex
+        try:
+            async with _as_member(as_app, as_app.org_b):
+                assert await state.post_feed_state(body=body, user=me) == {"written": 1}
+            # The same act of OTHER, on a chat that never asked OTHER.
+            async with _as_member(as_app, as_app.org_b):
+                await state.post_feed_state(body=body, user=_user(OTHER, as_app.org_b))
+            after = await _feed(as_app, monkeypatch, me, listed="chat")
+            assert after["hidden_chats"] == [parked]
+            assert parked not in _by_kind(after, "agent_asks")
+            theirs = await _feed(as_app, monkeypatch, _user(OTHER, as_app.org_b), listed="chat")
+            assert parked not in theirs.get("hidden_chats", [])
+            # The same address in the other org: its own card, and no hidden chat.
+            monkeypatch.setattr(_settings(), "my_day_chat_orgs", "*")
+            async with _as_member(as_app, as_app.org_a):
+                twin = await feed.shell_feed(limit=80, user=_user(ME, as_app.org_a))
+            assert "hidden_chats" not in twin
+            assert set(_by_kind(twin, "agent_asks")) == {f"chat:{seeded['t_a']}"}
+            with as_app.admin_engine.begin() as con:
+                con.execute(text(
+                    "INSERT INTO chat_pending_ask (organization_id, request_id, thread_id, "
+                    "actor_email, agent_name, kind, question, payload, asked_at) VALUES "
+                    "(CAST(:o AS uuid), :r, :t, :a, 'projects-assistant', 'questions', 'And?', "
+                    "'{}'::jsonb, :at)"),
+                    {"o": as_app.org_b, "r": rid, "t": seeded["t_mine"], "a": ME,
+                     "at": NOW - timedelta(minutes=1)})
+            back = await _feed(as_app, monkeypatch, me, listed="chat")
+            assert parked in _by_kind(back, "agent_asks") and "hidden_chats" not in back
+        finally:
+            with as_app.admin_engine.begin() as con:
+                con.execute(text("DELETE FROM chat_pending_ask WHERE request_id = :r"), {"r": rid})
+                con.execute(text("DELETE FROM my_day_card_state WHERE signal_id = :s"),
+                            {"s": parked})
 
     async def test_an_org_off_the_list_gets_absent(self, as_app, seeded, parked, monkeypatch):
         from acb_common import get_settings

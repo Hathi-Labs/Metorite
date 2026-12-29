@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 
 import type { ActivityRow } from "@/lib/runActivity";
 
-import { aiRowsBeside, type FeedBeside } from "./aiWaiting";
-import { FEED_LIMIT, feedNeedsCount, readFeedAnswer } from "./feed";
+import { aiRowsBeside, type FeedBeside, type Placed } from "./aiWaiting";
+import { type FeedGroupId, feedNeedsCount, readFeedAnswer } from "./feed";
 import { type Feed, FeedColumn } from "./FeedCard";
 
 const row = (threadId: string, startedAt: string | null = null): ActivityRow => ({
@@ -32,11 +32,12 @@ const answerOf = (cards: object[], extra: Record<string, unknown> = {}) =>
   readFeedAnswer({ cards, groups: [{ id: "needs_you", count: cards.length }], sources: { chat: "ok" }, capped: [], ...extra });
 const beside = (cards: object[], extra: Record<string, unknown> = {}, rest: Partial<FeedBeside> = {}): FeedBeside =>
   ({ answer: answerOf(cards, extra), error: null, hidden: new Set(), ...rest });
-const left = (rows: ActivityRow[], feed: FeedBeside, placed?: ReadonlySet<string>) =>
-  aiRowsBeside(rows, feed, placed).map((r) => r.threadId);
+const left = (rows: ActivityRow[], feed: FeedBeside, placed?: Placed) => aiRowsBeside(rows, feed, placed).map((r) => r.threadId);
+const at = (id: string, group: FeedGroupId): Placed => new Map([[id, { group }]]);
+const BOTH = [row("a"), row("a", LIVE)];
 
-describe("the card wins", () => {
-  it("a chat with a card leaves the group, and another chat stays", () => {
+describe("the three reasons that take a row away", () => {
+  it("a. the feed holds the chat's card, and another chat stays", () => {
     expect(left([row("a", LIVE), row("b", LIVE)], beside([chatCard("a")]))).toEqual(["b"]);
   });
 
@@ -44,34 +45,62 @@ describe("the card wins", () => {
     expect(left([row("1", LIVE)], beside([taskCard(1)]))).toEqual(["1"]);
   });
 
-  it("a snooze or a dismiss does not bring the row back", () => {
-    // At once, from the menu, and after the next read, which holds no card.
-    expect(left([row("a", LIVE)], beside([chatCard("a")], {}, { hidden: new Set(["chat:a"]) }))).toEqual([]);
-    expect(left([row("a")], beside([]))).toEqual([]);
+  it("b. the member just hid the card, with the card in the answer or gone from it", () => {
+    const hidden = new Set(["chat:a"]);
+    for (const r of BOTH) {
+      expect(left([r], beside([chatCard("a")], {}, { hidden }))).toEqual([]);
+      expect(left([r], beside([], {}, { hidden }))).toEqual([]);
+    }
+  });
+
+  it("c. the answer names the chat as hidden, for a live run and for a parked one", () => {
+    for (const r of BOTH) {
+      expect(left([r, row("b")], beside([], { hidden_chats: ["chat:a"] }))).toEqual(["b"]);
+      // An old answer after a failed refresh may miss a new question.
+      expect(left([r], beside([], { hidden_chats: ["chat:a"] }, { error: "down" }))).toEqual(["a"]);
+    }
   });
 });
 
-describe("a question never leaves the page while the feed cannot speak for it", () => {
-  it("stays with no answer, with the source off, and with the source failed", () => {
-    expect(left([row("a")], { answer: undefined, error: null, hidden: new Set() })).toEqual(["a"]);
-    expect(left([row("a")], beside([], { sources: {} }))).toEqual(["a"]);
-    for (const state of ["absent", "failed"]) expect(left([row("a")], beside([], { sources: { chat: state } }))).toEqual(["a"]);
+describe("a question never leaves the page without a reason", () => {
+  it("stays with no answer, and with the source off, failed or cut", () => {
+    for (const r of BOTH) {
+      expect(left([r], { answer: undefined, error: null, hidden: new Set() })).toEqual(["a"]);
+      for (const extra of [{ sources: {} }, { sources: { chat: "absent" } }, { sources: { chat: "failed" } }, { capped: ["chat"] }]) {
+        expect(left([r], beside([], extra))).toEqual(["a"]);
+      }
+      expect(left([r], beside([], {}, { error: "down" }))).toEqual(["a"]);
+    }
   });
 
-  it("stays after a cap, a full feed or a failed refresh", () => {
-    expect(left([row("a")], beside([], { capped: ["chat"] }))).toEqual(["a"]);
-    const full = Array.from({ length: FEED_LIMIT }, (_, n) => taskCard(n));
-    expect(left([row("a")], beside(full))).toEqual(["a"]);
-    expect(left([row("a")], beside([], {}, { error: "down" }))).toEqual(["a"]);
+  it("stays when the source reads ok and holds no card for the chat", () => {
+    // A room lookup that failed, a refused thread id, or a park after the poll.
+    for (const r of BOTH) expect(left([r], beside([]))).toEqual(["a"]);
   });
 
-  it("a live run with no card stays, because it waits now", () => {
-    expect(left([row("a", LIVE)], beside([]))).toEqual(["a"]);
+  it("stays while its card is in Later, as the answer or as the visit has it", () => {
+    const later = { ...chatCard("a"), group: "later" };
+    for (const r of BOTH) {
+      expect(left([r], beside([later]))).toEqual(["a"]);
+      expect(left([r], beside([chatCard("a")]), at("chat:a", "later"))).toEqual(["a"]);
+      // The visit still draws the card in Needs you, so the row waits.
+      expect(left([r], beside([later]), at("chat:a", "needs_you"))).toEqual([]);
+    }
   });
 
   it("stays while its card waits behind the pill of new cards", () => {
-    expect(left([row("a")], beside([chatCard("a")]), new Set())).toEqual(["a"]);
-    expect(left([row("a")], beside([chatCard("a")]), new Set(["chat:a"]))).toEqual([]);
+    expect(left([row("a")], beside([chatCard("a")]), new Map())).toEqual(["a"]);
+    expect(left([row("a")], beside([chatCard("a")]), at("chat:a", "needs_you"))).toEqual([]);
+    // A place of a card that left the answer is no card.
+    expect(left([row("a")], beside([]), at("chat:a", "needs_you"))).toEqual(["a"]);
+  });
+});
+
+describe("the answer's hidden chats", () => {
+  it("reads defensively", () => {
+    expect(readFeedAnswer({}).hidden_chats).toEqual([]);
+    for (const raw of ["chat:a", null, 3, { a: 1 }]) expect(readFeedAnswer({ hidden_chats: raw }).hidden_chats).toEqual([]);
+    expect(readFeedAnswer({ hidden_chats: ["chat:a", 4, null, "tasks:1", "chat:"] }).hidden_chats).toEqual(["chat:a"]);
   });
 });
 
@@ -97,6 +126,12 @@ describe("the page", () => {
   it("the count takes one question once", () => {
     const feed = feedOf([chatCard("a"), taskCard(1)]);
     expect(feedNeedsCount(feed.answer!, feed.marked, feed.hidden) + aiRowsBeside([row("a"), row("b", LIVE)], feed).length).toBe(3);
+  });
+
+  it("a question in Later counts once, on its row", () => {
+    const feed = feedOf([{ ...chatCard("a"), group: "later" }, taskCard(1)]);
+    expect(feedNeedsCount(feed.answer!, feed.marked, feed.hidden)).toBe(1);
+    expect(aiRowsBeside([row("a")], feed)).toHaveLength(1);
   });
 
   it("both counts of the page read the rows beside the feed", () => {

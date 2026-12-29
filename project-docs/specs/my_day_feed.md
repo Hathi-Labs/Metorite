@@ -1156,7 +1156,7 @@ The carry: none, because the source id is the app id.
 | Kind | It fires when | `why_key` and text | Act |
 |---|---|---|---|
 | `colleague_out` | A co-assignee of a task with a block today has a full absence on the local today of the member. The co-assignee is not the member and not `agent:*` | `colleague_out`: "{name} is away today. You share {task} with them." The folded clause is the same sentence | "Open the day", `day_href(today)` |
-| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}. The run waits for your answer." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
+| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}. It waits for your answer." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
 
 `colleague_out`:
 
@@ -1180,6 +1180,11 @@ The carry: none, because the source id is the app id.
   product name of the brand, and never the name of an agent.
 - Since WAIT-1a, `MY_DAY_CHAT_ORGS` must hold the org too
   (`chat_run_continuity.md` §8). Without it, the source reads `absent`.
+- The answer has the field `hidden_chats` when the snooze or the dismiss of the
+  member hides a chat that still waits (WAIT-1a). It is a list of signal ids.
+  The state join makes it with the same fingerprint, so a new question ends it.
+- A room lookup that failed is not a refusal (WAIT-1a). The source is then
+  `partial`, and the read cache does not keep the answer.
 - The card shows no question text. A model wrote that text, and §4.1 allows
   no such text in a signal.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id

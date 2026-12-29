@@ -42,6 +42,7 @@ from fastapi import HTTPException
 from gateway.routes.shell import feed, feed_rank, state
 from gateway.routes.shell import needs as shell
 
+from tests.unit.test_my_day_cache import answer_keys, on, read, redis  # noqa: F401  (fixtures)
 from tests.unit.test_shell_feed import (  # noqa: F401  (fixtures by name)
     FULL,
     FeedFakes,
@@ -56,6 +57,8 @@ from tests.unit.test_shell_feed import (  # noqa: F401  (fixtures by name)
 from tests.unit.test_shell_needs import ME, ORG
 
 pending_ask = pytest.importorskip("orchestrator.pending_ask")
+
+from gateway.routes.agent import _resolve_room as _REAL_RESOLVE_ROOM  # noqa: E402
 
 #: The features of a member who holds both sources.
 EVERY = (*FULL, "people", "chat")
@@ -298,7 +301,7 @@ class TestEachKindGivesItsCard:
         at = (fakes.now - timedelta(minutes=30)).astimezone(tz)
         when = "today" if at.date() == _today(fakes) else "yesterday"
         assert c["why"] == (f"Asked {when} at {at.hour:02d}:{at.minute:02d}. "
-                            "The run waits for your answer.")
+                            "It waits for your answer.")
         href = "/chat?do=open-chat&fill.session=t-ask"
         assert c["href"] == href
         assert c["acts"] == [{"id": "open-chat", "label": "Open chat", "class": "A",
@@ -529,7 +532,10 @@ class TestTheChatNegatives:
         _list(monkeypatch, "chat")
         asks.add("t-none")
         monkeypatch.setattr(agent_routes, "_resolve_room", lambda *_a: None)
-        assert "chat:t-none" not in _signal_ids(run_feed(hr(*EVERY)))
+        answer = run_feed(hr(*EVERY))
+        assert "chat:t-none" not in _signal_ids(answer)
+        # The lookup failed. That is no proof that the member may not send.
+        assert answer["sources"]["chat"] == "failed"
 
     def test_with_durable_asks_off_the_source_is_absent(self, fakes, asks, monkeypatch):  # noqa: F811
         from acb_common import get_settings
@@ -600,6 +606,160 @@ class TestTheChatNegatives:
         assert "chat:t-good" in _signal_ids(answer)
         assert not any(s.startswith("chat:t bad") for s in _signal_ids(answer))
         assert asks.rooms == ["t-good"]
+
+
+# ── WAIT-1a repair: a lookup that failed, and a card that the member hid ────
+
+
+class TestAFailedRoomLookup:
+    """The REAL ``_resolve_room`` on a room store that fails. The question
+    still waits, so the answer must not read as whole and must not be kept."""
+
+    @pytest.fixture()
+    def store(self, asks, monkeypatch):
+        from gateway import rooms
+        from gateway.routes import agent as agent_routes
+
+        broken: set[str] = set()
+
+        def load(session_id, email, organization_id):
+            if session_id in broken:
+                raise RuntimeError("the store is away")
+            return None  # no row yet: a room of one, and its member may send
+
+        monkeypatch.setattr(agent_routes, "_resolve_room", _REAL_RESOLVE_ROOM)
+        monkeypatch.setattr(rooms, "_load_room", load)
+        return broken
+
+    def test_the_other_cards_stay_and_the_answer_is_not_kept(
+        self, fakes, asks, store, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        asks.add("t-good")
+        store.add("t-broken")
+        user = hr(*EVERY)
+        answer, _ = read(user)
+        assert [s for s in _signal_ids(answer) if s.startswith("chat:")] == ["chat:t-good"]
+        assert answer["sources"]["chat"] == "ok" and "chat" in answer["capped"]
+        assert "hidden_chats" not in answer
+        assert answer_keys(redis) == []
+        # The next poll finds the store, shows the card, and keeps the answer.
+        store.clear()
+        again, _ = read(user)
+        assert {"chat:t-broken", "chat:t-good"} <= set(_signal_ids(again))
+        assert "chat" not in again["capped"]
+        assert len(answer_keys(redis)) == 1
+
+    def test_no_room_at_all_fails_the_source(self, fakes, asks, store, redis, on, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        store.add("t-broken")
+        answer, _ = read(hr(*EVERY))
+        assert answer["sources"]["chat"] == "failed"
+        assert answer_keys(redis) == []
+
+    def test_a_room_that_i_cannot_send_in_is_no_failure(
+        self, fakes, asks, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-viewer", can_send=False)
+        answer, _ = read(hr(*EVERY))
+        assert answer["sources"]["chat"] == "ok" and "chat" not in answer["capped"]
+        assert len(answer_keys(redis)) == 1
+
+    def test_reach_plans_nothing_from_it(self, fakes, asks, store, monkeypatch):  # noqa: F811
+        from gateway.reach import loop
+
+        _list(monkeypatch, "chat")
+        asks.add("t-broken")
+        asks.add("t-good")
+
+        async def working(user, day):
+            return True
+
+        monkeypatch.setattr(feed, "_working_day", working)
+        whole = _bound(lambda: loop.snapshot(ORG, hr(*EVERY)))
+        assert whole.complete is True
+        store.add("t-broken")
+        assert _bound(lambda: loop.snapshot(ORG, hr(*EVERY))).complete is False
+
+
+class TestTheHiddenChats:
+    """``hidden_chats``: the chats that still wait, and whose card the
+    member's own snooze or dismiss hides now."""
+
+    @staticmethod
+    def _act(answer: dict, sid: str, **item) -> None:
+        c = card(answer, sid)
+        body = state.StateBody.model_validate({"items": [{
+            "signal_id": sid, "state_fp": c["state_fp"], "kind": c["kind"], **item}]})
+        assert _bound(lambda: state.post_feed_state(body=body, user=hr(*EVERY))) == {"written": 1}
+
+    def test_a_dismiss_names_the_chat_until_a_new_question(
+        self, fakes, asks, redis, on, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        first, _ = read(user)
+        # An answer with none keeps its bytes.
+        assert "hidden_chats" not in first
+        self._act(first, "chat:t-ask", action="dismiss")
+        after, _ = read(user)
+        assert after["hidden_chats"] == ["chat:t-ask"]
+        assert "chat:t-ask" not in _signal_ids(after)
+        # The kept answer says the same.
+        kept, _ = read(user)
+        assert kept["hidden_chats"] == ["chat:t-ask"]
+        # A new question in the chat brings the card back.
+        asks.add("t-ask", minutes_ago=1)
+        _bound(lambda: feed.cache.bump_member(ORG, ME))
+        back, _ = read(user)
+        assert "chat:t-ask" in _signal_ids(back) and "hidden_chats" not in back
+
+    def test_a_snooze_names_the_chat_until_it_ends(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="snooze", until="later_today")
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        fakes.state_rows[ME]["chat:t-ask"]["snoozed_until"] = fakes.now - timedelta(minutes=1)
+        back = run_feed(user)
+        assert "chat:t-ask" in _signal_ids(back) and "hidden_chats" not in back
+
+    def test_an_answered_question_and_another_app_are_not_named(
+        self, fakes, asks, monkeypatch,  # noqa: F811
+    ):
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        first = run_feed(user)
+        other = next(c["signal_id"] for c in first["cards"] if c["app"] != "chat")
+        self._act(first, "chat:t-ask", action="dismiss")
+        self._act(first, other, action="dismiss")
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
+        asks.rows.clear()
+        assert "hidden_chats" not in run_feed(user)
+
+    def test_an_expired_card_is_not_named(self, fakes):  # noqa: F811
+        c = {"signal_id": "chat:t", "facts": {"waiting_since": "a"}, "expires_at": None}
+        row = {"state": "dismissed", "fingerprint": state.state_fp("chat:t", c["facts"])}
+        assert state.held_ids([c], {"chat:t": row}, fakes.now) == {"chat:t"}
+        gone = {**c, "expires_at": (fakes.now - timedelta(minutes=1)).isoformat()}
+        assert state.held_ids([gone], {"chat:t": row}, fakes.now) == frozenset()
+
+    def test_the_learned_join_names_it_too(self, fakes, asks, monkeypatch):  # noqa: F811
+        _list(monkeypatch, "chat")
+        asks.add("t-ask")
+        user = hr(*EVERY)
+        self._act(run_feed(user), "chat:t-ask", action="dismiss")
+
+        async def taught(*_a):
+            return state.Learned()
+
+        monkeypatch.setattr(state, "learned", taught)
+        assert run_feed(user)["hidden_chats"] == ["chat:t-ask"]
 
 
 # ── done-when 13: the reads ─────────────────────────────────────────────────

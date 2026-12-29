@@ -36,8 +36,9 @@ JSON with sorted keys. A hit answers 304 only when ``If-None-Match`` holds the
 stored tag. A recompute answers 304 only when its own body has that hash.
 
 **What is not stored** (item 18): an answer with a source that ``failed``,
-with ``handled_ok`` false, or whose state read failed. Each is served, and the
-next poll runs the providers again.
+with ``handled_ok`` false, or whose state read failed. Also one with a source
+that is ``partial`` (WAIT-1a). Each is served, and the next poll runs the
+providers again.
 
 **Fail open** (item 6). A Redis outage serves the answer the providers give,
 as before MD-5a. The sink and the bumps log the failure and go on.

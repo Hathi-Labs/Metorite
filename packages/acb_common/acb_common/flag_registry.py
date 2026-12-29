@@ -2881,7 +2881,10 @@ class FlagRegistry(BaseSettings):
     # MY_DAY_PROVIDERS must list `chat`. The one reader is
     # `acb_common.chat_continue_flag.my_day_chat_allowed`, which fails closed.
     # `feed._chat` and the read cache of My Day ask it. A SIGHUP reload applies
-    # a change. A flip is gate `enforcement-flip`. Fences:
+    # a change. A flip is gate `enforcement-flip`. It also opens Reach for
+    # these cards: `reach/loop.py` reads the same feed, and `agent_asks` has the
+    # class `interrupt`, so a member with Reach on can get a WhatsApp message.
+    # Fences:
     # tests/unit/test_feed_people_chat_kinds.py, tests/unit/test_flag_reload.py.
     my_day_chat_orgs: str = ""
 
