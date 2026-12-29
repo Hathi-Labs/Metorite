@@ -152,6 +152,30 @@ def _newest_limit_sql(run: str, *, young: bool = False) -> str:
     )
 
 
+def stopped_by_limit_sql(run: str, at: str) -> str:
+    """MCAP-6a (§3.12.19). True in SQL when the machine of the run *run* said,
+    after *at* (the last event of its agent), that a Claude limit stopped it:
+    the quota of the machine is ``limited``, or a limit names the lane of the
+    run (:func:`limit_match_sql`, the ONE match). Such a run is not live work,
+    so a machine at its limit does not read down.
+
+    It reads the LAST report with no age limit. A machine that is off sends no
+    new one, and a limit that it named before it went silent still says why
+    its agents stopped."""
+    match = limit_match_sql(run, "m.lim -> 'lanes'", "h.host_label")
+    return (
+        "EXISTS (SELECT 1 FROM agent_box_health h"
+        f" WHERE h.organization_id = {run}.organization_id"
+        f"   AND h.member_email = lower(btrim({run}.member_email))"
+        f"   AND lower(btrim(h.host_label)) = lower(btrim({run}.agent_host))"
+        f"   AND h.reported_at >= {at}"
+        "   AND (h.quota_state = 'limited'"
+        "        OR EXISTS (SELECT 1 FROM jsonb_array_elements("
+        "                       COALESCE(h.limits, CAST('[]' AS jsonb))) AS m(lim)"
+        f"                   WHERE {match})))"
+    )
+
+
 #: FLEET-4. The reset time of ``m.lim``, for a ``subscription`` limit whose
 #: reset is still to come. Else NULL, so no surface promises a past time.
 _RESETS_SQL = (
@@ -255,4 +279,5 @@ __all__ = [
     "paused_limit_sql",
     "paused_marks",
     "paused_of",
+    "stopped_by_limit_sql",
 ]

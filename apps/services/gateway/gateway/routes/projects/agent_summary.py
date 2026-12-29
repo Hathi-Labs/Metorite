@@ -115,6 +115,10 @@ values are not read, and the answer is the map of SW-102.
   row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
   is outside the project. The ONE ``seen`` text with no project filter decides
   it, so a dispatcher that the caller cannot see adds no row and no line.
+* MCAP-6a (§3.12.19). While ``AGENT_MACHINE_STATE_ORGS`` holds the org, the
+  plain map, the summary and the tree get ``machines``: the machines that are
+  down, and the state of each machine of a listed session
+  (:func:`_map_machines`). Off, no read gets the key.
 * SW-107c (§3.12.10, "Node lifetime"). The plain map, the summary and the
   tree also list the session node of a run D in ``seen`` that an open run of
   a listed node names as its dispatcher, when no other rule lists that node.
@@ -180,10 +184,11 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
 from acb_common.brand import branded
 from acb_common.capacity_advice import FLOOR_ITEMS
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
 from gateway import agent_places
 from gateway.agent_lenses_flag import agent_lenses_allowed
-from gateway.routes.projects import agent_notices, limit_pause
+from gateway.routes.projects import agent_notices, limit_pause, machine_state
 from gateway.routes.projects.agent_runs import (
     AGENT_HOST_KINDS,
     AGENT_RUN_ROLES,
@@ -2103,6 +2108,28 @@ async def _map_scope(
     return vis, admin, led, _viewer(admin, led)
 
 
+async def _map_machines(
+    db: Any, vis: Any, admin: bool, scoped: bool, params: dict[str, Any], sessions: list[Any],
+) -> dict[str, Any]:
+    """MCAP-6a (§3.12.19). ``{"machines": [...]}`` for a map answer, or ``{}``
+    while ``AGENT_MACHINE_STATE_ORGS`` does not hold the org.
+
+    ``machine_state.machine_states`` gives each state. A machine that is down
+    shows only with a stopped run that the ONE ``seen`` text gives this viewer
+    in the scope of the map (D12), so a project map shows no outage of a
+    machine that did not work on it."""
+    if not machine_state.states_on():
+        return {}
+    states = await machine_state.machine_states(db, org=str(current_tenant()))
+    targets = machine_state.stopped_runs(states)
+    seen = (await db.execute(
+        text(_map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped)),
+        {**params, "targets": targets})).fetchall() if targets else []
+    return {"machines": machine_state.map_rows(
+        states, seen={str(r.id) for r in seen},
+        nodes={(str(s.person), str(s.agent_host)) for s in sessions if s.agent_host})}
+
+
 async def _agent_map_summary(
     user: UserContext, *, project_id: str | None, tree: bool = False,
 ) -> dict[str, Any]:
@@ -2212,6 +2239,8 @@ async def _agent_map_summary(
         # AMR-16: the wait share of today, through the same ``seen`` and scope.
         share_rows = await read(_WAIT_SHARE_SQL, **_WAIT_SHARE_BINDS) if wait_share_allowed(
             getattr(user, "organization_id", None)) else []
+        # MCAP-6a: which machine is down, resting or not in use.
+        machines = await _map_machines(db, vis, admin, scoped, params, [*kept, *stays])
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -2232,7 +2261,7 @@ async def _agent_map_summary(
             line_at[pair] = x.last_at
     shown_lines = pairs[:MAP_SUMMARY_SESSIONS_MAX]
     teams = _teams(shown_lines, line_at)
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = dict(machines)
     # AMR-16: absent with the flag off, under the floor, or with no run time.
     share = wait_share_out(share_rows[0]) if share_rows else None
     if share is not None:
@@ -2770,6 +2799,8 @@ async def _agent_map(
         limits_on = limit_pause.limits_on()
         paused = await _paused_words(db, kept) if limits_on else {}
         steer = await _steer_marks(db, [*kept, *stays])
+        # MCAP-6a: which machine is down, resting or not in use.
+        machines = await _map_machines(db, vis, admin, scoped, params, [*kept, *stays])
 
     # SW-115: the kind of each line, and the team of each node.
     pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
@@ -2797,6 +2828,7 @@ async def _agent_map(
                       or len(lines) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
+        **machines,
     }
 
 

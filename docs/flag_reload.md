@@ -20,6 +20,15 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_MACHINE_STATE_ORGS` says which machine is down, resting or not in use
+(`agent_coordination.md` §3.12.19, MCAP-6a). For a listed org, the map read
+gets `machines` and `GET /agent-machines` gets `states`. A person there may set
+a machine to "Not in use". `*` lists every org, and the default is empty. Empty
+means that both reads are as before. The machines routes still need
+`AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.machine_state_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ACCOUNT_PRIVACY_ORGS` keeps the accounts of a machine for the person of
 that machine (`metorite_forge.md` §14.2, FORGE-W10b). For a listed org,
 `GET /agent-machines` gives `accounts`, `accounts_at` and the account names of

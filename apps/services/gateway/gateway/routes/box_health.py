@@ -73,6 +73,16 @@ the list and sets ``limits_at``, and a report without it keeps all three.
 FLEET-3 (task 5083) adds the kind ``signed_out`` and its optional item key
 ``sign_in`` (``claude``, ``metorite``). It has its own bell and "back" texts.
 
+**The state (MCAP-6a, ``agent_coordination.md`` §3.12.19).** While
+``AGENT_MACHINE_STATE_ORGS`` holds the org, the answer gets ``states``: each
+machine that the caller may see, also one that never sent a report, with
+``down``, ``active``, ``resting`` or ``not_in_use``.
+``projects/machine_state.py`` gives each state, and this module gives it the
+reports (:func:`machine_reports`), so the name of the table stays here.
+:func:`post_in_use` is the write of "Not in use". Off, the answer has no
+``states``, and the write answers 404. Fence:
+``tests/unit/test_machine_state_r8.py``.
+
 **The last switch (FLEET-9, ``agent_coordination.md`` §3.14 rule F7).** Each
 row of the read holds ``last_switch``: ``None``, or the newest switch record
 of a ``report_job`` of kind ``account_switch``. The record must be of the
@@ -186,7 +196,7 @@ from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException, Response
 from gateway.db import tenant_session as _tenant_session
 from gateway.no_echo import NoEchoRoute
-from gateway.routes.projects import limit_pause
+from gateway.routes.projects import limit_pause, machine_state
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
     CLI_NEEDS_UPDATE_PATTERN,
@@ -1578,6 +1588,8 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
+        states = (await machine_state.machine_states(db, org=org)
+                  if machine_state.states_on() else None)
     machines = [_no_initial(_machine(r, limits_on, clis_on, updates_on, may_update), member)
                 for r in rows[:cap]]
     if person_only:
@@ -1586,7 +1598,100 @@ async def list_agent_machines(
         "machines": machines,
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
+        # MCAP-6a: the key only while the flag holds the org.
+        **({} if states is None else {
+            "states": machine_state.list_rows(states, member=member, everyone=everyone)}),
     }
+
+
+#: MCAP-6a. The reports that tell a silence: the newest time of each box of
+#: the bound organization, with the name that a run can match.
+_REPORTS_SQL = """
+SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.host_label,
+       h.reported_at
+  FROM agent_box_health h
+ WHERE h.organization_id = CAST(:org AS uuid)
+   AND h.reported_at >= CAST(:since AS timestamptz)
+ ORDER BY h.connection_id
+"""
+
+
+async def machine_reports(db: Any, *, org: str, since: datetime) -> list[Any]:
+    """MCAP-6a. The time of the last report of each box of the bound
+    organization since *since*, for ``machine_state.machine_states``. No health
+    value leaves here. The caller decides which machine a viewer may see."""
+    return list((await db.execute(
+        text(_REPORTS_SQL), {"org": org, "since": since})).fetchall())
+
+
+class InUseIn(BaseModel):
+    """MCAP-6a. The body of "Not in use". ``host`` is the name of the machine.
+    ``person`` names another member, and only an org admin may send it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: StrictStr = Field(min_length=1, max_length=60)
+    in_use: StrictBool
+    person: StrictStr | None = Field(default=None, min_length=1, max_length=320)
+
+
+IN_USE_ACTION = "agent_machine.in_use"
+
+
+async def _in_use_gate(user: UserContext = Depends(get_current_user)) -> None:
+    """MCAP-6a. 404 while the flag does not hold the org, then 403
+    ``member_only`` for a caller who is not a person. A route dependency, so
+    each answer comes before FastAPI reads the body."""
+    if not agent_oauth.machine_state_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not is_person(user):
+        raise HTTPException(status_code=403, detail={
+            "error": "member_only", "message": "Only a person can change this."})
+
+
+@machines_router.post("/in-use", dependencies=[Depends(_in_use_gate)])
+async def post_in_use(
+    payload: InUseIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A person sets a machine to "Not in use", or takes it back (MCAP-6a).
+
+    The answer is the state of the machine after the write. 404 for a machine
+    that the caller may not see or that the organization does not have, with
+    one body for both. 403 when the machine is of another member and the caller
+    does not manage the settings. 409 ``machine_active`` when it works now. The
+    organization is the bound tenant (R5). It starts, stops and moves nothing."""
+    me = str(user.email or "").strip().lower()
+    person = (payload.person or me).strip().lower()
+    if person != me:
+        if not user.has_permission(_ORG_READ):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if not user.has_permission(_MANAGE):
+            raise HTTPException(status_code=403, detail={
+                "error": "not_your_machine",
+                "message": "Only an admin can change a machine of another person."})
+    org = str(current_tenant())
+    async with _tenant_session() as db:
+        found = await machine_state.set_in_use(
+            db, org=org, person=person, host=payload.host, in_use=payload.in_use)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if found.state == machine_state.ACTIVE and not payload.in_use:
+        raise HTTPException(status_code=409, detail={
+            "error": "machine_active", "message": "This machine works now."})
+    _audit_in_use(actor=f"user:{user.email}", org=org, person=person, in_use=payload.in_use)
+    return machine_state.state_out(found, len(found.stopped))
+
+
+def _audit_in_use(*, actor: str, org: str, person: str, in_use: bool) -> None:
+    """One audit row, after the write committed. It holds no text of the
+    machine. A fault logs a warning and never blocks."""
+    try:
+        from acb_audit import AuditEvent, record
+
+        record(AuditEvent(actor=actor, action=IN_USE_ACTION, target=f"member:{person}",
+                          payload={"in_use": in_use}, organization_id=org))
+    except Exception as exc:  # an audit backend that is down must not block this
+        _log.warning("box_health.in_use_audit_failed", error=type(exc).__name__)
 
 
 class CliUpdateIn(BaseModel):
@@ -1697,10 +1802,13 @@ __all__ = [
     "CliUpdateIn",
     "ForemanSeen",
     "IdleCount",
+    "InUseIn",
     "idle_would",
     "list_agent_machines",
+    "machine_reports",
     "machines_router",
     "post_cli_update",
+    "post_in_use",
     "report_box_health",
     "require_box_health",
     "router",

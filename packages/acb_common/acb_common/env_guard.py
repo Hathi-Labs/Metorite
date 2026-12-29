@@ -798,6 +798,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-MCP MCAP-6a: AGENT_MACHINE_STATE_ORGS tells an org which of its
+    # machines is down, so only the owner writes it.
+    "AGENT_MACHINE_STATE_ORGS",
     # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
     # from each caller who is not the person of that machine. It changes what
     # an admin of an org sees, so only the owner writes it.
