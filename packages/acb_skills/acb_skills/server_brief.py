@@ -163,7 +163,7 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "year, do NOT take the balance of the day before. Do these steps: "
          "(1) Cut the period into one part for each financial year. "
          "(2) In each part, add the entries of its first day from bc_gl_entries, debits minus "
-         "credits. "
+         "credits. A part of one day needs this step only. "
          "(3) Then add the balance of the last day of the part minus the balance of its first "
          "day. "
          "(4) When the part ends on the last day of the financial year, stop step 3 one day "

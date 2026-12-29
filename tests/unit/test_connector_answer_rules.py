@@ -282,7 +282,8 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
 @pytest.mark.parametrize("said", [
     "holds the first or the last day of a financial year, do NOT take the balance of the day before",
     "(1) Cut the period into one part for each financial year",
-    "(2) In each part, add the entries of its first day from bc_gl_entries, debits minus credits",
+    "(2) In each part, add the entries of its first day from bc_gl_entries, debits minus credits. "
+    "A part of one day needs this step only",
     "(3) Then add the balance of the last day of the part minus the balance of its first day",
     "(4) When the part ends on the last day of the financial year, stop step 3 one day before, "
     "and add the entries of that last day. Leave out each closing entry",
