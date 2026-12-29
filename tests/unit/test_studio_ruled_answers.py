@@ -284,6 +284,21 @@ def test_no_key_with_a_value_comes_before_the_rules(key) -> None:
         assert SECRET not in step_text(text)
 
 
+def test_a_search_answer_that_a_preview_cut_shows_no_title_of_an_app_with_rules() -> None:
+    """The cut can fall at each character. Mutation: test only for the mark -> red."""
+    text = cs.format_answer({"hits": [_hit(1, "Short.", title=SECRET, snippet=SECRET)]}, dated=True)
+    for end in range(text.index("- «"), len(text) + 1):
+        shown = step_text(text[:end])
+        assert SECRET not in shown and SECRET[:4] not in shown, text[:end][-60:]
+
+
+def test_the_head_of_a_written_answer_keeps_the_order_that_the_file_card_reads() -> None:
+    """``RENDER_HEAD`` of ``studioSteps.ts`` reads a cut answer by the order of its keys."""
+    assert st._NO_VALUE_KEYS == (
+        "ok", "errors", "diff", "saved", "status", "request_id", "package_id", "object",
+        "record_id", "file_id", "size_bytes")
+
+
 def test_the_step_of_a_search_hides_the_hits_with_rules_only() -> None:
     text = cs.format_answer({"hits": [_hit(1, "Short."), _hit(2, title="Open", snippet="Seen")]},
                             dated=True)
@@ -296,7 +311,8 @@ def test_the_step_of_a_search_hides_the_hits_with_rules_only() -> None:
 
 @pytest.mark.parametrize("text", [
     "", "plain", '{"ok": true, "records": "r"}',
-    "A mail with <<<STUDIO APP RULES 0123456789abcdef>>> in it, and more words."])
+    "A mail with <<<STUDIO APP RULES 0123456789abcdef>>> in it, and more words.",
+    '{"ok": true, "x": "<<<STUDIO APP RULES of ours"}'])
 def test_every_other_result_keeps_its_text(text) -> None:
     assert step_text(text) == text
 

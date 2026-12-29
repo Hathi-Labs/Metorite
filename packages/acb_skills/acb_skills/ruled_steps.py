@@ -37,7 +37,8 @@ HIDDEN_VALUES = "This app has rules for the chat, so this step does not show the
 DERIVED = ("[This comes from records of a Studio app with rules for the chat. "
            "The app_rules of that app still bind these values.]")
 
-_OPEN = f"<<<{RULES_LABEL} "
+#: The first line of the block, with its token. The label alone is only text of somebody.
+_OPEN = re.compile(rf"<<<{RULES_LABEL} [0-9a-f]{{16}}>>>")
 _BLOCK = re.compile(
     rf"<<<{RULES_LABEL} ([0-9a-f]{{16}})>>>.*?<<<END {RULES_LABEL} \1>>>", re.DOTALL)
 #: The head of a good answer of the record tools, as JSON or as the text of a dict.
@@ -56,14 +57,13 @@ def _hit_without_values(first: str, second: str) -> tuple[str, str]:
     """The two lines of one marked hit with no title and no passage. The title stands between
     guillemets, and ``company_search_tools._line`` keeps each guillemet out of it."""
     close = first.find("»")
-    if first.startswith("- «") and close > 0:
-        first = f"- «…»{first[close + 1:]}"
+    first = f"- «…»{first[close + 1:]}" if close > 0 else "- «…»"
     return first, second.split('  "', 1)[0]
 
 
 def from_ruled(text: str) -> bool:
     """True when *text*, a stored result, holds the rules of an app, or comes from one that does."""
-    return _OPEN in text or DERIVED in text
+    return _OPEN.search(text) is not None or DERIVED in text
 
 
 def _derived_step(text: str) -> str:
@@ -85,19 +85,24 @@ def step_text(text: str) -> str:
     """*text*, a tool result, as the details of its step show it."""
     if text.startswith(DERIVED) or (DERIVED in text and _RUN.match(text)):
         return _derived_step(text)
-    if _OPEN not in text:
+    start = _OPEN.search(text)
+    if start is None:
         return text
     head = _ANSWER.match(text)
     if head is not None:
         block = _BLOCK.search(text)
         if block is None:  # a cut took the end of the rules, so no value can follow safely
-            return text[:text.index(_OPEN)] + HIDDEN_VALUES
+            return text[:start.start()] + HIDDEN_VALUES
         q = head.group(1)
         return f"{text[:block.end()]}{q}, {q}values{q}: {q}{HIDDEN_VALUES}{q}}}"
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if _MARK_END.search(line):
-            after = lines[i + 1] if i + 1 < len(lines) else ""
+        if not line.startswith("- «"):
+            continue
+        after = lines[i + 1] if i + 1 < len(lines) else ""
+        # The preview of a stored answer can end inside a hit, before its mark. So a hit with no
+        # whole second line hides its title too.
+        if _MARK_END.search(line) or not after.startswith("  full_id: "):
             line, after = _hit_without_values(line, after)
             lines[i] = line
             if i + 1 < len(lines):
