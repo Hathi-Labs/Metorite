@@ -56,6 +56,32 @@ def test_uvicorn_reads_the_stop_limit_from_the_env() -> None:
     assert "timeout_graceful_shutdown" in {p.name for p in main.params}
 
 
+def test_the_stop_ends_before_systemd_kills_the_console() -> None:
+    """The wait plus the settle time stays under the systemd default of 90 s."""
+    from customer_console.main import STREAM_SETTLE_SECONDS
+
+    unit = _read(GCP.parent / "hostinger" / "acb-customer-console.service")
+    assert "TimeoutStopSec" not in unit
+    wait = int(_env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"])
+    assert wait + STREAM_SETTLE_SECONDS + 3 < 90
+
+
+@needs_bash
+@pytest.mark.parametrize(("value", "want"), [
+    ("", "ok"), ("on", "ok"), ("off", "ok"), ("ON", "FAIL"), ("1", "FAIL"), ("on ", "FAIL")])
+def test_infra_refuses_another_word(value: str, want: str) -> None:
+    line = next(x for x in _read(GCP / "infra.sh").splitlines()
+                if x.startswith('case "$AROH_CREDIT_LIMIT"'))
+    assert _run(f"AROH_CREDIT_LIMIT='{value}'\n{line}\necho ok\n") == want
+
+
+def test_the_log_of_unknown_sign_ins_waits_for_its_own_yes() -> None:
+    """Task 711: it stores addresses of strangers, so the line stays a comment."""
+    name = "CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS"
+    assert name not in _env_of(TEMPLATE)
+    assert f"# {name}=" in _read(TEMPLATE)
+
+
 def _infra(vm: str, call: str) -> str:
     """Run the two functions of ``infra.sh`` with a ``gcloud`` that answers *vm*."""
     text = _read(GCP / "infra.sh")

@@ -49,6 +49,7 @@ OWN_REFUSAL = {
     ("POST", "/orgs/provision"): "403 through _require_all_customers",
     ("POST", "/registry/orgs"): "400: only a box asks",
     ("POST", "/registry/providers/health"): "400: only a box asks",
+    ("POST", "/registry/serving/stops"): "400: only a box asks",
 }
 
 _LIMITED = {"list", "total", "global"}

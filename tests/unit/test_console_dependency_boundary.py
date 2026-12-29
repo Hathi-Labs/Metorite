@@ -476,6 +476,12 @@ _THE_RUN_SPEND_CALLER = "apps/services/gateway/gateway/jobs/headless_turn.py"
 #: ``PROVIDER_ALERT_ORGS`` and the job worker, never from a payload (R5). The
 #: entry is NARROWED by ``test_the_vendor_alert_touches_only_its_read`` below.
 _THE_PROVIDER_ALERT_CALLER = "apps/services/gateway/gateway/provider_alerts.py"
+#: ⚠️ **The stop of the gateway (task 7069, 2026-12-29).** ``routes/drain.py`` says
+#: once, before the stop signal, that this box stops, so an answer that the stop
+#: cuts is free. The body is empty, the door writes nothing and it **allocates no
+#: seat**. The internal token guards the route, and Caddy answers 404 in public.
+#: NARROWED by ``test_the_stop_step_touches_only_its_notice`` below.
+_THE_STOP_CALLER = "apps/services/gateway/gateway/routes/drain.py"
 #: ⚠️ **The SIXTEENTH entry — the sandbox meter, SBX-7b, 2026-12-04 — and the
 #: argument.**
 #:
@@ -574,6 +580,7 @@ _ALLOWED_CALLERS = (
     _THE_TRANSCRIBE_CALLER,
     _THE_RUN_SPEND_CALLER,
     _THE_PROVIDER_ALERT_CALLER,
+    _THE_STOP_CALLER,
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
     _THE_GROUP_VOICE_CALLER,
@@ -812,6 +819,11 @@ def test_the_headless_meter_touches_only_the_run_spend_client() -> None:
         f"{sorted((used | imported) - _RUN_SPEND_ALLOWED_NAMES)} from "
         f"console_resolve, beyond {sorted(_RUN_SPEND_ALLOWED_NAMES)}"
     )
+
+
+def test_the_stop_step_touches_only_its_notice() -> None:
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_STOP_CALLER))
+    assert used | imported == {"serving_stops_on_console"}
 
 
 def test_the_vendor_alert_touches_only_its_read() -> None:

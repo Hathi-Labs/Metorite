@@ -422,7 +422,8 @@ def test_each_list_total_and_global_row_is_403_for_an_assigned_person(client, en
     """No body, so a route that read its body first would say 422."""
     who = person("admin", org())
     before = _tables(eng)
-    box = {("POST", "/registry/orgs"), ("POST", "/registry/providers/health")}
+    box = {("POST", "/registry/orgs"), ("POST", "/registry/providers/health"),
+           ("POST", "/registry/serving/stops")}
     provision = ("POST", "/orgs/provision")
     for key in _limited_rows():
         if key == provision:

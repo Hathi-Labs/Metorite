@@ -192,7 +192,14 @@ from customer_console.credits import (
     sandbox_hold_credits,
     sandbox_step_credits,
 )
-from customer_console.cut_answer import AnswerTally, bill_cut_answers, cached_share
+from customer_console.cut_answer import (
+    AnswerTally,
+    bill_cut_answers,
+    cached_share,
+    note_restart,
+    restarting,
+    watch_own_stop,
+)
 from customer_console.db import get_engine
 from customer_console.decide import (
     DecideQuestion,
@@ -408,6 +415,7 @@ def _chain_watch(
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    watch_own_stop()
     hours = _feed_sync_hours()
     task = asyncio.create_task(_feed_autosync(hours)) if hours else None
     # Always on. An abandoned hold is a customer's credits held for nothing.
@@ -6795,6 +6803,19 @@ def provider_health_for_box(caller: ServeReadCaller) -> dict[str, Any]:
     with get_engine().begin() as conn:
         report = provider_balance.health_report(conn)
     return {"providers": provider_balance.alert_rows(report)}
+
+
+@app.post("/registry/serving/stops", status_code=204)
+def serving_box_stops(caller: ServeReadCaller) -> None:
+    """The gateway of a box says that it stops now (task 7069).
+
+    The answers that this stop cuts are then free (:mod:`cut_answer`). It writes
+    nothing and names no organization. The notice holds for each box of this
+    Console, for :data:`cut_answer.RESTART_SECONDS`.
+    """
+    if caller is None:
+        raise HTTPException(status_code=400, detail="only a box that serves AI says this")
+    note_restart()
 
 
 @app.post("/providers/health/check")
@@ -13347,6 +13368,10 @@ def _meter_stream(
     """
     if not started:
         return
+    ours = client_left and restarting()
+    if ours and prompt_estimate is not None and not usage.prompt_tokens:
+        # A warning, because it reaches the journal: this is how we count them.
+        _log.warning("router.restart_cut org=%s request=%s", org_id, request_id)
     _record_completion(
         usage,
         org_id=org_id,
@@ -13367,8 +13392,9 @@ def _meter_stream(
         cut=(
             None
             # No text, or a long silence before the end: the provider hung, and
-            # the caller gave up. That one is free.
-            if prompt_estimate is None or tally is None or not tally.chars or tally.stalled
+            # the caller gave up. That one is free. So is one that our restart cut.
+            if ours or prompt_estimate is None or tally is None
+            or not tally.chars or tally.stalled
             else ExtractedUsage(
                 prompt_tokens=prompt_estimate, completion_tokens=tally.tokens
             )
