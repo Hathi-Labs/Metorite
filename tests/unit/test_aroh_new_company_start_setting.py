@@ -5,7 +5,7 @@ The rules (R7):
 1. ``aroh-start-credits`` and ``aroh-trial-ends-on`` render their value, and no
    key or ``none`` renders blank, which keeps the normal start.
 2. ``infra.sh`` and the render refuse a value of another shape.
-3. No conf file names a value, until Ishaan approves the release.
+3. Only Aroh production names a value, and it is the one that Ishaan approved.
 """
 from __future__ import annotations
 
@@ -48,10 +48,15 @@ def test_infra_refuses_another_shape(var: str, value: str, good: bool) -> None:
     assert _run(f"{var}='{value}'\n{line}\necho ok\n") == ("ok" if good else "FAIL")
 
 
+# Money: Ishaan approved these two values for production on task 7048. Change one
+# only with a new record there.
+APPROVED_START = {"AROH_START_CREDITS": "5000", "AROH_TRIAL_ENDS_ON": "2027-03-31"}
+
+
 @pytest.mark.parametrize(("name", "var", "key", "infra"), [
     ("CUSTOMER_CONSOLE_STARTER_CREDITS", "start_credits", "aroh-start-credits", "AROH_START_CREDITS"),
     ("CUSTOMER_CONSOLE_TRIAL_ENDS_ON", "trial_ends_on", "aroh-trial-ends-on", "AROH_TRIAL_ENDS_ON")])
-def test_only_the_console_env_names_it_and_no_box_has_a_value_yet(
+def test_only_the_console_env_names_it_and_only_production_has_the_approved_value(
     name: str, var: str, key: str, infra: str
 ) -> None:
     assert f'  [{name}]="${{{var}:-}}"' in _read(GCP / "render_env.sh")
@@ -61,4 +66,5 @@ def test_only_the_console_env_names_it_and_no_box_has_a_value_yet(
     assert _env_of(GCP.parent / "hostinger" / "customer_console.env.example")[name] == ""
     assert f'm="$m,{key}=${{{infra}:-none}}"' in _read(GCP / "infra.sh")
     for conf in GCP.glob("*.conf"):
-        assert _env_of(conf).get(infra, "none") in ("", "none"), conf.name
+        want = APPROVED_START[infra] if conf.name == "gcp.prod.conf" else "none"
+        assert (_env_of(conf).get(infra) or "none") == want, conf.name

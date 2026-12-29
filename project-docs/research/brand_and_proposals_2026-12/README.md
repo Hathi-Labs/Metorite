@@ -35,6 +35,10 @@ Open: where Fracktal keeps its prices, brochures and old quotations. Whether to
 keep older versions (`artifact_management.md` §13 Q6, an owner gate). Whether to
 rename Artifacts to Documents.
 
+## What changed on 2026-12-29
+
+D280 puts quotes before the library and the editor, for all companies. Old quotations, brochures and prices exist in no system, so members upload them in the chat. `index.html` still shows the order of 10 December. The current order and the slices are in `specs/company_context.md` §16.5.
+
 ## The decisions that bind
 
 | Decision | What it says | What the plan does with it |
