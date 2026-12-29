@@ -613,7 +613,9 @@ async def test_each_refusal_says_nothing_was_saved_in_one_whole_sentence(gw, cod
         st.WRITE_REFUSALS[code].replace("{message}", "The text of the door. "))
     assert len(text) <= st.MAX_ERROR_MESSAGE_CHARS, "a cut hides the next step"
     assert "othing" in text, text  # Nothing / nothing
-    assert "The text of the door." not in text
+    # SHARE-1c-1: `access_denied` alone carries the door's words. An owner gets this code
+    # for an append-only object, and only the door knows which cause it was.
+    assert ("The text of the door." in text) == (code == invoke.ACCESS_DENIED)
 
 
 async def test_a_declined_card_says_that_nothing_was_written(gw) -> None:
