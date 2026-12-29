@@ -1981,7 +1981,7 @@ def _shown_price(conn) -> dict[str, str | None]:
 _CREDIT_CONTACT_ENV = "CUSTOMER_CONSOLE_CREDIT_CONTACT"
 
 
-def _credit_notice_fields(conn, org_id: str, balance: Decimal) -> dict[str, Any]:
+def _credit_notice_fields(conn, org_id: str) -> dict[str, Any]:
     """The warning on the customer's page (task 7139). Empty with the gate off.
 
     With no limit nothing stops at zero, so a warning would not be true.
@@ -1989,6 +1989,8 @@ def _credit_notice_fields(conn, org_id: str, balance: Decimal) -> dict[str, Any]
     if not _spend_gate_enabled():
         return {}
     burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    # The reserve of a running answer is not spent, with each of the settings.
+    balance = store.settled_balance(conn, org_id=org_id)
     return {
         "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
         "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
@@ -9090,7 +9092,7 @@ def list_organizations(_: Operator) -> OrgListView:
         live_keys = store.live_key_count_by_org(conn)
         gate_on = _spend_gate_enabled()
         burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
-        held = store.open_holds_by_org(conn) if _to_last_credit() else {}
+        held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
@@ -12370,12 +12372,16 @@ def _place_call_hold(
         # The same policy and the same floor, so it refuses here too.
         decision = decide_spend(
             refused.balance, refused.needed, policy=_overdraft(), is_trial=is_trial)
+        top_up = decision.top_up
+        if top_up and _to_last_credit():
+            # The credits that are left, and not the sum under the open reserves.
+            top_up = {**top_up, "balance_credits": str(_balance(conn, org_id))}
         return HTTPException(
             status_code=402,
             detail={
                 "reason": "insufficient_credits",
                 "hold_credits": str(refused.needed),
-                "top_up": decision.top_up,
+                "top_up": top_up,
             },
         )
     except Exception:
@@ -16203,7 +16209,7 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
-        notice = _credit_notice_fields(conn, org_id, balance) | _shown_price(conn)
+        notice = _credit_notice_fields(conn, org_id) | _shown_price(conn)
 
     return {
         **notice,
@@ -17253,7 +17259,9 @@ def _sandbox_billed(conn, card: TierRate | None, *, org_id: str,
         return billed
     if store.release_hold(conn, org_id=org_id, request_id=request_id) > 0:
         return billed
-    balance = store.locked_balance(conn, org_id=org_id)
+    # The lock first. Then the credits, because other open reserves are not spent.
+    store.locked_balance(conn, org_id=org_id)
+    balance = _balance(conn, org_id)
     late = min(billed, max(balance, Decimal(0)))
     _sandbox_log("sandbox.meter.late_record", org_id=org_id, kind=kind,
                  priced=str(billed), billed=str(late))

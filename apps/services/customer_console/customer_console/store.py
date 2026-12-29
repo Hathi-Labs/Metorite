@@ -1050,10 +1050,12 @@ def add_credit(
 
 
 #: How far the open reserves of one company may go past its credits, all of its
-#: running answers together. A reserve is a worst case of 25 to 75 credits for a
-#: normal chat, and a normal answer costs 1 to 5. So several answers run side by
-#: side at the end, and the real overshoot stays far below this.
-LAST_CREDIT_OVERLAP = Decimal(200)
+#: running answers together. An agent starts at most 10 helpers at once, and a
+#: chat reserves 25 to 75 credits. So 10 helpers run at any balance above zero.
+#:
+#: ⚠️ This bounds the RESERVES. The charge is the real price: a normal answer
+#: costs 1 to 5 credits, and a very long one can cost more than its reserve.
+LAST_CREDIT_OVERLAP = Decimal(800)
 
 
 class HoldRefused(Exception):

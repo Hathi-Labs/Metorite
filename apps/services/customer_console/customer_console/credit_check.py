@@ -90,7 +90,7 @@ stale AS (
     GROUP BY 1
 )
 SELECT o.slug,
-       COALESCE(l.balance, 0) AS balance,
+       COALESCE(l.balance, 0) - COALESCE(l.held, 0) AS balance,
        COALESCE(c.calls, 0) AS charge_calls,
        COALESCE(c.diff, 0) AS charge_diff,
        (COALESCE(l.balance, 0) - COALESCE(l.held, 0))
