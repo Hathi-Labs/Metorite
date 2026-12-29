@@ -10051,7 +10051,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 5. **The word follows the flag, in each place.** Where `PROJECTS_PLAN_VIEW_ORGS` is off, each person reads "epic" as today. Where it is on, each person reads "milestone". So nobody reads both. `label` carries the word for a type.
     - **The app (EM-3).** One function gives the word for the text that the app writes itself, from the same flag. The text is in the filter and its chip, "Make it an epic" with its undo line, receipt and error, the refusal on a subtask, the settings of types, the card flag and the chat step.
     - **The server (EM-6).** The refusals that a person reads take the word from the function of `label`. They are in `core.py` (the parent rule, the Goal rule and `NOT_EPIC_DETAIL`) and in `epic_contract.py`. The MCP edge keeps its own fixed texts, and it maps both forms.
-    - **The description of the app (EM-10).** "cycles, epics, Goals" in `one_projects_app.md` and its test `projectSummary.test.ts` change with the flip.
+    - **The description of the app (EM-10).** "cycles, epics, Goals" in `one_projects_app.md` and its test `projectSummary.test.ts` change after the flag holds `*`, because that text is one for all organizations.
     - **The test.** `memberWords.test.ts` allows "epic" only inside that one function, and it checks the word with the flag on and off.
 6. **0 to 7 checks.** EM-1 changes rule 2 of "How SP-8a stores the contract" (§13.3). A save with an outcome and no check is legal. An eighth check is refused in words. The same limits hold in the server, the MCP schema and the chat. EM-1 has no flag, because it only widens the rule and changes no stored row.
 7. **No assignee by itself.** The door and the dialog make a milestone with no assignee. So it never enters a My tasks list by itself. When a person assigns one, it shows there as an epic does today.
@@ -10093,9 +10093,9 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 | `project_id`, `idempotency_key` | Both are needed. `confirm_access[]` holds the names that the member confirmed |
 | `milestones[]` | `milestone_id` for one that exists, or `name` for a new one. A new one may hold `date`, `outcome`, `checks[]` and `out_of_scope` |
 | `milestones[].tasks[]` | `task_id` for a task that exists, or `key` and `title`, with `description`, `assignee`, `start`, `due`, `estimate_mins`, `important`, `leveraged` and `after[]`. `after[]` holds keys of this call or ids of tasks, and each one becomes a `blocks` link |
-| `tasks[]` | Tasks in no milestone, in the same form |
+| `tasks[]` | New tasks in no milestone, in the same form with no `task_id`. The door takes no task out of a milestone |
 
-**The type of a new milestone.** The door takes the system type "Epic" of the project. When the project has none, it takes the oldest type with `is_epic`. When no such type exists, it answers 422: "This project has no milestone type. Add one in the settings of the project."
+**The type of a new milestone.** The door takes the system type "Epic" of the project. When the project has none, it takes the oldest type with `is_epic`. When no such type exists, it answers 422: "This project has no milestone type. Contact support to restore it." The case is rare, because nobody can delete the system type, and no control of the app sets `is_epic`.
 
 The answer holds `plan_id`, the milestones, the tasks made and the tasks moved. A row with an id and a new name is refused with 422, because the door never edits old work.
 
