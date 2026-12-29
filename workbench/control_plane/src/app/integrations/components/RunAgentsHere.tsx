@@ -29,6 +29,7 @@ import { CollapsibleSection } from "@/components/ui/Collapsible";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
+import { productName } from "@/lib/brand";
 
 import { dayText, listMine, type AgentConnection } from "../lib/agents";
 import {
@@ -564,7 +565,7 @@ export function RunAgentsRow({
               Run agents on your own machine
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Install Metorite Foreman on your computer or on a server. It is a small program that starts an agent there
+              Install {productName()} Foreman on your computer or on a server. It is a small program that starts an agent there
               when you press “Ask an agent”, also when your editor is closed.
             </p>
           </div>
