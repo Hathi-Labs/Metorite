@@ -119,7 +119,7 @@ LIMITED_CLASSES: frozenset[str] = frozenset({TOTAL, GLOBAL})
 #: Routes of the class ``global`` that still take the slug of a customer.
 GLOBAL_WITH_A_SLUG: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/orgs/provision"), ("PATCH", "/operators/{operator_id}/scope"),
-    ("POST", "/orgs/clean-start"),
+    ("POST", "/orgs/clean-start"), ("POST", "/registry/members/domain-join"),
 })
 
 
