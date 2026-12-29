@@ -9,12 +9,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AGENT_STOPPED_KEY, agentStateVisual } from "@/lib/statusAccent";
+import { AGENT_STOPPED_KEY, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { agentRunsApi } from "../lib/api";
 import {
   type StoppedAgent,
   type StoppedRead,
+  SILENT_COPY,
   STOPPED_COPY,
   STOPPED_MAX,
   STOPPED_REREAD_MS,
@@ -209,7 +210,7 @@ describe("the wire", () => {
 
 describe("the words", () => {
   const said = [
-    ...Object.values(STOPPED_COPY).map((v) => (typeof v === "string" ? v : (v as (x: never) => string)(2 as never))),
+    ...Object.values({ ...STOPPED_COPY, ...SILENT_COPY }).map((v) => (typeof v === "string" ? v : (v as (x: never) => string)(2 as never))),
     stoppedTitle(1), stoppedTitle(2), stoppedTitle(64), startedText({ started: 0, left: 0 }), startedText({ started: 1, left: 0 }),
     startedText({ started: 3, left: 0 }), agentTask(agent(1)), agentTask(agent(1, { title: " ", taskNumber: null })),
   ];
@@ -220,6 +221,14 @@ describe("the words", () => {
       for (const word of ["Forge", "Foreman", "lane", "seat", "run", "job", "runner", "order"]) {
         expect(text).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
       }
+    }
+  });
+
+  // Silence proves nothing: the machine can be alive under a new sign-in.
+  it("never says that a silent machine is off or that its agent is gone", () => {
+    for (const v of Object.values(SILENT_COPY)) {
+      const text = typeof v === "string" ? v : (v as (...x: string[]) => string)("VJ PC", "14:05");
+      expect(text).not.toMatch(/\b(is off|crashed|dead|died|lost|gone|stopped)\b/i);
     }
   });
 
@@ -263,15 +272,17 @@ describe("where it draws", () => {
     expect(head).toContain("title={STOPPED_COPY.one(who)}");
     expect(head).not.toMatch(/time=|end=|elapsed|Control/);
     for (const part of [
-      "canReply && !lost ?", 'blk === "starting" && !lost', '!asking && !lost && ephemeral && live.status !== "failed" ? (',
+      "const quiet = lost || silent !== null;", "canReply && !quiet ?", 'blk === "starting" && !lost && !silent',
+      '!asking && !quiet && ephemeral && live.status !== "failed" ? (',
     ]) expect(panel).toContain(part);
     expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
   });
 
+  const pill = (over: object) =>
+    renderToStaticMarkup(createElement(AgentPill, { state: "working", clientVia: "mcp:claude.ai:claude-code", note: "Running the tests", ...over }));
+
   // Mutation caught: the pill of the task header reads "working" above a block that says "stopped".
   it("the pill of the task header reads the fact of the run block", () => {
-    const pill = (over: object) =>
-      renderToStaticMarkup(createElement(AgentPill, { state: "working", clientVia: "mcp:claude.ai:claude-code", note: "Running the tests", ...over }));
     expect(pill({})).toContain("Claude Code working");
     for (const state of ["working", "stale", "queued"]) {
       const html = pill({ state, stopped: true });
@@ -289,5 +300,20 @@ describe("where it draws", () => {
     expect(host).toContain("stopped={stopped.id === task.id && stopped.stopped}");
     expect(host).toContain("onRunStopped={(id, s) => setStopped({ id, stopped: s })}");
     expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunStopped={onRunStopped}");
+  });
+
+  // Mutation caught: "Answered · agent picks up next" above a block that says that no agent read the answer.
+  it("reads silent while the machine is silent, whatever the state of the server (FORGE-4c-2)", () => {
+    for (const state of ["answered", "queued", "working"]) {
+      const html = pill({ state, silent: true, note: "I read the code" });
+      expect(html).toContain("Machine is silent<");
+      expect(html).toContain(`title="${SILENT_COPY.saved}"`);
+      expect(html.replace(/ data-agent-pill="\w+"/, "")).not.toMatch(/picks up|Queued|working/);
+      expect(html).toContain(agentStateChip(AGENT_STOPPED_KEY));
+    }
+    const host = readFileSync(resolve(__dirname, "TaskPanel.tsx"), "utf-8");
+    expect(host).toContain("silent={silent.id === task.id && silent.silent}");
+    expect(host).toContain("onRunSilent={(id, s) => setSilent({ id, silent: s })}");
+    expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunSilent={onRunSilent}");
   });
 });
