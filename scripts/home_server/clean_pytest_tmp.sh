@@ -39,7 +39,10 @@ exec 9<"$base" && flock -n 9 || exit 0
 
 in_use() { # <folder>: a program names it, or stands in it
   local all
-  all="$({ cat /proc/[0-9]*/cmdline | tr '\0' '\n'; readlink /proc/[0-9]*/cwd; } 2>/dev/null)"$'\n'
+  # `find`, not `readlink /proc/[0-9]*/cwd`: the readlink of Ubuntu 26.04 stops at the first
+  # program that it cannot read, so it missed the ones after it (task 6958).
+  all="$({ cat /proc/[0-9]*/cmdline | tr '\0' '\n'
+           find /proc/[0-9]*/cwd -maxdepth 0 -printf '%l\n'; } 2>/dev/null)"$'\n'
   case "$all" in *"$1"[!0-9]*) return 0 ;; esac
   return 1
 }

@@ -140,11 +140,10 @@ registry AND whose email holds a membership in exactly ONE organization placed o
 that box**. Repair round 1, 2026-08-24: the read's 403 and multi-org 409 were
 rendering as "the seat plane did not answer" — a refusal drawn as an outage, for
 what is in fact most admins — and a byte-identical twin write pair was deleted.
-**The honest residual belongs to slice 2**: a multi-org actor is permanently 409,
-and since `deployment_visible_orgs` does not consult membership STATUS, an admin
-of org B inviting org A's owner's address switches org A's seat surface off,
-cross-tenant. Slices 2-5 remain: **the SESSION-org thread (slice 2, which fixes
-the 409, the cross-tenant switch-off and the registry-vs-tenant org mismatch)**,
+**The honest residual belongs to slice 2**: a person who JOINED two organizations
+is permanently 409. An invitation alone no longer does that (task 7052, the dated
+note in CP-2b). Slices 2-5 remain: **the SESSION-org thread (slice 2, which fixes
+the 409 and the registry-vs-tenant org mismatch)**,
 the waiting card, Awaiting-seat, the blocked count, buy-more-files-a-request, and
 remove-releases/suspend-does-not. Still DARK
 by construction — no live key holds `seat_admin`; granting it and landing the
@@ -3352,6 +3351,56 @@ clause 5 enumerates three invisible cases, none of which is "membership was
 removed", so a `removed` member still resolves; and `deployment.status`
 (`active|draining|retired`) does not affect its keys.
 
+**Dated 2026-12-29 (task 7052).** The first finding is decided for ONE case: an
+invitation that the person never accepted. `lifecycle.drop_unaccepted` holds the
+rule, and `store.deployment_visible_orgs` and `store.app_visible_orgs` apply it.
+
+- An `invited` row goes beside an `active` row in an organization that can sign in.
+- A `removed` or `suspended` row with no `joined_at` is an invitation that ended.
+  It goes beside an `active` or an `invited` row.
+- Two organizations that the person joined still answer 409. So do two open
+  invitations. The Console never picks one.
+
+Task 7052 holds the reason of this rule and what comes after it.
+
+Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
+(`test_customer_console_member_write.py`) and
+`TestAnUnacceptedInvitationOnBothBoxes` (`test_customer_console_aroh_app.py`).
+
+**Dated 2026-12-29 (task 7058). The box says where the person works, and the
+Console compares.**
+
+- The gateway reads the one `active` organization of the person from its own
+  identity tables (`access.active_org_of`). It sends the Console slug in
+  `X-CC-Session-Org`. It never reads this from the request (R11).
+- Each Router call, member door, billing door and sandbox admit sends it. A box
+  with an organization key does not, because that key fixes the organization.
+- `auth.check_session_org` compares it with the answer of the Console. **The
+  header never selects an organization.** It can only stop a call.
+- **The person has a row in the named organization: 409, always.**
+- **The named organization is another one: a flag decides.**
+  `CUSTOMER_CONSOLE_SESSION_ORG_REFUSES` is off by default, and then the Console
+  only logs. The two planes can give one organization two slugs, and a refusal
+  would then stop each AI call of that customer.
+- Each mismatch writes `deployment_key.session_org_mismatch`, with our
+  organization id and no person. `known` says if the person has the row. The
+  values are in the message, because the journal shows no other field.
+- The read uses the one database pool, and a pooled connection belongs to its
+  event loop. So `routed.embed_on_router_sync` runs on the loop of its caller.
+- A box with no answer sends no header, and the Console decides alone. So an old
+  box, an app box and a directory that is down keep their behaviour.
+
+After a refusal, an operator corrects the row. The sandbox record door has no
+check, because the admit fixed the organization already.
+
+**Before the flip:** read the log line for a week on the box. A line with
+`known=false` is an invitation that did not reach the Console, or a slug that
+needs an alias.
+
+Fences: `test_customer_console_session_org.py` (R8),
+`test_console_session_org_header.py` and `TestActiveOrgOfUnderForceRls`
+(`test_signup_membership_under_rls.py`, R8).
+
 📌 **Named follow-up, opened 2026-08-18 by the P1-2 repair — record a refusal
 where the FACT lives.** `{"sign_in": false}` is a statement about a **person**,
 and today it is written onto `organization.registry_capabilities`, because the
@@ -6054,7 +6103,9 @@ repair.** The rules are in `signin_and_joining.md` §4.6.
   to the first rule above. It does so only behind `OPERATOR_PROVISION_BOTH_PLANES`,
   which is OFF by default. With the flag OFF, this section stays the full story.
 - `POST /orgs/provision` now refuses an organization that `can_be_provisioned`
-  denies, on both arms. A repeat on a complete organization writes nothing.
+  denies, on both arms. A repeat by a box on a complete organization writes
+  nothing. A repeat by an operator writes one `org.provision` record with
+  `changed: false` (OPC-ID-4b).
 - The body of that door gains `created`. The owner seat passes `decide_assignment`.
 - The sweep logs the type of a refusal and never its text, because the text of
   the database names the other organization.
@@ -6069,7 +6120,13 @@ forty signs up for ten, and an operator raises the count at activation. D19.3's
 hard cap is a different rule, and governs assignment beyond what the customer
 bought.
 
-**Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
+**Task 6341 (2026-12-16): Aroh sets two gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, and a required state (D123.3, D33.4a). Until SGN-6, Aroh also set 25 start seats, and Metorite gave one.
+
+**SGN-6 (task 6619, 2026-12-27) makes the start seats one number: 5.** The
+gateway default, the Console default and the sign-up forms each say 5, on both
+products. Aroh sets no default of its own now. The two maximums do not change.
+Vijay approved it on task 6610, as Q3 of `signin_and_joining.md` §6.2. An
+organization that exists keeps its count.
 
 **Migration 198 — `organization.signup_core_seats`.** This is not cosmetic. CP-2c
 now asks the founder for a team size, and step 0a's `AlreadyMember` blocks every
@@ -6082,7 +6139,8 @@ seat for ever. That is the exact dead end CP-2c's team-size question removes,
 reached through its own recovery path.
 
 The column is nullable and forward-only, with no default (181's ruling). NULL
-means *"pre-dates the question"*, and the client omits the field. It is a
+means *"pre-dates the question"*, and `reconcile()` then sends 1 by name (SGN-6),
+so the Console default of 5 never reaches such a company. It is a
 **record of what was asked**, and never the authority on seats held, because the
 Console owns that.
 
@@ -6299,7 +6357,7 @@ second dispatcher, not a new auth scheme.
   silently resurrected; the response reports `created` and the CURRENT `status`
   so the caller can tell the two apart. *(Residual, named: re-inviting a
   `removed` colleague leaves the Console row `removed`. They still resolve —
-  `deployment_visible_orgs` does not consult `status` — and they are still
+  `deployment_visible_orgs` hides an unaccepted invitation only — and they are still
   seat-assignable, so the word is stale rather than load-bearing. A status-write
   door is a separate ticket.)*
 - **No seat is burned here.** The membership row is not a seat: **Core-seat burn
@@ -7596,8 +7654,8 @@ door.** Two facts about the code as it stands:
      by an upstream tier. This is an **ADDED read** on the resolved
      `(org_id, identity_id)` (the precedent is the resolve path's own
      `SELECT role, status FROM org_membership`, `main.py:1103-1109`), because
-     `deployment_visible_orgs` returns **neither** `role` nor `status` — its join
-     does not consult them (`store.py:720-724`) — so the join answers *which org*
+     `deployment_visible_orgs` returns no `role`, and its `status` only hides an
+     unaccepted invitation (task 7052) — so the join answers *which org*
      but never *what standing*, and the standing is the whole point of this clause;
   4. the **target** member holds a membership in the SAME org (reject unknown /
      cross-org emails — do NOT `ensure_identity`-create a global identity for an
@@ -8126,6 +8184,7 @@ slice's honesty:
   entire seat surface** — a switch org A neither owns nor can see, with no UI
   anywhere explaining why. No data crosses; the damage is availability, and the
   actor is outside the affected tenant.
+  **Dated 2026-12-29:** the note of task 7052 in CP-2b holds the rule.
 - **The tenant/registry org mismatch is the same root.** The org this read and
   these writes resolve is the REGISTRY's (placement ∩ membership), never the
   tenant org the caller is signed into. Where those differ, an actor reads and

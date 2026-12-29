@@ -58,7 +58,13 @@ from tests.unit.test_email_imap_import import DatedImap
 from tests.unit.test_email_import_batches import _FakeGraph, _outlook
 from tests.unit.test_email_import_from_choice_r8 import _kept, _remove
 from tests.unit.test_email_import_true_start_r8 import _set
-from tests.unit.test_email_long_pause_r8 import _account, _dates, _imap_box, _synced
+from tests.unit.test_email_long_pause_r8 import (
+    _account,
+    _dates,
+    _imap_box,
+    _resync,
+    _synced,
+)
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _Store
 from tests.unit.test_gmail_import import _provider as _gmail_provider
 from tests.unit.test_gmail_import import gmail  # noqa: F401
@@ -610,6 +616,45 @@ async def test_an_outlook_folder_that_fails_now_deletes_nothing(
         assert await _refused(m, monkeypatch, box) == hard_resync.NO_ANSWER
         assert set(_stored(m)) == {"old"}
     finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("fault", ["list", "subtree"])
+async def test_the_read_never_ends_without_a_folder_that_lost_its_mail(
+        promoted, app_engine, monkeypatch, fault):  # noqa: F811
+    """The act read the folder and deleted its mail. Then the folder list fails
+    for more cycles than the give-up of EM-T6j. The import waits, and the mail
+    comes back when the list answers. An old count gives no pass."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(0.01))
+    graph = _FakeGraph({"inbox": _dates(5, 90), "own": _dates(7, 120)})
+    key = sched._lock_key(m.aid)
+    monkeypatch.setattr("asyncio.sleep", _no_sleep)
+    try:
+        for day, folder in ((5, "inbox"), (90, "inbox"), (7, "Folder own"),
+                            (120, "Folder own")):
+            _put(m, f"old-{day}", _dates(day)[0], folder)
+        sched._folder_list_misses[key] = sched.CATCH_UP_MAX_MISSES
+        await _hard(m, monkeypatch, _outlook(graph, ("own",)))
+        assert _kept(m) == []
+        for _ in range(sched.CATCH_UP_MAX_MISSES + 2):
+            box = _outlook(graph)
+            if fault == "list":
+                box.list_folders.side_effect = ConnectionError("no list")
+            else:
+                box._folder_list_failures = [503]
+            res = await _resync(m, monkeypatch, box, from_loop=True)
+            assert "full list of your folders" in res["error"]
+            row = _row(m)
+            assert row.import_phase != "done" and not row.initial_sync_done
+        assert sched._folder_list_misses[key] >= sched.CATCH_UP_MAX_MISSES
+        assert 5 in _kept(m), "new mail waits for the import"
+        await _loop(m, monkeypatch, lambda: _outlook(graph, ("own",)))
+        assert set(_kept(m)) == {5, 7, 90, 120}
+        assert key not in sched._folder_list_misses
+    finally:
+        sched._catch_up_abandoned.discard(key)
+        sched._folder_list_misses.pop(key, None)
         _drop(m)
 
 

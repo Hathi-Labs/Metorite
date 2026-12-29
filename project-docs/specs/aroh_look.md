@@ -30,7 +30,7 @@ copy the word from the pictures.
   is: the glass look of `glass_look.md` (D143, D149). After Aroh goes live,
   Ishaan offers the look to Vijay for Metorite. Vijay decides that.
 - **This widens the brand layer of AROH-3d.** Before this spec, a brand
-  changed only the accent, the logo and the icons (`brand/README.md`). Now an
+  changed only the accent, the logo and the tab icons (`brand/README.md`). Now an
   Aroh build may also change the surface tokens, the gradients, the font and
   the layout of the first-wave screens (§8). Ishaan set the AROH-3d rule, and
   Ishaan widened it on 2026-12-11.
@@ -64,20 +64,21 @@ copy the word from the pictures.
 | 7 | First colour mode | **Light first** (a member may switch) |
 | 8 | Approvals | **On Home and in the bell.** The full list is the Metorite Approvals page (AROH-11c) |
 | 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
-| 10 | Icon colour | **All icons emerald** |
+| 10 | Icon colour | ~~All icons emerald~~. **Replaced 2026-12-28** (task 7015): each icon takes the colour that Metorite gives it in the same place. See decision 24 |
 | 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons. **Replaced 2026-12-12** (task 6217, AROH-11d): the Metorite flow and frame, with the Aroh photographs, lockup, tokens and pill buttons as skin (§8.3) |
 | 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
 | 13 | First wave | **Shell, Home, onboarding, Settings area.** The Settings area is withdrawn (AROH-11c) |
 | 14 | Review | **Captures on the task, and the Aroh test stack** |
 | 15 | Motion | **Calm** |
 | 16 | Phone | **A full mobile layout** |
-| 17 | Icon pack (2026-12-11, after the preview) | **Phosphor, Fill everywhere** (Ishaan, 2026-12-11). Fill replaces Bold, which looked almost the same as Lucide. The exceptions are in §6 |
+| 17 | Icon pack (2026-12-11, after the preview) | ~~Phosphor, Fill everywhere~~ (Ishaan, 2026-12-11). **Replaced 2026-12-28** (task 7015): the Lucide icons of Metorite. See decision 24 |
 | 18 | Light-mode reading (2026-12-11, after the preview) | **Grey secondary text, faint card and field edges, and pale green icons and tiles were too weak.** §3.1 now holds stronger values |
 | 19 | Logo in the preview | The preview must hold 10c. The first preview left it out |
-| 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18 |
+| 20 | Icon tiles in light mode (accessibility review, 2026-12-11) | **A neutral tile, never a green tint.** `#087A50` on `#F0F4F1` (4.8:1). It replaces the `#DCECE6` tile of decision 18. **Replaced 2026-12-28** (task 7015): the tile stays neutral, and its glyph is the secondary text colour. The `#087A50` glyph is withdrawn |
 | 21 | Status not by colour alone | The active sidebar row also goes from weight 500 to 600. Online shows the word, not only the dot (withdrawn with the member row, AROH-11b). Under `forced-colors: active`, the active bar and every focus ring use the `Highlight` system colour |
 | 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture. Withdrawn with the Aroh header: the shell bar is Metorite's (AROH-11c) |
 | 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
+| 24 | Icons (2026-12-28, task 7015) | **The same icons as Metorite:** the Lucide outline glyphs, in the sizes, the strokes and the colour rules of Metorite. Ishaan, 28 Dec 2026: "can we use the same icon packs Metorite uses on Aroh? I see the Aroh icon packs are bold and coloured, and they are not really looking good. Metorite is looking nice." It replaces decisions 10 and 17, and the glyph colour of decision 20 |
 
 ## 3. Colour
 
@@ -93,8 +94,6 @@ copy the word from the pictures.
 | Secondary text | `#A3B3AA` | `#47544D` (was `#59665F`, decision 18) |
 | Border (cards, dividers) | `#263B30` | `#C2CEC5` (was `#DFE7E1`, decision 18) |
 | Control edge (input, select, checkbox, toggle) | `#647A6F` (3.8 on `#111B17`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white), for WCAG 1.4.11 |
-| Icon tile | `#1B2A22` (the elevated surface) | `#F0F4F1`, neutral (decision 20) |
-| Icon on a tile | `#35D68A` | `#087A50` (4.8:1 on the tile) |
 | Active row text and icon | `#35D68A` | `#065C3C`, weight 600 (decision 21) |
 | Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
 | Text on primary | `#080E0C` | `#FFFFFF` |
@@ -113,7 +112,6 @@ copy the word from the pictures.
 | `#17211C` on `#F7F9F7` | 15.6 |
 | `#47544D` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 7.9 / 7.5 / 7.2 |
 | `#7E8C83` (control edge) on `#FFFFFF` | 3.5 |
-| `#087A50` on `#F0F4F1` (icon on tile) | 4.8 |
 | `#065C3C` on `#FFFFFF` (active row) | 8.1 |
 | `#087A50` on `#FFFFFF` / `#F7F9F7` | 5.4 / 5.1 |
 | `#FFFFFF` on `#087A50` (light button) | 5.4 |
@@ -131,9 +129,13 @@ Three rules follow from the numbers:
 
 Emerald marks the **active state and the important action**, and nothing
 else: the active sidebar row, the main button, a focus ring, a live dot, the
-small rule under the banner text and the bar before a section title. **All
-icons are emerald** (decision 10). The icon sits on a small tinted tile
-(emerald at about 12% on the surface), like the mockups.
+small rule under the banner text and the bar before a section title.
+
+**An icon is not emerald because it is an icon** (decision 24). It takes the
+colour that Metorite gives it in the same place. A navigation icon and a tile
+icon are muted. A feed row and a feed tab show the hue of their app. An icon is
+emerald on the open sidebar row, and where Metorite uses its own accent, such as
+a link, an open view tab and the main button.
 
 **No green outlines.** A card has a thin neutral border, never a green one
 and never a glow. Use dark neutral surfaces with restrained emerald.
@@ -176,20 +178,17 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 - **Shadows:** dark mode uses almost none. It uses a lighter surface step for
   depth. Light mode uses very soft shadows, for example
   `0 1px 2px rgb(23 33 28 / .04), 0 8px 24px -12px rgb(23 33 28 / .10)`.
-- **Icons: Phosphor** (decision 17, MIT licence, `@phosphor-icons/react`),
-  through the one icon seam: `lib/icons.tsx` maps each `<Icon name>` to a
-  Phosphor glyph under `BRAND=aroh`, and keeps Lucide for Metorite. No file
-  outside `lib/icons.tsx` names Phosphor.
-  - **Fill** is the weight of each icon: the sidebar, the active row, the
-    header, the Home card tiles and the Settings rows. An icon does not show
-    the active state (§6a).
-  - **Bold** stays for a glyph with no body to fill (an arrow, a close or
-    check mark, a list, Search), and for an empty box, circle, star or flag
-    that shows off. `LINE_GLYPHS` in `lib/icons.tsx` is the list.
-  - A glyph on a tile is `#087A50` on the neutral `#F0F4F1` tile (light) or
-    `#35D68A` (dark).
-  - 20 px in the sidebar, 24 px on a card tile, 16 px inline.
-  - Every name in use must map. A test fails on a name with no Phosphor glyph.
+- **Icons: Lucide, the same as Metorite** (decision 24). `lib/icons.tsx` is the
+  one icon seam, and it reads no brand. Each brand draws the same glyph, stroke
+  and size.
+  - An icon does not show the active state by its shape (§6a). The icon of the
+    open sidebar row takes the ink of its row (decision 21). Metorite draws that
+    one icon grey, so it is the one difference that stays.
+  - The icon of a My Day tile and of an empty card is the secondary text colour
+    on a neutral ground.
+  - No rule of the brand layer names an icon. No rule of the design refresh sets
+    the size of a sidebar icon.
+  - Fence: `src/lib/iconPack.test.ts`.
 - **The edge of a control** (input, select, checkbox, toggle) uses the
   control edge token: 3:1 or more against its ground (WCAG 1.4.11). A card
   edge may be lighter, because a card is not a control.
@@ -226,6 +225,7 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 | The AI Studio cards | A soft decorative wave or shape on the right half, as in the mockups |
 | Sidebar foot | Withdrawn by AROH-11b: the foot is the Metorite account row. The `.aroh-sidebar-hill` rule has no caller |
 | Inner pages (tables, forms, lists, settings) | **No gradient.** Flat, for reading |
+| The Operator Console | One soft wash of the accent behind the glass menu. `operator_console_redesign.md` §4.4 rule 6 owns it (29 Dec 2026, task 7053. Decided by night-orch for Ishaan, review by Ishaan pending) |
 
 A gradient never sits behind body text at less than the contrast of §3.2.
 
@@ -296,7 +296,7 @@ Top to bottom:
 2. **Needs you.** The work first: waiting approvals, today's tasks and
    meetings, and what the agents did. Approvals show here and in the bell.
 3. **The app launcher.** The cards of Personal Center, Apps and AI Studio, as
-   in the mockups. Each card has an emerald icon tile, a title, a one-line
+   in the mockups. Each card has a neutral icon tile (decision 24), a title, a one-line
    description and a round arrow button.
 
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
@@ -375,7 +375,7 @@ reads or writes them:
 |---|---|---|
 | Sidebar | Too crowded, with repeated descriptions | Compact navigation with clear groups |
 | Type | Small, low-contrast text | Strong hierarchy and readable secondary text |
-| Cards | Every card looks the same | More depth, soft gradients and differentiated icons: each app has its own Lucide glyph on an emerald tile (decision 10 keeps every icon emerald) |
+| Cards | Every card looks the same | More depth, soft gradients and differentiated icons: each app has its own Lucide glyph, in the colour that Metorite gives it (decision 24) |
 | Green | Too much green outline | Dark neutral surfaces with restrained emerald |
 | Spacing | Dense and tiring | More space between sections |
 | Navigation | The sidebar and Home repeat everything | The sidebar navigates, and Home is for discovery |
@@ -404,12 +404,13 @@ reads or writes them:
 | AROH-10e | Home: §8.2 | 10b | 6049 |
 | AROH-10f | Onboarding: §8.3 | 10b, 10c | 6050 |
 | AROH-10g | Settings area: §8.4 | 10b, 10d | 6051 |
-| AROH-10h | Phosphor icons through the icon seam (§6, decision 17) | 10b | 6080 |
+| AROH-10h | Phosphor icons through the icon seam (decision 17). Withdrawn by task 7015 | 10b | 6080 |
 | 10b amend | The light-mode values of decision 18 | 10b | 6046 |
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 | AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
 | AROH-11c | Settings, the shell bar and the account indent are Metorite: §8.1, §8.4, §8.5 | 11b | 6221 |
 | AROH-11g | The box runner command names Aroh on the member's machine: §8.6 | 11c | 6277 |
+| AROH-10k | The Lucide icons and icon colours of Metorite: §3.3, §6, decision 24 | 10h | 7015 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 

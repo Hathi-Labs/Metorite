@@ -51,6 +51,7 @@ import {
   registryFailure,
   type ElevationRead,
 } from "@/lib/memberRemove";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { readMembers } from "@/lib/format";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
@@ -142,7 +143,14 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // 3 — the tenant plane.
-    const tenant = await removeTenantMember(slug, email, mode);
+    const asked = await askTicket(
+      { org_slug: slug, act: "member_remove", target: email, value: mode },
+      d,
+    );
+    if (!asked.ok) return own(asked.status, { error: asked.error });
+    const tenant = await withTicket(asked.ticket, (...door) =>
+      removeTenantMember(slug, email, mode, ...door),
+    );
     if (tenant.status !== 200) {
       return json(tenant.status, {
         error:
@@ -156,14 +164,19 @@ export async function POST(request: Request): Promise<Response> {
     // 4 — the registry plane.
     let registry;
     try {
-      registry = await removeRegistryMember(
-        {
-          org_slug: slug,
-          member_email: email,
-          ...(newOwner ? { new_owner_email: newOwner } : {}),
-        },
-        d,
-      );
+      const who = {
+        org_slug: slug,
+        member_email: email,
+        ...(newOwner ? { new_owner_email: newOwner } : {}),
+      };
+      // The Console reads no `mode` as a remove, so only the delete sends one.
+      registry = await removeRegistryMember(mode === "purge" ? { ...who, mode } : who, d);
+      // ⚠️ A Console from before `mode` refuses the body with a 422, before it
+      // reads or writes a row. The tenant half is done by now, so finish the
+      // act without the word. The record there then does not say "delete".
+      if (registry.status === 422 && mode === "purge") {
+        registry = await removeRegistryMember(who, d);
+      }
     } catch (e) {
       if (e instanceof ConsoleUnconfigured) throw e;
       const f = registryFailure(email, null, null, slug);

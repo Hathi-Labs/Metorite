@@ -937,6 +937,10 @@ class SyncResult:
     rate_limited: bool = False
 
 
+#: The name in ``catch_up_folders`` for user folders that the provider could not
+#: list (task 6952). The scheduler counts it (``_count_missing_folders``).
+USER_FOLDERS_NAME = "your own folders"
+
 #: The callback that an import calls once, before its first batch, with the
 #: count of the messages that it expects to read. ``None`` means "unknown"
 #: (WS-17 EM-T6b item 3).

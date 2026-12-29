@@ -1628,7 +1628,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
            "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
-           "asks and the record of acts of the member",
+           "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
 _PURGE_KEEPS: frozenset[str] = frozenset({

@@ -1,0 +1,11 @@
+[
+  { "from": "/tiers", "to": "/ai" },
+  { "from": "/pricing", "to": "/ai" },
+  { "from": "/setup", "to": "/ai" },
+  { "from": "/models", "to": "/ai/models" },
+  { "from": "/providers", "to": "/ai/models" },
+  { "from": "/activity", "to": "/team" },
+  { "from": "/operators", "to": "/team/staff" },
+  { "from": "/usage", "to": "/money" },
+  { "from": "/aroh", "to": "/" }
+]
