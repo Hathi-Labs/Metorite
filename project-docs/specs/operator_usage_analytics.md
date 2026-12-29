@@ -502,7 +502,8 @@ A count is null when its window has no measured day, and never 0. With some days
 missing it stays a number, and `unmeasuredDays` says how many. The window before is
 null unless each day of both windows is measured. The people of a module are never fewer than on
 its busiest day, because a forgotten person is in the totals only. The three
-active counts keep the same rule when the start date cuts their window.
+active counts keep the same rule when the start date cuts their window. After a
+person is deleted, such a count is a minimum and not the exact number.
 
 The read counts from the start date of the customer (`organization.counts_from`), and
 `older=true` counts the days before it too.

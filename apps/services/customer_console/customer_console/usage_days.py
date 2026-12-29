@@ -481,7 +481,8 @@ def _drop_staff(conn: Connection, *, org_id: str) -> None:
     """Take each person who became our staff out of the rows and the totals.
 
     ⚠️ It runs only in a push of the customer. Until the next one, the stored totals
-    still count that person. The counts from the named rows do not.
+    still count that person. A count from the named rows does not, but it is never
+    under the busiest stored day, so it can hold that person too.
     """
     days = defaultdict(list)
     for who, day in conn.execute(
