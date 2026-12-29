@@ -380,9 +380,9 @@ class Settings(FlagRegistry):
     #
     # `reach_enabled` is the switch of the Reach loop and its two routes,
     # default OFF. `reach_orgs` lists the organization ids that may reach,
-    # with a comma between ids. Empty allows none, and there is no `*`.
+    # with a comma between ids, or `*` for each org. Empty allows none.
     # `reach_members` lists the member emails of the demo allowlist. Empty
-    # allows nobody. `reach_daily_cap` is the most interrupts one member gets
+    # allows nobody, and it takes no `*`. `reach_daily_cap` is the most interrupts one member gets
     # in one local day. `reach_brief_template` is an approved Meta template
     # name for a brief outside the 24-hour window. Empty sends no template.
     # `reach_needs_you_template` (RE-2a) is an approved Meta template for an

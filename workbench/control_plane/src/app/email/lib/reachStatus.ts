@@ -12,6 +12,8 @@ import type { RuleActionType } from "./types";
 export interface ReachStatus {
   available: boolean;
   linked: boolean;
+  /** The phone is linked, and the member did not say yes to messages yet (WN-1). */
+  needsYes?: boolean;
   pushAvailable: boolean;
   pushDevice: boolean;
 }
@@ -26,6 +28,9 @@ export const PUSH_FIRST = "Turn on notifications in My Profile first";
 /** The hint on the disabled action. */
 export const LINK_FIRST = "Link WhatsApp in My Profile first";
 
+/** The hint for a linked phone with no yes. */
+export const START_FIRST = "Send START to Metorite on WhatsApp first";
+
 /** The status of a response body. Anything else is not available. */
 export function readReachStatus(status: number, body: unknown): ReachStatus {
   if (status !== 200 || !body || typeof body !== "object") return REACH_OFF;
@@ -35,6 +40,7 @@ export function readReachStatus(status: number, body: unknown): ReachStatus {
   return {
     available,
     linked: available && b.linked === true,
+    ...(available && b.whatsapp_needs_yes === true ? { needsYes: true } : {}),
     pushAvailable,
     pushDevice: pushAvailable && b.push_device === true,
   };
@@ -104,7 +110,7 @@ export function actionOptions(
       out.push({ type, disabled: false, hint: null });
     } else if (reach.available || reach.pushAvailable) {
       const ready = reach.linked || reach.pushDevice;
-      const hint = reach.pushAvailable ? PUSH_FIRST : LINK_FIRST;
+      const hint = reach.pushAvailable ? PUSH_FIRST : reach.needsYes ? START_FIRST : LINK_FIRST;
       out.push({ type, disabled: !ready, hint: ready ? null : hint });
     }
   }

@@ -617,10 +617,47 @@ class TestNoYes:
 
 class TestTheTick:
     async def test_it_runs_only_the_allowlisted_member_of_an_allowed_org(self, world, monkeypatch):
-        monkeypatch.setattr(get_settings(), "reach_orgs", f"{ORG},*")
         monkeypatch.setattr(get_settings(), "reach_members", f"{ME},*")
         done = await loop.run_tick()
         assert list(done) == [(ORG, ME)]
+
+    def _homes(self, monkeypatch, homes):
+        from acb_auth import access
+
+        async def resolve_identity(email):
+            got = homes.get(email)
+            if isinstance(got, Exception):
+                raise got
+            return ("id" if got else None), got
+
+        monkeypatch.setattr(access, "resolve_identity", resolve_identity)
+
+    async def test_a_star_reaches_each_listed_member_in_their_own_org(self, world, monkeypatch):
+        """WN-1. No org is found from the star, and nobody off the list has a pass."""
+        monkeypatch.setattr(get_settings(), "reach_orgs", "*")
+        monkeypatch.setattr(get_settings(), "reach_members",
+                            f"{ME},two@orgs.test,broken@read.test,b@other.test,*")
+        self._homes(monkeypatch, {ME: ORG, "b@other.test": OTHER, "not@listed.test": ORG,
+                                  "broken@read.test": RuntimeError("x")})
+        assert set(await loop.run_tick()) == {(ORG, ME), (OTHER, "b@other.test")}
+
+    async def test_a_named_org_stays_with_a_star(self, world, monkeypatch):
+        monkeypatch.setattr(get_settings(), "reach_orgs", f"{ORG},*")
+        self._homes(monkeypatch, {ME: None})
+        assert list(await loop.run_tick()) == [(ORG, ME)]
+
+    async def test_without_a_star_no_home_is_read(self, world, monkeypatch):
+        self._homes(monkeypatch, {ME: OTHER})
+        assert list(await loop.run_tick()) == [(ORG, ME)]
+
+    def test_a_star_allows_each_org_and_only_the_listed_members(self, world, monkeypatch):
+        from gateway.reach import flags
+
+        monkeypatch.setattr(get_settings(), "reach_orgs", "*")
+        assert flags.member_allowed(OTHER, ME) and not flags.member_allowed(OTHER, "x@y.test")
+        assert not flags.org_allowed(None)
+        monkeypatch.setattr(get_settings(), "reach_enabled", False)
+        assert not flags.org_allowed(OTHER)
 
     async def test_it_does_nothing_when_off(self, world, monkeypatch):
         monkeypatch.setattr(get_settings(), "reach_enabled", False)

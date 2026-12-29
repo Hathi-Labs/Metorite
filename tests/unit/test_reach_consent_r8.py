@@ -512,10 +512,16 @@ class TestTheMergeSendsNothing:
             _open_window(p, org, member, phone)
         monkeypatch.setattr(get_settings(), "reach_orgs",
                             "*" if orgs == "*" else f"{p.org_a},{p.org_b}")
+        from acb_auth import access
+
+        async def home(email: str) -> tuple[str, str]:
+            return "id", p.org_a
+
+        monkeypatch.setattr(access, "resolve_identity", home)
         async with _db(p):
             await loop.run_tick()  # the baseline
             world.now, world.cards = when, [_card(1), _card(2)]
             got = await loop.run_tick()
         # Each linked member really had a pass, so the zero is the consent's.
-        assert list(got.values()).count("no_consent") == (0 if orgs == "*" else 5), got
+        assert list(got.values()).count("no_consent") == (3 if orgs == "*" else 5), got
         assert world.sent == [] and _count(p, "reach_outbox", "state = 'sent'") == 0

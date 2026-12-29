@@ -4,10 +4,10 @@ This module is the ONE reader of the seven ``REACH_*`` settings, and of
 ``DUE_PUSH_ORGS``.
 
 * ``REACH_ENABLED`` — the switch of the loop and the routes, default OFF.
-* ``REACH_ORGS`` — the organization ids that may reach. Empty allows none,
-  and there is no ``*``.
+* ``REACH_ORGS`` — the organization ids that may reach, or ``*`` for each org
+  (WN-1). Empty allows none. ``REACH_MEMBERS`` still names each person.
 * ``REACH_MEMBERS`` — the demo allowlist of member emails. Empty allows
-  nobody.
+  nobody, and there is no ``*``.
 * ``REACH_DAILY_CAP`` — the most interrupts for one member in one local day.
 * ``REACH_BRIEF_TEMPLATE`` — an approved Meta template for a brief outside
   the 24-hour window. Empty sends no template.
@@ -58,8 +58,14 @@ def enabled() -> bool:
 
 
 def orgs() -> frozenset[str]:
-    """The organization ids that may reach. ``*`` is not a wildcard."""
+    """The organization ids that ``REACH_ORGS`` names. :func:`each_org` reads the ``*``."""
     return frozenset(o for o in _parse(str(get_settings().reach_orgs or "")) if o != "*")
+
+
+def each_org() -> bool:
+    """True when ``REACH_ORGS`` holds ``*``. The loop then reaches each listed
+    member in the member's own org, and it needs no list of orgs."""
+    return "*" in _parse(str(get_settings().reach_orgs or ""))
 
 
 def members() -> frozenset[str]:
@@ -68,10 +74,10 @@ def members() -> frozenset[str]:
 
 
 def org_allowed(organization_id: str | None) -> bool:
-    """True when the switch is on AND the organization is on the list."""
+    """True when the switch is on AND the list holds the organization or ``*``."""
     if not enabled() or not organization_id:
         return False
-    return str(organization_id).strip().lower() in orgs()
+    return each_org() or str(organization_id).strip().lower() in orgs()
 
 
 def member_allowed(organization_id: str | None, email: str | None) -> bool:
