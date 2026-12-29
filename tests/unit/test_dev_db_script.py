@@ -16,6 +16,7 @@ step, because a script with no steps exits 0 just as happily as one with them.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,7 +104,7 @@ class TestTheScratchDataLivesOnTmpfs:
         """
         assert "--tmpfs /var/lib/postgresql/data" in BODY
         assert "METORITE_SCRATCH_TMPFS" in BODY
-        assert '"${tmpfs[@]}"' in BODY
+        assert '"${data[@]}"' in BODY
 
 
 # ── Task 4105: slots, so R8 runs go side by side ───────────────────────────
@@ -211,12 +212,12 @@ class TestSlots:
     def test_down_removes_only_the_slots_pair(self, tmp_path):
         proc, calls, _ = _run(tmp_path, "--down", METORITE_SCRATCH_SLOT="3")
         assert proc.returncode == 0, proc.stderr
-        assert calls == ["rm -f metorite-scratch-console-s3 metorite-scratch-tenant-s3"]
+        assert calls == ["rm -f -v metorite-scratch-console-s3 metorite-scratch-tenant-s3"]
 
     def test_down_with_no_slot_removes_the_default_pair(self, tmp_path):
         proc, calls, _ = _run(tmp_path, "--down")
         assert proc.returncode == 0, proc.stderr
-        assert calls == ["rm -f metorite-scratch-console metorite-scratch-tenant"]
+        assert calls == ["rm -f -v metorite-scratch-console metorite-scratch-tenant"]
 
     def test_an_explicit_port_wins_over_the_slot(self, tmp_path):
         proc, calls, _ = _run(tmp_path, "--export", METORITE_SCRATCH_SLOT="2",
@@ -251,6 +252,51 @@ def _labels(calls: list[str]) -> list[str]:
     return out
 
 
+_USER_LABEL = "metorite.user=" + (
+    "" if sys.platform == "win32"
+    else subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
+class TestNoVolumeStaysBehind:
+    """Task 7145: `docker rm -f` with no -v left 18 GB of volumes on one box."""
+
+    def test_a_start_removes_the_old_container_with_its_volume(self, tmp_path):
+        proc, calls, _ = _run(tmp_path, "--export", METORITE_SCRATCH_SLOT="2")
+        assert proc.returncode == 0, proc.stderr
+        assert [c for c in calls if c.startswith("rm ")] == [
+            "rm -f -v metorite-scratch-console-s2", "rm -f -v metorite-scratch-tenant-s2"]
+
+    def test_a_set_on_disk_names_its_user_on_the_volume(self, tmp_path):
+        proc, calls, _ = _run(tmp_path, "--export", METORITE_SCRATCH_TMPFS="0")
+        assert proc.returncode == 0, proc.stderr
+        runs = [c for c in calls if c.startswith("run ")]
+        # No src=: a volume with a name would survive `docker rm -v`.
+        want = f"--mount type=volume,dst=/var/lib/postgresql/data,volume-label={_USER_LABEL} "
+        assert len(runs) == 2 and all(want in c and "--tmpfs" not in c for c in runs), runs
+
+    def test_a_set_in_memory_makes_no_volume(self, tmp_path):
+        _, calls, _ = _run(tmp_path, "--export")
+        runs = [c for c in calls if c.startswith("run ")]
+        assert len(runs) == 2 and all("--tmpfs" in c and "--mount" not in c for c in runs), runs
+
+
+@pytest.mark.parametrize("name", ["dev_db.sh", "_stuc8a_db.sh", "dev_up.sh"])
+def test_each_container_removal_takes_its_volumes(name):
+    text = (SCRIPT.parent / name).read_text(encoding="utf-8")
+    code = [ln.strip() for ln in text.splitlines() if not ln.strip().startswith("#")]
+    removals = [ln for ln in code if re.search(r"\b(docker|dk) rm\b", ln)]
+    assert len(removals) >= 2, "the fence found no removal, so it proves nothing"
+    assert [ln for ln in removals if not re.search(r"\b(docker|dk) rm -f -v ", ln)] == []
+
+
+@pytest.mark.parametrize("name", ["dev_db.sh", "_stuc8a_db.sh", "dev_up.sh"])
+def test_each_new_container_names_its_user(name):
+    text = (SCRIPT.parent / name).read_text(encoding="utf-8").replace("\\\n", " ")
+    runs = [ln for ln in text.splitlines() if re.search(r"\b(docker|dk) run -d\b", ln)]
+    assert runs and all('--label "metorite.user=' in ln for ln in runs), runs
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
 class TestScratchStarterLabel:
     def test_a_new_set_names_the_git_top_level_of_the_caller(self, tmp_path):
@@ -261,14 +307,14 @@ class TestScratchStarterLabel:
         assert proc.returncode == 0, proc.stderr
         top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
                              capture_output=True, text=True, check=True).stdout.strip()
-        assert _labels(calls) == [f"metorite.scratch_starter={top}"] * 2
+        assert _labels(calls) == [_USER_LABEL, f"metorite.scratch_starter={top}"] * 2
 
-    def test_outside_a_git_tree_there_is_no_label(self, tmp_path):
+    def test_outside_a_git_tree_there_is_no_starter_label(self, tmp_path):
         proc, calls, _ = _run(tmp_path, "--export")
         assert proc.returncode == 0, proc.stderr
         if subprocess.run(["git", "-C", str(tmp_path), "rev-parse"], capture_output=True).returncode == 0:
             pytest.skip("the temp folder is inside a git tree")
-        assert _labels(calls) == []
+        assert _labels(calls) == [_USER_LABEL] * 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
