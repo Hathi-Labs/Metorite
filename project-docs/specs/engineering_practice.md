@@ -2416,9 +2416,11 @@ unread pushed branch is an `UNKNOWN` line of the finder, and the Machines
 counts include it. Fence: `tests/unit/test_stalled.py`.
 
 **Left records and volumes.** `leftovers.py` clears the record of an ended
-session after 24 hours, and the conversation stays. It also removes a dangling
-Docker volume of a test after 24 hours. It needs a proof: the label of this
-user, or only test databases inside. The second proof counts only on a machine
+session after 24 hours, and the conversation stays. `claude rm` also deletes
+the job folder of the session. So a record stays when that folder holds a file
+that the session wrote, such as a clone in its `tmp`. The job also removes a
+dangling Docker volume of a test that was made more than 24 hours ago. It needs
+a proof: the label of this user, or only test databases inside. The second proof counts only on a machine
 where one person uses Docker. The stalled report warns when the disk is 80 %
 full.
 
@@ -2435,8 +2437,9 @@ tell, it keeps the thing.
 | A branch or a worktree of another person | `test_mine_keeps_the_worktree_and_the_branches_of_another_author` |
 | A test stack of another user of the machine | `test_a_stack_outside_the_home_of_this_user_is_never_listed` (`test_reaper.py`) |
 | The record of a session that is live, blocked, idle or waiting, or that has a worktree | `test_each_keep_rule_of_a_record` (`test_leftovers.py`) |
+| A job folder of a session that holds a file | `test_a_job_folder_with_a_file_of_the_session_stays` |
 | The newest record of a name: the keeper starts a lane from it | `test_an_old_ended_record_goes_and_the_newest_of_its_name_stays` |
-| A Docker volume of another user, or one with no proof | `test_a_volume_with_the_label_of_this_user_goes_and_of_another_user_stays`, `test_only_a_server_with_nothing_but_test_databases_is_proved`, `test_the_content_proves_nothing_on_a_shared_docker` |
+| A Docker volume of another user, or one with no proof | `test_a_volume_with_the_label_of_this_user_goes_and_of_another_user_stays`, `test_only_a_server_with_nothing_but_test_databases_is_proved`, `test_each_database_folder_needs_its_row`, `test_the_content_proves_nothing_on_a_shared_docker` |
 | A PR that closed with no merge | `test_the_jobs_keep_the_safe_flags` (`test_maint.py`) |
 
 - A worktree must have no activity for 24 hours

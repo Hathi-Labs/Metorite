@@ -9,9 +9,11 @@ The conversation stays, and ``claude --resume`` lists it. A record stays when:
 - it is the newest record of its name: the lane keeper starts a lane from it
 - it changed in the last 24 hours, or its age cannot be read
 - its session has a worktree, because ``claude rm`` also deletes that
+- its job folder holds a file of the session. ``claude rm`` deletes that folder, and a
+  session keeps clones, worktrees and notes in its ``tmp``
 It never passes ``--discard-unpushed`` or ``--force-remove-worktree``.
 
-**Docker volumes.** Only a dangling volume that is older than 24 hours, with a proof:
+**Docker volumes.** Only a dangling volume that was made more than 24 hours ago, with a proof:
 - its label ``metorite.user`` names this user (task 7145), or
 - it is anonymous, and each database in it has the name of a test database. This
   proof does not show WHOSE test it was. So it counts only with
@@ -48,17 +50,25 @@ DAY = 86400.0
 MAX_REMOVALS = 200  # of one kind in one run. The next run goes on
 MAX_LOOKS = 150  # volumes that one run reads
 LOOK_BATCH = 25
+LOOK_S = 900.0
+ROOM_S = 300.0  # before the time limit of maint.py, so no removal stops in the middle
+VOLUMES_S = 3000.0  # the records stop this long before the end, so the volumes get a turn
+#: What Claude writes in the job folder of a session. ``tmp`` must be empty.
+OWN_FILES = {"state.json", "timeline.jsonl", "tmp"}
 IMAGE = "pgvector/pgvector:pg16"  # dev_db.sh has it on each machine that has such a volume
 ID_RE = re.compile(r"[0-9a-f]{8}")
 ANON_RE = re.compile(r"[0-9a-f]{64}")
 #: The databases of dev_db.sh, dev_up.sh and the test harness. Not `acb`: production has that name.
 TEST_DB_RE = re.compile(r"(acb_(tenant|dev|fresh)|console_dev|cc_platform|tenant_ladder)(_\w+)?")
 SYSTEM_DBS = {"postgres", "template0", "template1"}
-#: pg_database is a table of its own file. A name has 64 bytes, with zeros at the end.
+#: The first OID of a database that a person made. `initdb` makes the three below it.
+FIRST_OID = 16384
+#: A row of pg_database (PostgreSQL 12 and later) starts with the OID and the name: 64 bytes, zeros at the end.
 NAME_RE = re.compile(rb"([A-Za-z_][\w$-]{0,62})\0+")
-LOOK = ('for d in /v/*; do echo "#$(basename "$d")"; '
-        'if [ -f "$d/PG_VERSION" ] && [ -f "$d/global/1262" ]; then base64 -w0 "$d/global/1262"; echo; fi; done')
-
+#: For each volume: its name, the folders of base/, the number of tablespaces and the
+#: size of the pg_database file, then that file.
+LOOK = ('for d in /v/*; do echo "#$(basename "$d")"; if [ -f "$d/PG_VERSION" ] && [ -f "$d/global/1262" ]; then '
+        'echo "$(ls "$d/base" | tr "\\n" " ")/$(ls "$d/pg_tblspc" | wc -l)/$(wc -c < "$d/global/1262")"; base64 -w0 "$d/global/1262"; echo; fi; done')
 
 class Item(NamedTuple):
     kind: str  # session | volume
@@ -71,9 +81,15 @@ def run(argv: list[str], timeout: float = 120) -> tuple[int, str]:
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return 1, ""
-    return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, type(exc).__name__
+    return r.returncode, r.stdout if r.returncode == 0 else (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+
+
+def time_left() -> float:
+    """The seconds until a removal must not start. ``maint.py`` gives the end time."""
+    end = os.environ.get("METORITE_DEADLINE", "")
+    return (float(end) if end.isdigit() else time.time() + 7200) - ROOM_S - time.time()
 
 
 # --- the session records --------------------------------------------------------
@@ -92,11 +108,20 @@ def newest_ids(sessions: list[dict]) -> set[str]:
     return {i for _, i in best.values()}
 
 
-def is_quiet(sid: str, now: float) -> bool:
+def folder_keeps(sid: str, now: float) -> str:
+    """Why the job folder of a session must stay, or an empty text."""
+    folder = jobs_dir() / sid
     try:
-        return now - (jobs_dir() / sid / "state.json").stat().st_mtime >= DAY
+        if now - (folder / "state.json").stat().st_mtime < DAY:
+            return "it changed in the last 24 h"
+        if {p.name for p in folder.iterdir()} - OWN_FILES:
+            return "its job folder holds other files"
+        tmp = folder / "tmp"
+        if tmp.is_symlink() or (tmp.exists() and any(tmp.iterdir())):
+            return "its job folder holds files in tmp"
     except OSError:
-        return False
+        return "its job folder cannot be read"
+    return ""
 
 
 def session_item(s: dict, newest: set[str], live: set[str], primary: str, now: float) -> Item:
@@ -118,8 +143,8 @@ def session_item(s: dict, newest: set[str], live: set[str], primary: str, now: f
         state, changed = json.loads(path.read_text(encoding="utf-8")), path.stat().st_mtime
     except (OSError, ValueError):
         return stay("its state file cannot be read")
-    if now - changed < DAY:
-        return stay("it changed in the last 24 h")
+    if why := folder_keeps(sid, now):
+        return stay(why)
     if not isinstance(state, dict) or any("worktree" in k.lower() and v for k, v in state.items()):
         return stay("it has a worktree")
     if {sweep.norm(str(d)) for d in (s.get("cwd"), state.get("cwd"))} != {primary}:
@@ -144,27 +169,54 @@ def dbs_of(raw: bytes) -> set[str]:
     return {m[1].decode() for m in NAME_RE.finditer(raw) if len(m[0]) >= 64} - SYSTEM_DBS
 
 
-def is_test_server(raw: bytes) -> bool:
-    names = dbs_of(raw)
-    return bool(names) and all(TEST_DB_RE.fullmatch(n) for n in names)
+def is_test_server(folders: str, raw: bytes) -> bool:
+    """Is each database of this server a test database?
+
+    A name that the pattern cannot read is not enough to see a database. So the proof starts at the
+    folders: each database has one, with its OID as the name. Each folder needs its row in
+    pg_database, and each row with that OID needs the name of a test database."""
+    oids, spaces, size = [*folders.split("/"), "", "", ""][:3]
+    mine = [int(x) for x in oids.split() if x.isdigit() and int(x) >= FIRST_OID]
+    if spaces.strip() != "0" or size.strip() != str(len(raw)) or not mine:
+        return False  # a database in a tablespace, a file that is cut, or no database at all
+    for oid in mine:
+        key = oid.to_bytes(4, "little")
+        at = [i + 4 for i in range(len(raw)) if raw.startswith(key, i)]
+        fields = [raw[i:i + 64] for i in at]
+        if not fields or not all(len(f) == 64 and is_test_name(f) for f in fields):
+            return False
+    return all(TEST_DB_RE.fullmatch(n) for n in dbs_of(raw))
 
 
-def look(names: list[str]) -> dict[str, bytes]:
-    """The pg_database file of each volume. Read-only mounts, no network, and no pull of an image."""
-    out: dict[str, bytes] = {}
+def is_test_name(field: bytes) -> bool:
+    name, _, rest = field.partition(b"\0")
+    return not rest.strip(b"\0") and name.isascii() and bool(TEST_DB_RE.fullmatch(name.decode()))
+
+
+def look(names: list[str]) -> dict[str, tuple[str, bytes]]:
+    """The database folders and the pg_database file of each volume. Read-only mounts, no network, and no pull of an image."""
+    out: dict[str, tuple[str, bytes]] = {}
     for i in range(0, len(names), LOOK_BATCH):
-        argv = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+        if time_left() < LOOK_S:
+            break
+        probe = f"metorite-maint-look-{os.getpid()}-{i}"
+        argv = ["docker", "run", "--name", probe, "--rm", "--pull", "never", "--network", "none", "--read-only",
                 "--label", "metorite.maint=look", "--entrypoint", "sh"]
         for n in names[i:i + LOOK_BATCH]:
             argv += ["-v", f"{n}:/v/{n}:ro"]
-        _, text = run([*argv, IMAGE, "-c", LOOK], timeout=900)
-        cur = ""
+        code, text = run([*argv, IMAGE, "-c", LOOK], timeout=LOOK_S)
+        if code != 0:  # a timeout stops only the client, so the container can still hold its volumes
+            run(["docker", "rm", "-f", probe])
+            continue
+        cur = folders = ""
         for line in text.splitlines():
             if line.startswith("#"):
-                cur = line[1:]
+                cur, folders = line[1:], ""
+            elif cur in names and not folders:
+                folders = line
             elif cur in names:
                 try:
-                    out[cur] = base64.b64decode(line, validate=True)
+                    out[cur] = folders, base64.b64decode(line, validate=True)
                 except ValueError:
                     continue
     return out
@@ -203,7 +255,7 @@ def volume_items(now: float, user: str, alone: bool) -> list[Item] | None:
     random.shuffle(ask)  # the volumes with no proof stay, and they must not hide the others each day
     seen = look(ask[:MAX_LOOKS])
     for n in ask:
-        go = n in seen and is_test_server(seen[n])
+        go = n in seen and is_test_server(*seen[n])
         why = "only test databases in it" if go else "not proved to be a test database" if n in ask[:MAX_LOOKS] \
             else "not read yet: the next run goes on"
         out.append(Item("volume", n, go, why))
@@ -213,13 +265,15 @@ def volume_items(now: float, user: str, alone: bool) -> list[Item] | None:
 # --- the run ------------------------------------------------------------------------
 
 
-def remove(item: Item) -> bool:
-    # A member can open an old session again while this job runs. That writes its state file.
-    if item.kind == "session" and not is_quiet(item.target, time.time()):
-        return False
+def remove(item: Item) -> str:
+    """Remove it, and return why that failed, or an empty text."""
+    # A member can open an old session again while this job runs. That writes in its job folder.
+    if item.kind == "session" and (why := folder_keeps(item.target, time.time())):
+        return why
     # Docker refuses a volume that a container uses. `claude rm` refuses unsaved work.
     argv = ["claude", "rm", item.target] if item.kind == "session" else ["docker", "volume", "rm", item.target]
-    return run(argv)[0] == 0
+    code, said = run(argv)
+    return "" if code == 0 else said[:200] or "no reason given"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -236,11 +290,15 @@ def main(argv: list[str] | None = None) -> int:
         can = [i for i in items if i.go]
         go = can[:MAX_REMOVALS]
         print(f"{kind}s: {len(can)} can go, {len(items) - len(can)} stay. This run takes {len(go)}")
-        failed = 0
-        for i in go:
-            word = "go" if not a.apply else "removed" if remove(i) else "FAILED"
-            failed += word == "FAILED"
-            print(f"  {word}\t{i.target}\t{i.why}", flush=True)
+        failed, room = 0, VOLUMES_S if kind == "session" else 0
+        for n, i in enumerate(go):
+            if a.apply and time_left() < room:
+                print(f"  the time ends, so {len(go) - n} wait for the next run")
+                break
+            error = remove(i) if a.apply else ""
+            failed += bool(error)
+            word = "go" if not a.apply else "FAILED" if error else "removed"
+            print(f"  {word}\t{i.target}\t{error or i.why}", flush=True)
         if go and failed == len(go):
             bad = 1  # one refusal is normal. All of them is a broken tool, and the stalled report shows it
         for why, n in Counter(i.why for i in items if not i.go).most_common():
