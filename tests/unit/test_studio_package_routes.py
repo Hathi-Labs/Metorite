@@ -403,6 +403,14 @@ def test_a_create_audits_the_op_a_hash_and_a_size_and_no_manifest(world):
     assert detail["op"] == "package.create"
     assert re.fullmatch(r"[0-9a-f]{64}", detail["sha256"]) and detail["bytes"] > 100
     assert "Track install visits" not in str(detail)
+    assert "via" not in detail, "a person made it"
+
+
+async def test_a_create_by_an_outside_agent_names_it_in_the_audit_row(world):
+    """USG-2: ``app_made`` of the usage totals leaves out an app with ``via``."""
+    user = SimpleNamespace(email=ANA, agent=SimpleNamespace(actor_via="mcp:assistant.example"))
+    await packages._audit_create(user, SimpleNamespace(id="p"), "{}")
+    assert world.audits[0]["detail"]["via"] == "mcp:assistant.example"
 
 
 def test_the_same_manifest_id_twice_is_409_with_the_first_id(world):
@@ -1171,22 +1179,40 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 def test_each_publish_or_rollback_is_followed_by_a_sync():
     """A call of ``publish_version`` or ``rollback`` changes the live version.
     The rows must follow it, in the same function and so the same session,
-    and the sync must come AFTER it (the one lock order)."""
+    and the sync must come AFTER it (the one lock order).
+
+    STU-MCP S3d: ``_land`` holds the sync of a publish and of a press, so a call of
+    it counts. ``publish_version(live=False)`` moves no live version. Only
+    ``_store_prepared`` may send it.
+
+    BRAIN-9f: ``_restore`` of ``backups.py`` is the one route of ``rollback``. Its sync sends
+    no ``reads``, on purpose (SHARE-2c-2)."""
     tree = _tree()
-    seen = 0
-    for fn in ast.walk(tree):
+    backups = ast.parse((_PACKAGES_PY.parent / "backups.py").read_text(encoding="utf-8"))
+    seen: list[tuple[str, str]] = []
+    land = next(f for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef) and f.name == "_land")
+    assert len(_calls(land, "sync_objects")) == 1
+    dark: list[str] = []
+    for fn in (*ast.walk(tree), *ast.walk(backups)):
         if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
             continue
-        for name in ("publish_version", "rollback"):
+        for name in ("publish_version", "rollback", "make_live"):
             for call in _calls(fn, name):
-                seen += 1
-                syncs = _calls(fn, "sync_objects")
+                if any(k.arg == "live" for k in call.keywords):
+                    dark.append(fn.name)
+                    continue
+                seen.append((fn.name, name))
+                syncs = _calls(fn, "sync_objects") + _calls(fn, "_land")
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
                 # SHARE-2c-2: the sync checks the views and names what the version opens.
-                assert all("reads" in {k.arg for k in s.keywords} for s in syncs), f"{fn.name}: no reads="
-    assert seen >= 1
+                if fn.name == "_restore":
+                    continue
+                real = _calls(fn, "sync_objects") + _calls(land, "sync_objects")
+                assert all("reads" in {k.arg for k in s.keywords} for s in real), f"{fn.name}: no reads="
+    assert ("_restore", "rollback") in seen and dark == ["_store_prepared"]
+    assert any(name == "publish_version" for _, name in seen)
 
 
 def test_define_object_has_one_caller():

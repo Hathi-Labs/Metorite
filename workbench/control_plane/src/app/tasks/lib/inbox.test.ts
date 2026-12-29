@@ -75,12 +75,12 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     expect(inboxCount(ITEMS)).toBe(3);
     expect(inboxCount(ITEMS)).toBe(inboxRows(ITEMS).length);
     // The sidebar badge reads `inboxCount`, and the header says the length
-    // of `inboxRows` before any filter. Neither may count by its own rule.
+    // of `inboxRows` before any filter, less the rows that wait to be filed (PF-3). Neither may count by its own rule.
     const sidebar = read("components/ListsSidebar.tsx");
     expect(sidebar).toMatch(/scoped\.inbox = inboxCount\(items\)/);
     const view = read("components/InboxView.tsx");
-    expect(view).toMatch(/const allRows = useMemo\(\(\) => inboxRows\(items\), \[items\]\)/);
-    expect(view).toMatch(/\{allRows\.length\} to process/);
+    expect(view).toMatch(/const allRows = useMemo\(\s*\(\) => inboxRows\(items\)\.filter\(\(i\) => !sending\.has\(i\.id\) && !\(filing\?\.ids \?\? \[filing\?\.id\]\)\.includes\(i\.id\)\),\s*\[items, filing, sending\],/);
+    expect(view).toMatch(/\{allRows\.length\} \{TASK_WORDS\.toSort\}/);
     // The view-count rule of the store agrees: INBOX, not tickled, not archived.
     expect(viewCounts(ITEMS).inbox).toBe(inboxCount(ITEMS));
   });
@@ -104,7 +104,9 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     // Continuity P3: one shared box draws both empty states, and `empty` is
     // what picks "Inbox zero" over "the filter hid everything".
     expect(view).toMatch(/\) : !hasRows \|\| visible\.length === 0 \? \(/);
-    expect(view).toMatch(/<InboxEmptyState empty=\{!hasRows\}/);
+    // PF-4 — the cards stay after the last one, so Ctrl+Z still brings it back.
+    expect(view).toMatch(/\) : cards \? \(\s*<SortCards\s+rows=\{cardRows\}\s+empty=\{inboxZero\}/);
+    expect(view).toMatch(/<InboxEmptyState\s+empty=\{!hasRows \|\| cards\}/);
     expect(view).toMatch(/\{\(hasRows \|\| tickler\.length > 0\) && \(/);
     expect(view).not.toMatch(/FromProjectsGroup/);
   });

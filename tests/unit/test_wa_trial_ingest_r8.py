@@ -95,7 +95,7 @@ def test_item1_the_gateway_serves_the_door_and_caddy_routes_no_internal_path() -
 
     served = {ctx.path for ctx in iter_route_contexts(app.routes)
               if ctx.path.startswith("/internal/team-chats")}
-    paths = {kit.INGEST, kit.EVENT, "/internal/team-chats/voice"}
+    paths = {kit.INGEST, kit.EVENT, "/internal/team-chats/voice", "/internal/team-chats/file"}
     assert served == paths
     assert paths <= PUBLIC_ROUTES
     for name in ("Caddyfile", "Caddyfile.staging"):

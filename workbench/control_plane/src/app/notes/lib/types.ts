@@ -71,6 +71,8 @@ export interface SummaryRun {
   error: string | null;
   created_at: string | null;
   finished_at: string | null;
+  /** The row reads active, and no job works on it (see lib/runState.ts). */
+  stalled?: boolean;
 }
 
 export interface Attendee {
@@ -102,6 +104,8 @@ export interface MeetingDetail extends MeetingListItem {
   recordings: Recording[];
   segments: Segment[];
   runs: SummaryRun[];
+  /** The transcription is done, and its notes start in a moment. */
+  notes_due?: boolean;
 }
 
 export interface EmailDraft {
@@ -179,6 +183,8 @@ export interface MeetingEvent {
   status: MeetingStatus;
   title: string | null;
   has_summary: boolean;
+  /** The transcription is done, and its notes start in a moment. */
+  notes_due?: boolean;
   runs: {
     kind: string;
     status: string;
@@ -186,6 +192,7 @@ export interface MeetingEvent {
     chunk_done: number;
     chunk_total: number;
     error: string | null;
+    stalled?: boolean;
   }[];
 }
 

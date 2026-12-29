@@ -1,0 +1,189 @@
+{
+  "studio": 1,
+  "id": "surveys",
+  "name": "Site survey",
+  "purpose": "Survey a site from the phone with a checklist, measurements and photos, then review the work and follow each problem.",
+  "team": "service",
+  "objects": [
+    {
+      "name": "survey",
+      "label": "Survey",
+      "fields": [
+        {"key": "code", "type": "text", "label": "Survey number", "required": true, "hot": true},
+        {"key": "site", "type": "text", "label": "Site", "required": true},
+        {"key": "address", "type": "longText", "label": "Address"},
+        {"key": "customer", "type": "text", "label": "Customer"},
+        {"key": "contact", "type": "text", "label": "Contact at the site"},
+        {"key": "phone", "type": "text", "label": "Phone of the contact"},
+        {"key": "brief", "type": "longText", "label": "What to find out"},
+        {"key": "notes", "type": "longText", "label": "Notes for the team"},
+        {"key": "surveyor", "type": "person", "label": "Surveyor", "hot": true},
+        {"key": "surveyor_name", "type": "text", "label": "Name of the surveyor"},
+        {"key": "day", "type": "date", "label": "Day", "required": true, "hot": true},
+        {"key": "status", "type": "select", "label": "Status", "required": true, "hot": true, "options": ["planned", "in progress", "in review", "sent back", "accepted", "cancelled"]},
+        {"key": "reason", "type": "text", "label": "Why it was sent back or cancelled"},
+        {"key": "files", "type": "file", "label": "Drawings and papers", "many": true},
+        {"key": "started_at", "type": "datetime", "label": "Started at"},
+        {"key": "finished_at", "type": "datetime", "label": "Finished at"},
+        {"key": "reviewed_at", "type": "datetime", "label": "Accepted at"},
+        {"key": "reviewed_by", "type": "text", "label": "Accepted by"},
+        {"key": "reviewed_by_email", "type": "email", "label": "Email of the member who accepted it"},
+        {"key": "last_line_at", "type": "datetime", "label": "Last change"},
+        {"key": "line_count", "type": "number", "label": "Lines of the history"},
+        {"key": "added_by", "type": "text", "label": "Planned by"},
+        {"key": "added_by_email", "type": "email", "label": "Email of the member who planned it"},
+        {"key": "item_count", "type": "number", "label": "Items of the checklist"},
+        {"key": "open_items", "type": "number", "label": "Items with no answer, or with a problem and no note"},
+        {"key": "open_problems", "type": "number", "label": "Problems that are not solved", "hot": true},
+        {"key": "work", "type": "text", "label": "Work left: open or closed", "hot": true},
+        {"key": "finish_blocked", "type": "number", "label": "Finished with an open item"},
+        {"key": "reason_missing", "type": "number", "label": "Sent back or cancelled with no reason"},
+        {"key": "surveyor_missing", "type": "number", "label": "Started with no surveyor"},
+        {"key": "checks", "type": "relation", "label": "Checklist", "to": "survey_check", "lines": "survey"},
+        {"key": "readings", "type": "relation", "label": "Measurements", "to": "survey_reading", "lines": "survey"},
+        {"key": "photos", "type": "relation", "label": "Photos", "to": "survey_photo", "lines": "survey"},
+        {"key": "lines", "type": "relation", "label": "History", "to": "survey_line", "lines": "survey"}
+      ],
+      "rules": [
+        {"name": "one_survey_per_number", "kind": "unique", "fields": ["code"], "message": "Another survey has this survey number already."},
+        {"name": "steps_in_order", "kind": "state_machine", "field": "status", "initial": "planned", "message": "The survey cannot take this step from its status.", "moves": [
+          {"from": "planned", "to": "in progress"}, {"from": "planned", "to": "in review"}, {"from": "planned", "to": "cancelled"},
+          {"from": "in progress", "to": "in review"}, {"from": "in progress", "to": "cancelled"},
+          {"from": "in review", "to": "in progress"}, {"from": "in review", "to": "sent back"}, {"from": "in review", "to": "accepted"},
+          {"from": "sent back", "to": "in review"}, {"from": "sent back", "to": "cancelled"},
+          {"from": "accepted", "to": "sent back"}, {"from": "cancelled", "to": "planned"}
+        ]},
+        {"name": "count_items", "kind": "rollup", "target": "item_count", "source": "survey_check", "via": "survey", "agg": "count", "where": [{"field": "state", "op": "ne", "value": "removed"}]},
+        {"name": "count_open_items", "kind": "rollup", "target": "open_items", "source": "survey_check", "via": "survey", "agg": "count", "where": [{"field": "state", "op": "in", "value": ["open", "needs note"]}]},
+        {"name": "count_open_problems", "kind": "rollup", "target": "open_problems", "source": "survey_check", "via": "survey", "agg": "count", "where": [{"field": "state", "op": "in", "value": ["problem", "needs note"]}]},
+        {"name": "find_work_left", "kind": "formula", "target": "work", "expr": {"fn": "if", "args": [
+          {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "accepted"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "cancelled"}]}]},
+          {"text": "closed"}, {"text": "open"}]}},
+        {"name": "find_open_finish", "kind": "formula", "target": "finish_blocked", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [
+            {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "in review"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "accepted"}]}]},
+            {"fn": "gt", "args": [{"fn": "coalesce", "args": [{"ref": "open_items"}, {"num": "0"}]}, {"num": "0"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "finish_needs_each_answer", "kind": "range", "field": "finish_blocked", "max": 0, "message": "A survey that is finished needs an answer to each item, and a note for each problem."},
+        {"name": "find_missing_reason", "kind": "formula", "target": "reason_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [
+            {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "sent back"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "cancelled"}]}]},
+            {"fn": "is_empty", "args": [{"ref": "reason"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "sent_back_has_a_reason", "kind": "range", "field": "reason_missing", "max": 0, "message": "A survey that is sent back or cancelled needs a reason."},
+        {"name": "find_missing_surveyor", "kind": "formula", "target": "surveyor_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [
+            {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "in progress"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "in review"}]}]},
+            {"fn": "is_empty", "args": [{"ref": "surveyor"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "started_has_a_surveyor", "kind": "range", "field": "surveyor_missing", "max": 0, "message": "A survey needs a surveyor before it starts."}
+      ]
+    },
+    {
+      "name": "survey_check",
+      "label": "Item of the checklist",
+      "fields": [
+        {"key": "survey", "type": "relation", "label": "Survey", "to": "survey", "hot": true},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "label", "type": "text", "label": "Item", "required": true},
+        {"key": "answer", "type": "select", "label": "Answer", "options": ["ok", "problem", "not applicable"]},
+        {"key": "note", "type": "text", "label": "Note"},
+        {"key": "answered_by", "type": "text", "label": "Answered by"},
+        {"key": "answered_by_email", "type": "email", "label": "Email of the member who answered"},
+        {"key": "answered_at", "type": "datetime", "label": "Answered at"},
+        {"key": "solved_note", "type": "text", "label": "How it was solved"},
+        {"key": "solved_by", "type": "text", "label": "Solved by"},
+        {"key": "solved_by_email", "type": "email", "label": "Email of the member who solved it"},
+        {"key": "solved_at", "type": "datetime", "label": "Solved at"},
+        {"key": "removed", "type": "text", "label": "Taken off the list: yes"},
+        {"key": "state", "type": "text", "label": "How it stands", "hot": true}
+      ],
+      "rules": [
+        {"name": "find_state", "kind": "formula", "target": "state", "expr": {"fn": "if", "args": [
+          {"fn": "eq", "args": [{"fn": "coalesce", "args": [{"ref": "removed"}, {"text": "no"}]}, {"text": "yes"}]}, {"text": "removed"},
+          {"fn": "if", "args": [
+            {"fn": "is_empty", "args": [{"ref": "answer"}]}, {"text": "open"},
+            {"fn": "if", "args": [
+              {"fn": "eq", "args": [{"ref": "answer"}, {"text": "problem"}]},
+              {"fn": "if", "args": [
+                {"fn": "is_empty", "args": [{"ref": "note"}]}, {"text": "needs note"},
+                {"fn": "if", "args": [{"fn": "is_empty", "args": [{"ref": "solved_note"}]}, {"text": "problem"}, {"text": "solved"}]}]},
+              {"text": "answered"}]}]}]}}
+      ]
+    },
+    {
+      "name": "survey_reading",
+      "label": "Measurement",
+      "fields": [
+        {"key": "survey", "type": "relation", "label": "Survey", "to": "survey", "hot": true},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "label", "type": "text", "label": "What was measured", "required": true},
+        {"key": "value", "type": "number", "label": "Value", "required": true},
+        {"key": "unit", "type": "text", "label": "Unit"},
+        {"key": "author", "type": "text", "label": "Measured by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who measured"},
+        {"key": "measured_at", "type": "datetime", "label": "Measured at"},
+        {"key": "was", "type": "text", "label": "Value before the last correction"},
+        {"key": "corrected_by", "type": "text", "label": "Corrected by"},
+        {"key": "corrected_by_email", "type": "email", "label": "Email of the member who corrected it"},
+        {"key": "corrected_at", "type": "datetime", "label": "Corrected at"},
+        {"key": "removed", "type": "text", "label": "Taken out: yes"}
+      ]
+    },
+    {
+      "name": "survey_photo",
+      "label": "Photo",
+      "fields": [
+        {"key": "survey", "type": "relation", "label": "Survey", "to": "survey", "hot": true},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "photo", "type": "file", "label": "Photo"},
+        {"key": "label", "type": "text", "label": "What it shows"},
+        {"key": "item", "type": "relation", "label": "Item of the checklist", "to": "survey_check"},
+        {"key": "author", "type": "text", "label": "Added by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who added it"},
+        {"key": "added_at", "type": "datetime", "label": "Added at"}
+      ]
+    },
+    {
+      "name": "survey_line",
+      "label": "Line of the history",
+      "fields": [
+        {"key": "survey", "type": "relation", "label": "Survey", "to": "survey", "hot": true},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["planned", "details changed", "plan changed", "planned again", "started", "work saved", "finished", "taken back", "sent back", "accepted", "problem solved", "problem opened", "cancelled"]},
+        {"key": "status", "type": "select", "label": "Status after it", "options": ["planned", "in progress", "in review", "sent back", "accepted", "cancelled"]},
+        {"key": "day", "type": "date", "label": "New day"},
+        {"key": "day_before", "type": "date", "label": "Day before it"},
+        {"key": "surveyor_name", "type": "text", "label": "New surveyor"},
+        {"key": "note", "type": "text", "label": "Note"},
+        {"key": "before", "type": "longText", "label": "What changed in the stored work"},
+        {"key": "author", "type": "text", "label": "Written by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who wrote it"},
+        {"key": "saved_at", "type": "datetime", "label": "Written at"},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "slot", "type": "text", "label": "Place in the history", "hot": true}
+      ],
+      "rules": [
+        {"name": "one_change_at_a_time", "kind": "unique", "fields": ["slot"], "message": "Somebody else changed this survey at the same time."}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_surveys", "uses": "object:survey.list"},
+    {"id": "survey_get", "uses": "object:survey.get"},
+    {"id": "survey_create", "uses": "object:survey.create"},
+    {"id": "survey_update", "uses": "object:survey.update"},
+    {"id": "count_surveys", "uses": "object:survey.aggregate"},
+    {"id": "find_problems", "uses": "object:survey_check.list"},
+    {"id": "find_measurements", "uses": "object:survey_reading.list"},
+    {"id": "find_photos", "uses": "object:survey_photo.list"},
+    {"id": "find_lines", "uses": "object:survey_line.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "surveys"}
+  ],
+  "skill": {
+    "description": "Use for site surveys: find a survey by its number, site, customer, surveyor or day, and see its status, its checklist, its measurements and its open problems.",
+    "instructions": "Find surveys only. The day of a survey has no hour. Each other time is in UTC, so say it in the time zone of the member. An item of the checklist with the state problem or needs note is a problem that is not solved. A measurement with removed yes and an item with the state removed do not count. A survey with the status in review waits for a member who accepts it or sends it back. To plan or edit a survey, to answer an item, to add a measurement or a photo, to finish, accept, send back or cancel a survey, or to mark a problem as solved, tell the member to open the Site survey app. Never change a survey from the chat, because the app writes each change with its line in the history. Never say that a report was sent to a customer.",
+    "actions": ["find_surveys", "find_problems", "find_measurements"]
+  }
+}

@@ -86,6 +86,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
+from customer_console.audit import Actor, write_audit
+
 __all__ = [
     "ACTION_CAPPED",
     "ACTION_REFUSED",
@@ -396,12 +398,13 @@ def _tag_sha256(tag: object) -> str:
 
 
 def _audit(conn: Connection, action: str, detail: Mapping[str, Any]) -> None:
-    conn.execute(
-        text(
-            "INSERT INTO control_audit (organization_id, actor, action, detail) "
-            "VALUES (NULL, :actor, :action, CAST(:detail AS jsonb))"
-        ),
-        {"actor": ACTOR, "action": action, "detail": json.dumps(dict(detail))},
+    """Every record of this module, through the one writer. The target is the
+    version when the tag gave a legal one, else the source."""
+    slug, version = detail.get("slug"), detail.get("version")
+    write_audit(
+        conn, None, action, detail, actor=Actor(ACTOR, "system"),
+        target_kind="app_release",
+        target_id=f"{slug}@{version}" if slug and version else str(detail["source_id"]),
     )
 
 

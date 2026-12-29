@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
+from acb_auth.agent_oauth import BOX_RUNNER
+
 #: The longest ``place.name``.
 NAME_MAX = 60
 
@@ -39,6 +41,11 @@ RUN_WINDOW = timedelta(days=30)
 
 #: The scope that a start needs. A read-only agent cannot move a run.
 WRITE_SCOPE = "projects:write"
+
+#: FORGE-8c. A Foreman with no sync for this long gives its machine back to the
+#: box token of the agents, when that token was used since. A start order that
+#: old reads ``cancelled`` (``agent_run_starts.ORDER_TTL_HOURS``).
+FOREMAN_GONE = timedelta(hours=24)
 
 NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
 
@@ -91,6 +98,23 @@ class RunUse:
     host: str | None
     kind: str | None
     newest: datetime
+
+
+@dataclass(frozen=True)
+class SeatUse:
+    """FORGE-8c. A machine that runs the Foreman, by its runner connection.
+
+    *seen* is the last sync of the Foreman, by the clock of the server.
+    *agents* are the box connections that claimed a start order of this seat:
+    the agent tokens of the same machine (spec §4.2). *projects* are the
+    projects that have a folder on the machine (FORGE-8f). *agent_left* says why
+    no agent can start there: ``signed_out`` or ``agent_missing``, else ``None``.
+    """
+
+    seen: datetime
+    agents: frozenset[str] = frozenset()
+    projects: tuple[str, ...] = ()
+    agent_left: str | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -210,12 +234,57 @@ def _starts_text(starts: str, last_use: datetime | None, *, grouped: bool = Fals
     return f"{words} since {day_text(last_use)}"
 
 
+def _one_row_per_machine(
+    drafts: Sequence[dict[str, Any]], seats: Mapping[str, SeatUse], now: datetime,
+) -> None:
+    """FORGE-8c. A machine with a Foreman has two box tokens (spec §4.2), and
+    the member sees one row. Only a start at the seat writes a start order, so
+    the row of the seat stays and the row of the agent token goes.
+
+    Two box tokens are of one machine when the member gave them one name, or
+    when the agent token claimed a start order of the seat. ⚠️ Never pair by
+    ``host_label``: the machine sends it, so one machine could hide another.
+
+    A Foreman that is silent for :data:`FOREMAN_GONE` is gone. Then its seat
+    goes when the agent token was used :data:`FOREMAN_GONE` after the last
+    sync, or when a newer seat of the same machine took the token. The two
+    stamps of a machine that goes off lie about a minute apart, in any order,
+    so a later stamp alone proves nothing.
+
+    A row that goes gets ``same_as``, the row that stands for its machine. A
+    claim moves a run from the seat to the agent token, so a reader of the runs
+    needs it. A token that two live machines share gets none.
+    """
+    boxes = [d for d in drafts if d["box"] and d["offer"] and not d["seat"]]
+    taken: dict[str, set[str]] = {}
+    for seat in sorted((d for d in drafts if d["seat"]), key=lambda d: d["_use"], reverse=True):
+        twins = [d for d in boxes if d["id"] in seats[seat["id"]].agents
+                 or d["name"].lower() == seat["name"].lower()]
+        stands = {seat["id"]}
+        if now - seat["_use"] > FOREMAN_GONE:
+            newer = {i for d in twins for i in taken.get(d["id"], ())}
+            used = {d["id"] for d in twins if d["_use"] - seat["_use"] > FOREMAN_GONE}
+            if newer or used:
+                stands = newer or used
+                seat["offer"] = False
+                taken[seat["id"]] = stands
+                twins = [d for d in twins if d["id"] not in stands]
+        # Another token of a machine whose row is known goes too: one row.
+        for d in twins:
+            d["offer"] = False
+            taken.setdefault(d["id"], set()).update(stands)
+    for d in drafts:
+        if len(stands := taken.get(d["id"], set())) == 1:
+            d["same_as"] = next(iter(stands))
+
+
 def make_places(
     rows: Sequence[ConnectionLike],
     uses: Mapping[str, Sequence[RunUse]],
     now: datetime,
     *,
     grouped: bool = False,
+    seats: Mapping[str, SeatUse] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The ``place`` of each row, by connection id (spec §11.4).
 
@@ -224,9 +293,16 @@ def make_places(
     run. *now* is the clock, a parameter so a test is exact. With *grouped*
     (CLD-1, ``FORGE_PLACES_ORGS``) each place also has ``group``, ``kind``,
     ``state`` and ``price``, and a silent box reads "Asleep since".
+
+    *seats* (FORGE-8c, ``FORGE_ORGS``) holds the runner connections whose
+    machine reported a Foreman. Such a row is offered, and it starts now only
+    while the Foreman syncs. The health reporter can use the same token, so
+    the stamp of the connection proves no Foreman. With no *seats*, each place
+    is as before.
     """
     now = _utc(now)
     drafts: list[dict[str, Any]] = []
+    seats = seats or {}
     for row in rows:
         is_box = row.credential == "box"
         runs = list(uses.get(row.id, ()))
@@ -234,11 +310,12 @@ def make_places(
         stamped = _utc(row.last_used_at) if row.last_used_at else None
         newest_run = max((_utc(u.newest) for u in runs), default=None)
         writes = WRITE_SCOPE in (row.scopes or ())
+        seat = seats.get(row.id) if is_box and BOX_RUNNER in (row.scopes or ()) else None
         if is_box:
-            last_use = stamped
-            starts = NOW if stamped and now - stamped <= NOW_WINDOW else OFFLINE
+            last_use = _utc(seat.seen) if seat else stamped
+            starts = NOW if last_use and now - last_use <= NOW_WINDOW else OFFLINE
             name = _cut(_plain(row.client_name), NAME_MAX) or "Box"
-            offer = writes and stamped is not None
+            offer = seat is not None or (writes and stamped is not None)
             # A box says `server` on each run (`agent_runs._box_place`).
             kind = group_kind = "server"
             detail = _detail(kind, None)
@@ -259,7 +336,11 @@ def make_places(
             "offer": offer, "_kind": group_kind,
             "_use": last_use or created, "_created": created,
             "anonymous": (not is_box) and len(hosts) != 1,
+            "box": is_box, "seat": seat is not None, "same_as": None,
+            "_projects": list(seat.projects) if seat else None,
+            "_agent_left": seat.agent_left if seat else None,
         })
+    _one_row_per_machine(drafts, seats, now)
     # Two rows with one name: only the newer one is offered.
     seen: dict[str, dict[str, Any]] = {}
     for d in sorted(drafts, key=lambda d: (d["_use"], d["_created"], d["id"]), reverse=True):
@@ -282,6 +363,9 @@ def make_places(
         d["id"]: {
             "name": d["name"], "detail": d["detail"], "starts": d["starts"],
             "starts_text": d["starts_text"], "offer": d["offer"], "order": i,
+            **({"same_as": d["same_as"]} if d["same_as"] else {}),
+            **({"projects": d["_projects"]} if d["_projects"] is not None else {}),
+            **({"agent_left": d["_agent_left"]} if d["_agent_left"] else {}),
             **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
         }
         for i, d in enumerate(drafts)

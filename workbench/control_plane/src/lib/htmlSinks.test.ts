@@ -55,6 +55,12 @@ const INVENTORY: Record<string, { count: number; verdict: string; mustContain?: 
       "The preview of a web form: the server's page (form_page.py escapes each value), in a sandbox with no right at all, so no script runs and no form posts. The page also says its CSP in a tag.",
     mustContain: ['sandbox=""', "getFormsApi().preview("],
   },
+  "app/email/components/SignatureForm.tsx": {
+    count: 1,
+    verdict:
+      "The preview of a layout signature: the server's HTML (signature_render.py escapes each field), in a sandbox with no script. The document says its CSP in a tag.",
+    mustContain: ["previewDocument(html, look)", 'sandbox="allow-same-origin"', "previewSignature(layout"],
+  },
   "app/email/lib/signature.ts": {
     count: 1,
     verdict: "Decodes entities in a <textarea>, which parses as text. Tags are stripped first.",

@@ -23,6 +23,7 @@ import type {
   NodeType,
   ToolArg,
   TriggerKind,
+  TriggerSpec,
   WorkflowGraphNode,
 } from "../lib/types";
 import { readOnlyNote } from "../lib/humanStep";
@@ -40,6 +41,8 @@ export type StudioWriteContext = {
   edges: ShapeEdge[];
   /** BRAIN-5c: a trigger of the workflow can start a Studio write. */
   started?: boolean;
+  /** BRAIN-5d-2: the record of a trigger can give values to the step. */
+  triggers?: TriggerSpec[];
 };
 
 function Field({
@@ -723,6 +726,7 @@ export default function NodeInspector({
             edges={studioWrite?.edges ?? []}
             recordWrite={catalog?.record_write}
             started={studioWrite?.started}
+            triggers={studioWrite?.triggers}
           />
         )}
         {noteOnly && (

@@ -151,7 +151,7 @@ def org(client, box):
 
 def _move(client, slug, target, **kw):
     return client.post("/orgs/lifecycle", headers=OP,
-                       json={"org_slug": slug, "target": target, **kw})
+                       json={"org_slug": slug, "target": target, "reason": "test", **kw})
 
 
 def _provision(client, slug: str, label: str, **extra):
@@ -494,6 +494,285 @@ class TestProvisioningPlacesTheOrganization:
             assert c.execute(
                 text("SELECT count(*) FROM org_placement")
             ).scalar_one() == 0
+
+
+def _rows(db) -> dict[str, list[str]]:
+    """Every row of every Console table, as text. A count agrees with an
+    update in place, so "writes nothing" compares the rows themselves."""
+    out: dict[str, list[str]] = {}
+    with db.connect() as c:
+        tables = c.execute(text(
+            "SELECT quote_ident(tablename) FROM pg_tables "
+            "WHERE schemaname = 'public' ORDER BY 1")).scalars().all()
+        for table in tables:
+            out[table] = list(c.execute(
+                text(f"SELECT t::text FROM {table} t ORDER BY 1")).scalars())
+    return out
+
+
+def _only_the_repeats(db, before: dict[str, list[str]], *, staff: int) -> None:
+    """Nothing moved since *before*, but for *staff* records that say so.
+
+    A repeat by a staff person writes its record with ``changed: false`` (task
+    7024). A repeat by a box writes none: its signup form is public.
+    """
+    was, now = dict(before), _rows(db)
+    new = set(now.pop("control_audit")) - set(was.pop("control_audit"))
+    assert now == was
+    assert len(new) == staff
+    for row in new:
+        assert "org.provision" in row and '""changed"": false' in row, row
+
+
+def _grants(db, slug: str) -> list[tuple[str, int, str, str]]:
+    """Each seat grant of *slug*: plan, quantity, reason and the whole row as
+    text. ``seat_grant`` is append-only, so two equal lists mean no write."""
+    with db.connect() as c:
+        return [tuple(r) for r in c.execute(text(
+            "SELECT g.plan_slug, g.quantity_purchased, g.reason, g::text "
+            "  FROM seat_grant g JOIN organization o ON o.id = g.organization_id "
+            " WHERE o.slug = :s ORDER BY g::text"), {"s": slug})]
+
+
+def _org_sql(db, sql: str, slug: str) -> None:
+    """Run *sql* with ``:org`` bound to the id of *slug*."""
+    with db.begin() as c:
+        c.execute(text(sql.replace(
+            ":org", "(SELECT id FROM organization WHERE slug = :s)")), {"s": slug})
+
+
+@pytestmark_db
+class TestACreateWritesOnceOrRefuses:
+    """SGN-8 (task 6621, ``signin_and_joining.md`` §4.6): the Console half.
+
+    It is NOT dark. Both products get it at the release, on both arms.
+    """
+
+    @pytest.fixture
+    def arm(self, request, client, db, box):
+        """``press(slug, **body)`` on one arm. The deployment key is on *box*,
+        so the two arms act on the same organization."""
+        if request.param == "operator":
+            return lambda slug, **kw: _provision(client, slug, box, **kw)
+        with db.begin() as c:
+            token = mint_deployment_key(
+                c, deployment_id=ensure_deployment(c),
+                capabilities=[auth.PROVISION_CAPABILITY])
+        return lambda slug, **kw: _provision_as(client, token, slug=slug, **kw)
+
+    both = pytest.mark.parametrize("arm", ["operator", "deployment"], indirect=True)
+
+    @both
+    def test_a_repeat_changes_nothing_and_says_so(self, arm, db, request):
+        slug = f"once-{uuid.uuid4().hex[:8]}"
+        first = arm(slug)
+        assert first.status_code == 200, first.text
+        assert first.json()["created"] is True
+        before = _rows(db)
+
+        again = arm(slug, name="Another Name", core_seats=9)
+
+        assert again.status_code == 200, again.text
+        assert again.json() == {
+            "organization_id": first.json()["organization_id"],
+            "slug": slug, "created": False}
+        staff = request.node.callspec.params["arm"] == "operator"
+        _only_the_repeats(db, before, staff=int(staff))
+
+    @both
+    @pytest.mark.parametrize("state", ["cancelled", "deleted"])
+    def test_a_customer_that_left_is_refused_and_nothing_is_written(self, arm, db, state):
+        slug = f"gone-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).status_code == 200
+        _org_sql(db, f"UPDATE organization SET status = '{state}' WHERE id = :org", slug)
+        # The row that a resume would write again.
+        _org_sql(db, "DELETE FROM org_subscription WHERE organization_id = :org", slug)
+        before = _rows(db)
+        r = arm(slug)
+        assert r.status_code == 409, r.text
+        after = _rows(db)
+        # A refused staff act leaves its one `refused` row (CP-12c). A box
+        # that is refused leaves none.
+        new = set(after.pop("control_audit")) - set(before.pop("control_audit"))
+        assert after == before
+        if len(new) == 1:
+            assert f"'{state}'" in r.json()["detail"]
+        else:
+            assert new == set()
+            assert r.json() == {"detail": "slug unavailable"}
+
+    @both
+    def test_a_new_company_starts_with_five_seats_and_the_owner_takes_one(self, arm, db):
+        """SGN-6 (task 6619, ``signin_and_joining.md`` §4.5)."""
+        slug = f"five-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).json()["created"] is True
+        assert [(p, q, r) for p, q, r, _row in _grants(db, slug)] == [
+            ("core", 5, "provision")]
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+
+    @both
+    @pytest.mark.parametrize("half_made", [
+        None, "seat_assignment", "org_subscription", "org_placement",
+        "org_membership", "provisioning_run"])
+    @pytest.mark.parametrize(("seats", "extra"), [
+        (1, []), (25, []), (1, [("pro", 2)]), (25, [("core", -20)])])
+    def test_a_company_that_exists_keeps_every_grant(
+        self, arm, db, seats, extra, half_made
+    ):
+        """SGN-6: the 5 is for a NEW company only. A create with no
+        ``core_seats`` on a company that exists writes no grant, when it is
+        complete and when a row of it is missing."""
+        slug = f"keep-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=seats).status_code == 200
+        for plan, quantity in extra:
+            _org_sql(db, "INSERT INTO seat_grant (organization_id, plan_slug, "
+                         f"quantity_purchased, reason) VALUES (:org, '{plan}', {quantity}, 'test')",
+                     slug)
+        if half_made is not None:
+            _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", slug)
+            if half_made != "seat_assignment":
+                _org_sql(db, f"DELETE FROM {half_made} WHERE organization_id = :org", slug)
+            else:
+                # A complete org is not resumed, so the run row goes too.
+                _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        before = _grants(db, slug)
+        assert len(before) == 1 + len(extra)
+
+        r = arm(slug)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["created"] is False
+        assert _grants(db, slug) == before
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+
+    @both
+    def test_a_company_whose_core_seats_all_moved_gets_no_new_ones(self, arm, db):
+        """SGN-6: the Core grants sum to ZERO after a move to another tier. The
+        rows exist, so a resumed create must not read zero as "never granted"."""
+        slug = f"moved-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=25).status_code == 200
+        for plan, quantity in (("core", -25), ("pro", 25)):
+            _org_sql(db, "INSERT INTO seat_grant (organization_id, plan_slug, "
+                         f"quantity_purchased, reason) VALUES (:org, '{plan}', {quantity}, 'test')",
+                     slug)
+        _org_sql(db, "UPDATE seat_assignment SET plan_slug = 'pro' WHERE organization_id = :org",
+                 slug)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        before = _grants(db, slug)
+        assert len(before) == 3
+
+        r = arm(slug)
+
+        assert r.status_code == 200, r.text
+        assert _grants(db, slug) == before
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+
+    def test_a_second_address_never_becomes_a_co_owner(self, client, org, db, box):
+        """Before SGN-8 the operator arm wrote a second owner in silence."""
+        before = _members(db, org)
+        other = f"second@{org}.com"
+        r = _provision(client, org, box, owner_email=other)
+        assert r.status_code == 409, r.text
+        assert "already has an owner" in r.json()["detail"]
+        # The refusal is kept in the audit trail, and it holds no typed address.
+        assert other not in r.text
+        assert _members(db, org) == before
+
+    def test_each_of_two_owners_may_repeat_on_the_operator_arm(self, client, org, db, box):
+        """"Make owner" (task 6438) gives an org a second owner. It is not a
+        conflict, and the match ignores case (CITEXT)."""
+        with db.begin() as c:
+            c.execute(text(
+                "WITH i AS (INSERT INTO user_identity (email) VALUES (:e) RETURNING id) "
+                "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+                "SELECT o.id, i.id, 'owner', 'active' FROM organization o, i WHERE o.slug = :s"),
+                {"e": f"co@{org}.com", "s": org})
+        before = _rows(db)
+        for who in (f"o@{org}.com", f"CO@{org}.com"):
+            r = _provision(client, org, box, owner_email=who)
+            assert r.status_code == 200, r.text
+            assert r.json()["created"] is False
+        _only_the_repeats(db, before, staff=2)
+
+    @both
+    @pytest.mark.parametrize("missing", [
+        "org_placement", "org_membership", "seat_grant", "org_subscription", "provisioning_run"])
+    def test_a_half_made_org_is_completed(self, arm, db, missing, request):
+        slug = f"half-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).status_code == 200
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", slug)
+        _org_sql(db, f"DELETE FROM {missing} WHERE organization_id = :org", slug)
+        r = arm(slug)
+        assert r.status_code == 200, r.text
+        assert r.json()["created"] is False
+        assert _placement_rows(db, slug) == 1
+        assert _owner_emails(db, slug) == [f"o@{slug}.com"]
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+        before = _rows(db)
+        assert arm(slug).status_code == 200
+        # A repeat that moves a row means that the resume left the org incomplete.
+        staff = request.node.callspec.params["arm"] == "operator"
+        _only_the_repeats(db, before, staff=int(staff))
+
+    @both
+    def test_a_full_pool_refuses_the_owner_as_the_seat_doors_do(self, arm, db, request):
+        """The owner seat passes ``decide_assignment``. The one seat is taken
+        by another person, so the owner cannot take a second one."""
+        slug = f"full-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=1).status_code == 200
+        with db.begin() as c:
+            taker = c.execute(text(
+                "INSERT INTO user_identity (email) VALUES (:e) RETURNING id"),
+                {"e": f"taker@{slug}.com"}).scalar_one()
+            c.execute(text(
+                "UPDATE seat_assignment SET user_identity_id = :i WHERE organization_id = "
+                "(SELECT id FROM organization WHERE slug = :s)"), {"i": taker, "s": slug})
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        r = arm(slug)
+        assert r.status_code == 409, r.text
+        assert _live_seat_emails(db, slug) == [f"taker@{slug}.com"]
+        with db.begin() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM provisioning_run WHERE idempotency_key = :k"),
+                {"k": f"provision:{slug}"}).scalar_one() == 0, "a refusal left a write"
+        if request.node.callspec.params["arm"] == "operator":
+            detail = r.json()["detail"]
+            assert detail["reason"] == "seat_cap_exceeded"
+            assert (detail["buy_more"]["purchased"], detail["buy_more"]["assigned"]) == (1, 1)
+        else:
+            assert r.json() == {"detail": "slug unavailable"}
+
+    @pytest.mark.parametrize(("held", "seat"), [
+        ("removed", []), ("suspended", []), ("active", ["o"])])
+    def test_a_removed_or_suspended_owner_gets_no_seat(self, client, org, db, box, held, seat):
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", org)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", org)
+        _org_sql(db, f"UPDATE org_membership SET status = '{held}' WHERE organization_id = :org",
+                 org)
+        assert _provision(client, org, box).status_code == 200
+        assert [e.split("@")[0] for e in _live_seat_emails(db, org)] == seat
+
+    def test_a_suspended_org_is_resumed_with_no_seat_write(self, client, org, db, box):
+        """``suspended`` may be provisioned and may not write seats."""
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", org)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", org)
+        _org_sql(db, "UPDATE organization SET status = 'suspended' WHERE id = :org", org)
+        assert _provision(client, org, box).status_code == 200
+        assert _live_seat_emails(db, org) == []
+
+    def test_a_complete_org_with_no_live_key_gets_the_key_and_nothing_else(
+        self, client, org, db, box
+    ):
+        _org_sql(db, "UPDATE llm_api_key SET revoked_at = now() WHERE organization_id = :org", org)
+        before = _rows(db)
+        r = _provision(client, org, box)
+        assert r.json()["created"] is False
+        prefix = r.json()["key"]["prefix"]
+        after = _rows(db)
+        changed = {t: set(after[t]) - set(before[t]) for t in after if after[t] != before[t]}
+        assert set(changed) == {"llm_api_key", "control_audit"}
+        assert all(len(rows) == 1 and prefix in next(iter(rows)) for rows in changed.values())
+        assert "key.issue" in next(iter(changed["control_audit"]))
 
 
 @pytestmark_db

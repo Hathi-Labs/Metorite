@@ -89,6 +89,7 @@ import { isSearchActive } from "./lib/searchFilters";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { tasksLink } from "@/app/projects/lib/tasksRedirect";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 /** D99: the chat bar's one assistant replaces this app's chat scene. */
 const ONE_ASSISTANT = shellChatOn();
@@ -784,8 +785,20 @@ export default function EmailPage() {
         closeDrawer();
       }
     };
+    // A link to a mailbox (the Reconnect row of the bell) shows its inbox.
+    const onInbox = () => {
+      setAutomationFeature(null);
+      if (isMobile) {
+        setMobileView("inbox");
+        closeDrawer();
+      }
+    };
     window.addEventListener("cc-email-open", onOpen);
-    return () => window.removeEventListener("cc-email-open", onOpen);
+    window.addEventListener("cc-email-inbox", onInbox);
+    return () => {
+      window.removeEventListener("cc-email-open", onOpen);
+      window.removeEventListener("cc-email-inbox", onInbox);
+    };
   }, [isMobile, closeDrawer]);
 
   // When the Assistant "Fix" flow queues a chat prompt, surface the AI chat so
@@ -1566,10 +1579,10 @@ export default function EmailPage() {
         // Friendly disposition label + why-it's-that.
         const dispLabel: Record<string, string> = {
           WAITING: n.assigneeName ? `Delegated to ${n.assigneeName}` : "Follow-up",
-          NEXT: "Next action",
+          NEXT: VIEW_TITLES.next,
           CALENDAR: "Scheduled",
-          SOMEDAY: "Someday",
-          INBOX: "Inbox",
+          SOMEDAY: VIEW_TITLES.someday,
+          INBOX: VIEW_TITLES.inbox,
         };
         const disp = n.disposition ? dispLabel[n.disposition] : null;
         const due = n.dueAt

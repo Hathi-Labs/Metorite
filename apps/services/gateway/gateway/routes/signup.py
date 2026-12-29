@@ -142,14 +142,13 @@ _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 #:   2026-09-15 (D123.3)**. An agent proposed fifty and the owner set ten, so
 #:   it is a decision and not a default. Do not re-argue it in code.
 #: * ``signup_default_core_seats`` (``SIGNUP_DEFAULT_CORE_SEATS``) is the Core
-#:   seats of a body that sends no team size. Metorite keeps ONE (D123.3). One
-#:   is the right FLOOR there: a solo founder buys nothing they do not need, so
-#:   the Metorite form asks instead of guessing.
+#:   seats of a body that sends no team size. It is **FIVE on both products**
+#:   (SGN-6: Q3 of ``signin_and_joining.md`` §6.2, which Vijay approved on
+#:   2026-12-27, task 6610). One seat was a dead end: the founder took the only
+#:   seat, and the first colleague they invited was refused at the cap.
 #:
-#: Aroh sets 250 and 25 (``deploy/gcp/env/app.env.template``, Ishaan's setting
-#: of 2026-12-15). Its form asks only for the company name, and one seat was a
-#: dead end there: the founder took the only seat, and the first colleague
-#: they invited was refused at the cap.
+#: Aroh sets only the max, to 250 (``deploy/gcp/env/app.env.template``). Its
+#: form asks only for the company name, so its body sends no team size.
 #:
 #: Every Core seat granted here is a free TRIAL seat on an unpaid organization,
 #: because the Console opens a 14-day trial in the same transaction. So the
@@ -317,8 +316,7 @@ def _team_size(
     Absent/blank ⇒ ``default``. Otherwise it must be a whole number in
     ``1..maximum``. Each that is not passed is the live gateway setting:
     ``signup_default_core_seats`` and ``signup_max_team_size`` (task 6341).
-    Metorite's defaults are 1 and 10 (D123.3), so a body that never learned
-    about this field keeps the old behaviour exactly.
+    Their defaults are 5 (SGN-6, on both products) and 10 (D123.3).
 
     ⚠️ **``bool`` is refused before ``int``, and that ordering is the whole
     reason this is not a one-liner.** ``isinstance(True, int)`` is True in
@@ -411,9 +409,9 @@ async def _mirror_to_console(
             email,
             gstin=gstin,
             billing_state=registered_state,
-            # The Core seats the new org is born with. Sent because the Console
-            # defaults to 1, which left the founder holding the only seat and
-            # every colleague they invited refused at the cap.
+            # The Core seats the new org is born with: the number the founder
+            # gave, or `signup_default_core_seats`. Always sent, so the count
+            # that this route stored is the count that the Console grants.
             core_seats=team_size,
         )
     except ConsoleProvisionSlugTaken:
@@ -637,8 +635,8 @@ async def provision_signup(
     # leaving it out made this repair undo itself. Step 0a's `AlreadyMember`
     # blocks every resubmit once step 1 has committed, so the CP-2e reconciler is
     # the ONLY route back from a failed step 2 — and it rebuilds the Console call
-    # from these columns alone. Without the count it re-drove with none, the
-    # Console applied its default of 1, and `grant_seats` runs once only.
+    # from these columns alone. With no count it cannot know what the founder
+    # asked, and `grant_seats` runs once only.
     await persist_org_billing_profile(
         slug,
         gstin=gstin or None,

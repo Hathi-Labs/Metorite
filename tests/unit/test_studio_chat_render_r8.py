@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from gateway import app_requests, pdf_render
-from gateway.routes.studio import invoke, packages
+from gateway.routes.studio import core_write, invoke, packages
 
 from tests.unit import test_studio_document_render_r8 as dr
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -352,6 +352,64 @@ def test_r8_f1_a_publish_after_the_card_is_app_changed(chat) -> None:
     assert _code(got) == (409, "app_changed") and made == 0 and state == "refused"
     assert got[1]["message"] == invoke.APP_CHANGED_ASK_TEXT
     assert fresh != rid and later[0] == 200, later
+
+
+def _core_steps(w: Any, monkeypatch) -> list[str]:
+    """The steps of a core write (BRAIN-8c) that run from now on, by name."""
+    used: list[str] = []
+    for home, name in ((core_write, "call_of"), (core_write, "send"), (core_write, "prepare"),
+                       (app_requests, "mark_sending"), (app_requests, "settle_sent")):
+        monkeypatch.setattr(home, name, lambda *a, _n=name, **k: used.append(_n))
+    for flag in ("studio_core_writes_orgs", "studio_core_reads_orgs", "studio_door_ops_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*", raising=False)
+    return used
+
+
+def test_r8_8c_a_render_takes_no_step_of_a_core_write(chat, monkeypatch) -> None:
+    """The flags of BRAIN-8c are on. Mutation: call ``core_write.call_of`` in
+    ``_approved_render`` -> red."""
+    w = chat
+    used = _core_steps(w, monkeypatch)
+
+    async def go() -> Any:
+        return await _call(w, rid=await _asked(w))
+
+    status, got = dr._run(w, go)
+    assert status == 200 and got["file"]["id"] and used == []
+
+
+def test_r8_8c_the_approval_of_a_render_never_spends_as_a_core_write(chat, monkeypatch) -> None:
+    """A publish makes the same action id a core write. Mutation: take the ``uses`` of
+    the digest from the stored call in ``_spend_core_call`` -> red."""
+    w = chat
+    _core_steps(w, monkeypatch)
+    sent: list[Any] = []
+    monkeypatch.setattr(core_write, "call_of", lambda *a, **k: object())
+
+    async def send(*a: Any, **k: Any) -> Any:
+        sent.append(a)
+        return core_write.Sent(core_write.UNKNOWN)
+
+    async def core_row(*_a: Any, **_k: Any) -> str:
+        return "B"
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(core_write, "send", send)
+    monkeypatch.setattr(app_requests, "mark_sending", nothing)
+    monkeypatch.setattr(invoke, "_catalog_class", core_row)
+
+    async def go() -> Any:
+        rid = await _asked(w)
+        real = invoke._declared
+        monkeypatch.setattr(invoke, "_declared", lambda manifest, action: {
+            "id": "slip", "uses": "crm.update_deal"} if action == "slip" else real(manifest, action))
+        return await _call(w, rid=rid), await _state(w, rid)
+
+    got, state = dr._run(w, go)
+    assert _code(got) == (409, "request_mismatch") and state == "approved"
+    assert sent == [] and w.renders == 0 and dr._files(w, w.r1) == []
 
 
 def test_r8_f1_a_sensitive_title_gives_the_card_no_file_name(chat, monkeypatch) -> None:

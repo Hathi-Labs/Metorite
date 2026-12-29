@@ -2178,8 +2178,8 @@ constructed without one **refuses to run** rather than defaulting.
 >
 > **H-328 part (a) closed `_pm_task_updater` beside it for a run with an org
 > (2026-11-02).** It patches ONE task by id through `_run_session(org)`, with the
-> org of the run. A run with no org keeps the unbound seam until parts (b) and
-> (c). No live door reaches this write yet: `run_published_workflow` refuses a
+> org of the run. Since task 566 S4 a run with no org raises
+> `TenantUnbound`. No live door reaches this write yet: `run_published_workflow` refuses a
 > task node, because a run does not check which tasks a member can see. It
 > belongs to WS-29's H4 slice, not to Projects. Fence:
 > `tests/unit/test_workflows_lifecycle_rls_r8.py`.

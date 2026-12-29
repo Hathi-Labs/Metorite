@@ -13,26 +13,32 @@
 // error can carry hostnames and ports; the operator needs "the Console did
 // not answer", and the terminal running the box has the detail.
 
+import { useRouter } from "next/navigation";
+import { startTransition } from "react";
+
+import { Button } from "./ui/Button";
+import SignIn from "./login/SignIn";
+
 export default function ConsoleError({
   reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const router = useRouter();
+  // `reset` alone draws the old answer of the server again. The page must be
+  // read again too, or this button never works after the Console is back.
+  const retry = () =>
+    startTransition(() => {
+      router.refresh();
+      reset();
+    });
   return (
-    <main className="login-center">
-      <div className="panel login-card">
-        <h1 style={{ marginBottom: 4 }}>The Console did not answer</h1>
-        <p className="muted">
-          This page could not read the Console — usually the service is down
-          or unreachable, not a fault in what you did. Nothing you submitted
-          was lost silently: a write either landed and shows after a retry,
-          or was refused with it.
-        </p>
-        <button type="button" onClick={() => reset()}>
-          Try again
-        </button>
-      </div>
-    </main>
+    <SignIn title="The Console did not answer">
+      <p>Try again. If you changed something, check that it was saved.</p>
+      <Button kind="main" icon="refresh" onClick={retry}>
+        Try again
+      </Button>
+    </SignIn>
   );
 }

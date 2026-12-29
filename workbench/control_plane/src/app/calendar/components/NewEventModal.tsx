@@ -118,6 +118,8 @@ export interface NewEventViewProps {
   accounts: readonly SendAccount[];
   provider: Provider | null;
   options: SendOptions | null;
+  /** The provider of the account that needs a new sign-in, when no account can send. */
+  reconnect?: Provider | null;
   /** Providers that the Connect press offers. */
   connectable: readonly Provider[];
   known: ReadonlySet<string>;
@@ -127,7 +129,8 @@ export interface NewEventViewProps {
   onChange: (patch: Partial<EventForm>) => void;
   onKnown: (emails: string[]) => void;
   onAccount: (id: string) => void;
-  onConnect: (p: Provider) => void;
+  /** `again` marks a Reconnect: it skips the consent panel (OB-16c). */
+  onConnect: (p: Provider, again?: boolean) => void;
   onSubmit: () => void;
   onClose: () => void;
   /** Read `send-options` again, after a failed read. */
@@ -147,7 +150,8 @@ export function NewEventView(p: NewEventViewProps) {
   const call = effectiveCall(form, p.provider, p.options);
   const callList = callOptions(p.provider, p.options);
   const label = p.edit ? p.edit.label : submitLabel(mode === "ready" ? guests.guests.length : 0);
-  const connectTarget = p.provider ?? p.connectable[0] ?? null;
+  // "Connect again" names the account that needs it, never a provider that the member never connected.
+  const connectTarget = p.provider ?? p.reconnect ?? p.connectable[0] ?? null;
   return (
     <form
       onSubmit={(e) => {
@@ -412,7 +416,7 @@ export function NewEventView(p: NewEventViewProps) {
             {mode === "permission" ? permissionLine(connectTarget) : reconnectLine(connectTarget)}
           </p>
           <div>
-            <Button type="button" variant="secondary" size="sm" loading={p.connecting === connectTarget} onClick={() => p.onConnect(connectTarget)}>
+            <Button type="button" variant="secondary" size="sm" loading={p.connecting === connectTarget} onClick={() => p.onConnect(connectTarget, mode === "reconnect")}>
               {mode === "permission" ? PERMISSION_BUTTON : `Connect ${PROVIDER_NAME[connectTarget]} again`}
             </Button>
           </div>
@@ -518,6 +522,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
   }, []);
   const times = whenOf(live, zone);
   const clash = times ? clashLine(edit ? busy.filter((v) => v.id !== edit.id) : busy, times.startMs, times.endMs, zone) : null;
+  const dead = account ? null : (list?.connections.find((c) => c.status === "needs_reconnect") ?? list?.connections[0] ?? null);
   const connectable = (["google", "outlook"] as const).filter((p) => list?.providers[p]?.available);
 
   const submit = () => {
@@ -574,6 +579,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
         accounts={accounts}
         provider={provider}
         options={options}
+        reconnect={dead?.provider ?? null}
         connectable={connectable}
         known={known}
         clash={clash}
@@ -582,7 +588,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
         onChange={(patch) => setForm((f) => ({ ...f, accountId, ...patch }))}
         onKnown={rememberKnown}
         onAccount={(id) => setForm((f) => chooseAccount({ ...f, accountId }, accounts, id, provider, options))}
-        onConnect={(p) => void connect(p)}
+        onConnect={(p, again) => void connect(p, undefined, again, again ? (account ?? dead)?.id : undefined)}
         onSubmit={submit}
         onClose={onClose}
         onRetryOptions={sendOptions.refresh}

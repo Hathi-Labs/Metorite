@@ -329,18 +329,35 @@ _DELETE_ORPHAN_AI_DRAFTS = text(
 #: step of EM-T6d again. Each SET expression reads the old row, so the
 #: ``CASE`` sees the old ``import_since``. A mailbox in its guided setup
 #: already has ``import_since``, and it keeps ``onboarding_done_at`` as it is.
-#: WS-17 HIST-2 (§14.4.5b end 4): a removal ends a history run. The same
-#: UPDATE writes ``import_phase = 'done'`` when the phase is ``history``, so
-#: the run reads no mail below the new floor. Each other phase stays.
+#: WS-17 HIST-4 (§14.4.5b end 4, D-EM-85): a removal ends a history run only
+#: when no gap is left. The same UPDATE writes ``import_phase = 'done'`` when
+#: the phase is ``history`` and the new ``import_since`` is after the point
+#: that the run reached. Else the phase stays, and the next share reads down
+#: to the new floor. Each other phase stays. At the exact point the run also
+#: goes on: a share can pause inside a second, and the mails of that second
+#: that it did not read are not older than ``before``. One short share ends it.
+#: Before the first batch, a mailbox that had no ``import_since`` has no point,
+#: and nobody knows what it holds. So the point is the day of the extend
+#: (task 6934), and the run reads the last 180 days again. A run that stays
+#: open gets that day in ``import_reached_at``, or a Stop would write
+#: ``import_since`` NULL and lose the floor of this removal.
+_HELD_POINT = "COALESCE(import_reached_at, window_chosen_at)"
 _ADVANCE_IMPORT_SINCE = text(
-    """UPDATE email_accounts
+    f"""UPDATE email_accounts
           SET import_since = GREATEST(import_since, CAST(:before AS timestamptz)),
               onboarding_done_at = CASE
                   WHEN import_since IS NULL THEN COALESCE(onboarding_done_at, now())
                   ELSE onboarding_done_at END,
               import_phase = CASE
-                  WHEN import_phase = 'history' THEN 'done'
-                  ELSE import_phase END,
+                  WHEN import_phase = 'history'
+                       AND GREATEST(import_since, CAST(:before AS timestamptz))
+                           > {_HELD_POINT}
+                  THEN 'done' ELSE import_phase END,
+              import_reached_at = CASE
+                  WHEN import_phase = 'history'
+                       AND GREATEST(import_since, CAST(:before AS timestamptz))
+                           <= {_HELD_POINT}
+                  THEN {_HELD_POINT} ELSE import_reached_at END,
               updated_at = now()
         WHERE id = :aid"""
 )
@@ -350,12 +367,14 @@ _ADVANCE_IMPORT_SINCE = text(
 #: phase ends only when no gap is left (review round 1). The import stopped
 #: at ``import_reached_at``, so mail between the floor and that point is not
 #: in Metorite. The first block moved ``import_since`` already, so the test
-#: reads the new floor.
+#: reads the new floor. At the exact point the phase stays too (task 6934):
+#: the limit can stop an import inside a second, and the mails of that second
+#: that it did not read are not older than ``before``. A resume reads them.
 _END_LIMIT_PHASE = text(
     """UPDATE email_accounts
           SET import_phase = 'done', updated_at = now()
         WHERE id = :aid AND import_phase = 'limit'
-          AND (import_reached_at IS NULL OR import_since >= import_reached_at)"""
+          AND (import_reached_at IS NULL OR import_since > import_reached_at)"""
 )
 
 #: The resume of an import that the limit stopped (EM-T6f). The import of
@@ -592,8 +611,8 @@ async def advance_import_since(db: Any, account_id: str, before: datetime) -> No
     The removal calls it in its first block, before any delete (G3). So a
     removal that fails part way still keeps a Resync from that mail. A
     mailbox with no ``import_since`` also gets ``onboarding_done_at``, so
-    the guided setup does not open for it (review round 1). It ends a
-    history run too (WS-17 HIST-2)."""
+    the guided setup does not open for it (review round 1). It also ends a
+    history run, but only when no gap is left (WS-17 HIST-4, D-EM-85)."""
     await db.execute(_ADVANCE_IMPORT_SINCE, {"aid": account_id, "before": before})
 
 

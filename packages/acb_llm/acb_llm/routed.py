@@ -42,13 +42,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
 
 __all__ = [
+    "EMBED_DIMS",
+    "EMBED_TIER",
     "MAX_STREAM_FRAME_BYTES",
     "OUT_OF_CREDITS",
     "RoutedRefusal",
@@ -57,7 +61,10 @@ __all__ = [
     "RouterStreamParser",
     "completion_on_router",
     "direct_arm_allowed",
+    "embed_on_router",
+    "embed_on_router_sync",
     "image_on_router",
+    "log_refusal",
     "refuse_direct_arm",
     "router_tier",
     "router_tier_windows",
@@ -112,13 +119,16 @@ class RoutedRefusal(Exception):
     to check the network when the real answer is that they must buy credits.
 
     Carries the Console's own status and detail so a caller can render the
-    verdict rather than paraphrase it.
+    verdict rather than paraphrase it. ``body`` is the whole answer, because
+    ``detail`` is text and the ``reason`` of a 403 is a field of the body.
+    ``run_errors.refusal_code`` reads it.
     """
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, body: Any = None) -> None:
         super().__init__(f"router refused ({status}): {detail}")
         self.status = status
         self.detail = detail
+        self.body = body
 
 
 def is_router_outage(exc: BaseException) -> bool:
@@ -196,6 +206,7 @@ def refuse_direct_arm(seam: str) -> None:
     ``acompletion_with_fallback`` and ``acompletion_stream_text`` in
     ``context.py``, ``complete`` and ``complete_with_tools`` in ``client.py``,
     and the gateway ``/v1`` door (``v1_compat``, which answers its 502).
+    :func:`embed_on_router` calls it too, before its local router (task 6801).
 
     🔴 **Why.** With routing off, each seam called a vendor with the
     gateway's own key, and nobody billed the call. On production that is a
@@ -483,17 +494,30 @@ async def image_on_router(prompt: str, *, source: str | None = None) -> bytes:
 
 async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """The dev arm of :func:`image_on_router`: the LiteLLM router of the dev box."""
+    from acb_auth.console_resolve import IMAGES_TIMEOUT_SECONDS
+
+    return await _post_to_local_router(
+        "/v1/images/generations", payload, IMAGES_TIMEOUT_SECONDS)
+
+
+async def _post_to_local_router(
+    path: str, payload: dict[str, Any], timeout: float,
+) -> tuple[int, dict[str, Any]]:
+    """One post to the LiteLLM router of a dev box, with the LLM key.
+
+    ⚠️ Only a dev arm calls it, after :func:`refuse_direct_arm`. It names no
+    member, because no usage row exists on a box with no Router.
+    """
     import httpx
-    from acb_auth.console_resolve import IMAGES_TIMEOUT_SECONDS, ConsoleRouterUnavailable
+    from acb_auth.console_resolve import ConsoleRouterUnavailable
     from acb_common.settings import get_settings
 
     settings = get_settings()
     base = str(settings.litellm_base_url).rstrip("/")
     headers = {"Authorization": f"Bearer {settings.litellm_master_key}"}
     try:
-        async with httpx.AsyncClient(timeout=IMAGES_TIMEOUT_SECONDS) as client:
-            response = await client.post(f"{base}/v1/images/generations",
-                                         headers=headers, json=payload)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(f"{base}{path}", headers=headers, json=payload)
     except Exception as exc:
         raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
     try:
@@ -501,6 +525,158 @@ async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str
     except Exception:
         body = {}
     return response.status_code, body if isinstance(body, dict) else {}
+
+
+#: The tier of a vector, the size of one, and the model that the Router binds
+#: to that tier. ``gateway/kb_index/embed.py`` holds the same values for the
+#: gateway, and this package cannot import the gateway. The two stay equal:
+#: ``tests/unit/test_memory_calls_send_proof.py``.
+EMBED_TIER = "tier-embed"
+EMBED_MODEL = "text-embedding-3-small"
+EMBED_DIMS = 1536
+
+#: The most texts of one request, and the longest text sent, in characters.
+EMBED_BATCH = 64
+EMBED_MAX_CHARS = 8000
+
+#: Seconds that one request may take, when a write asks. A search passes less.
+EMBED_TIMEOUT_S = 20.0
+
+
+async def embed_on_router(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
+    """One vector for each text, in order, served and metered by the Console.
+
+    PLN-6c (task 6801). It is the embed call of a PACKAGE, which cannot import
+    the gateway: Mem0 and Graphiti call it. Code of the gateway calls
+    ``gateway.kb_index.embed.embed``.
+
+    🔴 **It goes in process, and never through the gateway's ``/v1/embeddings``.**
+    That door refuses the LLM key with 401, and the memory libraries hold no
+    other key. The member and the proof come from the run context, through
+    :func:`run_attribution`. A job that binds no member names nobody.
+
+    ``timeout`` is the whole time of one request, and not the time of each
+    socket step. A person waits for a search, so a search passes a short one
+    (``acb_memory/_embed_limit.py``).
+
+    A box with no Router: a dev box asks ``litellm_base_url``, as
+    :func:`image_on_router` does. ⚠️ By default that address is the gateway,
+    and its ``/v1/embeddings`` refuses the LLM key with 401. The router of
+    ``scripts/dev_up.sh --model`` has no embedding model either. So memory
+    finds nothing there, unless the developer runs a LiteLLM proxy that serves
+    :data:`EMBED_MODEL` and points ``LITELLM_BASE_URL`` at it. Any other box
+    is refused (:func:`refuse_direct_arm`). D57.7: nothing falls back.
+
+    Raises:
+        RoutedRefusal: the Router refused, or it answered with a vector that a
+            store cannot hold: a wrong count, a size other than
+            :data:`EMBED_DIMS`, a value that is no number, or all zeros.
+        ConsoleRouterUnavailable: no answer was produced.
+    """
+    out: list[list[float]] = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        batch = [str(t)[:EMBED_MAX_CHARS] for t in texts[start:start + EMBED_BATCH]]
+        try:
+            async with asyncio.timeout(timeout):
+                status, body = await _embed_once(batch, timeout)
+        except TimeoutError as exc:
+            from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+            raise ConsoleRouterUnavailable("embed_timeout") from exc
+        if status != 200:
+            raise _refusal(EMBED_TIER, status, body)
+        out += _vectors_of(body, len(batch))
+    return out
+
+
+async def _embed_once(batch: list[str], timeout: float) -> tuple[int, dict[str, Any]]:
+    """One request for *batch*: the Router, or the local router of a dev box."""
+    if router_wired():
+        from acb_auth.console_resolve import embeddings_on_console
+
+        return await embeddings_on_console(
+            {"model": EMBED_TIER, "input": batch}, timeout=timeout, **run_attribution(),
+        )
+    refuse_direct_arm("embed_on_router")
+    return await _post_to_local_router(
+        "/v1/embeddings", {"model": EMBED_MODEL, "input": batch}, timeout)
+
+
+#: The event loop of the async code that started this thread.
+_HOME_LOOP: ContextVar[asyncio.AbstractEventLoop | None] = ContextVar(
+    "acb_llm_home_loop", default=None)
+
+
+#: Each of these threads waits on the loop, and the loop looks up a host name on
+#: the default pool. In one pool, enough waiting threads would stop the lookup.
+_BLOCKING = ThreadPoolExecutor(max_workers=32, thread_name_prefix="embed-sync")
+
+
+async def in_thread[T](work: Callable[[], T]) -> T:
+    """``asyncio.to_thread`` for sync code that calls :func:`embed_on_router_sync`."""
+    home = asyncio.get_running_loop()
+    context = copy_context()
+    context.run(_HOME_LOOP.set, home)
+    return await home.run_in_executor(_BLOCKING, context.run, work)
+
+
+def embed_on_router_sync(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
+    """:func:`embed_on_router` for sync code. A BLOCKING call, for a thread.
+
+    Mem0 is sync code, and ``MemoryClient`` runs it with :func:`in_thread`.
+
+    🔴 **The call runs on the loop of the async caller, and never on a loop of
+    its own** (task 7058). It reads our directory through the one database pool
+    of the process. A pooled connection belongs to the loop that opened it. So a
+    second loop would break the next request that takes the connection. The run
+    context goes with the call: the member and the proof are the same.
+
+    A thread that :func:`in_thread` did not start is refused, and so is a call on
+    the loop itself, which would wait for itself.
+    """
+    home = _HOME_LOOP.get()
+    if home is None or not home.is_running():
+        raise RuntimeError("embed_on_router_sync needs a thread of routed.in_thread")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("embed_on_router_sync blocks, so it cannot run on an event loop")
+    answer = asyncio.run_coroutine_threadsafe(embed_on_router(texts, timeout=timeout), home)
+    while True:
+        try:
+            return answer.result(1.0)
+        except TimeoutError:
+            # The call has a time limit of its own. A loop that ended never
+            # answers, and Python waits for this thread before it exits.
+            if answer.done():  # It came at the end of this step, or it timed out itself.
+                return answer.result()
+            if not home.is_running():
+                answer.cancel()
+                raise RuntimeError("the event loop ended before the embedding") from None
+
+
+def _vectors_of(body: Any, count: int) -> list[list[float]]:
+    """The vectors of one answer, in the order of the texts, or a refusal."""
+    data = body.get("data") if isinstance(body, dict) else None
+    rows = [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+    rows.sort(key=lambda d: d.get("index") or 0)
+    vectors = [d.get("embedding") for d in rows]
+    sizes = {len(v) if isinstance(v, list) else 0 for v in vectors}
+    good = len(vectors) == count and sizes <= {EMBED_DIMS} and all(
+        any(v) and all(isinstance(x, int | float) for x in v) for v in vectors)
+    if not good:
+        # A store column has one size, and a zero vector ranks every row the
+        # same. So a bad vector is refused here and never reaches a store.
+        _log.error("acb_llm.embed_bad_vector", expected_count=count, count=len(vectors),
+                   expected_dims=EMBED_DIMS, dims=sorted(sizes))
+        raise RoutedRefusal(502, "The embedding service returned a vector of the wrong shape.")
+    return [[float(x) for x in v] for v in vectors]
 
 
 def _router_call(
@@ -560,6 +736,23 @@ def _router_call(
     return payload, attribution, max_tokens
 
 
+def log_refusal(
+    tier: str, status: int, detail: str, *, stream: bool = False, ref: str | None = None,
+) -> None:
+    """Write the ONE log line of a Router refusal, ``acb_llm.router_refused``.
+
+    The gateway's ``/v1`` relay calls it too (task 6818), with *ref*: the short
+    reference that the chat card shows. ``deploy/gcp/ops_logs.py`` turns
+    *detail* into its slug.
+    """
+    _log.warning(
+        "acb_llm.router_refused",
+        router_tier=tier, router_status=status, router_detail=detail[:200],
+        **({"stream": True} if stream else {}),
+        **({"ref": ref} if ref else {}),
+    )
+
+
 def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> RoutedRefusal:
     """The :class:`RoutedRefusal` of a Router verdict, logged once.
 
@@ -571,12 +764,8 @@ def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> Rout
     if isinstance(body, dict):
         raw = body.get("detail")
         detail = raw if isinstance(raw, str) else str(raw or "")
-    _log.warning(
-        "acb_llm.router_refused",
-        router_tier=tier, router_status=status, router_detail=detail[:200],
-        **({"stream": True} if stream else {}),
-    )
-    return RoutedRefusal(status, detail or "no reason given")
+    log_refusal(tier, status, detail, stream=stream)
+    return RoutedRefusal(status, detail or "no reason given", body)
 
 
 # ── The streamed call (task 3542) ───────────────────────────────────────────
@@ -595,53 +784,18 @@ def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> Rout
 # `/v1` relay does, and it calls no `_emit_usage`. The buffered
 # `completion_on_router` emits none either.
 #
-# ⚠️ **Gap 1: a routed draft that ends early bills ZERO.** This is a Console
-# task, not this slice. The usage frame comes last, just before `[DONE]`. The
-# member can close the composer, or a bound can fire, before the Console sees
-# that frame. Then this client closes the stream, and the Console closes the
-# provider stream.
+# ⚠️ **A routed draft that ends early bills ZERO, by the owner's rule**
+# (`credit_pricing.md` §3.2a, task 3638). The usage frame comes last, just
+# before `[DONE]`. The member can close the composer, or a bound can fire,
+# before the Console sees that frame. Then no count exists, and the Console
+# never estimates one. Its row says `client_left`, with a NULL cost. The
+# operator report counts it apart from a provider that the Console cannot read.
 #
-# `relay_stream` meters the counts that it saw. For a provider that sends
-# usage last, they are zero (`customer_console/router.py` 1335-1346).
-# `_record_completion` then marks the row `usage_unreadable`, logs the ERROR
-# `router.usage_unreadable`, and bills zero (`main.py` 8533-8558). So each
-# abandoned draft raises that ERROR. The row records the provider cost as
-# NULL, so a margin report cannot see the spend (`main.py` 8574-8579). The
-# operator report counts that row in `unbilled_calls` (`store.py` 1825-1833).
-#
-# CP-4b done-when 3 (`customer_console.md`, about line 1443) says that the
-# Console still meters an abandoned stream for what the provider delivered.
-# The Console does not do that for a provider that sends usage last. The
-# buffered call of task 3541 ran to its end after its caller left, so the
-# Console billed all of it. We read that in the code (`main.chat_completions`
-# is a sync route that runs `call_chain` to its end), and we did not run it.
-#
-# ⚠️ **Gap 2: a cancel before the Console sends its headers.** This is a
-# Console task too, not this slice. The Console route is sync. It pulls the
-# first provider chunk before it returns. So it does not see a client that
-# leaves in that time (`main.py` 9476-9510, the §8.6 window). A cancel, or the
-# 45 s first-chunk bound, can land there.
-#
-# What happens next depends on Starlette and the server. The Console
-# docstring (`main.py` 9142-9151) names Starlette 1.1.0, and it says that
-# `_streamed_completion` may never start then. The lock holds Starlette 1.7.0
-# and uvicorn 0.54.0, which reports ASGI spec 2.3. Below spec 2.4, Starlette
-# runs the body beside `listen_for_disconnect`, and uvicorn's `send` returns
-# quietly for a gone client. The 3542 verifier probed these versions: the body
-# started, pulled the head chunk and ran its `finally`.
-#
-# So with these versions the case most likely becomes gap 1, a zero-billed
-# `usage_unreadable` row. We did not prove that the body always starts. If it
-# does not, the Console writes no row, so `unbilled_calls` never counts the
-# call. Only the WARNING `router.hold_swept` shows it. The `StreamingResponse`
-# of Starlette 1.7.0 never calls `aclose`, so no code closes the provider
-# stream. The vendor can then bill tokens that no record shows.
-#
-# The hold of that call stays until `_hold_sweeper` frees it. A hold must be
-# 1800 s old, and the sweep runs each 600 s (`main.py` 8323-8324). So the hold
-# stays 30 to 40 minutes. Each hold reserves a worst-case estimate of the call
-# (`main.py` 8355-8400). With the spend gate on and a priced rate card, stacked
-# holds can then refuse a member with a false 402.
+# ⚠️ **A cancel before the Console sends its headers settles too.** The Console
+# route is sync, and it pulls the first provider chunk before it returns. So it
+# does not see a client that leaves in that time. Its response then closes the
+# provider stream, writes the one `client_left` row and gives the hold back
+# (`main._StreamedResponse`, `ai_metering_and_analytics.md` §8.6).
 
 #: The largest SSE line, or the data of one event, that the parser holds. A
 #: chunk frame of a draft is under 1 KB, and a whole answer of 3,000 tokens is

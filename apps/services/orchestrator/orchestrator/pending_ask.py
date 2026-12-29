@@ -105,6 +105,7 @@ import asyncio
 import contextlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -465,6 +466,14 @@ _TWIN_APPROVED_SQL = (
 )
 
 
+def twin_comparable(row: Mapping[str, Any]) -> bool:
+    """True when *row* has what :func:`twin_approved_since` compares: a whole
+    payload with a title, and ``asked_at``. The one test of it."""
+    payload = row.get("payload")
+    return (isinstance(payload, dict) and not payload.get("truncated")
+            and bool(str(payload.get("title") or "")) and bool(row.get("asked_at")))
+
+
 def twin_approved_since(organization_id: str, member: str, row: dict[str, Any]) -> bool:
     """True when a twin of *row* (the same member, the same title, detail and
     context) moved to ``answered`` with ``APPROVE`` after *row* was asked, in
@@ -475,17 +484,13 @@ def twin_approved_since(organization_id: str, member: str, row: dict[str, Any]) 
     from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
     from sqlalchemy import text
 
-    payload = row.get("payload")
-    asked = row.get("asked_at")
-    if not isinstance(payload, dict) or payload.get("truncated") or not asked:
+    if not twin_comparable(row):
         return True
-    title = str(payload.get("title") or "")
-    if not title:
-        return True
+    payload = row["payload"]
     params = {
         "org": organization_id, "actor": (member or "").strip().lower(),
-        "asked": str(asked), "rid": str(row.get("request_id") or ""),
-        "title": title, "detail": str(payload.get("detail") or ""),
+        "asked": str(row["asked_at"]), "rid": str(row.get("request_id") or ""),
+        "title": str(payload["title"]), "detail": str(payload.get("detail") or ""),
         "context": str(payload.get("context") or ""),
     }
     with tenant_session(organization_id) as s:

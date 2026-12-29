@@ -248,6 +248,21 @@ describe("linkedDoor", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("takes a file for the child as the door does, and hands on no other way to write", async () => {
+    const upload = vi.fn(async () => ({ id: "f", name: "a.png", mime: "image/png", size: 1 }));
+    const pickFile = vi.fn(async () => null);
+    const door: StudioDataDoor = { scope: "s", sample: true, read: async () => [], run: async () => ({ ok: true }), ask: vi.fn(), upload, pickFile };
+    const linked = linkedDoor(door, "visit", "rec-1");
+    const file = new Blob(["x"]);
+    await linked.upload!("photo", "image", file);
+    expect(upload).toHaveBeenCalledWith("photo", "image", file);
+    await linked.pickFile!({ object: "photo", field: "image", accept: "image/png" });
+    expect(pickFile).toHaveBeenCalledOnce();
+    expect(linked.sample).toBe(true);
+    expect(linked.ask).toBeUndefined();
+    expect(linkedDoor({ scope: "s", read: door.read, run: door.run }, "visit", "r").upload).toBeUndefined();
+  });
+
   it("overrides a value that a caller put in the link field, and copes with no data", async () => {
     const run = vi.fn(async () => ({ ok: true }));
     const linked = linkedDoor({ scope: "s", read: async () => [], run }, "visit", "rec-1");

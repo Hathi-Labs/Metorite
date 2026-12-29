@@ -118,7 +118,7 @@ def _run_node(workflow_id: str, *, bound: dict | None = None):
         with run_context_scope():
             if bound:
                 bind_run_context(**bound)
-            node = service._agent_runner(workflow_id)
+            node = service._agent_runner(workflow_id, None)
             with contextlib.suppress(_Stop):
                 await node("some-agent", "hello", None)
 
@@ -219,10 +219,14 @@ class TestTheWorkflowAgentNode:
 
         monkeypatch.setattr(service, "_get_db", _db)
         monkeypatch.setattr(executor, "run_agent", _fake_run_agent)
-        asyncio.run(service._agent_runner("wf")("a", "m", None))
+        # Through the builder, so the fence holds the wiring of the node too.
+        nodes = service.build_node_services("actor", "wf", "org-of-the-run")
+        asyncio.run(nodes.run_agent("a", "m", None))
         payload, kw = calls[0]
         assert "user_email" not in payload and "user_id" not in payload
         assert kw["session_user"] == "owner@acme.com"
+        # The node acts in the org of the workflow run (task 6833).
+        assert kw["organization_id"] == "org-of-the-run"
 
 
 class TestTheWholeWorkflowRunActsForItsMember:
@@ -723,7 +727,7 @@ class _WaDb:
 
 
 class TestTheWhatsAppGroupSummaries:
-    """Mutation-checked 2026-09-28: call ``_summarize_stale_groups`` outside
+    """Mutation-checked 2026-09-28: call ``summarize_group`` outside
     the ``job_member_scope`` block and the first test fails."""
 
     @staticmethod
@@ -732,8 +736,10 @@ class TestTheWhatsAppGroupSummaries:
 
         db = _WaDb(owner)
 
-        async def _db():
-            return db
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield db
+            await db.close()
 
         seen: dict = {}
 
@@ -741,7 +747,7 @@ class TestTheWhatsAppGroupSummaries:
             seen.update(attribution_headers())
             return {"ok": True}
 
-        monkeypatch.setattr(groups, "_get_db", _db)
+        monkeypatch.setattr(groups, "_tenant_session", _session)
         monkeypatch.setattr(groups, "summarize_group", _summarize)
         n = asyncio.run(groups.summarize_stale_groups("acc-1"))
         return n, seen, db
@@ -837,7 +843,7 @@ _RUN_AGENT_WITHOUT_SESSION_USER: dict[tuple[str, str], tuple[int, str]] = {
         1, "the sub-agent fallback inside a run; it inherits the parent's "
            "member"),
     ("apps/services/gateway/gateway/routes/email/automation/drafting.py",
-     "_orchestrate_draft"): (
+     "_run_consult"): (  # RSA-3 row A: moved out of `_orchestrate_draft`, its one caller
         1, "runs inside `as_mailbox_owner`; its `user_email` is that same "
            "owner, which `_run_member` keeps verified"),
     ("apps/services/gateway/gateway/jobs/headless_turn.py", "run_worker"): (

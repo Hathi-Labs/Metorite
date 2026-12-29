@@ -190,6 +190,45 @@ describe("POST /api/billing/seats/release", () => {
   });
 });
 
+describe("POST /api/billing/seats/tier and /tier/cancel (PLN-5a)", () => {
+  const post = async (path: "tier" | "tier/cancel", bodyObj: Record<string, unknown>) => {
+    const { NextRequest } = await import("next/server");
+    const { POST } =
+      path === "tier"
+        ? await import("@/app/api/billing/seats/tier/route")
+        : await import("@/app/api/billing/seats/tier/cancel/route");
+    return POST(
+      new NextRequest(`http://localhost:3001/api/billing/seats/${path}`, {
+        method: "POST",
+        body: JSON.stringify(bodyObj),
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  };
+  const claims = { actor_email: "ceo@customer.example", org_slug: "other", email: "x@y.example" };
+
+  it.each([
+    ["tier", { member_email: "t@customer.example", seat_tier: "pro" }],
+    ["tier/cancel", { member_email: "t@customer.example" }],
+  ] as const)("%s names only what it may name, as the session member (R11)", async (path, body) => {
+    stubFetch(200, { changed: true });
+    const res = await post(path, { ...body, ...claims });
+    expect(res.status).toBe(200);
+    expect(calls[0].url).toBe(`${GATEWAY_URL}/seats/${path}`);
+    expect(sentBody(calls[0].init)).toEqual(body);
+    expect(headersOf(calls[0].init)["X-User-Email"]).toBe("admin@customer.example");
+  });
+
+  it.each(["tier", "tier/cancel"] as const)("%s relays a refusal, and 401s a signed-out caller", async (path) => {
+    stubFetch(409, { detail: { reason: "seat_cap_exceeded" } });
+    expect((await post(path, { member_email: "t@customer.example" })).status).toBe(409);
+    calls = [];
+    session.email = null;
+    expect((await post(path, { member_email: "t@customer.example" })).status).toBe(401);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("the hops hold no deployment key (§6(f), gateway.test.ts:232 in miniature)", () => {
   const assignSrc = readFileSync(
     fileURLToPath(new URL("./assign/route.ts", import.meta.url)),
@@ -199,10 +238,20 @@ describe("the hops hold no deployment key (§6(f), gateway.test.ts:232 in miniat
     fileURLToPath(new URL("./release/route.ts", import.meta.url)),
     "utf-8",
   );
+  const tierSrc = readFileSync(
+    fileURLToPath(new URL("./tier/route.ts", import.meta.url)),
+    "utf-8",
+  );
+  const cancelSrc = readFileSync(
+    fileURLToPath(new URL("./tier/cancel/route.ts", import.meta.url)),
+    "utf-8",
+  );
 
   it.each([
     ["assign", assignSrc],
     ["release", releaseSrc],
+    ["tier", tierSrc],
+    ["tier/cancel", cancelSrc],
   ])("%s never reads the deployment key or mints a bearer of its own", (_name, src) => {
     // The deployment key is gateway-side and must never reach the browser tier.
     expect(src).not.toContain("CUSTOMER_CONSOLE_DEPLOYMENT_KEY");
@@ -214,6 +263,8 @@ describe("the hops hold no deployment key (§6(f), gateway.test.ts:232 in miniat
   it.each([
     ["assign", assignSrc],
     ["release", releaseSrc],
+    ["tier", tierSrc],
+    ["tier/cancel", cancelSrc],
   ])("%s is force-dynamic (it resolves the signed-in member)", (_name, src) => {
     expect(src).toContain('export const dynamic = "force-dynamic"');
   });

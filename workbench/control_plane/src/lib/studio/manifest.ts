@@ -189,6 +189,15 @@ export interface RecordDef {
   tabs: RecordTabName[];
 }
 
+// BRAIN-10a. The most fields of one object that the search by meaning reads.
+export const MAX_SEARCH_FIELDS = 4;
+
+// BRAIN-10a. The opt-in of one object to the search by meaning. `draftProblems.ts` checks it.
+export interface SearchDef {
+  fields: string[];
+  semantic: true;
+}
+
 export interface ObjectDef {
   name: string;
   label?: string | null;
@@ -208,6 +217,8 @@ export interface ObjectDef {
   notes_of?: string | null;
   // STU-CF-R3. At most 8 sample rows for the preview of the Studio IDE: field keys and values, no `id`. Publish and the live door never read them.
   samples?: Array<Record<string, unknown>>;
+  // BRAIN-10a. The search by meaning reads these fields. No `search` means that it reads none.
+  search?: SearchDef | null;
 }
 
 export interface ActionDef {
@@ -548,9 +559,11 @@ export interface AssetRef {
 
 // BRAIN-9a. One object that other apps may read, and the fields that they get. The server
 // holds the check (`_check_exports`): a relation, lines and a file never leave the app.
+// BRAIN-9c. `copy` is true or absent. With it, another app may keep a copy of the fields.
 export interface ExportDef {
   object: string;
   fields: string[];
+  copy?: true;
 }
 
 export interface StudioManifest {

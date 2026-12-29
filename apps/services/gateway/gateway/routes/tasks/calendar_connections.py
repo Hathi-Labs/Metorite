@@ -40,6 +40,7 @@ from urllib.parse import quote
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import RedirectResponse
+from gateway import connect_cause
 from gateway.calendar_sync import connections, engine, flags
 from gateway.calendar_sync.google import can_send as google_can_send
 from gateway.calendar_sync.outlook import RsvpRefused, RsvpUnknown
@@ -147,7 +148,9 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
+def connection_dict(
+    conn: store.Connection, count: int, *, asks_more: bool = False,
+) -> dict[str, Any]:
     return {
         "id": conn.id,
         "provider": connections.PROVIDER_WORDS.get(conn.provider, conn.provider),
@@ -159,6 +162,7 @@ def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
         "push_tasks": connections.push_tasks_enabled(conn),
         "entry_count": count,
         "calendars": calendar_choices(conn),
+        "asks_more": asks_more,  # OB-16c: the panel shows before this Reconnect
     }
 
 
@@ -224,7 +228,8 @@ async def list_connections(user: UserContext = Depends(get_current_user)) -> dic
             available[word] = {"available": False}
     return {"enabled": True, "providers": available,
             "multi_account": multi, "account_limit": MAX_ACCOUNTS if multi else 1,
-            "connections": [connection_dict(c, counts.get(c.id, 0)) for c in rows],
+            "connections": [connection_dict(c, counts.get(c.id, 0),
+                                            asks_more=_asks_more(c, org, me)) for c in rows],
             "mailbox_offers": offers[:MAX_OFFERS]}
 
 
@@ -295,7 +300,9 @@ async def connect(
     # MEET-1 (§8.5 rule 8): the Google send scope only for an org that the
     # send flag names. Outlook asks nothing new.
     send = flags.send_invites_allowed(org, me)
-    return {"url": prov.consent_url(state=state, login_hint=hint, send=send)}
+    url = prov.consent_url(state=state, login_hint=hint, send=send)
+    connect_cause.started("calendar", word, state)  # OB-16b
+    return {"url": url}
 
 
 def _needs_consent(conn: store.Connection, org: str, me: str) -> bool:
@@ -304,6 +311,12 @@ def _needs_consent(conn: store.Connection, org: str, me: str) -> bool:
     scope (MEET-1, ``needs_permission``)."""
     if conn.status != store.STATUS_CONNECTED:
         return True
+    return _asks_more(conn, org, me)
+
+
+def _asks_more(conn: store.Connection, org: str, me: str) -> bool:
+    """True when the consent page asks for a scope that this grant lacks: the
+    org may send invites, and the member connected Google before that."""
     return (conn.provider == ROWS["google"] and flags.send_invites_allowed(org, me)
             and not google_can_send(conn.scopes))
 
@@ -326,9 +339,15 @@ def is_calendar_state(state: str | None, provider_word: str, user: UserContext) 
         return False
     if not flags.read_allowed(str(user.organization_id), user.email):
         return False
-    payload = verify_state(state, purpose=STATE_PURPOSE[provider_word])
-    return (payload is not None and payload["org"] == str(user.organization_id)
-            and payload["member"] == (user.email or "").strip().lower())
+    org, me = str(user.organization_id), (user.email or "").strip().lower()
+    purpose = STATE_PURPOSE[provider_word]
+    payload = verify_state(state, purpose=purpose)
+    if payload is None:
+        # OB-16b: the log learns that the state is too old. The caller does not.
+        connect_cause.note_expired(
+            "calendar", provider_word, state, purpose=purpose, org=org, member=me)
+        return False
+    return payload["org"] == org and payload["member"] == me
 
 
 #: The code of the return when a Microsoft 365 company must approve the app
@@ -384,19 +403,34 @@ async def finish_consent(
     payload = verify_state(state, purpose=STATE_PURPOSE[provider])
     if payload is None or payload["org"] != org or payload["member"] != me:
         raise HTTPException(status_code=400, detail="invalid_state")
+    with connect_cause.our_fault("calendar", provider, state):  # OB-16b
+        return await _finish_proved(
+            org, me, provider, code, state, error, base=base, error_description=error_description)
+
+
+async def _finish_proved(
+    org: str, me: str, provider: str, code: str | None, state: str | None,
+    error: str | None, *, base: str, error_description: str | None,
+) -> RedirectResponse:
+    """The rest of ``finish_consent``, for a state that is proved."""
+
+    def _refused(reason: str) -> RedirectResponse:
+        connect_cause.failed("calendar", provider, state, reason)  # OB-16b
+        return _failed(reason, base)
+
     if error:
-        return _failed(consent_error_code(provider, error, error_description), base)
+        return _refused(consent_error_code(provider, error, error_description))
     if not code:
-        return _failed("no_code", base)
+        return _refused("no_code")
     word, prov = _provider(provider)
     # 2. The code for tokens, and the grant check. No session is open.
     try:
         cred = await prov.exchange_code(code)
         who = await prov.account_identity(cred)
     except ProviderError as exc:
-        return _failed(exc.code or "exchange_failed", base)
+        return _refused(exc.code or "exchange_failed")
     except Exception:  # a transport or token failure
-        return _failed("exchange_failed", base)
+        return _refused("exchange_failed")
     meta = {**dict(cred.provider_meta),
             connections.META_ACCOUNT_EMAIL: who.email,
             connections.META_ACCOUNT_ID: who.account_id}
@@ -419,7 +453,7 @@ async def finish_consent(
         same = _row_of_account(rows, who)
         back = same is not None and same.status != store.STATUS_DISCONNECTED
         if multi and not back and len(live) >= MAX_ACCOUNTS:
-            return _failed(TOO_MANY_ACCOUNTS, base)
+            return _refused(TOO_MANY_ACCOUNTS)
         # *before* is the row whose settings carry over. *into* is the row that
         # takes the consent BY ID, or None for a new row.
         before = same
@@ -463,6 +497,7 @@ async def finish_consent(
         if isinstance(unticked, str) and unticked:
             await store.merge_provider_meta(
                 db, org, saved.id, {connections.META_CALENDARS_OFF: unticked})
+    connect_cause.finished("calendar", provider, state)
     # The member may have picked another account at the provider than the one
     # that needs the reconnect. The return names that one (§8.1a point 5).
     still = "" if not multi else next(

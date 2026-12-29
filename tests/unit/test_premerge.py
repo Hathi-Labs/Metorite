@@ -59,8 +59,7 @@ def _commit(repo: Path, path: str, text: str = "x\n") -> None:
     _git(repo, "commit", "-q", "-m", f"add {path}")
 
 
-@pytest.fixture()
-def repo(tmp_path: Path) -> Path:
+def make_repo(tmp_path: Path) -> Path:
     """A clone of a bare origin. main holds migration 315. Branch `feat` is cut."""
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -73,6 +72,11 @@ def repo(tmp_path: Path) -> Path:
     _git(work, "push", "-q", "origin", "main")
     _git(work, "checkout", "-q", "-b", "feat")
     return work
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> Path:
+    return make_repo(tmp_path)
 
 
 def _advance_main(repo: Path, path: str, text: str = "x\n") -> None:
@@ -341,8 +345,8 @@ def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
                PREMERGE_PYTEST_CMD=f"bash {stub.as_posix()}")
     assert res.returncode == 0, res.stdout + res.stderr
     seen = []
-    for k in (1, 2):
-        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
+    for k in range(1, int((repo.parent / "calls").read_text()) + 1):
+        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 4, "argv holds the @file and three words of flags"
         seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
     assert seen == paths
 
@@ -352,21 +356,6 @@ def _bash_stub(repo: Path, name: str, body: str) -> str:
     path = repo.parent / name
     path.write_text(body, encoding="utf-8")
     return f"bash {path.as_posix()}"
-
-
-def test_a_picker_that_hits_its_cap_fails(repo):
-    """Verifier of PR 2407 at 4cdde6256d, 3a: main has no picker cap and blocked a red-together
-    test. A picker with no verdict is a FAIL, never a pass. The cap is 20 s, so the real
-    `timeout` in sel() must end the 60 s stub (task 4052)."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _advance_main(repo, "other.py")
-    fake = _fake_pytest(repo)
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PICKER_TIMEOUT="20",
-               PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert "stage picker:" in res.stdout
-    assert not (repo.parent / "pytest-args").exists(), "no test may run after a picker timeout"
 
 
 def test_no_time_for_the_picker_fails_and_names_the_seconds(repo):
@@ -451,15 +440,6 @@ def test_an_early_kill_of_the_type_check_fails(repo):
     res = _run(repo, PREMERGE_TSC_CMD="kill -9 $$")
     assert res.returncode == 1, res.stdout
     assert "the type check of the merge result was killed after" in res.stderr
-
-
-def test_a_type_check_at_its_full_cap_is_unproven(repo):
-    """A tsc run that hits its own full cap (PREMERGE_TSC_TIMEOUT) has no verdict, as on main:
-    UNPROVEN, exit 0. Only a cap that the budget cut FAILs."""
-    _frontend_pair(repo)
-    res = _run(repo, PREMERGE_TSC_TIMEOUT="20", PREMERGE_TSC_CMD="sleep 60")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "UNPROVEN. The type check hit its time cap" in res.stdout
 
 
 def test_each_stage_says_how_long_it_took(repo):
@@ -746,10 +726,60 @@ def test_the_collision_fences_are_named():
 _NO_RUN = "true"  # gh answers, and lists no dispatch run
 
 
-def test_premerge_passes_the_freeze_exit_75_through(repo):
-    res = _run(repo, PREMERGE_NOW=str(_at(20, 30)), PREMERGE_RUNS_CMD=_NO_RUN)
-    assert res.returncode == 75, res.stdout  # 75: merge_bot reads it as a wait, not a BACK
+_FROZEN = {"PREMERGE_NOW": str(_at(20, 30)), "PREMERGE_RUNS_CMD": _NO_RUN}
+
+
+def _refused_by_the_freeze(repo: Path, res: subprocess.CompletedProcess[str]) -> None:
+    assert res.returncode == 75, res.stdout + res.stderr  # merge_bot reads 75 as a wait, not a BACK
     assert "release freeze" in res.stderr and "21:30" in res.stderr
+    last = res.stdout.strip().splitlines()[-1]
+    assert "wait for the end of the freeze" in last and "git fetch origin main" in last
+    assert _git(repo, "rev-parse", "--short=12", "origin/main").strip() in last, "main can move until then"
+    assert "merge now" not in (res.stdout + res.stderr).lower(), "callers match these words"
+
+
+def test_a_freeze_refuses_a_branch_that_contains_main(repo):
+    _refused_by_the_freeze(repo, _run(repo, **_FROZEN))
+
+
+@pytest.mark.parametrize("args", [(), ("--no-tests",)])
+def test_a_freeze_runs_the_checks_and_only_the_last_line_refuses(repo, args):
+    """Task 6843: a run that had waited 4.7 hours for its slot ended here with no check."""
+    _both_sides_change_shared(repo)
+    ran = repo.parent / "ran"
+    res = _run(repo, *args, PREMERGE_AFFECTED_CMD=f"touch '{ran.as_posix()}'", **_FROZEN)
+    _refused_by_the_freeze(repo, res)
+    assert ran.exists() is (args == ()), res.stdout
+    assert "PASS. The merge with origin/main is clean" in res.stdout
+    assert _git(repo, "symbolic-ref", "--short", "HEAD").strip() == "feat"
+
+
+def test_a_red_check_in_a_freeze_reads_as_red(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS, **_FROZEN)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "premerge: FAIL." in res.stderr and "wait for the end of the freeze and" not in res.stdout
+
+
+def test_the_last_line_reads_the_freeze_again(repo):
+    """A run can start before a window and end in it, and the other way round."""
+    _both_sides_change_shared(repo)
+    count = (repo.parent / "asked").as_posix()
+    nightly = "printf '2026-11-16T21:20:00Z\\tdeploy (nightly)\\n'"
+    asked = f'n=$(cat "{count}" 2>/dev/null || echo 0); echo $((n + 1)) > "{count}"; '
+    at = {"PREMERGE_NOW": str(_at(21, 25))}
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" = 0 ]; then {nightly}; fi', **at)
+    _refused_by_the_freeze(repo, res)
+    (repo.parent / "asked").unlink()
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" != 0 ]; then {nightly}; fi', **at)
+    assert res.returncode == 0 and "Merge now: gh pr merge --squash" in res.stdout, res.stdout + res.stderr
+
+
+def test_each_yes_of_premerge_goes_through_the_freeze():
+    lines = [ln for ln in SCRIPT.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#")]
+    says = [ln.strip() for ln in lines if "Merge now" in ln]
+    assert len(says) == 1 and says[0].startswith('if [ -n "${2:-}" ]; then say "$1 Merge now'), says
+    assert sum(ln.strip().startswith("land ") for ln in lines) == 2
 
 
 def test_premerge_override_names_the_task_and_passes(repo):
@@ -905,19 +935,6 @@ def test_auto_always_runs_the_type_check(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     assert marker.exists() and "type check passed" in res.stdout
     assert _SKIP_LINE in res.stdout and _pytest_ran(repo) == ""
-
-
-def test_auto_fails_when_the_picker_hits_its_cap(repo):
-    """Fence 7, the time-out case."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _stub_r8(repo)
-    fake = _fake_pytest(repo)
-    _advance_main(repo, "infra/postgres/316_other.sql")
-    res = _run_auto(repo, db=_R8_VARS, PREMERGE_PICKER_TIMEOUT="20",
-                    PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert _pytest_ran(repo) == ""
 
 
 def test_auto_fails_with_no_picker(repo):

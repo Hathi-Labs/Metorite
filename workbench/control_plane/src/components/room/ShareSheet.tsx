@@ -33,6 +33,7 @@ import {
   type DirectoryEntry,
   type RoomRole,
   type RoomState,
+  shortNames,
 } from "@/lib/rooms";
 import { PersonAvatar } from "./Identity";
 
@@ -363,8 +364,10 @@ export function ShareSheet({
               <>
                 <p className="flex items-start gap-2 text-xs text-foreground">
                   <Icon name="AlertTriangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-                  A shared run acts with what <em>everyone</em> here holds, so
-                  these are switched off in this conversation:
+                  <span>
+                    A shared run acts with what <em>everyone</em> here holds, so
+                    these are switched off in this conversation:
+                  </span>
                 </p>
                 <ul className="mt-2 space-y-1">
                   {room.cap.capped.map((c) => (
@@ -372,7 +375,7 @@ export function ShareSheet({
                       <span className="font-medium text-foreground">
                         {capabilityLabel(c.capability)}
                       </span>{" "}
-                      — {c.missingFor.map((m) => m.split("@")[0]).join(", ")}{" "}
+                      — {shortNames(c.missingFor)}{" "}
                       {c.missingFor.length === 1 ? "does not" : "do not"} have it
                     </li>
                   ))}

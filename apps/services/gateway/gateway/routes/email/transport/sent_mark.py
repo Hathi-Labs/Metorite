@@ -7,7 +7,8 @@ that, because a row may hold a bare ``APPROVE``, may stay ``open`` when its
 settle failed, and may live in another thread (review of 41961414).
 
 So each outbound send of the email app writes this mark BEFORE its provider
-call, while ``CHAT_LATE_PLAIN_SEND_ORGS`` names the org:
+call, while ``CHAT_LATE_PLAIN_SEND_ORGS`` or ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS``
+(task 5668: a parked forward card or draft card) names the org:
 
 * ``transport/send.send_email`` (``POST /email/send``). The chat tool
   ``send_email``, ``new_mail_card.act_new_mail``, ``reply_card`` and
@@ -81,11 +82,13 @@ def _member(member: str) -> str:
 
 
 def mark_on(org: str) -> bool:
-    """``CHAT_LATE_PLAIN_SEND_ORGS`` names *org*. A fault reads off."""
+    """``CHAT_LATE_PLAIN_SEND_ORGS`` or ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS``
+    names *org*. A fault reads off. Each flag needs the mark: with one flag
+    only, a late act that found no mark would send a mail a second time."""
     try:
-        from acb_skills.reply_card import late_plain_send_on
+        from acb_skills.reply_card import late_forward_draft_send_on, late_plain_send_on
 
-        return bool(org) and late_plain_send_on(org)
+        return bool(org) and (late_plain_send_on(org) or late_forward_draft_send_on(org))
     except Exception:
         return False
 

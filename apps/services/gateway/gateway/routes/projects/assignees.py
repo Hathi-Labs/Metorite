@@ -340,7 +340,7 @@ async def suggest_assignees(
                 member=None if scope is None else email in scope.people,
             ))
 
-        agents = await _agent_rows(db, needle)
+        agents = await _agent_rows(db, needle, user.organization_id)
 
     return PickerResponse(
         people=people, agents=agents, hr_visible=hr,
@@ -348,9 +348,16 @@ async def suggest_assignees(
     )
 
 
-async def _agent_rows(db: Any, needle: str) -> list[PickerRow]:
+async def _agent_rows(db: Any, needle: str, org: str | None = None) -> list[PickerRow]:
     """Agents — same picker, own heading (D-PM-4). Best-effort: a database
-    without the registry answers "no agents", never a 500 in the picker."""
+    without the registry answers "no agents", never a 500 in the picker.
+
+    RSA-3 row I: with *org*, the tenant of the session, on
+    ``SPECIALISTS_RETIRED_ORGS``, no specialist of ``tool_packs.RETIRED_OWNERS``
+    is offered. ``agent_dispatch.run_check`` refuses its run."""
+    from acb_skills import tool_packs as tp
+
+    gone = tp.RETIRED_OWNERS if tp.specialists_retired_on(org) else frozenset()
     try:
         rows = (await db.execute(text(
             "SELECT name, description FROM dynamic_agents "
@@ -360,7 +367,7 @@ async def _agent_rows(db: Any, needle: str) -> list[PickerRow]:
     out: list[PickerRow] = []
     for row in rows:
         name = (row.name or "").strip()
-        if not name:
+        if not name or name.lower() in gone:
             continue
         if needle and needle not in name.lower() and needle not in (
                 row.description or "").lower():

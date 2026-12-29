@@ -152,8 +152,9 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # SF-5b triage_verdict with check_known_bug (149), AGA-11 agents_list with
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
     # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
-    # pack of the coding agents (159).
-    assert len(union) == 159 == len(set(union)), "no tool is in two packs"
+    # pack of the coding agents (159). FORGE-10b two more there (161), and
+    # FORGE-4c-2 restart_silent_agent (162).
+    assert len(union) == 162 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -606,8 +607,9 @@ def test_the_core_rules_name_the_other_packs_and_no_tool_of_them() -> None:
         assert tp.PACKS[slug].rules.count("Use them yourself.") == 1
     # OA-8g: was 3300; MT-1228: was 3400; PJP-2 and ALN-4: was 3450;
     # RSA-2b (task 4584): was 3500, +"the server decides" in the core pack
-    # (projects-plan grew too, to about 2760, by the archive-request line)
-    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3800
+    # (projects-plan grew too, to about 2760, by the archive-request line);
+    # task 6857: was 3800, +"never say that you cannot do work" in the core pack
+    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3900
 
 
 # ── 7. A covered organization ───────────────────────────────────────────────
@@ -747,7 +749,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 159  # FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 162  # FORGE-4c-2, FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 
@@ -1742,3 +1744,23 @@ async def test_compute_run_never_costs_a_pack_or_a_load_its_place(
         n = len(sf.SKILL_FAMILIES[slug]["tools"])
         if planned + n <= tp.MAX_REQUEST_TOOLS:
             assert planned + room + n <= tp.MAX_REQUEST_TOOLS, (words, slug, planned, n, room)
+
+
+def test_the_old_and_the_new_words_of_the_task_inbox_load_projects() -> None:
+    """PF-1 (one_projects_app.md §9f.4): the app says "To sort" and "Sort".
+    A member who says the old words still reaches the same tools, and the
+    plain verb "to sort" does not load the pack."""
+    for words in (
+        "Clarify my inbox", "clarify my tasks", "show my task inbox",
+        "sort my tasks", "show my To sort", "what is in To sort?", "What's in To sort?",
+        "open the To sort list", "show the To sort list", "add this to my To sort list",
+        "put it in the To sort list",
+    ):
+        assert tp.matched_layer("projects", words) == "words", words
+    for words in ("I need to sort my mail", "help me to sort this out", "show my inbox",
+                  "log in to sort the invoices", "how to sort list items in Excel",
+                  "log it in to sort the invoices", "sign them in to sort the files",
+                  "fill it in to sort by vendor", "pull that in to sort out later",
+                  "show me to sort a column in Excel",
+                  "there are not many in to sort the boxes", "I need to to sort this"):
+        assert tp.matched_layer("projects", words) is None, words

@@ -384,6 +384,11 @@ def test_aroh_template_leaves_purge_out():
     acts = {a.strip() for a in line.split("=", 1)[1].split(",")}
     assert "purge" not in acts
     assert "member_add" in acts
+    # SGN-8: an opt-in act is off until the list names it.
+    assert "organization_provision" in acts
+    from gateway.routes import operator as op
+
+    assert acts <= op.OPERATOR_ACTS, "the template names an act that does not exist"
 
 
 def test_every_door_route_names_a_known_act():
@@ -394,7 +399,7 @@ def test_every_door_route_names_a_known_act():
 
     src = Path(op.__file__).read_text(encoding="utf-8")
     named = re.findall(r'_require_operator_token\(x_operator_token, "([a-z_]+)"\)', src)
-    assert len(named) == 8 and set(named) == op.OPERATOR_ACTS
+    assert len(named) == 9 and set(named) == op.OPERATOR_ACTS
 
 
 # ── The hidden-conflict test of provision_member (task 6348, fix round) ─────

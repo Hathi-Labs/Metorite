@@ -666,6 +666,8 @@ describe("a record change starts the step (BRAIN-5c)", () => {
     for (const off of [null, undefined]) expect(offersStudioPicker("owner", off)).toBe(false);
     const page = readFileSync(new URL("../../studio/workflows/[id]/page.tsx", import.meta.url), "utf8");
     expect(page).toContain("studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}");
+    // BRAIN-5f-2: with no facts of the catalog, the panel offers no condition.
+    expect(page).toContain("recordWrite={catalog?.record_write}\n");
   });
 
   it("hides the fields that the card of the gateway hides", () => {

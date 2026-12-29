@@ -44,10 +44,12 @@ search say to the editor of an org on ``WORKFLOW_STUDIO_WRITE_ORGS``.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -456,7 +458,8 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
     after = _catalog()
     assert after.pop("record_write") == {
         "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
-        "secret_names": _hidden_fields()["names"]}
+        "secret_names": _hidden_fields()["names"], "values": _record_values()["values"],
+        "condition": _record_condition()["rules"]}
     assert after == before
     # `*` is each org, and a session with no org gets nothing.
     switches("*")
@@ -467,6 +470,249 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
 def _hidden_fields() -> dict[str, Any]:
     """The cases that ``studioWrite.test.ts`` runs over ``cardHides``."""
     return json.loads((_FORM_RULES.parent / "hiddenFields.json").read_text(encoding="utf-8"))
+
+
+def _record_values() -> dict[str, Any]:
+    """The rules and the cases that ``recordValues.test.ts`` runs over the picker (BRAIN-5d-2)."""
+    return json.loads((_FORM_RULES.parent / "recordValues.json").read_text(encoding="utf-8"))
+
+
+def test_the_picker_reads_a_value_as_the_gateway_reads_it() -> None:
+    """One file of cases for the form of a value and of its source.
+
+    Mutation: let ``record_refs._REF`` take a space, or drop the set test of ``source_of``."""
+    from gateway.routes.workflows.engine import record_refs
+
+    for case in _record_values()["forms"]:
+        config = {"data": {"to": case["value"]}}
+        assert record_refs.references(config).get("to") == case["key"], case
+        assert (record_refs.problem({**config, "source": _record_values()["sources"][0]["source"]})
+                is None) is (case["key"] is not None or not record_refs.holds_mark(config)), case
+    for case in _record_values()["sources"]:
+        assert (record_refs.source_of({"source": case["source"]}) is not None) is case["ok"], case
+
+
+def test_the_picker_knows_each_kind_of_rule_that_computes_a_field() -> None:
+    """``StudioObject.computed`` decides, so a new kind of rule that computes turns this red.
+
+    Mutation: drop ``LOOKUP`` from ``record_values.COMPUTING``."""
+    from types import SimpleNamespace
+
+    from acb_common import studio_rules
+    from gateway.routes.workflows.record_values import COMPUTING
+    from gateway.studio.objects_store import StudioObject, computed_targets
+
+    kinds = {v for k, v in vars(studio_rules).items() if k.isupper() and isinstance(v, str)}
+    rules = [SimpleNamespace(kind=k, target=k) for k in kinds]
+    computed = StudioObject.computed.fget(SimpleNamespace(constraints=rules))
+    want = _record_values()["values"]["computing"]
+    assert sorted(set(computed)) == sorted(computed_targets(rules)) == sorted(COMPUTING) == want
+
+
+async def _takes(monkeypatch, kind: str, mark: dict[str, Any], value: Any) -> bool:
+    """Ask the two gates of the gateway for one target field: the copy, then the card."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import park, record_values, record_write
+    from gateway.studio import objects_store
+
+    key, parts = mark.get("key", "into"), {"many": False, **mark.get("field", {})}
+    options = {"options": ("a", "b")} if kind in ("select", "multiSelect") else {}
+    source = FieldSpec(key="same", type=kind, **options)
+    into = FieldSpec(key=key, type=kind, **options, **parts)
+    rules = (SimpleNamespace(kind=mark["rule"], target=key),) if "rule" in mark else ()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def listing(name: str, field: FieldSpec, kinds: tuple[Any, ...]) -> Any:
+        return objects_store.StudioObject("o", "p", name, None, "a@b.test", now, now, (field,), kinds)
+
+    target = listing("job", into, rules)
+
+    async def named(*_a: Any, **_k: Any) -> Any:
+        return target
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", named)
+    config = {"package_id": "p", "data": {key: "{{trigger.record.same}}"}}
+    reader = record_values.RecordValues(config, org="o", run_id="r", member="a@b.test")
+    try:
+        found = await reader._fit(
+            None, "job", SimpleNamespace(name="Purchases"), listing("request", source, ()), {"same": value})
+        card = record_write._Card(None, "a@b.test", "p", [], found)
+        return len(await record_write._value_lines(card, target, found.data, change=False)) == 1
+    except park.ParkRefused:
+        return False
+
+
+async def test_the_picker_offers_a_list_exactly_when_the_gateway_takes_the_value(monkeypatch) -> None:
+    """The same cases as ``recordValues.test.ts``, over the real gates. Each type is a target.
+
+    Mutation: drop the ``obj.computed`` test of ``_value_lines``, or the ``fill`` test of ``_said``."""
+    from acb_common.studio_fields import FIELD_TYPES
+    from gateway.routes.workflows.record_values import COPIES
+
+    cases = _record_values()["targets"]
+    assert sorted(cases["samples"]) == sorted(t for t, copies in COPIES.items() if copies)
+    for kind in FIELD_TYPES:
+        for mark in cases["marks"]:
+            if mark.get("only", kind) != kind or kind in mark.get("not", []):
+                continue
+            wants = mark["takes"] and COPIES.get(kind, False)
+            value = cases["samples"].get(kind, "x")
+            assert await _takes(monkeypatch, kind, mark, value) is wants, (kind, mark["why"])
+
+
+async def _copies_link(monkeypatch, case: dict[str, Any]) -> bool:
+    """Ask the gates of the gateway for one link (BRAIN-5g): the closed source field, the
+    copy, then the card that names the open record. An open CRM is no part of the rule."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import park, record_links, record_values, record_write
+    from gateway.studio import objects_store
+
+    now, rid = datetime(2026, 1, 1, tzinfo=UTC), "0d4b8f5e-0000-4000-8000-0000000000c1"
+
+    def listing(name: str, side: dict[str, Any], default: str) -> tuple[str, Any]:
+        spec = {"key": default, "type": "relation", "many": False,
+                **{k: v for k, v in side.items() if k != "rule"}}
+        rules = ((SimpleNamespace(kind=side["rule"], target=spec["key"]),)
+                 if "rule" in side else ())
+        return spec["key"], objects_store.StudioObject(
+            "o", "p", name, None, "a@b.test", now, now, (FieldSpec(**spec),), rules)
+
+    source_key, source = listing("request", case["from"], "same")
+    key, target = listing("job", case["into"], "into")
+
+    async def named(*_a: Any, **_k: Any) -> Any:
+        return target
+
+    async def hidden(*_a: Any, **_k: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", named)
+    monkeypatch.setattr(objects_store, "query_hidden_keys", hidden)
+    value: Any = {"text": "Pump", "person": "a@b.test"}.get(source.fields[0].type, {"id": rid})
+    reader = record_values.RecordValues(
+        {"package_id": "p", "data": {key: f"{{{{trigger.record.{source_key}}}}}"}},
+        org="o", run_id="r", member="a@b.test")
+    reader._opened = {f"{kind}:{rid}": record_links.Linked("Acme", "")
+                      for kind in ("lead", "contact", "company", "deal")}
+    reader._asked = frozenset(reader._opened)
+    try:
+        await record_values.Source(
+            SimpleNamespace(id="p"), False, source, None).refuse(None, [source_key])
+        found = await reader._fit(None, "job", SimpleNamespace(name="Claims"), source, {
+            source_key: [value] if source.fields[0].many else value})
+    except park.ParkRefused:
+        return False  # before the CRM is asked. A refusal of the card itself fails the test.
+    card = record_write._Card(None, "a@b.test", "p", [], found)
+    [line] = await record_write._value_lines(card, target, found.data, change=False)
+    return found.refused_link() is None and "`Acme`" in line and rid not in line
+
+
+async def test_the_picker_offers_a_link_exactly_when_the_gateway_copies_it(monkeypatch) -> None:
+    """BRAIN-5g-2. The ``links`` cases of ``recordValues.json``, which the editor runs too.
+
+    Mutation: drop the ``many`` test, the ``lines`` test or the alias from ``record_links``,
+    or drop ``_refuse_closed_target``."""
+    for case in _record_values()["links"]:
+        assert await _copies_link(monkeypatch, case) is case["takes"], case["why"]
+
+
+def test_the_offer_holds_each_crm_name_and_its_kind() -> None:
+    """BRAIN-5g-2. A new kind or a new old name reaches the editor with no change there.
+
+    Mutation: drop ``CORE_TARGET_ALIASES`` from ``record_links.offer``."""
+    from acb_common.studio_fields import CORE_CRM_TARGETS, CORE_TARGET_ALIASES, FieldSpec
+    from gateway.routes.workflows import record_links
+
+    links = record_links.offer()
+    assert links == _record_values()["values"]["links"]
+    assert set(links["kinds"]) >= {*CORE_CRM_TARGETS, *CORE_TARGET_ALIASES}
+    for name, kind in links["kinds"].items():
+        field = FieldSpec(key="x", type="relation", many=False, to=name)
+        assert record_links.link_kind(field) == kind
+
+
+def _record_condition() -> dict[str, Any]:
+    """The rules and the cases that ``recordCondition.test.ts`` runs over the trigger form (BRAIN-5f-2)."""
+    return json.loads((_FORM_RULES.parent / "recordCondition.json").read_text(encoding="utf-8"))
+
+
+def test_the_note_about_the_waiting_cards_reads_the_other_triggers_as_the_gateway_does() -> None:
+    """The same cases as ``endsWaitingCards`` of ``recordCondition.ts``. A trigger that hears the
+    change with no condition lets each card write (``record_condition.refusal_at_write``)."""
+    from gateway.routes.workflows.triggers import event_trigger_matches
+
+    change = {"package_id": "p", "object": "claim", "op": "update"}
+    for case in _record_condition()["others"]:
+        assert event_trigger_matches(
+            case["config"], "studio", "studio.record.updated", change) is case["hears"], case["why"]
+
+
+async def test_the_trigger_form_offers_a_field_exactly_when_the_gateway_takes_it(monkeypatch) -> None:
+    """The same cases as ``recordCondition.test.ts``, over the two tests of
+    ``record_condition.save_problem``: the reader of the owner, then the type and the value.
+
+    Mutation: add ``longText`` to ``record_condition.TYPES``, or drop a test of ``Source.refused``."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FIELD_TYPES, FieldSpec
+    from gateway.routes.workflows import record_condition, record_values
+    from gateway.studio import objects_store
+
+    cases, now = _record_condition(), datetime(2026, 1, 1, tzinfo=UTC)
+    hidden: frozenset[str] = frozenset()
+
+    async def keys(*_a: Any, **_k: Any) -> frozenset[str]:
+        return hidden
+
+    monkeypatch.setattr(objects_store, "query_hidden_keys", keys)
+    for kind in FIELD_TYPES:
+        for mark in cases["marks"]:
+            if kind in mark.get("not", []):
+                continue
+            key = mark.get("key", "into")
+            options = {"options": ("a", "b")} if kind in ("select", "multiSelect") else {}
+            field = FieldSpec(key=key, type=kind, **options, **{"many": False, **mark.get("field", {})})
+            rules = (SimpleNamespace(kind=mark["rule"], target=key),) if "rule" in mark else ()
+            hidden = frozenset({key}) if mark.get("unread") else frozenset()
+            obj = objects_store.StudioObject(
+                "o", "p", "claim", None, "a@b.test", now, now, (field,), rules)
+            source = record_values.Source(SimpleNamespace(id="p"), False, obj, None)
+            when = {"field": key, "value": cases["samples"].get(kind, "x")}
+            takes = (not await source.refused(None, [key])
+                     and record_condition._unfit(when, obj.fields) is None)
+            wants = mark["takes"] and kind in cases["rules"]["types"]
+            assert takes is wants, (kind, mark["why"])
+
+
+def test_the_trigger_form_reads_a_condition_as_the_gateway_reads_it() -> None:
+    """Mutation: let ``record_condition.problem`` take a third key, or another ``op``."""
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import record_condition
+
+    cases = _record_condition()
+    for case in cases["values"]:
+        field = FieldSpec(key="k", type=case["type"], options=("a", "b") if case["type"] == "select" else None)
+        fits = record_condition._unfit({"field": "k", "value": case["value"]}, (field,)) is None
+        assert fits is case["fits"], case
+
+    def config(event: str, flt: dict[str, Any], when: Any) -> dict[str, Any]:
+        return {"source": "studio", "event_type": event, "filter": {**flt, "when": when}}
+
+    good = cases["shapes"][0]["when"]
+    for case in cases["triggers"]:
+        said = record_condition.problem(config(case["type"], case["filter"], good))
+        assert (said is None) is case["takes"], case
+    for case in cases["shapes"]:
+        said = record_condition.problem(
+            config("studio.record.updated", {"package_id": "p", "object": "claim"}, case["when"]))
+        assert (said is None) is case["ok"], case
+    # A field that waits for its value never saves as a trigger with no condition.
+    empty = config("studio.record.updated", {"package_id": "p", "object": "claim"}, {**good, "value": ""})
+    assert record_condition.problem(empty) == "A condition needs a value"
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
@@ -498,9 +744,9 @@ def test_the_editor_of_the_owner_finds_the_two_record_steps(switches) -> None:
 
 
 def test_the_chat_tool_and_the_copilot_get_no_record_step(switches) -> None:
-    """Slice 5e owns the offer of the workflow helper. The chat tool of Mira
-    reads the two routes with no ``record_write``, and the Copilot calls
-    ``search_catalog``."""
+    """The offer of the workflow helper is ``record_offer.py`` (BRAIN-5e), and never
+    the search. The chat tool of Mira reads the two routes with no ``record_write``,
+    and the Copilot calls ``search_catalog``."""
     switches()
     assert _search()["results"] == []
     assert not {n["type"] for n in _catalog()["node_types"]} & {"studio_write", *_RECORD_STEPS}
@@ -514,3 +760,25 @@ def test_the_editor_knows_the_keys_of_the_record_steps() -> None:
     assert [s["type"] for s in catalog_mod.RECORD_WRITE_STEPS] == _RECORD_STEPS
     for key in _RECORD_STEPS:
         assert f'"{key}"' in text, key
+
+
+# ── BRAIN-5d: each check of a workflow asks the flag for the values ──────────
+
+
+def test_each_route_that_checks_a_workflow_asks_the_flag_for_the_values() -> None:
+    """A route that forgets the flag refuses a good step, or checks it in another way than the
+    publish. The helper of Mira asks through its offer (BRAIN-5e): ``record_offer.load``
+    gives None with the org of the row off the flag (``test_workflows_record_offer.py``).
+
+    Mutation: drop ``record_values=`` from one of the five calls -> red."""
+    asks: dict[str, list[str | None]] = {}
+    for path in sorted(Path(catalog_mod.__file__).parent.glob("*.py")):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id in ("compile_graph", "validate_graph")):
+                given = next((ast.unparse(k.value) for k in call.keywords
+                              if k.arg == "record_values"), None)
+                asks.setdefault(path.name, []).append(given)
+    flag = "studio_write_on(getattr(row, 'organization_id', None))"
+    assert asks == {"copilot.py": ["offer is not None"], "crud.py": [flag], "publish.py": [flag, flag],
+                    "runs.py": [flag]}

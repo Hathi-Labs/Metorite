@@ -22,6 +22,7 @@ import Button from "@/components/ui/Button";
 import AssistantToggle from "@/components/AssistantToggle";
 import { AppSearchButton, AppTopBar } from "@/components/AppTopBar";
 import { ShellJob } from "@/lib/shell/doJob";
+import { visibleName } from "@/components/inviteAddresses";
 import { CHAT_HREF, OPEN_CHAT_JOB } from "@/lib/runActivity";
 import { askRailSession } from "@/lib/railSessions";
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
@@ -99,6 +100,8 @@ import { AgentsAtWorkView, useAgentMap, useAgentsAtWork } from "./components/Age
 import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
+import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
+import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
 import { AskAgentDialog } from "./components/AskAgentDialog";
@@ -160,6 +163,7 @@ import {
   PERSONAL_SECTION_LABEL,
   displayNodeName,
   isPersonalNode,
+  isPersonalProject,
   isPersonalRoot,
   personalEmptyLine,
   personalHeading,
@@ -1241,6 +1245,10 @@ function ProjectsWorkspace() {
   // The key `W` reads the open task through a ref: the key handler is bound once.
   const openTaskIdRef = useRef<string | null>(null);
   openTaskIdRef.current = openTask?.id ?? null;
+  // Task 7022: the tasks left by a jump inside the panel (`lib/taskTrail.ts`).
+  // A closed panel has no trail, whichever of the closes did it.
+  const [trail, setTrail] = useState<Trail>(EMPTY_TRAIL);
+  if (!openTask && trail.length) setTrail(EMPTY_TRAIL);
   // WS-27ab — peek · side · full, persisted per user (`lib/panelMode.ts`).
   // Read in an effect rather than a lazy initialiser: `localStorage` does not
   // exist while this renders on the server, and a first paint that disagreed
@@ -1446,9 +1454,25 @@ function ProjectsWorkspace() {
         label: string;
         /** The level the new node will occupy — it picks the row's glyph. */
         level: NodeLevel;
+        /** A name that the chat filled in (OB-5). */
+        name?: string;
+        /** The chat or a filled link opened the row (OB-5). */
+        suggested?: boolean;
+        /** The name of the last create that was sent. The row starts with it again. */
+        refused?: string;
+        /** Which press opened the row. A new press of the member starts an empty row. */
+        opened?: number;
       }
     | undefined
   >(undefined);
+  const draftsOpened = useRef(0);
+  /** True while the create of a node runs (`submitProject`). */
+  const nodeSaving = useRef(false);
+  const [nodeBusy, setNodeBusy] = useState(false);
+  /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
+  const changeDraft = (next: typeof creating) => {
+    if (!nodeSaving.current) setCreating(next && { ...next, opened: ++draftsOpened.current });
+  };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // The subtree roll-up for the current selection, and the space whose
@@ -2613,20 +2637,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
             }}
             onOpenSettings={setSettingsFor}
             onMove={setMovingNode}
             onDropNode={dropNode}
             onNewSpace={() => {
-              setCreating({
+              changeDraft({
                 parent: null, kind: "project",
                 label: "New space", level: "space",
               });
             }}
             creating={treeDraft}
             onCommitCreate={(name) => void submitProject(name)}
-            onCancelCreate={() => setCreating(undefined)}
+            onCancelCreate={() => changeDraft(undefined)}
             onPicked={() => setSheet(null)}
             actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
@@ -2654,7 +2678,13 @@ function ProjectsWorkspace() {
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+    // `nodeBusy` re-injects when a create starts and ends, or the row in the
+    // drawer never says "Saving…", and it stays locked after a refusal.
+    // Task 6823: the values below `nodeBusy` stayed as they were when the
+    // sheet opened. Each one is a plain value or a memo, so none loops.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy,
+    navCounts, questions.on, app, personal, pickerOn, treeMenuActions,
+    openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -3673,7 +3703,9 @@ function ProjectsWorkspace() {
   // A My work row passes it and the panel opens OVER the My work view. A link
   // or a bell still leaves the destination for the task's board.
   const openWithStatuses = useCallback(
-    async (task: TaskRow, stay = false) => {
+    // `from` is the trail behind this task. Every door but the panel's own
+    // jumps leaves it out, so it starts a new trail.
+    async (task: TaskRow, stay = false, from: Trail = EMPTY_TRAIL) => {
       const staying = stay && isMyWorkId(app);
       // Opened from one of the app's own destinations — the AI chat slot, most
       // often, where a card's "Open task" landed the panel beside a full-width
@@ -3695,6 +3727,7 @@ function ProjectsWorkspace() {
         setApp(null);
       }
       setOpenTask(task);
+      setTrail(arriveAt(from, task.id));
       if (selected && rootOf(task) === selected.id) {
         setPanelStatuses(statuses);
         return;
@@ -3756,29 +3789,35 @@ function ProjectsWorkspace() {
     }
   }
 
+  /** Read one task by id, through a merge. The open and the Back arrow share it. */
+  const fetchTask = useCallback(async (taskId: string) => {
+    let task = await projectsApi.task(taskId);
+    // ⚠️ Follow the merge, ONCE. A task folded into another has none of
+    // its content any more, so opening the stub shows an empty panel and
+    // leaves the reader to work out where everything went. The promise
+    // made when merging was that the old number and any pasted link keep
+    // working — this is where that promise is kept.
+    //
+    // One hop and not a loop: the gateway refuses a merge INTO a stub, so
+    // a chain cannot be created through the product. A single hop means a
+    // chain that somehow exists degrades to showing the next task rather
+    // than to spinning.
+    if (task.merged_into_task_id) {
+      task = await projectsApi.task(task.merged_into_task_id);
+    }
+    return task;
+  }, []);
+
   const openTaskById = useCallback(
-    async (taskId: string, stay = false) => {
+    async (taskId: string, stay = false, from?: Trail) => {
       try {
-        let task = await projectsApi.task(taskId);
-        // ⚠️ Follow the merge, ONCE. A task folded into another has none of
-        // its content any more, so opening the stub shows an empty panel and
-        // leaves the reader to work out where everything went. The promise
-        // made when merging was that the old number and any pasted link keep
-        // working — this is where that promise is kept.
-        //
-        // One hop and not a loop: the gateway refuses a merge INTO a stub, so
-        // a chain cannot be created through the product. A single hop means a
-        // chain that somehow exists degrades to showing the next task rather
-        // than to spinning.
-        if (task.merged_into_task_id) {
-          task = await projectsApi.task(task.merged_into_task_id);
-        }
-        await openWithStatuses(task, stay);
+        const task = await fetchTask(taskId);
+        await openWithStatuses(task, stay, from);
       } catch (err) {
         setError(String((err as Error).message));
       }
     },
-    [openWithStatuses]
+    [fetchTask, openWithStatuses]
   );
 
   // `?app=reports` opens one of the app's own destinations — the door a
@@ -4217,8 +4256,13 @@ function ProjectsWorkspace() {
    * keep a half-typed value after a cancel.
    */
   async function submitProject(name: string) {
-    if (!creating) return;
+    // One create at a time: a second press before the answer made a second node.
+    if (!creating || nodeSaving.current) return;
+    nodeSaving.current = true;
+    setNodeBusy(true);
     setError(null);
+    // Kept from the start of the create: the row can close and open again before a refusal.
+    setCreating((draft) => draft && { ...draft, refused: name });
     try {
       const created = await projectsApi.createProject({
         name,
@@ -4254,6 +4298,9 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
+    } finally {
+      nodeSaving.current = false;
+      setNodeBusy(false);
     }
   }
 
@@ -4704,7 +4751,8 @@ function ProjectsWorkspace() {
           if (useTaskStore.getState().selectedView === "done") void store.loadDone();
         });
       }
-      if (follow.reopenTaskId) void openTaskById(follow.reopenTaskId, isMyWorkId(app));
+      // The same task again, so the panel keeps its Back trail (task 7022).
+      if (follow.reopenTaskId) void openTaskById(follow.reopenTaskId, isMyWorkId(app), trail);
       // "Moved 4 tasks to Website relaunch" — the subtasks the move took
       // along are counted, from the server's answer.
       const moved = moveReceipt(
@@ -5197,6 +5245,11 @@ function ProjectsWorkspace() {
         kind: creating.kind,
         label: creating.label,
         level: creating.level,
+        name: creating.name,
+        suggested: creating.suggested,
+        refused: creating.refused,
+        opened: creating.opened,
+        busy: nodeBusy,
       }
     : null;
 
@@ -6322,6 +6375,25 @@ function ProjectsWorkspace() {
       },
     };
   };
+  // Task 7022: the panel's Back arrow. A task that is gone is skipped, and any
+  // other failure keeps the trail, so the arrow can be tried again.
+  const goBack = async (fromId: string) => {
+    try {
+      const back = await stepBack(trail, fromId, (id) =>
+        fetchTask(id).catch((err: unknown) => {
+          if (err instanceof ProjectsApiError && (err.status === 404 || err.status === 403)) return null;
+          throw err;
+        }),
+      );
+      // The reader closed the panel or opened another task while this read ran.
+      if (openTaskIdRef.current !== fromId) return;
+      if (back.task) await openWithStatuses(back.task, isMyWorkId(app), back.rest);
+      else setTrail(back.rest);
+    } catch (err) {
+      setError(String((err as Error).message));
+    }
+  };
+  const lastStep = trail[trail.length - 1];
   const taskPanel = openTask ? (
     <LayoutBoundary key={`panel-${openTask.id}`} layout="task panel">
     <TaskPanel
@@ -6346,7 +6418,7 @@ function ProjectsWorkspace() {
        */
       onPeopleSeen={notePeopleSeen}
       task={openTask}
-      personalTask={flatten(personal).some((e) => e.node.id === openTask.project_id)}
+      personalTask={isPersonalProject(openTask.project_id, personal, roots)}
       onMoveToProject={() => {
         setMoveTasksError(null);
         setMovingTasks([openTask.id]);
@@ -6360,7 +6432,14 @@ function ProjectsWorkspace() {
       onMode={isMobile ? undefined : setPanelMode}
       // WS-27p — opening a subtask or a linked task resolves ITS project's
       // statuses, which the panel has no tree to do.
-      onOpenTask={(id) => void openTaskById(id, isMyWorkId(app))}
+      onOpenTask={(id) =>
+        void openTaskById(
+          id,
+          isMyWorkId(app),
+          pushStep(trail, { id: openTask.id, ref: taskRef(openTask), title: openTask.title }),
+        )
+      }
+      back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
@@ -6423,9 +6502,15 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled}
-        onOpen={() => {
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space" });
+        ready={!loading && mountSettled && !nodeBusy}
+        onOpen={(f) => {
+          // OB-5: the chat may fill the name. The member saves the row.
+          // The chat's link says `fill.by=chat`, so a link with no name counts too.
+          const name = visibleName(f.name) || undefined;
+          const suggested = f.by !== undefined || f.name !== undefined;
+          // The link always opens a new row, also in place of a refused one: a row that
+          // is out of sight must never make "New project" do nothing.
+          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}
@@ -6996,20 +7081,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
               }}
               onOpenSettings={setSettingsFor}
               onMove={setMovingNode}
               onDropNode={dropNode}
               onNewSpace={() => {
-                setCreating({
+                changeDraft({
                   parent: null, kind: "project",
                   label: "New space", level: "space",
                 });
               }}
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
-              onCancelCreate={() => setCreating(undefined)}
+              onCancelCreate={() => changeDraft(undefined)}
               actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}

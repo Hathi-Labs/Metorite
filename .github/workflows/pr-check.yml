@@ -73,6 +73,7 @@ jobs:
   changes:
     name: "Changed areas"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     outputs:
       frontend: ${{ steps.diff.outputs.frontend }}
       operator: ${{ steps.diff.outputs.operator }}
@@ -201,6 +202,7 @@ jobs:
   lint:
     name: "Lint"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     # `pull-requests: read` lets ci_advisory.sh read the PR's labels.
     permissions:
       contents: read
@@ -305,6 +307,12 @@ jobs:
       # R7 — this step is the fence of that rule.
       - name: subagent-report hook (blocking)
         run: node --test .claude/hooks/subagent-report.test.mjs
+
+      # SW-19c (task 871): the hook that names a missing task URL in a new pull
+      # request. No job ran its test until task 465.
+      # R7 — test_task_routine.py wants a step for each hook test.
+      - name: pr-task-url hook (blocking)
+        run: node .claude/hooks/pr-task-url.test.mjs
 
       # FORGE-1 (task 5930): the Foreman starts other coding agents. Its tests
       # prove that no flag skips permissions, that a job stays in an allowed
@@ -434,6 +442,7 @@ jobs:
     # hosted, with a quiet box. Fence: tests/unit/test_box_runner_routing.py.
     # The other jobs but e2e and backup-restore may reach the box.
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     needs: changes
     # CIV-17. No shard job starts for an empty selection (`shards` is `[]`), and
     # GitHub fails a matrix with no values, so the `if:`
@@ -676,6 +685,9 @@ jobs:
             PLUGIN="-p pytest_only_selected"
             SHARD_TARGETS="tests/unit/"
           fi
+          # CIV-33g (task 6870). A FULL run records which files each test file runs. The gate
+          # does not read the record. It goes out with the junit folder.
+          if $PRESPLIT; then export SHARD_RAN_DIR="$PWD/junit"; PLUGIN="$PLUGIN -p ran_map_plugin"; fi
           $PRESPLIT && SPLIT=""
           # CIV-8k (task 2191). Shard 1 hung for 25 to 39 minutes in 6 red runs, always
           # right after tests/unit/test_adaptive_tier.py::test_a_long_thread_drafts_on_powerful
@@ -767,10 +779,17 @@ jobs:
   unit-tests:
     name: "Unit tests"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     needs: [test, changes]
-    # `always()`, so a failed shard turns THIS check red instead of skipping
-    # it. A skipped required check counts as satisfied (#1077).
-    if: always()
+    # `!cancelled()`: a failed or skipped shard still starts this job, and it
+    # goes red. With no `if:`, the job would skip, and a skipped required check
+    # counts as satisfied (#1077).
+    # NOT `always()` (task 6761). A newer push cancels this run, and `always()`
+    # then still asks for a runner. The run stays open until it gets one, and it
+    # holds the concurrency group, so the new run cannot start (7 to 60 minutes,
+    # measured 2026-12-25). With `!cancelled()` GitHub ends the job at once with
+    # the result "cancelled", which never counts as satisfied.
+    if: ${{ !cancelled() }}
     steps:
       # CIV-17. `test` is `skipped` ONLY for an empty selection: `changes`
       # succeeded and said `shards` is `[]`. Any other skip (a cancelled run, a
@@ -833,6 +852,22 @@ jobs:
           path: test_durations.json
           retention-days: 14
 
+      # CIV-33g (task 6870). The files that each test file ran. A shadow: no gate reads it, so
+      # it never fails this job. `scripts/ran_map.py report` compares it with the gate.
+      - name: Write the map of the files that each test ran
+        continue-on-error: true
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'true' }}
+        run: python3 scripts/ran_map.py merge --records junit --out ran_map.json
+
+      - if: ${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ran-map
+          path: ran_map.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   # BO-23. The backup and restore scripts shipped on 2026-08-03 and had never
   # been executed anywhere — they reached Postgres only through
   # `docker exec acb-postgres`, which exists on one machine. The first run of an
@@ -847,6 +882,7 @@ jobs:
   backup-restore:
     name: "Backup/restore rehearsal"
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # CIV-23 (D201). Stays hosted. The verify container count and the EXIT trap
     # of scripts/rehearse_verify_scratch.sh work on the WHOLE Docker daemon, so two
     # runs on the box daemon would kill each other (CIV-6).
@@ -920,6 +956,7 @@ jobs:
   migrations:
     name: "Migration ladder replay"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     # The ladder is infra/, and its appliers are under scripts/. The R1
     # number guard runs in the shards and in push-check on every PR anyway.
     needs: changes
@@ -1026,6 +1063,7 @@ jobs:
   frontend:
     name: "Frontend (typecheck + unit tests)"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 55
     # ⚠️ NOT filtered by path. Its unit tests read files across the whole
     # repo (apps/, tests/fixtures/, project-docs/), so no path is safe to skip.
     # `pull-requests: read` lets ci_advisory.sh read the PR's labels.
@@ -1189,6 +1227,7 @@ jobs:
   frontend-operator:
     name: "Operator console (typecheck + unit tests)"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     needs: changes
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.operator == 'true')"
     permissions:
@@ -1446,6 +1485,7 @@ jobs:
   secret-scan:
     name: "Secret scan"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     # Report-only initially (ratchet, like mypy/ruff-full above): surfaces any
     # credential in a PR's NEW commits without blocking on an install/config
     # hiccup. Graduate to blocking once proven on a few PRs. Scans only the PR's

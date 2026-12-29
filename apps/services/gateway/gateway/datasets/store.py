@@ -64,6 +64,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from acb_common import get_logger, get_settings
+from acb_common.db import statement_ms
 from acb_common.brand import branded
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -773,11 +774,11 @@ async def query_set(
     org, member = _who(caller)
     if not (org and member) or not datasets_allowed(org) or not is_handle(handle):
         return None
-    ms = max(1, int(timeout_ms))
+    ms = statement_ms(timeout_ms / 1000)
     try:
         async with tenant_session(org) as db:
             await db.execute(text(_READ_ONLY_SQL))
-            await db.execute(text(_QUERY_TIMEOUT_SQL), {"ms": str(ms)})
+            await db.execute(text(_QUERY_TIMEOUT_SQL), {"ms": ms})
             found = await _readable(db, caller, org, member, handle)
             if found is None:
                 return None

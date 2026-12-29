@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from pathlib import Path
+from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
@@ -21,6 +22,7 @@ from gateway.routes.notes.core import (
     load_owned_meeting,
     media_dir,
     router,
+    run_is_stalled,
 )
 from gateway.routes.notes.pipeline import run_transcription
 from pydantic import BaseModel
@@ -56,6 +58,14 @@ def _spawn_pipeline(coro) -> None:
     task = asyncio.create_task(coro)
     _PIPELINE_TASKS.add(task)
     task.add_done_callback(_PIPELINE_TASKS.discard)
+
+
+def _best_recording(rows: list) -> Any:
+    """The recording that the player serves and that a transcription reads. *rows* are
+    the newest first. A reload in the middle of a recording leaves a row with no size,
+    and that row must not win over the real one (task 6836)."""
+    order = {"mixed": 0, "upload": 1, "mic": 2, "system": 3}
+    return min(rows, key=lambda r: (not r.byte_size, order.get(r.channel, 9)))
 
 
 def _base_mime(mime: str) -> str:
@@ -372,7 +382,8 @@ async def retranscribe(
         rows = (
             await db.execute(
                 text(
-                    "SELECT id, channel FROM meeting_recording WHERE meeting_id=:id"
+                    "SELECT id, channel, byte_size FROM meeting_recording "
+                    "WHERE meeting_id=:id ORDER BY created_at DESC"
                 ),
                 {"id": meeting_id},
             )
@@ -381,10 +392,35 @@ async def retranscribe(
             raise HTTPException(
                 status_code=404, detail="no recording to re-transcribe"
             )
-        # Prefer the same recording the audio player serves (mixed > upload > …).
-        order = {"mixed": 0, "upload": 1, "mic": 2, "system": 3}
-        best = sorted(rows, key=lambda r: order.get(r.channel, 9))[0]
-        recording_id = str(best.id)
+        recording_id = str(_best_recording(rows).id)
+        # Task 6836. The status write comes first: it locks the meeting row, so two
+        # clicks at once make one run. A refusal rolls it back.
+        await db.execute(
+            text("UPDATE meeting SET status='processing' WHERE id=:id"),
+            {"id": meeting_id},
+        )
+        active = (
+            await db.execute(
+                text(
+                    "SELECT id, status, created_at FROM summary_run WHERE "
+                    "meeting_id=:id AND kind='transcribe' "
+                    "AND status IN ('queued','running')"
+                ),
+                {"id": meeting_id},
+            )
+        ).fetchall()
+        if any(not run_is_stalled(r.status, r.created_at) for r in active):
+            raise HTTPException(
+                status_code=409, detail="This recording is being transcribed now."
+            )
+        for r in active:
+            await db.execute(
+                text(
+                    "UPDATE summary_run SET status='failed', finished_at=now(), "
+                    "error='The server restarted during this run.' WHERE id=:id"
+                ),
+                {"id": str(r.id)},
+            )
         run_row = (
             await db.execute(
                 text(
@@ -394,10 +430,6 @@ async def retranscribe(
                 {"mid": meeting_id},
             )
         ).fetchone()
-        await db.execute(
-            text("UPDATE meeting SET status='processing' WHERE id=:id"),
-            {"id": meeting_id},
-        )
 
     run_id = str(run_row.id)
     _log.info("notes.retranscribe", meeting_id=meeting_id, recording_id=recording_id)
@@ -421,14 +453,16 @@ async def get_audio(
         await load_owned_meeting(db, meeting_id, user.email, columns="m.id")
         rows = (
             await db.execute(
-                text("SELECT * FROM meeting_recording WHERE meeting_id = :id"),
+                text(
+                    "SELECT * FROM meeting_recording WHERE meeting_id = :id "
+                    "ORDER BY created_at DESC"
+                ),
                 {"id": meeting_id},
             )
         ).fetchall()
     if not rows:
         raise HTTPException(status_code=404, detail="no recording for this meeting")
-    order = {"mixed": 0, "upload": 1, "mic": 2, "system": 3}
-    best = sorted(rows, key=lambda r: order.get(r.channel, 9))[0]
+    best = _best_recording(rows)
     path = media_dir() / best.artifact_path
     if not path.is_file():
         raise HTTPException(status_code=410, detail="audio file no longer on disk")

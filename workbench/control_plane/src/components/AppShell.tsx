@@ -64,6 +64,7 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 import { AssistantWorkArea } from "@/lib/shell/ChatBar";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
+import { usePresence } from "@/lib/shell/usePresence";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
 import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
 // D99: the one assistant, loaded on demand, so a shell with the flag off
@@ -97,7 +98,11 @@ import { SidebarFoldProvider } from "@/components/SidebarFold";
 // in the SHELL so the running timer stays visible across every app in the
 // control plane; renders nothing when no focus session is active.
 import { FocusSession } from "@/app/tasks/components/FocusMode";
+import { PromoteHost } from "@/app/tasks/components/PromoteHost";
+import { PromoteToast } from "@/app/tasks/components/PromoteToast";
+import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
 import { SubtaskPromptHost } from "@/app/tasks/components/SubtaskPromptHost";
+import ConsentPanelHost from "@/components/ConsentPanelHost";
 // The note-taker's live recording dock — same shell-level pattern, so an
 // in-progress meeting recording follows the user across every app (spec §5.2).
 import { LiveDock } from "@/app/notes/components/LiveDock";
@@ -203,6 +208,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const cacheOrg = access.organization?.id ?? null;
   // PKG-19a-2: one pane open for each route change, behind its own flag.
   usePinOpenCount(pathname, signedInAs);
+  // USG-2: the module on the screen, once a minute. Dark: the gateway answers "off".
+  usePresence(pathname, signedInAs);
   useEffect(() => {
     bindIdentity(signedInAs, cacheOrg);
   }, [signedInAs, cacheOrg]);
@@ -355,9 +362,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Focus Mode session: full-screen room, or, minimized, a compact timer
           strip that extends the bottom bar upward on a phone. */}
       <FocusSession />
+      {/* PF-3 — a capture box on any page files a task, so its toast, its
+          "fill in the field" dialog and its failure speak from here. */}
+      <PromoteToast />
+      <PromoteHost />
+      <SyncFailureToast />
       {/* D-PM-38 (S5) — the store's subtask question. Global, like the
           store: Focus Mode and the Calendar complete tasks too. */}
       <SubtaskPromptHost />
+      {/* OB-16c: the plain panel before the page of a provider. Any app may ask. */}
+      <ConsentPanelHost />
       {/* Live recording dock — on a phone it sits above the bottom nav (and
           above the Focus pill when both are up), so the menu bar never clips it. */}
       <RecordingDock />

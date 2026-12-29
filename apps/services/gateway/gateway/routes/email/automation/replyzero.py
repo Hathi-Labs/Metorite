@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -18,7 +19,12 @@ from fastapi import BackgroundTasks, Depends, Query
 from gateway import decide_features
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation import approval_ask, mark_done, stale_labels
+from gateway.routes.email.automation import (
+    approval_ask,
+    mark_done,
+    own_labels,
+    stale_labels,
+)
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
@@ -34,6 +40,7 @@ from gateway.routes.email.automation.label_settle import (
     Mailbox,
     label_step,
     once_more,
+    push_carried,
     settle_step,
     settle_thread,
     status_stamp,
@@ -162,8 +169,9 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    # Task 6501: a Done that this write keeps, with a label push still open.
-    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
+    # Tasks 6501 and 6905: an act of the member whose label push is still open.
+    carry = (stale_labels.carry_sql(status_expr, classified_expr)
+             if preserve_done or guard else "")
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -2062,7 +2070,11 @@ async def _reconcile_thread_labels(
     ``provider`` may be None — the local mirror is still corrected, the upstream
     apply is simply skipped. Stated explicitly because callers without a
     provider used to rely on ``None.set_labels`` raising into the best-effort
-    handler, which works by accident and reads like a bug."""
+    handler, which works by accident and reads like a bug.
+
+    With a provider, one statement leaves the note of each label that it took
+    off (``own_labels``), after the last removal. ``keep_label`` is a status
+    label, so it gets none. With no provider, the caller leaves the notes."""
     # Task 3995: a thread that the member marked done by hand wears "Done" only.
     keep_label = await mark_done.held_label(db, account_id, thread_id, keep_label)
     rows = (await db.execute(text(
@@ -2086,10 +2098,12 @@ async def _reconcile_thread_labels(
         # labels only: the user's own hand-made labels live in `labels`, not
         # `categories`, so they are never touched.
         stale.update(CLEANUP_CATEGORIES)
+    off: dict[Any, tuple[tuple[str, ...], list[str]]] = {}
     for r in rows:
         to_remove = [c for c in list(r.categories or []) if c in stale]
         if not to_remove:
             continue
+        off[r.id] = ((), to_remove)
         # Update our mirror FIRST so the chip reflects the change immediately,
         # even if the provider call fails or lags; the provider apply is a
         # best-effort follow-up (it must NOT gate the local state, or the UI
@@ -2106,6 +2120,8 @@ async def _reconcile_thread_labels(
                 r.provider_message_id, add=[], remove=to_remove)
         except Exception:  # noqa: BLE001 — one bad message shouldn't abort
             continue
+    if provider is not None:
+        await own_labels.note_all(db, off)
     if not keep_label:
         return
     # Ensure the new status label is on the latest INBOUND message (the one a
@@ -2742,6 +2758,7 @@ async def _mark_thread_replied(
             return
         await settle_thread(mailbox, thread_id, status=rz_status,
                             label=new_cat, written_at=written_at)
+        await push_carried(mailbox, thread_id, new_cat)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 
@@ -2859,6 +2876,10 @@ async def apply_thread_status_correction(
             memory = stale_labels.Memory() if automated else (
                 await stale_labels.before_act(
                     db, account_id, thread_id, rz_status))
+            # Task 6797: the write of the learner ends an open act. An older mail
+            # can still wear a label at the server that the app does not show.
+            refused = await stale_labels.may_wear(
+                db, account_id, thread_id) if automated else None
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
@@ -2887,7 +2908,7 @@ async def apply_thread_status_correction(
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
                 written_at=written_at, automated=automated,
-                act_at=memory.written_at)
+                act_at=memory.written_at, refused=refused)
             changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
@@ -2974,7 +2995,7 @@ async def _account_row(account_id: str) -> Any:
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool, member_waits: bool | None = None,
-    act_at: Any = None,
+    act_at: Any = None, refused: tuple[set[str], set[str]] | None = None,
 ) -> str | None:
     """The labels of a status correction, and of a closed task. It opens no
     block across I/O. *member_waits* defaults to "not automated". When
@@ -2984,18 +3005,35 @@ async def _swap_labels(
 
     The act of a member then stores that its push is whole, when no message
     refused a label (task 6501). *act_at* is the stamp of
-    ``stale_labels.before_act``, and None stores nothing. The learner is no act."""
+    ``stale_labels.before_act``, and None stores nothing. The learner is no act.
+    *refused* is ``stale_labels.may_wear``: tell the provider these labels of
+    these messages too, and not only what changed here. When that is refused, or
+    when the sign-in or the rows stop this step, the status that was learned
+    becomes an open act. A fault before the sign-in opens nothing."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
     mailbox = Mailbox(
         account_id, _instantiate_provider(acc.provider, creds), store)
-    if not await mailbox.sign_in():
-        return "sign_in"
-    changed = await settle_thread(
-        mailbox, thread_id, status=status, label=label, written_at=written_at,
-        member_waits=not automated if member_waits is None else member_waits)
+    repaired = not refused
+    try:
+        if not await mailbox.sign_in():
+            return "sign_in"
+        changed = await settle_thread(
+            mailbox, thread_id, status=status, label=label,
+            written_at=written_at,
+            member_waits=not automated if member_waits is None else member_waits)
+        if refused and changed:
+            repaired = await mark_done.converge(
+                mailbox.provider, account_id, thread_id, only=refused)
+    finally:
+        if not repaired:
+            # An old label can still be there. While this status stays open, no
+            # sync learns it, and the label sweep takes it off (task 6778). A
+            # job that writes a newer status first carries it on (task 6905).
+            await stale_labels.open_again(account_id, SimpleNamespace(
+                thread_id=thread_id, status="", labels_before=refused[1]))
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(

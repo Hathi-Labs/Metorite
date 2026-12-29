@@ -307,9 +307,15 @@ const appReadLines = (v: unknown): string[] => eachOf(v, (row) => (isObject(row)
   ? sentence(`${doesOf(field(row, "ops"))} ${recordsOf(row.object)} of ${row.app}${rest(row, ["app", "object", "ops"], true)}`)
   : sentence(`reads from another app: ${phraseOf(row, true)}`)));
 
-/** `exports` (BRAIN-9a): what other apps read of this app. */
+/** BRAIN-9c. The words of an entry with the mark. The owner of the other app reads the copy, and that app can export it. */
+export const COPY_HOW = "The owner of such an app can read the copy, and that app can give it to other apps.";
+
+/** What an app sends when it sends nothing itself, and other apps read it. "Nothing leaves this app" is false then. */
+const QUIET_BUT_EXPORTS = "Nothing, except what other apps can read.";
+
+/** `exports` (BRAIN-9a): what other apps read of this app, and what they can copy (BRAIN-9c). */
 const exportLines = (v: unknown): string[] => eachOf(v, (row) => (isObject(row) && has(row, "object") && has(row, "fields")
-  ? sentence(`other apps can read ${phraseOf(row.fields)} of ${recordsOf(row.object)}${rest(row, ["object", "fields"], true)}`)
+  ? sentence(`other apps can read ${row.copy === true ? "and keep a copy of " : ""}${phraseOf(row.fields)} of ${recordsOf(row.object)}${rest(row, row.copy === true ? ["object", "fields", "copy"] : ["object", "fields"], true)}`)
   : sentence(`other apps can read ${phraseOf(row, true)}`)));
 
 function sendsLines(v: unknown): string[] {
@@ -663,12 +669,23 @@ export const CORE_READ_WORDS: Readonly<Record<string, string>> = {
   "projects.list_tasks": "project tasks", "projects.get_task": "project tasks",
 };
 
-/** The words of the core reads, each once, and the other door ops. */
-function coreReads(ops: string[]): { reads: string[]; others: string[] } {
+/** What a core write of another app does, in words (BRAIN-8c). The twin is `_CORE_WRITE_WORDS` in `studio_tools.py`. */
+export const CORE_WRITE_WORDS: Readonly<Record<string, string>> = {
+  "crm.update_deal": "Changes CRM deals",
+  "projects.create_task": "Adds project tasks",
+};
+
+/** How a core write runs, after its words (BRAIN-8c). */
+const CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it.";
+
+/** The words of the core reads and of the core writes, each once, and the other door ops. */
+function coreReads(ops: string[]): { reads: string[]; writes: string[]; others: string[] } {
   const known = (o: string) => Object.hasOwn(CORE_READ_WORDS, o);
+  const writes = (o: string) => Object.hasOwn(CORE_WRITE_WORDS, o);
   return {
     reads: [...new Set(ops.filter(known).map((o) => CORE_READ_WORDS[o]))],
-    others: ops.filter((o) => !known(o)),
+    writes: [...new Set(ops.filter(writes).map((o) => CORE_WRITE_WORDS[o]))],
+    others: ops.filter((o) => !known(o) && !writes(o)),
   };
 }
 
@@ -753,6 +770,7 @@ export function plainSummaryOf(
     const verbs = [...new Set(list(r.ops).map((o) => OP_VERBS[o] ?? humanName(o)))];
     return [`${sentenceCase(joinAnd(verbs.length > 0 ? verbs : ["changes"]))} ${noun(r.object)}.`];
   });
+  for (const words of core.writes) changeLines.push(`${words}, ${CORE_WRITE_HOW}`);
   const hooks = get("hooks");
   if (!isEmpty(hooks)) changeLines.push("Adds parts to the shell or to other apps.");
 
@@ -764,7 +782,9 @@ export function plainSummaryOf(
   if (restricted) seesLines.push(`Only some roles see: ${restricted}.`);
   if (seesLines.length === 0) seesLines.push("Everyone who opens the app.");
   for (const r of rowsOf(consent.exports)) {
-    seesLines.push(`Other apps can read: ${joinAnd(list(r.fields).map(humanName))} in ${humanName(r.object)}, with the access of the person who uses them.`);
+    const given = `${joinAnd(list(r.fields).map(humanName))} in ${humanName(r.object)}`;
+    seesLines.push(`Other apps can read: ${given}, with the access of the person who uses them.`);
+    if ("copy" in r) seesLines.push(`Other apps can keep a copy of: ${given}. ${COPY_HOW}`);
   }
   const sensitive = (Array.isArray(consent.sensitive_fields) ? consent.sensitive_fields : []).flatMap((r) =>
     (isObject(r) && typeof r.object === "string" && typeof r.field === "string"
@@ -810,7 +830,7 @@ export function plainSummaryOf(
     ({ key, label: PLAIN_LABELS[key], lines: lines.length > 0 ? lines.map(showInvisible) : [empty] });
   return [
     row("does", does), row("reads", readLines), row("changes", changeLines, "Nothing. It does not change records."),
-    row("sees", seesLines), row("sends", sendLines, "Nothing leaves this app."), row("runs", runLines),
+    row("sees", seesLines), row("sends", sendLines, rowsOf(consent.exports).length > 0 ? QUIET_BUT_EXPORTS : "Nothing leaves this app."), row("runs", runLines),
   ];
 }
 

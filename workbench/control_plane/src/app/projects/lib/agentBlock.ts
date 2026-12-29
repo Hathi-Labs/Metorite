@@ -13,12 +13,13 @@
  */
 
 import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
+import type { PlaceFacts } from "@/app/integrations/lib/runAgents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
-import type { AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
-import { isOpenRun } from "./agentRuns";
+import type { AgentActivity, AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
+import { answerWords, handedFrom, isOpenRun, isServerPrompt } from "./agentRuns";
 import { offeredPlaces, placeOf } from "./agentPlaces";
-import { askableConnections, cleanInstruction } from "./askAgent";
+import { MAX_INSTRUCTION, askableConnections, cleanInstruction } from "./askAgent";
 import { BLOCK_COPY } from "./agentBlockCopy";
 import { placeText } from "./agentPlace";
 import { readableSize } from "./preview";
@@ -32,7 +33,7 @@ export type PlaceStarts = "now" | "when_open" | "offline";
  * One place where an agent can start, as the block reads it. The contract is
  * `place` of §11.4: `{name, detail, starts, starts_text, offer, order}`.
  */
-export interface BlockPlace {
+export interface BlockPlace extends PlaceFacts {
   /** The connection id. The start route picks by this and by nothing else. */
   id: string;
   name: string;
@@ -42,6 +43,10 @@ export interface BlockPlace {
   order: number;
   /** CLD-1: the group of the picker. Absent from a server with no groups. */
   group?: string;
+  /** FORGE-8d-1: the hidden connections of the same machine (`withAliases`). */
+  aliases?: readonly string[];
+  /** An agent may not start here, so the picker does not draw the text in green (FORGE-4c-2). */
+  unsure?: true;
 }
 
 const STARTS: readonly PlaceStarts[] = ["now", "when_open", "offline"];
@@ -67,7 +72,22 @@ export function placesOf(rows: readonly AgentConnection[] | null | undefined): B
       startsText: view.startsText ?? "",
       order: index,
       group: row.place?.group,
+      projects: row.place?.projects,
+      agent_left: row.place?.agent_left,
     };
+  });
+}
+
+/**
+ * FORGE-8d-1. The same places, each with the ids of the hidden rows that name
+ * it in `place.same_as` (§11.4). A claim moves a run to the agent token of a
+ * machine, and that row is not in the list. `rows` is the full list. One hop
+ * only: a row that names another hidden row gives nothing.
+ */
+export function withAliases(places: BlockPlace[], rows: readonly AgentConnection[]): BlockPlace[] {
+  return places.map((place) => {
+    const aliases = rows.filter((r) => r.id !== place.id && r.place?.same_as === place.id).map((r) => r.id);
+    return aliases.length ? { ...place, aliases } : place;
   });
 }
 
@@ -256,15 +276,28 @@ export function blockState(run: AgentRun | null, questionOpen: boolean): BlockSt
 }
 
 /**
+ * The place of a connection, also when the connection is a hidden token of
+ * that machine (`withAliases`). A claim moves a run from the machine to the
+ * token of its agent, so a run at work names that token (FORGE-10d).
+ */
+export function placeOfConnection(
+  places: readonly BlockPlace[] | null | undefined,
+  connectionId: string | null | undefined,
+): BlockPlace | undefined {
+  if (!connectionId) return undefined;
+  return places?.find((p) => p.id === connectionId) ?? places?.find((p) => p.aliases?.includes(connectionId));
+}
+
+/**
  * The name of the machine of a session: its place when the connection is
- * known, else the machine that the agent reported, else the box. Null when
- * nothing names one.
+ * known (`placeOfConnection`), else the machine that the agent reported, else
+ * the box. Null when nothing names one.
  */
 export function machineNameOf(
   run: Pick<AgentRun, "connection_id" | "agent_host" | "box">,
   places: readonly BlockPlace[] | null | undefined,
 ): string | null {
-  const place = run.connection_id ? places?.find((p) => p.id === run.connection_id) : undefined;
+  const place = placeOfConnection(places, run.connection_id);
   if (place) return place.name;
   return placeText(run.agent_host) ?? placeText(run.box) ?? null;
 }
@@ -273,15 +306,19 @@ export function machineNameOf(
 
 /** After this many milliseconds with no agent, the block says it did not start. */
 export const STARTING_LIMIT_MS = 90_000;
+/** The same for a machine that is off: the server drops the start then (`ORDER_TTL_HOURS`). */
+export const OFFLINE_LIMIT_MS = 24 * 3_600_000;
 
 export type StartingView =
   | { kind: "starting"; name: string }
   | { kind: "waits"; name: string }
+  | { kind: "offline"; name: string }
   | { kind: "stalled"; name: string };
 
 /**
  * What the Starting state says. A place that starts when the member opens it
- * waits with no clock. Any other place stalls after 90 seconds.
+ * waits with no clock. A machine that is off gets 24 hours to come back. Any
+ * other place stalls after 90 seconds.
  */
 export function startingView(
   run: Pick<AgentRun, "created_at">,
@@ -293,7 +330,42 @@ export function startingView(
   if (place?.starts === "when_open") return { kind: "waits", name };
   const made = Date.parse(run.created_at ?? "");
   const age = Number.isFinite(made) ? nowMs - made : 0;
-  return age >= STARTING_LIMIT_MS ? { kind: "stalled", name } : { kind: "starting", name };
+  const offline = place?.starts === "offline";
+  if (age >= (offline ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
+  return { kind: offline ? "offline" : "starting", name };
+}
+
+/** How many sessions back `wordsToSend` looks. Each restart adds one. */
+const MAX_BACK = 20;
+
+/**
+ * The words for Try again and Change, all of them words of the person. A
+ * session that the server started holds no such words: its prompt only names
+ * the session before it. So this reads back to that one, with `read`, and gives
+ * the newest answer and then the first instruction. A failed read throws, and
+ * then the caller stops nothing.
+ */
+export async function wordsToSend(
+  held: readonly AgentActivity[],
+  read: (runId: string) => Promise<readonly AgentActivity[]>,
+): Promise<string> {
+  let activities = held;
+  let answer = answerWords(activities);
+  for (let i = 0, before = handedFrom(activities); before && i < MAX_BACK; i += 1, before = handedFrom(activities)) {
+    activities = await read(before);
+    answer ??= answerWords(activities);
+  }
+  const first = activities.find(
+    (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) && a.content.body?.trim(),
+  );
+  const wish = first?.content.body?.trim() ?? "";
+  const own = wish === BLOCK_COPY.defaultBody ? "" : wish;
+  if (!answer) return own;
+  // A long text loses its end, so the answer comes first, and the question can lose its end.
+  const said = `My answer: ${answer.answer}`;
+  if (said.length > MAX_INSTRUCTION) return answer.answer.slice(0, MAX_INSTRUCTION);
+  const asked = answer.question ? `${said}\nQuestion: ${answer.question}` : said;
+  return [asked, own].filter(Boolean).join("\n\n").slice(0, MAX_INSTRUCTION);
 }
 
 /* ── Results ─────────────────────────────────────────────────────────────── */

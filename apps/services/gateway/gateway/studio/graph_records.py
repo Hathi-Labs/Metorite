@@ -77,14 +77,15 @@ def _object_names(manifest: Any) -> frozenset[str]:
                      if isinstance(o, dict) and isinstance(o.get("name"), str))
 
 
-async def _app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bool] | None:
+async def running_app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bool] | None:
     """The package *pid* as *member* runs it, with True for a viewer of an
-    install, or None. ``reach.reach_package`` holds the one rule."""
+    install, or None. ``reach.reach_package`` holds the one rule. A value of a
+    record in a workflow step reads through it too (``record_values.py``)."""
     reach = await reach_package(db, member, org, pid)
     if reach is None or reach.paused:
         return None
     found: Any = reach.app if reach.owned is None else await live_package(db, reach.owned)
-    if found is None or not search_objects(found.manifest):
+    if found is None:
         return None
     # The one gate of the door. Lazy: the route module imports the store.
     from gateway.routes.studio.invoke import _needs_connection
@@ -93,6 +94,12 @@ async def _app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bo
                                install=reach.app) is not None:
         return None
     return found, reach.owned is None
+
+
+async def _app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bool] | None:
+    """:func:`running_app`, for an app whose search names an object."""
+    found = await running_app(db, member, org, pid)
+    return found if found is not None and search_objects(found[0].manifest) else None
 
 
 async def _read_object(db: Any, package: Any, is_viewer: bool, name: str, ids: list[str],

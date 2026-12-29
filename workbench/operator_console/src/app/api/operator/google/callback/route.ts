@@ -10,6 +10,7 @@ import {
   stateMatches,
 } from "@/lib/googleSignin";
 import { ConsoleUnconfigured, exchangeSession } from "@/lib/console";
+import { isMoved, passkeyWord, WORDS } from "@/lib/passkeySignin";
 import { json } from "@/lib/route";
 import { type IssuedSession, writeOperatorSession } from "@/lib/sessionCookie";
 
@@ -52,6 +53,10 @@ export async function GET(request: Request): Promise<Response> {
   // this one lives on the flow path.
   jar.set(FLOW_COOKIE, "", { path: FLOW_COOKIE_PATH, maxAge: 0 });
 
+  // The new sign-in is on in this app. The Console can still have it off, and
+  // then its 200 would open a session with no passkey.
+  if (passkeyWord() !== "off") return toLogin(cfg, WORDS.moved);
+
   const params = new URL(request.url).searchParams;
   if (params.get("error")) {
     return toLogin(cfg, "The Google sign-in was cancelled or refused. Try again.");
@@ -79,6 +84,7 @@ export async function GET(request: Request): Promise<Response> {
     throw e;
   }
 
+  if (isMoved(result)) return toLogin(cfg, WORDS.moved);
   if (result.status !== 200) {
     // The same split as `login/callback/page.tsx`: 403 is "not an operator",
     // and every other status is a sign-in the Console could not trust.

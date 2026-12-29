@@ -251,6 +251,7 @@ const ACT_WORDS: Record<string, string> = {
   studio_publish: "publish the app",
   studio_delete_package: "delete the app",
   studio_record_delete: "delete the record",
+  studio_image_delete: "remove a graphic of the app",
   studio_workflow_publish: "publish the workflow",
 };
 
@@ -563,6 +564,18 @@ function describeOne(
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
+    case "studio_backups": {
+      // STU-MCP S5: one tool lists, restores, deletes and reads. A restore waits on its card while it runs.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "restore") {
+        // After 90 seconds the tool answers that the job still runs.
+        const still = running || resultWord(result, "state") === "running";
+        return { kind: "edit", label: still ? "Restoring a backup of the app" : "Restored a backup of the app" };
+      }
+      if (act === "delete") return { kind: "edit", label: running ? "Deleting a backup of the app" : "Deleted a backup of the app" };
+      if (act === "prepared") return { kind: "read", label: `${running ? "Reading" : "Read"} the version that waits` };
+      return { kind: "read", label: `${running ? "Listing" : "Listed"} the backups of the app` };
+    }
     case "studio_app_people": {
       // SHARE-3a-3b: one tool lists, shares and unshares. A share waits on its card while it runs.
       const act = str(args.act)?.trim().toLowerCase();
@@ -590,6 +603,11 @@ function describeOne(
         return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
+    case "studio_image_delete":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not remove a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Removing a graphic of the app" : "Removed a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {

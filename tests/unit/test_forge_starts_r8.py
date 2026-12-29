@@ -66,6 +66,8 @@ import asyncio
 import inspect
 import re
 import uuid
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -74,11 +76,13 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 from gateway.routes.projects import agent_run_starts as starts
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit.test_agent_run_exclusive import _seed_task as _claimable_task
 from tests.unit.test_agent_runs_r8 import (  # noqa: F401 — fixtures
     _act,
     _count,
@@ -1010,3 +1014,176 @@ class TestAStatedStart:
         assert _run_status(f, run) == "awaiting"
         assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 1
         assert _count(f.p, _PROMPTS) == 1
+
+
+# ── FORGE-8c: a start on the row that "Ask an agent" offers ─────────────────
+
+
+def _box_token(p: Any, org: str, member: str, name: str, *scopes: str) -> str:
+    with p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+            " client_name, client_origin, scopes, pinned_projects, include_personal,"
+            " expires_at, credential, last_used_at) VALUES (CAST(:o AS uuid), :m, :client,"
+            " :name, 'https://box.test', CAST(:s AS text[]), CAST('{}' AS uuid[]), false,"
+            " now() + interval '1 day', 'box', now()) RETURNING id"),
+            {"o": org, "m": member, "client": agent_oauth.BOX_CLIENT_ID, "name": name,
+             "s": list(scopes)}).scalar())
+
+
+def _box_via(connection: str, name: str) -> str:
+    """The stamp that branch 0 gives the calls of a box token."""
+    return agent_oauth.actor_via_for(
+        None, client_id=agent_oauth.BOX_CLIENT_ID, credential=agent_oauth.BOX_CREDENTIAL,
+        connection_id=connection, client_name=name)
+
+
+def _box_agent(member: str, org: str, connection: str, name: str) -> Any:
+    """The agent that calls with the box token *connection*."""
+    user = _principal(member, org, agent_connection=connection)
+    return replace(user, agent=replace(user.agent, actor_via=_box_via(connection, name)))
+
+
+@_DB_GATE
+class TestTheOfferedMachine:
+
+    async def _offered(self, f: Any) -> list[str]:
+        """The offered rows of member A, by the function of the list route."""
+        from acb_auth import agent_tokens
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes import agent_access
+
+        scope = bind_tenant(f.p.org_a)
+        try:
+            rows = [r for r in await agent_tokens.list_connections(
+                f.p.org_a, member_email=f.a_email) if r.credential == "box"]
+            places = await agent_access._places_of(
+                rows, f.a_email, datetime.now(UTC), forge=True)
+        finally:
+            release_tenant(scope)
+        return [cid for cid, place in places.items() if place["offer"]]
+
+    async def test_a_start_on_the_offered_row_writes_an_order_for_the_seat(self, f) -> None:
+        """The whole path. The runner token is offered, the start writes an
+        order for that seat, and a sync of that seat takes it. The agent then
+        claims with its own token, and the machine stays ONE row, with two
+        names that differ."""
+        p = f.p
+        task = _claimable_task(p, p.org_a, f.a_email, n=68_300, grant=f.a_email)
+        agents = _box_token(p, p.org_a, f.a_email, "my laptop",
+                            "projects:read", "projects:write")
+        spare = _box_token(p, p.org_a, f.a_email, "vps", "projects:read", "projects:write")
+        runner = seat(p, p.org_a, f.a_email,
+                      _box_token(p, p.org_a, f.a_email, "vj-pc", "box:runner"))
+        agent = _box_agent(f.a_email, p.org_a, agents, "my laptop")
+        try:
+            async with _session(p) as call:
+                assert set(await self._offered(f)) == {runner, agents, spare}, "not linked yet"
+                got = await call(f.a, "POST", _run_route(task),
+                                 {"connection_id": runner, "body": "Fix it."})
+                assert got.status_code == 201, got.text
+                made = got.json()["start"]
+                assert (made["seat_connection_id"], made["state"]) == (runner, "waiting")
+                taken = await self._sync(f, runner, task)
+                assert [o["start_id"] for o in taken["start"]] == [made["id"]]
+                claim = await call(agent, "POST", f"/projects/tasks/{task}/claim",
+                                   {"start_order": made["id"]})
+                assert claim.status_code == 200, claim.text
+                assert set(await self._offered(f)) == {runner, spare}
+                # FORGE-8e. One write from the machine with no Foreman moves
+                # the connection of the run, and changes no row of the list.
+                run = got.json()["run"]["id"]
+                stray = await call(
+                    _box_agent(f.a_email, p.org_a, spare, "vps"), "POST",
+                    f"/projects/agent-runs/{run}/activities",
+                    {"type": "thought", "body": "A stray line.", "idempotency_key": "stray-8e"})
+                assert stray.status_code == 201, stray.text
+                with p.admin_engine.connect() as c:
+                    holds = c.execute(text(
+                        "SELECT CAST(connection_id AS text) FROM pm_agent_runs"
+                        " WHERE id = CAST(:r AS uuid)"), {"r": run}).scalar()
+                assert holds == spare, "the stray write moved nothing, so this proves nothing"
+                assert set(await self._offered(f)) == {runner, spare}
+        finally:
+            with p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs"))
+                c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
+                          {"i": [agents, spare, runner]})
+
+    async def test_each_agent_token_of_a_seat_links(self, f) -> None:
+        """Two agent tokens claimed orders of one seat. Both are of that
+        machine, and not only the one of the newest order."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        p = f.p
+        tokens = [_box_token(p, p.org_a, f.a_email, n, "projects:read", "projects:write")
+                  for n in ("old agents", "new agents")]
+        try:
+            async with _session(p) as call:
+                for n, token in enumerate(tokens):
+                    task = _claimable_task(p, p.org_a, f.a_email, n=68_310 + n, grant=f.a_email)
+                    got = await order(call, f.a, task, f.seat_a)
+                    assert got.status_code == 201, got.text
+                    with p.admin_engine.begin() as c:
+                        c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid),"
+                                       " client_via = :v WHERE id = CAST(:r AS uuid)"),
+                                  {"c": token, "v": _box_via(token, "agents"),
+                                   "r": got.json()["run"]["id"]})
+                scope = bind_tenant(p.org_a)
+                try:
+                    found = await starts.seat_agents(
+                        f.a_email, [f.seat_a], tokens, datetime.now(UTC) - timedelta(days=30))
+                finally:
+                    release_tenant(scope)
+            assert found == {f.seat_a: frozenset(tokens)}
+        finally:
+            with p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs"))
+                c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
+                          {"i": tokens})
+
+    async def _sync(self, f: Any, runner: str, task: str) -> dict[str, Any]:
+        """The orders of one sync of the seat, as ``foreman_sync`` asks for them."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes.projects.core import _tenant_session
+
+        with f.p.admin_engine.connect() as c:
+            project = str(c.execute(text(
+                "SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"), {"t": task}).scalar())
+        scope = bind_tenant(f.p.org_a)
+        try:
+            async with _tenant_session() as db:
+                return await starts.sync_orders(
+                    db, organization_id=f.p.org_a, seat=runner, me=f.a_email,
+                    instance="a" * 16, jobs=[],
+                    agents=[{"agent": "claude", "version": "2.1", "signed_in": "yes",
+                             "proof": "live"}],
+                    folders=[{"label": "app", "project_id": project}])
+        finally:
+            release_tenant(scope)
+
+    async def test_the_agent_token_of_another_member_never_links(self, f) -> None:
+        """The link names the member of the session, not only the ids."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        async with _session(f.p) as call:
+            got = await order(call, f.a, f.task_a, f.seat_a)
+            assert got.status_code == 201, got.text
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid),"
+                               " client_via = :v"),
+                          {"c": f.bare_a, "v": _box_via(f.bare_a, "bare")})
+            since = datetime.now(UTC) - timedelta(days=30)
+            scope = bind_tenant(f.p.org_a)
+            try:
+                mine = await starts.seat_agents(f.a_email, [f.seat_a], [f.bare_a], since)
+                other = await starts.seat_agents(f.c_email, [f.seat_a], [f.bare_a], since)
+            finally:
+                release_tenant(scope)
+            scope = bind_tenant(f.p.org_b)
+            try:
+                tenant_b = await starts.seat_agents(f.a_email, [f.seat_a], [f.bare_a], since)
+            finally:
+                release_tenant(scope)
+        assert mine == {f.seat_a: frozenset({f.bare_a})}
+        assert other == {} and tenant_b == {}

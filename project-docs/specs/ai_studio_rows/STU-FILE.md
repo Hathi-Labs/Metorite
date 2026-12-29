@@ -8,6 +8,8 @@ Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5
 
 **Status (2026-12-22).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219, and slice 2 in PR 4249. Slices 6 to 9 are built and dark: tasks 5774 to 5777. Slice 5, the sweep, merged in PR 4465 (task 5773). Slice 10 is built (task 5778): `dev_up.sh --files` and the live browser test pass on a local stack. The follow-ups are tasks 6451 and 6454. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
 
+**The ready screens (task 6781, 2026-12-25).** The ready form has a file picker for a `file` field, one or many. It uses the upload route of this row, behind `STUDIO_FILE_UPLOAD_ORGS`. A get or a list answers `files`, which is `{id: {name, mime}}`, for each file that the member may open. A table shows the name. The record page shows the name, a small picture and a download. A viewer gets no name of a render, and no name while the live version differs from the installed one. Fence: `test_studio_file_upload_r8.py`.
+
 ## What
 
 **A member puts a real file into a `file` field of a Studio record, and sees it again later.** Examples are a receipt photo, a proof-of-delivery PDF and a site photo. The owner said on 2026-12-09 that the storage, the tenancy, the access and the limits of Studio files must be sound before anyone builds them.
@@ -118,6 +120,8 @@ The route names no record. A staged row has `record_id` NULL until a create or a
 
 **The release.** A write can change a file field. Then the store sets `released_at = now()` on each **upload** row that the old value named and the new value does not name. The row stays until the sweep, so the org total of Q5 still counts its bytes. A render row stays under the sweep of D13c-3 (`drop_replaced`), so the fences of that row keep their meaning.
 
+**Each file once (task 6735, 2026-12-26).** A list that names one file twice stores it once, in its first place (`objects_store.one_of_each_file`). The rule covers a create, an update and a migration, and the cap of 20 counts the files. A double that is stored already stays until its list changes, so it never reads as a change that a member did not make.
+
 **The card.** Two parts, by the rules of D8 of `AppRequestCard.tsx`:
 
 - **The title holds server words only.** `invoke._run_ask` adds them after `_card_title(ref)`, through the `title` argument of `app_requests.open_request`. For example: "Change a receipt. Attach 1 file (PNG, 2.1 MB)." A write that takes files out adds "Remove 1 file." The type and the size come from the staged rows, never from the screen.
@@ -128,7 +132,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
   - `keep` is a file that the record holds.
   - `remove` is a file that the write takes out.
   - `unknown` is an id that the claim refuses.
-- Each file field keeps one row on the card, with one bullet for each file. A bullet is the name, "A file that the record holds", "Removes" and the name, or the words of a refused id. The words are server words in muted text, and only a name has the style of a value (verifier P2-B). The value of the field leaves the `data` row, so the card never shows a file id.
+- Each file field keeps one row on the card, with one bullet for each file. A bullet is the name, "A file that the record holds", "Removes" and the name, or the words of a refused id. The words are server words in muted text, and only a name has the style of a value (verifier P2-B). The value of the field leaves the `data` row, so the card never shows a file id. Since task 6727, the card reads in words, and the fold "Show the exact values" holds the `data` row.
 - A card that names a refused id says so before the buttons, and Approve is a secondary button there.
 - **A write after the ask refuses the spend** (verifier P2-A). For an update that names a file field, the stored call holds the `updated_at` of the record that the ask read, as `if_match`. The spend locks the record and compares. A moved record gives 409 `record_changed`, and nothing is written. So a file that a direct write adds after the ask is never released by the spend. A busy read of the record at the ask opens no card (verifier P3-2).
 - A file field with more ids than `MAX_FILES_PER_FIELD` gets the 422 of the store at the ask (verifier P3-1).

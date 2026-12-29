@@ -146,8 +146,8 @@ class FlagRegistry(BaseSettings):
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
-    # `agent_sessions` and `stop_agent` work in the member's own chat. Each
-    # start and each stop shows one card first. Off, no chat holds the tools, and
+    # `agent_sessions`, `stop_agent`, `stopped_agents`, `restart_agents` and
+    # `restart_silent_agent` work in the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
     # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
@@ -418,6 +418,19 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_api_org_templates.py,
     # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
     api_discovery_orgs: str = ""
+
+    # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
+    # organization ids whose reconnect of Zoho Books takes the organization
+    # of the row with no pick sheet and keeps the grant of the row
+    # (`api_connections.md` §2.11), and whose chat gives an admin the link to
+    # connect again (FLOW-5, `integrations_console.md` §3.11.5), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: each consent works as before. The
+    # routes also need `api_connections_orgs`. The one reader is
+    # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The owner
+    # approves the flip after the preview (D218). Fences:
+    # tests/unit/test_api_connect_reconnect.py, tests/unit/test_flag_reload.py.
+    api_reconnect_orgs: str = ""
 
     # ── App Home (navigation_shell.md §4.6, D253, AH-1 task 5128) ───────────
     #
@@ -841,6 +854,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── A late Approve of a forward or draft card (task 5668, email §18.9.2) ─
+    #
+    # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS: a comma list of organization ids, or
+    # `*`. Empty: off, the default, and the cards "Forward this email?" and
+    # "Send this draft?" are as before. On, the tool records what the card
+    # sends before the card (`POST /email/send-card/*`), and a late APPROVE of
+    # the parked card sends that record once (`late_card.act_parked_card`).
+    # On, each send of the email app writes the member's sent-mail mark, as
+    # with CHAT_LATE_PLAIN_SEND_ORGS. It needs `CHAT_DURABLE_ASKS`, and it does
+    # not need CHAT_LATE_PLAIN_SEND_ORGS. The one reader is
+    # `acb_skills.reply_card.late_forward_draft_send_on`, and it fails closed.
+    # A SIGHUP applies a change with no restart. A value on a box is the gate
+    # `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_forward_draft_send.py,
+    # tests/unit/test_late_forward_draft_send_r8.py.
+    chat_late_forward_draft_send_orgs: str = ""
+
     # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
     #
     # CHAT_LATE_PLAIN_SEND_ORGS: a comma list of organization ids, or `*`.
@@ -977,6 +1007,19 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_progress_notice.py.
     chat_progress_notice_orgs: str = ""
+
+    # ── Hide a reply from a later reader (groups_sessions_authority.md §4) ──
+    #
+    # `chat_reply_label_orgs` (task 6875) lists the organization ids where a
+    # person who joined a chat later sees a notice in place of a reply that a
+    # run made with access they do not hold, or `*` for each one. Empty means
+    # off: the reply shows in full. Each new reply of a shared chat stores its
+    # label in both states. The one reader is
+    # `gateway.routes.chat.reply_label_on`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The flip is the owner's act, after a
+    # preview, because people then see less.
+    # Fences: tests/unit/test_reply_label_r8.py, tests/unit/test_flag_reload.py.
+    chat_reply_label_orgs: str = ""
 
     # ── A card stores its call (RESUME-1a, chat_run_continuity.md §4.12.4) ──
     #
@@ -1144,6 +1187,18 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. A flip is OWNER-GATE (`enforcement-flip`), after
     # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
     connect_guide_orgs: str = ""
+
+    # ── "Connect your work" (onboarding.md §12.4 OB-15a, task 1356) ─────────
+    #
+    # `connect_surfaces_orgs` lists the organization ids whose Get started card
+    # has the step "Connect your work" and its panel, or `*` for each one. The
+    # panel reads states and opens the connect page of each app. It connects
+    # nothing itself. Empty means off: the route answers 404 and the step is
+    # not in the list. The one reader is `gateway.connect_surfaces.surfaces_on`.
+    # A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_connect_surfaces.py.
+    connect_surfaces_orgs: str = ""
 
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
@@ -1910,6 +1965,24 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_decisions.py.
     decisions_orgs: str = ""
 
+    # ── Join a company by its mail domain (WS-SGN SGN-3, signin_and_joining.md
+    #    §4.2 and §7) ─────────────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an owner sees "Who can join" on Settings, and the join
+    # of SGN-4 can list the company. Off, `/admin/organization/domain-join`
+    # answers 404, and a claim that is on opens the company to nobody. `*` also
+    # works while signup is on: a new company is the first user of the join.
+    # ⚠️ Two conditions before a flip on a box. `SIGNIN_LANDING_ENABLED` is on
+    # first, because the claim trusts the address of the session, and only the
+    # landing proves it. SGN-4 is live first, or the control promises a join
+    # that does not work. The one reader is `acb_common.domain_join_flag`. A
+    # SIGHUP reload applies a change. It decides who becomes a member, so only
+    # the owner flips it, and Ishaan for Aroh.
+    # Fences: tests/unit/test_organization_domain_route.py and
+    # tests/unit/test_flag_reload.py.
+    domain_join_orgs: str = ""
+
     # RX-5: DUE_PUSH_ORGS lists the org ids whose members get the morning
     # summary push of due tasks. `*` opens every org. Empty opens none. It
     # reaches a real person, so a flip in production is the owner's. Reader:
@@ -2054,6 +2127,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
+    # ── A label change of Metorite teaches nothing (task 6680) ──────────────
+    #
+    # `email_own_label_orgs` lists the organization ids whose label writes
+    # leave a note, so the label learner does not take them for an act of the
+    # member (email_app_master_plan.md §6.6.1), or `*` for each one. Empty
+    # means off, the default: no note is read or written, and each statement
+    # is the one of before. The one reader is
+    # `gateway.routes.email.automation.own_labels.own_label_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`, and it waits for
+    # slice S2. Fences: tests/unit/test_email_own_labels.py and
+    # tests/unit/test_email_own_labels_r8.py.
+    email_own_label_orgs: str = ""
+
     # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
     #
     # `email_save_attachment_orgs` lists the organization ids whose
@@ -2081,6 +2168,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_meaning_r8.py.
     email_search_meaning_orgs: str = ""
 
+    # ── A draft from before an edit of a pasted signature (WS-17 SG-3e) ──────
+    #
+    # `email_signature_earlier_custom_orgs` lists the organization ids whose
+    # mailboxes keep the last pasted signatures, or `*` for each one. A draft
+    # with an old one then goes out with one signature. Empty means off, the
+    # default: nothing stores or reads a pasted entry, and the draft gets a
+    # second signature, as before. It counts only where
+    # `email_signature_templates_orgs` also names the org. The one reader is
+    # `gateway.routes.email.signature.earlier_custom_on`, and it fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_signature_resolver.py section 14.
+    email_signature_earlier_custom_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose
@@ -2100,11 +2201,12 @@ class FlagRegistry(BaseSettings):
     # leaves alone an old label that a sync read before the label push of the
     # member's own act ended, or `*` for each one. Empty means off, the
     # default: the learner acts as before. Then no act reads or writes the
-    # two columns of the rule. The one reader is
+    # columns of the rule. The same list turns on the sweep that sends a
+    # refused label again (`automation/label_sweep.py`). The one reader is
     # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
     # no restart. A value on a box is an `enforcement-flip`.
-    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    # Fence: tests/unit/test_email_mark_done_r8.py, sections 9 to 11.
     email_stale_label_orgs: str = ""
 
     # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
@@ -2852,6 +2954,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_outlook_all_mail_webhook.py.
     outlook_all_mail_webhook_orgs: str = ""
 
+    # ── Reconnect on My Day (onboarding.md §12.5 OB-16a, task 1357) ─────────
+    #
+    # `own_reconnect_orgs` lists the organization ids whose members get a row on
+    # My Day and in the bell for each own mailbox or calendar that needs a new
+    # sign-in, or `*` for each one. Empty means off: the two needs sources read
+    # `absent` and send no SQL. The one reader is
+    # `gateway.own_reconnect.own_reconnect_on`. A SIGHUP applies a change at the
+    # next call. The owner approves the flip (D218).
+    # Fence: tests/unit/test_own_reconnect.py.
+    own_reconnect_orgs: str = ""
+
     # WS-PKG PKG-5b: PACKAGE_HOST_ORGS lists the org ids that may read the
     # resolved shell manifest (GET /shell/manifest). `*` opens every org.
     # Empty opens none. Reader:
@@ -3125,6 +3238,23 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_seamless_tools.py.
     seamless_tools_orgs: str = ""
 
+    # ── Sign-in: a person with no free seat waits (WS-SGN SGN-7, task 6620,
+    #    signin_and_joining.md §3.2 and §4.5) ───────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, a sign-in with no free seat gives
+    # the code `seat-waiting`, the person reads the waiting card, and the
+    # gateway writes one row that the admins of the org read. Off, that person
+    # reads `AccessDenied` as before, and no row is written.
+    #
+    # It acts on the landing path only, so it does nothing alone. Turn it on
+    # with `SIGNIN_LANDING_ENABLED`, or before it. The one reader is `acb_auth.seat_waiting.seat_waiting_allowed`,
+    # and only the gateway reads it. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). 🔴 OWNER-ONLY on a box: it changes what a real
+    # person reads at sign-in. Read the report of §4.8 before the first flip.
+    # Fence: tests/unit/test_seat_waiting_r8.py.
+    seat_waiting_orgs: str = ""
+
     # `semantic_model_orgs` (WS-SEM SEM-7, task 3737, 2026-11-18) lists the
     # organization ids whose CRM plan takes the semantic kinds `measure`,
     # `join` and `query`, in the grammar of `crm_orgs`. Default empty means
@@ -3144,6 +3274,17 @@ class FlagRegistry(BaseSettings):
     # agent. `acb_auth.agent_oauth.sequence_marks_allowed` is the one reader.
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
+
+    # ── The setup steps in the chat (onboarding.md OB-5, task 1346) ─────────
+    #
+    # `setup_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `setup`, or `*` for each one. The view names the open setup steps and
+    # the page of each. It writes nothing. It also needs `home_tools_orgs`.
+    # Empty means off. The one reader is `acb_skills.home_tools.setup_view_on`,
+    # and it fails closed. A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    setup_chat_orgs: str = ""
 
     # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
     #
@@ -3176,9 +3317,10 @@ class FlagRegistry(BaseSettings):
     #
     # `specialists_retired_orgs` lists the organization ids, or `*` for each
     # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
-    # (CRM, Email, Projects and WhatsApp) in a pack-turn run. It also turns
+    # in a pack-turn run: CRM, Email, Projects and WhatsApp, `task-manager`
+    # and `apis-config`. It also turns
     # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a),
-    # and `/agent/run` and `/agent/run/async` then refuse those four (RSA-3).
+    # and `/agent/run` and `/agent/run/async` then refuse those six (RSA-3).
     # Empty means off, the default, and each tool list and persona is then byte for byte as before. The one
     # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
     # closed. It reads the setting on each call, so a SIGHUP reload applies a
@@ -3217,15 +3359,26 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
+    # Console before they spend on speech-to-text. `*` lists every org. Empty,
+    # the default, asks nothing. On, a recording needs a clear yes, and the
+    # browser captions stop only on a clear "closed". Reader:
+    # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
+    # §6A.10d.
+    stt_lifecycle_orgs: str = ""
+
     # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
     # a Studio app reads the records that another Studio app exports
     # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
     # it. `*` opens every org. Empty, the default, opens none: the catalog
     # holds no export, and the door answers `not_in_catalog`. Reader:
-    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # `acb_auth.agent_oauth.studio_exports_allowed`, for the gateway (through
+    # `routes.studio.flags.app_exports_allowed`) and the agent edge. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
-    # declares such a read saves no record for a member who is not its owner
-    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # declares such a read saves no record for a member who is not its owner,
+    # unless the other app allows a copy (BRAIN-9c, `viewer.core_app`). Fences: tests/unit/test_studio_exports.py
     # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
     studio_app_exports_orgs: str = ""
 
@@ -3393,9 +3546,21 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app
     # that declares one saves no record for a member who is not its owner
-    # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
+    # (owner answer of 2026-12-23, `studio_manifest.outside_reads`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
+
+    # STU BRAIN-8c (task 6612): STUDIO_CORE_WRITES_ORGS lists the org ids where
+    # a Studio app asks to change a CRM deal or to add a project task
+    # (`crm.update_deal`, `projects.create_task`), as the member who uses it.
+    # The member approves a card each time. `*` opens every org. Empty, the
+    # default, opens none, and the catalog and the door answer as before. Its
+    # reader also needs STUDIO_CORE_READS_ORGS, STUDIO_DOOR_OPS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `gateway.routes.studio.flags.core_writes_allowed`.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). The OWNER approves
+    # the flip, and reads the accepted risk of ai_studio_rows/BRAIN-8c.md first.
+    # Fences: tests/unit/test_studio_core_writes.py and its R8 half.
+    studio_core_writes_orgs: str = ""
 
     # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
     # the owner of a Studio app may back up its records and files, and where an
@@ -3409,12 +3574,12 @@ class FlagRegistry(BaseSettings):
 
     # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
     # the owner of a Studio app, or an outside agent of that owner, stages records
-    # with `studio_import_data` and migrates the data of the app. `*` opens every
-    # org. Empty opens none: the edge hides the tool, and the import route answers
-    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # with `studio_import_data`, migrates the data of the app, and puts the app back
+    # to a backup with `studio_restore_data`. `*` opens every org. Empty opens none:
+    # the edge hides both tools, and the import and the restore routes answer 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
     # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
-    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
-    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    # production is the gate `enforcement-flip` and OWNER-ONLY.
+    # Spec: ai_studio.md section 6.9.
     studio_data_migrate_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
@@ -3438,8 +3603,10 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 and SHARE-2c-2a, 2b and 2c are on each box: older code
+    # before SHARE-2c-1 and SHARE-2c-2a to 2d are on each box: older code
     # gives a value to the chat and the search, or titles a card with it.
+    # It depends on STUDIO_APP_ROLES_ORGS: with no roles, no grant gives a value
+    # to a person, and Mira says nothing of a level (`sensitive_words_on`).
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
@@ -3625,6 +3792,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-6.md.
     studio_search_default_orgs: str = ""
 
+    # BRAIN-10a (task 6771): STUDIO_SEARCH_MEANING_ORGS lists the org ids where
+    # a publish may opt an object in to the search by meaning (`search` of an
+    # object). The text of each named field then goes to the vendor of the
+    # embeddings. `*` opens every org. Empty opens none, and a publish with the
+    # key is refused. It also needs STUDIO_ORGS, STUDIO_SEARCH_ORGS and
+    # STUDIO_FIELD_SENSITIVITY_ORGS. Reader:
+    # `acb_common.studio_flags.search_meaning_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-10.md.
+    studio_search_meaning_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and
@@ -3757,6 +3935,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_team_chats_day_push_r8.py, tests/unit/test_flag_reload.py.
     team_chats_day_push_orgs: str = ""
 
+    # ── The photos and the files of a linked group (FILES-1a, task 6748) ────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway asks the link service for each photo and file of a
+    # linked group, and keeps it. Off, no file is asked for, and the door of
+    # the files answers a signed 404. The one reader is
+    # `gateway.team_channels.flags.team_chats_files_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Never `*` while OBJECT_STORE_ENABLED is off,
+    # because the bytes then go to Postgres. Fences:
+    # tests/unit/test_team_chats_files_r8.py, tests/unit/test_flag_reload.py.
+    team_chats_files_orgs: str = ""
+
     # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty closes no
@@ -3881,6 +4073,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings.py and
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
+
+    # ── Aroh Usage: which modules a member uses (USG-2, task 7035,
+    #    operator_usage_analytics.md §5.1 and §8) ────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, the app shell records the module
+    # on the screen once a minute (`usage_minute`), and one job for each hour
+    # writes the daily totals (`usage_day`). The capture and the job both need
+    # JOB_QUEUE, because no prune runs without it. The rows hold ids, counts and keys of a closed list, and no tenant text. Off,
+    # no statement runs, and `POST /usage/presence` answers `{"on": false}`.
+    # The retention runs with the flag on and off. The one reader is
+    # `gateway.usage_presence.presence_allowed`, and only the gateway reads it.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). 🔴 OWNER-ONLY on a
+    # box: it records named people, so the notice of §9 comes first. Task 7039
+    # is the dated flip task.
+    # Fences: tests/unit/test_usage_presence.py, tests/unit/test_usage_totals_r8.py.
+    usage_presence_orgs: str = ""
 
     # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
     #
@@ -4132,6 +4341,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
+    api_reconnect_orgs
     app_home_orgs
     app_owner_root_orgs
     app_requests_orgs
@@ -4144,7 +4354,9 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_packs_batch_orgs
     chat_paste_frame_orgs
     chat_pin_tool_orgs
+    chat_reply_label_orgs
     chat_voice_orgs
+    connect_surfaces_orgs
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
@@ -4159,6 +4371,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
+    domain_join_orgs
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs
@@ -4184,6 +4397,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
+    own_reconnect_orgs
     proactive_kind_modes
     project_members_orgs
     project_rules_orgs
@@ -4195,6 +4409,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
+    seat_waiting_orgs
+    setup_chat_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
@@ -4207,6 +4423,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     team_channels_orgs
     team_chats_connect_orgs
     team_chats_day_push_orgs
+    team_chats_files_orgs
     team_chats_off_orgs
     team_chats_orgs
     team_chats_reply_orgs
@@ -4215,6 +4432,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    usage_presence_orgs
     user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs

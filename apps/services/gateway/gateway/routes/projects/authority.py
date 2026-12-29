@@ -591,7 +591,8 @@ async def admit_assignees(
 
     Each door calls it in the transaction of the assign and before its first
     write, so the member and the assign commit together or not at all. The
-    answer names each grant that it wrote, for Undo.
+    answer names each grant that it wrote, for Undo, and the person, for the
+    message.
 
     The caller is never refused: "Assign to me" works for each person who sees
     the task. A signed agent adds nobody, and
@@ -647,6 +648,15 @@ async def admit_assignees(
             db, activity_type="system", created_by=actor(user),
             project_id=str(project_id), body=f"Granted to {subject} with a task",
         )
+    if written:
+        # The message after the assign shows a name, not an address (PJM-8).
+        # An address that the directory does not name has no `name`.
+        from gateway.routes.people.core import names_of
+
+        names = await names_of(db, [grant["subject"] for grant in written])
+        for grant in written:
+            if grant["subject"] in names:
+                grant["name"] = names[grant["subject"]]
     return written
 
 

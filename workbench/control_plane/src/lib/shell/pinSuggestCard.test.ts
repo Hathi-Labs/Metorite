@@ -6,7 +6,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { answerCard } from "./pinSuggestCard";
+import { answerCard } from "./pinSuggestCardModel";
 import { PinSuggestCardView } from "./PinSuggestCard";
 import { acceptPin } from "./pinSuggestAccept";
 import { pinSuggestOn } from "./pinSuggestFlag";
