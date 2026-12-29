@@ -65,7 +65,9 @@ def _schema():
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
