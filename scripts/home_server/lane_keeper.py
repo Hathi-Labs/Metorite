@@ -271,7 +271,7 @@ OWNER_TAIL_BYTES = 4_000_000
 NO_START_NOTE = 78
 # A copy of a long session reads the whole transcript. Measured: 3 to 7 s.
 COPY_S = 90
-# After this many copies that never showed up in ``claude agents``, the lane starts fresh.
+# After this many tries of a copy, also of one that fails, the lane starts fresh.
 COPY_TRIES = 3
 # A forced wake can take a copy, a stop and a resume, so it needs this much of the pass.
 WAKE_S = 270
@@ -1273,16 +1273,15 @@ def of_another_account(sid: str) -> bool:
     return owner != live
 
 
-def _copy_session(name: str, sid: str, where: str | None) -> tuple[str | None, str]:
+def _copy_session(name: str, sid: str, where: str | None, copy: str) -> tuple[str | None, str]:
     """Copy a session of another account for the live account (task 7141, owner
     2026-12-29). Returns (the id of the copy or None, why not). Never raises.
 
     Both options are of Claude Code itself. ``/context`` is a local command, so no
     model turn runs. The copy counts only when its own transcript names the live
     account. A copy that another account owns would stop on the same dialog.
-    The keeper chooses the id, so it can also clean up after a timeout."""
+    The keeper chooses the id ``copy``, so it can also clean up after a timeout."""
     live = live_owner()
-    copy = str(uuid.uuid4())
     try:
         r = subprocess.run(
             [
@@ -1339,22 +1338,26 @@ def _copy_record(old: str) -> Path:
     return LANES_DIR / "copies" / f"{old}.json"
 
 
-def _read_copy(path: Path) -> tuple[str, int]:
-    """(the id of the copy, the copies made so far) of one record. Never raises."""
+def _read_copy(path: Path) -> tuple[str, str, int]:
+    """(the copy that resumed or "", the last copy that was tried, the tries) of one
+    record. Never raises."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        return str(doc["copy"]), int(doc["tries"])
+        return str(doc["copy"]), str(doc["tried"]), int(doc["tries"])
     except (OSError, ValueError, KeyError, TypeError):
-        return "", 0
+        return "", "", 0
 
 
-def _note_copy(old: str, copy: str, tries: int) -> None:
+def _note_copy(old: str, copy: str, tried: str, tries: int) -> bool:
+    """Write the record. False when it could not, because then nothing counts the copy."""
     path = _copy_record(old)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"copy": copy, "tries": tries}), encoding="utf-8")
+        path.write_text(json.dumps({"copy": copy, "tried": tried, "tries": tries}), "utf-8")
     except OSError as exc:
-        log(f"copy {copy[:8]} of {old[:8]}: no record ({type(exc).__name__})")
+        log(f"copy {tried[:8]} of {old[:8]}: no record ({type(exc).__name__})")
+        return False
+    return True
 
 
 def settle_copies(agents: list[dict]) -> None:
@@ -1364,12 +1367,49 @@ def settle_copies(agents: list[dict]) -> None:
     the old transcript stays until then, and the lane can wake again from it."""
     listed = {a.get("sessionId") for a in agents}
     for path in sorted((LANES_DIR / "copies").glob("*.json")):
-        copy, _ = _read_copy(path)
-        if copy not in listed:
+        copy = _read_copy(path)[0]
+        if not copy or copy not in listed:
             continue
         _retire(path.stem)
-        log(f"session {path.stem[:8]} is put away, its copy {copy[:8]} runs")
+        log(f"session {path.stem[:8]} is put away, its copy {copy[:8]} is in the list")
         path.unlink(missing_ok=True)
+
+
+def _counted_copy(name: str, sid: str, where: str | None) -> tuple[str | None, str, int]:
+    """:func:`_copy_session`, at most ``COPY_TRIES`` times for one session. Returns (the
+    copy or None, why not, the tries). The record comes before the copy, so each try
+    counts, also when the copy fails or the pass dies in it."""
+    _, before, tries = _read_copy(_copy_record(sid))
+    if before:
+        _retire(before)  # it never showed up, so only one copy stays in the list
+    if tries >= COPY_TRIES:
+        return None, f"{tries} copies never started", tries
+    copy = str(uuid.uuid4())
+    if not _note_copy(sid, "", copy, tries + 1):
+        return None, "the copy cannot be counted", tries
+    copied, reason = _copy_session(name, sid, where, copy)
+    if copied:
+        # Before the stop and the resume, so a pass that dies there leaves a record
+        # that the next pass settles.
+        _note_copy(sid, copied, copied, tries + 1)
+    return copied, reason, tries + 1
+
+
+def without_put_away(agents: list[dict]) -> list[dict]:
+    """The sessions, less each one that :func:`_retire` put away (task 7141).
+
+    Claude can still list such a session under the name of its lane. It has no
+    transcript, so as the newest one it would keep the lane down with no word. A
+    session with a live process stays, so that no lane gets a second one."""
+    root = HOME / ".claude"
+    away = {p.stem for p in (root / "switched-sessions").glob("*/*.jsonl")}
+    return [
+        a
+        for a in agents
+        if a.get("sessionId") not in away
+        or pid_alive(a.get("pid"))
+        or any((root / "projects").glob(f"*/{a['sessionId']}.jsonl"))
+    ]
 
 
 def log(line: str) -> None:
@@ -1393,18 +1433,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
     # The copy comes before the stop, so a lane that cannot continue stays as it is.
     old, copied, fresh, tries, resumed = sid, None, None, 0, False
     if other:
-        before, tries = _read_copy(_copy_record(sid))
-        if before:
-            _retire(before)  # it never showed up, so only one copy stays in the list
-        if tries < COPY_TRIES:
-            copied, reason = _copy_session(name, sid, where)
-        else:
-            reason = f"{tries} copies never started"
+        copied, reason, tries = _counted_copy(name, sid, where)
         if copied:
             sid = copied
-            # Before the stop and the resume, so each copy counts, whatever fails, and a
-            # pass that dies here leaves a record that the next pass settles.
-            _note_copy(old, copied, tries + 1)
         else:
             log(f"copy {name} session={sid[:8]} failed: {reason}")
             fresh = fresh_note(name)
@@ -1417,13 +1448,13 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             # has two live sessions. So no resume until the stop worked.
             short = agent.get("id")
             if not short:
-                _drop_copy(old, copied, tries + 1)
+                _drop_copy(old, copied, tries)
                 return 1, " the session runs and has no short id to stop"
             r = subprocess.run(
                 ["claude", "stop", short], capture_output=True, text=True, timeout=60, cwd=where
             )
             if r.returncode:
-                _drop_copy(old, copied, tries + 1)
+                _drop_copy(old, copied, tries)
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         if fresh:
             # Both options, always: a start with neither can wait on a permission
@@ -1461,13 +1492,13 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
     except subprocess.TimeoutExpired:
         # After the resume it can still have started. The next pass sees whether it is listed.
         if not resumed:
-            _drop_copy(old, copied, tries + 1)
+            _drop_copy(old, copied, tries)
         return 1, " TimeoutExpired"
     except OSError as exc:
-        _drop_copy(old, copied, tries + 1)
+        _drop_copy(old, copied, tries)
         return 1, f" {type(exc).__name__}"
     if copied and r.returncode:
-        _drop_copy(old, copied, tries + 1)
+        _drop_copy(old, copied, tries)
     elif copied:
         return 0, f" continues in the copy {copied[:8]}, the old session belongs to another account"
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
@@ -1478,7 +1509,7 @@ def _drop_copy(old: str, copied: str | None, tries: int) -> None:
     count, and no id, so :func:`settle_copies` cannot put the old session away."""
     if copied:
         _retire(copied)
-        _note_copy(old, "", tries)
+        _note_copy(old, "", "", tries)
 
 
 def _copy_args(sid: str) -> list[str]:
@@ -2370,7 +2401,9 @@ def read_agents() -> list[dict] | None:
         return None
     if isinstance(data, dict):
         data = data.get("agents")
-    return [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    if not isinstance(data, list):
+        return None
+    return without_put_away([a for a in data if isinstance(a, dict)])
 
 
 def stop_session(
@@ -3311,6 +3344,7 @@ def run_pass(
     )
     agents = json.loads(raw)
     settle_copies(agents)
+    agents = without_put_away(agents)
     projects = HOME / ".claude" / "projects"
     ages = {
         a["sessionId"]: transcript_age(a["sessionId"], now, projects)

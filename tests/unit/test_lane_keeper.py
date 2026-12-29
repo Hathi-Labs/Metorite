@@ -4,6 +4,7 @@ A fake `claude agents --json` output and a fake subprocess serve every case,
 so no session starts.
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -2526,7 +2527,7 @@ def test_task_7141_a_wake_that_always_fails_makes_three_copies_at_most(keeper, m
     agents = json.dumps(
         [
             _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42),
-            _agent("other", COPY, "failed"),
+            {**_agent("lane-ci", COPY, "failed"), "startedAt": 9e12},
         ]
     )
     for i in range(6):
@@ -2535,6 +2536,72 @@ def test_task_7141_a_wake_that_always_fails_makes_three_copies_at_most(keeper, m
     assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
     if fail == "--bg":
         assert [("--resume" in c) for c in calls if "--bg" in c][:4] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("how", ["exit 1", "another owner", "timeout", "dies"])
+@pytest.mark.parametrize("note", [True, False], ids=["note", "no note"])
+@pytest.mark.parametrize("lane", ["lane-ci", "lane-orch"])
+def test_task_7141_a_copy_that_always_fails_is_tried_three_times(
+    keeper, monkeypatch, how, note, lane
+):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    if note:
+        _start_note(home, lane, "You are the lane.")
+    (home / "lanes" / "keeper-lanes.txt").write_text(f"{lane}\n", encoding="utf-8")
+    calls: list = []
+    ids = iter(range(100))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: f"copy-{next(ids)}")
+
+    def run(argv, **kw):
+        calls.append(argv)
+        if "--fork-session" in argv:  # the copy wrote its file, and then it failed
+            _owned(home, argv[argv.index("--session-id") + 1], ("acc-a", "org-1"))
+            if how == "timeout":
+                raise subprocess.TimeoutExpired(argv, 1)
+            if how == "dies":
+                raise SystemExit(143)
+            return subprocess.CompletedProcess(argv, int(how == "exit 1"), "", "")
+        return subprocess.CompletedProcess(argv, 1, "", "")  # the fresh start fails too
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    agents = json.dumps([_agent(lane, "s-ci", "done")])
+    for i in range(12):
+        if lane == "lane-orch":
+            _orch(home, i + 1)
+        with contextlib.suppress(SystemExit):
+            mod.run_pass(agents, now=NOW + 3600 * i)
+    assert len([c for c in calls if "--fork-session" in c]) == 3
+    # No copy stays in the list, and the old session does.
+    assert [p.stem for p in (home / ".claude" / "projects").glob("*/*.jsonl")] == ["s-ci"]
+    assert any("--bg" in c for c in calls) is note
+
+
+def test_task_7141_no_copy_is_made_when_nothing_can_count_it(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    (home / "lanes" / "copies").write_text("a file, not a folder", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert ["--fork-session" in c for c in calls] == [False] and "--bg" in calls[0]
+
+
+@pytest.mark.parametrize("pid", [None, os.getpid()], ids=["no process", "live"])
+def test_task_7141_a_session_that_was_put_away_does_not_hold_its_lane(keeper, monkeypatch, pid):
+    mod, home = keeper
+    _transcript(home, "s-ci", 1200)
+    _transcript(home, "s-away", 1200)
+    mod._retire("s-away")
+    away = {**_agent("lane-ci", "s-away", "failed", pid=pid), "startedAt": 9e12}
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done"), away]), now=NOW)
+    # A live process keeps the lane, so the lane never gets a second session.
+    assert [c[3] for c in calls] == ([] if pid else ["s-ci"])
 
 
 @pytest.mark.parametrize("at", ["stop", "--bg"])
@@ -2555,7 +2622,7 @@ def test_task_7141_a_pass_that_dies_after_the_copy_is_settled_by_the_next(keeper
     old = _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)
     with pytest.raises(SystemExit):
         mod.run_pass(json.dumps([old]), now=NOW)
-    assert mod._read_copy(mod._copy_record("s-ci")) == (COPY, 1)
+    assert mod._read_copy(mod._copy_record("s-ci")) == (COPY, COPY, 1)
     monkeypatch.setattr(mod.subprocess, "run", inner)
     if at == "--bg":  # the copy lives, so the old session goes away
         both = [old, _agent("lane-ci", COPY, "working", status="busy")]

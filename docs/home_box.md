@@ -206,9 +206,10 @@ Its fence is `tests/unit/test_lane_keeper.py`.
     be able to read it.
   - `~/lanes/copies/` names each copy. When `claude agents` lists the copy, the old
     transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
-  - Each copy counts, also when the stop or the resume fails. A copy that did not
-    start goes to `~/.claude/switched-sessions/` too. After 3 copies, the lane
-    starts fresh from its start note.
+  - Each try counts before it runs, also when the copy, the stop or the resume
+    fails. After 3 tries, the keeper makes no more copies of that session.
+  - A copy that did not start goes to `~/.claude/switched-sessions/` too. The
+    keeper ignores a session of that folder that has no process.
   - A limit of the account that left does not hold the lane.
   - When the copy fails, the lane starts fresh from its start note, or from
     `~/lanes/<lane>.txt`. A lane with no note stays down, and one NOTE goes to
