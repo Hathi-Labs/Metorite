@@ -141,7 +141,7 @@ class _World:
                         and q.rule_id == params["rid"]), None)
         elif "FROM email_rule_patterns" in sql:
             many = list(self.patterns)
-        elif "SELECT name, system_type FROM email_rules" in sql:
+        elif "SELECT name, system_type, one_time FROM email_rules" in sql:
             one = SimpleNamespace(name="Newsletter", system_type=None)
         elif "SET rules_processed_at" in sql:
             self.stamped = True

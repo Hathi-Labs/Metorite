@@ -66,8 +66,8 @@ async def _build_label_rule_map(
     out: dict[str, str] = {}
     conv: dict[str, str] = {}
     for r in rules:
-        if not r.get("enabled"):
-            continue
+        if not r.get("enabled") or r.get("one_time"):
+            continue  # a one-time rule learns nothing (task 7002)
         rid = str(r.get("id"))
         ck = _conversation_rule_key(r)
         if ck:
