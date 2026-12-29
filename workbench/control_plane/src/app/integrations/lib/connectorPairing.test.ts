@@ -85,6 +85,9 @@ describe("the answers of the lookup", () => {
   it("maps the two 422 codes", () => {
     expect(lookupFailure(422, "wrong_code", null).kind).toBe("wrong");
     expect(lookupFailure(422, "wrong_code", null).text).toMatch(/check the code/i);
+    // Task 6758: a code of another server reads as wrong, so say what to check.
+    expect(lookupFailure(422, "wrong_code", null).text).toContain("it is the address of Metorite");
+    expect(approveFailure(422, { code: "wrong_code" }, null).text).toContain("it is the address of Metorite");
     expect(lookupFailure(422, "malformed_code", null).kind).toBe("malformed");
   });
   it("maps 429 and names the wait from Retry-After", () => {

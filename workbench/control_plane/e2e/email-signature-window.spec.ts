@@ -20,7 +20,7 @@ const SAVED: Row = {
 };
 
 /** Opens the window. A gate that is set holds each request of its kind. */
-async function openWindow(page: Page, row: Row, own = "") {
+async function openWindow(page: Page, row: Row, own = "", open = true) {
   const gates: Record<string, Promise<void> | undefined> = {};
   const puts: Row[] = [];
   const hold = (kind: "preview" | "put" | "upload") => {
@@ -33,6 +33,12 @@ async function openWindow(page: Page, row: Row, own = "") {
   let stored = row;
   let html = own;
   let uploadFails = false;
+  /** The share of the next uploads that is dark and that is clear. */
+  let shares = { dark_share: 0, clear_share: 0 };
+  const sent: Buffer[] = [];
+  const fixes: string[] = [];
+  let fixFails = false;
+  let storedKind = "logo";
 
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
@@ -60,7 +66,17 @@ async function openWindow(page: Page, row: Row, own = "") {
   await page.route("**/api/email/signature/images", async (r) => {
     await gates.upload;
     if (uploadFails) return json(r, { detail: "This image is too large. Use a smaller one." }, 422);
-    return json(r, { id: "i", url: "https://api.example.com/a.png", width: 300, height: 120, kind: "logo" });
+    sent.push(r.request().postDataBuffer()!);
+    const answer = { id: "i", url: `https://api.example.com/a${sent.length}.png`, width: 300, height: 120, kind: storedKind, ...shares };
+    shares = { dark_share: 0, clear_share: 0 };
+    return json(r, answer);
+  });
+  await page.route("**/api/email/signature/fix-images", async (r) => {
+    fixes.push(JSON.parse(r.request().postData()!).account_id);
+    if (fixFails) return json(r, { detail: "One image in your signature could not be saved." }, 400);
+    html = html.replace(/data:image[^"]*/g, "https://api.example.com/fixed.png");
+    return json(r, { account_id: ACCOUNT.id, signature: html, fixed: 1,
+      signature_removed: [{ kind: "link", value: "http://old.example.com" }] });
   });
   await page.route("**/api/email/signature/settings**", async (r) => {
     if (r.request().method() === "PUT") {
@@ -75,9 +91,16 @@ async function openWindow(page: Page, row: Row, own = "") {
   await page.goto("/email");
   await page.getByText("AI Settings").first().click({ timeout: 60_000 });
   await page.getByRole("button", { name: "Advanced Settings" }).click();
-  await settingsCard(page, "Email signature").click();
-  await expect(view(page)).toBeVisible({ timeout: 15_000 });
-  return { hold, puts, failUploads: () => { uploadFails = true; } };
+  if (open) {
+    await settingsCard(page, "Email signature").click();
+    await expect(view(page)).toBeVisible({ timeout: 15_000 });
+  }
+  return {
+    hold, puts, sent, fixes, failUploads: () => { uploadFails = true; },
+    failFixes: (fails: boolean) => { fixFails = fails; },
+    /** `kind` is the kind of the first upload of the same bytes. */
+    darkLogo: (kind: "logo" | "photo" = "logo") => { shares = { dark_share: 0.9, clear_share: 0.4 }; storedKind = kind; },
+  };
 }
 
 const settingsCard = (page: Page, name: string) =>
@@ -225,4 +248,118 @@ test("an upload that fails with no picture row on screen shows its error", async
   answer();
   await expect(page.getByRole("alert").filter({ hasText: "This image is too large. Use a smaller one." })).toBeVisible();
   await expect(button(page, "Save")).toBeEnabled();
+});
+
+// ── SG-3c: the dark logo and the picture inside an old signature ────────────
+
+/** 60 x 24, a dark box on a clear background. */
+const DARK_LOGO = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAADwAAAAYCAYAAACmwZ5SAAAANElEQVR42u3PQQ0AAAjEMCycf7HggR+kSyagVZJelqQvDwwMDAwMDAwMDAwMDAy8AUs60QDPGJYuxflk+QAAAABJRU5ErkJggg==", "base64");
+const EMBEDDED = '<p>Ravi Kumar</p><img src="data:image/png;base64,AAAA">';
+const pickLogo = (page: Page) => page.locator('[data-signature-picture="logo"] input[type="file"]')
+  .setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: DARK_LOGO });
+const darkWarning = (page: Page) => page.locator("[data-signature-dark-logo]");
+const embedded = (page: Page) => page.locator("[data-signature-embedded]");
+
+test("a dark logo gets a warning, and the button puts it on white", async ({ page }) => {
+  const { darkLogo, sent, puts } = await openWindow(page, NO_ROW);
+  await layout(page, "classic").click();
+  darkLogo();
+  await pickLogo(page);
+  await expect(darkWarning(page)).toContainText("It can disappear in a dark mail app.");
+  await button(page, "Add a white background").click();
+  await expect(darkWarning(page)).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  const start = sent[1].indexOf(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const pixels = await page.evaluate(async (data) => {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const picture = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const canvas = document.createElement("canvas");
+    [canvas.width, canvas.height] = [picture.width, picture.height];
+    const draw = canvas.getContext("2d")!;
+    draw.drawImage(picture, 0, 0);
+    return [[picture.width, picture.height], ...[[0, 0], [30, 12]].map(([x, y]) => [...draw.getImageData(x, y, 1, 1).data])];
+  }, sent[1].subarray(start).toString("base64"));
+  expect(pixels).toEqual([[60, 24], [255, 255, 255, 255], [17, 17, 17, 255]]);
+  await button(page, "Save").click();
+  await expect(view(page)).toHaveCount(0);
+  expect(puts[0].fields.logo).toEqual({ url: "https://api.example.com/a2.png", width: 300, height: 120 });
+});
+
+test("the warning goes with the logo, and a failed white keeps it", async ({ page }) => {
+  const { darkLogo, failUploads } = await openWindow(page, NO_ROW);
+  await layout(page, "classic").click();
+  darkLogo();
+  await pickLogo(page);
+  await expect(darkWarning(page)).toBeVisible();
+  failUploads();
+  await button(page, "Add a white background").click();
+  await expect(page.getByRole("alert").filter({ hasText: "This image is too large." })).toBeVisible();
+  await expect(darkWarning(page)).toBeVisible();
+  await button(page, "Remove").click();
+  await expect(darkWarning(page)).toHaveCount(0);
+  await expect(page.getByText("This image is too large.")).toHaveCount(0);
+});
+
+test("the row of the upload decides the warning, and Remove clears only its own error", async ({ page }) => {
+  const { darkLogo, failUploads, hold } = await openWindow(page, NO_ROW);
+  const pickPhoto = () => page.locator('[data-signature-picture="photo"] input[type="file"]')
+    .setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: DARK_LOGO });
+  await layout(page, "classic").click();
+  darkLogo("photo");
+  await pickLogo(page);
+  await expect(darkWarning(page)).toBeVisible();
+  await button(page, "Change layout").click();
+  await layout(page, "photo").click();
+  darkLogo("logo");
+  await pickPhoto();
+  await expect(button(page, "Change the photo")).toBeEnabled();
+  await expect(darkWarning(page)).toHaveCount(0);
+  const answer = hold("upload");
+  failUploads();
+  await pickPhoto();
+  await button(page, "Change layout").click();
+  await layout(page, "classic").click();
+  answer();
+  const error = page.getByRole("alert").filter({ hasText: "Your photo did not upload." });
+  await expect(error).toBeVisible();
+  await button(page, "Remove").click();
+  await expect(button(page, "Add a logo")).toBeVisible();
+  await expect(error).toBeVisible();
+});
+
+test("Fix it repairs an old signature on the settings row", async ({ page }) => {
+  const { fixes, failFixes } = await openWindow(page, NO_ROW, EMBEDDED, false);
+  await expect(embedded(page)).toContainText("One image in your signature may not show in Gmail.");
+  failFixes(true);
+  await button(page, "Fix it").click();
+  await expect(embedded(page).getByRole("alert")).toHaveText("One image in your signature could not be saved.");
+  failFixes(false);
+  await button(page, "Fix it").click();
+  await expect(page.locator("[data-signature-fixed]")).toContainText("We removed 1 item that does not use https: http://old.example.com");
+  await expect(embedded(page)).toHaveCount(0);
+  expect(fixes).toEqual([ACCOUNT.id, ACCOUNT.id]);
+});
+
+test("a mailbox that uses a layout gets no warning about its old signature", async ({ page }) => {
+  const read = page.waitForResponse(/\/signature\/settings/);
+  await openWindow(page, SAVED, EMBEDDED, false);
+  await read;
+  await expect(embedded(page)).toHaveCount(0);
+});
+
+test("a window that opens during a save waits for it", async ({ page }) => {
+  const { hold, puts } = await openWindow(page, SAVED);
+  await edit(page).click();
+  await title(page).fill("Director");
+  const answer = hold("put");
+  await button(page, "Save").click();
+  await expect.poll(() => puts.length).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(view(page)).toHaveCount(0);
+  await settingsCard(page, "Email signature").click();
+  await expect(page.getByText("Loading your signature…")).toBeVisible();
+  answer();
+  await on(page, "saved");
+  await edit(page).click();
+  await expect(title(page)).toHaveValue("Director");
 });

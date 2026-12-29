@@ -54,6 +54,7 @@ __all__ = [
     "TokenUsage",
     "UnpricedModel",
     "balance_of",
+    "credit_notice",
     "decide_build_cap",
     "decide_member_cap",
     "decide_run_ceiling",
@@ -910,3 +911,26 @@ def sandbox_hold_credits(card: TierRate, budget_s: int) -> Decimal:
     past what the balance could cover, so the hold is the worst case.
     """
     return sandbox_step_credits(card, int(budget_s) + SANDBOX_RECORD_SLACK_S)
+
+
+# ── The warning before zero (task 7139) ─────────────────────────────────────
+
+#: A balance under this is low. It is one tenth of the free starter credits.
+LOW_BALANCE_CREDITS = Decimal(500)
+
+#: A balance that lasts fewer days than this is low, however large it is.
+LOW_BALANCE_DAYS = 3
+
+#: The days of use that the rate comes from.
+NOTICE_BURN_DAYS = 7
+
+
+def credit_notice(balance: Decimal, recent_burn: Decimal) -> str | None:
+    """``out``, ``low`` or None. The ONE rule for the customer and for staff.
+
+    *recent_burn* is the credits billed in the last :data:`NOTICE_BURN_DAYS`.
+    """
+    if balance <= 0:
+        return "out"
+    needed = recent_burn / NOTICE_BURN_DAYS * LOW_BALANCE_DAYS
+    return "low" if balance < max(LOW_BALANCE_CREDITS, needed) else None

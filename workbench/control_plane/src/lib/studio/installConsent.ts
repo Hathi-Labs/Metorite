@@ -38,8 +38,18 @@ export interface ConsentAnswer {
 export type ConsentRead =
   | { kind: "ok"; answer: ConsentAnswer }
   /** The member may not install, the switch is off, or the app has no live version. Draw nothing. */
-  | { kind: "hidden" }
+  | { kind: "hidden"; why: Refusal }
   | { kind: "error"; message: string };
+
+/** A refusal of the gateway, for a screen that says what helps (SHARE-3a-2b). `message` is the sentence of the server. */
+export interface Refusal {
+  status: number;
+  code: string | null;
+  message: string | null;
+  /** A version that waits for an approval, and the state of its review. */
+  version: number | null;
+  review: string | null;
+}
 
 export type InstallResult =
   | { kind: "installed"; created: boolean; version: number | null }
@@ -50,7 +60,7 @@ export type InstallResult =
    * a new version went live after the read. In both, the flow reads the terms again.
    */
   | { kind: "changed"; message: string }
-  | { kind: "error"; status: number; message: string };
+  | { kind: "error"; status: number; message: string; why?: Refusal };
 
 export const READ_FAILED_LINE = "The install terms did not load. Try again.";
 export const INSTALL_FAILED_LINE = "The install did not work. Try again.";
@@ -126,6 +136,14 @@ function sentenceOf(body: unknown): string | null {
 const codeOf = (body: unknown): string | null =>
   isObject(body) && isObject(body.detail) ? text(body.detail.code) : null;
 
+function refusalOf(status: number, body: unknown): Refusal {
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+  return {
+    status, code: codeOf(body), message: sentenceOf(body),
+    version: typeof detail.version === "number" ? detail.version : null, review: text(detail.review_status),
+  };
+}
+
 const consentUrl = (pkg: string, scope: string): string =>
   `/api/studio/packages/${encodeURIComponent(pkg)}/install/consent?scope=${encodeURIComponent(scope)}`;
 
@@ -136,8 +154,8 @@ const consentUrl = (pkg: string, scope: string): string =>
 export async function getConsent(pkg: string, scope: string, fetchImpl: typeof fetch = fetch): Promise<ConsentRead> {
   try {
     const res = await fetchImpl(consentUrl(pkg, scope));
-    if (res.status === 403 || res.status === 404 || res.status === 409) return { kind: "hidden" };
     const body = await res.json().catch(() => null);
+    if (res.status === 403 || res.status === 404 || res.status === 409) return { kind: "hidden", why: refusalOf(res.status, body) };
     if (!res.ok) return { kind: "error", message: sentenceOf(body) ?? READ_FAILED_LINE };
     const answer = parseConsent(body);
     return answer ? { kind: "ok", answer } : { kind: "error", message: READ_FAILED_LINE };
@@ -186,7 +204,7 @@ export async function installPackage(
     if (res.status === 409 && RE_READ_CODES.has(codeOf(body) ?? "")) {
       return { kind: "changed", message: sentenceOf(body) ?? CHANGED_LINE };
     }
-    return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE };
+    return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE, why: refusalOf(res.status, body) };
   } catch {
     return { kind: "error", status: 0, message: OFFLINE_LINE };
   }
@@ -340,8 +358,9 @@ export const INITIAL_VIEW: InstallView = {
 };
 
 export interface InstallFlow {
-  load: () => Promise<void>;
-  install: () => Promise<void>;
+  load: () => Promise<ConsentRead>;
+  /** The answer of the gateway, or null when the press sent nothing. */
+  install: () => Promise<InstallResult | null>;
   /** The page left. No call sets a state after this. */
   dispose: () => void;
   view: () => InstallView;
@@ -377,10 +396,11 @@ export function createInstallFlow(
     async load() {
       const read = await getConsent(pkg, scope, fetchImpl);
       apply(read);
+      return read;
     },
     async install() {
       const shown = view.answer;
-      if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return;
+      if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return null;
       set({ busy: true, problem: null, changed: false, result: null });
       const out = await installPackage(pkg, scope, shown, fetchImpl);
       if (out.kind === "changed") {
@@ -401,6 +421,7 @@ export function createInstallFlow(
         const read = await getConsent(pkg, scope, fetchImpl);
         apply(read, { busy: false, result: { kind: "installed", version: out.version } });
       }
+      return out;
     },
   };
 }
