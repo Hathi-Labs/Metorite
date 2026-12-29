@@ -29,6 +29,7 @@ import httpx
 import pytest
 
 pytest.importorskip("fastapi")
+from customer_console import operator_breakglass
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -367,6 +368,23 @@ def test_a_key_of_another_class_is_not_a_guess(client, eng, clock):
 # ── The lock of the state. The hook runs the second call INSIDE the first ──
 
 
+@pytest.mark.parametrize("env", ["live", "depl", "disc"])
+def test_a_guess_counts_when_the_shared_key_has_that_start(client, eng, clock, monkeypatch, env):
+    """Task 7021. A person can set the shared key to any value."""
+    def shaped(scheme: str, letter: str) -> dict[str, str]:
+        return _auth("_".join(["cc", scheme, "0" * 12, letter * 20]))
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN",
+                       shaped(env, "k")["Authorization"].removeprefix("Bearer "))
+    codes = [client.get("/orgs", headers=shaped(env, "s")).status_code for _ in range(8)]
+    assert codes == [401] * 5 + [429] * 3
+    assert len(_rows(eng, LIMITED)) == 1
+    assert client.get("/orgs", headers=shaped(env, "k")).status_code == 200
+    # The key of a third class is still an error of a box, and no guess.
+    other = "disc" if env != "disc" else "live"
+    assert client.get("/orgs", headers=shaped(other, "s")).status_code == 401
+
+
 def _second_call(run, into: list):
     """A hook that starts *run* on a thread, one time, and lets it try.
 
@@ -543,10 +561,10 @@ def rescue(client):
 
     client.headers.update(KEY)
 
-    def run(*argv: str, typed: str) -> tuple[int, str, str]:
+    def run(*argv: str, typed: str, reason: str = "Google is down") -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = operator_rescue.main(
-            [*argv, "--reason", "Google is down"],
+            [*argv, "--reason", reason],
             client=client, ask=lambda _q: typed, out=out, err=err,
         )
         return code, out.getvalue(), err.getvalue()
@@ -629,7 +647,7 @@ def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
     assert code == 2 and "no live key" in err
 
 
-@pytest.mark.parametrize("fault", ["500", "timeout"])
+@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list", "a bad row", "a bad type"])
 @pytest.mark.parametrize("command", ["add", "promote", "reactivate"])
 def test_an_accepted_write_with_no_read_back_is_not_refused(
     rescue, client, eng, monkeypatch, command, fault
@@ -647,6 +665,12 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
         if method == "GET" and wrote:
             if fault == "timeout":
                 raise httpx.ReadTimeout("slow")
+            if fault != "500":  # a 200 that the Console did not write (task 7021)
+                return httpx.Response(200, text={
+                    "a page": "<html>wait</html>", "a list": "[]", "no list": "{}",
+                    "a bad row": '{"operators": [{}]}',
+                    "a bad type": '{"operators": [{"id": "1", "email": 5, "role": "admin",'
+                                  ' "status": "active"}]}'}[fault])
             return httpx.Response(500, text="boom")
         answer = real(method, path, **kw)
         if method != "GET":
@@ -661,6 +685,54 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
     # The line for the task is there, with the address and the reason.
     assert f"{command}: {email}" in out and "Google is down" in out
     assert _state(eng, email) == ("admin", "active")
+
+
+def test_a_read_that_nobody_can_read_before_the_write_is_refused(rescue, client, eng, monkeypatch):
+    """Task 7021. No write was sent, so the script says "refused" and exits 2."""
+    email, _ = _person(eng, "viewer")
+    real, sent = client.request, []
+
+    def request(method, path, **kw):
+        sent.append(method)
+        if method == "GET":
+            return httpx.Response(200, text="<html>wait</html>")
+        return real(method, path, **kw)
+
+    monkeypatch.setattr(client, "request", request)
+    code, out, err = rescue("promote", "--email", email, "--role", "admin", typed=email)
+    assert code == 2 and err.startswith("refused:") and "accepted" not in out
+    assert "PATCH" not in sent and _state(eng, email) == ("viewer", "active")
+
+
+@pytest.mark.parametrize("command", ["add", "promote", "reactivate", "suspend", "revoke-key"])
+def test_a_write_with_an_answer_that_nobody_can_read_is_not_refused(
+    rescue, client, eng, monkeypatch, command
+):
+    """Task 7021. A proxy can answer 200 with a page after the write landed."""
+    slug = _org(eng)
+    if command == "add":
+        argv, typed = ("--email", "new@fracktal.in", "--role", "admin"), "new@fracktal.in"
+    elif command in ("promote", "reactivate"):
+        status = "active" if command == "promote" else "deactivated"
+        typed = _person(eng, "viewer", status=status)[0]
+        argv = ("--email", typed, *(("--role", "admin") if command == "promote" else ()))
+    elif command == "suspend":
+        argv, typed = ("--org", slug), slug
+    else:
+        made = client.post("/keys", headers=KEY, json={"org_slug": slug, "label": "t"}).json()
+        typed = made["prefix"]
+        argv = ("--org", slug, "--prefix", typed)
+    real = client.request
+
+    def request(method, path, **kw):
+        answer = real(method, path, **kw)
+        return answer if method == "GET" else httpx.Response(200, text="<html>wait</html>")
+
+    monkeypatch.setattr(client, "request", request)
+    code, out, err = rescue(command, *argv, typed=typed)
+    assert code == 3 and "refused:" not in err and "done:" not in out
+    target = f"the customer {slug}" if "--org" in argv else typed
+    assert f"{command}: {target}, accepted and not read back. Reason: Google is down" in out
 
 
 def test_the_script_refuses_before_any_write(rescue, eng):
@@ -695,6 +767,19 @@ def test_the_script_takes_an_exact_prefix_and_repeats_nothing_else(rescue, eng, 
     assert _rows(eng, "key.revoke") == []
 
 
+def test_the_script_prints_no_key_that_a_person_typed(rescue, eng):
+    """Task 7040. A person copies these lines to the task."""
+    key = f"cc_live_{'0a' * 6}_{'Ab-_' * 10}Cd9"
+    slug = _org(eng)
+    code, out, err = rescue("suspend", "--org", slug, typed=slug, reason=f"Found {key} in chat")
+    assert code == 0, err
+    assert f"suspend: {slug} went from active to suspended. Reason: Found [key] in chat" in out
+    # The Console quotes the customer back in its 404.
+    code, said, err = rescue("suspend", "--org", key, typed=key, reason="x")
+    assert code == 2 and "no organization '[key]'" in err
+    assert "Ab-_Ab-_" not in out + said + err
+
+
 def test_the_script_needs_the_key_from_the_environment(monkeypatch, capsys):
     from customer_console import operator_rescue
 
@@ -715,6 +800,73 @@ def test_the_script_needs_the_key_from_the_environment(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         operator_rescue.main([*argv, "--token", "x"])
     capsys.readouterr()
+
+
+# ── The words of a fault in the log ────────────────────────────────────────
+
+
+class _Diag:
+    def __init__(self, table=None, constraint=None, message=None):
+        self.table_name, self.constraint_name, self.message_primary = table, constraint, message
+
+
+def _fault(name: str, state: str | None = None, text: str = "", **diag):
+    orig = type(name, (Exception,), {"sqlstate": state, "diag": _Diag(**diag)})(text)
+    return type("DBAPIError", (Exception,), {"orig": orig})("SQL and a@staff.example")
+
+
+@pytest.mark.parametrize(("fault", "words"), [
+    (_fault("UndefinedTable", "42P01", message='relation "control_audit" does not exist'),
+     "UndefinedTable sqlstate=42P01 table=control_audit"),
+    (_fault("InsufficientPrivilege", "42501", message="permission denied for table control_audit"),
+     "InsufficientPrivilege sqlstate=42501 table=control_audit"),
+    (_fault("UniqueViolation", "23505", table="operator", constraint="operator_email_key",
+            message='duplicate key: Key (email)=(a@staff.example) already exists'),
+     "UniqueViolation sqlstate=23505 table=operator constraint=operator_email_key"),
+    # A text of another shape gives no name, also when it holds an address.
+    (_fault("UndefinedTable", "42P01", message='relation "a@staff.example" does not exist'),
+     "UndefinedTable sqlstate=42P01"),
+    (_fault("InvalidText", "22P02", message='bad value: relation "word" does not exist'),
+     "InvalidText sqlstate=22P02"),
+    (_fault("OperationalError", text='connection to "10.0.0.1" failed: Connection refused'),
+     "OperationalError connection=refused"),
+    (_fault("OperationalError", text='password authentication failed for user "cc"'),
+     "OperationalError connection=auth"),
+    (_fault("ConnectionTimeout", text="connection timeout expired"),
+     "ConnectionTimeout connection=timeout"),
+    (_fault("OperationalError", text="another text"), "OperationalError"),
+    (ValueError("a@staff.example refused"), "ValueError"),
+])
+def test_the_words_of_a_fault_hold_names_and_no_value(fault, words) -> None:
+    assert operator_breakglass.fault_words(fault) == words
+
+
+def test_the_words_of_a_true_connection_fault() -> None:
+    """The texts of the driver, and not of this test. No server is on port 1."""
+    from sqlalchemy.engine import make_url
+
+    closed = make_url(_URL).set(host="127.0.0.1", port=1)
+    wrong = make_url(_URL).set(password="not-the-password", username="nobody_here")
+    for url, word in ((closed, "refused"), (wrong, "auth")):
+        engine = create_engine(url)
+        with pytest.raises(Exception) as hit:
+            engine.connect()
+        assert operator_breakglass.fault_words(hit.value) == f"OperationalError connection={word}"
+
+
+def test_a_failed_record_names_the_table_and_no_person(client, eng, caplog) -> None:
+    """Not dark: the records of the shared key use this line too."""
+    with eng.begin() as conn:
+        conn.execute(text("ALTER TABLE control_audit RENAME TO control_audit_away"))
+    try:
+        assert client.get("/operators", headers=KEY).status_code == 200
+    finally:
+        with eng.begin() as conn:
+            conn.execute(text("ALTER TABLE control_audit_away RENAME TO control_audit"))
+    [line] = [r.getMessage() for r in caplog.records if "record_failed" in r.getMessage()]
+    assert line == ("operator.record_failed operator.breakglass UndefinedTable sqlstate=42P01 "
+                    "table=control_audit")
+    assert "@" not in caplog.text and "INSERT" not in caplog.text
 
 
 # ── The R8 gate cannot silently disarm ─────────────────────────────────────

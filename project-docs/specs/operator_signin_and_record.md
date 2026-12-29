@@ -413,6 +413,23 @@ The deployment-key tool wrote nothing (M13). OPC-ID-4b adds the record.
 prefix and the label. The fence of OPC-ID-4a fails on a record that holds a
 field named `key`, `secret` or `token`.
 
+**A person can also paste a key into a free field.** Task 7040 closed these
+paths with two masks:
+
+- `write_audit` removes a whole key from each field of each record. A field with
+  typed words loses the secret half alone too: a reason, a label, a note, a
+  reference, a name, a description and the sentence of a refusal. Any other
+  field keeps text of that shape, because a long model name looks the same. An
+  address field is one of them.
+- A door masks the words itself when another table keeps them, or when it cuts
+  them. Elevation and the seat count do it.
+- In a typed field, each run of 43 characters or more with small and capital
+  letters becomes `[key]`. So a link to a Google document loses its id, and a
+  long model name in the sentence of a refusal goes too.
+- The answer to the caller keeps the typed text, and a 422 does too. Only the
+  person who typed the text reads it. One exception: a refusal that cuts the
+  typed text masks it before the cut, so its answer shows `[key]`.
+
 ### 4.3 The door of the gateway
 
 The door has 9 acts (`gw/routes/operator.py:219-222`). Seven change the
@@ -510,7 +527,9 @@ path. This plan makes it loud, and then takes it out of daily use.
    not count, because a wrong setting is not a guess.
 7. The console app limits a wrong staff secret in the same way, and writes a
    log line. It has no database, and OPC-ID-8 removes the staff secret.
-   OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not.
+   OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not. A wrong
+   secret in the staff cookie writes a line too: the 1st, the 10th, the 100th
+   and so on in a minute, with the number.
 
 ### 5.3 The gate before step 3 and step 4
 
@@ -684,7 +703,8 @@ own rows (§4.2).
     a real database. A row with no old value records its named field, and its
     case reads that field. §4.2 lists the eight rows.
 23. A price record holds the old price and the new price as numbers.
-24. No record holds a field named `key`, `secret` or `token`.
+24. No record holds a field named `key`, `secret` or `token`. No record holds a
+    whole key that a person typed in another field (task 7040).
 25. A suspend, a resume, a cancel and a mark-deleted with a blank reason or no
     reason answer 400. The request field stays optional, so the answer is not 422.
 26. The apply of a seat tier change holds `detail.asked_by`.

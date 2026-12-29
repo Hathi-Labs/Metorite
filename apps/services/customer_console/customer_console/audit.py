@@ -28,6 +28,8 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console.keys import without_keys, without_whole_keys
+
 __all__ = [
     "ADDRESS_REMOVED",
     "SECRET_FIELDS",
@@ -75,7 +77,15 @@ TARGET_KINDS: frozenset[str] = frozenset({
 #: The field names that no record may hold, at any depth (done-when 24).
 #: ``key_prefix`` and ``token_changed`` are other names, and they stay legal.
 SECRET_FIELDS: frozenset[str] = frozenset({
-    "key", "key_hash", "secret", "secret_enc", "token",
+    "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
+})
+
+#: The field names that hold words a person typed. There the secret half of a key
+#: goes too, and not only a whole key. Any other field can hold a long model name,
+#: and such a name has the shape of a secret half.
+_TYPED_FIELDS: frozenset[str] = frozenset({
+    "description", "form", "form_id", "label", "name", "note", "path", "previous_name",
+    "reason", "reference", "why",
 })
 
 #: A btree refuses an entry over about 2,700 bytes, and the INSERT would fail.
@@ -150,6 +160,26 @@ def storable(value: str) -> str:
     return _NOT_STORABLE.sub("\ufffd", value)
 
 
+def _without_keys_of_ours(value: Any, *, field: str | None = None) -> Any:
+    """*value* with no API key of ours, at any depth (task 7040).
+
+    ⚠️ It reads each string BEFORE ``json.dumps``. In the JSON text a letter can
+    be an escape such as ``\\u00cc``, and a cut through it breaks the row.
+    """
+    if isinstance(value, str):
+        return without_keys(value) if field in _TYPED_FIELDS else without_whole_keys(value)
+    if isinstance(value, Mapping):
+        return {
+            # A map inside a typed field is typed too.
+            without_whole_keys(k) if isinstance(k, str) else k:
+                _without_keys_of_ours(v, field=field if field in _TYPED_FIELDS else k)
+            for k, v in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_without_keys_of_ours(v, field=field) for v in value]
+    return value
+
+
 def _refuse_secret_fields(value: Any) -> None:
     if isinstance(value, Mapping):
         if found := SECRET_FIELDS & set(value):
@@ -221,10 +251,18 @@ def write_audit(
 ) -> None:
     """Write one row, in the transaction of the caller.
 
-    Raises ``ValueError`` for an operator act that names no target. ⚠️ Some
+    Raises ``ValueError`` for a detail with a field of :data:`SECRET_FIELDS`, at
+    any depth, and for an operator act that names no target. ⚠️ Some
     callers swallow each error, so there the row would go missing with no
     refusal. The source fence is what covers those calls.
+
+    ⚠️ No field of *detail* and no *target_id* keeps a whole key of ours (task
+    7040). A field of :data:`_TYPED_FIELDS` loses the secret half alone too. A
+    door that writes the same words to another table masks them itself, with
+    ``keys.without_keys``. So does a door that CUTS them, because a cut secret
+    has no shape.
     """
+    _refuse_secret_fields(detail)
     if actor.kind in _OPERATOR_KINDS and not target_kind:
         raise ValueError(f"the record of {action!r} by {actor.kind} names no target_kind")
     conn.execute(
@@ -240,7 +278,11 @@ def write_audit(
             "kind": actor.kind,
             "action": action,
             "target_kind": target_kind,
-            "target_id": None if target_id is None else str(target_id)[:_TARGET_ID_MAX],
-            "detail": json.dumps(dict(detail)),
+            # Mask first and cut second: half a key can miss the shape.
+            "target_id": (
+                None if target_id is None
+                else without_whole_keys(str(target_id))[:_TARGET_ID_MAX]
+            ),
+            "detail": json.dumps(_without_keys_of_ours(detail)),
         },
     )
