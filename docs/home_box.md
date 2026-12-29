@@ -960,8 +960,7 @@ in its row. The open decisions are for the owner and metorite-78:
 | Unit (user `dev`) | What it runs |
 |---|---|
 | `metorite-rc.service` | `claude remote-control --name metorite-home --spawn worktree`, through the wrapper `~/.local/bin/metorite-rc`. It lets the owner open a box session from the Claude app. |
-| `cloudcli.service` | The CloudCLI web UI on `127.0.0.1:3456`. Tailscale Serve on the Windows host publishes it on the tailnet. |
-| `claude-account-switcher.service` | The account Hub (§5). |
+| `claude-hub.service` | The Hub on `127.0.0.1:4777`: the web UI and the accounts (§5) in one service. Tailscale Serve publishes it on the tailnet. It replaced `cloudcli` and `claude-account-switcher` on 2026-12-29 (task 7141). Both old units are disabled. |
 
 A session that the owner opens through Remote Control runs as `dev` in
 `~/Metorite`. It does not end by itself. Archive it in the Claude app when it
@@ -1169,4 +1168,4 @@ then ran 10 to 50 times slower than on GitHub.
 | `~/.local/lib/metorite/` | The installed copies of `lane_keeper.py` and `nightly_release.sh`. |
 | `~/.local/bin/` | `metorite-rc`, `hub-add-accounts`, `metorite-dev-toolchain`, `metorite-dev-verify`. |
 | `~/.claude/settings.json` | Allows the project MCP servers `metorite`, `supabase` and `codegraph`. |
-| User units of `dev` | `metorite-rc`, `cloudcli`, `claude-account-switcher`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-close-6379`. |
+| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-close-6379`. |
