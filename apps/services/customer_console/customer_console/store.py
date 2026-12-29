@@ -5834,8 +5834,8 @@ def acts_visible_sql(row: str, held_by: str | None) -> str:
     Each other row is hidden, also an own act on a customer outside the scope.
 
     ⚠️ The own refused row is shown only with the mark ``no_name_read``
-    (``main._refused_customer``). With no mark the person typed a name. The row of a
-    real customer is hidden, so a row for a free name would say which names are real.
+    (``main._refused_customer``). With no mark the person typed a name, and the row is
+    hidden for a real name and for a free name alike.
     """
     if held_by is None:
         return "TRUE"

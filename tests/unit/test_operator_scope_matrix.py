@@ -348,8 +348,8 @@ def _reads_past_the_scope(fn: ast.AST) -> list[str]:
 
 
 def test_each_read_of_a_list_keeps_to_the_customers_of_the_person():
-    """🔴 `GET /activity/last` came from another branch with the class LIST and no filter.
-    The class alone lets the person in, so a list with no filter shows each customer."""
+    """🔴 Each route of the class LIST, also one that a merge brings, gives ``held_by`` to
+    each read. The guard lets the person in, so the filter is the control."""
     lists = {k for k in _ROUTES if operator_roles.scope_class(*k) == "list"}
     assert set(UNFILTERED_LISTS) <= lists
     found = {k: _reads_past_the_scope(_FUNCTIONS[_ROUTES[k].endpoint.__name__])

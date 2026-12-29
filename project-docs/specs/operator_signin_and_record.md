@@ -1195,14 +1195,14 @@ A screen that hides a customer is not a control. The server does each check.
   column of the link table, and the filter is then true for each row.
 - A new list of acts uses `store.acts_visible_sql`, which holds the rule of Activity.
 
-**A refused row gets its customer, and a prober does not read it.** While the flag is
+**A refused row gets its customer, and only a person who holds that customer reads it.** While the flag is
 `enforce`, the writer sets the customer that `main._find_org` found for the act, also a
 customer outside the scope. Activity shows that row only to a person whose scope holds
 the customer. In `off` and in `report` the row names no customer, as before.
 
 🔴 **The writer never reads the body.** It takes the customer from a box of the request
-(`main._refused_customer`). A read of the body told the prober which names are real.
-It also lost a record, and it held a connection while the client was slow.
+(`main._refused_customer`). So the row is the same for a real name and a free name.
+No record is lost, and no connection waits for a slow client.
 
 **Signs that Postgres cannot hold.** `audit.storable` is the one rule for a NUL and for
 half of a surrogate pair. The record keeps a replacement mark in the path and in `why`.
