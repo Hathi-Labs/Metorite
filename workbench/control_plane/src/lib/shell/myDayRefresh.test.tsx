@@ -78,6 +78,12 @@ describe("My Day under NEXT_PUBLIC_MY_DAY_REFRESH alone", () => {
     expect(html).toContain("data-design-refresh");
   }, 60_000);
 
+  it("draws the calm Today card in the cards layout too, with the feed off", async () => {
+    const html = await draw({ NEXT_PUBLIC_MY_DAY_REFRESH: "1", NEXT_PUBLIC_MY_DAY_FEED: "" });
+    expect(html).not.toContain("data-feed-group");
+    expect(html).toContain("data-today-empty");
+  }, 60_000);
+
   it("keeps the old header with both flags off", async () => {
     const html = await draw({});
     expect(html).not.toContain("my-day-hero");

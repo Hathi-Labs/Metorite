@@ -109,5 +109,8 @@ describe("the My Day refresh flag (task 7137)", () => {
     }
     // The one Metorite picture is a pale sky: dark mode draws the plain card.
     expect(css).toContain("html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero-picture {\n  display: none;");
+    // Light mode keeps the picture, so the one-column band is for dark mode only.
+    expect(css).toContain("html:not([data-refresh]):not(.light) div[data-design-refresh] .rf-hero {\n  grid-template-columns: minmax(0, 1fr);");
+    expect(css).not.toContain("html:not([data-refresh]) div[data-design-refresh] .rf-hero");
   });
 });

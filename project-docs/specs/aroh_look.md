@@ -335,7 +335,8 @@ Metorite.
   must be exactly 1.
 - **It turns on only My Day.** The shell, chat, onboarding and the theme
   default do not change. `MY_DAY_REFRESH` in `designRefresh.ts` holds the rule.
-  `NEXT_PUBLIC_DESIGN_REFRESH=1` also turns it on, so Aroh does not change.
+  `NEXT_PUBLIC_DESIGN_REFRESH=1` also turns it on, so Aroh keeps its layout. Only
+  the two narrow rules below change Aroh.
 - **The colours are the Metorite tokens.** `globals.css` gives the page root
   the palette when `<html>` has no `data-refresh`.
 - **The picture.** Light mode draws the Metorite onboarding picture. Dark mode

@@ -37,7 +37,7 @@ describe("the narrow feed row", () => {
 
   it("puts the acts under the title, shown and wrapped", () => {
     const acts = block(`${ROW} > div:has(> [data-feed-act])`, narrow);
-    for (const line of ["order: 1;", "flex-basis: 100%;", "flex-wrap: wrap;", "width: auto;", "opacity: 1;", "pointer-events: auto;"]) {
+    for (const line of ["order: 1;", "flex-basis: 100%;", "flex-wrap: wrap;", "width: auto;", "margin-left: 0;", "padding-left: 2.875rem;", "overflow: visible;", "opacity: 1;", "pointer-events: auto;"]) {
       expect(acts, line).toContain(line);
     }
     expect(block(`${ROW} > span:has(> [data-feed-menu])`, narrow)).toContain("opacity: 1;");
@@ -48,6 +48,7 @@ describe("the narrow feed row", () => {
     const title = block(`${ROW} h2 > :first-child`, narrow);
     expect(title).toContain("-webkit-line-clamp: 2;");
     expect(title).toContain("white-space: normal;");
+    expect(title).toContain("overflow-wrap: anywhere;");
   });
 
   it("moves the time to the source line, so it takes no width from the title", () => {
