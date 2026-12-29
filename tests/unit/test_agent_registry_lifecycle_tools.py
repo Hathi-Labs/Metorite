@@ -278,7 +278,8 @@ def test_the_three_rows_are_covered() -> None:
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
     # PAR-10b-2b (task 4835) and MCAP-4 (task 4491) took the ceiling on from 6 to 1.
-    assert cp.DEBT_CEILING["agents"] == 1
+    # MCAP-6b (task 7142) added the "Not in use" write (1 to 2). Task 7143 pays it.
+    assert cp.DEBT_CEILING["agents"] == 2
     assert 4834 in cp.WAVES["P-6"][2]
 
 

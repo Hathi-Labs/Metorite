@@ -990,17 +990,21 @@ def test_the_owner_builds_the_seventeen_tools() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
 
 
+#: MCAP-6b (task 7142). "Not in use" of a machine on the Agents map. Task 7143 pays it with a chat tool.
+IN_USE = "POST /api/agent-machines/in-use"
+
+
 def test_the_rows_of_the_agent_registry_have_their_decision() -> None:
     """The 19 rows are COVERED by these tools. The approve and reject row stays
     DEBT for good (task 4835), the diff read is an ``operator-ui`` exemption,
-    MCAP-4 (task 4491) paid the machine list, and the ceiling equals the debt rows.
+    MCAP-4 (task 4491) paid the machine list, MCAP-6b added :data:`IN_USE`, and the ceiling equals the debt rows.
     Mutation: leave a row in DEBT, or keep the old ceiling -> red."""
     for row in ROWS:
         assert cp.COVERED.get(row) in NAMES, row
         assert row not in cp.DEBT and row not in cp.EXEMPT, row
     assert sorted(k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "agents") == \
-        sorted(WRITES)
-    assert cp.DEBT_CEILING["agents"] == len(WRITES) == 1
+        sorted([*WRITES, IN_USE])
+    assert cp.DEBT_CEILING["agents"] == len(WRITES) + 1 == 2
     for row in OPERATOR_UI:
         assert row not in cp.DEBT and row not in cp.COVERED and row in cp.EXEMPT, row
     assert "Paid by task 3970" in (REPO / "packages/acb_skills/acb_skills/chat_parity.py"
