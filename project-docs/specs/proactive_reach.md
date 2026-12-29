@@ -76,7 +76,7 @@ and the scale plan for all of them.
    Useful, Not for WhatsApp, and Mute. The answer becomes a correction that
    the next judgment reads. The member sets three things at most: the channel,
    the cap and the brief time. For WhatsApp nudges, §20.4 widens the settings and
-   §20.8 widens the buttons.
+   §20.8 replaces the buttons.
 
 ---
 
@@ -493,7 +493,7 @@ messages too. The chat replies of the bot use the same free tier.
 |---|---|---|---|
 | `metorite_daily_brief` | The brief, window closed, in the first 3 hours of the day | Hi {{1}}, your Metorite brief for {{2}} is ready. {{3}} items need you today, starting with: {{4}}. Tap below to see the full brief. | Show my brief |
 | `metorite_needs_you` | An interrupt of `approval` cards only, window closed | Hi {{1}}, your approval is pending in Metorite: "{{2}}". Tap below to review it. | Show me |
-| `metorite_opt_in` | The link flow, when Metorite asks for opt-in | Later, with RE-2 | Yes · No |
+| `metorite_opt_in` | The link flow, when Metorite asks for opt-in | Later, when a slice needs it (§20.8) | Yes · No |
 
 **The owner submits them at Meta** (H-315). The auto-mode classifier refused
 an agent's submission through the Graph API on 2026-10-15. Then the operator
@@ -1231,8 +1231,9 @@ other `*_ORGS` flags. `REACH_MEMBERS` keeps its meaning.
 `flags.orgs()` today, and `*` is not an id. With `*`, the loop starts from the
 listed members. It asks `acb_auth.access.resolve_identity` for the home
 organization of each one, then runs one pass there. So the loop adds no
-tenant-discovery site and no list of all organizations. A member with two active
-companies and no home gets no pass.
+tenant-discovery site and no list of all organizations. When that call
+gives no organization for a member, the member gets no pass. With
+`IDENTITY_CUTOVER` on, that is each member with two active memberships.
 
 ⚠️ **The order is fixed.** The consent check is on `main` first. The change of
 `*` is its own pull request, and it merges only after the owner says yes on task
@@ -1299,7 +1300,7 @@ the exception, because they belong to the link of one phone.
 | Brief time | A local time. The default follows `work_schedule` | `reach_prefs.brief_at` | `reach_set_preferences` | WN-2, WN-3 |
 | Pause | §19.4 | `reach_prefs.paused_until` | The tool of NDG-6 | NDG-6 (task 7008) |
 | Hide details | On or off. The default is off (Q2) | `reach_prefs.hide_details` | `reach_set_preferences` | WN-2, WN-3 |
-| My number | Link or change. To remove it needs a new route, and WN-3 adds it | `whatsapp_member_links` | None. The member does it in the app | WN-3 |
+| My number | Link, change or remove. No route removes a link today, and WN-2 adds it | `whatsapp_member_links` | None. The member does it in the app | WN-2, WN-3 |
 
 `reach_get_preferences` reads all of them. WN-3 builds the two tools, so their
 names are plans until then. A null reads as the default.
@@ -1355,8 +1356,8 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 |---|---|---|---|---|---|---|
 | **WN-0** | This section | This spec | LOW | The docs fences pass | The docs fences | 7151 |
 | **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py` (new) | 7152 |
-| **WN-2** | The settings of §20.4, server half | `reach/`, the member routes | HIGH | Reach reads each setting at the plan and at the send. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
-| **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane and in the chat. The owner approves the preview | `test_chat_parity.py` | 7154 |
+| **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
+| **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py` | 7154 |
 | **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |
 | **WN-5** | The email question of §20.5 | `decide_features.py`, the email triage, `reach/classes.py` | HIGH | The seven points of its task. No flip | New, with the slice | 7156 |
 | **WN-6** | An admin invites the team, and sees who is linked | The member admin, `routes/whatsapp_channel/` | HIGH | A number that an admin typed never identifies a person. The admin sees no message and no choice | New, with the slice | 7157 |
@@ -1374,10 +1375,15 @@ One slice builds each thing, so nobody dispatches the RE row for it.
 | Old row | What WN takes over | What stays with the RE row |
 |---|---|---|
 | RE-2 | The opt-in, STOP and START: WN-1 | The status webhook and the token bucket |
-| RE-6 | The buttons: WN-4 | Card acts from WhatsApp, and the corrections of §10.3 |
+| RE-6 | The three buttons below: WN-4 | A card act that runs inside WhatsApp, such as Approve, and the words of §10.3 that a reply teaches |
 | RE-7 | Settings → Notifications: WN-3 | The "Sent to WhatsApp" mark on a feed card |
 
-**The buttons.** A message holds three at most. The first one opens the item or
-runs its card act (§10.1). "Remind me later" is new. "Fewer like this" takes the
-place of "Not for WhatsApp" and "Mute" in one tap, and it writes the same
-correction. "Useful" leaves the message, because three is the limit.
+**The buttons of WN-4.** A message holds three at most.
+
+1. **Open** opens the item. RE-6 can later put a card act in its place.
+2. **Remind me later** is new.
+3. **Fewer like this** takes the place of "Not for WhatsApp". It writes
+   `feedback = not_here`, so that kind or sender goes to the brief (§10.1).
+
+"Useful" and "Mute" leave the message. A mute stays in the app. So the report of
+§13.5 counts `not_here`, and no longer `useful`.
