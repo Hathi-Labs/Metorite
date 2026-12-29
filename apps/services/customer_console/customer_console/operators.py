@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,10 +53,14 @@ _log = logging.getLogger("platform.operators")
 
 __all__ = [
     "ADMIN",
+    "ADMIN_ROLES",
     "ADMISSION_MODES",
     "ADMISSION_MODE_ENV",
     "ALLOWED_PROVIDERS",
+    "ALL_CUSTOMERS",
+    "ASSIGNED_CUSTOMERS",
     "AZURE_PROVIDER",
+    "CUSTOMER_SCOPE_FLAG",
     "DEFAULT_ADMISSION_MODE",
     "DEFAULT_PROVIDER",
     "DIRECTORY_CLAIM",
@@ -70,35 +75,55 @@ __all__ = [
     "ROLES",
     "SIGNIN_PROVIDER_ENV",
     "STATUSES",
+    "SUPER_ADMIN",
+    "SUPER_ADMIN_FLAG",
+    "TRUTHY",
     "VIEWER",
     "AdminRefused",
     "Operator",
     "OperatorForbidden",
     "OperatorUnconfigured",
+    "StaffWriteForbidden",
+    "StaffWriter",
     "accepted_methods",
     "admission_mode",
     "admit",
     "bootstrap_allowed",
     "bootstrap_email",
+    "bootstrap_role",
+    "customer_scope_mode",
     "directory_matches",
     "email_otp_allowed",
     "guard_known_role",
     "guard_known_status",
     "guard_last_admin",
+    "guard_named_usage_writer",
     "guard_not_self",
+    "guard_scope_of_super_admin",
+    "guard_scope_writer",
+    "guard_staff_writer",
+    "guard_super_admin_gift",
+    "guard_super_admin_row",
+    "named_usage_allowed",
     "normalise_email",
     "row_methods",
     "signin_provider",
     "staff_directory_id",
     "staff_domains",
+    "super_admin_enabled",
 ]
 
-#: The three roles (**D64.3**). Ordered narrowest first, which is the order the
-#: permission matrix in spec §5 reads.
+#: The four roles (**D64.3**, amended by **D277**). Ordered narrowest first,
+#: which is the order the permission matrix in spec §5 reads.
 VIEWER = "viewer"
 EDITOR = "editor"
 ADMIN = "admin"
-ROLES: tuple[str, ...] = (VIEWER, EDITOR, ADMIN)
+SUPER_ADMIN = "super_admin"
+ROLES: tuple[str, ...] = (VIEWER, EDITOR, ADMIN, SUPER_ADMIN)
+
+#: The roles that do each act of an admin. A test for ``admin`` alone locks a
+#: super admin out, so ask this set, or ``operator_roles.rank``.
+ADMIN_ROLES: frozenset[str] = frozenset({ADMIN, SUPER_ADMIN})
 
 #: ``deactivated`` SEALS rather than erases (**D63**): the row stays so the
 #: person's ``control_audit`` history stays readable.
@@ -213,7 +238,8 @@ ADMISSION_MODE_ENV = "OPERATOR_ADMISSION_MODE"
 
 EMAIL_OTP_ENV = "OPERATOR_ALLOW_EMAIL_OTP"
 
-_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+#: Each spelling of "on". `operator_passkey_config` reads it too.
+TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 
 #: The ONE refusal an admitted-check failure produces, whatever the cause.
 #:
@@ -250,7 +276,7 @@ class Operator:
 
     @property
     def is_admin(self) -> bool:
-        return self.role == ADMIN
+        return self.role in ADMIN_ROLES
 
 
 def normalise_email(email: str | None) -> str:
@@ -408,7 +434,7 @@ def email_otp_allowed(env: dict[str, str] | None = None) -> bool:
     """
     source = os.environ if env is None else env
     raw = (source.get(EMAIL_OTP_ENV) or "").strip().lower()
-    wanted = raw in _TRUTHY
+    wanted = raw in TRUTHY
     if not wanted:
         return False
     if admission_mode(env) != REGISTRY_MODE:
@@ -633,22 +659,29 @@ def admit(
     return operator
 
 
-def bootstrap_role() -> str:
-    """The role the bootstrap row takes.
+def bootstrap_role(env: dict[str, str] | None = None) -> str:
+    """The role the bootstrap row takes: the one that administers the staff.
 
-    ``admin``, because a registry whose only member cannot add anybody else is a
-    registry nobody can ever grow. Named as a function rather than written at
-    the call site so the choice is one thing to find.
+    A registry whose only member cannot add anybody else is a registry nobody
+    can ever grow. So this is ``super_admin`` while the flag is on, and
+    ``admin`` while it is off. Named as a function rather than written at the
+    call site so the choice is one thing to find.
     """
-    return ADMIN
+    return SUPER_ADMIN if super_admin_enabled(env) else ADMIN
 
 
 class BootstrapRefused(Exception):
     """The registry is not empty, so the one-time bootstrap does not apply."""
 
 
-def bootstrap(conn: Any, *, env: dict[str, str] | None = None) -> str | None:
+def bootstrap(
+    conn: Any, *, env: dict[str, str] | None = None, directory: bool = True
+) -> str | None:
     """Insert the first operator, ONCE, when the registry is empty.
+
+    *directory* is ``False`` for the sign-in with a code by mail only
+    (OPC-PK-1b). That box has no staff directory and no staff domains, and the
+    correct code proved the address. See :mod:`customer_console.operator_code`.
 
     Returns the new operator id, or ``None`` when ``OPERATOR_BOOTSTRAP_EMAIL``
     is unset. Raises :class:`BootstrapRefused` when any row already exists.
@@ -675,15 +708,21 @@ def bootstrap(conn: Any, *, env: dict[str, str] | None = None) -> str | None:
 
     # The two configuration checks bind the bootstrap too. A box that has not
     # pinned a directory must not be able to mint its first operator either.
-    staff_directory_id(env)
-    domains = staff_domains(env)
-    _, _, domain = email.partition("@")
-    if domain not in domains:
-        raise BootstrapRefused(
-            "OPERATOR_BOOTSTRAP_EMAIL is not on a domain in "
-            "OPERATOR_STAFF_DOMAINS"
-        )
+    if directory:
+        staff_directory_id(env)
+        domains = staff_domains(env)
+        _, _, domain = email.partition("@")
+        if domain not in domains:
+            raise BootstrapRefused(
+                "OPERATOR_BOOTSTRAP_EMAIL is not on a domain in "
+                "OPERATOR_STAFF_DOMAINS"
+            )
 
+    # ⚠️ Count, lock, count. The first count keeps an ordinary sign-in away
+    # from the lock of the staff list. Two first sign-ins at once both read
+    # zero there, and only the count AFTER the lock tells them apart.
+    if store.operator_count(conn) == 0:
+        store.lock_staff_list(conn)
     if store.operator_count(conn) > 0:
         raise BootstrapRefused(
             "the operator registry is not empty — the one-time bootstrap "
@@ -691,7 +730,7 @@ def bootstrap(conn: Any, *, env: dict[str, str] | None = None) -> str | None:
         )
 
     operator_id = store.operator_insert(
-        conn, email=email, role=bootstrap_role(), added_by=None
+        conn, email=email, role=bootstrap_role(env), added_by=None
     )
     _log.info("operator.bootstrapped", extra={"operator_email": email})
     return operator_id
@@ -738,8 +777,18 @@ def guard_last_admin(
     target_status: str,
     new_role: str | None = None,
     new_status: str | None = None,
+    active_super_admins: int = 0,
+    super_admin_on: bool = False,
 ) -> None:
     """Guard 1 — the last ACTIVE admin cannot be demoted or switched off.
+
+    It keeps one person who may write a staff row. While the flag is on and an
+    active super admin exists, that is the last super admin, and no admin
+    counts. In each other state an admin and a super admin both count.
+
+    ⚠️ With the flag OFF it does not keep the last super admin. The shared key
+    must be able to take that row down, or a lost or stolen account of the only
+    super admin has no way back (B5 of ``operator_signin_and_record.md`` §11.3).
 
     Without this, one careless change locks the whole team out of a live
     console, and the only way back is the break-glass token.
@@ -750,17 +799,22 @@ def guard_last_admin(
 
     Fence: ``test_operator_admin.py::test_the_last_active_admin_cannot_be_demoted``.
     """
-    was_active_admin = target_role == ADMIN and target_status == "active"
+    only_super = super_admin_on and active_super_admins > 0
+    keepers = frozenset({SUPER_ADMIN}) if only_super else ADMIN_ROLES
+    active = active_super_admins if only_super else active_admins + active_super_admins
+
+    was_active_admin = target_role in keepers and target_status == "active"
     if not was_active_admin:
         return
 
     role_after = new_role if new_role is not None else target_role
     status_after = new_status if new_status is not None else target_status
-    still_active_admin = role_after == ADMIN and status_after == "active"
+    still_active_admin = role_after in keepers and status_after == "active"
 
-    if not still_active_admin and active_admins <= 1:
+    if not still_active_admin and active <= 1:
         raise AdminRefused(
-            "this is the last active admin — promote somebody else first"
+            f"this is the last active {'super admin' if only_super else 'admin'} "
+            "— promote somebody else first"
         )
 
 
@@ -770,8 +824,11 @@ def guard_known_role(role: str) -> None:
     The CHECK constraint in migration 009 would refuse it too. This turns a
     database error into a 400 an operator can read, and it keeps the
     vocabulary in one place rather than two.
+
+    ``super_admin`` is an unknown role while the flag is off (D277). The two
+    routes that write a role answer 400 for it.
     """
-    if role not in ROLES:
+    if role not in ROLES or (role == SUPER_ADMIN and not super_admin_enabled()):
         raise AdminRefused(f"unknown role: {role!r}")
 
 
@@ -779,3 +836,187 @@ def guard_known_status(status: str) -> None:
     """The same, for status."""
     if status not in STATUSES:
         raise AdminRefused(f"unknown status: {status!r}")
+
+
+# ── The super admin (OPC-ID-9a, D277) ───────────────────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.3. ``MATRIX`` keeps the staff
+# writes at ``admin``, because the answer depends on the flag and on the list.
+# So each staff write asks these guards, in its transaction and AFTER
+# ``store.lock_staff_list``.
+#
+# Fence: ``tests/unit/test_operator_super_admin.py`` (R8).
+
+#: The flag of the role. Off by default. The Console reads it on each request.
+SUPER_ADMIN_FLAG = "OPERATOR_SUPER_ADMIN"
+
+
+def super_admin_enabled(env: dict[str, str] | None = None) -> bool:
+    """Does only a super admin administer the staff? **Off** unless set."""
+    source = os.environ if env is None else env
+    return (source.get(SUPER_ADMIN_FLAG) or "").strip().lower() in TRUTHY
+
+
+class StaffWriteForbidden(Exception):
+    """This writer may not do this staff write. Callers map this to **403**.
+
+    The message names the rule, and it is safe to send. Only a caller who
+    passed the sign-in and the matrix row of ``admin`` reads it.
+    """
+
+
+@dataclass(frozen=True)
+class StaffWriter:
+    """Who writes a staff row, and the state of the list. Read AFTER the lock.
+
+    ``role`` is ``None`` for the shared key, and for a person who is no longer
+    active. ``shared_key`` tells the two apart.
+    """
+
+    role: str | None
+    shared_key: bool
+    active_super_admins: int
+    super_admin_on: bool
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role == SUPER_ADMIN
+
+
+def guard_staff_writer(writer: StaffWriter) -> None:
+    """May this writer change the staff list at all?
+
+    While the flag is on, the shared key may not, with or without a super admin.
+    It names nobody, so a viewer who knows it could make the own row an admin,
+    sign in, and give ``super_admin`` to a second account. The way back is to
+    turn the flag off. While an active super admin exists, only a super admin
+    may. In each other state the writer of before the flag may.
+
+    The role is read again here, because the check at the door ran before the
+    lock. The person who had the lock first can have taken it away.
+    """
+    if not writer.shared_key and writer.role not in ADMIN_ROLES:
+        raise StaffWriteForbidden("you no longer have the role for this change")
+    if writer.super_admin_on and writer.shared_key:
+        raise StaffWriteForbidden(
+            "the shared key changes no staff row while the role super admin is on")
+    if writer.super_admin_on and writer.active_super_admins > 0 and not writer.is_super_admin:
+        raise StaffWriteForbidden("only a super admin changes the staff list")
+
+
+def guard_super_admin_row(writer: StaffWriter, target_role: str) -> None:
+    """An admin never changes the row of a super admin, with the flag on or off.
+
+    The shared key may, while :func:`guard_staff_writer` lets it write. That is
+    the way back when the account of the only super admin is lost.
+    """
+    if target_role == SUPER_ADMIN and not writer.shared_key and not writer.is_super_admin:
+        raise StaffWriteForbidden("only a super admin changes the row of a super admin")
+
+
+def guard_super_admin_gift(
+    writer: StaffWriter,
+    *,
+    target: Mapping[str, Any] | None,
+    new_role: str | None = None,
+    new_status: str | None = None,
+) -> bool:
+    """May this change make a super admin? ``True`` when it is the FIRST one.
+
+    *target* is the row before the change, or ``None`` for an added person. A
+    change that makes no super admin passes with ``False``. To open the row of
+    a super admin again also makes one.
+
+    A super admin makes another one freely. The shared key never makes one. An
+    admin makes only the first one: a person who is active, who signed in
+    before, and who stays active. So the list never waits for a wrong address.
+    ``has_signed_in`` is the word of ``store``: a sign-in of the directory, or a
+    live passkey.
+    """
+    old_role = str(target["role"]) if target else None
+    old_status = str(target["status"]) if target else None
+    role = new_role if new_role is not None else old_role
+    status = new_status if new_status is not None else old_status
+    opens = status == "active" and old_status != "active"
+    if role != SUPER_ADMIN or (old_role == SUPER_ADMIN and not opens):
+        return False
+    if writer.is_super_admin:
+        return False
+    if writer.shared_key or not writer.super_admin_on:
+        raise StaffWriteForbidden("only a person who signed in by name gives the role super admin")
+    if target is None or old_status != "active" or status != "active" or not target["has_signed_in"]:
+        raise AdminRefused(
+            "the first super admin must be an active person who signed in before "
+            "— change the role of that person"
+        )
+    return True
+
+
+# ── The customers of a person (OPC-ID-9b, D277) ─────────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.4. The role answers "which acts".
+# The scope answers "which customers". ``main._find_org`` and
+# ``main._require_all_customers`` read it from the row on each request.
+#
+# Fences: ``tests/unit/test_operator_scope_r8.py`` (R8) and
+# ``tests/unit/test_operator_scope_matrix.py``.
+
+ALL_CUSTOMERS = "all"
+ASSIGNED_CUSTOMERS = "assigned"
+
+#: ``off`` (the default), ``report`` or ``enforce``. Read on each request.
+CUSTOMER_SCOPE_FLAG = "OPERATOR_CUSTOMER_SCOPE"
+
+SCOPE_OFF = "off"
+SCOPE_REPORT = "report"
+SCOPE_ENFORCE = "enforce"
+
+_FALSY: frozenset[str] = frozenset({"", "0", "false", "no", SCOPE_OFF})
+
+
+def customer_scope_mode(env: dict[str, str] | None = None) -> str:
+    """What the scope does now. ``report`` changes no answer, and it logs ids.
+
+    ⚠️ A word that nobody knows is ``enforce``, and not ``off``. It binds only a
+    person who holds ``assigned``. So a typo closes a customer and opens none.
+    """
+    source = os.environ if env is None else env
+    value = (source.get(CUSTOMER_SCOPE_FLAG) or "").strip().lower()
+    if value in _FALSY:
+        return SCOPE_OFF
+    return SCOPE_REPORT if value == SCOPE_REPORT else SCOPE_ENFORCE
+
+
+def guard_scope_writer(writer: StaffWriter) -> None:
+    """Only an active super admin gives customers, and only while the flag of that
+    role is on. An admin may not, also when no super admin exists yet."""
+    if not (writer.super_admin_on and writer.is_super_admin):
+        raise StaffWriteForbidden("only a super admin gives customers to a person")
+
+
+def guard_scope_of_super_admin(role: str, scope: str) -> None:
+    """A super admin holds all customers. Both writers ask this, after the lock:
+    the one that gives the role, and the one that gives the customers."""
+    if role == SUPER_ADMIN and scope != ALL_CUSTOMERS:
+        raise AdminRefused(
+            "a super admin holds all customers — give the person all customers first"
+        )
+
+
+def guard_named_usage_writer(writer: StaffWriter) -> None:
+    """The shared key names nobody, so it never opens the names of people."""
+    if writer.shared_key:
+        raise StaffWriteForbidden("only a person who signed in by name gives this right")
+
+
+def named_usage_allowed(row: Mapping[str, Any] | None) -> bool:
+    """May this person read the NAMED use of one customer? Nobody by default.
+
+    *row* is ``store.operator_named_usage`` for the person and the customer, or
+    ``None`` for the shared key. The person has the role of an admin or the right
+    on the row, AND holds the customer. ⚠️ The scope binds here with the flag off
+    too, because this read has no older answer to keep.
+    """
+    if row is None or row["status"] != "active" or not row["in_scope"]:
+        return False
+    return row["role"] in ADMIN_ROLES or bool(row["named_usage"])

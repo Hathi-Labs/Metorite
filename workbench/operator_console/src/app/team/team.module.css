@@ -1,0 +1,16 @@
+/* Team: the activity log. */
+.pick { max-width: 220px; }
+/* A refusal is never cut, so a long detail wraps. */
+.detail {
+  display: block;
+  min-width: 240px;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.older { display: flex; margin-top: 12px; }
+@media (max-width: 900px) {
+  /* Two in a row, so the log starts higher. */
+  .pick { flex: 1 1 132px; min-width: 0; }
+  .date { flex: 1 1 132px; min-width: 0; }
+}

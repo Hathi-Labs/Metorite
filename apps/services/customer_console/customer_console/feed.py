@@ -42,6 +42,8 @@ from typing import Any, NamedTuple
 
 from sqlalchemy import text
 
+from customer_console.audit import changes
+
 _log = logging.getLogger("platform.feed")
 
 #: The live feed. raw.githubusercontent serves the file litellm maintains on
@@ -341,6 +343,43 @@ _UPSERT = text(
         synced_at = now()
     """
 )
+
+
+#: The models that one record of a sync names. The rest is a count.
+RECORDED_MODELS = 50
+
+
+def prices(conn: Any) -> dict[str, dict[str, Any]]:
+    """The vendor prices of each model of the feed table, as the columns hold them."""
+    rows = conn.execute(text(
+        "SELECT model, vendor_input_per_1m_usd, vendor_output_per_1m_usd, "
+        "vendor_cached_input_per_1m_usd, vendor_per_second_usd, "
+        "vendor_per_character_usd, vendor_per_image_usd FROM vendor_price_feed"
+    )).mappings()
+    return {r["model"]: {k: v for k, v in r.items() if k != "model"} for r in rows}
+
+
+def price_changes(
+    before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """The record of one sync: model, then its changed prices, old and new.
+
+    It names :data:`RECORDED_MODELS` models at most. A model that had a row
+    goes before a new one, so the first long list of a new vendor cannot hide
+    a price that moved. ``more_changed`` counts the models it does not name.
+    """
+    moved = {
+        model: made
+        for model in sorted(after, key=lambda m: (m not in before, m))
+        if "changed" not in (made := changes(before.get(model), after[model]))
+    }
+    named = list(moved)[:RECORDED_MODELS]
+    return {
+        **changes(
+            {m: moved[m]["old"] for m in named}, {m: moved[m]["new"] for m in named}
+        ),
+        "more_changed": len(moved) - len(named),
+    }
 
 
 def sync(conn: Any, rows: list[FeedRow], source: str,

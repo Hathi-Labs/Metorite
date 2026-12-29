@@ -480,10 +480,204 @@ def test_the_trail_carries_no_tenant_content(client, eng):
                 "SELECT column_name FROM information_schema.columns "
                 "WHERE table_name = 'control_audit'"))
         }
-    assert columns == {"id", "organization_id", "actor", "action", "detail",
-                       "created_at"}, (
+    # OPC-ID-3 (task 6971) added the kind of the actor and the target of the act.
+    assert columns == {"id", "organization_id", "actor", "actor_kind", "action",
+                       "target_kind", "target_id", "detail", "created_at"}, (
         "control_audit grew a column — check it is still commercial record"
     )
+
+
+# ── OPC-ID-5: the stamp "Changed by", and the filters by target and date ──
+# Spec: `operator_signin_and_record.md` §7.1 done-whens 27, 28 and 30.
+
+
+def _act(eng, target, action, *, actor="priya@x.io", detail=None, org_id=None,
+         ago_min=0, kind="staff"):
+    """One recorded act on a target, by the real writer, *ago_min* minutes ago."""
+    from customer_console.audit import Actor, write_audit
+
+    with eng.begin() as conn:
+        write_audit(conn, org_id, action, detail or {}, actor=Actor(actor, kind),
+                    target_kind=target[0], target_id=target[1])
+        conn.execute(
+            text("UPDATE control_audit SET created_at = now() - make_interval(mins => :m) "
+                 "WHERE target_kind = :k AND target_id = :i AND created_at = now()"),
+            {"m": ago_min, "k": target[0], "i": target[1]},
+        )
+
+
+def _last(client, token, *targets):
+    return client.get("/activity/last", headers=_auth(token),
+                      params=[("target", f"{k}:{i}") for k, i in targets])
+
+
+def _id() -> str:
+    return f"probe-{uuid.uuid4().hex[:8]}"
+
+
+def test_the_stamp_is_the_newest_change_of_each_target(client, eng):
+    """Done-when 27, and a `viewer` reads it (done-when 30)."""
+    _, _, viewer = _make(eng, "viewer")
+    # The name of a model can hold a colon. Only the first one divides.
+    rate, model, none = ("tier_rate", f"{_id()}/chat"), ("model", f"v/{_id()}:free"), ("tier", _id())
+    _act(eng, rate, "catalog.tier_rate", actor="old@x.io", ago_min=60)
+    _act(eng, rate, "catalog.tier_rate", actor="new@x.io", ago_min=5)
+    _act(eng, model, "catalog.profile", actor="shared", kind="breakglass")
+
+    r = _last(client, viewer, rate, model, none)
+    assert r.status_code == 200, r.text
+    got = {(x["target_kind"], x["target_id"]): x for x in r.json()["last"]}
+    assert got.keys() == {rate, model}, "a target with no record gives no row"
+    assert got[rate]["actor"] == "new@x.io" and got[rate]["action"] == "catalog.tier_rate"
+    assert got[model]["actor_kind"] == "breakglass"
+    age = datetime.now(UTC) - datetime.fromisoformat(got[rate]["created_at"])
+    assert timedelta(minutes=4) < age < timedelta(minutes=7)
+    assert "detail" not in got[rate]
+
+
+@pytest.mark.parametrize(("kind", "real", "action", "detail"), [
+    ("tier", "catalog.binding", "refused", {}),
+    ("tier", "catalog.binding", "catalog.chat_try", {}),
+    ("tier", "catalog.binding", "catalog.binding", {"old": {}, "new": {}, "changed": False}),
+    ("tier", "catalog.binding", "catalog.decide_try", {}),
+    ("operator", "operator.update", "operator.signin", {}),
+    ("org", "org.lifecycle", "org.form_close_asked", {}),
+    ("org", "org.lifecycle", "org.provision", {"changed": False}),
+    ("org", "org.lifecycle", "org.rename", {"name": "Kite", "previous_name": "Kite"}),
+    ("org_key", "key.issue", "key.revoke", {"revoked": False}),
+    ("provider_key", "provider.credential.install", "provider.credential.revoke", {"revoked": 0}),
+    # A real act of another kind of thing, on this kind.
+    ("tier", "catalog.binding", "org.lifecycle", {}),
+])
+def test_an_act_that_changed_nothing_sets_no_stamp(client, eng, kind, real, action, detail):
+    """Done-when 28."""
+    _, _, viewer = _make(eng, "viewer")
+    target = (kind, _id())
+    _act(eng, target, action, actor="tried@x.io", detail=detail)
+    assert _last(client, viewer, target).json()["last"] == []
+    _act(eng, target, real, actor="did@x.io", ago_min=30)
+    [row] = _last(client, viewer, target).json()["last"]
+    assert row["actor"] == "did@x.io", f"{action} hid the person who made the change"
+
+
+def test_a_real_revoke_and_a_real_rename_do_set_it(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    key, vendor, org = ("org_key", _id()), ("provider_key", _id()), ("org", _id())
+    _act(eng, key, "key.revoke", detail={"revoked": True})
+    _act(eng, vendor, "provider.credential.revoke", detail={"revoked": 1})
+    _act(eng, org, "org.rename", detail={"name": "Kite", "previous_name": "Kit"})
+    assert len(_last(client, viewer, key, vendor, org).json()["last"]) == 3
+
+
+def test_the_own_key_of_a_customer_is_no_change_of_our_vendor_key(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    org_id, _ = _org(eng)
+    vendor = ("provider_key", _id())
+    _act(eng, vendor, "provider.credential.install", actor="ours@x.io", ago_min=60)
+    _act(eng, vendor, "provider.credential.install", actor="theirs@x.io", org_id=org_id)
+    [row] = _last(client, viewer, vendor).json()["last"]
+    assert row["actor"] == "ours@x.io"
+
+
+def test_a_real_route_sets_the_stamp(client, eng):
+    """The route itself, so a rename of an act or of a target fails here."""
+    _, _, viewer = _make(eng, "viewer")
+    _, slug = _org(eng)
+    r = client.post("/keys", headers=_auth(SHARED), json={"org_slug": slug, "label": "a"})
+    assert r.status_code == 200, r.text
+    [row] = _last(client, viewer, ("org_key", r.json()["prefix"])).json()["last"]
+    assert row["action"] == "key.issue" and row["actor_kind"] == "breakglass"
+
+
+def test_a_second_add_of_the_same_person_sets_no_stamp(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    body = {"email": f"{_id()}@x.io".lower(), "role": "viewer"}
+    target = ("operator", body["email"])
+    assert client.post("/operators", headers=_auth(SHARED), json=body).status_code == 200
+    [first] = _last(client, viewer, target).json()["last"]
+    assert client.post("/operators", headers=_auth(SHARED), json=body).status_code == 200
+    assert _last(client, viewer, target).json()["last"] == [first]
+
+
+def test_the_target_filter_on_a_page_shows_the_uses_of_the_shared_key(client, eng):
+    from customer_console import operator_activity
+
+    _, _, viewer = _make(eng, "viewer")
+    page = ("route", _id())
+    _act(eng, page, operator_activity.BREAKGLASS_USE)
+    got = client.get("/activity", headers=_auth(viewer),
+                     params={"target_kind": "route", "target_id": page[1]}).json()["activity"]
+    assert [r["action"] for r in got] == [operator_activity.BREAKGLASS_USE]
+
+
+def test_the_org_list_gives_the_target_of_a_customer(client, eng):
+    """The page of a customer asks for its stamp by this id, and not by slug."""
+    _, _, viewer = _make(eng, "viewer")
+    org_id, slug = _org(eng)
+    _act(eng, ("org", org_id), "org.rename", org_id=org_id,
+         detail={"name": "New", "previous_name": "Old"})
+    listed = client.get("/orgs", headers=_auth(viewer)).json()["organizations"]
+    assert [o["id"] for o in listed if o["slug"] == slug] == [org_id]
+    [row] = _last(client, viewer, ("org", org_id)).json()["last"]
+    assert row["action"] == "org.rename"
+
+
+def test_a_row_of_the_log_names_its_target(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    target = ("tier", _id())
+    _act(eng, target, "catalog.binding")
+    [row] = _read(client, viewer, target_kind="tier", target_id=target[1]).json()["activity"]
+    assert (row["target_kind"], row["target_id"]) == target
+
+
+@pytest.mark.parametrize("bad", ["tier", "tier:", "tier: ", "member:a@x.io", "nope:1", ":x", ""])
+def test_a_bad_target_is_400(client, eng, bad):
+    _, _, viewer = _make(eng, "viewer")
+    r = client.get("/activity/last", headers=_auth(viewer), params={"target": bad})
+    assert r.status_code == 400, r.text
+
+
+def test_a_hundred_targets_pass_and_one_more_is_refused(client, eng):
+    """Never cut: a target with no answer would read as "no record"."""
+    _, _, viewer = _make(eng, "viewer")
+    many = [("tier", f"t{n}") for n in range(101)]
+    assert _last(client, viewer, *many[:100], many[0]).status_code == 200
+    assert _last(client, viewer, *many).status_code == 400
+    assert _last(client, viewer).json() == {"last": []}
+
+
+def test_the_target_and_date_filters_narrow_and_combine(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    one, two = ("tier", _id()), ("tier", _id())
+    _act(eng, one, "catalog.binding", ago_min=600)
+    _act(eng, one, "catalog.unbind", ago_min=10)
+    _act(eng, two, "catalog.binding", ago_min=10)
+
+    def acts(**params):
+        r = _read(client, viewer, target_kind="tier", **params)
+        assert r.status_code == 200, r.text
+        return [x["action"] for x in r.json()["activity"]]
+
+    hour = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    assert acts(target_id=one[1]) == ["catalog.unbind", "catalog.binding"]
+    assert acts(target_id=one[1], since=hour) == ["catalog.unbind"]
+    assert acts(target_id=one[1], until=hour) == ["catalog.binding"]
+    assert acts(target_id=one[1], since=hour, until=hour) == []
+    assert len(acts(limit=200)) >= 3, "the kind alone is a filter too"
+
+
+def test_the_window_includes_its_start_and_not_its_end(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    action, at = f"probe.{uuid.uuid4().hex[:8]}", "2026-12-20T00:00:00+05:30"
+    _audit(eng, org_id=None, actor="a@x.io", action=action, created_at=at)
+    assert len(_read(client, viewer, action=action, since=at).json()["activity"]) == 1
+    assert _read(client, viewer, action=action, until=at).json()["activity"] == []
+
+
+def test_a_filter_that_the_server_would_have_to_guess_is_refused(client, eng):
+    _, _, viewer = _make(eng, "viewer")
+    assert _read(client, viewer, target_id="x").status_code == 400
+    assert _read(client, viewer, since="2026-12-20T00:00:00").status_code == 422
 
 
 # ── The role gate ──────────────────────────────────────────────────────────
@@ -495,7 +689,7 @@ def test_both_activity_routes_are_named_in_the_matrix(client):
     from customer_console import operator_roles
     from customer_console.operators import VIEWER
 
-    for route in ("/activity", "/activity/actions"):
+    for route in ("/activity", "/activity/actions", "/activity/last"):
         rule = operator_roles.rule_for("GET", route)
         assert rule is not None and rule.min_role == VIEWER
         assert rule.elevated is False

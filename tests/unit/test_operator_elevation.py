@@ -299,6 +299,13 @@ def test_the_shared_token_records_breakglass_not_operator(client, eng):
     assert actors == ["breakglass"]
 
 
+def _is_alarm(record: logging.LogRecord) -> bool:
+    """⚠️ A prefix, never the whole line: the message also holds the method and
+    the route (task 6969). A compare with the whole line made the negative test
+    below pass for each message, the real alarm too."""
+    return record.getMessage().startswith("operator.breakglass")
+
+
 def test_every_break_glass_use_is_announced(client, caplog):
     """Done-when 24, second half.
 
@@ -311,7 +318,7 @@ def test_every_break_glass_use_is_announced(client, caplog):
     """
     with caplog.at_level(logging.WARNING, logger="platform.auth"):
         client.get("/orgs", headers=_auth(SHARED))
-    assert any(r.message == "operator.breakglass" for r in caplog.records), (
+    assert any(_is_alarm(r) for r in caplog.records), (
         "a break-glass call was not announced"
     )
 
@@ -321,7 +328,7 @@ def test_a_normal_session_does_not_trip_the_alarm(client, eng, caplog):
     _, _, admin = _make(eng, "admin")
     with caplog.at_level(logging.WARNING, logger="platform.auth"):
         client.get("/orgs", headers=_auth(admin))
-    assert not any(r.message == "operator.breakglass" for r in caplog.records)
+    assert not any(_is_alarm(r) for r in caplog.records)
 
 
 def test_break_glass_cannot_open_an_elevation_window(client):

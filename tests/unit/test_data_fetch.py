@@ -650,6 +650,37 @@ async def test_7_inside_the_gate_the_caller_is_the_run_binding(monkeypatch) -> N
     assert data_tools.TOOL_NAMES == ("data_query", "data_fetch")
 
 
+@pytest.mark.parametrize(("orgs", "manages", "linked"), [
+    ("*", True, True), ("*", False, False), ("", True, False)])
+async def test_flow5_a_refused_sign_in_gives_the_link_to_a_manager_only(
+        monkeypatch, orgs, manages, linked) -> None:
+    """FLOW-5 (task 5244): ``data_fetch`` gives the link of ``api_read``."""
+    from acb_common import get_settings
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from orchestrator import _maf_mcp
+
+    async def _run(*_a: Any, **_k: Any) -> Any:
+        return df.Outcome(None, None, "needs_reconnect", http=HTTPException(
+            status_code=409, detail={"code": "needs_reconnect"}))
+
+    monkeypatch.setattr(df, "run_fetch", _run)
+    monkeypatch.setattr(get_settings(), "datasets_orgs", "*", raising=False)
+    f.flag(monkeypatch)
+    monkeypatch.setattr(get_settings(), "api_chat_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "api_reconnect_orgs", orgs, raising=False)
+    _bind(monkeypatch)
+    token = _maf_mcp._SERVER_ANSWERED.set([False])
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(session_id="t-tool", agent_name="orchestrator")
+            out = await _fetch_tool(lambda p: manages or p != "integrations:manage").func(
+                connection="zoho_books", op=_OP, args={})
+    finally:
+        _maf_mcp._SERVER_ANSWERED.reset(token)
+    assert ("/integrations?view=apis&connect=zoho_books" in out) is linked
+    assert ("an admin must connect Zoho Books again" in out) is not linked
+
+
 async def test_7_data_fetch_attaches_only_beside_a_gated_api_read(monkeypatch) -> None:
     from acb_common import get_settings
     from orchestrator import _maf_mcp, api_tools, data_tools

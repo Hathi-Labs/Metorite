@@ -7,7 +7,17 @@ export const dynamic = "force-dynamic";
 //: `request.nextUrl.search`: a caller could otherwise append any parameter it
 //: liked, and a future Console route that grew one would be reachable from the
 //: browser without anybody deciding it should be.
-const ALLOWED = ["actor", "action", "org_slug", "limit", "cursor"] as const;
+const ALLOWED = [
+  "actor",
+  "action",
+  "org_slug",
+  "target_kind",
+  "target_id",
+  "since",
+  "until",
+  "limit",
+  "cursor",
+] as const;
 
 // GET /api/operator/activity → Console GET /activity.
 //

@@ -53,11 +53,15 @@ the cap, it prints a ``WARNING T1`` line and runs no turn.
 
 ``SMOKE_TURN_ONLY=1`` (``deploy/smoke_chat.sh --turn-only``) runs the turn
 alone: step 1, the turn, step 4, and ``PASS chat turn on``. It skips the
-sweep and steps 2 and 3. With the switch off, it writes nothing.
+sweep and steps 2 and 3. With the switch off, it writes nothing, prints
+``SKIP chat turn on`` and exits 3, because it checked nothing.
 
 Exit 0 when all four steps pass, 1 when a step fails, 2 when the environment
-is wrong. A turn failure is exit 1. A skipped turn and a switch that is off
-do not change the exit code. Every deploy runs it (S16): ``deploy/smoke_chat.sh`` mints a 1200 s
+is wrong. A turn failure is exit 1. A switch that is off does not change the
+exit code. A skipped turn (T1) prints ``NOTE chat ANSWERS were not checked``.
+The full run is then still exit 0, because the save steps passed. With
+``SMOKE_TURN_ONLY=1`` nothing was checked, so it prints ``SKIP chat turn on``,
+no PASS line, and exits 3 (task 6936). Every deploy runs it (S16): ``deploy/smoke_chat.sh`` mints a 1200 s
 session in memory on the box, and ``deploy.yml`` goes red when it fails.
 """
 from __future__ import annotations
@@ -184,7 +188,8 @@ def main() -> int:
 
     if turn_only and not cfg.on:
         print("skip T0 turn: SMOKE_CHAT_TURN is off. No model turn ran.")
-        return 0
+        print(f"SKIP chat turn on {base} as {email}")
+        return turn.SKIPPED
     if not turn_only:
         _sweep(base, cookie)
 
@@ -226,8 +231,15 @@ def main() -> int:
         else:
             print("ok   4 delete session")
     # No PASS line after a red turn. deploy.yml reads the PASS line as green.
-    if turn_rc:
+    skipped = turn_rc == turn.SKIPPED
+    if turn_rc and not skipped:
         return 1
+    if skipped:
+        print("NOTE chat ANSWERS were not checked. No model turn ran. "
+              "The WARNING T1 line gives the reason.")
+    if turn_only and skipped:
+        print(f"SKIP chat turn on {base} as {email}")
+        return turn.SKIPPED
     if turn_only:
         print(f"PASS chat turn on {base} as {email}")
         return 0

@@ -29,6 +29,12 @@ def _patch(single=None, multi=None, single_exc=None):
             patch.object(e, "_match_email_to_rules_multi", fake_multi))
 
 
+@pytest.fixture(autouse=True)
+def _no_rule_that_tells(monkeypatch):
+    # tests/unit/test_email_rule_tells.py owns the rules that only tell.
+    monkeypatch.setattr(e, "read_tells", AsyncMock(return_value=None))
+
+
 async def test_resolve_off_returns_raw_matches_and_never_resolves() -> None:
     # Dry-run/preview policy: match only, no thread-status model call.
     m = {"rule": {"id": "r1"}, "reason": "x"}

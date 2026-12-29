@@ -51,6 +51,7 @@ from tests.unit._customer_console_ladder import (
     apply_ladder,
     callable_test_vendors,
     ensure_deployment,
+    mint_deployment_key,
 )
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
@@ -663,6 +664,42 @@ def test_one_starter_grant_per_OWNER_EMAIL_ever(client, db, monkeypatch):
             "WHERE organization_id = CAST(:o AS uuid) AND action = 'credits.starter_skipped'"),
             {"o": second}).scalar_one()
     assert skipped == "owner_already_granted"
+
+
+def test_a_repeat_create_takes_no_grant_from_a_second_owner(client, db, monkeypatch):
+    """Task 7024. The record of a repeat names the owner that the operator typed.
+    That person got no credits from it, so their own first org still earns them."""
+    from customer_console.auth import PROVISION_CAPABILITY
+
+    monkeypatch.delenv("CUSTOMER_CONSOLE_STARTER_CREDITS", raising=False)
+    monkeypatch.setenv("CUSTOMER_CONSOLE_STARTER_DAILY_CAP", "0")
+    run = uuid.uuid4().hex[:8]
+    second = f"second-{run}@example.com"
+    shared = _provision_as(client, db, f"two-{run}", f"first-{run}@example.com")
+    with db.begin() as c:
+        c.execute(text(
+            "WITH i AS (INSERT INTO user_identity (email) VALUES (:e) RETURNING id) "
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+            "SELECT CAST(:o AS uuid), i.id, 'owner', 'active' FROM i"),
+            {"e": second, "o": shared})
+        box = mint_deployment_key(
+            c, deployment_id=ensure_deployment(c), capabilities=[PROVISION_CAPABILITY])
+    assert _provision_as(client, db, f"two-{run}", second) == shared
+
+    r = client.post("/orgs/provision", headers={"Authorization": f"Bearer {box}"}, json={
+        "slug": f"own-{run}", "name": "N", "owner_email": second})
+    assert r.status_code == 200, r.text
+
+    def acts(org_id: str) -> list[tuple[str, str | None]]:
+        with db.begin() as c:
+            return [tuple(a) for a in c.execute(text(
+                "SELECT action, detail->>'changed' FROM control_audit "
+                "WHERE organization_id = CAST(:o AS uuid) "
+                "  AND (action = 'org.provision' OR action LIKE 'credits.%') "
+                "ORDER BY action"), {"o": org_id})]
+
+    assert ("org.provision", "false") in acts(shared), "the repeat left no record"
+    assert acts(r.json()["organization_id"]) == [("credits.starter", None), ("org.provision", None)]
 
 
 def test_the_DAILY_CAP_stops_grants_but_never_signups(client, db, monkeypatch):

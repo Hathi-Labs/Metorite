@@ -169,7 +169,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 from acb_auth import (
     UserContext,
@@ -189,6 +189,7 @@ from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects import limit_pause
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
+    CLI_NEEDS_UPDATE_PATTERN,
     cli_updates_open,
     forge_cli_allowed,
 )
@@ -1216,7 +1217,8 @@ async def is_seat(db: Any, seat: str) -> bool:
 #: tenant arm is FORCE RLS, and the member arm is the one of
 #: :data:`_MEMBER_SEAT_SQL`.
 _OWN_SEATS_SQL = (
-    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at"
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at, h.folders,"
+    "       h.agents"
     "  FROM agent_box_health h"
     " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
     "   AND lower(h.member_email) = :me"
@@ -1224,15 +1226,87 @@ _OWN_SEATS_SQL = (
 )
 
 
-async def own_seats(me: str, connection_ids: list[str]) -> dict[str, datetime]:
-    """FORGE-8c. The last sync of the Foreman, for each connection of
-    *connection_ids* whose machine reported one. *me* is the member of the
-    session, never an input. A machine that only reports its health is not in
-    the answer."""
+class OwnSeat(NamedTuple):
+    """One own machine with a Foreman: its last sync, the ids of the projects
+    that have a folder there, and its CLIs with their sign-in (FORGE-8f).
+    *agents* is ``None`` when the report has no list."""
+
+    seen: datetime
+    projects: tuple[str, ...]
+    agents: tuple[dict[str, str], ...] | None = None
+
+
+def _agent_sign_ins(agents: Any) -> tuple[dict[str, str], ...] | None:
+    """The CLIs of a stored report, with the two keys that ``pick_agent`` reads.
+    A row without a sign-in word reads ``unknown``, which refuses no start."""
+    if not isinstance(agents, list):
+        return None
+    return tuple({"agent": a["agent"], "signed_in": str(a.get("signed_in") or "unknown")}
+                 for a in agents if isinstance(a, dict) and isinstance(a.get("agent"), str))
+
+
+def _folder_projects(folders: Any) -> tuple[str, ...]:
+    """The distinct project ids of a stored folder report. The report is of the
+    machine, so each other value is left out. No label leaves here."""
+    ids = [f.get("project_id") for f in folders if isinstance(f, dict)] \
+        if isinstance(folders, list) else []
+    return tuple(dict.fromkeys(i for i in ids if isinstance(i, str)))
+
+
+async def own_seats(me: str, connection_ids: list[str]) -> dict[str, OwnSeat]:
+    """FORGE-8c. The :class:`OwnSeat` of each connection of *connection_ids*
+    whose machine reported a Foreman. *me* is the member of the session, never
+    an input. A machine that only reports its health is not in the answer."""
     async with _tenant_session() as db:
         rows = (await db.execute(text(_OWN_SEATS_SQL), {
             "ids": connection_ids, "me": me.strip().lower()})).fetchall()
-    return {row.connection_id: row.foreman_seen_at for row in rows}
+    return {row.connection_id: OwnSeat(row.foreman_seen_at, _folder_projects(row.folders),
+                                       _agent_sign_ins(row.agents))
+            for row in rows}
+
+
+#: FORGE-4c (``metorite_forge.md`` §14.2). What the last call of the Foreman
+#: said, for own seats of one member. The arms are those of
+#: :data:`_OWN_SEATS_SQL`. ``silent`` reads ``foreman_seen_at`` only: another
+#: program can send a health report, so ``reported_at`` proves no Foreman. It
+#: does not read the connection, so a revoked seat still answers.
+_SEAT_FACTS_SQL = (
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at,"
+    "       h.agents, h.folders,"
+    "       h.foreman_seen_at < now() - CAST(:offline_s AS integer) * interval '1 second'"
+    "         AS silent"
+    "  FROM agent_box_health h"
+    " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND lower(h.member_email) = :me"
+    "   AND h.foreman_seen_at IS NOT NULL"
+)
+
+
+@dataclass(frozen=True)
+class SeatFacts:
+    """FORGE-4c. The last call of the Foreman of one seat. ``agents`` and
+    ``folders`` are untrusted display data of the machine."""
+
+    seen_at: datetime
+    silent: bool
+    agents: list[dict[str, Any]]
+    folders: list[dict[str, Any]]
+
+
+async def seat_facts(db: Any, me: str, seats: list[str]) -> dict[str, SeatFacts]:
+    """FORGE-4c. The :class:`SeatFacts` of each of *seats* that is a seat of
+    the member *me* and whose machine reported a Foreman. *me* is the member of
+    the session. It reads in *db*, so a press reads it under its own locks."""
+    if not seats:
+        return {}
+    rows = (await db.execute(text(_SEAT_FACTS_SQL), {
+        "ids": seats, "me": me.strip().lower(),
+        "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S})).fetchall()
+    return {row.connection_id: SeatFacts(
+        seen_at=row.foreman_seen_at, silent=bool(row.silent),
+        agents=row.agents if isinstance(row.agents, list) else [],
+        folders=row.folders if isinstance(row.folders, list) else [],
+    ) for row in rows}
 
 
 def _iso_or_none(value: Any) -> str | None:
@@ -1266,6 +1340,8 @@ def _accounts_out(value: Any) -> list[dict[str, Any]] | None:
 #: CLI-3a. The key of a CLI, and the number in its ``--version`` line.
 _CLI_KEY_RE = re.compile(CLI_KEY_PATTERN)
 _CLI_VERSION_RE = re.compile(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?")
+#: CLI-4a. The stored ``needs_update`` of a CLI (§20.8).
+_CLI_NEEDS_UPDATE_RE = re.compile(CLI_NEEDS_UPDATE_PATTERN)
 
 
 def _cli_version(value: Any) -> str | None:
@@ -1292,14 +1368,19 @@ def _cli_version(value: Any) -> str | None:
 def _clis_out(value: Any) -> list[dict[str, Any]] | None:
     """CLI-3a (``metorite_forge.md`` §20.5). The CLIs that the Foreman of a box
     reported (``agents``): the key and the version of each, one time for each
-    key, at most ``FOREMAN_AGENTS_MAX``. ``None`` for no stored list."""
+    key, at most ``FOREMAN_AGENTS_MAX``. ``None`` for no stored list. CLI-4a
+    adds ``needs_update`` (§20.8), only when the stored value has its shape."""
     if not isinstance(value, list):
         return None
     out: dict[str, dict[str, Any]] = {}
     for item in value:
         key = item.get("agent") if isinstance(item, dict) else None
-        if isinstance(key, str) and _CLI_KEY_RE.fullmatch(key):
-            out.setdefault(key, {"agent": key, "version": _cli_version(item.get("version"))})
+        if not isinstance(key, str) or not _CLI_KEY_RE.fullmatch(key) or key in out:
+            continue
+        out[key] = {"agent": key, "version": _cli_version(item.get("version"))}
+        needs = item.get("needs_update")
+        if isinstance(needs, str) and _CLI_NEEDS_UPDATE_RE.fullmatch(needs):
+            out[key]["needs_update"] = needs
     return list(out.values())[:agent_oauth.FOREMAN_AGENTS_MAX]
 
 
@@ -1381,10 +1462,13 @@ def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
     ``last_switch`` to ``None``, and ``account_masked`` of each ``limits``
     item to ``None``. The time, the test and the state of the switch stay,
     and so do the other keys of each limit, so the caller still sees the
-    machine and its stop state."""
+    machine and its stop state. FORGE-W10c: ``accounts_hidden`` is there only
+    when a list was hidden, so the page can say "Private". It says no number."""
     if _is_mine(machine, me):
         return machine
     out = {**machine, "accounts": None, "accounts_at": None}
+    if machine.get("accounts") is not None:
+        out["accounts_hidden"] = True
     switch = machine.get("last_switch")
     if isinstance(switch, dict):
         out["last_switch"] = {**switch, "from": None, "to": None}

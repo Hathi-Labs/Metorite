@@ -116,6 +116,10 @@ INTERRUPT_WORDS: dict[str, str] = {
 }
 
 
+#: The title of a mail push when the member hides the details (task 6997).
+HIDDEN_MAIL_TITLE = branded("Metorite: an email you asked about")
+
+
 def ttl_of(kind: str) -> int:
     """The time to live of *kind*, in seconds. The send step of RE-9b skips a
     planned row older than this (``reach/push_channel.py``), so a late retry
@@ -261,3 +265,25 @@ def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
     return PushMessage(title=title, body=body, url=task_url(task_id, org_id),
                        tag=f"interrupt-{notification_id}", urgency="high",
                        ttl=INTERRUPT_TTL_S, renotify=True)
+
+
+def _line(value: Any, fallback: str) -> str:
+    text = " ".join(str(value or "").split()) or fallback
+    return text if len(text) <= TITLE_CLIP else text[: TITLE_CLIP - 1].rstrip() + "…"
+
+
+def build_mail(*, message_id: str, url: str, sender: Any, subject: Any, org_name: str,
+               hide_details: bool, org_id: str | None) -> PushMessage:
+    """The push of an email rule (task 6997). The title is the sender, and the
+    body is the subject and the org name. A tap opens the mail. One mail has
+    one tag, so two rules on one mail show one notification. With the details
+    hidden, no sender and no subject is in the payload."""
+    org = (org_name or "").strip() or branded("Metorite")
+    if hide_details:
+        title, body = HIDDEN_MAIL_TITLE, org
+    else:
+        title = _line(sender, "New email")
+        body = f"{_line(subject, '(no subject)')} · {org}"
+    target = f"{url}&org={quote(str(org_id), safe='')}" if org_id else url
+    return PushMessage(title=title, body=body, url=target, tag=f"mail-{message_id}",
+                       urgency="high", ttl=INTERRUPT_TTL_S, renotify=True)

@@ -74,6 +74,9 @@ agent question. It takes this send step too, with no ledger row. Its cap is the
 interrupt cap (:func:`cap_of`), it never breaks quiet hours, and its read and
 its words are in ``interrupt_push.read_facts``.
 
+**An email rule** (task 6997). ``reach/mail_push.py`` plans a row of the same
+kind with a key that starts ``mail:``. It has its own cap and its own read.
+
 Fence: ``tests/unit/test_reach_push.py`` (R8, frozen clock, two orgs, a fake
 push service at ``outbound_guard.request_https``), and
 ``tests/unit/test_due_push_r8.py`` for the summary, and
@@ -273,10 +276,14 @@ async def _held_back(db: Any, row: outbox.PushRow, now: datetime) -> str | None:
 
         if quiet_blocks(row.kind, await member_day(db, row.member), now):
             return "quiet"
-    cap = cap_of(row.kind)
+    from gateway.reach import mail_push
+
+    mail = mail_push.is_mail(row.key)
+    cap = mail_push.DAILY_CAP if mail else cap_of(row.kind)
     if cap is not None and row.local_date is not None:
         counted = await outbox.pushes_counted(db, row.member, kind=row.kind,
-                                              local_date=row.local_date, self_id=row.id)
+                                              local_date=row.local_date, self_id=row.id,
+                                              mail=mail)
         if counted >= cap:
             return "capped"
     return None
@@ -309,10 +316,14 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
         source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
         return await source.read_facts(db, row, now)
     if interrupt:
-        from gateway.reach import interrupt_push
+        from gateway.reach import interrupt_push, mail_push
 
         why = await _held_back(db, row, now)
-        return Facts(why) if why is not None else await interrupt_push.read_facts(db, row, now)
+        if why is not None:
+            return Facts(why)
+        if mail_push.is_mail(row.key):
+            return await mail_push.read_facts(db, row)
+        return await interrupt_push.read_facts(db, row, now)
     ids = parse_key(row.key)
     if ids is None:
         return Facts("bad_key")

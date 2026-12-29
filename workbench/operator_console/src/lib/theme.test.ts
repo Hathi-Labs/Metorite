@@ -23,7 +23,7 @@ import {
 
 const SRC = join(__dirname, "..");
 const LAYOUT = readFileSync(join(SRC, "app", "layout.tsx"), "utf8");
-const TOGGLE = readFileSync(join(SRC, "app", "ThemeToggle.tsx"), "utf8");
+const TOGGLE = readFileSync(join(SRC, "app", "ui", "ThemeToggle.tsx"), "utf8");
 const CSS = readFileSync(join(SRC, "app", "globals.css"), "utf8");
 
 /** ⚠️ **Assert against RULES, never the file.** `globals.css` explains in prose
@@ -149,17 +149,16 @@ describe("the light palette exists and is not an inversion", () => {
   });
 });
 
-describe("the chrome (mockup adoption, 2026-08-30)", () => {
-  it("draws the body glow from tokens, in both themes by construction", () => {
-    // One definition: the glow reads var(--accent-soft), so the light
-    // block re-colours it by re-colouring the accent — no second copy.
-    expect(RULES).toContain("--bg-glow:");
-    expect(RULES).toMatch(/body\s*\{[^}]*var\(--bg-glow\)/);
-  });
-
-  it("builds the brand gradient FROM the accent pair, never a third hue", () => {
-    expect(RULES).toMatch(/--brand-grad:[^;]*var\(--accent\)/);
-    expect(RULES).toMatch(/--brand-grad:[^;]*var\(--accent-2\)/);
+describe("the chrome (operator_console_redesign.md §4.4)", () => {
+  it("draws one ground, and one wash of the accent behind the glass", () => {
+    // The brand layer still declares `--bg-glow`. Nothing outside it reads it.
+    expect(RULES).not.toContain("var(--bg-glow)");
+    expect(RULES.match(/\n\s*html\s*\{[^}]*\}/)?.[0]).toContain("background: var(--bg)");
+    // Each stop of the wash is the one token, so no second hue comes in.
+    const wash = RULES.match(/body::before\s*\{[^}]*\}/)![0];
+    expect(wash.match(/gradient\(/g)).toHaveLength(2);
+    expect(new Set(wash.match(/var\(--[\w-]+\)|#[0-9a-f]{3,8}\b|(?:rgb|hsl|color-mix|oklch)\w*\(/gi))).toEqual(new Set(["var(--wash)"]));
+    expect(RULES).toMatch(/--wash: color-mix\(in srgb, var\(--accent\) \d+%, transparent\)/);
   });
 
   it("🔴 goes still when the OS asks for reduced motion", () => {
