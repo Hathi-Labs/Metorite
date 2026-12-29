@@ -3,6 +3,8 @@
 **Status: ACTIVE, 2026-12-11.** Ishaan set it in chat on 2026-12-11, and he
 answered 16 design questions the same day (§2). Board: **AROH-10**, Metorite
 task **6045**, under AROH-9 (task 5938).
+Since 2026-12-29 (task 7137), the My Day layout can draw on Metorite too,
+behind `NEXT_PUBLIC_MY_DAY_REFRESH` (default off, §8.2.1).
 
 **Every lane that designs or restyles an Aroh screen reads this file first.**
 A screen that breaks a rule here is a defect. The reference pictures are the
