@@ -8,7 +8,7 @@
 // `dev_up.sh --down` first. It reads each code from the mail file of the stack,
 // and the passkeys are in a virtual authenticator of Chromium. No mail leaves.
 //
-// WALK_CHROME names the browser. SHOTS=<folder> keeps a picture of each state.
+// --chromium=<path> names the browser. --shots=<folder> keeps a picture of each state.
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -24,17 +24,18 @@ const state = Object.fromEntries(
 );
 const BASE = `http://localhost:${3450 + Number(state.SLOT)}`;
 const MAIL = join(REPO, ".dev_up/mail.jsonl");
-const SHOTS = process.env.SHOTS;
+const flag = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const SHOTS = flag("shots");
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
 function browserPath() {
-  if (process.env.WALK_CHROME) return process.env.WALK_CHROME;
+  if (flag("chromium")) return flag("chromium");
   const root = join(homedir(), ".cache/ms-playwright");
   const found = (existsSync(root) ? readdirSync(root) : [])
     .filter((d) => d.startsWith("chromium-"))
     .map((d) => join(root, d, "chrome-linux64/chrome"))
     .filter(existsSync);
-  assert(found.length, "no Chromium. Set WALK_CHROME");
+  assert(found.length, "no Chromium. Give --chromium=<path>");
   return found.at(-1);
 }
 
