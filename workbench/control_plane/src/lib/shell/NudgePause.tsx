@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Icon, { themedIcon } from "@/components/Icon";
@@ -26,6 +27,7 @@ import {
   PAUSE_PATH,
   RESUME_LABEL,
   fetchPause,
+  nextChange,
   runningUntil,
   savePause,
   untilWords,
@@ -58,15 +60,24 @@ export function usePauseMenu(enabled = true): PauseMenu {
   const [now, setNow] = useState(() => Date.now());
   const end = data?.paused_until ?? null;
 
-  // The words go when the pause ends, with no reload.
+  // The words follow the clock with no reload: "tomorrow" goes at midnight, and
+  // the row goes at the end. A sleeping tab runs its timer late, so the return
+  // of the page reads the clock too.
   useEffect(() => {
-    setNow(Date.now()); // eslint-disable-line react-hooks/set-state-in-effect -- the clock is the outside state
-    if (!end) return;
-    const left = Date.parse(end) - Date.now();
-    if (left <= 0) return;
-    const timer = setTimeout(() => setNow(Date.now()), left + 50);
-    return () => clearTimeout(timer);
-  }, [end]);
+    if (!end || Date.parse(end) <= now) return;
+    const tick = () => setNow(Date.now());
+    const timer = setTimeout(tick, nextChange(end, Date.now()) + 50);
+    const seen = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", seen);
+    window.addEventListener("focus", seen);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", seen);
+      window.removeEventListener("focus", seen);
+    };
+  }, [end, now]);
 
   const save = (length: PauseLength | null) => {
     void savePause(length).then((ok) => {
@@ -94,8 +105,10 @@ export function usePauseMenu(enabled = true): PauseMenu {
     until: running ? untilWords(running, now) : null,
     resume: () => save(null),
     open: setAt,
-    menu: at ? (
-      <ContextMenu x={at.x} y={at.y} autoFocus={at.keyboard} items={items} onClose={close} />
+    // On the page itself: the sidebar and the chat panel clip what they hold.
+    menu: at ? createPortal(
+      <ContextMenu x={at.x} y={at.y} autoFocus={at.keyboard} items={items} onClose={close} />,
+      document.body,
     ) : null,
   };
 }

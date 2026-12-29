@@ -33,11 +33,14 @@ the pause adds no second budget.
 
 **WhatsApp.** The pass plans and logs nothing for a held card
 (``loop.member_pass``). So the first pass after the pause sends them in one
-message, inside the cap.
+message, inside the cap. The rules of the 24-hour window still bind: while it is
+closed, a message without a template waits until the member writes. The brief can
+use its template only in the first 3 hours of the day, so a pause that ends later
+leaves that brief waiting too.
 
 **The gate.** ``REACH_PAUSE_ORGS`` (:func:`allowed`), default empty. With it off,
 no read runs, and a stored pause holds nothing. Rows that a pause held before
-the flip go as one batch.
+the flip keep its end, and they go as one batch then.
 
 The org is the bound tenant and the member comes from the session or the row,
 never from request input (R5). Fence: ``tests/unit/test_reach_pause_r8.py``.
@@ -169,15 +172,41 @@ def is_batch(key: str) -> bool:
     return key.startswith(KEY_PREFIX)
 
 
+def _items(row: outbox.PushRow) -> int:
+    """How many things *row* stands for. A summary is none. A batch that a second
+    pause held is the count in its key."""
+    if is_batch(row.key):
+        return _count(row.key) or 0
+    return int(row.kind == push_message.INTERRUPT)
+
+
+def _count(key: str) -> int | None:
+    """The count in ``pause:<count>:<id>``, or None for a key that is not one."""
+    parts = key.split(":")
+    return int(parts[1]) if len(parts) == 3 and parts[1].isdigit() else None
+
+
+async def _waits(db: Any, row: outbox.PushRow, now: datetime) -> bool:
+    """True when the item of *row* still waits for the member. A read that fails
+    runs in a savepoint, so it stops only itself: an interrupt then counts, and a
+    summary does not."""
+    from gateway.reach import push_channel
+
+    try:
+        async with db.begin_nested():
+            return (await push_channel.read_item(db, row, now)).skip is None
+    except Exception as exc:
+        _log.warning("reach.pause.read_failed", kind=row.kind, error=type(exc).__name__)
+        return row.kind == push_message.INTERRUPT
+
+
 async def end_batch(org: str, outbox_id: str, now: datetime) -> str | None:
     """Turn the held rows of the member of *outbox_id* into ONE planned push.
     Answers its id, or None when there is nothing to send.
 
     One transaction under the lock of the member. A second worker then finds
-    no held row. A read that raises rolls it back, and a later tick tries
-    again."""
-    from gateway.reach import push_channel
-
+    no held row. One item whose read fails never stops the others
+    (:func:`_waits`)."""
     async with tenant_session(org) as db:
         member = await outbox.held_member(db, outbox_id)
         if member is None:
@@ -189,12 +218,11 @@ async def end_batch(org: str, outbox_id: str, now: datetime) -> str | None:
             return None
         rows = await outbox.held_pushes(db, member)
         ttl = push_message.ttl_of(push_message.INTERRUPT)
-        live = [r for r in rows if r.age_s <= ttl
-                and (await push_channel.read_item(db, r, now)).skip is None]
+        live = [r for r in rows if r.age_s <= ttl and await _waits(db, r, now)]
         await outbox.close_held(db, [r.id for r in rows])
         if not live:
             return None
-        items = sum(r.kind == push_message.INTERRUPT for r in live)
+        items = sum(_items(r) for r in live)
         from gateway.reminders.loop import member_day
 
         day = await member_day(db, member)
@@ -212,9 +240,9 @@ async def read_facts(db: Any, row: outbox.PushRow) -> Any:
     pause, quiet hours and the cap. The key holds the count."""
     from gateway.reach.push_channel import Facts, reader_of
 
-    parts = row.key.split(":")
-    if len(parts) != 3 or not parts[1].isdigit():
+    items = _count(row.key)
+    if items is None:
         return Facts("bad_key")
     org_name, _hide = await reader_of(db, row.member)
     return Facts(None, message=push_message.build_batch(
-        items=int(parts[1]), org_name=org_name, org_id=current_tenant()))
+        items=items, org_name=org_name, org_id=current_tenant()))

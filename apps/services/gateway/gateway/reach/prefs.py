@@ -35,8 +35,11 @@ _READ_SQL = (
     "ORDER BY (user_id = :uid) DESC, updated_at DESC NULLS LAST LIMIT 1"
 )
 
+#: Any spelling. A second row would hold the default time zone, and each reader
+#: prefers the exact spelling, so the member's day would move.
 _HAS_ROW_SQL = (
-    f"SELECT 1 FROM user_settings WHERE organization_id = {_BOUND_ORG} AND user_id = :uid"
+    f"SELECT 1 FROM user_settings WHERE organization_id = {_BOUND_ORG} "
+    "AND lower(user_id) = lower(:uid) LIMIT 1"
 )
 
 #: The stored object with the patch on top. ``jsonb_strip_nulls`` drops a key
@@ -47,7 +50,9 @@ _MERGED = (
 )
 
 _ALL_SPELLINGS_SQL = (
-    f"UPDATE user_settings SET reach_prefs = {_MERGED}, updated_at = now() "
+    f"UPDATE user_settings SET reach_prefs = {_MERGED}, "
+    # The readers take the newest row, so a row of another spelling keeps its time.
+    "updated_at = CASE WHEN user_id = :uid THEN now() ELSE updated_at END "
     f"WHERE organization_id = {_BOUND_ORG} AND lower(user_id) = lower(:uid)"
 )
 
@@ -72,8 +77,8 @@ async def write(db: Any, uid: str, patch: dict[str, Any]) -> dict[str, Any]:
     session, and answer the stored object. A None in *patch* clears its key.
 
     The caller holds the lock of the member (``outbox.lock_member``), so two
-    writes never lose a key. A member with no row gets one with the calendar
-    seed, as ``routes/shell/prefs._write`` does (D-PC-16)."""
+    writes never lose a key. A member with no row, in any spelling,
+    gets one with the calendar seed, as ``routes/shell/prefs._write`` does (D-PC-16)."""
     from gateway.routes.tasks.settings import _seed_from_work_schedule, upsert_settings_sql
 
     params = {"uid": uid, "patch": json.dumps(patch),

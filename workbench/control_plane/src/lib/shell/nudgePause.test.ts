@@ -11,7 +11,7 @@ import { announceAssistantWrite } from "@/lib/assistantWrites";
 
 import { PausedRow } from "./NudgePause";
 import {
-  PAUSE_LENGTHS, PAUSE_PATH, asPause, fetchPause, runningUntil, savePause, untilWords,
+  PAUSE_LENGTHS, PAUSE_PATH, asPause, fetchPause, nextChange, runningUntil, savePause, untilWords,
 } from "./nudgePause";
 
 const NOW = Date.parse("2026-12-29T08:00:00Z"); // 13:30 in +05:30
@@ -40,6 +40,21 @@ describe("the pause of the nudges", () => {
     expect(runningUntil({ available: true, paused_until: END }, Date.parse(END))).toBeNull();
     expect(runningUntil({ available: false, paused_until: END }, NOW)).toBeNull();
     expect(runningUntil(undefined, NOW)).toBeNull();
+  });
+
+  it("changes the words at the midnight of the member, then at the end", () => {
+    const end = "2026-12-30T09:00:00+05:30";
+    const midnight = Date.parse("2026-12-30T00:00:00+05:30");
+    expect(NOW + nextChange(end, NOW)).toBe(midnight);
+    expect(untilWords(end, midnight - 1)).toBe("09:00 tomorrow");
+    expect(untilWords(end, midnight)).toBe("09:00");
+    expect(midnight + nextChange(end, midnight)).toBe(Date.parse(end));
+    expect(nextChange(end, Date.parse(end) + 5)).toBe(0);
+    // The hook arms the timer again after each tick, and it reads the clock when the page returns.
+    const hook = read("./NudgePause.tsx");
+    expect(hook).toContain("nextChange(end, Date.now())");
+    expect(hook).toContain("[end, now]");
+    expect(hook).toContain('addEventListener("visibilitychange", seen)');
   });
 
   it("refuses a body that is not ours", () => {
@@ -73,6 +88,8 @@ describe("the pause of the nudges", () => {
   });
 
   it("stands in the chat header, the phone's more control and the Chat row", () => {
+    // The sidebar clips a menu that it holds (seen in the captures of task 7008).
+    expect(read("./NudgePause.tsx")).toContain("menu: at ? createPortal(");
     const dock = read("./AssistantDock.tsx");
     expect(dock).toContain("<PausedRow until={pause.until}");
     expect(dock).toContain('data-nudge-pause=""');

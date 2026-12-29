@@ -68,6 +68,17 @@ export function untilWords(iso: string, now: number): string {
   return iso.slice(0, 10) === today ? clock : `${clock} tomorrow`;
 }
 
+/**
+ * How long until the words change: the end of the pause, or the midnight of the
+ * member before it. After midnight, "09:00 tomorrow" is "09:00".
+ */
+export function nextChange(iso: string, now: number): number {
+  const shift = offsetMinutes(iso) * 60_000;
+  const day = 24 * 60 * 60_000;
+  const midnight = (Math.floor((now + shift) / day) + 1) * day - shift;
+  return Math.max(0, Math.min(Date.parse(iso), midnight) - now);
+}
+
 /** Read the pause. A failure throws, so the cache keeps the last answer. */
 export async function fetchPause(): Promise<NudgePause> {
   const res = await fetch(PAUSE_PATH, { cache: "no-store" });

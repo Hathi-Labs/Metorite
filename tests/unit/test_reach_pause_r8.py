@@ -27,6 +27,12 @@ rows to "now", which is what the real clock does at the end of a pause.
   ``test_r8_each_spelling_of_the_address_holds_the_pause``.
 * M8. ``pause.end_batch``: drop ``lock_member``.
   ``test_r8_two_workers_send_one_batch``.
+* M10. ``pause._items``: count each row as 1.
+  ``test_r8_a_batch_that_a_second_pause_holds_keeps_its_count``.
+* M11. ``pause._waits``: drop the ``except`` or the savepoint.
+  ``test_r8_one_failed_read_stops_no_other_item``.
+* M12. ``outbox._PLANNED_PUSHES_SQL``: sort a held row beside the reminders.
+  ``test_r8_a_batch_waits_for_the_reminders``.
 * M9. ``prefs.write``: store the patch alone.
   ``test_r8_a_pause_keeps_each_other_setting``.
 
@@ -290,6 +296,66 @@ def test_r8_two_workers_send_one_batch(w, monkeypatch) -> None:
     assert [p["title"] for p in _payloads(w, ALICE)] == ["3 things need you"]
 
 
+def test_r8_a_batch_that_a_second_pause_holds_keeps_its_count(w, monkeypatch) -> None:
+    """The send of a batch failed, and the member paused again before the retry."""
+    b = w.p.org_b
+    _pause(w, b, ALICE, "1h", _utc(10, 10))
+    _ask(w, ALICE, _utc(10, 10, 5), monkeypatch, times=2)
+    _send(w, b, _utc(10, 10, 10))
+    _end_comes(w)
+    held = [r.id for r in _outbox(w, ALICE.lower())]
+
+    async def end() -> str | None:
+        return await pause.end_batch(b, held[0], _utc(10, 11, 1))
+    assert _in_org(w, b, end)
+    _pause(w, b, ALICE, "1h", _utc(10, 11, 2))
+    assert dict(_send(w, b, _utc(10, 11, 3))) == {"push_paused": 1}
+    _end_comes(w)
+    _send(w, b, _utc(10, 12, 3))
+    assert [p["title"] for p in _payloads(w, ALICE)] == ["2 things need you"]
+
+
+def test_r8_one_failed_read_stops_no_other_item(w, monkeypatch) -> None:
+    """A read that fails in SQL breaks its savepoint only. The item still
+    counts, because nothing says that it closed."""
+    b = w.p.org_b
+    _pause(w, b, ALICE, "1h", _utc(10, 10))
+    _ask(w, ALICE, _utc(10, 10, 5), monkeypatch, times=2)
+    _send(w, b, _utc(10, 10, 10))
+    _end_comes(w)
+    real, first = push_channel.read_item, _outbox(w, ALICE.lower())[0].id
+
+    async def read_item(db: Any, row: Any, now: datetime) -> Any:
+        if row.id == first:
+            await db.execute(text("SELECT 1 / 0"))
+        return await real(db, row, now)
+
+    monkeypatch.setattr(push_channel, "read_item", read_item)
+    _send(w, b, _utc(10, 11, 1))
+    assert [p["title"] for p in _payloads(w, ALICE)] == ["2 things need you"]
+
+
+def test_r8_a_batch_waits_for_the_reminders(w, monkeypatch) -> None:
+    """Bob's reminder goes before Alice's batch, and past the share of the
+    summaries the batch waits for the next tick (RX-5)."""
+    b = w.p.org_b
+    _pause(w, b, ALICE, "1h", _utc(10, 10))
+    _ask(w, ALICE, _utc(10, 10, 5), monkeypatch)
+    _send(w, b, _utc(10, 10, 10))
+    _end_comes(w)
+    _notify(w, b, w.task_b, [BOB], _utc(10, 11), monkeypatch)
+
+    async def rows() -> list[Any]:
+        return await outbox.planned_pushes(b, limit=10)
+    assert [kind for _, kind in _in_org(w, b, rows)] == ["interrupt", "paused"]
+
+    async def late() -> Any:
+        return await push_channel.send_planned(b, lambda: _utc(10, 11, 1),
+                                               summaries_over=lambda: True)
+    _in_org(w, b, late)
+    assert len(_payloads(w, BOB)) == 1 and _payloads(w, ALICE) == []
+
+
 def test_r8_each_spelling_of_the_address_holds_the_pause(w) -> None:
     """The session writes the mixed case and the loops read the lower case."""
     b = w.p.org_b
@@ -297,6 +363,10 @@ def test_r8_each_spelling_of_the_address_holds_the_pause(w) -> None:
         c.execute(text("INSERT INTO user_settings (organization_id, user_id, timezone) "
                        "VALUES (CAST(:o AS uuid), :u, 'UTC')"), {"o": b, "u": RAVI})
     _pause(w, b, RAVI_MIXED, "1h", _utc(10, 10))
+    # No second row: it would hold the default zone, and move the member's day.
+    with w.p.admin_engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM user_settings WHERE lower(user_id) = "
+                              "lower(:u)"), {"u": RAVI}).scalar_one() == 1
     assert _stored(w, b, RAVI) == _stored(w, b, RAVI_MIXED) != {}
     _pause(w, b, RAVI, None, _utc(10, 10, 5))
     assert _stored(w, b, RAVI_MIXED) == {}

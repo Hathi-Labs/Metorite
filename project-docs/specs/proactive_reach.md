@@ -1119,7 +1119,10 @@ shows it.
   that ends in quiet hours sends no push, and My Day still holds the items.
 - **WhatsApp.** The pass logs nothing for a held card. The first pass after
   the pause sends the cards in one message. The brief that the member asks for
-  by hand still goes.
+  by hand still goes. The 24-hour window of WhatsApp still binds. While it is
+  closed, the cards wait until the member writes. A brief can use its template
+  only in the first 3 hours of the day, so a pause that ends later leaves the
+  brief waiting too.
 - **Before 05:00**, "tomorrow" is the 09:00 that comes next.
 - **The three ways in.** The bell control of the chat header, the menu of the Chat
   row, and the chat tool `pause_nudges`. On a phone the control is in the "…" menu

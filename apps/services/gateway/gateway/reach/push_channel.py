@@ -424,8 +424,9 @@ async def send_planned(org: str, clock: Callable[[], datetime],
     bound. *clock* gives the time of each row as the row starts, so the quiet
     hours of a late row read the time of its send (ruling k). *stopping* is
     read before each row: a row that does not start stays planned for the
-    next tick. *summaries_over* is read before each summary row: each reminder
-    row comes first, so a true answer leaves only summaries, and they stay
+    next tick. *summaries_over* is read before each summary row and each row
+    that a pause held: each reminder row comes first, so a true answer leaves
+    only those, and they stay
     planned for the next tick. One failed row never stops the others."""
     counts: Counter[str] = Counter()
     if not push_on():
@@ -433,7 +434,8 @@ async def send_planned(org: str, clock: Callable[[], datetime],
     for outbox_id, kind in await outbox.planned_pushes(org, limit=SEND_BATCH):
         if stopping is not None and stopping():
             break
-        if (kind in push_message.SUMMARIES and summaries_over is not None
+        if ((kind in push_message.SUMMARIES or kind == outbox.PAUSED)
+                and summaries_over is not None
                 and summaries_over()):
             break
         try:

@@ -2392,7 +2392,8 @@ binds no org.
 each WhatsApp message that Reach decides to send, for 24 hours at most. The
 member's own reminders still come. `*` lists every org, and the default is
 empty. Empty answers 404 on `PUT /reach/pause`, and the chat has no
-`pause_nudges`. A flip back sends the held items as one batch.
+`pause_nudges`. After a flip back, the held
+items go as one batch at the end of each stored pause.
 
 Its one reader is `gateway.reach.flags.pause_allowed`, and a reload applies at
 the next call. After a pause, one push reaches a real person. So the owner

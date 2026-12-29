@@ -171,9 +171,11 @@ _DUE = "(not_before IS NULL OR not_before <= now())"
 PAUSED = "paused"
 
 #: The planned push rows that no send step holds, one member after another,
-#: the oldest first. A row that a pause held gives the kind :data:`PAUSED`. Each tick reads it for each org, so the partial index
+#: the oldest first. A row that a pause held gives the kind :data:`PAUSED`.
+#: Each tick reads it for each org, so the partial index
 #: ``reach_outbox_push_planned_idx`` of migration 318 serves it.
-#: The two summary kinds go last, and the counts of the groups after each due
+#: The held rows come after the reminders, because their batch can read a summary
+#: (NDG-6). The two summary kinds go last, and the counts of the groups after each due
 #: summary (TC-9d), because their read is the heavier one. A morning of
 #: summaries is a long queue, and a reminder that fires at an exact time must
 #: never wait behind it (RX-5).
@@ -182,7 +184,8 @@ _PLANNED_PUSHES_SQL = (
     "FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
     f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
-    "ORDER BY CASE reach_outbox.kind WHEN 'due_summary' THEN 1 WHEN 'groups_summary' THEN 2 ELSE 0 END, "
+    "ORDER BY CASE WHEN reason = 'paused' THEN 1 WHEN reach_outbox.kind = 'due_summary' THEN 2 "
+    "WHEN reach_outbox.kind = 'groups_summary' THEN 3 ELSE 0 END, "
     "member_email, created_at, id LIMIT :n"
 )
 
