@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/signin_and_joining.md`` §3.2 and §4.4. Code:
 ``gateway/routes/signin.py`` (``POST /signin/join``), ``gateway/routes/signin_join.py``,
-``acb_auth/domain_join.py`` and ``acb_auth/landing.py``. Migration 871.
+``acb_auth/domain_join.py`` and ``acb_auth/landing.py``. Migration 883.
 
 ⚠️ **R8 on BOTH planes.** The Console is its REAL app on its real database. The
 tenant plane is written as ``acb_app_h3rls``, a role that RLS binds. A skip is
