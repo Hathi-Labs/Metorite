@@ -13,6 +13,7 @@ import {
   TOMBSTONE_RE,
 } from "@/lib/format";
 import { dangerSight } from "@/lib/dangerActs";
+import { callsQuery, filterFrom } from "@/lib/calls";
 import { creditsOf } from "@/lib/fleet";
 import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
 import { customerMoney, daysLeftLabel, formatCr, formatInr, seatMoneyInr } from "@/lib/money";
@@ -31,6 +32,7 @@ import { Status } from "../../ui/Status";
 import { Cell, Row, Table } from "../../ui/Table";
 import { Tabs } from "../../ui/Tabs";
 import { AccountDanger, HeadActs, RenameAct } from "./HeadActs";
+import CallsTab from "./Calls";
 import { loadCustomer, type Customer } from "./load";
 import Overview from "./Overview";
 import People from "./People";
@@ -57,7 +59,8 @@ export default async function CustomerPage({
   const asked = tabFrom(sp.tab);
   const now = new Date();
   const range = rangeFrom(sp, now);
-  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage");
+  const filter = filterFrom(sp);
+  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage", asked === "calls" ? callsQuery(range, filter) : null);
   if (!customer) {
     return (
       <Page back={BACK} origin="live">
@@ -200,6 +203,7 @@ export default async function CustomerPage({
         />
       )}
       {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} range={range} now={now} />}
+      {tab === "calls" && customer.calls && <CallsTab countsFrom={org.counts_from} slug={org.slug} got={customer.calls} range={range} filter={filter} now={now} />}
     </Page>
   );
   return <Stamps data={stamps}>{page}</Stamps>;

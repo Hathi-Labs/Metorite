@@ -16963,6 +16963,125 @@ def admin_usage_breakdown(
     )
 
 
+# ── Each model call of one customer (task 156) ──────────────────────────────
+
+
+class OpCallTotal(BaseModel):
+    #: The tier slug, or the vendor model. NULL: the call recorded none.
+    key: str | None
+    calls: int
+    credits: str
+    #: NULL: no call of the group has a cost on record.
+    costUsd: str | None
+
+
+class OpCallRow(BaseModel):
+    """One call. 🔴 It holds no person and no text of the customer."""
+
+    id: str
+    #: The hour of the call, and not its exact time. `usage_calls_page` says why.
+    hour: datetime
+    tier: str | None
+    #: The vendor model that served the call, as the tier held it at that time.
+    model: str | None
+    task: str | None
+    #: The place of the model in the tier. 1 is the first. NULL: not known.
+    rank: int | None
+    #: An earlier model of the tier failed, and this one served.
+    backup: bool
+    module: str | None
+    credits: str
+    #: NULL: no cost is on record. That is not a free call.
+    costUsd: str | None
+    costSource: str | None
+    byok: bool
+    inputTokens: int
+    outputTokens: int
+    cachedTokens: int
+    quantity: str | None
+    unit: str | None
+
+
+class OrgCallsView(BaseModel):
+    orgSlug: str
+    windowDays: int
+    #: The totals of the whole period. NULL on a later page, which has them already.
+    tiers: list[OpCallTotal] | None
+    models: list[OpCallTotal] | None
+    calls: list[OpCallRow]
+    nextCursor: str | None
+
+
+@app.get("/admin/usage/calls")
+def admin_usage_calls(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    tier: str | None = None,
+    model: str | None = None,
+    cursor: uuid.UUID | None = None,
+    limit: int | None = None,
+    older: bool = False,
+) -> OrgCallsView:
+    """Which tier and which vendor model served each call of one customer.
+
+    🔴 **The history does not move with the tier.** The row holds the model that
+    served it, so a new model on a tier changes no old call.
+
+    ⚠️ The filters narrow the list and not the totals. The page puts the two
+    side by side, and a total that follows a filter would read as the period's.
+
+    ``cursor`` is the id of the last call of the page before. With ``older``
+    false, the calls count from the start date of the customer (migration 052),
+    as they do on Usage and on Money.
+    """
+    days, lo, hi = _usage_window(days, start, end)
+    size = operator_activity.clamp_limit(limit)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
+        window = {"days": days, "start": lo, "end": hi}
+        totals = {
+            by: None if cursor else [
+                OpCallTotal(key=t["key"], calls=t["calls"],
+                            credits=str(t["credits"]),
+                            costUsd=None if t["cost"] is None else str(t["cost"]))
+                for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
+            ]
+            for by in ("tier", "model")
+        }
+        # One more than the page, to know if there is a next one.
+        rows = store.usage_calls_page(
+            conn, org_id=org_id, tier=tier or None, model=model or None,
+            before=None if cursor is None else str(cursor),
+            limit=size + 1, **window,
+        )
+    page = rows[:size]
+    return OrgCallsView(
+        orgSlug=org_slug,
+        windowDays=days,
+        tiers=totals["tier"],
+        models=totals["model"],
+        calls=[
+            OpCallRow(
+                id=str(r.id), hour=r.hour, backup=bool(r.backup), tier=r.tier, model=r.model, task=r.task,
+                rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
+                costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
+                costSource=r.cost_source, byok=bool(r.byok_served),
+                inputTokens=r.prompt_tokens or 0, outputTokens=r.completion_tokens or 0,
+                cachedTokens=r.cached_tokens or 0,
+                quantity=None if r.quantity is None else str(r.quantity), unit=r.unit,
+            )
+            for r in page
+        ],
+        nextCursor=str(page[-1].id) if len(rows) > size else None,
+    )
+
+
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: Opens the Usage reads. Default OFF.

@@ -17,10 +17,12 @@ import {
   readActivity,
   readOperatorSession,
   usageBreakdown,
+  usageCalls,
   usageDaily,
   usagePeople,
   usageStatus,
 } from "@/lib/console";
+import { readCalls, type Calls } from "@/lib/calls";
 import { staffActs, staffEmails, type StaffAct } from "@/lib/customerActs";
 import {
   plansNotice,
@@ -77,6 +79,8 @@ export type Customer = {
   hasUsage: boolean;
   /** Null: the Usage tab is not open, or there is none. */
   peopleUse: Got<PeopleUse> | null;
+  /** Null: the Calls tab is not open. */
+  calls: Got<Calls> | null;
 };
 
 type Res = { status: number; body: string };
@@ -102,6 +106,8 @@ export async function loadCustomer(
   now: Date,
   /** The Usage tab is open. Only then the page reads the counts. */
   onUsage = false,
+  /** The query of the Calls tab, or null while another tab is open. */
+  callsAsked: string | null = null,
 ): Promise<{ customer: Customer | null; error: string | null }> {
   // ⚠️ Every read carries the CALLER's session. One without it reaches the
   // Console as `breakglass`: past the role matrix, and logged on each view.
@@ -109,6 +115,7 @@ export async function loadCustomer(
   const q = consoleQuery(range);
   // Its own catch: a new read that breaks must not take the page down.
   const people = (onUsage ? usagePeople(slug, d, q) : usageStatus(d)).catch(() => null);
+  const calls = callsAsked === null ? null : usageCalls(slug, d, callsAsked).catch(() => null);
   // The same read for the window before. With no answer there is no change to
   // show. A period that ends in the future has no equal window to compare with.
   const today = todayIst(now);
@@ -160,6 +167,7 @@ export async function loadCustomer(
   const staff = got(staffRes, staffEmails);
   const [peopleRes, past] = await Promise.all([people, before]);
   const meRes = await me;
+  const callsRes = await calls;
   // A read that failed is not "off": the tab stays, and it says so.
   const hasUsage = peopleRes === null || !notServed(peopleRes);
   const usage = got(usageRes, (b) => {
@@ -204,6 +212,12 @@ export async function loadCustomer(
                 const use = readPeopleUse(b);
                 return use && { ...use, before: past };
               }),
+      calls:
+        calls === null
+          ? null
+          : !callsRes
+            ? { value: null, error: "The Console did not answer." }
+            : got(callsRes, readCalls),
     },
     error: null,
   };

@@ -231,6 +231,10 @@ export const usageBreakdown = (days: number, orgSlug: string, d?: Deps, rangeQ?:
     d ?? {},
   );
 
+/** Each model call of one customer, with its tier and its vendor model (task 156). */
+export const usageCalls = (orgSlug: string, d: Deps, query: string) =>
+  callConsole(`/admin/usage/calls?${query}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
+
 // How many people of one customer used AI, in counts only (USG-1). Both answer
 // 404 with `usage_off` while `OPERATOR_USAGE` is off on the Console. The status
 // runs no SQL, so each tab may ask. The counts are for the Usage tab only.
