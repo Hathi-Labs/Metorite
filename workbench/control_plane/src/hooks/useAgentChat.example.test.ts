@@ -23,8 +23,8 @@ let thread = "";
 /** The server folds the next request into a live run. */
 let steering = false;
 
-function Probe({ threadId }: { threadId: string }) {
-  chat = useAgentChat({ agentName: "orchestrator", threadId, mode: "copilot" } as Parameters<typeof useAgentChat>[0]);
+function Probe({ threadId, onChat }: { threadId: string; onChat: (c: Chat) => void }) {
+  onChat(useAgentChat({ agentName: "orchestrator", threadId, mode: "copilot" } as Parameters<typeof useAgentChat>[0]));
   return null;
 }
 
@@ -49,7 +49,7 @@ beforeEach(() => {
   const box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
-  act(() => root.render(createElement(Probe, { threadId: thread })));
+  act(() => root.render(createElement(Probe, { threadId: thread, onChat: (c) => { chat = c; } })));
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -81,11 +81,11 @@ it("a steer carries the mark in the request and beside the steered mark", async 
 });
 
 it("a send that waits for an update keeps the mark, and the later send reads it", async () => {
-  act(() => setSessionState(thread, (prev) => ({ ...prev, outage: { since: Date.now() } }) as typeof prev));
+  act(() => setSessionState(thread, (prev) => ({ ...prev, outage: true })));
   await act(async () => void (await chat.sendMessage("Plan my day", { example: true })));
   expect(bodies).toHaveLength(0);
   expect(marks()).toEqual([[EXAMPLE_ASK_EVENT]]);
-  act(() => setSessionState(thread, (prev) => ({ ...prev, outage: null }) as typeof prev));
+  act(() => setSessionState(thread, (prev) => ({ ...prev, outage: false })));
   await act(async () => void (await chat.sendMessage("Plan my day", { heldId: mine()[0].id })));
   expect(bodies[0]).toMatchObject({ message: "Plan my day", exampleAsk: true });
 });
