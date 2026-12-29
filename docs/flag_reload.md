@@ -260,7 +260,8 @@ until the owner approves the walk of S6 (D218).
 the connection with no pick sheet, and the save keeps the grant of the
 connection. The chat says what a connection needs, and it gives an admin the
 link that opens the connect dialog (FLOW-5, `integrations_console.md`
-§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+§3.11.5). The bell of an admin holds one item for each such connection
+(FLOW-6). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
@@ -2535,8 +2536,8 @@ value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
 they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
 every org, and the default lists none. A recording needs a clear yes, and its file
-stays when the answer is no. The browser captions stop only for a closed org. The
-OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+stays when the answer is no. The live captions of the browser and of the meeting
+bot stop only for a closed org. The OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
 count of the meeting owners that the Console does not resolve.
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another

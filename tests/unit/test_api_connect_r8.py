@@ -419,6 +419,84 @@ async def test_flow4_the_row_of_org_a_never_decides_for_org_b(flow4, app_engine)
     assert _rows(flow4, flow4.org_b) == []
 
 
+async def _bell(p: Any, org: str, email: str, *, manage: bool = True) -> list[dict[str, Any]]:
+    """The ``connection_attention`` items of the `integrations` needs source."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.shell import needs as shell
+
+    user = UserContext(
+        email=email, role=UserRole.EMPLOYEE, organization_id=org,
+        access=build_access(["feature:integrations"]
+                            + (["integrations:manage"] if manage else [])))
+    token = bind_tenant(org)
+    try:
+        async with tenant_engine_scope(_app_dsn(p)):
+            found = await shell.run_providers(user, [shell.REGISTRY["integrations"]],
+                                              budget_s=10.0, timeout_s=10.0, event="shell.needs")
+    finally:
+        release_tenant(token)
+    return [i for i in shell.needs_answer(found, shell.DEFAULT_LIMIT)["items"]
+            if i["kind"] == "connection_attention"]
+
+
+async def test_flow6_one_bell_item_until_the_state_changes(flow4, app_engine) -> None:  # noqa: F811
+    """FLOW-6 (task 5245): two moves into one state give one item. A leave
+    takes it away, and a return gives it again. Org B and a member without
+    the right get none."""
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+
+    _assert_non_priv(app_engine)
+    org = flow4.org_a
+    assert (await _connect(flow4, org, ADMIN_A)).status_code == 302
+    (row,) = _rows(flow4, org)
+    assert await _bell(flow4, org, ADMIN_A) == [], "a connection that works gives no item"
+
+    async def _refused() -> None:
+        async with tenant_engine_scope(_app_dsn(flow4)), tenant_session(org) as db:
+            await store.mark_needs_reconnect(db, org, row.id, "invalid_grant")
+
+    await _refused()
+    [first] = await _bell(flow4, org, ADMIN_A)
+    assert first["id"] == "integrations:api:zoho_books:reconnect"
+    assert first["href"] == "/integrations?view=apis&connect=zoho_books"
+    (before,) = _rows(flow4, org)
+    await _refused()
+    (after,) = _rows(flow4, org)
+    assert after.updated_at > before.updated_at, "the second failure wrote the row"
+    assert await _bell(flow4, org, ADMIN_A) == [first]
+    assert await _bell(flow4, org, ADMIN_A, manage=False) == []
+    assert await _bell(flow4, flow4.org_b, ADMIN_B) == []
+
+    _second_token(flow4)
+    assert (await _connect(flow4, org, ADMIN_A)).status_code == 302
+    assert await _bell(flow4, org, ADMIN_A) == [], "a new sign-in removes the item"
+    await _refused()
+    assert await _bell(flow4, org, ADMIN_A) == [first]
+    await _off(flow4, org, ADMIN_A)
+    assert await _bell(flow4, org, ADMIN_A) == [], "a disconnect removes the item"
+
+
+async def test_flow6_a_missing_scope_asks_for_more_access(flow4, app_engine) -> None:  # noqa: F811
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+
+    org = flow4.org_a
+    assert (await _connect(flow4, org, ADMIN_A)).status_code == 302
+    (row,) = _rows(flow4, org)
+    with flow4.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET scopes = scopes[2:] "
+                       "WHERE id = CAST(:id AS uuid)"), {"id": row.id})
+    [first] = await _bell(flow4, org, ADMIN_A)
+    assert first["id"] == "integrations:api:zoho_books:more_access"
+    # The connection still works, so a token refresh writes the row each hour.
+    async with tenant_engine_scope(_app_dsn(flow4)), tenant_session(org) as db:
+        blob = await store.load_credential(db, org, "api:zoho_books", "integrations")
+        await store.update_tokens(db, org, row.id, blob)
+    assert await _bell(flow4, org, ADMIN_A) == [first]
+
+
 def test_the_row_needs_no_new_migration() -> None:
     """The row fits migration 245: no CHECK names a provider or an app."""
     found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
