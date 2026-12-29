@@ -122,10 +122,15 @@ def test_every_caller_reports_whether_the_match_was_sole() -> None:
     are now the ONE shared ``_apply_matches`` (2.2) — the single place that runs
     matches — so the guard is enforced there, once."""
     src = inspect.getsource(m._apply_matches)
-    assert "sole_match=len(matches) == 1" in src, (
+    # Task 6997: a rule that only tells files nothing, so it is not counted.
+    assert "sole_match=sum(not runs_beside(m[\"rule\"]) for m in matches) == 1" in src, (
         "the shared apply loop stopped passing sole_match — that silently "
         "re-enables learning from ambiguous multi-rule classifications"
     )
+    tell = {"actions": [{"type": "NOTIFY_ME", "label": "push"}]}
+    label = {"actions": [{"type": "LABEL", "label": "Bank"}]}
+    assert len(m._filing([{"rule": label}, {"rule": tell}])) == 1
+    assert len(m._filing([{"rule": label}, {"rule": label}])) == 2
     # And no OTHER function re-introduces a hand-rolled apply loop that could
     # forget the guard: _apply_and_log_match is called from exactly one place.
     assert inspect.getsource(m).count("await _apply_and_log_match(") == 1

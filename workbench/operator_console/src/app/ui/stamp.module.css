@@ -1,0 +1,7 @@
+/* Who changed a thing last. Quiet, because it is never the reason to come. */
+.stamp { color: var(--muted); font-size: 13px; }
+a.stamp:hover { color: var(--text); text-decoration: underline; }
+@media (max-width: 900px) {
+  /* A finger needs 44 px. */
+  a.stamp { display: inline-flex; align-items: center; min-height: 44px; }
+}

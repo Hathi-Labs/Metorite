@@ -72,7 +72,7 @@ import { CONNECTIONS_KEY, invalidateConnections } from "./ConnectionsView";
 import McpConnectPanel from "./McpConnectPanel";
 import ServiceLogo from "./ServiceLogo";
 
-const SALESFORCE_STATUS_KEY = "integrations:api-salesforce";
+export const SALESFORCE_STATUS_KEY = "integrations:api-salesforce";
 
 export const SEARCH_LABEL = "Search tools";
 

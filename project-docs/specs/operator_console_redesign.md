@@ -193,16 +193,23 @@ From the `unslop` skill (Damir Sokolovsky, CC BY 4.0):
 
 **Rules:**
 
-1. One neutral ground, one accent. The accent marks the main button, the
+1. One neutral ground with one soft wash of the accent, and one accent. The accent marks the main button, the
    selected item and the chart. A tone colour shows only a real state.
-2. Four type sizes (13, 14, 16, 20, and 24 for a money figure). Weights 400,
-   500 and 600. No label in capital letters.
-3. Each space is a multiple of 4 px. A table row is 44 px. Numbers align right.
+2. The type sizes are 13, 14, 16, 20 and 24. The page title uses 24. A money
+   figure uses 32, and a figure of the Usage tab uses 40. The weights are 400,
+   500, 600 and 700. No label in capital letters.
+3. Each space is a multiple of 4 px. A table row is 48 px. Numbers align right.
 4. A state is a shape and a word: a circle, a diamond or a square. No pills.
 5. **Few words.** A screen holds no text that explains the page. A label has at
    most three words. A dialog has one line of at most ten words. A page title
    shows once.
-6. No gradient, no glow and no shadow on a card. Motion only on a drawer.
+6. **Depth, not lines** (29 Dec 2026, task 7053. Decided by night-orch for Ishaan, review by Ishaan pending).
+   A card is opaque, and a soft shadow lifts it. A line separates two rows only.
+   Glass is for the menu, the top bar, a dialog, a drawer, the palette and an
+   open menu. One wash of the accent sits at the left edge, behind the glass
+   menu. It is the only gradient. Reduced transparency and forced colours turn
+   the glass and the wash off. This replaces "no gradient, no glow and no shadow
+   on a card". Fences: `theme.test.ts` and `ui.test.ts`.
 7. **An act on a thing is an icon.** It sits beside the thing. The main button
    of a page is a plus and one noun. Each icon has a tooltip and an accessible
    name. A hard act turns red on hover, and its dialog names the target.
@@ -226,7 +233,8 @@ No page, part or style file exists for one brand only.
 
 **A brand changes tokens only.** Aroh keeps the colours of `aroh_look.md` §3,
 between the `BRAND-LAYER` markers. When that file and `unslop` differ,
-`aroh_look.md` wins. Metorite keeps its blue and graphite, without the glow.
+`aroh_look.md` wins. Metorite keeps its blue and graphite.
+Both brands draw the wash of §4.4 rule 6, each from its own accent.
 
 Both skins use Geist, which the app already ships. The console
 imports nothing from `control_plane` (D35.4).
@@ -239,6 +247,13 @@ owner" until SGN-9.
 The same test compares the menu of both brands. OPC-1 adds it.
 
 ## 5. Each write act and its new place
+
+**The Danger zone (Ishaan, 2026-12-29, task 7049).** An act that takes something
+away has no place in a row of people or in the head of a customer. It is at the
+bottom of what it acts on, in a closed section.
+
+A staff role that may not do such an act does not see it. The server check stays the lock. `src/lib/dangerActs.ts`
+holds the rule. Fences: `acts.test.ts` and `dangerActs.test.ts`.
 
 Roles come from `operator_roles.py` and do not change. Each confirm step uses
 one shared dialog. "Typed" means that the person types the name.
@@ -253,13 +268,14 @@ one shared dialog. "Typed" means that the person types the name.
 | Release a seat | editor | People, icon in the Seat cell | Dialog (none today) |
 | Change a seat tier, cancel the change | editor | People, pencil in the Seat cell | Dialog with the date |
 | Make owner (Aroh) | editor | People, icon in the Role cell, until SGN-9 | Dialog |
-| Remove a person, revoke an invite | editor | People, row icon | Dialog |
-| Delete a person | admin | People, row icon, last | Typed |
+| Remove a person, revoke an invite | editor | People, the person, Danger zone | Dialog |
+| Delete a person | admin | People, the person, Danger zone, last | Typed |
 | Rename the organization | editor | Customer, pencil on the name | Form |
-| Suspend, resume, end the trial, reinstate | admin | Customer, header icon | Dialog with a reason |
-| Cancel the account | admin | Customer, header icon | Dialog with a reason |
-| Mark the account deleted | admin | Customer, header icon, when cancelled | Typed |
-| Purge the data | admin | Customer, header icon, when deleted | Typed, as today |
+| Resume, end the trial, reinstate | admin | Customer, header icon | Dialog with a reason |
+| Suspend | admin | Customer, Overview, Danger zone | Dialog with a reason |
+| Cancel the account | admin | Customer, Overview, Danger zone | Dialog with a reason |
+| Mark the account deleted | admin | Customer, Overview, Danger zone, when cancelled | Typed |
+| Purge the data | admin | Customer, Overview, Danger zone, when deleted | Typed, as today |
 | Issue an API key | admin | Customer, Overview | Form, key shown once |
 | Revoke an API key | admin | Customer, Overview | Dialog |
 | Bind, order or remove a tier's models | admin | AI, tier drawer | Save |
@@ -281,19 +297,34 @@ one shared dialog. "Typed" means that the person types the name.
 Aroh. Until SGN-9 is decided, People keeps it as the button "Add a person" on
 Aroh only. SGN-9 removes one button, and the layout does not change.
 
+### 5.1 What the new console does not have
+
+Ishaan sees this list before the merge. No item writes data.
+
+- **"What if a vendor goes down?"** The old Tiers page tried it on paper. The
+  state of each tier now shows a vendor that backs itself up.
+- **"Models that no tier uses."** Each model now shows the tiers that use it.
+- **The person filter of Activity** lists our staff and the loaded rows. The old
+  one took any address.
+- **On Metorite, a seat by email with no people list.** The old form worked when
+  the list did not load. Now the act is on the row of the person.
+
+**Before Pro goes on sale on Metorite:** "Give a seat" gives the first plan that
+the price list sells. A second plan needs a choice in that dialog.
+
 ## 6. The slices
 
 The agents build on one branch, `opc/redesign`, cut from `main`. No customer or
-employee sees a half-built console. No slice changes the database, a role or a
-money rule.
+employee sees a half-built console. No slice changes a role or a money
+rule. Only OPC-6 changes the database (§6.1).
 
 | Slice | What it does | Files it owns | Tier |
 |---|---|---|---|
-| **OPC-1, base** (task 6962) | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
-| **OPC-2, customers** (task 6963) | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
-| **OPC-3, AI** (task 6964) | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
-| **OPC-4, money and team** (task 6965) | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
-| **OPC-5, join** (task 6966) | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
+| **OPC-1, base** (task 6962). Built and verified 2026-12-28 on `opc/redesign`, not on `main` | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
+| **OPC-2, customers** (task 6963). Built 2026-12-28 on `opc/redesign`, not on `main` | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
+| **OPC-3, AI** (task 6964). Built 2026-12-28 on `opc/redesign`, not on `main` | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
+| **OPC-4, money and team** (task 6965). Built 2026-12-28 on `opc/redesign`, not on `main` | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
+| **OPC-5, join** (task 6966). In check 2026-12-28. The old styles are gone | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
 
 **Order.** OPC-1 is first and alone. OPC-2, OPC-3 and OPC-4 then run at the same
 time, one agent and one worktree each. OPC-5 is last.
@@ -310,9 +341,80 @@ The Console API routes and tables stay for a later release (R6).
 
 **Board work that gets a place, and is not in these slices:** the tier of each
 model call (156) in the customer Overview. Failed sign-ins (711) in
-Activity. Failure counts (3550, 3431) and WhatsApp number health (2709) as tabs
+Activity: §6.1 has it. Failure counts (3550, 3431) and WhatsApp number health (2709) as tabs
 beside the AI pages. App promotion (5583) in Team. The reads of G23 and G24
 need their own backend tasks.
+
+### 6.1 OPC-6: the sign-ins that found no customer (task 711, H-176)
+
+**Tier** HIGH. **Rung** 2, with the demo of task 2925. **Gate** the build and the
+dark merge are agent-safe. The flip is `enforcement-flip` (`work_plan.md` §6 D4).
+**Status:** built, dark.
+
+**What.** A person signs in and belongs to no company on that box. Today only
+the journal of the box knows it. Activity shows the address, the box, the last
+time and the count, so staff can answer "I cannot sign in".
+
+**How.** The Console writes one row for each address and box, in
+`unrouted_signin` (migration 054). It writes at the two places of
+`POST /registry/resolve` that answer an empty list. The flag is
+`CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS`, off by default.
+
+**What it keeps.** The address, the box, two times and a count. No name and no
+IP address. A row lives 14 days at most, from the first try. The table holds
+10,000 rows at most for each box. A sweeper runs each hour, also with the flag
+off. So a row can stay one hour longer, and the table can hold more rows until the
+next sweep.
+The purge of a customer deletes the rows of its members. No act deletes one
+address on request: the row goes by itself. The 14 days are a
+proposal of the builder: the person who approves the flip decides them.
+
+**Know this before you read the list:**
+
+- An address is what the box sent. Not each box proves it, so no text may say
+  "verified".
+- A new customer passes here before the company exists. The list hides that
+  person when the company is there.
+- The list is wider than the log line `access_request_no_matching_org`. That
+  line skips a person whose mail domain belongs to a customer.
+- The count can be low: a write that waits more than 200 ms for a lock is lost.
+- A box that does not call resolve records nothing. Check
+  `CUSTOMER_CONSOLE_RESOLVE_ENABLED` and `SIGNIN_LANDING_ENABLED` before a flip.
+
+**Not in this slice:** the flip, a mail or an alert, an "invite" act, and any
+change of a sign-in answer.
+
+**Done when:**
+
+1. With the flag on, a resolve that lists no organization makes one row. A
+   second one adds 1 to the count and moves the last time. The case of the
+   letters makes no second row.
+2. The status and the body are the same bytes with the flag on, with the flag
+   off, with a write that fails, and with the row locked by another connection.
+   The locked case answers in less than 1 second.
+3. With the flag off, resolve writes no row.
+4. These make no row: a 403 for a closed company, a resolve by staff, and a
+   removed or suspended member or a company with the app off, on an app box. A
+   company that is placed on an app box and never had the app does make a row.
+5. The list hides a person who then gets a company on that box. It keeps a
+   person whose company is on another box, or on none.
+6. One sweep deletes a row that is 14 days old, also when the person tried
+   again today. It deletes a row of a person who got a company, and each row
+   above the cap of its box. It does so with the flag off.
+7. Right after the purge of a company, no row holds the address of a member. A
+   new try after that makes a new row.
+8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first, and
+   says when more exist. A box key and a caller with no key get a refusal.
+9. While the scope binds, a person with assigned customers gets 403,
+   because a row names no customer.
+10. Activity hides the block while the Console does not record and holds no row,
+    and on a Console that does not have the route. Any other failed read shows an
+    error, and never an empty list.
+11. No log line of this slice holds the address.
+
+**Fences.** 1 to 8 and 11: `tests/unit/test_unrouted_signin_r8.py` (R8). 10:
+`workbench/operator_console/src/lib/unrouted.test.ts`. 9:
+`tests/unit/test_operator_scope_r8.py` (R8).
 
 ## 7. How we check it
 
@@ -348,7 +450,7 @@ uses the recommendation of each row. He can change one until the merge.
 |---|---|---|
 | Q1 | The 4 entries and 3 customer tabs of §4 | Yes |
 | Q2 | Join Tiers and Pricing. Pricing became its own page on purpose | Join. One tier is one row, and a missing price shows beside the model |
-| Q3 | Task 6129 wants the onboarding gradient and pill buttons on the Aroh console, and a Metorite console that does not change | This plan replaces 6129. Both consoles change, and both are flat |
+| Q3 | Task 6129 wants the onboarding gradient and pill buttons on the Aroh console, and a Metorite console that does not change | This plan replaces 6129. Both consoles change. Both were flat until task 7053 gave both the glass look (§4.4 rule 6) |
 | Q4 | The first theme of each console | No change: Aroh light, Metorite dark |
 | Q5 | The merge to `main` | It waits for Ishaan's yes on the captures |
 

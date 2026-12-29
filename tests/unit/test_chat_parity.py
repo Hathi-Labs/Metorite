@@ -530,8 +530,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    # SHARE-3a-2b (task 6862) added the removal of an install (11 to 12), paid by task 6863.
-    assert cp.DEBT_CEILING["studio"] == 12  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -593,8 +593,8 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    # SHARE-3a-2b (task 6862) added the removal of an install (11 to 12), paid by task 6863.
-    assert cp.DEBT_CEILING["studio"] == 12 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -630,8 +630,8 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    # SHARE-3a-2b (task 6862) added the removal of an install (11 to 12), paid by task 6863.
-    assert cp.DEBT_CEILING["studio"] == 12  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
@@ -763,6 +763,9 @@ UPLOAD_ROWS = {
     # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
     "POST /api/studio/folder/check": "studio",
     "POST /api/studio/packages/tree": "studio",
+    # STU-MCP S2b (task 6521): the same zip, over the draft of one app.
+    "POST /api/studio/packages/{}/tree/check": "studio",
+    "PUT /api/studio/packages/{}/tree": "studio",
     # STU-FILE Q6 (task 5774): the file of a record that the member picks on the device.
     "POST /api/studio/packages/{}/objects/{}/files": "studio",
     # TC-4 (task 6038): the file of a group that the phone of the admin exported.

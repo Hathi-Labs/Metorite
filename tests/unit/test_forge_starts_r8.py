@@ -66,6 +66,7 @@ import asyncio
 import inspect
 import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1030,6 +1031,19 @@ def _box_token(p: Any, org: str, member: str, name: str, *scopes: str) -> str:
              "s": list(scopes)}).scalar())
 
 
+def _box_via(connection: str, name: str) -> str:
+    """The stamp that branch 0 gives the calls of a box token."""
+    return agent_oauth.actor_via_for(
+        None, client_id=agent_oauth.BOX_CLIENT_ID, credential=agent_oauth.BOX_CREDENTIAL,
+        connection_id=connection, client_name=name)
+
+
+def _box_agent(member: str, org: str, connection: str, name: str) -> Any:
+    """The agent that calls with the box token *connection*."""
+    user = _principal(member, org, agent_connection=connection)
+    return replace(user, agent=replace(user.agent, actor_via=_box_via(connection, name)))
+
+
 @_DB_GATE
 class TestTheOfferedMachine:
 
@@ -1061,7 +1075,7 @@ class TestTheOfferedMachine:
         spare = _box_token(p, p.org_a, f.a_email, "vps", "projects:read", "projects:write")
         runner = seat(p, p.org_a, f.a_email,
                       _box_token(p, p.org_a, f.a_email, "vj-pc", "box:runner"))
-        agent = _principal(f.a_email, p.org_a, agent_connection=agents)
+        agent = _box_agent(f.a_email, p.org_a, agents, "my laptop")
         try:
             async with _session(p) as call:
                 assert set(await self._offered(f)) == {runner, agents, spare}, "not linked yet"
@@ -1075,6 +1089,20 @@ class TestTheOfferedMachine:
                 claim = await call(agent, "POST", f"/projects/tasks/{task}/claim",
                                    {"start_order": made["id"]})
                 assert claim.status_code == 200, claim.text
+                assert set(await self._offered(f)) == {runner, spare}
+                # FORGE-8e. One write from the machine with no Foreman moves
+                # the connection of the run, and changes no row of the list.
+                run = got.json()["run"]["id"]
+                stray = await call(
+                    _box_agent(f.a_email, p.org_a, spare, "vps"), "POST",
+                    f"/projects/agent-runs/{run}/activities",
+                    {"type": "thought", "body": "A stray line.", "idempotency_key": "stray-8e"})
+                assert stray.status_code == 201, stray.text
+                with p.admin_engine.connect() as c:
+                    holds = c.execute(text(
+                        "SELECT CAST(connection_id AS text) FROM pm_agent_runs"
+                        " WHERE id = CAST(:r AS uuid)"), {"r": run}).scalar()
+                assert holds == spare, "the stray write moved nothing, so this proves nothing"
                 assert set(await self._offered(f)) == {runner, spare}
         finally:
             with p.admin_engine.begin() as c:
@@ -1097,9 +1125,10 @@ class TestTheOfferedMachine:
                     got = await order(call, f.a, task, f.seat_a)
                     assert got.status_code == 201, got.text
                     with p.admin_engine.begin() as c:
-                        c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)"
-                                       " WHERE id = CAST(:r AS uuid)"),
-                                  {"c": token, "r": got.json()["run"]["id"]})
+                        c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid),"
+                                       " client_via = :v WHERE id = CAST(:r AS uuid)"),
+                                  {"c": token, "v": _box_via(token, "agents"),
+                                   "r": got.json()["run"]["id"]})
                 scope = bind_tenant(p.org_a)
                 try:
                     found = await starts.seat_agents(
@@ -1141,8 +1170,9 @@ class TestTheOfferedMachine:
             got = await order(call, f.a, f.task_a, f.seat_a)
             assert got.status_code == 201, got.text
             with f.p.admin_engine.begin() as c:
-                c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)"),
-                          {"c": f.bare_a})
+                c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid),"
+                               " client_via = :v"),
+                          {"c": f.bare_a, "v": _box_via(f.bare_a, "bare")})
             since = datetime.now(UTC) - timedelta(days=30)
             scope = bind_tenant(f.p.org_a)
             try:

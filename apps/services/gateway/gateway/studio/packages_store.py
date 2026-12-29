@@ -5219,7 +5219,8 @@ class DraftTree:
     the base that a save names (``studio_folder.tree_sha``). ``files`` is the
     stored file map, so a folder route checks the files only when a save
     changes them, as :func:`save_draft_tree` does (STU-ONE-5). ``manifest_id`` is
-    the id of the stored manifest, which an overwrite keeps (STU-MCP S2)."""
+    the id of the stored manifest, which an overwrite keeps (STU-MCP S2).
+    ``manifest`` is the stored manifest, for :func:`folder_changes`."""
 
     folder: dict[str, str]
     tree_sha: str
@@ -5227,6 +5228,29 @@ class DraftTree:
     files_sha256: str | None
     files: Mapping[str, str] = dataclasses.field(default_factory=dict)
     manifest_id: str | None = None
+    manifest: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FolderChanges:
+    """The files that a save adds, changes and removes, by folder path (STU-MCP S2b)."""
+
+    added: list[str]
+    changed: list[str]
+    removed: list[str]
+
+
+def folder_changes(current: DraftTree, manifest: dict[str, Any],
+                   files: Mapping[str, str]) -> FolderChanges:
+    """What :func:`save_draft_tree` of *manifest* and *files* changes in the folder of
+    *current*. Both sides come from the one split, so the spaces of a sent file are no
+    change. The logo and the graphics that the save keeps are no change. Pure."""
+    after = split_folder(
+        _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest), files)
+    was = current.folder
+    return FolderChanges(sorted(after.keys() - was.keys()),
+                         sorted(p for p in after.keys() & was.keys() if after[p] != was[p]),
+                         sorted(was.keys() - after.keys()))
 
 
 def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
@@ -5235,7 +5259,7 @@ def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
     folder = split_folder(manifest, files) if split else {}
     return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
                      files_sha256=files_sha, files=dict(files),
-                     manifest_id=manifest.get("id"))
+                     manifest_id=manifest.get("id"), manifest=manifest)
 
 
 async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:

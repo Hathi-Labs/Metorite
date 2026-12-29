@@ -2,7 +2,7 @@
 // organization", owner request, 2026-10-27).
 //
 // ⚠️ Pure, and safe for a client file to import. It holds no credential. The
-// BFF route `api/operator/orgs/rename` and the Rename panel in `Actions.tsx`
+// BFF route `api/operator/orgs/rename` and the rename dialog (`HeadActs.tsx`)
 // both read it, so the two cannot disagree on a rule.
 //
 // 🔴 **The gateway's `clean_display_name` is the ONE name check.** This module

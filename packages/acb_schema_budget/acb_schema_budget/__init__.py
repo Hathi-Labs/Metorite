@@ -55,12 +55,16 @@ One cap for every vendor keeps the serving loop safe on each path.
 made early so that a bomb costs no gate and no provider call. Three times a
 rewrite between the count and litellm changed the schema, and the prediction
 read low. So the count is not the guarantee. :func:`install_litellm_bound`
-is. It puts a bound in place of each litellm 1.103.0 function that inlines
-a ``$ref`` (``unpack_defs`` and OCI's own resolver), at each binding. Every
-expansion then runs with litellm's own byte budget, and the expanded schema
-is measured exactly. Past the cap it raises :class:`SchemaTooLarge`, and no
-body is sent. This is the ONE place where expansion happens, after every
-rewrite, ours and litellm's. ``customer_console.main`` and ``acb_llm`` install
+is. It puts a bound in place of each litellm 1.103.0 function in
+:data:`_LITELLM_RESOLVERS`, at each binding. Each one runs with a work budget
+or a count, and its result is measured. Past the cap it raises
+:class:`SchemaTooLarge`, and no body is sent.
+
+**The net (task 7075).** litellm maps the tools of a chat in
+``get_optional_params``, for each vendor. The bound there checks the lists of
+the schemas first, holds one sum for the whole request, and measures the
+mapped result last. Task 7080 holds the scope.
+ ``customer_console.main`` and ``acb_llm`` install
 it when they load. ``tests/unit/test_schema_budget_tenant_bound.py`` checks
 the gateway and ``acb_llm`` in a fresh process.
 ``tests/unit/test_router_schema_budget.py::TestTheOutboundBodyIsBounded``
@@ -72,9 +76,11 @@ below the length of ``json.dumps`` of the schema after the real
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from typing import Any
 
 __all__ = [
@@ -321,6 +327,10 @@ _SMALL_COMPONENT = 8
 _CYCLIC_MEMO_MAX = 32_768
 
 
+#: The most definitions that are only a ``$ref`` to the next one, in one count.
+_MOST_HOPS = 20_000
+
+
 class _FastCount:
     """The expanded size when the only table is the ``$defs`` of the root.
 
@@ -347,6 +357,7 @@ class _FastCount:
         self.spent = 0
         self.memo: dict[Any, int] = {}
         self.cyclic_memo = 0
+        self.hops = 0
         self.literal: dict[int, int] = {}
         #: The names of the resolutions above the current node.
         self.path: set[str] = set()
@@ -426,6 +437,10 @@ class _FastCount:
             stack.append(("ref", name, key, self.spent))
             self.path.add(name)
             node = target
+            if isinstance(node, Mapping) and "$ref" in node:
+                self.hops += 1
+                if self.hops > _MOST_HOPS:
+                    raise _Over
         if isinstance(node, (Mapping, list, tuple)):
             items = node if isinstance(node, Mapping) else list(node)
             self._credit(_frame_size(items))
@@ -454,7 +469,7 @@ def _unpack_like_litellm(schema: dict[str, Any], defs: Any, budget: int) -> None
 
     The same queue, the same merge of the definitions tables, the same copy
     and the same path rule. So the replica grows a live table as litellm does,
-    and fails where litellm fails. Each step charges its work, and the
+    and fails where litellm fails, but for an inner table that is null or empty. Each step charges its work, and the
     replica raises :class:`_Over` when the work passes *budget*. The charge
     uses the exact JSON size, so a number costs its digits only.
     """
@@ -668,19 +683,51 @@ def request_size(tools: Any, response_format: Any, limit: int = CAP_BYTES) -> in
     return total
 
 
+#: The most entries of one ``anyOf``, ``oneOf``, ``allOf`` or list of types. No
+#: real schema is near it: a long choice of values is an ``enum``.
+_MOST_BRANCHES = 2_000
+
+
+def _objects(value: Any) -> Iterator[Mapping[str, Any]]:
+    """Each object inside *value*, one time. A value that holds itself ends too."""
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, (Mapping, list, tuple)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, Mapping):
+            yield node
+            stack.extend(node.values())
+        else:
+            stack.extend(node)
+
+
+def _too_many_branches(value: Any) -> bool:
+    """True when one list of *value* has more than :data:`_MOST_BRANCHES` entries."""
+    return any(
+        isinstance(entries, (list, tuple)) and len(entries) > _MOST_BRANCHES
+        for node in _objects(value)
+        for entries in map(node.get, ("anyOf", "oneOf", "allOf", "type"))
+    )
+
+
 def budget_rule(tools: Any, response_format: Any) -> str | None:
     """:data:`RULE` when the schemas of one request pass :data:`CAP_BYTES`, else None."""
+    if _too_many_branches((tools, response_format)):
+        return RULE
     return RULE if request_size(tools, response_format) > CAP_BYTES else None
 
 
-# ── The hard bound: litellm's own expansion, bounded and measured ────────────
+# ── The hard bound of each litellm step ──────────────────────────────────────
 
 
-#: litellm's byte budget for one expansion, in litellm's estimate. The
-#: estimate counts a number as 24 bytes, so it can be above the real size.
-#: Four times the cap keeps such a schema from a false refusal, and the
-#: exact measure below holds the real cap. The work stays in proportion.
-_LITELLM_INLINE_BUDGET = 4 * CAP_BYTES
+#: The work budget of one expansion (see :func:`_unpack_like_litellm`). The
+#: work is above the size of the result, because it counts each step too.
+#: Twice the cap keeps a schema below the cap from a false refusal, and the
+#: exact measure below holds the real cap.
+_LITELLM_INLINE_BUDGET = 2 * CAP_BYTES
 
 class SchemaTooLarge(ValueError):
     """An expansion past the cap. litellm raises ``ValueError`` for its own
@@ -694,10 +741,46 @@ class SchemaTooLarge(ValueError):
         super().__init__(RULE)
 
 
+#: What the schemas of one request came to so far, for each step.
+_request: ContextVar[dict[str, int] | None] = ContextVar("schema_budget_request", default=None)
+
+#: The most for all schemas of one request together, in one step. Twice the cap,
+#: because litellm can map one tool two times.
+_REQUEST_BYTES = 2 * CAP_BYTES
+
+
+@contextlib.contextmanager
+def _one_request() -> Iterator[None]:
+    """One sum for each schema that litellm maps inside this block."""
+    if _request.get() is not None:
+        yield
+        return
+    token = _request.set({})
+    try:
+        yield
+    finally:
+        _request.reset(token)
+
+
+def _measure(step: str, schema: Any) -> None:
+    """Raise when *schema* passes the cap, or with the others of this request twice it."""
+    sums = _request.get()
+    spent = sums.get(step, 0) if sums is not None else 0
+    try:
+        size = _json_size(schema, min(CAP_BYTES, _REQUEST_BYTES - spent))
+    except _Over:
+        raise SchemaTooLarge from None
+    if sums is not None:
+        sums[step] = spent + size
+
+
 def _bounded_unpack_defs(
     schema: dict[str, Any], defs: dict[str, Any], max_inlined_bytes: int | None = None
 ) -> None:
-    """litellm's ``unpack_defs``, always with a budget, then measured.
+    """The work of litellm's ``unpack_defs``, with a budget, then measured.
+
+    ⚠️ It never calls litellm's own function (task 7075).
+    :func:`_unpack_like_litellm` gives the same output with bounded work.
 
     The caller's budget holds when it is smaller. After the expansion the
     schema is measured exactly, and a schema past :data:`CAP_BYTES` raises.
@@ -706,13 +789,156 @@ def _bounded_unpack_defs(
     if max_inlined_bytes is not None:
         budget = min(budget, max_inlined_bytes)
     try:
-        _bounded_unpack_defs.original(schema, defs, max_inlined_bytes=budget)  # type: ignore[attr-defined]
-    except ValueError:
-        raise SchemaTooLarge from None
-    try:
-        _json_size(schema, CAP_BYTES)
+        _unpack_like_litellm(schema, defs, budget)
     except _Over:
         raise SchemaTooLarge from None
+    _measure("unpack", schema)
+
+
+#: The keys that ``_convert_schema_types`` moves.
+_TYPE_FIELDS = ("properties", "required", "additionalProperties", "items",
+                "minItems", "maxItems", "minProperties", "maxProperties")
+
+
+def _convert_work(schema: Any, limit: int) -> None:
+    """Raise :class:`_Over` when ``_convert_schema_types`` would copy past *limit*.
+
+    It follows litellm's walk and copies nothing. Each step costs at least one, so
+    the limit bounds the work here too. The result is measured later.
+    """
+    spent = 0
+    # Each entry: a node, and how many copies of it litellm holds at that point.
+    stack: list[tuple[Any, int]] = [(schema, 1)]
+    while stack:
+        node, times = stack.pop()
+        spent += times
+        if spent > limit:
+            raise _Over
+        if not isinstance(node, dict):
+            continue
+        kinds = node.get("type")
+        copies = 0
+        listed = isinstance(kinds, list) and len(kinds) > 1
+        if listed:
+            spent += times * len(kinds)
+            copies = sum(isinstance(k, str) and k in ("object", "array") for k in kinds)
+        if copies:
+            times *= copies
+            for field in _TYPE_FIELDS:
+                if field in node:
+                    size = _json_size(node[field], limit)
+                    # One copy only replaces the field, as for ["object", "null"].
+                    # It costs work and no size, so a correct schema still passes.
+                    spent += times * size if times > 1 else size // 8
+        if spent > limit:
+            raise _Over
+        properties, items = node.get("properties"), node.get("items")
+        if isinstance(properties, dict):
+            stack.extend((child, times) for child in properties.values())
+        stack.append((items, times))
+        if not listed and isinstance(node.get("anyOf"), list):
+            stack.extend((child, times) for child in node["anyOf"])
+
+
+def _bounded_convert_schema_types(schema: Any, depth: int = 0) -> None:
+    """litellm's ``_convert_schema_types``, only when its copies stay small.
+
+    litellm calls itself by this name with a larger *depth*.
+    """
+    if depth == 0:
+        try:
+            _convert_work(schema, CAP_BYTES)
+        except _Over:
+            raise SchemaTooLarge from None
+    _bounded_convert_schema_types.original(schema, depth)  # type: ignore[attr-defined]
+
+
+def _bounded_build_vertex_schema(parameters: Any, add_property_ordering: bool = False) -> Any:
+    """litellm's ``_build_vertex_schema``, with its result measured."""
+    built = _bounded_build_vertex_schema.original(  # type: ignore[attr-defined]
+        parameters, add_property_ordering)
+    _measure("vertex", built)
+    return built
+
+
+#: The most entries that the OpenAI path may merge for one tool.
+_MOST_MERGED = 250_000
+
+
+def _merge_work(root: Mapping[str, Any]) -> None:
+    """Raise :class:`_Over` when ``flatten_top_level_schema_combinators`` would merge
+    more than :data:`_MOST_MERGED` entries. It follows litellm's walk and merges nothing."""
+    # A merged branch cannot hold more than all the names of the schema.
+    names = sum(map(_own_entries, _objects(root)))
+    seen: dict[str, int] = {}
+    spent = 0
+
+    def branch(node: Any, depth: int, path: frozenset[str]) -> int:
+        nonlocal spent
+        spent += 1  # The walk itself costs too.
+        if spent > _MOST_MERGED:
+            raise _Over
+        if not isinstance(node, Mapping) or depth > 32:  # litellm's own depth
+            return 0
+        ref = node.get("$ref")
+        if isinstance(ref, str) and depth:
+            if ref in seen or ref in path:
+                return seen.get(ref, 0)
+            table, _, name = ref.removeprefix("#/").partition("/")
+            held = root.get(table) if ref in (f"#/$defs/{name}", f"#/definitions/{name}") else None
+            target = held.get(name) if isinstance(held, Mapping) else None
+            seen[ref] = branch(target, depth + 1, path | {ref})
+            return seen[ref]
+        entries = _own_entries(node)
+        for key in ("allOf", "anyOf", "oneOf"):
+            if isinstance(node.get(key), list):
+                entries += sum(branch(child, depth + 1, path) for child in node[key])
+        spent += len(node) + entries
+        if spent > _MOST_MERGED:
+            raise _Over
+        return min(entries, names)
+
+    branch(root, 0, frozenset())
+
+
+def _own_entries(node: Mapping[str, Any]) -> int:
+    held = (node.get("properties"), node.get("required"))
+    return sum(len(value) for value in held if isinstance(value, (Mapping, list)))
+
+
+def _bounded_flatten(schema: Any) -> Any:
+    """litellm's ``flatten_top_level_schema_combinators``, only when it merges little."""
+    if isinstance(schema, Mapping):
+        try:
+            _merge_work(schema)
+        except _Over:
+            raise SchemaTooLarge from None
+    return _bounded_flatten.original(schema)  # type: ignore[attr-defined]
+
+
+def _bounded_bedrock_tools(tools: Any, model: str | None = None) -> Any:
+    """litellm's ``_bedrock_tools_pt``, with one sum for all the tools."""
+    with _one_request():
+        return _bounded_bedrock_tools.original(tools, model=model)  # type: ignore[attr-defined]
+
+
+#: The mapped values of ``get_optional_params`` that hold a schema.
+_MAPPED = ("tools", "functions", "response_format", "response_schema",
+           "response_json_schema", "output_format", "output_config", "outputConfig", "format")
+
+
+def _bounded_get_optional_params(*args: Any, **kwargs: Any) -> Any:
+    """litellm's ``get_optional_params``: the net for each vendor."""
+    if _too_many_branches([kwargs.get(k) for k in ("tools", "functions", "response_format")]):
+        raise SchemaTooLarge
+    with _one_request():
+        mapped = _bounded_get_optional_params.original(*args, **kwargs)  # type: ignore[attr-defined]
+    if isinstance(mapped, dict):
+        try:
+            _json_size([mapped[key] for key in _MAPPED if key in mapped], _REQUEST_BYTES)
+        except _Over:
+            raise SchemaTooLarge from None
+    return mapped
 
 
 def _bounded_resolve_oci_schema_refs(schema: Any) -> Any:
@@ -763,14 +989,11 @@ def _bounded_resolve_oci_schema_refs(schema: Any) -> Any:
     resolved = _resolve(schema)
     if isinstance(resolved, dict):
         resolved.pop("$defs", None)
-    try:
-        _json_size(resolved, CAP_BYTES)
-    except _Over:
-        raise SchemaTooLarge from None
+    _measure("oci", resolved)
     return resolved
 
 
-#: Each litellm 1.103.0 function that inlines a ``$ref`` by itself, the bound
+#: Each litellm 1.103.0 function that has a bound, the bound
 #: that replaces it, and the modules that hold a name for it. A module that
 #: imports the name at call time reads it from the first module, so one entry
 #: covers it. ``factory._bedrock_tools_pt``, the Anthropic transform and
@@ -784,6 +1007,38 @@ _LITELLM_RESOLVERS: tuple[tuple[str, Any, tuple[str, ...]], ...] = (
             "litellm.litellm_core_utils.prompt_templates.common_utils",
             "litellm.llms.vertex_ai.common_utils",
         ),
+    ),
+    (
+        "_convert_schema_types",
+        _bounded_convert_schema_types,
+        ("litellm.llms.vertex_ai.common_utils",),
+    ),
+    (
+        "_build_vertex_schema",
+        _bounded_build_vertex_schema,
+        (
+            "litellm.llms.vertex_ai.common_utils",
+            "litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini",
+            "litellm.llms.gemini.google_genai.transformation",
+        ),
+    ),
+    (
+        "flatten_top_level_schema_combinators",
+        _bounded_flatten,
+        ("litellm.litellm_core_utils.prompt_templates.common_utils",),
+    ),
+    (
+        "_bedrock_tools_pt",
+        _bounded_bedrock_tools,
+        (
+            "litellm.litellm_core_utils.prompt_templates.factory",
+            "litellm.llms.bedrock.chat.converse_transformation",
+        ),
+    ),
+    (
+        "get_optional_params",
+        _bounded_get_optional_params,
+        ("litellm.utils", "litellm.main", "litellm.batch_completion.main"),
     ),
     (
         "resolve_oci_schema_refs",

@@ -20,9 +20,12 @@ Run one command in your own terminal, as an ordinary user.
 - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
 
 1. The command downloads Foreman and checks it. A file that is not complete installs nothing.
-2. It asks for two tokens at hidden prompts: first the token of the agents, then the runner token.
-3. It starts `foreman watch`, now and at each sign-in.
-4. Then allow one folder. The command prints the line for it.
+2. It asks for the setup code from Metorite at a hidden prompt. The code holds both tokens and your project. Two separate tokens work too: paste the token of the agents, then the runner token.
+3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
+4. It starts `foreman watch`, now and at each sign-in.
+5. On Linux, it offers to keep the agents after you log out.
+
+On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
 - To update Foreman, run the same command again. Press Enter to keep your sign-in.
 - To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
@@ -61,6 +64,7 @@ Each command accepts `--json`.
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
+| `foreman connect --code` | Saves both tokens of the setup code. It asks at one hidden prompt, and it saves both or none. The installer uses it. |
 | `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |

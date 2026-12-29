@@ -64,6 +64,7 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 import { AssistantWorkArea } from "@/lib/shell/ChatBar";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
+import { usePresence } from "@/lib/shell/usePresence";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
 import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
 // D99: the one assistant, loaded on demand, so a shell with the flag off
@@ -155,7 +156,7 @@ export function useMobileDrawer(): MobileDrawerCtx {
  * inside an app (`globals.css`, the blur and containing-block note).
  */
 const FULL_MAIN =
-  "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
+  "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-(--page-panel) glass:[box-shadow:var(--page-panel-shadow)]";
 
 /**
  * The host of the page (task 4807). The shell makes it once, and the page
@@ -207,6 +208,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const cacheOrg = access.organization?.id ?? null;
   // PKG-19a-2: one pane open for each route change, behind its own flag.
   usePinOpenCount(pathname, signedInAs);
+  // USG-2: the module on the screen, once a minute. Dark: the gateway answers "off".
+  usePresence(pathname, signedInAs);
   useEffect(() => {
     bindIdentity(signedInAs, cacheOrg);
   }, [signedInAs, cacheOrg]);

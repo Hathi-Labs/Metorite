@@ -5273,7 +5273,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **A. The floor of the sweep (D-EM-86).** `import_window.sweep_floor` is the one owner. When the last good sync is newer than "now less `max_days`", nothing changes. Else the floor is the latest of the last good sync, "now less 730 days", `import_since` and `history_before`. The provider and the backstop `_drop_below_floor` take the same value.
     - **The last good sync** is `last_synced_at` less 1 hour. For a mailbox that never ended a sync, it is `created_at`.
     - A plain Resync and Process past emails also run a sweep, and that sweep moves the last good sync. So the range of the act binds its import only, after a short pause too. The sweep takes the floor of a normal cycle, or the range of the act when that goes further back.
-    - **A plain Resync asks for a cursor reset.** After a pause longer than the window, the stored cursor stays (`_apply_resync`). Without it, Gmail starts at now, and it never reads the mail before the window. The cursor also holds the point of a catch-up in shares. When Gmail no longer knows the cursor, the sweep reads back to the last good sync. After a shorter pause the reset runs as before, because the import of the Resync covers the pause. The sweep of Outlook uses no cursor. IMAP with no cursor reads back to the last good sync by date.
+    - **A plain Resync asks for a cursor reset.** After a pause longer than the window, the stored cursor stays (`_apply_resync`). Without it, Gmail starts at now, and it never reads the mail before the window. The cursor also holds the point of a catch-up in shares. When Gmail no longer knows the cursor, the sweep reads back to the last good sync. After a shorter pause the reset runs after the import, and only when that import read everything (EM-T6j, below). The sweep of Outlook uses no cursor. IMAP with no cursor reads back to the last good sync by date.
     - IMAP no longer clamps the floor of its sweep a second time.
   - **B. IMAP keeps the last good sync until it caught up.** One cycle reads 500 new mails. When more are left, the result says `rate_limited`, as a Gmail share does. The cursor moves, the last good sync stays, and the loop comes back soon. After a rebuild of the INBOX, the sweep reads the lowest UIDs first, so it loses no mail of the pause. A sweep that cannot open INBOX read nothing, so it sets `catch_up_incomplete`, and the last good sync stays.
   - **C. A Stop keeps the held mail.** See §14.4.5b, ends 2 and 3 of the history run.
@@ -5287,7 +5287,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - After a rebuild of an IMAP mailbox with a new UID order, a stored UID can name another mail. With a short pause and more than 500 new mails, held mail can come in twice, and rules can run on it again.
     - After a long pause, the mail of today waits behind the old mail on IMAP, 500 for each cycle.
     - One Outlook cycle can hold up to 20,000 full mails for each folder in memory. Nobody measured it.
-    - A failed list of the Outlook folders gives no user folder and no mark, so the last good sync moves. After a pause, mail of a user folder that is past its newest pages can stay out.
+    - ~~A failed list of the Outlook folders gives no user folder and no mark, so the last good sync moves.~~ EM-T6j repairs it.
     - The hold mark covers the automatic rules and auto-lead only. Other jobs can take that mail, and none of them sends a mail:
       - **The thread status** (`_maybe_classify_threads`) asks a model, and it costs credits. It takes a thread whose last mail arrived after the oldest enabled rule. A cycle takes 40 sent threads and 25 inbox threads at most. With Auto-run on, it also writes labels at the provider, and it can move a mail back to the inbox.
       - **Insights** asks a model for each such mail, when it is on for the mailbox. Mail of a pause is backlog, so the job reads it only below half of the daily calls (`EMAIL_LLM_DAILY_CALLS`).
@@ -5312,6 +5312,24 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     12. A plain Resync after a pause of 240 days stores each mail of the pause, for Gmail, Outlook and IMAP. Gmail can still know the cursor, or not. The same holds between two shares.
     13. An INBOX that does not open keeps the last good sync and the cursor, and the next cycle reads the pause.
   - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_history_extend.py tests/unit/test_email_imap_import.py tests/unit/test_gmail_history_cursor.py`.
+
+- **EM-T6j, a Resync that does not end loses no mail (backend, task 6952).** STANDARD, R8, no flag, no migration, AGENT-SAFE. After EM-T6i.
+  - **Status.** BUILT, NOT MERGED (2026-12-28, branch `resync-6952`).
+  - **The fault, before this slice.** A Resync cleared the cursor first, and then its import failed. Example: a Gmail mailbox did not sync for 40 days. The mailbox then counted as synced, and the mail of the 40 days never came in. The storage limit and the page cap of Gmail did the same.
+  - **A. The reset comes after the import.** The provider gives the new seed before the import, and the cycle keeps it in memory. `_reset_cursor_after_import` is the one place that stores it, and only when the import read everything. An import that failed, stopped or reached its cap keeps the stored cursor. The sweep of the same cycle then reads the pause from it. When Gmail no longer knows that cursor, the sweep reads back to the last good sync. A failed seed keeps the cursor too.
+  - **B. The Outlook folder list.** When the list fails, or the read of a subtree fails, the sweep sets `catch_up_incomplete`. The last good sync then stays. A 429, a 503 or a 504 gets one more try, after the wait that Outlook asks for. One list waits 60 seconds at most for its subtrees. A 403 or a 404 on a subtree skips it, as it does for one folder. An import raises before its first mail, so it does not end as done with a folder missing. After 6 cycles of the loop in a row with a folder missing, about 3 hours, the import goes on without that folder, as it did before this slice. Only these cycles count, and not a fault of the inbox. A cycle that resumes after a minute does not count. A mailbox that gave up its catch-up before does not back off, so its 6 cycles take less time.
+  - **C. The first sweep of Gmail.** A label that fails sets `catch_up_incomplete`. The cursor names the inbox and the failed labels, and the next cycle reads them again. After 6 short cycles the seed becomes the cursor. A 400 or a 404 means that the label is gone, so the sweep skips it. After a failed label list, the cursor says so with the entry `*`, and the next cycle asks for the list again. The first seed stays in each case, so the history read misses no change.
+  - **Cost.** A Resync that ends well sends the same requests as before. After a cut import, the sweep reads the history since the last good sync, in the shares of a normal cycle.
+  - **Named limits.**
+    - A Gmail mailbox with no stored cursor has no point to keep. Its Resync works as before.
+    - An Outlook folder or subtree that never answers holds back each import for about 3 hours, and again after a restart of the gateway. Then the import ends without it, and only the log says so.
+    - The give-up counts for the whole mailbox (EM-T6b). While it holds, a short fault of another folder does not keep the last good sync.
+    - The sweep of IMAP reads INBOX only. So after a cut Resync, the sent mail of the pause waits for a Resync that ends well.
+    - A first sweep of Gmail that ends after a pause moves the last good sync before the history read of its seed. When Gmail then no longer knows that seed, the mail past the newest page of each label can stay out. It is older than this slice.
+    - EM-T6h must clear the cursor when it purges. With the old cursor, a Hard resync whose import fails leaves the mailbox empty.
+    - A mailbox that lost mail before this slice gets no repair. A Resync that ends well brings the mail back.
+  - **Fences.** `test_email_long_pause_r8.py` part 6 (R8), `test_gmail_history_cursor.py` and `test_outlook_delta_shadow.py`.
+  - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_gmail_history_cursor.py tests/unit/test_outlook_delta_shadow.py -v -rs`.
 
 ##### Recorded risks (EM-T6)
 
@@ -12938,7 +12956,7 @@ the folder rule of EM-G2. EM-G4b and EM-G3a go in any order.
 7. **The catch-up (GM-18, D-EM-13).** With a cursor, `catch_up` stays unused, because the history
    reads each change since the cursor. Gmail keeps its history for about one week, often longer.
    Item 5 is the catch-up for a longer pause. The docstring at `gmail.py:898-900` says so.
-11. **Resync** still clears the cursor (`transport/sync.py:283-325`), and item 1 seeds a new one.
+11. **Resync** still resets the cursor, and item 1 seeds a new one. Since EM-T6j (§10.4.7) the new seed replaces the stored cursor only after the import read everything.
 
 **The rules of the audit (E-B1 to E-B3, 2026-10-05).**
 
@@ -13082,7 +13100,7 @@ column, no table and no flag. Production holds no Gmail mailbox, so no live mail
   The docstring of `reconcile.py` says that IMAP sends the marker. The code does not.
 - **Items 7 and 11.** The docstring of `sync_messages` says that a cursor makes `catch_up`
   unnecessary. It also says that the sweep of item 6 is the catch-up after a long pause. A Resync
-  clears the cursor in phase (a), and the seed before the import gives the new one.
+  takes the seed before the import, and stores it after an import that read everything (EM-T6j).
 - **The size.** `sync_messages` now calls `_deep_sweep`, `_history_sync` and `_first_sweep`, so
   ruff finds no C901 in it. Ruff finds 18 issues in `gmail.py`, against 21 on main. The change to
   `gmail.py` has about 550 lines, and the new test file has 1,235 lines.
@@ -19110,6 +19128,8 @@ eval set before the build.
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
+   - *Amended by MIQ-9t (task 6916):* 2 of the 10 places are for a new mail whose wait of 24 hours
+     is over (`mail_intelligence.md` §5.1a). A place that is not used goes back to new mail.
    - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
      (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
@@ -19254,6 +19274,12 @@ line of §13.5.
 with about 160,000 tokens in and 20,000 out. With it, `tier-fast` gets about 80 % fewer tokens.
 The screen tokens cost a few cents for each month. The count of calls stays about the same,
 because the budget counts each screen request too.
+
+**The order costs little.** The 2 places for a mail whose wait is over (MIQ-9t, task 6916) add no
+model call for most mails, because each one only gets its read earlier. When the extraction refuses
+such a mail with 402, 403 or 429, each round costs a paid screen. While other new mail
+fills the batch, the bound is 24 rounds a day for each mail and each process. With less new mail,
+the job reads the mail in each cycle, as before (`mail_intelligence.md` §5.1a).
 
 **With all three domains.** Projects and Sales raise the pass rate. At an assumed 35 %, stage 2
 makes about 21 calls each day. EM-T14e and EM-T14f measure it again.
@@ -28113,3 +28139,104 @@ APR-4 is done when:
 
 - §10.4.8 and the EM-T5b-2 note say that the thread status stays off in production until the owner's go. The parity snapshot of Metorite production of 2026-12-15 (`deploy/gcp/parity/decide.env`) holds `email.thread_status=on`. §10.2 holds no dated go for it. This section records the drift and makes no decision.
 - `my_day_feed.md` §4.4 said "five kinds" (`needs.py:159`). The code holds 15 kinds (`KIND_ORDER`, `needs.py:206`). APR-1 corrects it there.
+
+## 27. One-time email rules (task 7002, 2026-12-28)
+
+**Status: IN BUILD. Verified against code: 2026-12-28.** The owner asked for it in chat on 2026-12-28. The Opus audit of the same day found twelve gaps, and this text closes them. It builds on PR 5269 (`proactive_reach.md` §11.5).
+
+**The ask.** "Tell me when the bank replies" is a wish for one mail. Today the member makes a rule and must remember to remove it. A one-time rule acts on one mail, then turns itself off.
+
+| Slice | What | Tier | Gate |
+|---|---|---|---|
+| ONCE-1 | The migration, the claim, the end date, the push that waits, the API and the copy | HIGH | AGENT-SAFE |
+| ONCE-2 | The editor, the list, the generator and the chat | STANDARD | AGENT-SAFE |
+
+**The demo.** "Tell me when X replies" rings once on production, and the rule then shows "Done".
+
+**Non-goals.** A count above one, `START_WORKFLOW`, `ADD_TASK`, action delays, the time of a WhatsApp message, and a one-time rule that proposes.
+
+### 27.1 A rule or a workflow
+
+What happens AFTER the match decides. How often it happens never decides.
+
+| The result | Use |
+|---|---|
+| It stays in the mailbox: label, archive, move, draft, reply, forward | An email rule |
+| It only tells the member: `NOTIFY_ME` | An email rule |
+| It adds one task (`ADD_TASK`, ERW-2, not built), or it calls one webhook | An email rule |
+| It changes something else in another app, or another person's work | A workflow |
+| It waits for the answer of another person, or it has several steps | A workflow |
+
+1. **"Once" or "always" is a setting of the rule.** It is not a reason to use a workflow, and it adds no action type (D238.1).
+2. **The rule matches in both cases.** A workflow that a mail starts takes its match from a rule (`workflows_app.md` §15). That bridge is not built: ERW-1 waits on OTW-1.
+3. **The member never has to choose.** Mira picks, and she says in one line what she made. Until the bridge ships, she says that no mail can start a workflow yet. She then offers the rule part.
+
+### 27.2 The data
+
+One expand-only migration, with the next free number at build time. An old row reads as before. No flag: the member opts in for each rule.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `email_rules.one_time` | boolean, not null, default false | The rule acts on one mail |
+| `email_rules.expires_at` | timestamptz, null | After this time the rule does not run. Any member rule may have it |
+| `email_rules.armed_at` | timestamptz, null | When a one-time rule was made or turned on again |
+| `email_rules.used_message_id` | uuid, null, no foreign key | The mail that holds the claim |
+| `email_rules.used_at` | timestamptz, null | When it was claimed |
+| `email_rules.claimed_by` | text, null | The run that holds the claim: `job:<id>` or `hand:<id>` |
+| `reach_outbox.not_before` | timestamptz, null | A planned push waits until this time |
+
+### 27.3 The run
+
+1. **The states.** Free: `used_message_id` is null. Claimed: it is set and the rule is on. Done: it is set and the rule is off.
+2. **The claim.** `_apply_and_log_match` claims right before the acts. The claim is one conditional UPDATE in a block of its own, so it commits before the act. It needs a rule that is on, one-time, free and not expired. Two runs can hold the same mail, so a claim names its run. While another run may still act on that mail, the job leaves the mail for a later cycle. After 10 minutes the job takes over a claim of the job. With no database connection, the job also leaves the mail.
+3. **No claim.** No act runs. History gets a SKIPPED row: "Another email used this one-time rule." The manual run of one mail answers `applied: false`.
+4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run. A webhook that timed out or answered with a redirect may have run. So may a reply or a draft when the provider did not answer, or answered 500, 502, 503 or 504. So may a draft that timed out. A label or a move is safe to repeat, so its error never ends the rule. The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
+5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. When an earlier run of the same mail may have acted, the rule turns off instead. The end names the mail, and the give-back names the run. So no run frees the claim of another run, and a rule that was armed again meanwhile does not change. A run that waits in the middle gives the claim back only when no act may have run, by the test of a stale claim (point 6). Else the next cycle takes the same mail.
+6. **A stale claim** is older than one hour. The rule becomes done with an audit row that holds `RUN_NOT_ENDED`, or with a push row for that rule and mail. It also becomes done after a run by hand, because that run writes no mark. A deleted mail makes the rule done too. Else it becomes free.
+7. **An old mail never uses the rule.** A run that acts gives a one-time rule only mail that arrived at `armed_at` or later.
+8. **The end date.** `engine.read_rule_match` leaves out an expired rule before the match. The automatic run turns expired rules off, and it settles stale claims.
+9. **The runs over old mail.** "Process past emails", Repair and the approval of a test row never use a one-time rule. The Test tab still shows it.
+10. **No lesson.** No door writes a sender pattern for a one-time rule. Its History rows do not count when another rule learns a sender.
+11. **Who cannot be one-time.** A rule with a `system_type`, a conversation-status rule and a rule that proposes (`automated` false). The save answers 422.
+12. **Quiet hours.** A "Notify me" push of a one-time rule waits. The plan writes the row with `not_before` at the end of the quiet hours. The daily count and the 4 hour limit both start there. A row before its `not_before` is in no batch, so it delays no reminder. A planned push counts as the act. A waiting push does not ring when its rule is deleted, or when its mail is in the trash and the rule did not move it there. It still rings for a mail that is read, because another rule or another device can mark a mail read.
+13. **Beside the other rules.** A one-time rule that matches stops the cold-email check of that mail, because the member waits for it. The Test tab names one rule only, so it names the rule that files the mail first.
+
+**Known limit.** A process can stop, or a run can wait, after a label or a move and before its final block. When that mail never runs again, a second mail can get the same act. While a stopped run holds the claim, at most one hour, another mail that matches gets no act.
+
+### 27.4 The member's view
+
+- The editor has "Run once, then turn off", and an end date. A new one-time rule gets an end date 30 days away. The member can clear it.
+- The list shows "Once", then "Done", or "Ended".
+- Turning a used or ended rule on again arms it. That clears the claim and sets `armed_at`. A past end date moves to 30 days away for a one-time rule, and clears for a standing one.
+- An end date is a day. The rule runs until the end of that day in the time zone of the member.
+- PATCH writes `one_time` and `expires_at` only when the request holds them, so an old client changes neither. The editor sends the state that it opened with. A save then never turns on a rule that finished meanwhile.
+- A copy to another mailbox takes `one_time` and `expires_at` and is armed on arrival. It leaves out a rule that is done or ended.
+
+### 27.5 The chat and the generator
+
+- `create_rule` and `update_rule` take `one_time` and `expires_on`. `create_rules_from_prompt` reads "once", "next time", "when X replies" and "until Friday". "Always", "every time" and "whenever" give a standing rule. The prompt of the generator holds today's date.
+- The card of a one-time rule says that it acts on the next email that matches, and then turns off.
+- Turning "once" off, or moving the end date later, widens a rule, so the card asks.
+- The instructions of Mira hold the table of §27.1 in plain words.
+
+### 27.6 Acceptance
+
+The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file is named.
+
+1. Two mails and two workers give one act.
+2. An act that failed leaves a rule that can act once. A run that stopped after a draft, a webhook or a push gives no second act.
+3. The automatic run never acts for an expired rule, and it turns the rule off. A member can still approve or repair one mail of an always-on rule by hand, as for a rule that is off.
+4. A rule with no new field runs as before, in the one-rule and the multi-rule mode.
+5. A push planned in quiet hours goes once after they end, and it delays no other push.
+6. Turning the rule on again gives one more act.
+7. The loser of a claim gets a SKIPPED row, and the manual run answers `applied: false`.
+8. Repair, "Process past emails" and a mail older than `armed_at` never use the rule. A standing rule still files that mail.
+9. No door writes a pattern for a one-time rule.
+10. A PATCH without the fields changes neither. A save from an open editor turns no finished rule on.
+11. A copy is armed and keeps its end date.
+12. The generator and the chat save both fields (`tests/unit/test_email_rule_generate.py`, `tests/unit/test_email_rule_confirm.py`).
+13. The list shows "Once", "Done" and "Ended" (a vitest beside `src/app/email/lib/ruleOnce.ts`).
+
+**Verify with:** `uv run pytest` on the four files above with `TENANT_LADDER_DATABASE_URL` set, then `npx tsc --noEmit && npx vitest run src/app/email` in `workbench/control_plane`, then `bash scripts/ci_local.sh`.
+
+**Files.** `routes/email/automation/{rules,engine,runner,rule_run,rule_copy,learning,cleanup}.py`, `routes/email/scheduler_hooks.py`, `routes/email/transport/sync.py`, `reach/{mail_push,outbox,push_channel}.py`, `apps/agents/agent-email-assistant/agents.py`, `components/automation/ai-settings/RulesTab.tsx` and `infra/postgres/`.

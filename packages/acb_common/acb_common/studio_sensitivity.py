@@ -56,6 +56,7 @@ from acb_common.studio_access import (
     rollup_withheld,
     same_access,
     source_scope,
+    with_formulas,
     withheld_keys,
 )
 from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
@@ -572,6 +573,27 @@ def as_installed(live: Any, installed: Any) -> Any:
         objects.append({**o, "fields": [f for f in o.get("fields") or []
                                         if isinstance(f, Mapping) and f.get("key") in keys]})
     return {**live, "objects": objects}
+
+
+def install_levels(live: Any, installed: Any, stored: Levels) -> dict[str, dict[str, str]]:
+    """Task 6942. The level of each field of *live* for another app that reads through an install of the version
+    *installed*, as the door decides it. *stored* holds the levels of the store, for a field that *live* declares
+    with none. A table that the door refuses to the install (:func:`as_installed`) is not in the answer. The rules
+    of *installed* count too, because a field can still hold their values (``app_exports._levels_now``). A roll-up
+    or a lookup of a refused table is ``restricted`` here, with each formula that reads it (``rollup_hidden``)."""
+    cut = as_installed(live, installed)
+    kept = {o.name for o in _raw_objects(cut)}
+    was = {o.name: o.rules for o in _raw_objects(installed)}
+    objects = [replace(o, was=was.get(o.name, ())) for o in _raw_objects(with_levels(live, stored))]
+    levels = package_levels(objects)
+    out: dict[str, dict[str, str]] = {}
+    for o in objects:
+        shut = with_formulas(frozenset(
+            str(r.target) for r in o.rules
+            if r.kind in (ROLLUP, LOOKUP) and r.target is not None and str(r.source) not in kept), tuple(o.rules))
+        if o.name in kept:
+            out[o.name] = {k: RESTRICTED if k in shut else level for k, level in levels.get(o.name, {}).items()}
+    return out
 
 
 def raw_readers(manifest: Any, surface: str = SURFACE_APP) -> list[tuple[str, str, str]]:

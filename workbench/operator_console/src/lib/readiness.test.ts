@@ -96,18 +96,18 @@ describe("the vendor half of a model id, checked before it is saved", () => {
   it("🔴 warns for a vendor we know but hold no key for", () => {
     const w = vendorWarning("gemini/gemini-2.5-flash", ARMED);
     expect(w).toContain("Google Gemini");
-    expect(w).toContain("503");
+    expect(w).toContain("fail");
   });
 
   it("🔴 warns HARDER for a vendor nobody has heard of", () => {
     // This is the `google` and `together` case. The word looks right, the
     // form accepts it, and no card on the providers page will ever match.
     const w = vendorWarning("google/gemini-2.5-flash", ARMED);
-    expect(w).toContain("litellm");
+    expect(w).toBe('We know no vendor "google". Check the id.');
   });
 
   it("warns when the id names no vendor at all", () => {
-    expect(vendorWarning("gpt-4o", ARMED)).toContain("no vendor");
+    expect(vendorWarning("gpt-4o", ARMED)).toContain("vendor/model");
   });
 
   it("🔴 does not count a REVOKED key as coverage", () => {

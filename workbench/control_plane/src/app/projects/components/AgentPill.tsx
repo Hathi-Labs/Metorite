@@ -40,8 +40,9 @@ export function AgentPill({ state, size = "xs", className = "", ...facts }: Agen
   const { text, title } = agentPillText(known, facts);
   // SW-121e3: a gone question draws the neutral `waiting` look. No new colour.
   // FORGE-10c: an agent that stopped draws the warning look of the run block.
+  // FORGE-4c-2: so does a silent machine.
   const look =
-    facts.stopped === true ? AGENT_STOPPED_KEY : known === "awaiting" && facts.gone === true ? "waiting" : known;
+    facts.stopped === true || facts.silent === true ? AGENT_STOPPED_KEY : known === "awaiting" && facts.gone === true ? "waiting" : known;
   const visual = agentStateVisual(look);
   const dims = AGENT_CHIP_SIZE[size];
   return (

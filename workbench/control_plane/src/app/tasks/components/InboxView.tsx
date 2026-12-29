@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
   KeyboardEvent,
 } from "react";
+import { useRouter } from "next/navigation";
 import FilterPills from "@/components/FilterPills";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -54,10 +55,14 @@ import { ClarifyModal } from "./ClarifyModal";
 import { CaptureLine } from "./CaptureLine";
 import { CaptureRows } from "./CaptureRows";
 import { CaptureProjectChip } from "./CaptureProjectChip";
-import { useCaptureLine } from "../lib/useCaptureLine";
+import { useCaptureLine, usePlainFlow } from "../lib/useCaptureLine";
+import { readSortMode, saveSortMode, subscribeSortMode } from "../lib/sortCard";
+import { SortCards } from "./SortCard";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
+/** My tasks in the Projects app. */
+const MY_TASKS_HREF = "/projects?app=my-tasks";
 const AGING_MS = 3 * 24 * 3600 * 1000; // GTD: empty regularly — flag stale items
 
 /** The inbox's selection is its own (its bulk actions are GTD dispositions,
@@ -127,6 +132,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   const areas = useTaskStore((s) => s.areas);
   const projects = useTaskStore((s) => s.projects);
   const createArea = useTaskStore((s) => s.createArea);
+  const selectView = useTaskStore((s) => s.selectView);
+  const router = useRouter();
 
   // ── what the Inbox holds, and which kind each row is (`inbox.ts`) ──
   const areaIds = useMemo(() => areas.map((a) => a.id), [areas]);
@@ -137,8 +144,13 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   const kindOf = useCallback((i: MyTask) => inboxKind(i, scope), [scope]);
   // PF-3 — a task that waits to be filed is on its way out, so it does not show
   // here in the seconds of its Undo. An Undo or a failure shows it again.
-  const filing = useTaskStore((s) => (s.pendingPromote?.filing ? s.pendingPromote : null));
-  const allRows = useMemo(() => inboxRows(items).filter((i) => !(filing?.ids ?? [filing?.id]).includes(i.id)), [items, filing]);
+  const pending = useTaskStore((s) => s.pendingPromote);
+  const sending = useTaskStore((s) => s.sendingIds);
+  const filing = pending?.filing ? pending : null;
+  const allRows = useMemo(
+    () => inboxRows(items).filter((i) => !sending.has(i.id) && !(filing?.ids ?? [filing?.id]).includes(i.id)),
+    [items, filing, sending],
+  );
   const activeInbox = allRows;
   // Tickler = deferred captures.
   const tickler = useMemo(
@@ -174,6 +186,17 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
     () => captureDestinations({ areas, tree, projects }),
     [areas, tree, projects],
   );
+
+  // PF-4 — one card at a time, or the list. The switch shows with the flag on.
+  const plain = usePlainFlow(allRows.length ? allRows[0].title : null);
+  const sortMode = useSyncExternalStore(subscribeSortMode, readSortMode, () => "card");
+  const cards = plain === "on" && sortMode === "card";
+  // A move from the full panel waits too, and its row is still INBOX.
+  const cardRows = useMemo(() => orderInbox(allRows.filter((i) => i.id !== pending?.id), "oldest"), [allRows, pending]);
+  /** The one task that "All details" opened. The panel closes after it. */
+  const [detailsId, setDetailsId] = useState<string | null>(null);
+  const subtaskPrompt = useTaskStore((s) => s.subtaskPrompt);
+  const deleting = useTaskStore((s) => s.pendingDeleteIds);
 
   // ── local UI state ──
   const [value, setValue] = useState("");
@@ -283,7 +306,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   // The cursor is held as an ID rather than an index, so it stays on its row
   // when a button on another row changes the list.
   useEffect(() => {
-    if (showTickler) return;
+    if (showTickler || cards) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (clarifyModalOpen || quickCaptureOpen || editingId || promote) return;
       const el = e.target as HTMLElement | null;
@@ -331,6 +354,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
     cursorId,
     editingId,
     showTickler,
+    cards,
     clarifyModalOpen,
     quickCaptureOpen,
     promote,
@@ -391,8 +415,18 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   };
   const startClarify = (id: string) => openClarify(id);
 
-  const selectionActive = selectedIds.size > 0;
+  const selectionActive = selectedIds.size > 0 && !cards;
   const hasRows = allRows.length > 0;
+
+  // Inbox zero only when BOTH kinds are empty (S6g). The shared box, with
+  // this app's copy (`lib/emptyState.ts`).
+  const inboxZero = (
+    <InboxEmptyState
+      empty={!hasRows || cards}
+      processed={processed}
+      onMyTasks={plain === "on" ? () => (embedded ? router.push(MY_TASKS_HREF) : selectView("next")) : undefined}
+    />
+  );
 
   return (
     <div className="flex h-full flex-col bg-background">
@@ -640,13 +674,23 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                   {processed} sorted
                 </span>
               )}
+              {plain === "on" && !showTickler && (
+                <span className="inline-flex items-center gap-1" role="group" aria-label="How to sort">
+                  <Button type="button" variant="ghost" size="sm" selected={cards} className="max-sm:min-h-11" onClick={() => saveSortMode("card")}>
+                    {TASK_WORDS.oneAtATime}
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" selected={!cards} className="max-sm:min-h-11" onClick={() => saveSortMode("list")}>
+                    {TASK_WORDS.asList}
+                  </Button>
+                </span>
+              )}
               {isAging && oldest && !showTickler && (
                 <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning">
                   <AppIcon name="AlertCircle" className="h-3 w-3" />
                   oldest {relativeTime(oldest.createdAt)}
                 </span>
               )}
-              {!showTickler && (
+              {!showTickler && !cards && (
                 <FilterPills
                   items={pills}
                   activeId={dateFilter}
@@ -657,7 +701,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               {/* Search + view controls: full-width second line on mobile;
                   right-aligned same-line cluster from sm: up. */}
               <div className="flex w-full min-w-0 items-center gap-1.5 sm:ml-auto sm:w-auto sm:min-w-[320px] sm:flex-1 sm:justify-end">
-                {!showTickler && (
+                {!showTickler && !cards && (
                   <>
                     <div className="tech-transition flex min-w-0 max-w-sm flex-1 items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 focus-within:border-primary/50">
                       <AppIcon name="Search" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -696,7 +740,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                       ) : (
                         <AppIcon name="LayoutGrid" className="h-3.5 w-3.5" />
                       )}
-                      <span className="hidden lg:inline">
+                      {/* Beside the "List" of the PF-4 switch, a second "List" says nothing. */}
+                      <span className={plain === "on" ? "sr-only" : "hidden lg:inline"}>
                         {density === "cards" ? "List" : "Cards"}
                       </span>
                     </button>
@@ -721,7 +766,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     {tickler.length}
                   </button>
                 )}
-                {!showTickler && (
+                {!showTickler && !cards && (
                   <button
                     type="button"
                     disabled={!oldest}
@@ -742,16 +787,25 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
 
       {/* List — full width, like Next Actions, so long captures read whole. */}
       <div className="flex-1 overflow-y-auto">
-        <div className="w-full px-4 py-4 sm:py-3">
-          {loading ? (
+        <div className={`w-full px-4 py-4 sm:py-3 ${cards ? "max-sm:flex max-sm:min-h-full max-sm:flex-col" : ""}`}>
+          {loading || plain === "asking" ? (
             // The shared skeleton, as Projects draws a load.
             <SkeletonRows count={6} />
           ) : showTickler ? (
             <TicklerList items={tickler} onUndefer={undeferItem} />
+          ) : cards ? (
+            <SortCards
+              rows={cardRows}
+              empty={inboxZero}
+              kindOf={kindOf}
+              paused={Boolean(clarifyModalOpen || quickCaptureOpen || promote || pasted || subtaskPrompt || deleting)}
+              onDetails={(id) => {
+                setDetailsId(id);
+                openClarify(id);
+              }}
+            />
           ) : !hasRows || visible.length === 0 ? (
-            /* Inbox zero only when BOTH kinds are empty (S6g). The shared
-               box, with this app's copy (`lib/emptyState.ts`). */
-            <InboxEmptyState empty={!hasRows} processed={processed} />
+            inboxZero
           ) : (
             <>
               {(search || dateFilter !== "all") && (
@@ -795,14 +849,19 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
       {/* The one-level undo toast is now global (<UndoToast/> in page.tsx) so it
           shows in every view — the inbox no longer renders its own. */}
 
-      <ClarifyModal />
+      <ClarifyModal only={cards ? detailsId : null} />
     </div>
   );
 }
 
 /** Inbox zero, or "the filter hid everything": the shared box, this app's
  *  copy. The inbox filter row has no Clear control, so there is no action. */
-function InboxEmptyState({ empty, processed }: { empty: boolean; processed: number }) {
+function InboxEmptyState({ empty, processed, onMyTasks }: {
+  empty: boolean;
+  processed: number;
+  /** PF-4 — the way out after the last one (§9f.7 item 8). */
+  onMyTasks?: () => void;
+}) {
   const copy = inboxEmptyCopy({ empty, processed });
   return (
     <EmptyState
@@ -810,6 +869,7 @@ function InboxEmptyState({ empty, processed }: { empty: boolean; processed: numb
       message={copy.message}
       hint={copy.hint}
       tone={copy.tone}
+      action={empty && onMyTasks ? { label: VIEW_TITLES.next, icon: "ListChecks", onClick: onMyTasks } : undefined}
       className="py-16"
     />
   );
