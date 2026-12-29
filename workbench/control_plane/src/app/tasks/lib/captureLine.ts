@@ -76,28 +76,34 @@ async function inTurn(work: () => Promise<void>): Promise<void> {
 export function askGuess(
   asked: string,
   send: (text: string, signal: AbortSignal) => Promise<GuessAnswer>,
-  on: { answer: (held: HeldGuess) => void; off: () => void; isOff: (err: unknown) => boolean },
+  on: { answer: (held: HeldGuess) => void; off: () => void; isOff: (err: unknown) => boolean; /** No answer comes for this text. */ lost?: () => void },
+  wait = GUESS_WAIT_MS,
 ): () => void {
   const ctl = new AbortController();
   let limit: ReturnType<typeof setTimeout> | undefined;
-  const wait = setTimeout(() => {
+  const pause = setTimeout(() => {
     void inTurn(() => {
       if (ctl.signal.aborted) return Promise.resolve();
-      limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
+      limit = setTimeout(() => {
+        ctl.abort();
+        on.lost?.();
+      }, GUESS_LIMIT_MS);
       return send(asked, ctl.signal)
         .then(
           (answer) => {
             if (!ctl.signal.aborted) on.answer({ text: asked, answer });
           },
           (err: unknown) => {
-            if (!ctl.signal.aborted && on.isOff(err)) on.off();
+            if (ctl.signal.aborted) return;
+            if (on.isOff(err)) on.off();
+            else on.lost?.();
           },
         )
         .finally(() => clearTimeout(limit));
     });
-  }, GUESS_WAIT_MS);
+  }, wait);
   return () => {
-    clearTimeout(wait);
+    clearTimeout(pause);
     clearTimeout(limit);
     ctl.abort();
   };
@@ -120,7 +126,7 @@ const DAY_WORD = new RegExp(
   "giu",
 );
 
-const dayOf = (now: Date, add: number): string => {
+export const dayOf = (now: Date, add: number): string => {
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + add);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -289,6 +295,12 @@ export interface CaptureLineState {
   /** A named person who has no effect, because the task goes to no company project. */
   waitingPerson: LinePerson | null;
   filed: Filed;
+  /** PF-4 — the due instant that the task has already, when its day did not change. */
+  dueAt?: string;
+  /** PF-4 — the due instant to write after the filing, or "" for no date. Organize cannot clear a date, and a hand-over keeps the old one. */
+  dueAfter?: string;
+  /** PF-4 — the steps to make with it, from the sort card. */
+  steps?: string[];
 }
 
 export interface LineInput {
@@ -303,7 +315,10 @@ export interface LineInput {
   /** The person that the words name, already looked up (`personNamed`). */
   named: LinePerson | null;
   me: string | null;
+  /** When the words were written. "Tomorrow" is the day after it. */
   now: Date;
+  /** PF-4 — today, for words of an earlier day. A day in the words that is past names no due day. */
+  today?: string;
 }
 
 /** The line that shows, and that Enter files. The member's pick wins over each word and guess (item 5). */
@@ -322,12 +337,13 @@ export function lineOf(input: LineInput): CaptureLineState {
   const other = pick.person !== undefined ? pick.person : named;
   const someone = other && other.email.toLowerCase() !== (me ?? "").toLowerCase() ? other : null;
   const shared = project?.kind === "project";
+  const said = dayInWords(input.title, input.now);
   return {
     title: input.title.trim(),
     project,
     offers,
     person: shared ? someone : null,
-    day: pick.day !== undefined ? pick.day : dayInWords(input.title, input.now),
+    day: pick.day !== undefined ? pick.day : said !== null && input.today && said < input.today ? null : said,
     waitingPerson: shared ? null : someone,
     filed: guessed && project?.id === guessed.id ? "kept" : guessed || pick.overruled ? "changed" : "none",
   };
@@ -346,7 +362,8 @@ export function filingBody(line: CaptureLineState): OrganizeBody | null {
     next_action: line.title,
     project_id: line.project.id,
     filed: line.filed,
-    ...(line.day ? { due_at: dueInstantForDay(line.day) } : {}),
+    ...(line.dueAt ? { due_at: line.dueAt } : line.day ? { due_at: dueInstantForDay(line.day) } : {}),
+    ...(line.steps?.length ? { subtasks: line.steps } : {}),
     ...(line.person ? { assignee: { name: line.person.name, email: line.person.email } } : {}),
   };
 }

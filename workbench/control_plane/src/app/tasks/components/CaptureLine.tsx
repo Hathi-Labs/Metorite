@@ -28,11 +28,11 @@ import { useTaskStore } from "../lib/taskStore";
 import { VIEW_TITLES } from "../lib/viewTitles";
 import { WherePicker } from "./WherePicker";
 
-const PART = "min-w-0 max-w-full max-sm:min-h-11";
+export const PART = "min-w-0 max-w-full max-sm:min-h-11";
 
 /** One part of the line: the button, and the picker that hangs from it. */
-function Part({
-  control, part, icon, label, name, layer, onClosed, width = "w-56", children,
+export function Part({
+  control, part, icon, label, name, layer, onClosed, width = "w-56", variant = "ghost", children,
 }: {
   control: CaptureLineControl;
   part: LinePart;
@@ -43,6 +43,7 @@ function Part({
   layer: PanelLayer;
   onClosed: () => void;
   width?: string;
+  variant?: "ghost" | "secondary";
   children: ReactNode;
 }) {
   const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
@@ -60,7 +61,7 @@ function Part({
     <span ref={setAnchor} className="inline-flex min-w-0">
       <Button
         type="button"
-        variant="ghost"
+        variant={variant}
         size="sm"
         icon={icon}
         className={PART}
@@ -96,7 +97,7 @@ function Part({
 }
 
 /** The people who can open the project, with a search. */
-function PersonPicker({ projectId, onPick }: { projectId: string | null; onPick: (p: LinePerson | null) => void }) {
+export function PersonPicker({ projectId, onPick }: { projectId: string | null; onPick: (p: LinePerson | null) => void }) {
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<LinePerson[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -154,7 +155,7 @@ function PersonPicker({ projectId, onPick }: { projectId: string | null; onPick:
   );
 }
 
-function DayPicker({ day, onPick }: { day: string | null; onPick: (day: string | null) => void }) {
+export function DayPicker({ day, onPick }: { day: string | null; onPick: (day: string | null) => void }) {
   // Each key in a date field makes a whole date, so only Enter or the button picks it.
   const [draft, setDraft] = useState<string | null>(null);
   return (
@@ -261,7 +262,7 @@ export function CaptureLine({
 }
 
 /** The picked row as a destination: an offer of the guess, an Area, or a row of the list. */
-function destinationOf(id: string, control: CaptureLineControl): CaptureDestination | null {
+export function destinationOf(id: string, control: CaptureLineControl): CaptureDestination | null {
   const offer = control.line.offers.find((p) => p.id === id);
   if (offer) return { ...offer, kind: "project" };
   const known = control.targets.find((t) => t.id === id);
