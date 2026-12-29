@@ -141,74 +141,77 @@ OWNER_FILES: dict[str, str] = {
 #: It reads three booleans of the member's own channels and answers fixed words
 #: with the name of the rule. ``_rule_acts`` gained one fixed phrase, which
 #: ``delete_rule`` and ``install_default_rules`` reach. So each stays ``False``.
+#: Task 7187 (2026-12-29) put ``gateway_path`` and ``path_id`` around the route
+#: and the ids of 16 tools. A refusal is one fixed sentence and never holds the
+#: value, so each stays as it was classified.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
-            "f0a2748e75e28417cd665746d124d784815eeb14214616302ca0b6d952279dd5",
+            "b1d34f5b655bc8a7997aee4ac373e03de504e90b854dd3e4d53a36fe27fe9b70",
         (EA, "bulk_manage_inbox"):
-            "b1e82e8bbdc3af9a8bafd75d3c461722868d765ea5b0f7ea262de1defceb6138",
+            "d4122ae8a95952554e7db932b96ac7788a22c2bc0d6a72a4cbee26b3682cfcd8",
         (EA, "cancel_scheduled_send"):
-            "843a17675d64b1c663c10ecfeb9793dc142f0f47d748824e11f7ad86a4f8ed00",
+            "8c6f4100a59e4bf088a568c3d84e3a34c6dae5333fb721353096d2bce11e669e",
         (EA, "create_label"):
-            "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
+            "51183b6540a81a27e9ddf5a6feeb2d3c1a2fcb1a0117fddd62951fbf62b9703d",
         (EA, "create_rule"):
-            "ecd9b6243c2973d5c519d6f8764de26cea79a5a489cb0afd5744fc03374a5c80",
+            "7a400b9c67b9263994ccd878b350568f4368e80bcbf1d03ae65283a1ad6e4f91",
         (EA, "delete_knowledge"):
-            "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
+            "5406c2dca05c197c03232d14ddd54c3010cec569cd272b567f8d78e2bde6a147",
         (EA, "delete_rule"):
-            "4dcadb27ce5277cb3ce68d826d09030d98b1dcaa3913ed0148cc8ab5cff47af5",
+            "20b64387425305055dfbfa22ec2bf2418945b6ddc4808aeb213150634bc9f788",
         (EA, "install_default_rules"):
-            "0411bc53caec7f63699ce0419fc3fdf9df61c1f4065122a3c671be9ac0a3b373",
+            "2c2d28560fa3b59e88d807f0fc63ef539216acef4b515a21c4027cb383980c84",
         (EA, "list_accounts"):
-            "f755d9d8ed1b92f1ce742d9abef2f0f789ab3e3a023e1a4a6615aa5f6b85b8a2",
+            "8c15044e9c74e243119e78b8628d0922441671eadd2554f917b91ed685911e6f",
         (EA, "mark_thread_done"):
-            "84986ea0eaa65c3dc01fd3b1ac09b2eeeb18aaab7d9287b41768134a3f1e56a0",
+            "ea68e66979d2c8e3f8fd95fcf5574e151c9009dca67e72ae0ed79b4221435099",
         (EA, "reclassify_reply_zero"):
-            "85ace65c38201f2ff0fe4bda8f616641d1febf3192c656228dae3218f7bbf749",
+            "781fd1364053ff99c0a00af554d610f198c9767efdc7f5db6bb4e5a2433412cc",
         (EA, "save_knowledge"):
-            "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
+            "4839a72222a260fc7b16ce7e5e379a33052f8eddd0e306df6ea973094789fda5",
         (EA, "send_email"):
-            "fe91633ade4e4a96d42633815ae87e5f84e892f0d98cdc2efad7421ec0d18feb",
+            "638008ad54689f5587d19c701f3897ad44be681d99c01219a4befa3bebadcb13",
         (EA, "sync_account"):
-            "44faa5ca8c240f9ef4544d11a700e2747d08cab0ad4966f089c7ff18e4527699",
+            "e0941be31bf6d8e6e31543c7c3c69c3c65369d74e0b6d8e3ea3cb1fa824eaee0",
         (EA, "update_account"):
-            "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
+            "32ac3b4478827d800b34563420fd21ddac7cc175cf18a9ac1087e39f7e71c930",
         (EA, "update_assistant_settings"):
-            "d8a9b4ff58170f9344e890a52f72a59915ce35032ed1a7ed3bbed6c977ba7748",
+            "65be36c6efacd0331aa8dfef730107d1b65eed72f39c40683207ff070adb0c29",
     },
     (3, 13): {
         (EA, "apply_settings_to_mailboxes"):
-            "c5300e2bbcb1d6b09603f4547ed8083b174263ad62aae6d37a29c33fed4bd206",
+            "50272c5ee42a3ff2c58e2f92231a731f2e1571e03c8f89551f222b9d54004d6f",
         (EA, "bulk_manage_inbox"):
-            "3b03c9fe05cb96d0ca0a6663eb4cb37fd1a89b6514488de231ec710410732158",
+            "365760cb8d6e872e009204a20a287669e7c418114405fb4fd7a3fb608198392b",
         (EA, "cancel_scheduled_send"):
-            "883412b82e0d213933b4b5bd343905a3aba75aa2652db7c27b060679d2815c6d",
+            "2483c4990a2c9cadab906f9795977afb21f27e18758ae2b730f075f8af16c8f1",
         (EA, "create_label"):
-            "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
+            "528a95adc10a71b21a6b1cac198525480559a2a8e7dfb1aaaa10f006eef260d0",
         (EA, "create_rule"):
-            "f09f85e0e5175ecbd71ef658277a9cf3ee23d607b06f9ef0fc58658daea4e031",
+            "9e2d74c42ca551f358f744a711ebeb3f0976c44449a699313e992fa2737432ce",
         (EA, "delete_knowledge"):
-            "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
+            "dc0e59e22d577dae0e63069cd866d3c936b56ac11ffbdb8afd05bc1b0aa877af",
         (EA, "delete_rule"):
-            "c547c73fa137aa2379bd728e349b1c5293816005ca9400af65231d8babc12278",
+            "dd54607815009e8800d3c681d9f7da0582c5ff43c9b735be7d60317ee8c1e2c9",
         (EA, "install_default_rules"):
-            "ea06192ac64a9d10ea16f77e83b9d060001b8465819e1380f529ca14577494bf",
+            "8cce9023d1fb8f352a1f212952925a115e10322885feae251d563c68ecef5018",
         (EA, "list_accounts"):
-            "4d64ac973019f7037b58960cf15fb5fcc340e4d11d3f53fbf26bf73eba32d06c",
+            "4be228564070ddf53f482a2ffcc825c96a603e292c3393a13dd3614cc381f9e8",
         (EA, "mark_thread_done"):
-            "a20f872924740106d5e76e4f93833e066f5c29d5a7f530707601bac3e8a9f94b",
+            "d44055a64441405f4e4a02232b580e1e80bce2f003a1ed2e300cb2ede061e6ed",
         (EA, "reclassify_reply_zero"):
-            "5c529c2a93cebc4867a4fd7b8f4cc93b76c1c818f37c49cf82eaae76cebc8a2e",
+            "d2f5a25d2af25c8c5d71306ae5a59aa965ede1bfe628292bd2d4e49d8bc47388",
         (EA, "save_knowledge"):
-            "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
+            "4c1f6227aae7475ffdfa21580acb3052ea094e251515a3d9c686dd3781b6677f",
         (EA, "send_email"):
-            "18446de1f26c67b725464ab6daed9a255d4a66483878dbaf4a347a2565128d9c",
+            "e2a00978d2c7e26e660ffe2abeb6114cb993db2481cd12e68947bb1c011d6a49",
         (EA, "sync_account"):
-            "b6337c4bdcf5c9348acd6ab2a2859dabb919155bc42d64877b967609217983f4",
+            "9be314491997ffe70332f7572cc12f8845710d97b6769c1688cb1f9177d585cb",
         (EA, "update_account"):
-            "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
+            "030bcb65f8f86e3c597ac7439707d0c65bc8487098edd98de3084a44e1d6ec04",
         (EA, "update_assistant_settings"):
-            "6eaa9b5c505f52e0c01664995de9cd28da42c1e9307ff410af65632ca0453e54",
+            "5c837f991496f2482923bf0b7e0d2114ba65c66c664241cea678a27a6112d302",
     },
 }
 
