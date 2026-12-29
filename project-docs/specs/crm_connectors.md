@@ -698,3 +698,23 @@ The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview g
   not widen this, and a board finding tracks it.
 - **The Salesforce edition.** The API needs Enterprise, Unlimited, Performance or
   Developer Edition, or Professional with the API add-on (research, claimed).
+
+## 9. Odoo (D287). PLANNED
+
+**Goal.** A company leaves Odoo one step at a time. Quotes and invoices move first. The plan is `project-docs/research/odoo_sales_2026-12.md` §4 and §5. Each slice needs its own audit.
+
+| Slice | Task | Tier | Gate | Builds |
+|---|---|---|---|---|
+| **ODO-1** | 7205 | HIGH | AGENT-SAFE. The flip is OWNER-GATE | A read-only copy of customers, products, price lists, quotes, orders, invoices and payments, on the engine of the Salesforce mirror |
+| **ODO-2** | 7206 | HIGH | OWNER-GATE for the flip | A finished Metorite invoice goes to the accounts in Odoo, after a person approves the card. It is a bridge until the accounts move |
+| **ODO-3** | 7207 | HIGH | OWNER-GATE | The switch for one company: a final copy, a count check, and an admin who types the switch |
+
+**Rules.**
+1. The door is the JSON-2 API. XML-RPC and JSON-RPC leave Odoo Online in version 21.1.
+2. One call at a time, and at most one each second. A 429 waits and tries again.
+3. The key belongs to a separate read-only Odoo user. It lives three months at most, so the admin gets a reminder.
+4. The copy sits beside a Zoho mirror and changes none of its records.
+5. The safety rules of MIR-12 bind the copy.
+6. The external API needs the Odoo Custom plan. ODO-1 checks this with one call before the build.
+
+**Out of scope.** The accounts, GST returns, e-invoice numbers and stock.
