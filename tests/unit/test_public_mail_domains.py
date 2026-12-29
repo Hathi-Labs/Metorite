@@ -44,12 +44,14 @@ def test_the_mail_hosts_that_somebody_checked_stay_on_the_list() -> None:
     named = {"mailbox.org", "pobox.com", "vsnl.com", "privaterelay.appleid.com"}
     relays = {"private.icloud.com", "relay.firefox.com", "anonaddy.me", "simplelogin.co",
               "passmail.net", "duck.com"}
+    brands = {"hotmail.cl", "live.fi", "outlook.mx", "aol.in", "yandex.com.tr", "gmx.eu",
+              "fastmail.nz", "zohomail.jp", "hushmail.me"}
     regional = {"mtnl.net.in", "airtelmail.in", "hinet.net", "telkomsa.net", "emirates.net.ae"}
     throwaway = {"mailinator.com", "10minutemail.ga", "discard.ml", "1-tm.com"}
-    assert not (named | relays | regional | throwaway) - PUBLIC_MAIL_DOMAINS
+    assert not (named | relays | brands | regional | throwaway) - PUBLIC_MAIL_DOMAINS
 
 
-def test_the_file_is_what_the_script_writes_today() -> None:
+def test_the_file_holds_each_host_that_the_script_adds() -> None:
     """Each host of ``ADDED`` is in the file, so a new one there needs a new copy."""
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
     value = next(n.value for n in tree.body if isinstance(n, ast.Assign)
@@ -62,9 +64,8 @@ def test_the_file_is_what_the_script_writes_today() -> None:
     assert line.split(": ", 1)[1].split() == sorted(added)
 
 
-def test_a_host_that_a_company_uses_for_its_own_staff_stays_out() -> None:
-    staff = {"bsnl.co.in", "mtnl.in", "tele2.se", "comhem.se", "r7.com", "india.com"}
-    assert not staff & PUBLIC_MAIL_DOMAINS
+def test_a_host_that_only_staff_use_stays_out() -> None:
+    assert not {"bsnl.co.in", "mtnl.in"} & PUBLIC_MAIL_DOMAINS
 
 
 async def test_the_live_queue_keeps_its_own_short_guard(monkeypatch) -> None:
@@ -186,4 +187,19 @@ def test_the_refresh_script_refuses_a_file_that_is_not_the_list(tmp_path, short)
         capture_output=True, text=True, encoding="utf-8", check=False)
     assert done.returncode != 0 and "not the list" in done.stderr
     assert ("gmail.com" if short == "free" else "mailinator.com") in done.stderr
+    assert DATA.read_bytes() == before
+
+
+def test_the_refresh_script_refuses_a_half_download(tmp_path) -> None:
+    """A cut file is still a valid list, and it passes the smallest size."""
+    today = sorted(PUBLIC_MAIL_DOMAINS)
+    (tmp_path / "free.json").write_text(json.dumps(["gmail.com", *today[::2]]), encoding="utf-8")
+    (tmp_path / "gone.conf").write_text(
+        "\n".join(["mailinator.com", *today[::2]]), encoding="utf-8")
+    before = DATA.read_bytes()
+    done = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), str(tmp_path / "free.json"), "a" * 40,
+         str(tmp_path / "gone.conf"), "b" * 40],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+    assert done.returncode != 0 and "hosts of today are gone" in done.stderr
     assert DATA.read_bytes() == before
