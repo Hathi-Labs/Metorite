@@ -20,6 +20,8 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``.
   ``test_a_closed_run_with_no_name_is_no_agent``.
 * D9. ``S`` ``state_out``: send ``silent_since`` to each reader.
   ``test_a_reader_without_the_org_gets_only_the_times_of_their_own_signs``.
+* D10. ``S`` ``_stopped``: add the open runs only when the newest run is open.
+  ``test_the_open_runs_count_when_a_clean_up_closed_the_newest_one``.
 """
 from __future__ import annotations
 
@@ -118,6 +120,22 @@ def test_moved_work_keeps_the_machine_down_until_the_last_agent_moved() -> None:
     both = m.decide(facts(moved, run("b", status="abandoned", ended_at=T0 + 46 * MIN)),
                     T0 + 50 * MIN)
     assert both.state == m.RESTING
+
+
+def test_the_open_runs_count_when_a_clean_up_closed_the_newest_one() -> None:
+    """The order of the clean-up does not decide the state."""
+    gone = {"status": "abandoned", "ended_at": T0 + 60 * MIN}
+    f = facts(run("a", 0, id="a1", **gone), run("a", 5, id="a2"),
+              run("b", 1, id="b1", **gone), run("b", 6, id="b2"))
+    down = m.decide(f, T0 + 61 * MIN)
+    assert (down.state, down.agents) == (m.DOWN, 2)
+    assert {r.id for r in down.stopped} == {"a2", "b2"}
+
+
+def test_an_agent_that_ended_one_run_still_holds_its_others() -> None:
+    f = facts(run("a", 2, id="a1", status="completed", ended_at=T0 - 2 * MIN),
+              run("a", 9, id="a2"), reported_at=T0)
+    assert [r.id for r in m.decide(f, T0 + 40 * MIN).stopped] == ["a2"]
 
 
 def test_a_run_that_ended_before_the_silence_is_no_proof() -> None:

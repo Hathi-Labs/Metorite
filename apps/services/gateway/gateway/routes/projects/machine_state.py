@@ -211,6 +211,10 @@ def _stopped(runs: Iterable[RunFact], silent_since: datetime, now: datetime,
     for run in runs:
         if run.nameless or run.agent_at < silent_since - LIVE_WINDOW:
             continue
+        # A real end of work, not a clean-up after the silence.
+        if run.status not in _OPEN and (run.ended_at is None
+                                        or run.ended_at < silent_since + RUNS_SILENT):
+            continue
         held = newest.get(run.agent)
         if held is None or (run.agent_at, run.id) > (held.agent_at, held.id):
             newest[run.agent] = run
@@ -221,12 +225,8 @@ def _stopped(runs: Iterable[RunFact], silent_since: datetime, now: datetime,
     for agent, run in newest.items():
         if run.limited or run.status == "awaiting":
             continue
-        is_open = run.status in _OPEN
-        if not is_open and (run.ended_at is None
-                            or run.ended_at < silent_since + RUNS_SILENT):
-            continue
-        if is_open:
-            live.extend(open_runs[agent])
+        # The newest run may be one that a clean-up closed. The others count.
+        live.extend(open_runs.get(agent, ()))
         if run.waiting_until is None or run.waiting_until <= now:
             proof += 1
     return tuple(live), proof
@@ -414,7 +414,8 @@ async def machine_states(db: Any, *, org: str) -> list[MachineState]:
     # Not at the top: `box_health` imports this module.
     from gateway.routes.box_health import machine_reports
 
-    # The planner compiles this read for longer than it runs. No other effect.
+    # The planner compiles this read for longer than it runs. The setting
+    # holds until the end of the transaction, and it changes no result.
     await db.execute(text("SET LOCAL jit = off"))
     now = (await db.execute(text(_NOW_SQL), {"now": _fixed_now})).scalar_one()
     runs = (await db.execute(text(_RUNS_SQL), {

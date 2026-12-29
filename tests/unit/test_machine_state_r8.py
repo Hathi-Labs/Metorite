@@ -431,6 +431,15 @@ class TestTheReplay:
         _close(w, runs[1], OUT + 45 * MIN, last=OUT - MIN, connection=other)
         assert (await _states(w))["mcap6-vj:Mac"]["state"] == "resting"
 
+    async def test_the_release_of_the_newest_runs_keeps_the_outage(self, w) -> None:
+        other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
+        for label in ("a", "b"):
+            runs = [_run(w, label, OUT - i * MIN) for i in range(3)]
+            _close(w, runs[0], OUT + 60 * MIN, last=OUT, connection=other)
+        w.at(OUT + 61 * MIN)
+        row = (await _states(w))[f"mcap6-vj:{HOME}"]
+        assert (row["state"], row["agents"]) == ("down", 2)
+
     async def test_the_release_of_the_last_run_keeps_the_machine_set_aside(self, w) -> None:
         """A person sets the dead machine aside, and an agent cleans it up."""
         runs = [_run(w, label, OUT) for label in ("one", "two")]

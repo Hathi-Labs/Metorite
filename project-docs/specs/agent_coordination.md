@@ -1688,6 +1688,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 
 - With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
 - A note from another machine on a run that stays open counts as a sign of life. No row says which machine sent the note.
+- Two sessions of one member with one label on one machine count as one agent. The lane rules ask for one label for each session.
 - A report of a job (`report_job`) moves the clock of the job only. An agent that sends no thought for 30 minutes looks silent, unless it declared a wait.
 
 **A shared server.** Members share a server when their own runs give it the kind `server` and the same name. A sign of life of one keeps it alive for all, and two agents of two members prove an outage. A computer has one person, because two people may both name a laptop "Mac".
