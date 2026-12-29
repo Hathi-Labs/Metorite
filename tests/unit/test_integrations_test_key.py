@@ -13,6 +13,7 @@ Run: ``uv run pytest tests/unit/test_integrations_test_key.py -q``.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -277,3 +278,20 @@ async def test_only_a_strict_read_raises_for_a_broken_row(monkeypatch: pytest.Mo
     assert await store.get("apollo:api_key", organization_id=ORG) == ""
     with pytest.raises(StoredKeyUnreadableError):
         await store.get("apollo:api_key", organization_id=ORG, strict=True)
+
+
+async def test_a_missing_master_key_never_reads_as_a_broken_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The server is at fault, so a new save would not help the admin."""
+    store = ProviderKeyStore()
+    monkeypatch.setattr("acb_llm.key_store.get_settings", lambda: SimpleNamespace(acb_master_key=""))
+    monkeypatch.delenv("ACB_MASTER_KEY", raising=False)
+
+    async def _rows(sql: str, **_p: Any) -> list[dict[str, Any]]:
+        return [{"encrypted": "bm90LWEta2V5"}]
+
+    monkeypatch.setattr(store, "_execute", _rows)
+    with pytest.raises(RuntimeError, match="ACB_MASTER_KEY"):
+        await store.get("apollo:api_key", organization_id=ORG, strict=True)
+    assert await store.get("apollo:api_key", organization_id=ORG) == ""
