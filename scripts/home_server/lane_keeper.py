@@ -1402,6 +1402,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             reason = f"{tries} copies never started"
         if copied:
             sid = copied
+            # Before the stop and the resume, so each copy counts, whatever fails, and a
+            # pass that dies here leaves a record that the next pass settles.
+            _note_copy(old, copied, tries + 1)
         else:
             log(f"copy {name} session={sid[:8]} failed: {reason}")
             fresh = fresh_note(name)
@@ -1414,13 +1417,13 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             # has two live sessions. So no resume until the stop worked.
             short = agent.get("id")
             if not short:
-                _drop_copy(copied)
+                _drop_copy(old, copied, tries + 1)
                 return 1, " the session runs and has no short id to stop"
             r = subprocess.run(
                 ["claude", "stop", short], capture_output=True, text=True, timeout=60, cwd=where
             )
             if r.returncode:
-                _drop_copy(copied)
+                _drop_copy(old, copied, tries + 1)
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         if fresh:
             # Both options, always: a start with neither can wait on a permission
@@ -1456,27 +1459,26 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             cwd=where,
         )
     except subprocess.TimeoutExpired:
-        if copied and resumed:
-            # It can still have started. The next pass sees whether it is listed.
-            _note_copy(old, copied, tries + 1)
-        else:
-            _drop_copy(copied)
+        # After the resume it can still have started. The next pass sees whether it is listed.
+        if not resumed:
+            _drop_copy(old, copied, tries + 1)
         return 1, " TimeoutExpired"
     except OSError as exc:
-        _drop_copy(copied)
+        _drop_copy(old, copied, tries + 1)
         return 1, f" {type(exc).__name__}"
     if copied and r.returncode:
-        _drop_copy(copied)
+        _drop_copy(old, copied, tries + 1)
     elif copied:
-        _note_copy(old, copied, tries + 1)
         return 0, f" continues in the copy {copied[:8]}, the old session belongs to another account"
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
 
 
-def _drop_copy(copied: str | None) -> None:
-    """A wake that failed leaves no second session in the list."""
+def _drop_copy(old: str, copied: str | None, tries: int) -> None:
+    """A wake that failed leaves no second session in the list. The record keeps the
+    count, and no id, so :func:`settle_copies` cannot put the old session away."""
     if copied:
         _retire(copied)
+        _note_copy(old, "", tries)
 
 
 def _copy_args(sid: str) -> list[str]:

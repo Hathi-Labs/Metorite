@@ -2513,6 +2513,56 @@ def test_task_7141_a_wake_that_fails_keeps_the_old_session_and_no_copy(keeper, m
     assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
 
 
+@pytest.mark.parametrize("fail", ["stop", "--bg"])
+def test_task_7141_a_wake_that_always_fails_makes_three_copies_at_most(keeper, monkeypatch, fail):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, fail=fail))
+    # Claude can still list the copy whose start failed. The old session then stays.
+    agents = json.dumps(
+        [
+            _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42),
+            _agent("other", COPY, "failed"),
+        ]
+    )
+    for i in range(6):
+        mod.run_pass(agents, now=NOW + 3600 * i)
+    assert len([c for c in calls if "--fork-session" in c]) == 3
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+    if fail == "--bg":
+        assert [("--resume" in c) for c in calls if "--bg" in c][:4] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("at", ["stop", "--bg"])
+def test_task_7141_a_pass_that_dies_after_the_copy_is_settled_by_the_next(keeper, monkeypatch, at):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    inner = _copying(home, calls)
+
+    def dies(argv, **kw):
+        if at in argv:
+            raise SystemExit(143)
+        return inner(argv, **kw)
+
+    monkeypatch.setattr(mod.subprocess, "run", dies)
+    old = _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)
+    with pytest.raises(SystemExit):
+        mod.run_pass(json.dumps([old]), now=NOW)
+    assert mod._read_copy(mod._copy_record("s-ci")) == (COPY, 1)
+    monkeypatch.setattr(mod.subprocess, "run", inner)
+    if at == "--bg":  # the copy lives, so the old session goes away
+        both = [old, _agent("lane-ci", COPY, "working", status="busy")]
+        mod.run_pass(json.dumps(both), now=NOW + 600)
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["switched-sessions"], ["projects"])
+
+
 def test_task_7141_a_copy_that_the_live_account_does_not_own_never_resumes(keeper, monkeypatch):
     mod, home = keeper
     _login(home, "acc-b")
