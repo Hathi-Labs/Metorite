@@ -222,6 +222,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # The same capability as the other spend reads: it is a read of the
     # member's own org, and it writes nothing.
     "/registry/usage/run": "billing_read",
+    # USG-3 — the push of the use of each person, and the forget of a person. The
+    # box that serves the customer sends them, on the key that it has.
+    "/registry/usage/days": "serve",
+    "/registry/usage/forget": "serve",
     # The checkout half, on the SEVENTH capability.
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",
