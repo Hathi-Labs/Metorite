@@ -133,13 +133,13 @@ class TestThePauseRoutes:
         monkeypatch.setattr(get_settings(), "reach_pause_orgs", ORG)
         kept: dict = {}
 
-        async def set_pause(org, member, length, now):
+        async def store_pause(org, member, length, now):
             kept[(org, member)] = pause.end_of(length, now, IST) if length else None
 
         async def read_pause(org, member, now):
             return kept.get((org, member)), IST
 
-        monkeypatch.setattr(pause, "set_pause", set_pause)
+        monkeypatch.setattr(pause, "store_pause", store_pause)
         monkeypatch.setattr(pause, "read_pause", read_pause)
         return kept
 

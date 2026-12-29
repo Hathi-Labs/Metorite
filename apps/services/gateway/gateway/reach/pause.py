@@ -18,7 +18,7 @@ WhatsApp" request. The member asked for those (:func:`holds`).
 **Web push.** The claim of a push row reads the pause (``push_channel``). A
 paused row stays ``planned`` with the reason ``paused``, and its ``not_before``
 is the end of the pause. So no send step takes it, and it takes no place in a
-batch. The claim and :func:`set_pause` take one lock of the member, so a resume
+batch. The claim and :func:`store_pause` take one lock of the member, so a resume
 never misses a row.
 
 **The batch.** The first paused row that comes due calls :func:`end_batch`. It
@@ -136,7 +136,7 @@ def holds(kind: str, key: str) -> bool:
     return kind == push_message.INTERRUPT or kind in push_message.SUMMARIES
 
 
-async def set_pause(org: str, member: str, length: str | None, now: datetime) -> datetime | None:
+async def store_pause(org: str, member: str, length: str | None, now: datetime) -> datetime | None:
     """Start a pause of *length*, or end it when *length* is None. Answers the
     end, or None. *org* and *member* come from the session.
 

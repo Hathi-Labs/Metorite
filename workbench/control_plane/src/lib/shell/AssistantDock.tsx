@@ -200,7 +200,7 @@ import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
 import { PausedRow, under, usePauseMenu } from "./NudgePause";
-import { PAUSE_HEADING } from "./nudgePause";
+import { PAUSE_HEADING } from "./pauseRules";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { LAYER_CLASS } from "@/lib/layers";

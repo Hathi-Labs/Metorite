@@ -8,7 +8,7 @@
  * - `PausedRow`: "Paused until 15:30 · Resume", a slim row under the chat
  *   header, as `ContinuedMark` is. So it never takes the room of the title.
  *
- * The rules and the requests are in `nudgePause.ts`.
+ * The rules and the requests are in `pauseRules.ts`.
  */
 
 import { useEffect, useState } from "react";
@@ -32,7 +32,7 @@ import {
   savePause,
   untilWords,
   type PauseLength,
-} from "./nudgePause";
+} from "./pauseRules";
 
 export interface PauseMenuAt {
   x: number;
