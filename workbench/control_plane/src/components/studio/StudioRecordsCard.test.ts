@@ -245,6 +245,15 @@ describe("the read: the filter and the sort of the call when they parse, and non
     expect(recordsCall(listEvent({ offset: 25 }))?.source.args).toEqual({ limit: MAX_RECORD_ROWS });
   });
 
+  it("a read after the rules of the app draws no card (task 6645)", () => {
+    // Mutation: drop the check of rules_read in recordsCall -> red.
+    for (const said of [true, "true", "True", 1]) {
+      expect(recordsCall(listEvent({ rules_read: said }))).toBeNull();
+    }
+    expect(recordsCall(listEvent({ rules_read: false }))).not.toBeNull();
+    expect(recordsCall(listEvent({}))).not.toBeNull();
+  });
+
   it("says that nothing matches a filter, and that nothing exists without one", () => {
     expect(emptyLine({ filtered: true })).toBe("No records match this filter.");
     expect(emptyLine({ filtered: false })).toBe("No records yet.");

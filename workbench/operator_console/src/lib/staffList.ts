@@ -15,16 +15,25 @@ export type StaffRow = {
   live_sessions: number;
 };
 
+/** The choices of the picker. ⚠️ `super_admin` is not one of them: the Console
+ *  refuses it while its flag is off. OPC-ID-9c adds the choice (D277). */
 export const ROLES = ["viewer", "editor", "admin"] as const;
+
+/** The choices for a person who holds *held*. A role that the picker does not
+ *  offer still shows for that person, or the field would name a wrong role. */
+export const roleChoices = (held: string): string[] =>
+  (ROLES as readonly string[]).includes(held) ? [...ROLES] : [...ROLES, held];
 
 /** What a role may do, in one short line. */
 export const ROLE_SAYS: Record<string, string> = {
   viewer: "Reads everything. Changes nothing.",
   editor: "Runs customers: seats, plans and credits.",
   admin: "Also staff, prices, keys, suspend and delete.",
+  super_admin: "Everything an admin does, and who is staff.",
 };
 
-export const capital = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+/** A code of the Console as a word: "super_admin" is "Super admin". */
+export const capital = (word: string): string => (word.charAt(0).toUpperCase() + word.slice(1)).replace(/_/g, " ");
 
 /** The state of a person. ⚠️ A row that is not active is sealed, and it is
  *  never deleted: the activity log still names this person. */
@@ -43,7 +52,7 @@ export function staffState(r: StaffRow): { tone: StatusTone; text: string; tip: 
 
 export function filterStaff(rows: StaffRow[], query: string): StaffRow[] {
   const q = query.trim().toLowerCase();
-  return q ? rows.filter((r) => `${r.email} ${r.role} ${staffState(r).text}`.toLowerCase().includes(q)) : rows;
+  return q ? rows.filter((r) => `${r.email} ${capital(r.role)} ${staffState(r).text}`.toLowerCase().includes(q)) : rows;
 }
 
 /** Why "Add" cannot run. The Console ignores a second add of the same address

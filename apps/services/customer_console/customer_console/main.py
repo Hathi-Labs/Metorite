@@ -57,18 +57,28 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
-from contextlib import asynccontextmanager, suppress
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+)
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
 import acb_schema_budget as schema_budget
 import anyio
+from acb_common.url_mask import mask_server_url
 from fastapi import (
+    Depends,
     FastAPI,
     File,
     Form,
@@ -78,10 +88,17 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.routing import Match
+from starlette.types import Message, Scope
 
 from customer_console import (
     analytics,
@@ -89,14 +106,20 @@ from customer_console import (
     apps,
     catalog,
     catalog_health,
+    clean_start,
     deployment_keys,
     feed,
     key_check,
     operator_activity,
+    operator_breakglass,
+    operator_code,
     operator_elevation,
+    operator_passkey,
+    operator_passkey_config,
     operator_roles,
     operator_sessions,
     operator_signin,
+    operator_tickets,
     operators,
     payments,
     pricing_window,
@@ -105,19 +128,23 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    usage_days,
     vertex_identity,
 )
 from customer_console import router as router_mod
+from customer_console.audit import Actor, changes, without_addresses
+from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
+    SHARED_TOKEN_ACTOR,
     BillingPurchaseCaller,
     BillingReadCaller,
     Caller,
     CatalogCaller,
     DeploymentCaller,
+    DoorRedeemCaller,
     Internal,
     KeyCaller,
     MemberAdminCaller,
-    Operator,
     PayingCaller,
     ProvisionCaller,
     ResolveCaller,
@@ -130,6 +157,8 @@ from customer_console.auth import (
     ServingCaller,
     SignedWebhook,
     StaffIdentity,
+    check_session_org,
+    require_operator,
 )
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
@@ -183,11 +212,16 @@ from customer_console.handlers import (
 from customer_console.image_sniff import sniff_image
 from customer_console.keys import (
     ENV_DISCOUNT,
+    ENV_TICKET,
     MintedKey,
     is_discount_code,
+    is_operator_session,
+    is_org_key_prefix,
+    is_setup_ticket,
     mint_key,
     split_key,
     verify_secret,
+    without_keys,
 )
 from customer_console.lifecycle import (
     TransitionRefused,
@@ -195,6 +229,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
+from customer_console.prompt_size import estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -254,6 +289,8 @@ def _feed_sync_once() -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        # The lock of the button, so its record cannot miss a price of this sync.
+        _lock_target(conn, "vendor_price_feed")
         counts = feed.sync(conn, rows, source, started)
     return {"source": source, **counts}
 
@@ -373,7 +410,11 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     sweeper = asyncio.create_task(_hold_sweeper())
     # Always on too. With no scheduled downgrade it reads one empty table.
     tiers = asyncio.create_task(_tier_change_sweeper())
+    # Always on, also with the Usage flag off. A named row lives 13 months.
+    named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
+    # Always on, also with the flag off: a row is the address of a stranger.
+    unrouted = asyncio.create_task(_unrouted_sweeper())
     try:
         yield
     finally:
@@ -381,7 +422,9 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         sweeper.cancel()
         tiers.cancel()
+        named_use.cancel()
         watch.cancel()
+        unrouted.cancel()
 
 
 app = FastAPI(
@@ -547,15 +590,58 @@ class ProvisionRequest(BaseModel):
         return slug
 
 
+#: The words of a person on why, for the record. Optional in the MODEL. A route
+#: that needs them answers 400 itself, through :func:`_typed_reason`.
+Reason = Annotated[str | None, Field(max_length=500)]
+
+
+def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
+    """The reason as a record keeps it, or None for a blank one.
+
+    A key of ours that a person pasted never gets into the record.
+
+    ``/orgs/purge`` takes each address out of a reason, but only on the rows of
+    that organization, and only on the rows that are there. A row with no
+    organization, and the row of the purge itself, lose the address here.
+    """
+    words = without_keys((raw or "").strip())
+    return (words if purge_reaches_it else without_addresses(words)) or None
+
+
 class LifecycleRequest(BaseModel):
     org_slug: str
     target: str
-    reason: str | None = None
+    #: Each move needs one. The door answers 400 to a blank one, after the
+    #: transition check, so a caller of the old shape reads why (not a 422).
+    reason: Reason = None
     #: Days of export window when moving to `cancelled`. Named here so the
     #: window is an explicit act rather than an implicit default nobody chose.
     #: le: ten years. Uncapped, a huge value passed pydantic and 500ed
     #: on `interval out of range` — bounds belong at the door.
     export_window_days: int = Field(default=30, ge=1, le=3650)
+
+
+class CleanStartRequest(BaseModel):
+    """The clean start of a list of customers (OPC-8, spec §3a).
+
+    ``dry_run`` is true by default, so a caller that forgets it changes nothing.
+    """
+
+    #: The approved list. Never "all": a person names each customer.
+    org_slugs: list[str] = Field(min_length=1, max_length=200)
+    #: The name of this run. The same name changes no customer twice.
+    run: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,59}$")
+    credits: Decimal = Field(default=Decimal(5000), ge=0, le=100_000, decimal_places=4)
+    #: The last day of the trial, in India. That whole day is in the trial.
+    trial_ends_on: date
+    #: The usage pages count from 00:00 in India of this day.
+    counts_from: date
+    reason: Reason = None
+    #: Suspended customers get AI back, so they need their own tick.
+    include_suspended: bool = False
+    #: Customers with a captured online payment lose the plan that they paid for.
+    include_paid: bool = False
+    dry_run: bool = True
 
 
 class OrgPurgeRequest(BaseModel):
@@ -569,6 +655,7 @@ class OrgPurgeRequest(BaseModel):
 
     org_slug: str
     confirm: str
+    reason: Reason = None
 
 
 class ResolveRequest(BaseModel):
@@ -744,6 +831,10 @@ class MemberRemoveRequest(AdminSchemeRequest):
     #: inherits by default. Required for that case on the operator arm.
     #: Ignored when the target is not the last active owner.
     new_owner_email: str | None = None
+    #: For the record only: this door does the same for both. ``purge`` means
+    #: that the caller also deleted the data of the person in the tenant plane.
+    #: It is the word of the gateway door. The box sends none for either act.
+    mode: Literal["remove", "purge"] | None = None
 
 
 class MakeOwnerRequest(BaseModel):
@@ -885,6 +976,9 @@ class ManualActivationRequest(BaseModel):
     #: The operator's free-text note — e.g. the bank-transfer reference. Recorded
     #: in the audit detail and, when credits are added, as the ledger ``ref``.
     reference: str | None = None
+    #: The operator's words on why, for the record only. The ``reason`` of the
+    #: record is a code (``manual``), so typed words never go there.
+    note: str | None = Field(default=None, max_length=2000)
 
     #: A value-moving write: an unknown field is a caller mistake, refused rather
     #: than silently ignored (as ``CreateOrderRequest``/``IssueDiscountRequest``).
@@ -899,6 +993,7 @@ class IssueKeyRequest(BaseModel):
 class RevokeKeyRequest(BaseModel):
     org_slug: str
     prefix: str
+    reason: Reason = None
 
 
 class OrderLineRequest(BaseModel):
@@ -1192,6 +1287,8 @@ class OrgSummaryView(BaseModel):
     wire so the operator reads the real state rather than an inferred one.
     """
 
+    #: The target of the stamp "Changed by" (OPC-ID-5). A rename moves the slug.
+    id: str
     slug: str
     name: str
     status: str
@@ -1213,6 +1310,8 @@ class OrgSummaryView(BaseModel):
     live_keys: int = 0
     export_until: str | None
     credit_balance: str
+    #: The usage pages count from here (migration 052). None: from the beginning.
+    counts_from: str | None = None
     mrr_paise: int
     seats: list[SeatPlanView]
 
@@ -1225,6 +1324,8 @@ class OrgListView(BaseModel):
     """
 
     organizations: list[OrgSummaryView]
+    #: Whether this Console serves the clean start (OPC-8), so a screen shows it.
+    clean_start: bool = False
 
 
 class UsageRequest(BaseModel):
@@ -1417,13 +1518,104 @@ class CompletionRequest(BaseModel):
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
 
-def _org_id(conn, slug: str) -> str:
-    row = conn.execute(
-        text("SELECT id FROM organization WHERE slug = :slug"), {"slug": slug}
-    ).first()
+# ── The customers of a staff person (OPC-ID-9b, task 7018) ──────────────────
+#
+# Spec: `operator_signin_and_record.md` §11.4. The flag `OPERATOR_CUSTOMER_SCOPE`
+# is `off` by default. It binds a person whose row says `assigned`, and nobody
+# else. Each route names its class in `operator_roles.MATRIX`.
+#
+# ⚠️ Find a customer by its slug through `_org_id` only. A second lookup skips the
+# scope. Fences: `test_operator_scope_matrix.py`, `test_operator_scope_r8.py`.
+
+_staff_log = logging.getLogger("platform.operators")
+
+
+def _scoped_staff(staff: StaffIdentity | None) -> tuple[str, str | None]:
+    """The mode, and the person whom a scope can bind, or None for nobody.
+
+    ⚠️ No identity is a fault of ours, and never "all customers". So it raises.
+    """
+    if staff is None:
+        raise RuntimeError("a customer was looked up with no staff identity")
+    mode = operators.customer_scope_mode()
+    return mode, None if mode == operators.SCOPE_OFF else staff.operator_id
+
+
+def _outside_scope(mode: str, operator_id: str | None, what: str) -> bool:
+    """Log an act outside the scope, and say if it stops. ⚠️ Ids only: *what* is
+    the id of a customer or the template of a route, never a slug or an address."""
+    stops = mode == operators.SCOPE_ENFORCE
+    _staff_log.warning(
+        "operator.scope_%s operator=%s what=%s",
+        "refused" if stops else "would_refuse", operator_id, what,
+    )
+    return stops
+
+
+def _find_org(conn, slug: str, staff: StaffIdentity | None) -> str | None:
+    """The customer of *slug*, or None. ⚠️ One outside the scope of the person and
+    one that does not exist are the SAME answer, so nobody can try a name."""
+    mode, operator_id = _scoped_staff(staff)
+    row = store.organization_in_scope(conn, slug=slug, operator_id=operator_id)
     if row is None:
-        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
-    return str(row[0])
+        return None
+    org_id = str(row["id"])
+    if not row["in_scope"] and _outside_scope(mode, operator_id, org_id):
+        return None
+    return org_id
+
+
+def _no_such_org(slug: str) -> HTTPException:
+    return HTTPException(status_code=404, detail=f"no organization {slug!r}")
+
+
+def _org_id(conn, slug: str, staff: StaffIdentity | None) -> str:
+    org_id = _find_org(conn, slug, staff)
+    if org_id is None:
+        raise _no_such_org(slug)
+    return org_id
+
+
+def _require_all_customers(conn, staff: StaffIdentity | None, what: str) -> None:
+    """**403** for a person with assigned customers. *what* is the route, for the log."""
+    mode, operator_id = _scoped_staff(staff)
+    if operator_id is None:
+        return
+    if store.operator_customer_scope(conn, operator_id) == operators.ALL_CUSTOMERS:
+        return
+    if _outside_scope(mode, operator_id, what):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _optional_org_id(conn, slug: str | None, staff: StaffIdentity | None, what: str) -> str | None:
+    """The customer of a field that may be blank. ⚠️ Blank means an act for ALL
+    customers, so a person with assigned customers gets 403 there."""
+    if slug:
+        return _org_id(conn, slug, staff)
+    _require_all_customers(conn, staff, what)
+    return None
+
+
+def _scoped_operator(
+    request: Request, staff: Annotated[StaffIdentity, Depends(require_operator)]
+) -> StaffIdentity:
+    """The staff door of this file: the sign-in, the role, then the scope class.
+
+    The one place that refuses a route of :data:`operator_roles.LIMITED_CLASSES`.
+    It runs before the body is judged, as the role check does. A ``customer``
+    route passes here, and :func:`_org_id` decides.
+    """
+    if _scoped_staff(staff)[1] is None:
+        return staff  # the flag is off, or the shared key: no read
+    path = request.scope["route"].path
+    if operator_roles.scope_class(request.method, path) in operator_roles.LIMITED_CLASSES:
+        with get_engine().begin() as conn:
+            _require_all_customers(conn, staff, f"{request.method} {path}")
+    return staff
+
+
+#: ⚠️ Never take ``auth.Operator`` in this file. It knows no scope.
+Operator = Annotated[StaffIdentity, Depends(_scoped_operator)]
 
 
 def _iso(value) -> str | None:
@@ -1515,6 +1707,12 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     our own `detail` string are enough to name the cause, and none of them is
     a secret.
 
+    ⚠️ **But our `detail` string can quote the caller**, for example the member
+    address at `make-owner`. This row names no organization, so no purge
+    reaches it. So `without_addresses` takes each address out before the write.
+    A person can also paste a whole API key as the customer (task 7040), so
+    `without_keys` takes each key out. The answer to the caller keeps the text.
+
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
     back — that is what a raised `HTTPException` does — so a row written on it
     would roll back with it and this whole function would be a no-op that
@@ -1536,12 +1734,16 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": request.url.path,
+                            "path": without_keys(without_addresses(request.url.path)),
                             "status": exc.status_code,
-                            # Our own message, never the caller's input.
-                            "why": str(exc.detail)[:500],
+                            # Our sentence, which can QUOTE the caller's input.
+                            # ⚠️ Clean it first and cut it second: half an
+                            # address has no address shape, nor half a key.
+                            "why": without_keys(without_addresses(str(exc.detail)))[:500],
                         },
-                        actor=getattr(staff, "actor", "operator"),
+                        actor=staff.audit_actor,
+                        target_kind="route",
+                        target_id=f"{request.method} {operator_breakglass.route_template(request)}",
                     )
             except Exception:  # see the docstring — this may never raise
                 _log.warning("console.refusal_audit_failed", exc_info=True)
@@ -1579,6 +1781,33 @@ def _starter_credits() -> Decimal:
 STARTER_CREDITS_MAX = Decimal("1000000")
 
 
+#: The furthest fixed trial end that a setting may name. A typo such as 2072
+#: must not give a new company a trial of 45 years.
+TRIAL_FIXED_MAX_DAYS = 730
+
+
+def _fixed_trial_end(now: datetime) -> datetime | None:
+    """The fixed trial end of a NEW organization, or None for the normal length.
+
+    `CUSTOMER_CONSOLE_TRIAL_ENDS_ON` is a date such as 2027-03-31 (task 7055).
+    The trial holds that whole day in India, as the clean start does. When the
+    day is over, the normal length applies again with no act by anybody. Blank
+    is the default. A value that is not a date, or that is more than two years
+    away, also gives the normal length, and a log line names it.
+    """
+    raw = os.environ.get("CUSTOMER_CONSOLE_TRIAL_ENDS_ON", "").strip()
+    if not raw:
+        return None
+    try:
+        end = clean_start.trial_end(date.fromisoformat(raw))
+        if end > now + timedelta(days=TRIAL_FIXED_MAX_DAYS):
+            raise ValueError(raw)
+    except (ValueError, OverflowError):
+        _log.warning("console.trial_ends_on_ignored value=%r", raw)
+        return None
+    return end if end > now else None
+
+
 def _starter_daily_cap() -> int:
     """Most starter grants in any 24 hours. Default 20; 0 means no cap.
 
@@ -1593,7 +1822,7 @@ def _starter_daily_cap() -> int:
 
 
 def _grant_starter_credits(
-    conn, *, org_id: str, actor: str = "operator", owner_email: str | None = None
+    conn, *, org_id: str, actor: Actor, owner_email: str | None = None
 ) -> None:
     """Grant a new organization its starter credits, once, as a free lot.
 
@@ -1649,14 +1878,23 @@ def _grant_starter_credits(
             "  OR s.organization_id IN ("
             "    SELECT p.organization_id FROM control_audit p "
             "    WHERE p.action = 'org.provision' "
+            # A repeat gave nobody a grant, and it can name a second owner.
+            "      AND p.detail->>'changed' IS DISTINCT FROM 'false' "
             "      AND lower(trim(p.detail->>'owner_email')) = :owner)"
             ") LIMIT 1"
         ),
         {"digest": owner_digest, "owner": owner},
     ).first():
         _log.warning("console.starter_credits_skipped reason=owner_already_granted")
-        _audit(conn, org_id, "credits.starter_skipped",
-               {"reason": "owner_already_granted"}, actor=actor)
+        _audit(
+            conn,
+            org_id,
+            "credits.starter_skipped",
+            {"reason": "owner_already_granted"},
+            actor=actor,
+            target_kind="org",
+            target_id=org_id,
+        )
         return
 
     cap = _starter_daily_cap()
@@ -1671,8 +1909,15 @@ def _grant_starter_credits(
             _log.warning(
                 "console.starter_credits_skipped reason=daily_cap cap=%s", cap
             )
-            _audit(conn, org_id, "credits.starter_skipped",
-                   {"reason": "daily_cap", "cap": cap}, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "credits.starter_skipped",
+                {"reason": "daily_cap", "cap": cap},
+                actor=actor,
+                target_kind="org",
+                target_id=org_id,
+            )
             return
     store.add_credit(
         conn,
@@ -1690,25 +1935,8 @@ def _grant_starter_credits(
         "credits.starter",
         {"credits": str(credits), "owner_sha256": owner_digest},
         actor=actor,
-    )
-
-
-def _audit(
-    conn, org_id: str | None, action: str, detail: dict[str, Any], *, actor: str = "operator"
-) -> None:
-    """Write one audit row.
-
-    ``actor`` defaults to ``operator`` because that was every writer until CP-9;
-    the checkout is the first surface a CUSTOMER's own credential writes
-    through, and an audit trail that called those acts "operator" would
-    misattribute the one class of write we most need to tell apart later.
-    """
-    conn.execute(
-        text(
-            "INSERT INTO control_audit (organization_id, actor, action, detail) "
-            "VALUES (:org, :actor, :action, CAST(:detail AS jsonb))"
-        ),
-        {"org": org_id, "actor": actor, "action": action, "detail": json.dumps(detail)},
+        target_kind="org",
+        target_id=org_id,
     )
 
 
@@ -1964,6 +2192,12 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     which the code, the tests and the UI never did; the split discloses
     only what the signed-in human is told anyway.
     """
+    # ⚠️ With `OPERATOR_PASSKEY_SIGNIN` on, this door is SHUT for each token
+    # (`operator_passkey_signin.md` §4.2). Else a token of Google or Supabase
+    # goes round the passkey.
+    if operator_passkey_config.signin_word() != "off":
+        _signin_config()  # a wrong word or a missing part answers 503
+        raise HTTPException(status_code=403, detail="signin_moved")
     try:
         identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
@@ -2018,8 +2252,23 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # A refusal means the registry already holds a row, so the
                 # normal path applies and `admit` below refuses on the
                 # registry check.
+                # `bootstrap` takes the lock of the staff list for an empty list.
                 with suppress(operators.BootstrapRefused):
-                    operators.bootstrap(conn)
+                    if operators.bootstrap(conn) is not None:
+                        # Who came in, and which address got the row. The same
+                        # transaction: a refusal below takes both back.
+                        _audit(
+                            conn,
+                            None,
+                            "operator.bootstrap",
+                            {
+                                "email": operators.bootstrap_email(),
+                                "role": operators.bootstrap_role(),
+                            },
+                            actor=Actor(identity.email, "staff"),
+                            target_kind="operator",
+                            target_id=operators.bootstrap_email(),
+                        )
                 row = store.operator_by_email(conn, identity.email)
 
             operator = operators.admit(
@@ -2044,21 +2293,388 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             store.operator_set_directory_subject(
                 conn, operator_id=operator.id, subject=identity.subject
             )
-            _audit(conn, None, "operator.signin", {"role": operator.role}, actor=operator.email)
+            _audit(
+                conn,
+                None,
+                "operator.signin",
+                {"role": operator.role},
+                actor=Actor(operator.email, "staff"),
+                target_kind="operator",
+                target_id=operator.email,
+            )
     except operators.OperatorUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorForbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+    return _session_body(
+        issued.token, issued.expires_at, id=operator.id, email=operator.email, role=operator.role
+    )
+
+
+def _session_body(token: str, expires_at: datetime, **person: str) -> dict[str, Any]:
+    """The body of each route that makes a session. The token is here one time."""
+    return {"token": token, "expires_at": _iso(expires_at), "operator": person}
+
+
+# ── The sign-in with a code by mail and a passkey (OPC-PK-1b, OPC-PK-2a-i) ──
+#
+# Spec: operator_passkey_signin.md §4. The steps are in `operator_code` and
+# `operator_passkey`, and the settings are in `operator_passkey_config`.
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+#: The same for a body with an answer of an authenticator. The largest correct one
+#: is under 12 KiB: a credential id of 1,023 bytes stands in it four times, and the
+#: public key stands in it three times. `test_the_largest_answer_fits_the_limit`
+#: measures it.
+PASSKEY_BODY_BYTES = 16_384
+
+
+class _PasskeySigninRoute(APIRoute):
+    """A route that does not EXIST while ``OPERATOR_PASSKEY_SIGNIN`` is off.
+
+    It then matches nothing. So a box with the setting off answers as it did
+    before the route was here: 404 for each method, with no read of the body.
+
+    It also answers two errors itself, with one fixed body for each. The 422 of
+    FastAPI repeats the input, and the error line of SQLAlchemy holds each
+    parameter. Here that is an address, a code or a flow id.
+
+    A stranger can call it, so it reads at most :attr:`body_bytes`. A longer
+    body, and a body that no parser takes, get the same 422.
+    """
+
+    body_bytes = SIGNIN_BODY_BYTES
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if operator_passkey_config.signin_word() == "off":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+            body = await _small_body(request, self.body_bytes)
+            if body is None:
+                # The server then stops reading the rest of it.
+                refusal.headers["Connection"] = "close"
+                return refusal
+            unread = [body]
+
+            async def receive() -> Message:
+                if unread:
+                    return {"type": "http.request", "body": unread.pop(), "more_body": False}
+                return await request.receive()
+
+            try:
+                return await inner(Request(request.scope, receive))
+            except RequestValidationError:
+                return refusal
+            except StarletteHTTPException as exc:
+                # Deep JSON, a very long number and a byte that is not UTF-8.
+                # FastAPI raises the class of Starlette for them. No step of these
+                # routes raises a 400 of its own.
+                if exc.status_code == 400:
+                    return refusal
+                raise
+            except SQLAlchemyError as exc:
+                operator_code.log_fault(exc)
+                return JSONResponse({"detail": _SIGNIN_BROKEN}, status_code=503)
+
+        return handler
+
+
+class _PasskeyAnswerRoute(_PasskeySigninRoute):
+    """The same route, for a body with an answer of an authenticator."""
+
+    body_bytes = PASSKEY_BODY_BYTES
+
+
+async def _small_body(request: Request, limit: int) -> bytes | None:
+    """The body, or ``None`` when it is too long or the caller went away. It stops
+    at the limit, so a long body never fills the memory."""
+    said = request.headers.get("content-length", "")
+    if said.isdecimal() and (len(said) > 9 or int(said) > limit):
+        return None
+    body = bytearray()
+    try:
+        async for part in request.stream():
+            body += part
+            if len(body) > limit:
+                return None
+    except ClientDisconnect:
+        return None
+    return bytes(body)
+
+
+def _signin_config() -> operator_passkey_config.SigninConfig:
+    """The settings of the sign-in, or **503** with the name of the bad one."""
+    try:
+        return operator_passkey_config.signin_config()
+    except operator_passkey_config.SigninNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@dataclass(frozen=True)
+class _SigninCall:
+    """One call that passed the settings and the limit of its client address."""
+
+    config: operator_passkey_config.SigninConfig
+    client: str
+
+
+def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
+    """The first two checks of a sign-in route.
+
+    FastAPI runs them before it checks the FIELDS of the body, so a call with a
+    wrong field counts too. A body that is too long, or that is not JSON, answers
+    422 before them. It counts in no limit, and it reads no row.
+    """
+
+    def door(request: Request) -> _SigninCall:
+        config = _signin_config()
+        client = operator_code.client_group(request)
+        if not operator_code.call_allowed(step, client):
+            raise HTTPException(
+                status_code=429, detail=_SIGNIN_WAIT, headers={"Retry-After": "60"}
+            )
+        return _SigninCall(config, client)
+
+    return door
+
+
+#: One text for each 429, so it does not say which limit it was.
+_SIGNIN_WAIT = "Too many requests. Wait, then try again."
+#: The one text of a 422. It repeats nothing of the body.
+_SIGNIN_NOT_VALID = "the request is not valid"
+#: The one text of a database fault, for each address.
+_SIGNIN_BROKEN = "the sign-in does not work now"
+#: The one text of each 401 of these routes. The log and the record say why.
+_SIGNIN_REFUSED = "not accepted"
+
+
+class _SigninAddress(BaseModel):
+    """422 for a body with no address. The answer is the same for each person."""
+
+    email: str = Field(max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def _one_address(cls, value: str) -> str:
+        value = value.strip()
+        name, _, domain = value.rpartition("@")
+        # A control character or a lone surrogate would fail in the database.
+        if not name or not domain or not value.isprintable() or " " in value:
+            raise ValueError("this is not an address")
+        return value
+
+
+class SigninCodeRequest(_SigninAddress):
+    #: The random id that the console app gave this browser. ⚠️ Necessary: a
+    #: code with no flow id works for nobody (§4.1).
+    flow: str = Field(min_length=1, max_length=200)
+
+
+class SigninCodeCheck(_SigninAddress):
+    #: A missing code or flow id is a REFUSED TRY (401), and not a 422.
+    code: str | None = None
+    flow: str | None = None
+
+
+def request_signin_code(
+    req: SigninCodeRequest,
+    call: Annotated[_SigninCall, Depends(_signin_door("code"))],
+) -> JSONResponse:
+    """Route 1. The same 202 for each address, staff or not.
+
+    ⚠️ **Deliberately UNAUTHENTICATED**, as ``POST /operators/session``. What
+    guards it is the limits, and the mail goes to the address of the staff row.
+    """
+    asked = operator_code.ask(call.config, email=req.email, flow=req.flow)
+    after = BackgroundTask(operator_code.run_after_ask, call.config, asked, call.client)
+    if not asked.allowed:
+        return _signin_wait(operator_code.SEND_WINDOW_S, after)
+    return JSONResponse({"ok": True}, status_code=202, background=after)
+
+
+def verify_signin_code(
+    req: SigninCodeCheck,
+    call: Annotated[_SigninCall, Depends(_signin_door("verify"))],
+) -> JSONResponse:
+    """Route 2. A correct code gives a SET-UP TICKET, and never a session.
+
+    ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the code. Each
+    refusal has one body, and the log says why.
+    """
+    checked = operator_code.check(
+        call.config, email=req.email, code=(req.code or "").strip(), flow=req.flow or ""
+    )
+    after = BackgroundTask(operator_code.after_check, checked, call.client)
+    if checked.ticket is not None:
+        return JSONResponse(
+            {"setup_token": checked.ticket, "expires_at": _iso(checked.expires_at)},
+            background=after,
+        )
+    if checked.limited == "try":
+        return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
+    return JSONResponse({"detail": _SIGNIN_REFUSED}, status_code=401, background=after)
+
+
+def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
+    return JSONResponse(
+        {"detail": _SIGNIN_WAIT},
+        status_code=429,
+        headers={"Retry-After": str(seconds)},
+        background=after,
+    )
+
+
+@dataclass(frozen=True)
+class _EnrolCall(_SigninCall):
+    """A call of route 3 or 4, with the ticket or the session that it brought."""
+
+    token: str
+
+
+def _enrol_door(request: Request) -> _EnrolCall:
+    """The settings, and a credential of a class that these two routes know.
+
+    ⚠️ It proves NOBODY. :func:`operator_passkey.enrol` checks the credential, under
+    the lock of the staff row. The shared key is no person, so it gets the 401.
+    """
+    config = _signin_config()
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    if scheme != "Bearer" or not (is_setup_ticket(token) or is_operator_session(token)):
+        raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
+    return _EnrolCall(config, operator_code.client_group(request), token)
+
+
+EnrolCall = Annotated[_EnrolCall, Depends(_enrol_door)]
+
+
+class PasskeyNew(BaseModel):
+    credential: dict[str, Any]
+    #: The name that the person gives the device. Team and Account show it.
+    label: str = Field(default="Passkey", max_length=60)
+
+    @field_validator("label")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        value = value.strip()
+        if not value.isprintable():
+            raise ValueError("this is not a name")
+        # The table and the record keep these words, and no purge reaches the two.
+        # A mark can be longer than the words it replaces, so cut again after it.
+        return without_keys(without_addresses(value))[:60].strip() or "Passkey"
+
+
+class PasskeyAnswer(BaseModel):
+    flow: str = Field(min_length=1, max_length=200)
+    credential: dict[str, Any]
+
+
+def _from_where(request: Request) -> dict[str, str | None]:
+    """What a session row keeps of the call, as :func:`operator_sign_in` does."""
     return {
-        "token": issued.token,
-        "expires_at": _iso(issued.expires_at),
-        "operator": {
-            "id": operator.id,
-            "email": operator.email,
-            "role": operator.role,
-        },
+        "ip": operator_signin.safe_ip(request.client.host if request.client else None),
+        "user_agent": request.headers.get("user-agent"),
     }
+
+
+def _passkey_answer(
+    said: operator_passkey.SignedIn | operator_passkey.Added | operator_passkey.Refused,
+    step: str,
+    client: str,
+) -> JSONResponse:
+    """The answer of routes 4 and 6. Each refusal has one body, but the limit."""
+    if isinstance(said, operator_passkey.SignedIn):
+        return JSONResponse(
+            _session_body(
+                said.token, said.expires_at, id=said.operator_id, email=said.email, role=said.role
+            )
+        )
+    if isinstance(said, operator_passkey.Added):
+        made = said.passkey
+        return JSONResponse({"passkey": {
+            "id": str(made["id"]), "label": made["label"],
+            "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
+        }})
+    return JSONResponse(
+        {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
+        status_code=409 if said.full else 401,
+        background=BackgroundTask(operator_passkey.after_refusal, said, step, client),
+    )
+
+
+_PASSKEYS_FULL = (
+    f"you have {operator_passkey.MAX_PASSKEYS} passkeys, and that is the limit. Remove one first"
+)
+
+
+def passkey_register_options(call: EnrolCall) -> JSONResponse:
+    """Route 3. The creation options, for a set-up ticket or a fresh session."""
+    said = operator_passkey.enrol_options(call.config, call.token)
+    if isinstance(said, operator_passkey.Refused):
+        return _passkey_answer(said, "register-options", call.client)
+    return JSONResponse(said)
+
+
+def passkey_register_verify(
+    req: PasskeyNew, call: EnrolCall, request: Request
+) -> JSONResponse:
+    """Route 4. With a ticket it makes the FIRST passkey and the session. With a
+    session it makes one more passkey, and no session."""
+    said = operator_passkey.enrol(
+        call.config, call.token, credential=req.credential, label=req.label, **_from_where(request)
+    )
+    return _passkey_answer(said, "register", call.client)
+
+
+def passkey_signin_options(
+    call: Annotated[_SigninCall, Depends(_signin_door("options"))],
+) -> JSONResponse:
+    """Route 5. ⚠️ **Deliberately UNAUTHENTICATED.** It takes no address, so its
+    answer has the same form for each caller."""
+    return JSONResponse(
+        operator_passkey.signin_options(call.config),
+        background=BackgroundTask(operator_code.sweep_challenges),
+    )
+
+
+def passkey_signin_verify(
+    req: PasskeyAnswer,
+    call: Annotated[_SigninCall, Depends(_signin_door("passkey"))],
+    request: Request,
+) -> JSONResponse:
+    """Route 6. ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the signature
+    of the authenticator over a challenge that works one time."""
+    said = operator_passkey.sign_in(
+        call.config, flow=req.flow, credential=req.credential, **_from_where(request)
+    )
+    return _passkey_answer(said, "passkey", call.client)
+
+
+for _path, _endpoint, _route in (
+    ("/operators/signin/code", request_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/options", passkey_register_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/verify", passkey_register_verify, _PasskeyAnswerRoute),
+    ("/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
+):
+    app.router.add_api_route(
+        _path,
+        _endpoint,
+        methods=["POST"],
+        response_model=None,
+        route_class_override=_route,
+        include_in_schema=False,  # the schema of a box does not change either
+    )
 
 
 @app.delete("/operators/session")
@@ -2081,7 +2697,15 @@ def operator_sign_out(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         store.operator_session_revoke(conn, staff.session_id)
         # Sign-IN is audited; the revocation that ends the session was not.
-        _audit(conn, None, "operator.signout", {}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.signout",
+            {},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
+        )
     return {"revoked": True}
 
 
@@ -2126,6 +2750,9 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
         reason = operator_elevation.check_reason(req.reason)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    # The window keeps these words too, and its row names no organization.
+    reason = without_keys(without_addresses(reason))
+    reference = _typed_reason(req.reference, purge_reaches_it=False)
 
     expires_at = datetime.now(UTC) + operator_elevation.ttl()
     with get_engine().begin() as conn:
@@ -2133,15 +2760,17 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
             conn,
             operator_id=staff.operator_id,
             reason=reason,
-            reference=req.reference,
+            reference=reference,
             expires_at=expires_at,
         )
         _audit(
             conn,
             None,
             "operator.elevate",
-            {"reason": reason, "reference": req.reference, "expires_at": expires_at.isoformat()},
-            actor=staff.actor,
+            {"reason": reason, "reference": reference, "expires_at": expires_at.isoformat()},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=staff.actor,
         )
     return {"id": window_id, "expires_at": expires_at.isoformat()}
 
@@ -2193,14 +2822,23 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         closed = store.operator_elevation_close(conn, staff.operator_id)
         if closed:
-            _audit(conn, None, "operator.elevate_close", {"closed": closed}, actor=staff.actor)
+            _audit(
+                conn,
+                None,
+                "operator.elevate_close",
+                {"closed": closed},
+                actor=staff.audit_actor,
+                target_kind="operator",
+                target_id=staff.actor,
+            )
     return {"closed": closed}
 
 
 # ── Operator administration (CP-12d) ────────────────────────────────────────
 #
 # Spec: operator_identity_and_access.md §6.1 · D64.3. The role matrix (§5)
-# gates these at the door: reading is `viewer`, writing is `admin`.
+# gates these at the door: reading is `viewer`, writing is `admin`. With
+# `OPERATOR_SUPER_ADMIN` on, `_staff_writer` narrows the writing (D277).
 #
 # ⚠️ These routes administer PLATFORM STAFF, not a customer's members. The
 # customer's own member admin is `POST /registry/members` and they are not the
@@ -2215,11 +2853,53 @@ class OperatorAddRequest(BaseModel):
 class OperatorPatchRequest(BaseModel):
     role: str | None = None
     status: str | None = None
+    reason: Reason = None
+
+
+class OperatorScopeRequest(BaseModel):
+    """The customers of one person. The whole list each time, and not a delta."""
+
+    model_config = {"extra": "forbid"}
+
+    customer_scope: Literal["all", "assigned"]
+    org_slugs: list[str] = Field(default_factory=list, max_length=1000)
+    reason: Reason = None
+
+
+class OperatorNamedUsageRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    named_usage: bool
+    reason: Reason = None
 
 
 def _admin_refusal(exc: Exception) -> HTTPException:
-    """`AdminRefused` is a 409, never a 403 — see its docstring."""
-    return HTTPException(status_code=409, detail=str(exc))
+    """`AdminRefused` is a 409, never a 403 — see its docstring. The one 403 of a
+    staff write is `StaffWriteForbidden`: this person may not do it at all."""
+    status = 403 if isinstance(exc, operators.StaffWriteForbidden) else 409
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
+    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
+    again, because the door read the role before the lock. The scope of a person
+    (:func:`patch_operator_scope`) is a staff write too.
+    """
+    store.lock_staff_list(conn)
+    me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
+    writer = operators.StaffWriter(
+        role=str(me["role"]) if me and me["status"] == "active" else None,
+        shared_key=not staff.is_session,
+        active_super_admins=store.operator_active_super_admin_count(conn),
+        super_admin_on=operators.super_admin_enabled(),
+    )
+    try:
+        operators.guard_staff_writer(writer)
+    except operators.StaffWriteForbidden as exc:
+        raise _admin_refusal(exc) from None
+    return writer
 
 
 @app.get("/operators")
@@ -2262,6 +2942,27 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        if operator_passkey_config.signin_word() != "off" and store.operator_count(conn) == 0:
+            # R-6: only the bootstrap address starts an empty list, also for the
+            # shared key and for the `add` act of `operator_rescue`.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the staff list is empty, and only the address in "
+                    "OPERATOR_BOOTSTRAP_EMAIL can start it. That person signs in with a code"
+                ),
+            )
+        try:
+            # Again, because the flag can go off while this call waits.
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
+            operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
+            raise _admin_refusal(exc) from None
+        known = store.operator_by_email(conn, email) is not None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2282,7 +2983,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
                     "second add"
                 ),
             )
-        _audit(conn, None, "operator.add", {"email": email, "role": row["role"]}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "operator.add",
+            # A second add of the same person changes nothing, so no stamp (§6).
+            {"email": email, "role": row["role"], **({"changed": False} if known else {})},
+            actor=staff.audit_actor,
+            target_kind="operator",
+            target_id=email,
+        )
     return {"id": operator_id, "email": email, "role": row["role"]}
 
 
@@ -2302,27 +3012,43 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
     """
     if req.role is None and req.status is None:
         raise HTTPException(status_code=400, detail="nothing to change")
+    if req.role == operators.SUPER_ADMIN:
+        # With the flag off, nobody writes this value (D277).
+        try:
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
-        target = store.operator_by_id(conn, operator_id)
+        writer = _staff_writer(conn, staff)
+        target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
 
         try:
             if staff.operator_id is not None:
                 operators.guard_not_self(staff.operator_id, str(target["id"]))
+            operators.guard_super_admin_row(writer, str(target["role"]))
             if req.role is not None:
                 operators.guard_known_role(req.role)
             if req.status is not None:
                 operators.guard_known_status(req.status)
+            first_super_admin = operators.guard_super_admin_gift(
+                writer, target=target, new_role=req.role, new_status=req.status
+            )
+            operators.guard_scope_of_super_admin(
+                req.role or str(target["role"]), str(target["customer_scope"])
+            )
             operators.guard_last_admin(
                 active_admins=store.operator_active_admin_count(conn),
+                active_super_admins=writer.active_super_admins,
+                super_admin_on=writer.super_admin_on,
                 target_role=str(target["role"]),
                 target_status=str(target["status"]),
                 new_role=req.role,
                 new_status=req.status,
             )
-        except operators.AdminRefused as exc:
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
 
         if req.role is not None:
@@ -2330,24 +3056,171 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
+            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # The order of the calls is the lock order of `store`.
+                store.operator_window_close(conn, operator_id)
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
+            elif target["status"] != "active":
+                # Only a CHANGE to `active` opens the set-up window. A PATCH
+                # that leaves the status as it was opens nothing.
+                store.operator_window_open(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
 
+        now = store.operator_by_id(conn, operator_id)
+        assert now is not None  # the lock above holds the row
         _audit(
             conn,
             None,
-            "operator.update",
-            {
+            "operator.first_super_admin" if first_super_admin else "operator.update",
+            actor=staff.audit_actor,
+            detail={
                 "email": target["email"],
                 "role": req.role,
                 "status": req.status,
                 "sessions_revoked": revoked,
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
+                **changes(
+                    {f: target[f] for f in ("role", "status")},
+                    {f: now[f] for f in ("role", "status")},
+                ),
             },
-            actor=staff.actor,
+            target_kind="operator",
+            target_id=str(target["email"]),
         )
 
+    if first_super_admin:
+        # After the commit, so the alarm never names a gift that rolled back.
+        _log.warning("operator.first_super_admin by=%s to=%s", staff.operator_id, operator_id)
     return {"id": operator_id, "sessions_revoked": revoked}
+
+
+def _staff_target(conn: Any, staff: StaffIdentity, operator_id: str) -> dict[str, Any]:
+    """The row that a staff write changes, held until the commit. **404**, or **409**
+    for the own row. ⚠️ Call it after :func:`_staff_writer`."""
+    target = store.operator_by_id(conn, operator_id, for_update=True)
+    if target is None:
+        raise HTTPException(status_code=404, detail="no such operator")
+    if staff.operator_id is not None:
+        try:
+            operators.guard_not_self(staff.operator_id, str(target["id"]))
+        except operators.AdminRefused as exc:
+            raise _admin_refusal(exc) from None
+    return target
+
+
+@app.patch("/operators/{operator_id}/scope")
+def patch_operator_scope(
+    operator_id: uuid.UUID, req: OperatorScopeRequest, staff: Operator
+) -> dict[str, Any]:
+    """Give a person all customers, or only these (OPC-ID-9b).
+
+    Only an active super admin, with ``OPERATOR_SUPER_ADMIN`` on. The customers
+    bind that person when ``OPERATOR_CUSTOMER_SCOPE`` is ``enforce``.
+
+    ⚠️ The order of the locks: the staff list, the row of the person, the customers
+    by id, the links, the record. ``purge_org_registry`` takes the customer first.
+    """
+    if req.customer_scope == operators.ALL_CUSTOMERS and req.org_slugs:
+        raise HTTPException(status_code=400, detail="a person with all customers takes no list")
+    with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        try:
+            operators.guard_scope_writer(writer)
+            target = _staff_target(conn, staff, str(operator_id))
+            operators.guard_scope_of_super_admin(str(target["role"]), req.customer_scope)
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
+            raise _admin_refusal(exc) from None
+
+        wanted = set(req.org_slugs)
+        customers = store.lock_customers(conn, wanted)
+        if missing := sorted(wanted - {str(c["slug"]) for c in customers}):
+            raise _no_such_org(missing[0])
+        old = [str(c["id"]) for c in store.operator_customers(conn, str(operator_id))]
+        new = [str(c["id"]) for c in customers]
+        store.operator_set_scope(
+            conn,
+            operator_id=str(operator_id),
+            scope=req.customer_scope,
+            organization_ids=new,
+            added_by=staff.operator_id,
+        )
+        _audit(
+            conn,
+            None,
+            "operator.scope",
+            actor=staff.audit_actor,
+            detail={
+                "email": target["email"],
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
+                # ⚠️ The ids. This row names no organization, so no purge reaches
+                # it, and the name of a customer would stay here for ever.
+                **changes(
+                    {"customer_scope": target["customer_scope"], "customers": sorted(old)},
+                    {"customer_scope": req.customer_scope, "customers": sorted(new)},
+                ),
+            },
+            target_kind="operator",
+            target_id=str(target["email"]),
+        )
+    return {
+        "id": str(operator_id),
+        "customer_scope": req.customer_scope,
+        "customers": sorted(str(c["slug"]) for c in customers),
+    }
+
+
+@app.patch("/operators/{operator_id}/named-usage")
+def patch_operator_named_usage(
+    operator_id: uuid.UUID, req: OperatorNamedUsageRequest, staff: Operator
+) -> dict[str, Any]:
+    """Let a person read the named use of a customer, or stop it (OPC-ID-9b).
+
+    Who may write a staff row may write this, but never the shared key. No page
+    reads the right yet. :func:`_require_named_usage` is the check.
+    """
+    with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        try:
+            operators.guard_named_usage_writer(writer)
+            target = _staff_target(conn, staff, str(operator_id))
+            operators.guard_super_admin_row(writer, str(target["role"]))
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
+            raise _admin_refusal(exc) from None
+        store.operator_set_named_usage(conn, operator_id=str(operator_id), allowed=req.named_usage)
+        _audit(
+            conn,
+            None,
+            "operator.named_usage",
+            actor=staff.audit_actor,
+            detail={
+                "email": target["email"],
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
+                **changes(
+                    {"named_usage": target["named_usage"]}, {"named_usage": req.named_usage}
+                ),
+            },
+            target_kind="operator",
+            target_id=str(target["email"]),
+        )
+    return {"id": str(operator_id), "named_usage": req.named_usage}
+
+
+def _require_named_usage(conn: Any, staff: StaffIdentity, org_id: str) -> None:
+    """**403** unless this person may read the NAMED use of this customer.
+
+    ⚠️ Always 403 for the shared key. The role, the right and the scope come from
+    the row, in one read, so a change is live at once.
+    """
+    row = (
+        store.operator_named_usage(conn, operator_id=staff.operator_id, organization_id=org_id)
+        if staff.operator_id
+        else None
+    )
+    if not operators.named_usage_allowed(row):
+        raise HTTPException(status_code=403, detail="Forbidden")
 
 
 @app.delete("/operators/{operator_id}")
@@ -2374,12 +3247,35 @@ def list_activity_actions(staff: Operator) -> dict[str, Any]:
         return {"actions": store.activity_actions(conn)}
 
 
+@app.get("/activity/last")
+def read_last_changes(
+    staff: Operator, target: Annotated[list[str] | None, Query()] = None
+) -> dict[str, Any]:
+    """Who changed each thing last, and when (OPC-ID-5, spec §6).
+
+    ``?target=tier:tier-fast&target=org:<id>``, at most 100. A target with no
+    record is absent from the answer. A `viewer` may read it, because each row
+    is in `GET /activity` too. It returns no detail: the log holds that.
+    """
+    try:
+        pairs = operator_activity.parse_targets(target or [])
+    except operator_activity.TargetInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_engine().begin() as conn:
+        rows = store.last_changes(conn, targets=pairs)
+    return {"last": [{**r, "created_at": _iso(r["created_at"])} for r in rows]}
+
+
 @app.get("/activity")
 def read_activity(
     staff: Operator,
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
@@ -2398,7 +3294,13 @@ def read_activity(
     An unknown `actor`, `action` or `org_slug` returns an EMPTY page, not a
     404. A refusal that told the caller a company exists would be the same
     oracle §5 spent CP-12c closing.
+
+    OPC-ID-5: `target_kind` with or without `target_id` narrows to a thing.
+    `since` is included and `until` is not. Each one needs its UTC offset, so
+    the server never guesses the zone of a day.
     """
+    if target_id is not None and target_kind is None:
+        raise HTTPException(status_code=400, detail="target_id needs target_kind")
     try:
         mark = operator_activity.decode_cursor(cursor)
     except operator_activity.CursorInvalid as exc:
@@ -2407,7 +3309,11 @@ def read_activity(
 
     size = operator_activity.clamp_limit(limit)
     with get_engine().begin() as conn:
-        rows = store.activity_page(
+        if not org_slug:
+            _require_all_customers(conn, staff, "GET /activity")
+        # A customer outside the scope reads as an unknown one: an empty page.
+        hidden = bool(org_slug) and _find_org(conn, org_slug, staff) is None
+        rows = [] if hidden else store.activity_page(
             conn,
             limit=size,
             cursor_created_at=mark.created_at if mark else None,
@@ -2415,6 +3321,18 @@ def read_activity(
             actor=actor,
             action=action,
             org_slug=org_slug,
+            target_kind=target_kind,
+            target_id=target_id,
+            since=since,
+            until=until,
+        )
+        # The red line of Team, Activity. It answers for the box, and only the
+        # first page draws it. The page of one customer does not, and the count
+        # scans the table, so that read skips it.
+        uses = (
+            store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
+            if mark is None and org_slug is None
+            else None
         )
 
     # A cursor is offered only on a FULL page. A short page is the end of the
@@ -2435,10 +3353,13 @@ def read_activity(
                 "created_at": _iso(r["created_at"]),
                 "org_slug": r["org_slug"],
                 "org_name": r["org_name"],
+                "target_kind": r["target_kind"],
+                "target_id": r["target_id"],
             }
             for r in rows
         ],
         "next_cursor": next_cursor,
+        "breakglass_uses_7d": uses,
     }
 
 
@@ -2472,6 +3393,7 @@ class ProviderCredentialRequest(BaseModel):
 class ProviderCredentialRevokeRequest(BaseModel):
     provider: str = Field(min_length=1)
     org_slug: str | None = None
+    reason: Reason = None
 
 
 def _credential_refusal(exc: Exception) -> HTTPException:
@@ -3148,8 +4070,18 @@ def sync_vendor_feed(staff: Operator) -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        _lock_target(conn, "vendor_price_feed")
+        before = feed.prices(conn)
         counts = feed.sync(conn, rows, source, started)
-        _audit(conn, None, "catalog.feed_sync", {"source": source, **counts}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.feed_sync",
+            {"source": source, **counts, **feed.price_changes(before, feed.prices(conn))},
+            actor=staff.audit_actor,
+            target_kind="feed",
+            target_id=source,
+        )
     return {"source": source, **counts}
 
 
@@ -3196,22 +4128,35 @@ def _write_capability(
     refusal = catalog_health.pair_refusal(model, task, verb)
     if refusal is not None:
         raise catalog.CatalogRefused(refusal.sentence(model))
-    conn.execute(
+    # The lock covers a FIRST declare, where `FOR UPDATE` finds no row to lock.
+    # `FOR UPDATE` stays for `remove_capability`, which locks the row only.
+    _lock_target(conn, "model_capability", model, task)
+    old = conn.execute(
+        text(
+            "SELECT invocation, streams FROM model_capability "
+            "WHERE model = :m AND task = :t FOR UPDATE"
+        ),
+        {"m": model, "t": task},
+    ).mappings().first()
+    new = conn.execute(
         text(
             "INSERT INTO model_capability (model, task, invocation, streams) "
             "VALUES (:m, :t, :i, :s) "
             "ON CONFLICT (model, task) DO UPDATE "
             "SET invocation = EXCLUDED.invocation, "
-            "    streams = EXCLUDED.streams"
+            "    streams = EXCLUDED.streams "
+            "RETURNING invocation, streams"
         ),
         {"m": model, "t": task, "i": verb, "s": streams},
-    )
+    ).mappings().one()
     _audit(
         conn,
         None,
         "catalog.capability",
-        {"model": model, "task": task, "invocation": verb},
-        actor=staff.actor,
+        {"model": model, "task": task, "invocation": verb, **changes(old, new)},
+        actor=staff.audit_actor,
+        target_kind="model",
+        target_id=model,
     )
     return {"model": model, "task": task, "invocation": verb, "streams": streams}
 
@@ -3362,7 +4307,9 @@ def unbind_tier(req: UnbindRequest, staff: Operator) -> dict[str, Any]:
             "catalog.unbind",
             {"tier": req.tier, "task": req.task,
              "was": [r[0] for r in rows if r[0] is not None]},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {"tier": req.tier, "task": req.task, "already": False}
 
@@ -3459,7 +4406,9 @@ def remove_capability(req: CapabilityRemoveRequest, staff: Operator) -> dict[str
                 None,
                 "catalog.capability_removed",
                 {"model": req.model, "task": req.task, "removed": removed},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="model",
+                target_id=req.model,
             )
     return {"model": req.model, "task": req.task, "removed": removed}
 
@@ -3611,6 +4560,8 @@ def _write_chain(
         text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
         {"eff": effective_from},
     ).scalar_one()
+    # The chain that this one replaces from `eff`. The caller holds the lock.
+    old_chain = store.chain_before(conn, tier=tier, task=task, before=eff)
 
     try:
         for position, model in enumerate(chain, start=1):
@@ -3641,10 +4592,24 @@ def _write_chain(
             ),
         ) from None
 
-    detail: dict[str, Any] = {"tier": tier, "task": task, "chain": chain, **(audit_extra or {})}
+    detail: dict[str, Any] = {
+        "tier": tier,
+        "task": task,
+        "chain": chain,
+        **changes({"chain": old_chain}, {"chain": chain}),
+        **(audit_extra or {}),
+    }
     if audit_date:
         detail["effective_from"] = _iso(eff)
-    _audit(conn, None, "catalog.binding", detail, actor=staff.actor)
+    _audit(
+        conn,
+        None,
+        "catalog.binding",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="tier",
+        target_id=tier,
+    )
     return eff
 
 
@@ -4005,7 +4970,7 @@ def _registry_entry(provider_id: str) -> provider_registry.RegistryProvider:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Metorite has no provider '{provider_id[:40]}'.{hint} For another "
+                f"Metorite has no provider '{without_keys(provider_id)[:40]}'.{hint} For another "
                 "provider, use the install form under Advanced"
             ),
         )
@@ -4120,10 +5085,11 @@ def connect_provider(provider_id: str, req: ConnectRequest, staff: Operator) -> 
         raise _credential_refusal(exc) from exc
     label = (req.label or "").strip() or None
 
-    org_id: str | None = None
-    if req.org_slug:
-        with get_engine().begin() as conn:
-            org_id = _org_id(conn, req.org_slug.strip())
+    act = "POST /catalog/providers/{provider_id}/connect"
+    # ⚠️ Only spaces is a customer that nobody has, and never the platform.
+    slug = req.org_slug and (req.org_slug.strip() or req.org_slug)
+    with get_engine().begin() as conn:
+        _optional_org_id(conn, slug, staff, act)
     # Encrypted BEFORE the vendor call: an unset encryption key fails first,
     # with no vendor request spent.
     try:
@@ -4146,6 +5112,9 @@ def connect_provider(provider_id: str, req: ConnectRequest, staff: Operator) -> 
         )
 
     with get_engine().begin() as conn:
+        # ⚠️ Read again. The check took up to 10 seconds with no transaction open, so
+        # a purge or a new scope can have ended the right of the first read.
+        org_id = _optional_org_id(conn, slug, staff, act)
         _, rotated = _store_credential(
             conn,
             provider=entry.id,
@@ -4270,14 +5239,14 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
-        _audit_try(action, staff.actor, {
+        _audit_try(action, staff.audit_actor, {
             "tier": None,
             "model": model,
             "via": "adopt",
             "outcome": "unreadable" if terminal else "upstream_failed",
             "upstream_status": failed.status,
             "latency_ms": round((time.perf_counter() - clock) * 1000),
-        })
+        }, target_kind="model", target_id=model)
         words = _try_provider_text(failed, credentials)
         status = "no answer" if failed.status is None else f"the answer was {failed.status}"
         result["error"] = words or status
@@ -4289,7 +5258,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
     # 🔴 The served row goes in whatever the usage read does: the measure
     # never raises, and a field it cannot read is null.
     usage, cost = _try_one_usage(model, job, response, started_at)
-    _audit_try(action, staff.actor, {
+    _audit_try(action, staff.audit_actor, {
         "tier": None,
         "model": model,
         "via": "adopt",
@@ -4298,7 +5267,7 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
         **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in usage.items()},
         "vendor_cost_usd": None if cost is None else str(cost),
         "latency_ms": latency_ms,
-    })
+    }, target_kind="model", target_id=model)
     result["ok"] = True
     result["said"] = " ".join(said.split())[:_TRY_SAID_MAX]
     result["usage"] = {k: (float(v) if isinstance(v, Decimal) else v) for k, v in usage.items()}
@@ -4372,7 +5341,7 @@ def _not_in_the_list(entry: provider_registry.RegistryProvider, model_id: str) -
     return HTTPException(
         status_code=400,
         detail=(
-            f"'{model_id[:200]}' is not in Metorite's list for {entry.label}. "
+            f"'{without_keys(model_id)[:200]}' is not in Metorite's list for {entry.label}. "
             "Declare it under Advanced"
         ),
     )
@@ -4406,7 +5375,7 @@ def _adopt_jobs(
             if task is None:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"tier '{tier[:64]}' names no job. Pick a tier from the Tiers page",
+                    detail=f"tier '{without_keys(tier)[:64]}' names no job. Pick a tier from the Tiers page",
                 )
             model = next((m for m in offered if m.job == task), None)
             label = provider_registry.JOB_LABELS.get(task, task)
@@ -4676,8 +5645,16 @@ def undo_adopt(req: UndoRequest, staff: Operator) -> dict[str, Any]:
                         conn,
                         None,
                         "catalog.binding",
-                        {"tier": tier, "task": task, "chain": [], **audit},
-                        actor=staff.actor,
+                        actor=staff.audit_actor,
+                        detail={
+                            "tier": tier,
+                            "task": task,
+                            "chain": [],
+                            **changes({"chain": was}, {"chain": []}),
+                            **audit,
+                        },
+                        target_kind="tier",
+                        target_id=tier,
                     )
                 undone.append({
                     "tier": tier, "task": task, "chain": before, "effective_from": _iso(eff),
@@ -4716,7 +5693,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
     if target is None:
         raise HTTPException(
             status_code=400,
-            detail=f"'{alias[:40]}' is not another spelling of a provider Metorite knows",
+            detail=f"'{without_keys(alias)[:40]}' is not another spelling of a provider Metorite knows",
         )
     entry = provider_registry.provider(target)
     assert entry is not None  # alias_target names registry ids only
@@ -4790,14 +5767,16 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                 conn,
                 None,
                 "provider.credential.move",
-                {
+                actor=staff.audit_actor,
+                detail={
                     "from": alias,
                     "to": target,
                     "action": action,
                     "label": label,
-                    "api_base": old.api_base if action == "copied" else None,
+                    "api_base": _recorded_base(old.api_base) if action == "copied" else None,
                 },
-                actor=staff.actor,
+                target_kind="provider_key",
+                target_id=target,
             )
     except IntegrityError:
         raise HTTPException(
@@ -4829,6 +5808,50 @@ def set_rate(staff: Operator) -> dict[str, Any]:
             "is read-only history."
         ),
     )
+
+
+def _lock_target(conn, *target: str) -> None:
+    """One writer at a time on one target, until the commit: a price, a model
+    profile, a capability, or the vendor feed. Take it before the first read.
+
+    The idiom of :func:`_lock_chain`. Without it, two writers read the same old
+    value, and the record of the second one is wrong.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": json.dumps(target)},
+    )
+
+
+def _price_date(conn, effective_from: datetime | None) -> datetime:
+    """The ``effective_from`` of a new price. Call it AFTER :func:`_lock_target`.
+
+    ⚠️ ``clock_timestamp()``, not ``now()``, for the reason in
+    :func:`_write_chain`: a writer that waited on the lock would date its price
+    before the price it waited for, and the older price would stay in force.
+    """
+    return conn.execute(
+        text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
+        {"eff": effective_from},
+    ).scalar_one()
+
+
+#: The price in force at ``:at``, for each price table. The route reads it
+#: before and after its INSERT, so both sides of the record come from a column.
+_TIER_RATE_AT = text(
+    "SELECT unit, pricing_mode, credits_per_unit, input_credits_per_1m, "
+    "output_credits_per_1m, cached_input_credits_per_1m, effective_from "
+    "FROM tier_rate_card WHERE tier = :tier AND task = :task "
+    "AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_TIER_MARGIN_AT = text(
+    "SELECT margin_multiplier, margin_floor, effective_from FROM tier_margin "
+    "WHERE tier = :tier AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_CREDIT_PRICE_AT = text(
+    "SELECT inr_per_credit, usd_to_inr, effective_from FROM credit_price "
+    "WHERE effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
 
 
 class TierRateRequest(BaseModel):
@@ -4953,6 +5976,10 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
         # field is converted by `_tier_rate_scales` and its price lands
         # correctly — the wire contracts on its own schedule, and a script
         # somebody wrote last month should not start pricing at zero.
+        _lock_target(conn, "tier_rate_card", req.tier, req.task)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "task": req.task, "at": eff}
+        old = conn.execute(_TIER_RATE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
@@ -4961,7 +5988,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "    input_credits_per_1m, output_credits_per_1m, "
                     "    cached_input_credits_per_1m) "
                     "VALUES (:tr, :t, :u, :cpu, :pm, "
-                    "        COALESCE(:eff, now()), :i1m, :o1m, :c1m)"
+                    "        :eff, :i1m, :o1m, :c1m)"
                 ),
                 {
                     "tr": req.tier,
@@ -4969,7 +5996,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "u": req.unit,
                     "cpu": req.credits_per_unit,
                     "pm": req.pricing_mode,
-                    "eff": req.effective_from,
+                    "eff": eff,
                     "i1m": per_1m["input"],
                     "o1m": per_1m["output"],
                     "c1m": per_1m["cached"],
@@ -4990,13 +6017,20 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_rate",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "task": req.task,
                 "pricing_mode": req.pricing_mode,
                 "unit": req.unit,
+                **changes(
+                    old,
+                    conn.execute(_TIER_RATE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
-            actor=staff.actor,
+            target_kind="tier_rate",
+            target_id=f"{req.tier}/{req.task}",
         )
     return {"tier": req.tier, "task": req.task, "pricing_mode": req.pricing_mode}
 
@@ -5082,18 +6116,22 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                 ),
             )
 
+        _lock_target(conn, "tier_margin", req.tier)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "at": eff}
+        old = conn.execute(_TIER_MARGIN_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO tier_margin (tier, margin_multiplier, "
                     "    margin_floor, effective_from) "
-                    "VALUES (:t, :m, :f, COALESCE(:eff, now()))"
+                    "VALUES (:t, :m, :f, :eff)"
                 ),
                 {
                     "t": req.tier,
                     "m": req.margin_multiplier,
                     "f": req.margin_floor,
-                    "eff": req.effective_from,
+                    "eff": eff,
                 },
             )
         except IntegrityError:
@@ -5110,12 +6148,19 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_margin",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "margin_multiplier": _fixed(req.margin_multiplier),
                 "margin_floor": _fixed(req.margin_floor),
+                **changes(
+                    old,
+                    conn.execute(_TIER_MARGIN_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
-            actor=staff.actor,
+            target_kind="tier",
+            target_id=req.tier,
         )
     return {
         "tier": req.tier,
@@ -5158,14 +6203,17 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
                 status_code=400, detail=f"{name} must be a positive number up to 100000, got {v}"
             )
     with get_engine().begin() as conn:
+        _lock_target(conn, "credit_price", "global")
+        at = {"at": _price_date(conn, req.effective_from)}
+        old = conn.execute(_CREDIT_PRICE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO credit_price (inr_per_credit, usd_to_inr, "
                     "effective_from) "
-                    "VALUES (:p, :fx, COALESCE(:eff, now()))"
+                    "VALUES (:p, :fx, :eff)"
                 ),
-                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": req.effective_from},
+                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": at["at"]},
             )
         except IntegrityError:
             raise HTTPException(
@@ -5180,8 +6228,18 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
             conn,
             None,
             "catalog.credit_price",
-            {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "inr_per_credit": str(req.inr_per_credit),
+                "usd_to_inr": str(req.usd_to_inr),
+                **changes(
+                    old,
+                    conn.execute(_CREDIT_PRICE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
+            },
+            target_kind="credit_price",
+            target_id="global",
         )
     return {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)}
 
@@ -5375,6 +6433,19 @@ class ProfileRequest(BaseModel):
         return v
 
 
+#: Each column of ``model_profile`` that a save writes, for its record.
+_PROFILE_ROW = text(
+    "SELECT label, context_window, max_output, vendor_input_per_1m_usd, "
+    "vendor_output_per_1m_usd, vendor_cached_input_per_1m_usd, "
+    "vendor_per_minute_usd, vendor_per_character_usd, vendor_per_image_usd, "
+    "vendor_input_offpeak_per_1m_usd, vendor_output_offpeak_per_1m_usd, "
+    "vendor_cached_input_offpeak_per_1m_usd, offpeak_start_utc, offpeak_end_utc, "
+    "context_tier_threshold, vendor_input_long_per_1m_usd, "
+    "vendor_output_long_per_1m_usd, vendor_cached_input_long_per_1m_usd, "
+    "description, reads_images, thinks_first FROM model_profile WHERE model = :model"
+)
+
+
 @app.post("/catalog/profiles")
 def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
     """Record what a model IS. **UPSERT, and that is deliberate.**
@@ -5418,6 +6489,8 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="model is required")
 
     with get_engine().begin() as conn:
+        _lock_target(conn, "model_profile", model)
+        old = conn.execute(_PROFILE_ROW, {"model": model}).mappings().first()
         conn.execute(
             text(
                 """
@@ -5505,7 +6578,18 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
                 "think": req.thinks_first,
             },
         )
-        _audit(conn, None, "catalog.profile", {"model": model}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "catalog.profile",
+            {
+                "model": model,
+                **changes(old, conn.execute(_PROFILE_ROW, {"model": model}).mappings().one()),
+            },
+            actor=staff.audit_actor,
+            target_kind="model",
+            target_id=model,
+        )
     return {"model": model}
 
 
@@ -5660,8 +6744,21 @@ def provider_health_check(staff: Operator) -> dict[str, Any]:
     """
     probed = provider_balance.probe_all(get_engine())
     with get_engine().begin() as conn:
-        _audit(conn, None, "provider.health.check", {"probed": probed}, actor=staff.actor)
+        _audit(
+            conn,
+            None,
+            "provider.health.check",
+            {"probed": probed},
+            actor=staff.audit_actor,
+            target_kind="provider_key",
+            target_id="all",
+        )
     return _provider_health_body()
+
+
+def _recorded_base(api_base: str | None) -> str | None:
+    """An ``api_base`` as a record keeps it: a token can sit in its query."""
+    return None if api_base is None else mask_server_url(api_base)
 
 
 def _store_credential(
@@ -5686,7 +6783,8 @@ def _store_credential(
     The H6 fix does not call it, because the fix must never revoke a fresh
     key under the canonical id.
     """
-    rotated = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    replaced = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    rotated = len(replaced)
     credential_id = store.provider_credential_insert(
         conn,
         provider=provider,
@@ -5698,12 +6796,29 @@ def _store_credential(
     # ⚠️ The audit row records the PROVIDER and the LABEL, never the key
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
+    #
+    # The id of the row is on both sides, because a new key under the same label
+    # is a change. Without it, that record would say that nothing changed.
     detail: dict[str, Any] = {
-        "provider": provider, "label": label, "rotated": rotated, "api_base": api_base,
+        "provider": provider, "label": label, "rotated": rotated,
+        "api_base": _recorded_base(api_base),
+        **changes(
+            {"credential_id": replaced[0]["id"], "label": replaced[0]["label"]}
+            if replaced else None,
+            {"credential_id": credential_id, "label": label},
+        ),
     }
     if via is not None:
         detail["via"] = via
-    _audit(conn, org_id, "provider.credential.install", detail, actor=staff.actor)
+    _audit(
+        conn,
+        org_id,
+        "provider.credential.install",
+        detail,
+        actor=staff.audit_actor,
+        target_kind="provider_key",
+        target_id=provider,
+    )
     return credential_id, rotated
 
 
@@ -5737,7 +6852,7 @@ def install_provider_credential(req: ProviderCredentialRequest, staff: Operator)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug) if req.org_slug else None
+        org_id = _optional_org_id(conn, req.org_slug, staff, "POST /providers/credentials")
         credential_id, rotated = _store_credential(
             conn,
             provider=provider,
@@ -5775,14 +6890,22 @@ def revoke_provider_credential(
         raise _credential_refusal(exc) from exc
 
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug) if req.org_slug else None
-        revoked = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        org_id = _optional_org_id(conn, req.org_slug, staff, "POST /providers/credentials/revoke")
+        gone = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        revoked = len(gone)
         _audit(
             conn,
             org_id,
             "provider.credential.revoke",
-            {"provider": provider, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "provider": provider,
+                "revoked": revoked,
+                "label": gone[0]["label"] if gone else None,
+                "reason": _typed_reason(req.reason, purge_reaches_it=org_id is not None),
+            },
+            target_kind="provider_key",
+            target_id=provider,
         )
     return {"provider": provider, "revoked": revoked}
 
@@ -5991,7 +7114,7 @@ def _seat_the_owner(
         raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE) from None
 
 
-def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
+def _mint_missing_key(conn, *, org_id: str, actor: Actor) -> MintedKey | None:
     """Mint the organization key when the org holds no LIVE one, else None.
 
     ⚠️ The secret exists once, in the answer of the caller. The audit row
@@ -6006,16 +7129,81 @@ def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
         prefix=minted.prefix,
         key_hash=minted.key_hash,
         label="provisioned",
-        created_by="operator",
+        created_by=actor.name,
     )
     _audit(
         conn,
         org_id,
         "key.issue",
-        {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
         actor=actor,
+        detail={
+            "prefix": minted.prefix,
+            "label": "provisioned",
+            "source": "provision",
+            "created_by": actor.name,
+        },
+        target_kind="org_key",
+        target_id=minted.prefix,
     )
     return minted
+
+
+def _audit_provision(
+    conn, req: ProvisionRequest, caller: DeploymentCaller | None, *,
+    org_id: str, deployment_id: str, actor: Actor, changed: bool,
+) -> None:
+    """The ``org.provision`` record. A repeat holds ``changed: false``, and a
+    create holds no such field, as :func:`audit.changes` does it.
+
+    ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
+    `_audit`'s own contract is that a trail calling every act "operator"
+    *"would misattribute the one class of write we most need to tell
+    apart later"*. A box provisioning a self-serve customer is exactly
+    that class — the one provisioning act with no human in it — and
+    recording it as staff would make the self-serve flow indistinguishable
+    from an operator's console session forever after.
+
+    The deployment is recorded by ID in both arms — the operator's label
+    is a name for it, and a name can be re-pointed at a different row —
+    with the operator's own word kept beside it, and the key's PREFIX
+    (never its secret) so the trail names WHICH credential acted.
+    `owner_email` is recorded so the trail names WHO was made owner: a
+    deployment-key create and a hijack attempt are the same act shape
+    (`org.provision` under `actor="deployment"`), and only the owner
+    written tells a real self-serve create from an attempt to co-own a
+    stranger's org (the ownership guard above refuses the latter before it
+    can be audited, but the field is what makes the legitimate writes
+    legible — who owns what, by which credential).
+
+    The name and the seats are the ones that the DATABASE holds. A repeat can
+    send another name and another count, and it changes neither.
+    """
+    seats = {plan: int(n) for plan, n in conn.execute(_GRANTED_SEATS, {"i": org_id})}
+    detail: dict[str, Any] = {
+        "slug": req.slug,
+        "name": conn.execute(
+            text("SELECT name FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one(),
+        "seats": seats.get(CORE_PLAN_SLUG, 0),
+        "owner_email": req.owner_email,
+        "deployment": req.deployment_label,
+        "deployment_id": deployment_id,
+        **({} if changed else {"changed": False}),
+    }
+    if caller is not None:
+        detail["key_prefix"] = caller.key_prefix
+    _audit(
+        conn,
+        org_id,
+        "org.provision",
+        detail,
+        # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
+        # door, so `caller is None` means the operator arm ran —
+        # and `auth._stash` put that arm's identity on the request.
+        actor=actor,
+        target_kind="org",
+        target_id=org_id,
+    )
 
 
 def _provision_answer(
@@ -6082,9 +7270,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
       **Both arms**, and it matters more under the key: the caller there is a
       box rather than a human who might notice a 200 that changed nothing.
 
-    Re-running against the SAME deployment writes NOTHING when the organization
-    is complete and holds a live key (SGN-8): no audit row, no ``updated_at``
-    and no ``moved_at``. The body then says ``created: false``. An organization
+    Re-running against the SAME deployment changes NOTHING when the organization
+    is complete and holds a live key (SGN-8): no ``updated_at`` and no
+    ``moved_at``. The body then says ``created: false``. A repeat by an operator
+    writes one ``org.provision`` record with ``changed: false``, and a repeat by
+    a box writes no record (task 7024). An organization
     that an earlier run left half made is completed.
 
     **The deployment-key arm CREATES an org, it never JOINS one** (WS-31 CP-2c
@@ -6120,6 +7310,9 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # log. Which arm resolves it is the credential's answer, never the
         # body's.
         if caller is None:
+            # Before any read: a person with assigned customers must not learn
+            # which slug or which box exists.
+            _require_all_customers(conn, request.state.staff, "POST /orgs/provision")
             if req.deployment_label is None:
                 # Refused HERE rather than by the model. `deployment_label`
                 # became optional so the deployment-key arm could refuse it;
@@ -6156,7 +7349,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # The staff member on the operator arm, "deployment" on self-serve.
         # CP-12e: `auth._stash` put the operator identity on the request, and
         # the deployment arm never sets one.
-        actor = "deployment" if caller is not None else request.state.staff.actor
+        actor = (
+            Actor("deployment", "deployment")
+            if caller is not None
+            else request.state.staff.audit_actor
+        )
 
         # SGN-8 (task 6621): one create of a slug at a time. The second one
         # reads what the first one committed, so it finds a complete org.
@@ -6172,13 +7369,20 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 conn, org_id=existing[0], slug=req.slug, deployment_id=deployment_id,
                 owner_email=req.owner_email, plan_slug=CORE_PLAN_SLUG,
             ):
-                # A repeat writes nothing: no audit row, no `updated_at`. The
-                # one thing it may still owe is a live key (operator arm).
-                return _provision_answer(
-                    existing[0], req.slug, created=False,
-                    minted=None if caller is not None
-                    else _mint_missing_key(conn, org_id=existing[0], actor=actor),
-                )
+                # A repeat changes nothing, not even `updated_at`. The one thing
+                # it may still owe is a live key (operator arm), and that writes
+                # its own record. With no key owed, the act of a staff person
+                # leaves a record with `changed: false` (task 7024). The box
+                # leaves none: anybody can send its signup form again and again.
+                minted = None
+                if caller is None:
+                    minted = _mint_missing_key(conn, org_id=existing[0], actor=actor)
+                    if minted is None:
+                        _audit_provision(
+                            conn, req, caller, org_id=existing[0],
+                            deployment_id=deployment_id, actor=actor, changed=False,
+                        )
+                return _provision_answer(existing[0], req.slug, created=False, minted=minted)
 
         org_id = store.ensure_organization(
             conn,
@@ -6233,12 +7437,14 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 """
                 INSERT INTO org_subscription (organization_id, status,
                                               trial_ends_at)
-                VALUES (:org, 'trial', now() + interval '14 days')
+                VALUES (:org, 'trial',
+                        COALESCE(CAST(:fixed_end AS timestamptz),
+                                 now() + interval '14 days'))
                 ON CONFLICT (organization_id) DO NOTHING
                 RETURNING organization_id
                 """
             ),
-            {"org": org_id},
+            {"org": org_id, "fixed_end": _fixed_trial_end(datetime.now(UTC))},
         ).first()
 
         # 🔴 **Starter credits for every NEW organization** (owner decision,
@@ -6283,42 +7489,9 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             ),
             {"key": f"provision:{req.slug}", "org": org_id},
         )
-        # ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
-        # `_audit`'s own contract is that a trail calling every act "operator"
-        # *"would misattribute the one class of write we most need to tell
-        # apart later"*. A box provisioning a self-serve customer is exactly
-        # that class — the one provisioning act with no human in it — and
-        # recording it as staff would make the self-serve flow indistinguishable
-        # from an operator's console session forever after.
-        #
-        # The deployment is recorded by ID in both arms — the operator's label
-        # is a name for it, and a name can be re-pointed at a different row —
-        # with the operator's own word kept beside it, and the key's PREFIX
-        # (never its secret) so the trail names WHICH credential acted.
-        # `owner_email` is recorded so the trail names WHO was made owner: a
-        # deployment-key create and a hijack attempt are the same act shape
-        # (`org.provision` under `actor="deployment"`), and only the owner
-        # written tells a real self-serve create from an attempt to co-own a
-        # stranger's org (the ownership guard above refuses the latter before it
-        # can be audited, but the field is what makes the legitimate writes
-        # legible — who owns what, by which credential).
-        detail: dict[str, Any] = {
-            "slug": req.slug,
-            "owner_email": req.owner_email,
-            "deployment": req.deployment_label,
-            "deployment_id": deployment_id,
-        }
-        if caller is not None:
-            detail["key_prefix"] = caller.key_prefix
-        _audit(
-            conn,
-            org_id,
-            "org.provision",
-            detail,
-            # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
-            # door, so `caller is None` means the operator arm ran —
-            # and `auth._stash` put that arm's identity on the request.
-            actor=actor,
+        _audit_provision(
+            conn, req, caller, org_id=org_id, deployment_id=deployment_id,
+            actor=actor, changed=True,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6395,12 +7568,251 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
     with get_engine().begin() as conn:
         _audit(
             conn,
-            _org_id(conn, req.org_slug),
+            _org_id(conn, req.org_slug, staff),
             _FORM_TAKEDOWN_ACTIONS[req.step],
-            {"form_id": req.form_id, "form": req.form, "reason": req.reason},
-            actor=staff.actor,
+            {
+                "form_id": req.form_id,
+                "form": req.form,
+                "reason": _typed_reason(req.reason),
+            },
+            actor=staff.audit_actor,
+            target_kind="form",
+            target_id=without_keys(req.form_id),
         )
     return {"slug": req.org_slug, "recorded": True}
+
+
+#: What came of an act at the gateway door, and the record of it. ``unconfirmed``
+#: is a lost answer: nobody knows if the act ran.
+_TICKET_ACTIONS = {
+    "asked": "org.act_asked",
+    "done": "org.act_done",
+    "failed": "org.act_failed",
+    "unconfirmed": "org.act_unconfirmed",
+}
+#: The takedown of a form had its own steps before the tickets. It keeps them,
+#: so one takedown never writes two ``asked`` rows.
+_FORM_TICKET_ACTIONS = {
+    "asked": _FORM_TAKEDOWN_ACTIONS["asked"],
+    "done": _FORM_TAKEDOWN_ACTIONS["closed"],
+    "failed": _FORM_TAKEDOWN_ACTIONS["not_closed"],
+    "unconfirmed": _FORM_TAKEDOWN_ACTIONS["unconfirmed"],
+}
+
+
+#: A slug, or the tombstone of one. It keeps an address and a line break out of
+#: the log line of a refusal.
+_TICKET_ORG = r"^[A-Za-z0-9._-]{1,100}$"
+
+
+class TicketAsk(BaseModel):
+    """The body of ``POST /orgs/tickets`` (OPC-ID-6). ``operator_tickets`` says
+    which acts take a target and a value."""
+
+    model_config = {"extra": "forbid"}
+
+    org_slug: str = Field(pattern=_TICKET_ORG)
+    act: str = Field(max_length=64)
+    target: str = Field(default="", max_length=320)
+    value: str = Field(default="", max_length=1000)
+    label: str = Field(default="", max_length=200, pattern=r"^[^\x00]*$")
+
+
+class TicketClose(BaseModel):
+    """The body of ``POST /orgs/tickets/close``. It names the ticket by its id."""
+
+    model_config = {"extra": "forbid"}
+
+    record: uuid.UUID
+    result: Literal["done", "failed", "unconfirmed"]
+
+
+class TicketRedeem(BaseModel):
+    """The body of ``POST /registry/tickets/redeem``: the ticket, and the act
+    that the box is about to do. It has no field for a name."""
+
+    model_config = {"extra": "forbid"}
+
+    ticket: str = Field(max_length=200, pattern=r"^[^\x00]*$")
+    org_slug: str = Field(pattern=_TICKET_ORG)
+    act: str = Field(max_length=64)
+    target: str = Field(default="", max_length=320)
+    value: str = Field(default="", max_length=1000)
+
+
+def _window_is_open(conn, operator_id: str) -> bool:
+    """True when this person may do a sharp act now, or the box asks no window."""
+    if not operator_elevation.elevation_required():
+        return True
+    try:
+        operator_elevation.check_window(
+            store.operator_elevation_live(conn, operator_id), now=datetime.now(UTC))
+    except operator_elevation.NotElevated:
+        return False
+    return True
+
+
+def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, staff: Operator) -> None:
+    """One record of a ticket. ``ticket_id`` opens nothing.
+
+    ⚠️ The field is not ``ticket``: `audit.SECRET_FIELDS` refuses that name, because
+    a set-up ticket is a secret (OPC-PK-1b)."""
+    act, target_kind = ticket["act"], operator_tickets.ACTS[ticket["act"]].target_kind
+    org_id = str(ticket["organization_id"])
+    detail: dict[str, Any] = {"act": act, "ticket_id": str(ticket["id"])}
+    if act == "form_close":
+        detail |= {"form_id": ticket["target"], "form": ticket["label"],
+                   "reason": _typed_reason(ticket["value"])}
+    elif act == "rename":
+        detail["new"] = {"name": ticket["value"]}
+    elif act == "member_remove":
+        detail["mode"] = ticket["value"]
+    if step != "asked":
+        # False with a `done` says that the box did the act with no ticket.
+        detail["ticket_used"] = ticket["redeemed_at"] is not None
+    _audit(
+        conn,
+        org_id,
+        (_FORM_TICKET_ACTIONS if act == "form_close" else _TICKET_ACTIONS)[step],
+        detail,
+        actor=staff.audit_actor,
+        target_kind=target_kind,
+        target_id=ticket["target"] or org_id,
+    )
+
+
+@app.post("/orgs/tickets")
+def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
+    """Make the ticket of ONE act at the gateway door, for the person who asks.
+
+    ``operator_signin_and_record.md`` §4.3. It checks the role of the act and
+    writes the ``asked`` record in the same transaction, so a ticket never
+    exists without a name. The answer holds the only copy of the secret. The
+    shared key gets a ticket of the kind ``breakglass``, which names nobody.
+    """
+    try:
+        target, value = operator_tickets.bound(req.act, req.target, req.value)
+    except operator_tickets.TicketInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    rule = operator_tickets.act_for(req.act, value)
+    if staff.is_session and operator_roles.rank(staff.role) < operator_roles.rank(rule.min_role):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    minted = mint_key(env=ENV_TICKET)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, req.org_slug, staff)
+        if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        if not store.hold_organization(conn, org_id, slug=req.org_slug):
+            raise _no_such_org(req.org_slug)
+        row = {
+            "prefix": minted.prefix,
+            "key_hash": minted.key_hash,
+            "kind": staff.actor_kind,
+            "operator_id": staff.operator_id,
+            "organization_id": org_id,
+            "act": req.act,
+            "target": target,
+            "value": value,
+            "label": req.label,
+        }
+        store.act_ticket_sweep(conn)
+        ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
+        _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    return {
+        "record": ticket_id,
+        "ticket": minted.token,
+        "expires_in": int(operator_tickets.TTL.total_seconds()),
+    }
+
+
+@app.post("/orgs/tickets/close")
+def close_operator_ticket(req: TicketClose, staff: Operator) -> dict[str, Any]:
+    """Record what came of the act. Only the person who asked can say it.
+
+    The first word stays. The same word again changes nothing, so a retry is
+    safe, and another word is a 409.
+    """
+    with get_engine().begin() as conn:
+        row = store.act_ticket_for_close(
+            conn, str(req.record), operator_id=staff.operator_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such ticket of yours")
+        if row["result"] is not None and row["result"] != req.result:
+            raise HTTPException(status_code=409, detail=f"this act is already {row['result']}")
+        if row["result"] is None:
+            store.act_ticket_close(conn, str(row["id"]), result=req.result)
+            _audit_ticket(conn, row, req.result, staff=staff)
+    return {"record": str(req.record), "result": req.result}
+
+
+def _ticket_refused(caller: Any, req: TicketRedeem, why: str) -> HTTPException:
+    """One 403 with its reason. The line holds no secret and no address."""
+    _log.warning(
+        f"operator_ticket.refused reason={why} act={req.act} "
+        f"org={req.org_slug} key={caller.key_prefix}")
+    return HTTPException(status_code=403, detail={"reason": f"ticket_{why}"})
+
+
+@app.post("/registry/tickets/redeem")
+def redeem_operator_ticket(req: TicketRedeem, caller: DoorRedeemCaller) -> dict[str, Any]:
+    """Use a ticket ONE time, for the box that is about to do the act.
+
+    The box says what it is about to do, and the Console compares each part
+    with the row. It reads the person again: one who was switched off, or who
+    lost the role, opens nothing. The answer names the person, for the box's
+    own log. A refusal does not use the ticket.
+    """
+    if caller is None:
+        raise HTTPException(
+            status_code=400,
+            detail="this door is for the key of a deployment; an operator redeems no ticket",
+        )
+    # First, so that a refusal below logs an act that we know.
+    try:
+        target, value = operator_tickets.bound(req.act, req.target, req.value)
+    except operator_tickets.TicketInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    presented = split_key(req.ticket)
+    if presented is None:
+        raise _ticket_refused(caller, req, "unknown")
+    prefix, secret = presented
+    with get_engine().begin() as conn:
+        row = store.act_ticket_by_prefix(conn, prefix)
+        if not verify_secret(secret, row["key_hash"] if row else "0" * 64) or row is None:
+            raise _ticket_refused(caller, req, "unknown")
+        why = operator_tickets.refusal(
+            row,
+            organization_id=store.organization_placed_here(
+                conn, slug=req.org_slug, deployment_id=caller.deployment_id),
+            act=req.act, target=target, value=value, now=datetime.now(UTC),
+        )
+        # The person of the TICKET, because a box asks here. The customer can have
+        # left their scope since the ask.
+        staff = StaffIdentity(
+            actor=row["operator_email"] or SHARED_TOKEN_ACTOR,
+            operator_id=None if row["operator_id"] is None else str(row["operator_id"]),
+            role=row["operator_role"],
+        )
+        if why is None and _find_org(conn, req.org_slug, staff) is None:
+            why = "scope"
+        if (
+            why is None
+            and row["kind"] == "staff"
+            and operator_tickets.act_for(req.act, value).elevated
+            and not _window_is_open(conn, str(row["operator_id"]))
+        ):
+            why = "window"
+        if why is None and not store.act_ticket_use(
+            conn, str(row["id"]), deployment_id=caller.deployment_id
+        ):
+            why = "used"
+        if why is not None:
+            raise _ticket_refused(caller, req, why)
+    return {
+        "record": str(row["id"]),
+        "actor": row["operator_email"] or SHARED_TOKEN_ACTOR,
+        "actor_kind": row["kind"],
+    }
 
 
 @app.post("/orgs/lifecycle")
@@ -6413,15 +7825,27 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     unreachable rather than merely discouraged.
     """
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
-        current = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
-        ).scalar_one()
+        org_id = _org_id(conn, req.org_slug, staff)
+        # Held until the commit, so two moves at once each record the true state
+        # that they left. NO KEY, because a write that names this org by a
+        # foreign key must not wait on it.
+        old = conn.execute(
+            text(
+                "SELECT status, export_until FROM organization WHERE id = :i FOR NO KEY UPDATE"
+            ),
+            {"i": org_id},
+        ).mappings().one()
+        current = old["status"]
 
         try:
             assert_transition(current, req.target)
         except TransitionRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        reason = _typed_reason(req.reason)
+        if reason is None:
+            raise HTTPException(
+                status_code=400, detail="give a reason, for the record. Nothing was changed"
+            )
 
         # Entering `cancelled` opens the export window. Recorded as a date on
         # the row, so "how long do they have" is answerable by anyone rather
@@ -6431,14 +7855,14 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             if req.target == "cancelled"
             else "NULL"
         )
-        conn.execute(
+        new = conn.execute(
             text(
                 f"UPDATE organization SET status = :s, updated_at = now(), "
                 f"       export_until = {export_until} "
-                f"WHERE id = :i"
+                f"WHERE id = :i RETURNING status, export_until"
             ),
             {"s": req.target, "i": org_id},
-        )
+        ).mappings().one()
         conn.execute(
             text(
                 "UPDATE org_subscription SET status = :s, updated_at = now() "
@@ -6450,8 +7874,10 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "org.lifecycle",
-            {"from": current, "to": req.target, "reason": req.reason},
-            actor=staff.actor,
+            {"from": current, "to": req.target, "reason": reason, **changes(old, new)},
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
         caps = capabilities_of(req.target)
@@ -6465,6 +7891,119 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
         "can_write_seats": caps.can_write_seats,
         "data_retained": caps.data_retained,
     }
+
+
+#: Opens the clean start. Default OFF. Each Console that sells to paying
+#: customers keeps it off.
+_CLEAN_START_ENV = "OPERATOR_CLEAN_START"
+#: A year with a wrong digit is a slip, so the act refuses it.
+_CLEAN_START_MAX_DAYS = 730
+
+
+def _clean_start_on() -> bool:
+    return os.environ.get(_CLEAN_START_ENV, "").strip().lower() in _TRUTHY
+
+
+class CleanStartSide(BaseModel):
+    """One side of the table. Money as strings, as everywhere."""
+
+    status: str
+    subscription_status: str | None
+    trial_ends_at: str | None
+    provider: str | None
+    current_period_end: str | None
+    counts_from: str | None
+    balance: str
+    lots_left: str
+
+
+class CleanStartRow(BaseModel):
+    slug: str
+    #: would_change, changed, already_done, skipped or failed.
+    outcome: str
+    #: suspended, closed, paid_online, not_found or error. None when it changed.
+    why: str | None = None
+    before: CleanStartSide | None = None
+    after: CleanStartSide | None = None
+
+
+class CleanStartView(BaseModel):
+    run: str
+    dry_run: bool
+    rows: list[CleanStartRow]
+
+
+def _clean_start_side(side: dict[str, Any]) -> CleanStartSide:
+    dates = {"trial_ends_at", "current_period_end", "counts_from"}
+    money = {"balance", "lots_left"}
+    return CleanStartSide(
+        **{
+            k: _iso(v) if k in dates else str(v.quantize(CREDIT_QUANTUM)) if k in money else v
+            for k, v in side.items()
+        }
+    )
+
+
+@app.post("/orgs/clean-start")
+def clean_start_orgs(req: CleanStartRequest, staff: Operator) -> CleanStartView:
+    """Put each named customer on a free trial with a given balance (OPC-8).
+
+    The rules are in :mod:`customer_console.clean_start`. **One transaction for
+    each customer**, so a failure stops that customer only, and the answer
+    names it. No mail goes out.
+    """
+    if not _clean_start_on():
+        raise HTTPException(status_code=404, detail="clean_start_off")
+    reason = _typed_reason(req.reason)
+    if reason is None:
+        raise HTTPException(
+            status_code=400, detail="give a reason, for the record. Nothing was changed"
+        )
+    today = datetime.now(ZoneInfo(store.RANGE_TZ)).date()
+    if req.counts_from not in (today, today + timedelta(days=1)):
+        raise HTTPException(status_code=400, detail="the start date is today or tomorrow")
+    if not today < req.trial_ends_on <= today + timedelta(days=_CLEAN_START_MAX_DAYS):
+        raise HTTPException(
+            status_code=400, detail="the trial must end after today, and within two years"
+        )
+
+    rows: list[CleanStartRow] = []
+    # Once each, in the order of the list.
+    for slug in dict.fromkeys(req.org_slugs):
+        try:
+            with get_engine().begin() as conn:
+                found = _find_org(conn, slug, staff)
+                if found is None:
+                    rows.append(CleanStartRow(slug=slug, outcome="skipped", why="not_found"))
+                    continue
+                r = clean_start.clean_start(
+                    conn,
+                    org_id=found,
+                    run=req.run,
+                    credits=req.credits,
+                    trial_ends_on=req.trial_ends_on,
+                    counts_from=req.counts_from,
+                    reason=reason,
+                    include_suspended=req.include_suspended,
+                    include_paid=req.include_paid,
+                    dry_run=req.dry_run,
+                    actor=staff.audit_actor,
+                )
+            # After the commit, so a row never says "changed" for a lost write.
+            rows.append(
+                CleanStartRow(
+                    slug=slug,
+                    outcome=r["outcome"],
+                    why=r["why"],
+                    before=_clean_start_side(r["before"]),
+                    after=_clean_start_side(r["after"]),
+                )
+            )
+        except Exception:
+            # Rolled back. The next customer still gets its turn.
+            _log.exception("console.clean_start_failed slug=%s", slug)
+            rows.append(CleanStartRow(slug=slug, outcome="failed", why="error"))
+    return CleanStartView(run=req.run, dry_run=req.dry_run, rows=rows)
 
 
 #: What `/orgs/purge` deletes vs keeps vs scrubs, module-level so the receipt
@@ -6495,6 +8034,11 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     "seat_tier_change",
     "seat_assignment",
     "member_ai_cap",
+    # Migration 049 (OPC-ID-9b). Which staff person holds this customer.
+    "operator_customer",
+    # Migration 055 (OPC-ID-6). A ticket can hold the address of a member. The
+    # record of the act is in the kept `control_audit`. The purge takes it last.
+    "operator_ticket",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -6506,6 +8050,10 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
+    # Migration 051 (USG-3). The use of each person, and the days of the reports.
+    # The purge takes `usage_days.lock_use` first, so no push comes after it.
+    "usage_person_day",
+    "usage_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -6530,6 +8078,10 @@ _ORG_PURGE_KEEPS_TABLES: tuple[str, ...] = (
     "payment_order",
     "usage_event",
     "usage_rollup",
+    # Migration 051 (USG-3). Totals of the customer. They name nobody. They stay
+    # as long as the tombstone row, with no end date.
+    "usage_company_day",
+    "usage_company_active",
     "control_audit",
     "discount_code",
     "discount_redemption",
@@ -6544,7 +8096,9 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
-    "control_audit (email keys scrubbed from detail)",
+    "usage_company_day (totals of a day, no person)",
+    "usage_company_active (how many people were active, no person)",
+    "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
     "user_identity (global, cross-org — emails remain here)",
@@ -6558,6 +8112,10 @@ _AUDIT_EMAIL_KEYS: tuple[str, ...] = (
     "member_email",
     "actor_email",
     "user_email",
+    "owner_transferred_to",
+    # Task 7024. Who asked for a tier change, and who made a key.
+    "asked_by",
+    "created_by",
 )
 
 #: The detail-strip expression, built ONCE from the module constant above —
@@ -6576,7 +8134,76 @@ _AUDIT_DETAIL_STRIP_SQL = (
 #: and left the address sitting one column over. The column is NOT NULL, so
 #: email-shaped actors are OVERWRITTEN with this placeholder; `'operator'`
 #: and other role-words carry no address and stay.
+#:
+#: ⚠️ OPC-ID-3 — a row of the kind `staff` KEEPS its actor: our own people must
+#: stay responsible for what they did. The rule reads the kind, never the
+#: address, because a member can use the address of a staff person.
 _ACTOR_PURGED = "[purged]"
+
+#: ⚠️ `IS DISTINCT FROM`, never `<>`. An old row has no kind, and `<>` skips a
+#: NULL, so the address of each old member would survive the purge.
+_AUDIT_ACTOR_PURGE_SQL = (
+    "UPDATE control_audit SET actor = :p "
+    "WHERE organization_id = :i AND actor_kind IS DISTINCT FROM 'staff' "
+    "AND (actor_kind = 'member' OR actor LIKE '%@%')"
+)
+
+#: Each member target goes, also one that `audit.write_audit` cut before its
+#: `@`. The row of a staff act loses it too.
+_AUDIT_TARGET_PURGE_SQL = (
+    "UPDATE control_audit SET target_id = NULL "
+    "WHERE organization_id = :i AND target_id IS NOT NULL "
+    "AND (target_kind = 'member' OR target_id LIKE '%@%')"
+)
+
+#: The top-level keys of ``detail`` whose value is free: the value before and
+#: after a change, and the words that a person typed.
+_AUDIT_FREE_KEYS: tuple[str, ...] = (
+    "old", "new", "reason", "note", "why", "label", "reference", "form",
+)
+
+
+def _scrubbed(value: Any) -> Any:
+    """*value* with no member address at any depth.
+
+    A string keeps its other words, by :func:`audit.without_addresses`. An
+    object entry goes when its key is an address key, or holds an address: two
+    members under one replaced key would become one entry.
+    """
+    if isinstance(value, str):
+        return without_addresses(value)
+    if isinstance(value, list):
+        return [_scrubbed(v) for v in value]
+    if isinstance(value, dict):
+        return {
+            k: _scrubbed(v)
+            for k, v in value.items()
+            if k not in _AUDIT_EMAIL_KEYS and without_addresses(k) == k
+        }
+    return value
+
+
+def _scrub_free_detail(conn, *, org_id: str) -> int:
+    """Take each address out of :data:`_AUDIT_FREE_KEYS`. Rows changed."""
+    changed = 0
+    for row in conn.execute(
+        text(
+            "SELECT id, detail FROM control_audit "
+            "WHERE organization_id = :i AND detail ?| :keys"
+        ),
+        {"i": org_id, "keys": list(_AUDIT_FREE_KEYS)},
+    ).all():
+        clean = {
+            k: _scrubbed(v) if k in _AUDIT_FREE_KEYS else v for k, v in row.detail.items()
+        }
+        if clean == row.detail:
+            continue
+        conn.execute(
+            text("UPDATE control_audit SET detail = CAST(:d AS jsonb) WHERE id = :id"),
+            {"d": json.dumps(clean), "id": row.id},
+        )
+        changed += 1
+    return changed
 
 _TOMBSTONE_RE = r"-purged-[0-9a-f]{6}$"
 
@@ -6613,10 +8240,19 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             detail="this organization is already purged (tombstone row)",
         )
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
+        # ⚠️ Before the deletes (OPC-ID-9b). The write of a scope holds this row FOR
+        # SHARE and then writes its link, so one of the two waits here.
+        # ⚠️ NO KEY. Many doors hold a row that this purge deletes, a key or a seat,
+        # and then write a record. Its foreign key takes this row FOR KEY SHARE.
+        # FOR UPDATE refuses that, and the two then wait for each other.
+        # The slug again, because another purge can end during the wait.
         status = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
-        ).scalar_one()
+            text("SELECT status FROM organization WHERE id = :i AND slug = :s FOR NO KEY UPDATE"),
+            {"i": org_id, "s": req.org_slug},
+        ).scalar_one_or_none()
+        if status is None:
+            raise _no_such_org(req.org_slug)
         if status != "deleted":
             raise HTTPException(
                 status_code=409,
@@ -6626,8 +8262,30 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                     "window), then mark deleted, then purge."
                 ),
             )
+        usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
-        for table in _ORG_PURGE_DELETES:
+        # Task 711. No organization id there, so it goes by the address of each
+        # member, and before `org_membership` goes.
+        deleted["unrouted_signin"] = conn.execute(
+            text(
+                "DELETE FROM unrouted_signin WHERE email IN ("
+                "SELECT ui.email FROM user_identity ui "
+                "JOIN org_membership m ON m.user_identity_id = ui.id "
+                "WHERE m.organization_id = :i)"
+            ),
+            {"i": org_id},
+        ).rowcount
+        # The tickets last, at any place in the list. The lock below says why.
+        for table in sorted(_ORG_PURGE_DELETES, key=lambda t: t == "operator_ticket"):
+            if table == "operator_ticket":
+                # Wait for each open ask and close, so that this delete sees its
+                # ticket. ⚠️ Not before the deletes above: another writer locks
+                # a row of those tables first, and then its record needs this
+                # row. That order would deadlock.
+                conn.execute(
+                    text("SELECT 1 FROM organization WHERE id = :i FOR UPDATE"),
+                    {"i": org_id},
+                )
             deleted[table] = conn.execute(
                 text(f"DELETE FROM {table} WHERE organization_id = :i"),
                 {"i": org_id},
@@ -6647,12 +8305,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             text(_AUDIT_DETAIL_STRIP_SQL),
             {"i": org_id, "keys": list(_AUDIT_EMAIL_KEYS)},
         ).rowcount
+        scrubbed["control_audit.detail"] += _scrub_free_detail(conn, org_id=org_id)
         scrubbed["control_audit.actor"] = conn.execute(
-            text(
-                "UPDATE control_audit SET actor = :p "
-                "WHERE organization_id = :i AND actor LIKE '%@%'"
-            ),
-            {"i": org_id, "p": _ACTOR_PURGED},
+            text(_AUDIT_ACTOR_PURGE_SQL), {"i": org_id, "p": _ACTOR_PURGED}
+        ).rowcount
+        scrubbed["control_audit.target_id"] = conn.execute(
+            text(_AUDIT_TARGET_PURGE_SQL), {"i": org_id}
         ).rowcount
         tombstone = f"{req.org_slug}-purged-{uuid.uuid4().hex[:6]}"
         conn.execute(
@@ -6668,8 +8326,12 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 "tombstone": tombstone,
                 "deleted": deleted,
                 "scrubbed": scrubbed,
+                # This row lands after the scrub, and nobody purges twice.
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     # ⚠️ THE AUDIT ROW IS A RECORD, NOT A NOTIFICATION. `_audit` writes to
     # `control_audit` and nothing else, so a purge reaches the other admins
@@ -6757,7 +8419,7 @@ def _resolve_for_operator(
         )
 
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, request.state.staff)
         state = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -6794,13 +8456,14 @@ def _resolve_for_operator(
         # seat — audited like its /billing/seats twin (it never was). The
         # deployment arm stays unaudited on purpose: it runs on every
         # product sign-in and belongs to the meter, not the audit trail.
-        staff = getattr(getattr(request, "state", None), "staff", None)
         _audit(
             conn,
             org_id,
             "registry.resolve",
             {"email": req.email},
-            actor=getattr(staff, "actor", None) or "operator",
+            actor=request.state.staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
         role = conn.execute(
@@ -6869,14 +8532,16 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
 
     with get_engine().begin() as conn:
         # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`
-        # and never takes a Core seat. It writes nothing, except the invitee
-        # promotion behind a flag (task 6395, `_resolve_for_app`).
+        # and never takes a Core seat. It writes nothing, except behind two
+        # flags: the invitee promotion (task 6395) and the note of a sign-in
+        # that found no customer (task 711).
         served = store.deployment_app(conn, deployment_id=caller.deployment_id)
         if served is not None:
             return _resolve_for_app(conn, req, caller, served)
 
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=caller.deployment_id, email=req.email
+            conn, deployment_id=caller.deployment_id, email=req.email,
+            works_in=caller.session_org,
         )
 
         # Partitioned by the ONE state machine, never by a local frozenset of
@@ -6902,6 +8567,7 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # existence oracle (clause 5, CP-3's `recorded:false` lesson).
             # In particular: no `identity_id`, which would otherwise say
             # whether this email is known to the Console at all.
+            _note_unrouted(conn, req, caller)
             return {"organizations": []}
 
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
@@ -6942,12 +8608,12 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             )
 
             # ── A removed or suspended member burns no seat (2026-10-15) ────
-            # `deployment_visible_orgs` does not read the membership status
-            # (its recorded finding), so a removed person still reaches this
-            # branch. Without this read their next sign-in took a NEW Core
-            # seat, right after the remove door released their old one. The
-            # status is read AFTER the promotion above, so a just-activated
-            # invitee reads `active` and is seated as before.
+            # `deployment_visible_orgs` hides an unaccepted invitation only
+            # (task 7052), so a removed person still reaches this branch.
+            # Without this read their next sign-in took a NEW Core seat, right
+            # after the remove door released their old one. The status is read
+            # AFTER the promotion above, so a just-activated invitee reads
+            # `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
@@ -7078,6 +8744,84 @@ def _app_resolve_activates_invited() -> bool:
     return os.environ.get(_APP_RESOLVE_ACTIVATES_INVITED_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 711, H-176. Off by default: a row holds the address of a person who is
+#: no customer (work_plan §6 D4, `enforcement-flip`).
+_RECORD_UNROUTED_SIGNINS_ENV = "CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS"
+UNROUTED_SWEEP_EVERY_SECONDS = 3600
+_UNROUTED_LIST_MAX = 200
+
+
+def _records_unrouted_signins() -> bool:
+    return os.environ.get(_RECORD_UNROUTED_SIGNINS_ENV, "").strip().lower() in _TRUTHY
+
+
+def _note_unrouted(conn, req: ResolveRequest, caller: DeploymentCaller) -> None:
+    """Record a sign-in that found no customer, for the operator.
+
+    🔴 **It never changes the answer.** The write has its own savepoint and a
+    short lock timeout, and each failure ends here. The box must not tell the
+    cases apart (clause 5), so nothing of this reaches the answer. One case is
+    outside: a database connection that dies here fails the request.
+
+    ⚠️ The log line names the kind of the fault only. The text of a database
+    error can hold the address.
+    """
+    if not _records_unrouted_signins():
+        return
+    email = req.email.strip()
+    if "@" not in email or len(email) > 320:
+        return
+    try:
+        with conn.begin_nested():
+            store.unrouted_signin_note(conn, deployment_id=caller.deployment_id, email=email)
+    except Exception as exc:
+        _log.warning("signin.unrouted_not_recorded error=%s", type(exc).__name__)
+
+
+def _sweep_unrouted_once() -> int:
+    with get_engine().begin() as conn:
+        return store.unrouted_signin_sweep(conn)
+
+
+async def _unrouted_sweeper() -> None:
+    """Delete the addresses that we may not keep. Runs for the process life."""
+    while True:
+        try:
+            await asyncio.to_thread(_sweep_unrouted_once)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("signin.unrouted_sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(UNROUTED_SWEEP_EVERY_SECONDS)
+
+
+@app.get("/signins/unrouted")
+def list_unrouted_signins(staff: Operator) -> dict[str, Any]:
+    """The sign-ins of the last 14 days that found no customer, newest first.
+
+    ⚠️ The address is what the box sent. Not each box proves it, so no reader
+    may call it verified. ``recording`` is false while the flag is off, so an
+    empty list is not read as "nobody tried". ``truncated`` says that more rows
+    exist, so nobody reads "not in the list" as "did not try".
+    """
+    with get_engine().begin() as conn:
+        rows = store.unrouted_signin_list(conn, limit=_UNROUTED_LIST_MAX + 1)
+    truncated = len(rows) > _UNROUTED_LIST_MAX
+    rows = rows[:_UNROUTED_LIST_MAX]
+    return {
+        "recording": _records_unrouted_signins(),
+        "truncated": truncated,
+        "signins": [
+            {
+                "email": r["email"],
+                "box": r["box"],
+                "first_seen_at": _iso(r["first_seen_at"]),
+                "last_seen_at": _iso(r["last_seen_at"]),
+                "attempts": r["attempts"],
+            }
+            for r in rows
+        ],
+    }
+
+
 def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: str) -> dict[str, Any]:
     """An APP box (Aroh) asks about a person it has just authenticated (CP-APP).
 
@@ -7095,7 +8839,8 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
       refusals live. One exception, behind a flag that is off by default
       (task 6395): with ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`` on
       and ONE admissible organization, it promotes an ``invited`` member
-      (D50.3). It still takes no seat.
+      (D50.3). It still takes no seat. A sign-in that finds no customer is
+      noted too, behind its own flag (:func:`_note_unrouted`).
     * **``seat`` is the APP seat**, and ``app_seats`` carries its three counts,
       so the box can tell a person that every seat is in use before it asks.
 
@@ -7114,6 +8859,7 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
                 status_code=403,
                 detail=f"organization is {refused[0]['status']}",
             )
+        _note_unrouted(conn, req, caller)
         return {"organizations": [], "app": app}
 
     if len(admissible) == 1 and _app_resolve_activates_invited():
@@ -7278,7 +9024,7 @@ def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: 
 
 
 @app.get("/billing/summary")
-def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
+def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
     """Seats, credits and the member roster for one organization.
 
     The Operator Console's per-org detail read, to ``GET /orgs``'s cross-org
@@ -7306,7 +9052,7 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
     is every seat tier with ``on_sale``, for the operator's seat count only.
     """
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
         seats = _seat_grid(conn, org_id)
         tiers, tier_changes = _tier_lists(conn, org_id, seats)
         tier_offers = store.seat_tier_offers(conn)
@@ -7399,6 +9145,7 @@ def list_organizations(_: Operator) -> OrgListView:
         active = r["subscription_status"] == "active"
         organizations.append(
             OrgSummaryView(
+                id=r["id"],
                 slug=r["slug"],
                 name=r["name"],
                 status=r["status"],
@@ -7408,6 +9155,7 @@ def list_organizations(_: Operator) -> OrgListView:
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
                 credit_balance=str(r["credit_balance"]),
+                counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
                 # rather than raise inside a page that lists them all.
@@ -7416,7 +9164,63 @@ def list_organizations(_: Operator) -> OrgListView:
             )
         )
 
-    return OrgListView(organizations=organizations)
+    return OrgListView(organizations=organizations, clean_start=_clean_start_on())
+
+
+_TERM_ROW = text(
+    "SELECT status, provider, current_period_start, current_period_end "
+    "FROM org_subscription WHERE organization_id = :i"
+)
+
+#: The granted seats of each plan. An activation adds a plan and removes none,
+#: so the record needs each plan here to name the OLD plan of the organization.
+_GRANTED_SEATS = text(
+    "SELECT plan_slug, sum(quantity_purchased) FROM seat_grant "
+    "WHERE organization_id = :i GROUP BY plan_slug "
+    "HAVING sum(quantity_purchased) <> 0 ORDER BY plan_slug"
+)
+
+
+class ScopeCustomerView(BaseModel):
+    slug: str
+    name: str
+
+
+class StaffScopeView(BaseModel):
+    """⚠️ The caller only. Never the customers of another person."""
+
+    scope: Literal["all", "assigned"]
+    #: None with ``all``. A person with ``assigned`` and no customer has a blank list.
+    customers: list[ScopeCustomerView] | None
+    #: False while ``OPERATOR_CUSTOMER_SCOPE`` stops nothing.
+    enforced: bool
+
+
+@app.get("/orgs/scope")
+def read_own_scope(staff: Operator, org_slug: str | None = None) -> StaffScopeView:
+    """Which customers may I see? With *org_slug*: may I see this one, or **404**.
+
+    The console asks it before a call to the tenant, because the tenant knows no
+    scope. It writes nothing. The shared key names nobody, so it has ``all``.
+    """
+    with get_engine().begin() as conn:
+        if org_slug is not None:
+            _org_id(conn, org_slug, staff)
+        scope = operators.ALL_CUSTOMERS
+        if staff.operator_id is not None:
+            scope = store.operator_customer_scope(conn, staff.operator_id) or operators.ASSIGNED_CUSTOMERS
+        customers = None
+        if scope != operators.ALL_CUSTOMERS:
+            assert staff.operator_id is not None
+            customers = [
+                ScopeCustomerView(slug=c["slug"], name=c["name"])
+                for c in store.operator_customers(conn, staff.operator_id)
+            ]
+    return StaffScopeView(
+        scope=scope,
+        customers=customers,
+        enforced=operators.customer_scope_mode() == operators.SCOPE_ENFORCE,
+    )
 
 
 @app.post("/billing/subscriptions/activate")
@@ -7462,7 +9266,7 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
     """
     term = req.term_months or payments.SUBSCRIPTION_TERM_MONTHS
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
 
         # Serialise the whole guard-then-grant on this org BEFORE the status
         # read (see the docstring's double-grant note). The seat/discount caps'
@@ -7487,11 +9291,8 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
 
         # The double-grant guard (see the docstring). Read BEFORE any write, so
         # the refusal rolls nothing back.
-        current = conn.execute(
-            text("SELECT status FROM org_subscription WHERE organization_id = :i"),
-            {"i": org_id},
-        ).scalar_one_or_none()
-        if current == "active":
+        old_term = conn.execute(_TERM_ROW, {"i": org_id}).mappings().first()
+        if old_term is not None and old_term["status"] == "active":
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -7549,19 +9350,41 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         }
         if req.credits is not None:
             detail["credits"] = str(req.credits)
-        _audit(conn, org_id, "subscription.activate_manual", detail, actor=staff.actor)
+        if note := (req.note or "").strip():
+            detail["note"] = note
+        granted = {
+            plan_slug: int(seats)
+            for plan_slug, seats in conn.execute(_GRANTED_SEATS, {"i": org_id})
+        }
+        # The seats of before are the sum now, less our own grant. A seat write
+        # of another person in between is then not in this record.
+        held = granted | {req.plan_slug: granted.get(req.plan_slug, 0) - req.seats}
+        detail |= changes(
+            {
+                **(old_term or {}),
+                "quantity_purchased": held[req.plan_slug],
+                "seats_by_plan": {p: n for p, n in held.items() if n},
+            },
+            {
+                **conn.execute(_TERM_ROW, {"i": org_id}).mappings().one(),
+                "quantity_purchased": granted.get(req.plan_slug, 0),
+                "seats_by_plan": granted,
+            },
+        )
+        _audit(
+            conn,
+            org_id,
+            "subscription.activate_manual",
+            detail,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
+        )
 
         # Surface the result from the same view models the reads use — never a
         # recompute: the seat grid is `_seat_grid` (as `billing_summary`), the
         # balance is `balance_of(credit_deltas)`.
-        sub = conn.execute(
-            text(
-                "SELECT status, provider, current_period_start, "
-                "current_period_end FROM org_subscription "
-                "WHERE organization_id = :i"
-            ),
-            {"i": org_id},
-        ).one()
+        sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
 
@@ -7605,7 +9428,7 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             ),
         )
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         state = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -7653,7 +9476,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 org_id,
                 "seat.assign",
                 {"email": req.email, "plan": req.plan_slug},
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.email,
             )
 
     # ⚠️ This writes a SEAT, never a membership. The operator console adds the
@@ -7677,6 +9502,7 @@ def _write_seat_count(
     difference as a signed grant with an audit row. A count that does not
     change writes nothing.
     """
+    words = without_keys(reason.strip())  # the grant and the record keep them
     store.lock_seat_capacity(conn, org_id=org_id, plan_slug=plan_slug)
     grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=plan_slug)
     previous = sum(grants)
@@ -7695,7 +9521,7 @@ def _write_seat_count(
             org_id=org_id,
             plan_slug=plan_slug,
             quantity=delta,
-            reason=f"operator: {reason.strip()}",
+            reason=f"operator: {words}",
         )
         _audit(
             conn,
@@ -7705,9 +9531,11 @@ def _write_seat_count(
                 "plan": plan_slug,
                 "from": previous,
                 "to": seats,
-                "reason": reason.strip(),
+                "reason": words,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return previous, assigned, delta
 
@@ -7734,7 +9562,7 @@ def set_seat_count(req: SeatCountRequest, staff: Operator) -> dict[str, Any]:
     cannot land between the in-use count and the reduction.
     """
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         state = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -7770,7 +9598,7 @@ def set_seat_count(req: SeatCountRequest, staff: Operator) -> dict[str, Any]:
 def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
     """Release a seat. Frees capacity immediately (D19.3)."""
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         identity_id = store.ensure_identity(conn, email=req.email)
         released = store.release_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
@@ -7779,8 +9607,15 @@ def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "seat.release",
-            {"email": req.email, "plan": req.plan_slug, "released": released},
-            actor=staff.actor,
+            {
+                "email": req.email,
+                "plan": req.plan_slug,
+                "released": released,
+                **({} if released else {"changed": False}),
+            },
+            actor=staff.audit_actor,
+            target_kind="member",
+            target_id=req.email,
         )
 
     return {"released": released}
@@ -7864,7 +9699,7 @@ def _app_view(conn, *, org_id: str, app: str, days: int) -> dict[str, Any]:
 
 @app.get("/orgs/apps")
 def read_org_apps(
-    org_slug: str, _: Operator, days: int = store.SPEND_WINDOW_DAYS
+    org_slug: str, staff: Operator, days: int = store.SPEND_WINDOW_DAYS
 ) -> dict[str, Any]:
     """Every app an organization can have, with its seats and its AI use (CP-APP).
 
@@ -7874,7 +9709,7 @@ def read_org_apps(
     """
     window, _lo, _hi = _usage_window(days, None, None)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
         return {
             "org_slug": org_slug,
             "apps": [
@@ -7906,7 +9741,7 @@ def set_org_app(req: OrgAppRequest, staff: Operator) -> dict[str, Any]:
     """
     app_name = _known_app(req.app)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         state = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -7962,9 +9797,11 @@ def set_org_app(req: OrgAppRequest, staff: Operator) -> dict[str, Any]:
                     "from": was_enabled,
                     "to": req.enabled,
                     "seats": req.seats,
-                    "reason": req.reason.strip(),
+                    "reason": without_keys(req.reason.strip()),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
 
     return {
@@ -8131,7 +9968,9 @@ def save_app_connection(req: AppConnectionSettingsRequest, staff: Operator) -> d
             None,
             "app.connection.settings",
             {"app": app_name, "base_url": base_url, "token_changed": enc is not None},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
         return _connection_view(conn, app_name)
 
@@ -8207,7 +10046,9 @@ def connect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
                     "revoked_prefix": old_prefix if rotated else None,
                     "hub_status": result.get("hub_status"),
                 },
-                actor=staff.actor,
+                actor=staff.audit_actor,
+                target_kind="app",
+                target_id=app_name,
             )
     if not accepted:
         raise HTTPException(
@@ -8245,7 +10086,9 @@ def disconnect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
             None,
             "app.disconnect",
             {"app": app_name, "revoked_prefix": prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="app",
+            target_id=app_name,
         )
 
     hub: dict[str, Any]
@@ -8324,7 +10167,7 @@ def _admin_scheme_context(
     *,
     roles: frozenset[str],
     request: Request,
-) -> tuple[str, str]:
+) -> tuple[str, Actor]:
     """Resolve ``(org_id, actor)`` for a customer-admin write — clauses 2-3.
 
     One door, two schemes, and the CREDENTIAL — never the body — chooses which,
@@ -8347,8 +10190,12 @@ def _admin_scheme_context(
     new door whichever policy happened to be written first.
     """
     if caller is not None:
-        return _admin_scheme_for_deployment(conn, req, caller, roles=roles)
-    return _admin_scheme_for_operator(conn, req, request)
+        org_id, email = _admin_scheme_for_deployment(conn, req, caller, roles=roles)
+        # ⚠️ ``member`` also for an address that a staff person uses. The kind
+        # says which credential proved the act, and this one is a box's.
+        return org_id, Actor(email, "member")
+    org_id, name = _admin_scheme_for_operator(conn, req, request)
+    return org_id, Actor(name, request.state.staff.actor_kind)
 
 
 def _admin_scheme_for_deployment(
@@ -8376,7 +10223,8 @@ def _admin_scheme_for_deployment(
         )
 
     visible = store.deployment_visible_orgs(
-        conn, deployment_id=caller.deployment_id, email=req.actor_email
+        conn, deployment_id=caller.deployment_id, email=req.actor_email,
+        works_in=caller.session_org,
     )
     admissible = [o for o in visible if capabilities_of(o["status"]).can_sign_in]
     if not admissible:
@@ -8405,10 +10253,9 @@ def _admin_scheme_for_deployment(
     actor_identity_id = org["identity_id"]
 
     # Clause 3 — the acting member's registry role, on the RESOLVED (org,
-    # identity). `deployment_visible_orgs` returns NEITHER role nor status
-    # (its join does not consult them), so this is an added read — the
-    # precedent is the resolve path's own `SELECT role, status FROM
-    # org_membership`. `org_membership.role` is registry/billing vocabulary
+    # identity). `deployment_visible_orgs` returns no role, so this is an
+    # added read — the precedent is the resolve path's own `SELECT role,
+    # status FROM org_membership`. `org_membership.role` is registry/billing vocabulary
     # (D12), and gating a BILLING write on it is using it for its stated
     # purpose, not inventing a second grant vocabulary.
     #
@@ -8427,6 +10274,11 @@ def _admin_scheme_for_deployment(
             status_code=403,
             detail="the acting member is not an active admin of this organization",
         )
+    # Last, so a person with no right here learns nothing from it (task 7058).
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="member",
+    )
     return org_id, req.actor_email
 
 
@@ -8455,7 +10307,7 @@ def _admin_scheme_for_operator(
     # writes discarded it — their audit rows read actor="operator",
     # indistinguishable from anybody. Break-glass still records "operator".
     staff = getattr(getattr(request, "state", None), "staff", None)
-    return _org_id(conn, req.org_slug), (getattr(staff, "actor", None) or "operator")
+    return _org_id(conn, req.org_slug, staff), (getattr(staff, "actor", None) or "operator")
 
 
 def _seat_admin_target(conn, *, org_id: str, member_email: str) -> str:
@@ -8594,6 +10446,8 @@ def assign_seat_admin(
             "seat.assign",
             {"email": req.member_email, "plan": req.plan_slug},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
@@ -8608,7 +10462,7 @@ def _tier_refusal(reason: str, message: str) -> HTTPException:
 
 def _tier_door_target(
     conn, req: SeatTierCancelRequest, caller: DeploymentCaller | None, request: Request
-) -> tuple[str, str, str]:
+) -> tuple[str, Actor, str]:
     """``(org_id, actor, identity_id)`` for the two tier doors, or a refusal."""
     if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
         raise HTTPException(status_code=400, detail="this box has no seat tiers")
@@ -8689,7 +10543,15 @@ def change_seat_tier_admin(
             _swap_seat(
                 conn, org_id=org_id, identity_id=target_id, present=before, to_tier=req.seat_tier
             )
-            _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_change",
+                detail,
+                actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
+            )
             return {**said, "changed": True}
 
         # A change that outlived an older seat must not answer for this one.
@@ -8710,6 +10572,8 @@ def change_seat_tier_admin(
                 "seat.tier_schedule",
                 {**detail, "effective_at": new.isoformat()},
                 actor=actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
         waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
         assert waits is not None  # written above, and this transaction locks the row
@@ -8743,11 +10607,27 @@ def cancel_seat_tier_change_admin(
 
 
 def _cancel_waiting_change(
-    conn, *, org_id: str, identity_id: str, email: str, actor: str
+    conn, *, org_id: str, identity_id: str, email: str, actor: Actor
 ) -> bool:
     dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
     if dropped is not None:
-        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+        # Read AFTER the delete. A release takes the waiting row before the seat
+        # row, so none can end the present seat between here and the commit.
+        present = store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_cancel",
+            {
+                "email": email,
+                "to": dropped,
+                "present": present,
+                **changes({"waiting_tier": dropped}, {"waiting_tier": None}),
+            },
+            actor=actor,
+            target_kind="member",
+            target_id=email,
+        )
     return dropped is not None
 
 
@@ -8836,12 +10716,28 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
     ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
         dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
-        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
+        _audit(
+            conn,
+            org_id,
+            "seat.tier_dropped",
+            dropped,
+            actor=Actor("system", "system"),
+            target_kind="member",
+            target_id=email,
+        )
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}
     if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
         if store.block_tier_change(conn, org_id=org_id, identity_id=identity_id):
-            _audit(conn, org_id, "seat.tier_blocked", detail, actor="system")
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_blocked",
+                detail,
+                actor=Actor("system", "system"),
+                target_kind="member",
+                target_id=email,
+            )
         return "waits"
     _swap_seat(
         conn,
@@ -8850,7 +10746,20 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         present=present,
         to_tier=change["to_tier"],
     )
-    _audit(conn, org_id, "seat.tier_change", detail, actor="system")
+    # The sweep is the actor, and a person asked for it. Null when no record
+    # names one.
+    asked_by = store.tier_change_asker(
+        conn, org_id=org_id, email=email, from_tier=present, to_tier=change["to_tier"]
+    )
+    _audit(
+        conn,
+        org_id,
+        "seat.tier_change",
+        {**detail, "asked_by": asked_by},
+        actor=Actor("system", "system"),
+        target_kind="member",
+        target_id=email,
+    )
     return "applied"
 
 
@@ -8886,6 +10795,35 @@ async def _tier_change_sweeper() -> None:
         except Exception as exc:  # the loop outlives any single failure
             _log.warning("seats.tier_sweep_failed error=%s", type(exc).__name__)
         await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
+
+
+USAGE_DAYS_SWEEP_EVERY_SECONDS = 86_400
+
+
+def _sweep_usage_days_once() -> int:
+    """Delete each named usage row of more than 13 months, in small transactions,
+    and each usage row of a customer that is gone."""
+    with get_engine().begin() as conn:
+        gone = usage_days.sweep_orphans(conn)
+    while True:
+        with get_engine().begin() as conn:
+            batch = usage_days.sweep_batch(conn)
+        if not batch:
+            return gone
+        gone += batch
+
+
+async def _usage_days_sweeper() -> None:
+    """The 13 months of ``usage_person_day``, for all customers. It runs at the
+    start and then once a day. It asks no flag and needs no push (USG-3)."""
+    while True:
+        try:
+            gone = await asyncio.to_thread(_sweep_usage_days_once)
+            if gone:
+                _log.info("usage_days.swept rows=%s", gone)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("usage_days.sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(USAGE_DAYS_SWEEP_EVERY_SECONDS)
 
 
 @app.post("/registry/seats/release")
@@ -8927,8 +10865,15 @@ def release_seat_admin(
             conn,
             org_id,
             "seat.release",
-            {"email": req.member_email, "plan": req.plan_slug, "released": released},
+            {
+                "email": req.member_email,
+                "plan": req.plan_slug,
+                "released": released,
+                **({} if released else {"changed": False}),
+            },
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"released": released}
@@ -9014,6 +10959,10 @@ def _app_seat_context(
         )
 
     org = admissible[0]
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="app_seat",
+    )
     org_id = org["organization_id"]
     target_id = _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
     if store.membership_status(conn, org_id=org_id, identity_id=target_id) in (
@@ -9085,7 +11034,9 @@ def _assign_app_seat(
             org_id,
             "seat.assign",
             {"email": req.member_email, "plan": app},
-            actor=actor,
+            actor=Actor(actor, "member"),
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9110,8 +11061,15 @@ def _release_app_seat(
         conn,
         org_id,
         "seat.release",
-        {"email": req.member_email, "plan": app, "released": released},
-        actor=actor,
+        {
+            "email": req.member_email,
+            "plan": app,
+            "released": released,
+            **({} if released else {"changed": False}),
+        },
+        actor=Actor(actor, "member"),
+        target_kind="member",
+        target_id=req.member_email,
     )
     return {"released": released, "app_seats": _app_seat_counts(conn, org_id=org_id, app=app)}
 
@@ -9272,6 +11230,8 @@ def add_member_admin(
             "member.add",
             {"email": req.member_email, "created": created, "status": status_now},
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {"created": created, "status": status_now}
@@ -9377,7 +11337,7 @@ def remove_member_admin(
         if identity_id is None or previous is None:
             return {"found": False, "owner_transferred_to": None}
 
-        if caller is not None and _same_address(actor, req.member_email):
+        if caller is not None and _same_address(actor.name, req.member_email):
             raise HTTPException(
                 status_code=409,
                 detail="you cannot remove yourself; ask another admin to do it",
@@ -9396,7 +11356,7 @@ def remove_member_admin(
                 org_id=org_id,
                 target_identity_id=identity_id,
                 named=req.new_owner_email,
-                actor=actor if caller is not None else None,
+                actor=actor.name if caller is not None else None,
             )
 
         previous_status, released = store.remove_member(
@@ -9408,11 +11368,17 @@ def remove_member_admin(
             "member.remove",
             {
                 "email": req.member_email,
+                # The Operator Console names `purge` only, so none means
+                # `remove` there. The box sends none for BOTH acts, so there
+                # none stays "not stated": a guess could name the wrong act.
+                "mode": req.mode or ("remove" if caller is None else None),
                 "previous_status": previous_status,
                 "released": released,
                 "owner_transferred_to": transferred_to,
             },
             actor=actor,
+            target_kind="member",
+            target_id=req.member_email,
         )
 
     return {
@@ -9464,7 +11430,7 @@ def make_owner_operator(
       that names the operator (``staff.actor``).
     """
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         store.lock_org_owners(conn, org_id=org_id)
 
         state = conn.execute(
@@ -9491,14 +11457,21 @@ def make_owner_operator(
                 ),
             )
 
-        changed = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        old_role = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        changed = old_role is not None
         if changed:
             _audit(
                 conn,
                 org_id,
                 "member.make_owner",
-                {"email": req.member_email, "status": status},
-                actor=staff.actor,
+                {
+                    "email": req.member_email,
+                    "status": status,
+                    **changes({"role": old_role}, {"role": "owner"}),
+                },
+                actor=staff.audit_actor,
+                target_kind="member",
+                target_id=req.member_email,
             )
 
     return {
@@ -9577,6 +11550,8 @@ def rename_org_admin(
             "org.rename",
             {"name": renamed["name"], "previous_name": renamed["previous_name"]},
             actor=actor,
+            target_kind="org",
+            target_id=org_id,
         )
     return {
         "slug": renamed["slug"],
@@ -9874,7 +11849,11 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
     """
     _require_credit_privilege(staff, req.credits)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
+        # Two grants at once would each miss the credits of the other in its old
+        # and new balance. The manual activation writes credits too, so both take
+        # ONE lock, first. No customer request takes it.
+        store.lock_org_activation(conn, org_id=org_id)
         # 🔴 The manual-payment fence (owner ask, 2026-08-30): the same
         # (reason, ref) is refused with the FIRST row as evidence. A bank
         # transfer's reference typed twice is the same money credited twice,
@@ -9906,12 +11885,9 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                 price_paid_inr=req.price_paid_inr,
             )
         except IntegrityError:
-            # The SELECT above cannot hold under concurrency: two grants
-            # both read "no prior row" and both insert (the exact race
-            # `store.lock_org_activation` documents one plane over). The
-            # 018 partial unique index makes the second INSERT fail
-            # instead of crediting one transfer twice — answer it like
-            # the sequential repeat.
+            # The lock above orders two grants, but a payment does not take
+            # it. The 018 partial unique index still stops one transfer
+            # credited twice, and this answers it like the sequential repeat.
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -9930,19 +11906,30 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "credits.grant",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "delta": str(req.credits),
                 "reason": req.reason,
                 "price_paid_inr": paid_inr,
+                "reference": ref,
+                # The delta as the ledger column holds it, so old + delta = new.
+                **changes(
+                    {
+                        "balance": balance
+                        - req.credits.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    },
+                    {"balance": balance},
+                ),
             },
-            actor=staff.actor,
+            target_kind="org",
+            target_id=org_id,
         )
 
     return {"balance": str(balance)}
 
 
 @app.get("/credits/ledger")
-def credit_ledger(org_slug: str, _: Operator, limit: int = 50) -> dict[str, Any]:
+def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, Any]:
     """The newest ledger rows - the evidence an operator verifies against.
 
     ⚠️ VIEWER, the same argument as the balance and the audit trail: the
@@ -9952,7 +11939,7 @@ def credit_ledger(org_slug: str, _: Operator, limit: int = 50) -> dict[str, Any]
     """
     limit = max(1, min(int(limit), 200))
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
         rows = store.credit_ledger_rows(conn, org_id=org_id, limit=limit)
     return {
         "entries": [
@@ -9970,9 +11957,9 @@ def credit_ledger(org_slug: str, _: Operator, limit: int = 50) -> dict[str, Any]
 
 
 @app.get("/credits/balance")
-def credit_balance(org_slug: str, _: Operator) -> dict[str, Any]:
+def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
         status = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
@@ -10001,22 +11988,28 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
     """
     minted = mint_key()
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
+        org_id = _org_id(conn, req.org_slug, staff)
         store.issue_key(
             conn,
             org_id=org_id,
             prefix=minted.prefix,
             key_hash=minted.key_hash,
             label=req.label,
-            created_by="operator",
+            created_by=staff.audit_actor.name,
         )
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,
             org_id,
             "key.issue",
-            {"prefix": minted.prefix, "label": req.label},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "prefix": minted.prefix,
+                "label": req.label,
+                "created_by": staff.audit_actor.name,
+            },
+            target_kind="org_key",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "token": minted.token}
@@ -10024,24 +12017,40 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
 
 @app.post("/keys/revoke")
 def revoke_key(req: RevokeKeyRequest, staff: Operator) -> dict[str, Any]:
+    # ⚠️ Before any write. The record keeps this text, and a person can paste the
+    # whole key. The answer repeats no part of it.
+    if not is_org_key_prefix(req.prefix):
+        raise HTTPException(
+            status_code=400,
+            detail="that is not a key prefix. Give `cc_live_` and its 12 characters, "
+            "and no more. If you typed a whole key, treat it as leaked",
+        )
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug)
-        revoked = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        org_id = _org_id(conn, req.org_slug, staff)
+        gone = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        revoked = gone is not None
         _audit(
             conn,
             org_id,
             "key.revoke",
-            {"prefix": req.prefix, "revoked": revoked},
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            detail={
+                "prefix": req.prefix,
+                "revoked": revoked,
+                "label": gone["label"] if gone else None,
+                "reason": _typed_reason(req.reason),
+            },
+            target_kind="org_key",
+            target_id=req.prefix,
         )
     return {"revoked": revoked}
 
 
 @app.get("/keys")
-def list_keys(org_slug: str, _: Operator) -> dict[str, Any]:
+def list_keys(org_slug: str, staff: Operator) -> dict[str, Any]:
     """Key metadata for one org. Never returns a hash or a token."""
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
         return {"keys": store.list_keys(conn, org_id=org_id)}
 
 
@@ -10306,6 +12315,10 @@ def _place_call_hold(
     task: str,
     messages: list[Any],
     max_tokens: int | None,
+    tools: list[Any] | None = None,
+    response_format: Any = None,
+    completions: int = 1,
+    is_trial: bool = True,
 ) -> HTTPException | None:
     """Reserve the worst case for one completion. Returns a refusal or None.
 
@@ -10316,10 +12329,16 @@ def _place_call_hold(
     the same posture the meter takes.
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
-    Four characters per token is the usual rough figure, and it is an ESTIMATE
-    used only to size a reservation that is released minutes later — never to
-    bill. `credit_pricing.md` §10.1 records that tokenizers differ by vendor,
-    which is exactly why this number may not reach a charge.
+    `prompt_size` holds the estimate. It sizes a reservation that is released
+    minutes later, and it never bills.
+
+    🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
+    paying organization go to -100. The hold stopped it at 0, so the grace
+    never worked on a chat call. A trial has no grace at either of them.
+
+    🔴 **The refusal is the 402 body of `decide_spend`.** It was a sentence, so
+    no refusal row was written, and the app could not see that the credits
+    are the reason.
     """
     try:
         card = router_mod.resolve_tier_rate(conn, tier, task)
@@ -10327,16 +12346,9 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
-    # ⚠️ A rough character count, deliberately generous. Under-reserving is
-    # the failure that matters: it lets a call through that the settle cannot
-    # cover. Over-reserving costs a customer headroom for the length of one
-    # request, and the release gives it straight back.
-    chars = sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
-    prompt_estimate = chars // 4 + 1
-
     estimate = estimate_hold(
         card,
-        prompt_tokens=prompt_estimate,
+        prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
         # ⚠️ No `max_tokens` means the provider's own ceiling, which we cannot
         # see from here. `MAX_OUTPUT_FOR_HOLD` stands in for it — a number
         # chosen to be larger than any real completion rather than accurate.
@@ -10345,20 +12357,31 @@ def _place_call_hold(
         # `_kwargs_for` sends the provider. Unclamped, `max_tokens=10_000_000`
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
-        max_output_tokens=min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS),
+        max_output_tokens=(
+            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
+        ),
     )
     if estimate.credits <= 0:
         return None
 
     try:
-        store.place_hold(conn, org_id=org_id, request_id=request_id, credits=estimate.credits)
+        store.place_hold(
+            conn,
+            org_id=org_id,
+            request_id=request_id,
+            credits=estimate.credits,
+            floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+        )
     except store.HoldRefused as refused:
+        # The same policy and the same floor, so it refuses here too.
+        decision = decide_spend(refused.balance, refused.needed, is_trial=is_trial)
         return HTTPException(
             status_code=402,
-            detail=(
-                f"insufficient credits: this call reserves {refused.needed} "
-                f"credits and the balance is {refused.balance}"
-            ),
+            detail={
+                "reason": "insufficient_credits",
+                "hold_credits": str(refused.needed),
+                "top_up": decision.top_up,
+            },
         )
     except Exception:
         # See the docstring. A broken reserve must not break a completion.
@@ -11457,10 +13480,16 @@ def _preflight_gates(
             conn,
             org_id=org_id,
             request_id=request_id,
-            tier=req.model,
-            task=req.task,
+            # The pair that the call BILLS. A picture question can bill the chat
+            # price of its tier, and (tier, vision) then has no price at all.
+            tier=chain[0].tier if chain else req.model,
+            task=chain[0].task if chain else req.task,
             messages=req.messages,
             max_tokens=req.max_tokens,
+            tools=req.tools,
+            response_format=req.response_format,
+            completions=req.n or 1,
+            is_trial=(caller.organization_status == "trial"),
         )
 
     return credentials, refusal, hold_refusal
@@ -13305,7 +15334,14 @@ class TryDecisionRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
+def _audit_try(
+    action: str,
+    actor: Actor,
+    detail: dict[str, Any],
+    *,
+    target_kind: str,
+    target_id: str,
+) -> None:
     """Write the ONE audit row for a try that reached the vendor.
 
     ``action`` is ``catalog.decide_try``, ``catalog.transcribe_try`` or
@@ -13321,7 +15357,15 @@ def _audit_try(action: str, actor: str, detail: dict[str, Any]) -> None:
     """
     try:
         with get_engine().begin() as conn:
-            _audit(conn, None, action, detail, actor=actor)
+            _audit(
+                conn,
+                None,
+                action,
+                detail,
+                actor=actor,
+                target_kind=target_kind,
+                target_id=target_id,
+            )
     except Exception:
         _log.exception("catalog.try_audit_failed", extra={"try_action": action, "try_detail": detail})
 
@@ -13433,7 +15477,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         terminal = getattr(failed.__cause__, "terminal", False) is True
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": DECIDE_TIER,
                 "model": None,
@@ -13441,6 +15485,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": failed.status,
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
             },
+            target_kind="tier",
+            target_id=DECIDE_TIER,
         )
         raise _upstream_refusal(failed) from failed
     latency_ms = round((time.perf_counter() - clock) * 1000)
@@ -13450,7 +15496,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         _log.error("router.decide_unreadable", extra={"router_model": resolved.model})
         _audit_try(
             "catalog.decide_try",
-            staff.actor,
+            staff.audit_actor,
             {
                 "tier": resolved.tier,
                 "model": resolved.model,
@@ -13458,6 +15504,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
                 "upstream_status": None,
                 "latency_ms": latency_ms,
             },
+            target_kind="tier",
+            target_id=resolved.tier,
         )
         raise HTTPException(status_code=502, detail="upstream provider error")
 
@@ -13474,7 +15522,7 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
         cost_source = None if cost is None else "computed"
     _audit_try(
         "catalog.decide_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13486,6 +15534,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
             "cost_source": cost_source,
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
 
     return {
@@ -13741,7 +15791,7 @@ def _walk_try_chain(
     action: str,
     tier: str,
     task: str,
-    actor: str,
+    actor: Actor,
     credentials: dict[str, router_mod.Credential | None],
     detail: dict[str, Any],
 ) -> tuple[Any, ResolvedTier, int]:
@@ -13769,6 +15819,8 @@ def _walk_try_chain(
                 "latency_ms": round((time.perf_counter() - clock) * 1000),
                 **detail,
             },
+            target_kind="tier",
+            target_id=tier,
         )
         refusal = _upstream_refusal(failed)
         said = _try_provider_text(failed, credentials)
@@ -13840,7 +15892,7 @@ def try_transcription(
         action="catalog.transcribe_try",
         tier=TRY_STT_TIER,
         task=TRANSCRIBE_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"audio_bytes": len(audio)},
     )
@@ -13849,7 +15901,7 @@ def try_transcription(
     # was paid for this call.
     _audit_try(
         "catalog.transcribe_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13859,6 +15911,8 @@ def try_transcription(
             "seconds": None if seconds is None else str(seconds),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -13960,7 +16014,7 @@ def try_vision(
         action="catalog.vision_try",
         tier=TRY_VISION_TIER,
         task=router_mod.VISION_TASK,
-        actor=staff.actor,
+        actor=staff.audit_actor,
         credentials=credentials,
         detail={"image_bytes": len(data), "image_type": mime},
     )
@@ -13985,7 +16039,7 @@ def try_vision(
     output_tokens = None if usage is None else usage.completion_tokens
     _audit_try(
         "catalog.vision_try",
-        staff.actor,
+        staff.audit_actor,
         {
             "tier": resolved.tier,
             "model": resolved.model,
@@ -13998,6 +16052,8 @@ def try_vision(
             "vendor_cost_usd": None if cost is None else str(cost),
             "latency_ms": latency_ms,
         },
+        target_kind="tier",
+        target_id=resolved.tier,
     )
     return {
         "tier": resolved.tier,
@@ -14442,16 +16498,21 @@ def admin_usage_by_org(
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> OrgUsageView:
     """Every organization's AI usage, with margin, runway and the silent flag.
 
     Credits and costs are **strings**. They are money, the ledger stores
     `NUMERIC(14,4)`, and `float` is the standard way to make a total disagree
     with the sum of its rows.
+
+    With ``older`` false, each customer counts from its start date (migration
+    052). ⚠️ The 7-day burn and "last seen" always read everything: they say how
+    fast the credits go now, and an alert depends on them.
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        page = store.usage_by_org(conn, days=days, start=lo, end=hi)
+        page = store.usage_by_org(conn, days=days, start=lo, end=hi, older=older)
         rows = page["rows"]
         balances = store.credit_balance_by_org(conn)
         # The burn window is its own read rather than a slice of the first —
@@ -14472,8 +16533,8 @@ def admin_usage_by_org(
         # 🔴 UNCAPPED, for the reason `last_seen_by_org` is. A leak bills zero
         # by definition, so the leaking organization sorts last and falls off
         # the page — the worse the leak, the more certainly it hides.
-        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi)
-        draws = store.draws_by_org(conn, days=days, start=lo, end=hi)
+        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi, older=older)
+        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, older=older)
         # The same row `/catalog/tiers` and the breakdown read.
         price = conn.execute(
             text(
@@ -14551,11 +16612,12 @@ def _draw_fields(d: dict[str, Decimal]) -> dict[str, str]:
 
 @app.get("/admin/usage/daily")
 def admin_usage_daily(
-    _: Operator,
+    staff: Operator,
     days: int = store.SPEND_WINDOW_DAYS,
     org_slug: str | None = None,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> UsageSeriesView:
     """AI usage per day, for the platform or for one organization.
 
@@ -14564,8 +16626,8 @@ def admin_usage_daily(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug) if org_slug else None
-        series = store.usage_daily(conn, days=days, org_id=org_id, start=lo, end=hi)
+        org_id = _optional_org_id(conn, org_slug, staff, "GET /admin/usage/daily")
+        series = store.usage_daily(conn, days=days, org_id=org_id, start=lo, end=hi, older=older)
 
     return UsageSeriesView(
         windowDays=days,
@@ -15228,11 +17290,12 @@ def sandbox_step_record(
 
 @app.get("/admin/usage/breakdown")
 def admin_usage_breakdown(
-    _: Operator,
+    staff: Operator,
     org_slug: str,
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
 ) -> OrgBreakdownView:
     """One customer's spend by app, by agent and by person, with OUR cost.
 
@@ -15254,7 +17317,11 @@ def admin_usage_breakdown(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, org_slug)
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            # The later of the two starts. The reads below take one start.
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
         apps = store.usage_by_app(conn, org_id=org_id, days=days, start=lo, end=hi)
         members = store.usage_by_member(conn, org_id=org_id, days=days, start=lo, end=hi)
         cost_app = store.usage_cost_by(conn, org_id=org_id, by="app", days=days, start=lo, end=hi)
@@ -15317,6 +17384,400 @@ def admin_usage_breakdown(
         appsTotal=len(cost_app),
         membersTotal=len(cost_member),
     )
+
+
+# ── Each model call of one customer (task 156) ──────────────────────────────
+
+
+class OpCallTotal(BaseModel):
+    #: The tier slug, or the vendor model. NULL: the call recorded none.
+    key: str | None
+    calls: int
+    credits: str
+    #: NULL: no call of the group has a cost on record.
+    costUsd: str | None
+
+
+class OpCallRow(BaseModel):
+    """One call. 🔴 It holds no person and no text of the customer."""
+
+    id: str
+    #: The hour of the call, and not its exact time. `usage_calls_page` says why.
+    hour: datetime
+    tier: str | None
+    #: The vendor model that served the call, as the tier held it at that time.
+    model: str | None
+    task: str | None
+    #: The place of the model in the tier. 1 is the first. NULL: not known.
+    rank: int | None
+    #: An earlier model of the tier failed, and this one served.
+    backup: bool
+    module: str | None
+    credits: str
+    #: NULL: no cost is on record. That is not a free call.
+    costUsd: str | None
+    costSource: str | None
+    byok: bool
+    inputTokens: int
+    outputTokens: int
+    cachedTokens: int
+    quantity: str | None
+    unit: str | None
+
+
+class OrgCallsView(BaseModel):
+    orgSlug: str
+    windowDays: int
+    #: The totals of the whole period. NULL on a later page, which has them already.
+    tiers: list[OpCallTotal] | None
+    models: list[OpCallTotal] | None
+    calls: list[OpCallRow]
+    nextCursor: str | None
+
+
+@app.get("/admin/usage/calls")
+def admin_usage_calls(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    tier: str | None = None,
+    model: str | None = None,
+    cursor: uuid.UUID | None = None,
+    limit: int | None = None,
+    older: bool = False,
+) -> OrgCallsView:
+    """Which tier and which vendor model served each call of one customer.
+
+    🔴 **The history does not move with the tier.** The row holds the model that
+    served it, so a new model on a tier changes no old call.
+
+    ⚠️ The filters narrow the list and not the totals. The page puts the two
+    side by side, and a total that follows a filter would read as the period's.
+
+    ``cursor`` is the id of the last call of the page before. With ``older``
+    false, the calls count from the start date of the customer (migration 052),
+    as they do on Usage and on Money.
+    """
+    days, lo, hi = _usage_window(days, start, end)
+    size = operator_activity.clamp_limit(limit)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        if begins is not None:
+            lo = max(lo or datetime.now(UTC) - timedelta(days=days), begins)
+        window = {"days": days, "start": lo, "end": hi}
+        totals = {
+            by: None if cursor else [
+                OpCallTotal(key=t["key"], calls=t["calls"],
+                            credits=str(t["credits"]),
+                            costUsd=None if t["cost"] is None else str(t["cost"]))
+                for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
+            ]
+            for by in ("tier", "model")
+        }
+        # One more than the page, to know if there is a next one.
+        rows = store.usage_calls_page(
+            conn, org_id=org_id, tier=tier or None, model=model or None,
+            before=None if cursor is None else str(cursor),
+            limit=size + 1, **window,
+        )
+    page = rows[:size]
+    return OrgCallsView(
+        orgSlug=org_slug,
+        windowDays=days,
+        tiers=totals["tier"],
+        models=totals["model"],
+        calls=[
+            OpCallRow(
+                id=str(r.id), hour=r.hour, backup=bool(r.backup), tier=r.tier, model=r.model, task=r.task,
+                rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
+                costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
+                costSource=r.cost_source, byok=bool(r.byok_served),
+                inputTokens=r.prompt_tokens or 0, outputTokens=r.completion_tokens or 0,
+                cachedTokens=r.cached_tokens or 0,
+                quantity=None if r.quantity is None else str(r.quantity), unit=r.unit,
+            )
+            for r in page
+        ],
+        nextCursor=str(page[-1].id) if len(rows) > size else None,
+    )
+
+
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: Opens the Usage reads. Default OFF.
+_OPERATOR_USAGE_ENV = "OPERATOR_USAGE"
+
+
+def _usage_served() -> None:
+    """404 with the closed word ``usage_off``, unless the switch is on.
+
+    The page tells that word apart from a customer that is not there, and from
+    a Console with no such route. Read on each call.
+    """
+    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
+        raise HTTPException(status_code=404, detail="usage_off")
+
+
+class AiPeopleDay(BaseModel):
+    day: str
+    people: int
+
+
+class AiPeopleModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    people: int
+    #: Each served call of the module, by a person or automatic.
+    calls: int
+
+
+class AiPeopleView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer.
+
+    ⚠️ A count is None when its window has no known day, and never 0. Each count
+    and each list starts at ``knownFrom``, when that day is inside the window.
+    """
+
+    windowDays: int
+    people: int | None
+    people7: int | None
+    people30: int | None
+    #: The first full India day after the last day with no recorded proof. Tomorrow,
+    #: when a call of today has none. None when each day is known.
+    knownFrom: str | None
+    #: The start date of the customer (migration 052), an India day. None when it
+    #: has none, or when the reader asked for the older records too.
+    countsFrom: str | None
+    days: list[AiPeopleDay]
+    modules: list[AiPeopleModule]
+
+
+class UsageStatusView(BaseModel):
+    on: bool
+
+
+@app.get("/admin/usage/status")
+def admin_usage_status(_: Operator) -> UsageStatusView:
+    """Is the Usage tab served? No SQL, because each tab of a customer asks."""
+    _usage_served()
+    return UsageStatusView(on=True)
+
+
+@app.get("/admin/usage/people")
+def admin_usage_people(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
+) -> AiPeopleView:
+    """How many people of one customer started AI, for each day and module."""
+    _usage_served()
+    days, lo, hi = _usage_window(days, start, end)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        use = store.ai_people(conn, org_id=org_id, days=days, start=lo, end=hi, older=older)
+    return AiPeopleView(
+        windowDays=days,
+        people=use["people"],
+        people7=use["people7"],
+        people30=use["people30"],
+        knownFrom=use["known_from"],
+        countsFrom=use["counts_from"],
+        days=[AiPeopleDay(**d) for d in use["days"]],
+        modules=[AiPeopleModule(**m) for m in use["modules"]],
+    )
+
+
+# ── Aroh Usage, slice USG-3: the push of the box, and the read of it ────────
+#
+# Spec: `operator_usage_analytics.md` §5.3 and §5.4. `usage_days.py` holds the
+# bodies and each statement.
+#
+# 🔴 The key decides which customers a box may write. The body names one, and
+# `usage_days.placed_org` finds it only on the box of the key. An unknown slug and
+# a slug of another box give the SAME 404.
+#
+# Neither door writes `control_audit`: a box that sends on a timer is no event.
+
+
+class ActivePeople(BaseModel):
+    #: 1, 7 or 30. The window ends today.
+    days: int
+    #: None is "not known", and never 0.
+    people: int | None
+    #: The same count for the window before. None unless each day of both windows
+    #: is measured.
+    before: int | None
+    #: The days of this window from ``since`` to today with no report. None: no
+    #: day is measured.
+    unmeasured: int | None
+
+
+class ActiveDay(BaseModel):
+    day: date
+    #: 0 is a measured day with nobody. None is a day with no report of the box.
+    people: int | None
+
+
+class ActiveModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``.
+    module: str
+    #: None when the period starts before the 13 months of the named rows.
+    people: int | None
+    #: An estimate, so the page says "about".
+    minutes: int
+    visits: int
+    #: The part of all minutes, 0 to 1. None when there are no minutes.
+    share: float | None
+
+
+class ActiveAct(BaseModel):
+    #: A key of ``usage_keys.ACT_KEYS``.
+    act: str
+    people: int | None
+    count: int
+
+
+class ActiveUseView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+
+    windowDays: int
+    #: ``never``: no day is measured. ``on``: the newest one is today or yesterday,
+    #: with a report in the last 26 hours. ``stopped``: each other case.
+    tracking: Literal["never", "on", "stopped"]
+    #: The first and the last day with a report of the box.
+    since: date | None
+    lastDay: date | None
+    #: The days of the period from ``since`` to today with no report.
+    unmeasuredDays: int | None
+    active: list[ActivePeople]
+    days: list[ActiveDay]
+    minutes: int | None
+    modules: list[ActiveModule]
+    acts: list[ActiveAct]
+
+
+@app.get("/admin/usage/active")
+def admin_usage_active(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
+) -> ActiveUseView:
+    """How the people of one customer used the platform, in counts. With ``older``
+    false it counts from the start date of the customer (migration 052)."""
+    _usage_served()
+    days, lo, _hi = _usage_window(days, start, end)
+    last = usage_days.today()
+    first = last - timedelta(days=days - 1)
+    if lo is not None:
+        first = lo.date()
+        last = first + timedelta(days=days - 1)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        use = usage_days.active_use(
+            conn, org_id=org_id, first=first, last=last,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
+                         unmeasuredDays=use.pop("unmeasured"), **use)
+
+
+def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
+    if caller is None:
+        raise HTTPException(status_code=403, detail="only a box may call this door")
+    return caller
+
+
+def _usage_body(model: type[BaseModel]) -> Any:
+    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
+    key makes the process read and parse nothing."""
+    async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
+        _box_only(caller)
+        return await usage_days.read_body(request, model)
+
+    return Depends(read)
+
+
+@contextmanager
+def _usage_door(
+    request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
+) -> Iterator[tuple[Any, str]]:
+    """The connection and the customer of one call of a box, in one transaction.
+
+    ⚠️ Each fault becomes a 503 with a word of ours. A database error holds the
+    parameters of the statement, so its text can hold an address. A call that waited
+    too long is a fault too, and nothing of it commits.
+    """
+    try:
+        with get_engine().begin() as conn:
+            usage_days.set_lock_wait(conn)
+            org_id = usage_days.placed_org(
+                conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
+            if org_id is None:
+                raise HTTPException(status_code=404, detail="no such organization")
+            yield conn, org_id
+            usage_days.check_deadline(request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _log.error("usage_days.door_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="the usage record failed") from None
+
+
+def usage_days_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageDaysRequest = _usage_body(usage_days.UsageDaysRequest),
+) -> dict[str, list[int]]:
+    """Replace the rows of each person for one India day. With no people it is the
+    report of a box that has nothing to send. The answer is the positions of the
+    people with no membership, and never an address. ``not_measured`` takes the mark
+    of a day away, after the Console refused a batch of it.
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
+    then keeps no mark, so it sends the same days again.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    age = (usage_days.today() - req.day).days
+    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        if req.not_measured:
+            usage_days.unmark(conn, org_id=org_id, day=req.day)
+            return {"dropped": []}
+        dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
+    return {"dropped": dropped}
+
+
+def usage_forget_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageForgetRequest = _usage_body(usage_days.UsageForgetRequest),
+) -> dict[str, bool]:
+    """Delete each named row of these people. ⚠️ It asks no flag, and it works while
+    the app of the customer is off: a person who is gone must go here too. The box
+    sends each forget twice."""
+    with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
+        usage_days.forget(conn, org_id=org_id, emails=req.emails)
+    return {"forgotten": True}
+
+
+# ``QuietRoute`` is not an argument of ``app.post``.
+for _path, _door in (
+    ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/forget", usage_forget_of_box),
+):
+    app.router.add_api_route(
+        _path, _door, methods=["POST"], route_class_override=usage_days.QuietRoute)
 
 
 @app.get("/my/tiers")
@@ -15473,7 +17934,7 @@ def my_seats(caller: PayingCaller) -> SeatsView:
     The four counts come from the ONE seat vocabulary: ``store.seat_rows`` folded
     through ``seat_counts`` (§3.3, D32.5), the SAME computation ``billing_summary``
     runs — literally the one shared ``_seat_grid`` loop, with the org id taken from
-    the credential instead of ``_org_id(conn, org_slug)``. There is no second SQL
+    the credential instead of ``_org_id(conn, org_slug, staff)``. There is no second SQL
     and no recompute: ``available``'s zero-clamp and ``oversubscribed`` are
     ``seat_counts``'s, surfaced not reimplemented, and the frontend renders them
     verbatim. A plan the org never touched is skipped exactly as
@@ -15641,12 +18102,12 @@ def create_order(req: CreateOrderRequest, caller: PayingCaller) -> OrderView:
     overcharged and the capture would fail our own amount check.
     """
     return _create_order_for(
-        caller.organization_id, req.lines, actor="organization"
+        caller.organization_id, req.lines, actor=Actor("organization", "deployment")
     )
 
 
 def _create_order_for(
-    org_id: str, lines: list[OrderLineRequest], *, actor: str
+    org_id: str, lines: list[OrderLineRequest], *, actor: Actor
 ) -> OrderView:
     """Create one pending order — the ONE body both checkout doors serve.
 
@@ -15718,6 +18179,8 @@ def _create_order_for(
                 "lines": [line["plan_slug"] for line in priced],
             },
             actor=actor,
+            target_kind="order",
+            target_id=order_id,
         )
         order = store.order_for_update(conn, order_id=order_id, org_id=org_id)
         assert order is not None
@@ -15828,11 +18291,11 @@ def redeem_discount_code(
     ``store.lock_discount_capacity``.
     """
     return _redeem_for(
-        caller.organization_id, order_id, req.code, actor="organization"
+        caller.organization_id, order_id, req.code, actor=Actor("organization", "deployment")
     )
 
 
-def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: str) -> OrderView:
+def _redeem_for(org_id: str, order_id: str, code_text: str, *, actor: Actor) -> OrderView:
     """Present a code against one order of ``org_id`` — both doors' ONE body.
 
     The org-key door and the deployment-key door (H-152) share every line of
@@ -15952,7 +18415,7 @@ def _apply_redemption(
     order: dict[str, Any],
     code: dict[str, Any],
     org_id: str,
-    actor: str = "organization",
+    actor: Actor,
 ) -> OrderView:
     """Recompute the order's money, record the redemption, and — at zero — grant.
 
@@ -16004,6 +18467,8 @@ def _apply_redemption(
             "net_paise": total,
         },
         actor=actor,
+        target_kind="order",
+        target_id=str(order["id"]),
     )
 
     if total == 0:
@@ -16090,7 +18555,7 @@ def create_order_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _create_order_for(org_id, req.lines, actor=actor)
+    return _create_order_for(org_id, req.lines, actor=Actor(actor, "member"))
 
 
 @app.post("/registry/billing/orders/{order_id}")
@@ -16118,7 +18583,7 @@ def redeem_code_for_member(
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
-    return _redeem_for(org_id, order_id, req.code, actor=actor)
+    return _redeem_for(org_id, order_id, req.code, actor=Actor(actor, "member"))
 
 
 @app.post("/billing/webhooks/razorpay")
@@ -16273,7 +18738,9 @@ def _handle_webhook_event(
             order["organization_id"],
             "payment.captured",
             {"order_id": order["id"], "event": event.event_id, "amount_paise": event.amount_paise},
-            actor="razorpay",
+            actor=Actor("razorpay", "system"),
+            target_kind="order",
+            target_id=str(order["id"]),
         )
     except TransitionRefused:
         # ⚠️ **TWO situations reach this arm and only ONE of them is benign**
@@ -16348,7 +18815,7 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
 
     minted = mint_key(env=ENV_DISCOUNT)
     with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug) if req.org_slug else None
+        org_id = _optional_org_id(conn, req.org_slug, staff, "POST /discounts")
         store.issue_discount_code(
             conn,
             prefix=minted.prefix,
@@ -16373,7 +18840,9 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
                 "kind": req.kind,
                 "max_redemptions": req.max_redemptions,
             },
-            actor=staff.actor,
+            actor=staff.audit_actor,
+            target_kind="discount",
+            target_id=minted.prefix,
         )
 
     return {"prefix": minted.prefix, "code": minted.token}

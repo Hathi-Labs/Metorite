@@ -30,6 +30,7 @@ might come back and one who tells people not to buy from you.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "STATES",
@@ -37,6 +38,7 @@ __all__ = [
     "TransitionRefused",
     "can_transition",
     "capabilities_of",
+    "drop_unaccepted",
 ]
 
 
@@ -194,3 +196,54 @@ def assert_transition(current: str, target: str) -> None:
             + ("; deletion is reachable only from 'cancelled', after the export "
                "window" if target == "deleted" else "")
         )
+
+
+def drop_unaccepted(
+    orgs: list[dict[str, Any]], *, works_in: str | None = None
+) -> list[dict[str, Any]]:
+    """*orgs* without each invitation that the person never accepted (task 7052).
+
+    An invitation is no membership until the person accepts it.
+
+    Two rows go, and each one only beside a better row in an organization that
+    can sign in:
+
+    * An invitation that ENDED: ``removed`` or ``suspended`` with no
+      ``joined_at``, which the first sign-in stamps. It goes beside a row that
+      is ``active`` or ``invited``.
+    * An ``invited`` row. It goes beside an ``active`` row only.
+
+    *works_in* is the slug that the box sent for the person (task 7079). When it
+    names an ``active`` or ``invited`` row that stays, each ``removed`` row goes too, also
+    when the person joined there. 🔴 It chooses nothing: two better rows stay
+    two. A ``suspended`` row of a joined person stays, because a pause is no end.
+
+    🔴 **It never picks between two organizations that the person works in**, and
+    never between two open invitations. Those still reach the 409. With no
+    better row, nothing changes, so an invitee still resolves the organization
+    that invited them.
+    """
+    better = {
+        o["membership_status"] for o in orgs if capabilities_of(str(o["status"])).can_sign_in
+    }
+
+    named = (works_in or "").strip().lower()
+    # The named row must STAY. A named invitation beside an `active` row goes, so
+    # it confirms nothing.
+    live = {"active"} if "active" in better else {"invited"}
+    confirmed = bool(named) and any(
+        str(o["slug"]).lower() == named
+        and o["membership_status"] in live
+        and capabilities_of(str(o["status"])).can_sign_in
+        for o in orgs
+    )
+
+    def stays(o: dict[str, Any]) -> bool:
+        if o["membership_status"] == "invited":
+            return "active" not in better
+        ended = o["joined_at"] is None or (confirmed and o["membership_status"] == "removed")
+        if o["membership_status"] in ("removed", "suspended") and ended:
+            return not better & {"active", "invited"}
+        return True
+
+    return [o for o in orgs if stays(o)]

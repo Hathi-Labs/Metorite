@@ -41,6 +41,7 @@ from gateway.routes.whatsapp_channel import acts, files, inbound
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._wac_store import stored_uploads
 from tests.unit.test_chat_write_under_rls import _user
 
 # Fixtures by name: the imports are load-bearing.
@@ -276,7 +277,7 @@ def _dir(fb, org: str, sid: str) -> Path:
 
 
 def _on_disk(fb) -> list[Path]:
-    return sorted(p for p in fb.state.rglob("inputs/*/*") if p.is_file())
+    return stored_uploads(fb.state)
 
 
 def _in_store(fb) -> list[str]:

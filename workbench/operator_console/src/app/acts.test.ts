@@ -1,5 +1,6 @@
 /**
- * 🔴 Every act of the customer pages, pressed by its button (task 6963,
+ * 🔴 Every act of the customer pages and of the staff list, pressed by its
+ * button (task 6963,
  * `operator_console_redesign.md` §5). A button that somebody removes, a wrong
  * path, a wrong body, a lost danger tone and a second request all fail here.
  *
@@ -28,14 +29,17 @@ const router = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn() }));
 import { flat, mount, nameOf, words, type Drawn } from "@/lib/draw.testkit";
 import { ABSENT, ERASES } from "@/lib/customerForms";
 import { UNCONFIRMED } from "@/lib/formClose";
+import { dangerSight, type DangerSight } from "@/lib/dangerActs";
+import { headActs } from "@/lib/lifecycle";
 import type { SeatPicture } from "@/lib/seatTiers";
 import { files, code, rel } from "@/lib/walk.testkit";
-import { HeadActs, RenameAct } from "./customers/[slug]/HeadActs";
+import { AccountDanger, HeadActs, RenameAct } from "./customers/[slug]/HeadActs";
 import Keys from "./customers/[slug]/Keys";
 import People from "./customers/[slug]/People";
 import SeatCount from "./customers/[slug]/SeatCount";
 import CloseForm from "./forms/CloseForm";
 import NewCustomer from "./NewCustomer";
+import Staff from "./team/Staff";
 
 // ── The Console, as the test wants it ──────────────────────────────────────
 
@@ -66,7 +70,7 @@ beforeEach(() => {
   vi.stubGlobal("sessionStorage", store);
   vi.stubGlobal("window", { localStorage: store, sessionStorage: store });
   vi.stubGlobal("fetch", async (path: string, init?: { method?: string; body?: string }) => {
-    if (init?.method === "POST") sent.push({ path, body: JSON.parse(init.body ?? "null") });
+    if (init?.method === "POST" || init?.method === "PATCH") sent.push({ path, body: JSON.parse(init.body ?? "null") });
     if (hold) await hold;
     const list = replies[path.split("?")[0]] ?? [{ status: 200, body: { ok: true } }];
     const r = list.length > 1 ? list.shift()! : list[0];
@@ -116,16 +120,21 @@ type Screen = ReturnType<typeof open>;
 
 const PLANS = [{ slug: "core", name: "Core", kind: "core", price_paise: 50_000, sort_order: 1 }];
 const org = (over: object = {}) => ({ slug: "kite", name: "Kite", status: "active", subscription: "active" as string | null, ...over });
-const head = (over: object = {}) => () =>
-  h(HeadActs, { org: org(over), plans: PLANS, plansError: null, price: { inrPerCredit: 1, inrPerUsd: 85 } });
+const role = (r: string) => dangerSight({ method: "session", actor: "sam@example.com", role: r });
+const top = (over: object = {}, sight = role("admin")) =>
+  h(HeadActs, { org: org(over), plans: PLANS, plansError: null, price: { inrPerCredit: 1, inrPerUsd: 85 }, canMove: sight.account });
+const bottom = (over: object = {}, sight = role("admin")) => h(AccountDanger, { org: org(over), canMove: sight.account });
+/** The head of the customer page, and the danger zone at its end. */
+const head = (over: object = {}) => () => [top(over), bottom(over)];
 const KEY = { prefix: "cc_live_fixture", token: "cc_live_fixture_notarealsecret" };
 const keys = () => h(Keys, { slug: "kite", keys: [{ prefix: KEY.prefix, label: null, created_at: "", revoked: false }], error: null, now: new Date() });
+const staff = () => h(Staff, { rows: [{ id: "7", email: "sam@example.com", role: "viewer", status: "active", has_signed_in: true, live_sessions: 1 }] });
 const seat = (assigned: number) => ({ plan_slug: "core", purchased: 9, assigned, available: 9 - assigned, oversubscribed: false });
 const who = (name: string, seats: string[], over: object = {}) => ({ email: `${name}@kite.example`, role: "member", status: "active", seats, ...over });
 const MEMBERS = [who("zed", ["core"], { role: "owner" }), who("ana", ["core"]), who("dev", []), who("ivy", [], { status: "invited" })];
 const picture = (over: Partial<SeatPicture> = {}): SeatPicture => ({ seats: [seat(2)], members: MEMBERS, tiers: [], changes: [], offers: [], readAt: 1, ...over });
-const people = (over: Partial<SeatPicture> = {}) => () =>
-  h(People, { slug: "kite", plans: PLANS, members: MEMBERS, membersError: null, seats: [seat(2)], picture: picture(over) });
+const people = (over: Partial<SeatPicture> = {}, sight: DangerSight = role("admin")) => () =>
+  h(People, { slug: "kite", plans: PLANS, members: MEMBERS, membersError: null, seats: [seat(2)], picture: picture(over), sight });
 const tiered = people({
   seats: [seat(2), { ...seat(1), plan_slug: "pro" }],
   tiers: [{ plan_slug: "core", display_name: "Standard", rank: 1 }, { plan_slug: "pro", display_name: "Pro", rank: 2 }],
@@ -136,6 +145,8 @@ const tiered = people({
 type Row = {
   act: string;
   screen: () => ReactNode;
+  /** The controls to press first: the person that holds the act. */
+  via?: string[];
   /** The control that opens the dialog, by its name. */
   opener: string;
   fields?: Record<string, string>;
@@ -178,16 +189,21 @@ const ACTS: Row[] = [
   life("Resume", "suspended", "active"),
   life("Reinstate", "cancelled", "active"),
   life("Mark deleted", "cancelled", "deleted", { danger: true, typed: "kite" }),
-  { act: "Purge", screen: head({ status: "deleted" }), opener: "Purge data", confirm: "Purge", typed: "kite", danger: true, path: "/api/operator/purge", body: { org_slug: "kite", confirm: "kite" } },
+  { act: "Purge", screen: head({ status: "deleted" }), opener: "Purge data", fields: { Reason: " asked by mail " }, confirm: "Purge", typed: "kite", danger: true, path: "/api/operator/purge", body: { org_slug: "kite", confirm: "kite", reason: "asked by mail" } },
   { act: "Change the seats", screen: () => h(SeatCount, { slug: "kite", seats: [seat(2)], plans: [{ slug: "core", label: "Core", offSale: false }], plansError: null }), opener: "Change the seats", fields: { Seats: "12", Reason: "growth" }, confirm: "Save", path: "/api/operator/seats/count", body: { org_slug: "kite", plan_slug: "core", seats: 12, reason: "growth" } },
   { act: "New API key", screen: keys, opener: "New API key", fields: { Label: " box " }, confirm: "Create", path: "/api/operator/keys", body: { org_slug: "kite", label: "box" } },
-  { act: "Revoke a key", screen: keys, opener: `Revoke ${KEY.prefix}`, confirm: "Revoke", danger: true, path: "/api/operator/keys/revoke", body: { org_slug: "kite", prefix: KEY.prefix } },
+  { act: "Revoke a key", screen: keys, opener: `Revoke ${KEY.prefix}`, fields: { Reason: " leaked " }, confirm: "Revoke", danger: true, path: "/api/operator/keys/revoke", body: { org_slug: "kite", prefix: KEY.prefix, reason: "leaked" } },
+  { act: "Revoke a key, with no reason", screen: keys, opener: `Revoke ${KEY.prefix}`, fields: { Reason: "  " }, confirm: "Revoke", danger: true, path: "/api/operator/keys/revoke", body: { org_slug: "kite", prefix: KEY.prefix } },
+  { act: "Change a role", screen: staff, opener: "Change role, sam@example.com", fields: { Role: "editor", Reason: " new job " }, confirm: "Save", path: "/api/operator/operators/7", body: { role: "editor", reason: "new job" } },
+  { act: "Change a role, with no reason", screen: staff, opener: "Change role, sam@example.com", fields: { Role: "editor" }, confirm: "Save", path: "/api/operator/operators/7", body: { role: "editor" } },
+  { act: "Deactivate", screen: staff, opener: "Deactivate, sam@example.com", fields: { Reason: " left " }, confirm: "Deactivate", danger: true, path: "/api/operator/operators/7", body: { status: "deactivated", reason: "left" } },
+  { act: "Deactivate, with no reason", screen: staff, opener: "Deactivate, sam@example.com", confirm: "Deactivate", danger: true, path: "/api/operator/operators/7", body: { status: "deactivated" } },
   member("Give a seat", "dev", { confirm: "Give", path: "/api/operator/seats", body: { org_slug: "kite", plan_slug: "core", email: "dev@kite.example" } }),
   member("Release seat", "ana", { confirm: "Release", danger: true, path: "/api/operator/seats/release", body: { org_slug: "kite", plan_slug: "core", email: "ana@kite.example" } }),
   { act: "Release a seat by email", screen: people(), opener: "Release a seat by email", fields: { Email: "ghost@kite.example" }, confirm: "Release", danger: true, path: "/api/operator/seats/release", body: { org_slug: "kite", plan_slug: "core", email: "ghost@kite.example" } },
-  member("Remove", "ana", { danger: true }),
-  member("Revoke invite", "ivy", { danger: true }),
-  member("Delete for good", "ana", { confirm: "Delete", danger: true, typed: "ana@kite.example", body: { org_slug: "kite", email: "ana@kite.example", mode: "purge", confirm: "ana@kite.example" } }),
+  member("Remove", "ana", { via: ["ana@kite.example"], danger: true }),
+  member("Revoke invite", "ivy", { via: ["ivy@kite.example"], danger: true }),
+  member("Delete for good", "ana", { via: ["ana@kite.example"], confirm: "Delete", danger: true, typed: "ana@kite.example", body: { org_slug: "kite", email: "ana@kite.example", mode: "purge", confirm: "ana@kite.example" } }),
   member("Cancel the tier change", "bo", { screen: tiered, confirm: "Cancel change", path: "/api/operator/seats/tier/cancel", body: { org_slug: "kite", member_email: "bo@kite.example" } }),
   member("Make owner", "ana", { brand: "aroh", path: "/api/operator/members/make-owner", body: { org_slug: "kite", email: "ana@kite.example", confirm: "ana@kite.example" } }),
   { act: "Add a person", screen: people(), opener: "Add a person", brand: "aroh", fields: { Email: "new@kite.example" }, confirm: "Add", path: "/api/operator/seats", body: { org_slug: "kite", plan_slug: "core", email: "new@kite.example" } },
@@ -197,6 +213,7 @@ const ACTS: Row[] = [
 async function ready(r: Row): Promise<Screen> {
   if (r.brand) vi.stubEnv("NEXT_PUBLIC_BRAND", r.brand);
   const p = open(r.screen);
+  for (const v of r.via ?? []) await p.press(v);
   await p.press(r.opener);
   for (const [k, v] of Object.entries(r.fields ?? {})) await p.fill(k, v);
   return p;
@@ -237,6 +254,7 @@ describe("every act of §5", () => {
 
   it("🔴 the only owner goes with a new billing owner only", async () => {
     const p = open(people());
+    await p.press("zed@kite.example");
     await p.press("Remove, zed@kite.example");
     expect(p.button("Remove").props.disabled).toBe(true);
     await p.fill("New billing owner", "ana@kite.example");
@@ -260,16 +278,97 @@ describe("every act of §5", () => {
     says("/api/operator/lifecycle", [403, { detail: "Only an admin can suspend." }]);
     const p = open(head());
     await p.press("Suspend");
+    await p.fill("Reason", "late");
     await p.confirm("Suspend");
     expect(p.text()).toContain("Only an admin can suspend.");
     expect(p.dialog()).toBeDefined();
     expect(router.refresh).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Suspend", "active", ""], ["Cancel account", "active", ""], ["Resume", "suspended", ""], ["Mark deleted", "cancelled", "kite"],
+  ] as const)("🔴 %s waits for a reason", async (act, status, typed) => {
+    const p = open(head({ status }));
+    await p.press(act);
+    if (typed) await p.fill(`Type ${typed}`, typed);
+    for (const blank of ["", "   "]) {
+      await p.fill("Reason", blank);
+      expect(p.button(act).props.disabled).toBe(true);
+      expect(p.text()).toContain("Say why");
+      await p.confirm(act);
+    }
+    expect(sent).toEqual([]);
+    await p.fill("Reason", "late");
+    expect(p.button(act).props.disabled).toBe(false);
+  });
+
+  it("a person who was just made an owner is one in the drawer too", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    says("/api/operator/seats/summary", [500, {}]);
+    const p = open(people());
+    await p.press("Make owner, ana@kite.example");
+    await p.confirm("Make owner");
+    await p.press("ana@kite.example");
+    expect(words(p.dialog()!.kids)).toContain("RoleOwner");
+  });
   it("offers no owner act and no seat for a new address on Metorite", () => {
     const p = open(people());
     expect(p.has(/Make owner|Add a person/)).toBe(false);
   });
+});
+
+const STATES = ["trial", "active", "past_due", "suspended", "cancelled", "deleted"];
+const TAKES_AWAY = /suspend|cancel account|delete|purge|remove|revoke/i;
+
+describe("🔴 an act that takes something away is hard to reach (task 7049)", () => {
+  it.each(STATES)("the head of a %s customer holds none", (status) => {
+    const p = open(() => top({ status }));
+    expect(p.has("Credits")).toBe(true);
+    expect(p.has(TAKES_AWAY)).toBe(false);
+  });
+  it.each(STATES)("the danger zone of a %s customer holds them all, and is closed", (status) => {
+    const p = open(() => bottom({ status }));
+    const zone = p.all().filter((d) => d.type === "details");
+    expect(zone).toHaveLength(1);
+    expect(zone[0].props.open).toBeUndefined();
+    expect(flat(zone[0].kids).filter((d) => d.type === "button").map(nameOf)).toEqual(
+      headActs(org({ status })).filter((a) => a.danger).map((a) => a.label),
+    );
+  });
+  it("a row of the people holds none, until the person opens", async () => {
+    const p = open(people());
+    expect(p.has("Release seat, ana@kite.example")).toBe(true);
+    expect(p.has(TAKES_AWAY)).toBe(false);
+    await p.press("ana@kite.example");
+    const zone = p.all().find((d) => d.type === "details")!;
+    expect(zone.props.open).toBeUndefined();
+    expect(flat(zone.kids).filter((d) => d.type === "button").map(nameOf)).toEqual([
+      "Remove, ana@kite.example",
+      "Delete for good, ana@kite.example",
+    ]);
+  });
+  it("a person who is removed can only be deleted", async () => {
+    const p = open(people({ members: [who("gone", [], { status: "removed" })] }));
+    await p.press("gone@kite.example");
+    expect(p.has(/^Remove|^Revoke/)).toBe(false);
+    expect(p.has("Delete for good, gone@kite.example")).toBe(true);
+  });
+});
+
+describe("🔴 a staff role sees only the acts that it may do", () => {
+  it.each([["viewer", false, false], ["editor", true, false], ["admin", true, true], ["nobody", false, false]] as const)(
+    "%s", async (r, remove, purge) => {
+      const p = open(people({}, role(r)));
+      await p.press("ana@kite.example");
+      expect(p.has("Remove, ana@kite.example")).toBe(remove);
+      expect(p.has("Delete for good, ana@kite.example")).toBe(purge);
+      // No empty box for a role with no act.
+      expect(p.all().some((d) => d.type === "details")).toBe(remove || purge);
+      for (const status of STATES) {
+        expect(open(() => bottom({ status }, role(r))).has(TAKES_AWAY), status).toBe(purge);
+      }
+      expect(open(() => top({ status: "suspended" }, role(r))).has("Resume")).toBe(purge);
+    });
 });
 
 describe("the state of the customer", () => {
@@ -334,23 +433,28 @@ describe("the credits", () => {
 
 describe("the purge", () => {
   const PATH = "/api/operator/purge";
-  const purge = async () => {
+  const purge = async (reason = "") => {
     const p = open(head({ status: "deleted" }));
     await p.press("Purge data");
+    await p.fill("Reason", reason);
     await p.fill("Type kite", "kite");
     await p.confirm("Purge");
     return p;
   };
   it("🔴 accepts a missing company only after a second typed name", async () => {
     says(PATH, [409, { detail: "absent", needs_accept_absent: true }], [200, { rows: 12 }]);
-    const p = await purge();
-    expect(sent).toEqual([{ path: PATH, body: { org_slug: "kite", confirm: "kite" } }]);
+    const p = await purge("asked");
+    expect(sent).toEqual([{ path: PATH, body: { org_slug: "kite", confirm: "kite", reason: "asked" } }]);
     expect(p.text()).toContain(ABSENT);
     expect(p.text()).toContain(ERASES);
     expect(p.button("Finish").props.disabled).toBe(true);
     await p.fill("Type kite", "kite");
     await p.confirm("Finish");
-    expect(sent[1]).toEqual({ path: PATH, body: { org_slug: "kite", confirm: "kite", accept_absent: true } });
+    expect(sent[1]).toEqual({ path: PATH, body: { org_slug: "kite", confirm: "kite", reason: "asked", accept_absent: true } });
+  });
+  it("a blank reason sends no field", async () => {
+    await purge("  ");
+    expect(sent).toEqual([{ path: PATH, body: { org_slug: "kite", confirm: "kite" } }]);
   });
   it("any other refusal asks no second question", async () => {
     says(PATH, [409, { detail: "Not cancelled first." }]);

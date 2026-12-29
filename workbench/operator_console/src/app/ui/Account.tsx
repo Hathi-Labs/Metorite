@@ -54,7 +54,7 @@ export default function Account() {
         {showable(who) && (
           <span data-tip={who.actor}>
             {displayName(who.actor)}
-            {who.role && <small>{who.role}</small>}
+            {who.role && <small>{who.role.replace(/_/g, " ")}</small>}
           </span>
         )}
         <Acts end>

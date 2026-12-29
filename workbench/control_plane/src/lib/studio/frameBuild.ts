@@ -99,13 +99,11 @@ export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plug
 
 /**
  * The defines of a build of kit code for the frame: the kit closure, and the kit source of a vendor file
- * (`@cc/ui/maps`, MAPS-1a D3). ⚠️ The empty brand is for `lib/icons.tsx`, which reads the brand when it
- * loads (AROH-10h, task 6080). A frame has no `process`, and it draws Lucide in each brand. Fence:
- * `lib/iconPackFrames.test.ts`. One object, so this file holds one direct brand check (`arohLookFence.test.ts`).
+ * (`@cc/ui/maps`, MAPS-1a D3). A frame has no `process`, so no module of the closure reads the brand.
+ * Fence: `lib/iconPack.test.ts`.
  */
 const KIT_DEFINE: Readonly<Record<string, string>> = Object.freeze({
   "process.env.NODE_ENV": '"production"',
-  "process.env.NEXT_PUBLIC_BRAND": '""',
 });
 
 function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {

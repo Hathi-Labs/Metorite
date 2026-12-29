@@ -17,6 +17,8 @@ export type SeatRow = {
 };
 
 export type OrgRow = {
+  /** Absent from a Console before the "Changed by" stamp. */
+  id?: string;
   slug: string;
   name: string;
   status: string;
@@ -24,6 +26,9 @@ export type OrgRow = {
   provider: string | null;
   trial_ends_at: string | null;
   current_period_end: string | null;
+  /** The money and usage pages count from here (OPC-8). Null or absent: from
+   *  the beginning. */
+  counts_from?: string | null;
   export_until: string | null;
   credit_balance: string;
   mrr_paise: number;
@@ -39,7 +44,11 @@ export type OrgRow = {
   seats: SeatRow[];
 };
 
-export type OrgList = { organizations: OrgRow[] };
+export type OrgList = {
+  organizations: OrgRow[];
+  /** This Console serves the clean start (OPC-8). */
+  clean_start?: boolean;
+};
 /**
  * One member of a customer's organization, from `GET /billing/summary`
  * (D49 · `launch_surface.md` §7 / LS-9).
@@ -342,6 +351,7 @@ export function subscriptionWords(status: string | null): string {
       return "No plan";
     case "active":
       return "Paid";
+    case "trial":
     case "trialing":
       return "Trial";
     case "past_due":
@@ -409,16 +419,20 @@ export function seatsTotals(
   return { assigned, purchased, oversubscribed };
 }
 
-// Whole days from `now` until the ISO timestamp (negative = past). Takes `now`
-// as a parameter so the maths is testable; callers default it. Null/garbage in,
-// null out — never a coerced sentinel date.
+/** The number of the India calendar day that holds an instant. India has one
+ *  offset all year, so a fixed shift is exact. */
+const indiaDay = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
+
+// Calendar days in India from `now` until the ISO timestamp (negative = past).
+// 🔴 `formatDay` shows the India day, so this counts India days too. A count of
+// 24-hour blocks, rounded up, said "in 2 days" beside the date of tomorrow
+// (Ishaan's screenshot, 2026-12-28). Takes `now` as a parameter so the maths is
+// testable. Null/garbage in, null out — never a coerced sentinel date.
 export function daysUntil(iso: string | null, now: Date): number | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
-  // `|| 0` normalises Math.ceil's -0 (a few hours into the past) to +0, so
-  // "today" compares equal under Object.is in callers and tests alike.
-  return Math.ceil((t - now.getTime()) / 86_400_000) || 0;
+  return indiaDay(t) - indiaDay(now.getTime());
 }
 
 // A human trial-expiry hint: "ends in 12 days" / "ends today" / "ended 3 days
@@ -608,6 +622,8 @@ export function formatUsd(value: string | number | null | undefined): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   if (n === 0) return "$0";
+  // One search-index call costs $0.00001. "$0.0000" would say that it is free.
+  if (Math.abs(n) < 0.00005) return n < 0 ? ">-$0.0001" : "<$0.0001";
   const dp = Math.abs(n) >= 0.01 ? 2 : 4;
   const s = n.toLocaleString("en-IN", {
     minimumFractionDigits: dp,

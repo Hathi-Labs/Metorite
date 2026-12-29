@@ -6,7 +6,7 @@ The rules (R7):
    the gateway env. A missing key is off.
 2. ⚠️ Never the landing alone (``signin_and_joining.md`` §4.8). ``infra.sh``
    refuses ``AROH_SIGNIN_LANDING=on`` without ``AROH_SEAT_WAITING=on``.
-3. No box has it on, until Ishaan approves the flip.
+3. Only the Aroh production conf has it on (Ishaan, 2026-12-28, task 6733).
 """
 from __future__ import annotations
 
@@ -64,7 +64,8 @@ def test_the_gateway_env_gets_the_value_and_the_workbench_does_not(
     assert "SEAT_WAITING_ORGS" not in _env_of(out / "workbench" / "control_plane" / ".env.local")
 
 
-def test_infra_always_writes_the_key_and_no_box_has_it_on_yet() -> None:
+def test_infra_always_writes_the_key_and_only_aroh_production_has_it_on() -> None:
     assert 'm="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"' in _read(GCP / "infra.sh")
-    for conf in GCP.glob("*.conf"):
-        assert _env_of(conf).get("AROH_SEAT_WAITING", "off") == "off", conf.name
+    on = {c.name for c in GCP.glob("*.conf") if _env_of(c).get("AROH_SEAT_WAITING", "off") != "off"}
+    assert on == {"gcp.prod.conf"}
+    assert _env_of(GCP / "gcp.prod.conf")["AROH_SEAT_WAITING"] == "on"

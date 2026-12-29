@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { ROLES, ROLE_SAYS, addBlocked, filterStaff, staffRefusal, staffState, type StaffRow } from "./staffList";
+import { ROLES, ROLE_SAYS, addBlocked, capital, filterStaff, roleChoices, staffRefusal, staffState, type StaffRow } from "./staffList";
 import { SRC, code } from "./walk.testkit";
 
 const row = (over: Partial<StaffRow> = {}): StaffRow => ({
@@ -23,6 +23,20 @@ describe("the state of a person", () => {
 describe("each role says what it may do", () => {
   it.each(ROLES)("%s, in at most ten words", (r) => {
     expect(ROLE_SAYS[r].split(" ").length).toBeLessThanOrEqual(10);
+  });
+});
+
+// OPC-ID-9a (D277). The Console holds the role before the picker offers it.
+describe("the role super_admin, before the picker has it", () => {
+  it("is no choice for a new person, or for a person with another role", () => {
+    expect(ROLES).toEqual(["viewer", "editor", "admin"]);
+    for (const held of ROLES) expect(roleChoices(held)).toEqual([...ROLES]);
+  });
+  it("shows for the person who holds it, in words", () => {
+    expect(roleChoices("super_admin")).toEqual([...ROLES, "super_admin"]);
+    expect(capital("super_admin")).toBe("Super admin");
+    expect(ROLE_SAYS.super_admin.split(" ").length).toBeLessThanOrEqual(10);
+    expect(filterStaff([row({ role: "super_admin" }), row()], "super admin")).toHaveLength(1);
   });
 });
 
@@ -62,10 +76,9 @@ describe("the staff page", () => {
   });
   it("🔴 each write sits in a dialog that names the person", () => {
     // The three writes are the `run` of a Dialog, and two of them have a target.
-    expect(src.match(/run: async \(\) => done\(await send\(/g)).toHaveLength(3);
+    expect(src.match(/run: async \(\) =>\s*done\(await send\(/g)).toHaveLength(3);
     expect(src.match(/\bsend\(/g)).toHaveLength(3);
-    expect(src).toContain("target={open.row.email}");
-    expect(src).toContain("target={row.email}");
+    expect(src.match(/target=\{row\.email\}/g)).toHaveLength(2);
   });
   it("names no directory: we hold none", () => {
     expect(src).not.toMatch(/microsoft|entra|directory/i);

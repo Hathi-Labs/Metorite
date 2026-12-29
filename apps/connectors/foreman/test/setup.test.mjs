@@ -9,15 +9,21 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN, WIN } from './helpers.mjs';
+import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { plan } from '../src/screen/desktop.mjs';
 import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
 import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
-import { allowFolder, saveCopy } from '../src/store.mjs';
+import { LINGER } from '../src/service.mjs';
+import { allowFolder, allowedFolders, bindings, commandFolders, saveBindings, saveCopy } from '../src/store.mjs';
+
+import { isOff } from '../src/watch.mjs';
 
 process.env.FOREMAN_TEST = '1';
 const FIRST = `mbt_${'A'.repeat(43)}`;
 const RUNNER = `mbt_${'B'.repeat(43)}`;
+const PROJECT = '11111111-2222-4333-8444-555555555555';
+const ORG_ID = '99999999-2222-4333-8444-555555555555';
 const STRAY = `mbt_${'C'.repeat(43)}`;
 const SOURCE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SYSTEMS = ['linux', 'darwin', 'win32'];
@@ -37,11 +43,13 @@ async function world(platform, body) {
   const base = win ? path.join(local, 'MetoriteForeman') : path.join(home, '.local', 'share', 'metorite-foreman');
   const before = process.env.FOREMAN_HOME;
   process.env.FOREMAN_HOME = state;
-  const m = { kids: [], sys: [], said: [], asked: [], known: false, admin: false, fail: '', answer: '', missing: '', found: null };
+  const m = { kids: [], sys: [], said: [], asked: [], known: false, admin: false, fail: '', answer: '', missing: '', found: null, project: PROJECT, lines: [], shown: [], linger: 'yes', lingerOk: true, folderFails: 0 };
   const o = {
     platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me' },
     find: (n) => (n === m.missing ? null : n === 'foreman' ? m.found : path.join(bin, n)),
     ask: async (q) => { m.asked.push(q); return m.answer; },
+    line: async (q) => { m.shown.push(q); const t = m.lines.length ? m.lines.shift() : ''; if (t instanceof Error) throw t; return t; },
+    cwd: root,
     say: (t) => m.said.push(t),
     stopScreen: async () => { m.sys.push('screen'); return false; },
     run: (cmd, args, opt) => {
@@ -53,12 +61,26 @@ async function world(platform, body) {
         const line = args.slice(1).join(' ');
         m.kids.push({ line, args, env: opt.env });
         if (line === m.fail) return say(1);
-        if (line === 'connect') saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
+        if (line === 'connect --code') {
+          saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box', organizationId: ORG_ID });
+          saveRunner(RUNNER);
+          return say(0, `Connected as a@example.com on box.${m.project ? `\nProject: ${m.project}` : ''}\n`);
+        }
         if (line === 'connect --runner') saveRunner(RUNNER);
+        if (args[1] === 'allow') {
+          if (m.folderFails > 0) { m.folderFails -= 1; return say(1); }
+          const real = allowFolder(args[2], { commands: args.includes('--commands') || (args.includes('--project') && commandFolders().includes(args[2])) });
+          if (args.includes('--project')) saveBindings([...bindings().filter((b) => b.folder !== real), { folder: real, projectId: args[4], label: args[6], organizationId: ORG_ID }]);
+        }
         return say(0, `${line} first\n${line} second\n`);
       }
       if (/powershell/.test(cmd)) return say(0, m.admin ? 'True' : 'False');
       const a = args.join(' ');
+      if (/loginctl$/.test(cmd)) {
+        m.sys.push(a);
+        if (a.includes('show-user')) return say(0, `Linger=${m.linger}\n`);
+        return say(m.lingerOk ? 0 : 1);
+      }
       m.sys.push(a);
       if (/enable |bootstrap|Create/.test(a) && !a.includes('is-')) m.known = true;
       if (/disable|bootout|Delete/.test(a)) m.known = false;
@@ -82,17 +104,17 @@ function program(root) {
 }
 const lines = (m) => m.kids.map((k) => k.line);
 
-each('A3 A5 install places the program, signs in twice, sets up the service and says the one step that is left', async (p, { root, home, base, m, o }) => {
+each('A3 A5 install places the program, signs in with one code, sets up the service and says the one step that is left', async (p, { root, home, base, m, o }) => {
   const from = program(root);
   const r = await install({ ...o, from });
   assert.deepEqual(files(r.app), files(from));
   assert.equal(r.app, path.join(base, 'app'));
-  assert.deepEqual(lines(m), ['connect', 'connect --runner', 'service install']);
+  assert.deepEqual(lines(m), ['connect --code', 'service install']);
   assert.deepEqual(m.asked, [], 'a new machine gets no question of the installer');
   const said = m.said.join('\n');
-  assert.match(said, /One step is left: choose a folder where agents may work\. Run:\n {2}.*foreman.* allow "<folder>" --project <project id> --label "<short name>"/);
+  assert.match(said, /One step is left: choose a folder where agents may work\. Run:\n {2}.*foreman.* allow "<folder>" --project 11111111-2222-4333-8444-555555555555 --label "<short name>"/);
   assert.match(said, /To remove Foreman later, run: .*foreman.* uninstall$/);
-  assert.ok(said.includes('connect first') && !said.includes('connect second'), 'one line of each sign-in');
+  assert.ok(said.includes('Connected as a@example.com on box.') && !said.includes('Project: '), 'one line of the sign-in');
   assert.ok(said.includes('service install second'), 'all lines of the service, such as the one about a logout');
   const all = JSON.stringify([said, m.kids]) + files(home).filter((f) => !/connection.*\.json$/.test(f)).map((f) => fs.readFileSync(path.join(home, f), 'utf8')).join('');
   for (const t of [FIRST, RUNNER, STRAY]) assert.ok(!all.includes(t), 'no token in an argument, an environment, an output or a file of the installer');
@@ -120,7 +142,7 @@ each('A5 the text says foreman only when a terminal finds this one', async (p, {
 });
 
 test('the command on Linux and macOS runs the program with its arguments', { skip }, () => world('linux', async ({ root, home, state, o }) => {
-  await install({ ...o, run: (cmd, args, x) => o.run('/opt/n ode/node', args, x), node: process.execPath, from: program(root) });
+  await install({ ...o, run: (cmd, args, x) => o.run(cmd === process.execPath ? '/opt/n ode/node' : cmd, args, x), node: process.execPath, from: program(root) });
   const r = spawnSync(path.join(home, '.local', 'bin', 'foreman'), ['allow', '--list', '--json'], { env: { PATH: '/nowhere', HOME: home, FOREMAN_HOME: state }, encoding: 'utf8', timeout: 30000 });
   assert.deepEqual(JSON.parse(r.stdout), { allowed: [], commands: [] }, r.stderr);
 }));
@@ -201,9 +223,9 @@ test('a second install renews the program, keeps the sign-in when the person say
   assert.deepEqual(files(path.join(base, 'app')), files(from), 'no file of the old program stays');
   assert.deepEqual(['allowed.json', 'connection.json', 'connection-runner.json'].map((f) => fs.readFileSync(path.join(state, f), 'utf8')), kept);
   assert.deepEqual(await go('Y'), ['service uninstall', 'service install']);
-  assert.deepEqual(await go('n'), ['connect', 'connect --runner', 'service uninstall', 'service install']);
+  assert.deepEqual(await go('n'), ['connect --code', 'service uninstall', 'service install']);
   // A person can paste the new token at that question. It is not used and not printed, and the real prompts come.
-  assert.deepEqual(await go(STRAY), ['connect', 'connect --runner', 'service uninstall', 'service install']);
+  assert.deepEqual(await go(STRAY), ['connect --code', 'service uninstall', 'service install']);
   assert.ok(!JSON.stringify([m.said, m.kids]).includes(STRAY));
   fs.rmSync(path.join(state, 'connection-runner.json'));
   assert.deepEqual(await go(''), ['connect --runner', 'service uninstall', 'service install']);
@@ -211,7 +233,7 @@ test('a second install renews the program, keeps the sign-in when the person say
 
 test('a step that fails stops the install with one sentence, and the next run goes on', { skip }, () => world('linux', async ({ root, m, o }) => {
   const from = program(root);
-  for (const step of ['connect', 'connect --runner', 'service install']) {
+  for (const step of ['connect --code', 'service install']) {
     m.fail = step; m.kids.length = 0; m.said.length = 0;
     await assert.rejects(install({ ...o, from }), /The installation is not complete\..*run the install command again/);
     assert.equal(lines(m).at(-1), step, 'nothing after it');
@@ -219,6 +241,158 @@ test('a step that fails stops the install with one sentence, and the next run go
   }
   m.fail = '';
   await install({ ...o, from });
+}));
+
+const allows = (m) => m.kids.filter((k) => k.args[1] === 'allow').map((k) => k.args.slice(2));
+
+each('F2 the installer asks the folder and the command right, and binds the folder to the project of the code', async (p, { root, home, m, o }) => {
+  const from = program(root);
+  const work = path.join(home, 'my app');
+  fs.mkdirSync(work);
+  m.lines = p === 'linux' ? ['~/my app', ''] : [`"${work}"`, 'n'];
+  await install({ ...o, from });
+  assert.deepEqual(allows(m), [[work, '--project', PROJECT, '--label', 'my app']], 'files only, unless the person says yes');
+  assert.match(m.shown.at(-2), /^Which folder may agents work in\?/);
+  assert.match(m.shown.at(-1), /If not, they can only edit files\..*Enter for no/);
+  assert.match(m.said.at(-1), /agents can start on this machine/);
+  assert.doesNotMatch(m.said.at(-1), /One step is left/);
+
+  // "yes" gives commands, and a later "no" takes them away.
+  m.kids.length = 0; m.answer = 'n'; m.lines = ['ho me/my app', 'YES'];
+  await install({ ...o, from });
+  assert.deepEqual(allows(m), [[work, '--project', PROJECT, '--label', 'my app', '--commands']]);
+  assert.deepEqual(commandFolders(), [work]);
+  m.kids.length = 0; m.lines = [work, 'nope'];
+  await install({ ...o, from });
+  assert.deepEqual(allows(m), [[work], [work, '--project', PROJECT, '--label', 'my app']]);
+  assert.deepEqual([allowedFolders(), commandFolders()], [[work], []]);
+
+  // A second folder with the same name gets a free name.
+  const twin = path.join(root, 'other', 'my app');
+  fs.mkdirSync(twin, { recursive: true });
+  m.kids.length = 0; m.lines = [twin, ''];
+  await install({ ...o, from });
+  assert.equal(allows(m)[0].at(-1), 'my app 2');
+
+  // A renewal that keeps the sign-in asks no folder, and it does not say that a step is left.
+  m.kids.length = 0; m.shown.length = 0; m.answer = '';
+  await install({ ...o, from });
+  assert.deepEqual([allows(m), m.shown], [[], []]);
+  assert.doesNotMatch(m.said.at(-1), /One step is left/);
+});
+
+test('F2 a service that fails keeps the folder and the project, and the next run ends ready', { skip }, () => world('linux', async ({ root, m, o }) => {
+  const from = program(root);
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  m.fail = 'service install'; m.lines = [work, ''];
+  await assert.rejects(install({ ...o, from }), /The installation is not complete/);
+  assert.deepEqual(lines(m).map((l) => l.split(' ')[0]), ['connect', 'allow', 'service'], 'the folder comes before the service, so its PATH leaves the folder out');
+  m.fail = ''; m.shown.length = 0;
+  await install({ ...o, from });
+  assert.deepEqual(m.shown, []);
+  assert.match(m.said.at(-1), /agents can start on this machine/);
+  // A new code for another project has no folder yet. The binding of the first one does not count.
+  m.answer = 'n'; m.project = PROJECT.replace('1111', '2222'); m.lines = [''];
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /One step is left/);
+}));
+
+test('F2 a folder keeps its short name, and a drag into a Mac terminal works', { skip }, () => world('darwin', async ({ root, m, o }) => {
+  const from = program(root);
+  const work = path.join(root, 'my app');
+  fs.mkdirSync(work);
+  m.lines = [work.replace(' ', '\\ '), ''];
+  await install({ ...o, from });
+  assert.equal(allows(m)[0][0], work);
+  saveBindings(bindings().map((b) => ({ ...b, label: 'site' })));
+  m.kids.length = 0; m.answer = 'n'; m.lines = [work, ''];
+  await install({ ...o, from });
+  assert.equal(allows(m)[0].at(-1), 'site');
+}));
+
+test('F2 a folder that is refused comes back as a question, three times at most', { skip }, () => world('linux', async ({ root, home, m, o }) => {
+  const from = program(root);
+  m.folderFails = 1; m.lines = ['nowhere', '', home, ''];
+  fs.mkdirSync(path.join(home, 'x'));
+  m.lines[2] = path.join(home, 'x');
+  await install({ ...o, from });
+  assert.equal(allows(m).length, 2);
+  assert.match(m.said.at(-1), /agents can start on this machine/);
+  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; saveBindings([]); m.folderFails = 9; m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
+  await install({ ...o, from });
+  assert.equal(allows(m).length, 3);
+  assert.match(m.said.at(-1), /One step is left/);
+  // The terminal closes at the question: the install stays complete.
+  m.kids.length = 0; m.lines = [null];
+  await install({ ...o, from });
+  assert.deepEqual(allows(m), []);
+}));
+
+test('F2 Ctrl+C at a question stops the install before the service', { skip }, () => world('linux', async ({ root, m, o }) => {
+  const from = program(root);
+  for (const at of [[new Stopped()], [root, new Stopped()]]) {
+    m.kids.length = 0; m.answer = 'n'; m.lines = at;
+    await assert.rejects(install({ ...o, from }), /^Error: You stopped the installation before its end\. To finish it, run the install command again, type n, and paste the same code again\.$/);
+    assert.ok(!lines(m).some((l) => l.startsWith('allow') || l === 'service install'));
+  }
+}));
+
+test('F2 the last text is true for another organization, an older sign-in and a watch that is off', { skip }, () => world('linux', async ({ root, state, m, o }) => {
+  const from = program(root);
+  const [work, twin] = ['work', 'twin'].map((n) => { const d = path.join(root, n); fs.mkdirSync(d); return allowFolder(d); });
+  const other = ORG_ID.replace('9999', '8888');
+  // The label of another organization can be a label of this one too, so it is not kept.
+  saveBindings([{ folder: work, projectId: PROJECT, label: 'app', organizationId: other }, { folder: twin, projectId: PROJECT, label: 'app', organizationId: ORG_ID }]);
+  m.lines = [work, ''];
+  await install({ ...o, from });
+  assert.equal(allows(m)[0].at(-1), 'work');
+  // A binding of another organization alone is not ready.
+  saveBindings([{ folder: work, projectId: PROJECT, label: 'app', organizationId: other }]);
+  m.answer = '';
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /One step is left/);
+  // An older sign-in names no organization.
+  saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /agents can start on this machine/);
+  fs.mkdirSync(path.join(state, 'watch'), { recursive: true });
+  fs.writeFileSync(path.join(state, 'watch', 'off'), '');
+  assert.ok(isOff());
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /starts no agent, because watching is off\. To turn it on, run: .*foreman.* watch --on\n/);
+  assert.doesNotMatch(m.said.at(-1), /agents can start/);
+}));
+
+test('F2 a code at the folder question goes into no argument and no output', { skip }, () => world('linux', async ({ root, m, o }) => {
+  m.lines = [`${STRAY}.${RUNNER}.${PROJECT}`, 'y'];
+  await install({ ...o, from: program(root) });
+  assert.deepEqual(allows(m), []);
+  const all = JSON.stringify([m.said, m.kids, m.sys]);
+  for (const t of [STRAY, RUNNER]) assert.ok(!all.includes(t));
+  assert.match(m.said.join('\n'), /Revoke this machine in Metorite/);
+}));
+
+test('F2 two tokens of an older dialog give no project, so the text says where the id is', { skip }, () => world('linux', async ({ root, m, o }) => {
+  m.project = null;
+  await install({ ...o, from: program(root) });
+  assert.deepEqual(m.shown, []);
+  assert.match(m.said.at(-1), /One step is left.*\n.*--project <project id>.*\nThe project id is the long id/);
+}));
+
+test('F3 on Linux the installer offers to keep agents after a logout, for this person alone', { skip }, () => world('linux', async ({ root, m, o }) => {
+  const from = program(root);
+  const uid = String(o.uid);
+  m.project = null; // no folder question here
+  const go = async (answer, x = {}) => { m.sys.length = 0; m.shown.length = 0; m.said.length = 0; m.answer = ''; m.linger = 'no'; m.lingerOk = true; Object.assign(m, x); m.lines = [answer]; await install({ ...o, env: { ...o.env, USER: 'ana' }, from }); return { on: m.sys.includes(`--no-ask-password enable-linger ${uid}`), said: m.said.join('\n') }; };
+  assert.ok(m.sys.length === 0);
+  assert.equal((await go('')).on, true);
+  assert.match(m.shown[0], /^When you log out, Linux ends the agents\./);
+  assert.match((await go('y')).said, /Agents now keep running after you log out\./);
+  for (const no of ['n', 'x', null, new Stopped()]) { const r = await go(no); assert.equal(r.on, false); assert.ok(r.said.includes(LINGER)); }
+  assert.match((await go('', { lingerOk: false })).said, /Ask an administrator to run: loginctl enable-linger ana$/m);
+  await go('', { linger: 'yes' });
+  assert.deepEqual(m.shown, [], 'it is on already');
 }));
 
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
