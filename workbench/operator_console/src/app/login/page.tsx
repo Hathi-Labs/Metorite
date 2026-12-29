@@ -1,3 +1,5 @@
+import { cookies } from "next/headers";
+
 import {
   IDENTITY_FLAG,
   passphraseFallbackEnabled,
@@ -8,10 +10,14 @@ import {
 import { directorySigninEnabled, emailCodeConfig } from "@/lib/otp";
 import { START_PATH, googleConfig, tokenSource } from "@/lib/googleSignin";
 import { signInPlace } from "@/lib/brand";
+import { passkeyMissing, passkeyWord, setupTicket } from "@/lib/passkeySignin";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
+import CodeIn from "./CodeIn";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
+import PasskeyIn from "./PasskeyIn";
+import PasskeySetup from "./PasskeySetup";
 import SignIn from "./SignIn";
 import s from "./login.module.css";
 
@@ -48,12 +54,49 @@ function authorizeUrl(origin: string, provider: string): string | null {
   );
 }
 
+/** The page with `OPERATOR_PASSKEY_SIGNIN` on (OPC-PK-2b): a passkey, or a code
+ *  and then a passkey. With a wrong word it says so, and it never goes back to
+ *  the old sign-in by itself. */
+async function PasskeyLogin({ error, code }: { error?: string; code: boolean }) {
+  const missing = passkeyMissing();
+  const setup = missing.length === 0 && setupTicket(await cookies()) !== null;
+  // The emergency way in (R-7). On a box with no staff sessions it is the one door.
+  const passphrase = !setup && (!usesSessions() || passphraseFallbackEnabled());
+  return (
+    <SignIn title={setup ? "One more step" : undefined}>
+      {error && <Notice tone="danger">{error}</Notice>}
+      {missing.length > 0 && (
+        <Notice>
+          Sign-in is not configured on this deployment. Check{" "}
+          {missing.map((name, i) => (
+            <span key={name}>
+              {i > 0 && ", "}
+              <code>{name}</code>
+            </span>
+          ))}
+          .
+        </Notice>
+      )}
+      {missing.length === 0 && (setup ? <PasskeySetup /> : code ? <CodeIn /> : <PasskeyIn />)}
+      {passphrase && (
+        <>
+          {missing.length === 0 && <div className={s["or-rule"]}>or</div>}
+          <InterimForm main={missing.length > 0} focus={false} />
+          <p className={s.note}>For an emergency only. Each use raises an alarm.</p>
+        </>
+      )}
+      <p className={s.note}>Staff only. An admin adds you. Customers use {signInPlace()}.</p>
+    </SignIn>
+  );
+}
+
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ origin?: string; error?: string }>;
+  searchParams: Promise<{ origin?: string; error?: string; use?: string }>;
 }) {
   const params = await searchParams;
+  if (passkeyWord() !== "off") return PasskeyLogin({ error: params.error, code: params.use === "code" });
 
   if (!usesSessions()) {
     return (

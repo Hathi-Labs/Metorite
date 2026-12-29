@@ -34,7 +34,11 @@ const API_ROOT = join(process.cwd(), "src", "app", "api", "operator");
 //: a PKCE verifier. `callback` mints a session only when the Console accepts
 //: Google's signed ID token. Both answer 404 unless `OPERATOR_TOKEN_SOURCE` is
 //: `google` (`google/google.test.ts`).
-const UNGATED = new Set(["session", "google"]);
+//:
+//: `signin` — OPC-PK-2b (task 7081), the door with a code and a passkey. Its six
+//: routes answer 404 while `OPERATOR_PASSKEY_SIGNIN` is off, and only an answer
+//: of the Console writes a session (`passkeySignin.test.ts`).
+const UNGATED = new Set(["session", "google", "signin"]);
 
 //: Anything that reaches `gate()`. `proxyToConsole` and `gateStaff` both call
 //: it, so naming it alone would miss the routes that use the wrappers.
