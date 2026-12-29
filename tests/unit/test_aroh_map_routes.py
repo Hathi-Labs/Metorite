@@ -262,6 +262,12 @@ def test_infra_secrets_reports_the_key_and_never_makes_it(tmp_path: Path, there:
     assert "secrets create" not in argv and "versions add" not in argv and "iam" not in argv
 
 
+def test_the_key_check_does_not_follow_the_locale_of_the_machine() -> None:
+    """In en_US, the range a-z takes an accented letter. CI has no such locale, so
+    this reads the code: the check runs under LC_ALL=C."""
+    assert 'if ( LC_ALL=C; [[ "$maps_key" =~ ^[A-Za-z0-9._+/=-]+$ ]] ); then' in _read(GCP / "render_env.sh")
+
+
 def test_no_script_gives_a_role_on_a_secret() -> None:
     """A person gives the role. The runbook holds the command, and no script does."""
     for path in GCP.glob("*.sh"):
@@ -280,6 +286,6 @@ def test_the_runbook_puts_the_privacy_line_and_the_live_route_before_the_key() -
     # `read` stands alone in its block: a paste of two lines without bracketed
     # paste (bash 3.2 of macOS) gives the next line to `read`, and the key to the prompt.
     blocks = [[ln.strip() for ln in b.strip().splitlines()] for b in re.findall(r"```bash\n(.*?)```", part, re.S)]
-    assert [b for b in blocks if any("read -rs" in ln for ln in b)] == [["IFS= read -rs ORS_KEY; echo"]]
-    assert "read -rs ORS_KEY" in part and "unset ORS_KEY" in part and "--data-file=-" in part
+    assert [b for b in blocks if any("read -rs" in ln for ln in b)] == [["IFS= read -rsp 'Paste the key: ' ORS_KEY; echo"]]
+    assert "unset ORS_KEY" in part and "--data-file=-" in part
     assert "# For a person: the Google admin" in part

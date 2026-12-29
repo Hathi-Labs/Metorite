@@ -724,6 +724,12 @@ gateway asks openrouteservice for it. HeiGIT runs that service. Ishaan, 2026-12-
 | Readable, with a good value | the key | `*`, every org |
 | Missing, refused, empty, or with a character that is not allowed | blank | blank, no org |
 
+**The key opens three places at the same render:**
+
+- the map screens of Studio apps
+- the chat, with the tool `map_route`
+- the kit for apps that a person builds outside Aroh
+
 A bad or missing key never stops a deploy. The render prints one line that names
 the secret and never the value. A good value holds only `A-Z a-z 0-9 . _ - + / =`.
 
@@ -742,7 +748,7 @@ turns the routes on for every org by itself. Nobody gets a second question.
 
 1. **Ishaan:** publish the line in the Aroh privacy notice that names
    openrouteservice (HeiGIT) as a processor of map points. The line also says
-   that HeiGIT keeps the points with two decimals, about 1 km, and that its
+   that HeiGIT keeps the points with two decimals, about 1 km. It says that the
    servers are in the EU. Check both on the page of HeiGIT first. Then open the
    public page of Aroh, and read the line there.
 2. **Ishaan:** make an account at openrouteservice, and make a key in it. Use a
@@ -755,11 +761,12 @@ turns the routes on for every org by itself. Nobody gets a second question.
    `read`, and the key then lands on the screen and in the history.
 
    ```bash
-   IFS= read -rs ORS_KEY; echo
+   IFS= read -rsp 'Paste the key: ' ORS_KEY; echo
    ```
 
-   Now paste the key, and press Enter. The screen shows nothing. Then run the
-   test:
+   The line must end with `Paste the key: `. If you see the normal prompt of the
+   shell, do not paste the key. Run the line again. Now paste the key, and press
+   Enter. The screen shows nothing. Then run the test:
 
    ```bash
    MAPS_ORS_API_KEY="$ORS_KEY" uv run python tests/live/live_maps_route.py
@@ -808,7 +815,7 @@ gcloud secrets add-iam-policy-binding aroh-test-maps-ors-api-key --project=metor
 3. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags` must show
    `MAPS_ROUTE_ORGS all` and `MAPS_ORGS all`.
 4. Sign in to the app, open a map screen that asks for a route, and read the
-   distance.
+   distance. Then ask the chat for a road route between two places.
 
 ### What the plan limits mean
 
@@ -819,13 +826,29 @@ day and 40 a minute (STU-MAPS MAPS-2 D2, read on 2026-12-13).
   orgs together. It counts in memory, so a restart or a release starts at 0
   again. Then only the refusal of openrouteservice holds the plan. Past the day count, each member reads "Road routes are used up
   for today. Try again tomorrow."
-- One org may use 400 lookups a day, and one member 20 a minute. So five busy orgs
-  can use the whole day.
+- One org may use 400 lookups a day, and one member 20 a minute. ⚠️ These caps do
+  not keep a share for each customer. A few busy orgs can use the day of all.
+  Task 7247 repairs that. Read it before step 4 of
+  "Turn the routes on", and choose the plan with it.
+- When the service refuses for the plan, each member reads "not available right
+  now" until the next UTC midnight.
 - The same route again within 24 hours in the same org comes from the cache. It
   spends nothing.
 - More than that needs another plan, or our own router (MAPS-6).
 
+### Change the key
+
+Add the new version (step 4 with no `create`), and release a NEW commit. Delete the
+old key at openrouteservice only after that release works. Do not roll back across
+the change: the older folder holds the old key, and each route then fails.
+
 ### Turn the routes off
+
+**Fast, right after the first release with the key:** run `infra.sh rollback` ONCE.
+The folder from before has no key, and there is no outage. Do step 1 below at once
+too, because the next boot or release turns the routes on again.
+
+**At any other time:**
 
 1. **Ishaan:** disable each enabled version, or delete the secret:
 

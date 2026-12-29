@@ -2043,7 +2043,7 @@ reload applies a change. A place comes from the table of the gateway, and
 nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`). One
 flip opens the chat and the screens, so the owner preview shows both.
 
-`MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
+`MAPS_ROUTE_ORGS` turns on the road route of a Studio screen, and the chat tool `map_route` (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST
 /maps/route` answers. The shell read says `studio_maps_route: true` when
 `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` hold the org too. `*` lists every org,
