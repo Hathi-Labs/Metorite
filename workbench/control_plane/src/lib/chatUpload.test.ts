@@ -199,6 +199,17 @@ describe("parseUploadNote (IMG-1)", () => {
     expect(parseUploadNote(text)).toEqual({ words: "Add this task.\n\nUse the shot.", files: one });
   });
 
+  it("reads the note that the WhatsApp bot writes (FILES-5a)", () => {
+    // `test_wac_files.py` fails when the bot writes another text for this name:
+    // Q3 `plan`<U+2028><U+202E>«final».pdf
+    const turn =
+      "Read it\n\n📎 Uploaded 1 file(s): Q3 _plan____final_.pdf\n\nPaths: `inputs/chat-1/Q3 _plan____final_.pdf`\n\nRead them with read_attachment.";
+    expect(parseUploadNote(turn)).toEqual({
+      words: "Read it",
+      files: [{ name: "Q3 _plan____final_.pdf", path: "inputs/chat-1/Q3 _plan____final_.pdf" }],
+    });
+  });
+
   it("leaves a changed or partial note as text", () => {
     const note = uploadNote(three);
     expect(parseUploadNote(note.replace("3 file(s)", "2 file(s)"))).toBeNull();

@@ -3376,7 +3376,8 @@ class FlagRegistry(BaseSettings):
     # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
     # Console before they spend on speech-to-text. `*` lists every org. Empty,
     # the default, asks nothing. On, a recording needs a clear yes, and the
-    # browser captions stop only on a clear "closed". Reader:
+    # live captions of the browser and of the meeting bot stop only on a clear
+    # "closed". Reader:
     # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
@@ -4168,6 +4169,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agent_map_wait_share_r8.py.
     wait_share_orgs: str = ""
 
+    # ── What waits on you, in the chat (WS-AP AP-10b, task 2227) ────────────
+    #
+    # `waiting_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `waiting`, or `*` for each one. The view reads `GET /shell/waiting` as
+    # the member and writes nothing. It also needs `home_tools_orgs`, and the
+    # route needs `waiting_orgs`. Empty means off. The one reader is
+    # `acb_skills.home_tools.waiting_view_on`, and it fails closed. A SIGHUP
+    # applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    waiting_chat_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4192,6 +4205,22 @@ class FlagRegistry(BaseSettings):
     whatsapp_assistant_orgs: str = ""
 
     whatsapp_assistant_writes_orgs: str = ""
+
+    # ── WhatsApp: a photo or a document from a member (FILES-5a, task 6803,
+    # whatsapp_assistant_channel.md §20.2) ──
+    #
+    # WHATSAPP_BOT_FILES_ORGS: a comma list of organization ids, or `*`. Empty
+    # is off, the default. On, a linked member of the org sends a photo or a
+    # document to the bot number, the gateway keeps it in the folder of that
+    # chat, and the run gets `read_attachment` and `analyze_image`. Off, the
+    # member gets one plain line and nothing is stored. It needs the org on
+    # WHATSAPP_ASSISTANT_ORGS, and WHATSAPP_ASSISTANT_NATIVE_UI. The one reader
+    # is `gateway.routes.whatsapp_channel.flags.files_enabled`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is owner-only, and
+    # only the owner flips it: it stores the files of real people and sends
+    # them to a model (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    whatsapp_bot_files_orgs: str = ""
 
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
     #
@@ -4438,8 +4467,10 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     triage_verdict_orgs
     usage_presence_orgs
     user_tool_share_orgs
+    waiting_chat_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
+    whatsapp_bot_files_orgs
     whatsapp_bots_orgs
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs

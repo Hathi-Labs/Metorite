@@ -286,8 +286,9 @@ def test_a_cold_flip_of_a_lookup_key_is_refused_by_the_store() -> None:
 
 
 def test_a_new_lookup_waits_for_an_object_with_no_record() -> None:
-    src = ast.unparse(_functions()["_check_formulas_first"])
-    assert "LOOKUP" in src
+    # STU-MCP S2b: the check of a folder reads the same rule, so it is a function of its own.
+    assert "_fresh_computed(old, new)" in ast.unparse(_functions()["_check_formulas_first"])
+    assert "LOOKUP" in ast.unparse(_functions()["_fresh_computed"])
     assert store._computed_key(_rule(_RATE)) != store._computed_key(
         _rule({**_RATE, "valid_from": "lane2"}))
     assert store._computed_key(_rule(_RATE)) == store._computed_key(

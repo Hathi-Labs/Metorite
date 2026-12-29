@@ -12,7 +12,8 @@
 //    edit that did not save, because it builds on the settings state.
 //
 // Pure functions, so the runner (no DOM) tests each rule. SettingsTab wires them.
-import type { AssistantSettings, SignatureRemoved } from "./types";
+import { withSettings } from "./assistantSettings";
+import type { AssistantSettings, AssistantSettingsSave, SignatureRemoved } from "./types";
 
 export type SignatureSave =
   | { ok: true; settings: AssistantSettings }
@@ -36,10 +37,10 @@ export function shownError(error: string | null, uploadOff: boolean): string | n
 export async function saveSignature(
   stored: AssistantSettings,
   signature: string,
-  save: (next: AssistantSettings) => Promise<AssistantSettings>,
+  save: (next: AssistantSettingsSave) => Promise<AssistantSettings>,
 ): Promise<SignatureSave> {
   try {
-    return { ok: true, settings: await save({ ...stored, signature }) };
+    return { ok: true, settings: await save({ ...stored, signature, changed: ["signature"] }) };
   } catch (e) {
     return {
       ok: false,
@@ -49,13 +50,13 @@ export async function saveSignature(
   }
 }
 
-/** The settings that the tab keeps after a signature save: the server's
- *  answer, or the stored settings, unchanged, after a refusal. */
+/** The settings that the tab keeps after a signature save: the signature of
+ *  the server's answer, or the stored settings, unchanged, after a refusal. */
 export function settingsAfterSave(
   stored: AssistantSettings,
   result: SignatureSave,
 ): AssistantSettings {
-  return result.ok ? result.settings : stored;
+  return result.ok ? withSettings(stored, result.settings, ["signature"]) ?? stored : stored;
 }
 
 /** What the dialog shows after a save. */
