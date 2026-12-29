@@ -10,7 +10,7 @@ import LogoMenu, { LOGO_BUSY, LOGO_PENDING_LIMIT_MS, logoAsk } from "./LogoMenu"
 // The bodies that `routes/studio/logo.py` really sends (PR 4187 review P1-1). The gateway test
 // `test_the_credit_words_are_the_words_that_the_menu_test_draws` holds these two sentences equal
 // to CREDITS_TEXT and NO_PICTURE of the route.
-const CREDITS_TEXT = "Your organization is out of AI credits. An admin can add credits in Billing.";
+const CREDITS_TEXT = "Your organization is out of AI credits. Ask an admin of your organization to get more credits.";
 const NO_PICTURE = "The logo could not be made now. Try again in a moment.";
 const routeRefusal = (status: number, code: string, message: string) =>
   (async () => new Response(JSON.stringify({ detail: { code, message } }), { status })) as unknown as typeof fetch;

@@ -906,6 +906,21 @@ def test_a_failed_run_closes_the_handoff_and_logs_a_warning(
     assert fields["error"] == detail and fields["task_id"] == str(project.task.id)
 
 
+def test_a_run_with_no_credits_says_so_on_the_task(monkeypatch, db, project):
+    """Task 7139. "Agent run failed (RoutedRefusal)" told nobody what to do."""
+    from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal
+
+    bind_db(monkeypatch, db, (agent_dispatch,))
+
+    async def run_agent(agent, payload, **kwargs):
+        raise RuntimeError("the run failed") from RoutedRefusal(402, "insufficient_credits")
+
+    _executor(monkeypatch, run_agent)
+    run(_dispatch(_assigned(project.task.id, ["agent:researcher"])))
+    assert db.activities("agent_run")[-1]["body"] == (
+        f"The run stopped. {OUT_OF_CREDITS} Then assign the task again.")
+
+
 def test_the_sink_returns_while_the_run_is_still_running(monkeypatch, db, project):
     """`PUT /tasks/{id}/assignees` awaits this sink. A sink that awaited the
     run held the member's request open for the whole run."""

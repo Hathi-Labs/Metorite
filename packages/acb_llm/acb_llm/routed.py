@@ -80,8 +80,8 @@ _log = get_logger("acb_llm.routed")
 #: The WhatsApp bot (``bot_run.REPLY_CREDITS``) and ``analyze_image``
 #: (WS-VOX VOX-3) send it as it is. Fence: ``tests/unit/test_wac_bot_run.py``.
 OUT_OF_CREDITS = (
-    "Your organization is out of AI credits. An admin can add credits in "
-    "Settings, Billing."
+    "Your organization is out of AI credits. Ask an admin of your organization "
+    "to get more credits."
 )
 
 #: The OPTIONAL fields `customer_console.main.CompletionRequest` accepts.

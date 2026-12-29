@@ -85,7 +85,10 @@ SAVED_TEXT = "Made the app logo."
 NO_PICTURE = "The logo could not be made now. Try again in a moment."
 #: The words of a 402 of the Console (PR 4187 review P1-1). The Console's own
 #: detail is a dict or the text of a binding, and the member never sees it.
-CREDITS_TEXT = "Your organization is out of AI credits. An admin can add credits in Billing."
+CREDITS_TEXT = (
+    "Your organization is out of AI credits. Ask an admin of your organization "
+    "to get more credits."
+)
 #: The most generates of one member in one org in 24 h (PR 4187 review P2-2).
 #: Each one buys a picture, so a loop of one generate each 15 s stops here,
 #: before the credits of the org run out.

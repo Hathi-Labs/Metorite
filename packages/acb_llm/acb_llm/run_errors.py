@@ -51,6 +51,7 @@ __all__ = [
     "budget_code",
     "classify_run_error",
     "classify_status",
+    "credits_refused",
     "known_refusal",
     "refusal_code",
     "run_error_event",
@@ -290,6 +291,19 @@ def known_refusal(status: int, body: Any) -> str:
     if isinstance(detail, str):
         return next((t for t in _LOG_ONLY_TEXTS if detail.startswith(t)), "other")
     return "other"
+
+
+def credits_refused(exc: BaseException) -> bool:
+    """True when the organization has no AI credits: a 402 of the Router.
+
+    ``RoutedRefusal`` holds its status in ``status``, and an agent run keeps the
+    failure in ``original``. A route then says the reason, not "unavailable".
+    """
+    chain = _chain(exc)
+    original = getattr(exc, "original", None)
+    if isinstance(original, BaseException):
+        chain += _chain(original)
+    return any(402 in (_status_of(e), getattr(e, "status", None)) for e in chain)
 
 
 def refusal_code(status: int, body: Any) -> str:

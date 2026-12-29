@@ -386,6 +386,11 @@ async def _call_generator(messages: list[dict[str, str]]) -> dict[str, Any]:
         )
     except Exception as exc:
         _log.warning("workflows.generator_failed", error=str(exc)[:200])
+        from acb_llm.routed import OUT_OF_CREDITS
+        from acb_llm.run_errors import credits_refused
+
+        if credits_refused(exc):
+            raise HTTPException(status_code=402, detail=OUT_OF_CREDITS) from exc
         raise HTTPException(status_code=502, detail="Module generation failed") from exc
     try:
         content = resp.choices[0].message.content or ""

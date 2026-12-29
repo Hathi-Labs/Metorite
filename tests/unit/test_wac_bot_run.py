@@ -56,8 +56,8 @@ ANSWER = "Two tasks are due today: #7 Fix the extruder, and #8 Order the nozzle.
 #: constant in the module fails this suite (§9: "the fixed string").
 NO_WORKSPACE_TEXT = ("Metorite cannot open this workspace from WhatsApp yet. "
                      "Use the web app.")
-CREDITS_TEXT = ("Your organization is out of AI credits. An admin can add "
-                "credits in Settings, Billing.")
+CREDITS_TEXT = ("Your organization is out of AI credits. Ask an admin of "
+                "your organization to get more credits.")
 FAILED_TEXT = "Metorite could not answer just now. Try again in a few minutes."
 
 

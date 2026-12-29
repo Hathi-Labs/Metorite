@@ -1593,7 +1593,7 @@ DISCOVER_APP = "integrations"
 DISCOVER_FEATURE = "integrations.discover"
 DISCOVER_NO_CREDITS = (
     "Your organization has no AI credits left, so AI discovery made no list. "
-    "An admin can add credits."
+    "Ask an admin of your organization to get more credits."
 )
 #: The two fields that the prompt asks for with ``API_DISCOVERY_ORGS`` on.
 _DISCOVER_DRAFT_FIELDS = (
