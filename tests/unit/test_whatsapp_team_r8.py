@@ -207,6 +207,20 @@ class TestTheInvite:
         assert _invited(world) == {ADMIN: ADMIN, CEE: ADMIN}  # not the suspended one, not org B
         assert _mine(got["team"])[CEE]["invited_at"]
 
+    async def test_an_invite_moves_the_feed_of_the_org_and_an_empty_one_does_not(
+            self, world: Any, monkeypatch) -> None:
+        from gateway.routes.shell import cache
+
+        moved: list[str] = []
+
+        async def bump(org: Any) -> None:
+            moved.append(str(org))
+
+        monkeypatch.setattr(cache, "bump_org_safe", bump)
+        for _ in range(2):
+            await _call(world, "POST", INVITE, {"emails": [CEE]})
+        assert moved == [world.a]
+
     async def test_one_invite_in_seven_days_and_then_again(self, world: Any) -> None:
         body = {"emails": [CEE.upper()]}
         assert (await _call(world, "POST", INVITE, body)).json()["invited"] == [CEE]
@@ -281,6 +295,16 @@ class TestTheBell:
         # The same address with the session of the other org reads nothing.
         assert await _bell(world, CEE, world.b) == []
         _link(world, world.a, CEE)
+        assert await _bell(world, CEE) == []
+
+    async def test_a_removed_phone_does_not_bring_the_invite_back(self, world: Any) -> None:
+        _link(world, world.a, CEE, status="revoked")  # an older phone answers no new invite
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE whatsapp_member_links SET linked_at = now() - interval '1 day' "
+                           "WHERE member_email = :m"), {"m": CEE})
+        await _call(world, "POST", INVITE, {"emails": [CEE]})
+        assert len(await _bell(world, CEE)) == 1
+        _link(world, world.a, CEE, status="revoked")
         assert await _bell(world, CEE) == []
 
     async def test_my_day_has_a_card_with_one_act_and_the_brief_can_claim_it(

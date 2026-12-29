@@ -62,6 +62,8 @@ UPDATE app_user u
 RETURNING u.email
 """
 
+#: The invite that still waits on a member. A phone linked after the invite answers it,
+#: also when the member removed that phone since: a removal is no new question.
 _OPEN_SQL = f"""
 SELECT u.whatsapp_invited_at
   FROM app_user u
@@ -70,6 +72,11 @@ SELECT u.whatsapp_invited_at
    AND u.status = 'active'
    AND u.whatsapp_invited_at >= now() - interval '{AGAIN_DAYS} days'
    AND NOT {_LINKED}
+   AND NOT EXISTS (
+    SELECT 1 FROM whatsapp_member_links l
+     WHERE l.organization_id = u.organization_id
+       AND lower(l.member_email) = lower(u.email)
+       AND l.linked_at >= u.whatsapp_invited_at)
 """
 
 

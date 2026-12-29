@@ -120,6 +120,16 @@ export function WhatsAppTeamCard({ team, busy, done, error, onInvite }: {
   );
 }
 
+/** The read failed. It is not the same as a flag that is off, so it says so. */
+export function TeamFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <section className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3">
+      <p role="alert" className="text-xs text-destructive">Could not load who linked WhatsApp.</p>
+      <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>
+    </section>
+  );
+}
+
 export default function WhatsAppTeam() {
   const { access } = useAccess();
   const may = hasCapability(access, INVITE_RIGHT);
@@ -127,10 +137,10 @@ export default function WhatsAppTeam() {
 }
 
 function Loaded() {
-  const { data } = useCachedResource<TeamRead>(TEAM_PATH, fetchTeam);
+  const { data, error, refresh } = useCachedResource<TeamRead>(TEAM_PATH, fetchTeam);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ done?: string; error?: string }>({});
-  if (!data) return null;
+  if (!data) return data === undefined && error ? <TeamFailed onRetry={() => void refresh()} /> : null;
   const invite = async (emails: string[]) => {
     setBusy(true);
     setSaid({});

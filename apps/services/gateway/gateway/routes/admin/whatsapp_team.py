@@ -119,5 +119,9 @@ async def invite_whatsapp_team(
         for email in invited:
             await write_admin_change(db, admin.email, "member.whatsapp_invited", f"user:{email}")
         after = await _team(db, org)
+    if invited:  # after the commit, so My Day shows the card on its next read
+        from gateway.routes.shell import cache
+
+        await cache.bump_org_safe(org)
     _log.info("whatsapp_team.invited", org=org, members=len(invited))
     return Invited(invited=invited, team=after)

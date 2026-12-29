@@ -110,8 +110,7 @@ BASE: dict[str, int] = {
     # gives no feed signal, so no card holds it today.
     "form_record": 49,
     # WN-6: an invite to link WhatsApp. It sits between `form_record` and
-    # `needs_reply`, as in KIND_ORDER. It gives no feed signal, so no card holds
-    # it today.
+    # `needs_reply`, as in KIND_ORDER.
     "whatsapp_invite": 48,
     "needs_reply": 47,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6 RM-2b item 4): the

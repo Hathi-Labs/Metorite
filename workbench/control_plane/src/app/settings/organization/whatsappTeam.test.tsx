@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidate, peek, put } from "@/lib/dataCache";
 import { announceAssistantWrite } from "@/lib/assistantWrites";
-import { WhatsAppTeamCard } from "./WhatsAppTeam";
+import { TeamFailed, WhatsAppTeamCard } from "./WhatsAppTeam";
 import { TEAM_PATH, fetchTeam, inviteTeam, stateOf, type WhatsAppTeam } from "./lib/whatsappTeam";
 
 const row = (email: string, linked = false, invited_at: string | null = null) => ({
@@ -53,6 +53,12 @@ describe("the section", () => {
     expect(html(TEAM)).toContain("Invite the other 1");
     expect(html({ ...TEAM, members: [row("c@x.test")] })).toContain("Invite everyone");
     expect(html({ ...TEAM, members: [row("a@x.test", true)] })).not.toContain("Invite");
+  });
+
+  it("says that a read failed, and offers it again", () => {
+    const page = renderToStaticMarkup(<TeamFailed onRetry={() => {}} />);
+    expect(page).toContain("Could not load who linked WhatsApp.");
+    expect(page).toContain("Try again");
   });
 
   it("names the number of one request when more members wait", () => {

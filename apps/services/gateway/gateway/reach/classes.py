@@ -144,8 +144,9 @@ REACH_CLASS: dict[str, str] = {
     # mail and no push. A wider class waits for an owner decision.
     "form_record": "none",
     # WN-6 (proactive_reach.md §20.7): an admin invites the member to link WhatsApp.
-    # The row in the bell is the whole invite: no brief, no mail and no push. A
-    # message to a member who never said yes is the thing that §20.3 forbids.
+    # The bell row and the My Day card are the whole invite: no mail and no push, and
+    # ``OFF_WHATSAPP`` below keeps it out of the WhatsApp brief. A message to a member
+    # who never said yes is the thing that §20.3 forbids.
     "whatsapp_invite": "none",
 }
 
@@ -162,7 +163,9 @@ NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfi
 #: ``none`` alone does not do it, because the brief takes a card by its group.
 #: The Reconnect card of an own account (OB-16a) stays in the app too: its title
 #: holds the address of the account.
-OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention"}
+#: The invite to link WhatsApp (WN-6) stays in the app: it is for a member who has not
+#: linked a phone.
+OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention", "whatsapp_invite"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})

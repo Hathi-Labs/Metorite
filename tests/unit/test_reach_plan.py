@@ -308,6 +308,8 @@ class TestTheLearnerLowers:
         assert "whatsapp_invite" in NEEDS_KINDS
         assert classes.reach_class({"kind": "whatsapp_invite"},
                                    frozenset({"whatsapp_invite"})) == "none"
+        # The brief takes a card by its group, so the class alone is no lock.
+        assert plan.on_whatsapp([{"kind": "whatsapp_invite", "folded": []}]) == []
 
     def test_the_kinds_of_l3_never_move_and_a_needs_kind_stops_at_brief(self):
         want = {"notify_me", "reminder_due", "reminder_check", "reminder_unconfirmed"}
