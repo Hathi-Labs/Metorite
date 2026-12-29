@@ -469,7 +469,7 @@ export function RunAgentsHere({
 // ── The entry ──────────────────────────────────────────────────────────────
 
 /** The three commands of a machine that is set up (FORGE-8g). None holds a token or a name. */
-export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem } = {}) {
+export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem }) {
   const [system, setSystem] = useState<SetupSystem>(
     () => initialSystem ?? systemOf(typeof navigator === "undefined" ? "" : navigator.userAgent),
   );

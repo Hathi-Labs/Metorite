@@ -951,6 +951,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together. BUILT in PR #5243 | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
 | FORGE-8e (6999) | A write from another machine of the member hides no machine of "Ask an agent" | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8c | none |
 | FORGE-8f (7000) | Setup with one paste. 8f-1 is the installer, and 8f-2 is the dialog | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED` for 8f-1, `FORGE_ORGS` for 8f-2 | FORGE-8b, FORGE-8d-1 | none |
+| FORGE-8g (7149) | The section on AI agents, the entry of the installer, and the set-up list of the screen | 2 | HIGH | AGENT-SAFE | the switches of FORGE-8d-1 | FORGE-8f | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
@@ -1269,6 +1270,13 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
 - **FORGE-8b, known limits.** No real Windows and no real macOS ran it. With nvm, the folder on the PATH has the version too. So after nvm deletes that Node, the service does not start. Run `foreman service install` again then. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
 - **FORGE-8b, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`, `uv run pytest tests/unit/test_foreman_install_served.py -q`, and `cd workbench/control_plane && npx vitest run src/lib/foremanInstallFiles.test.ts src/proxy.test.ts`
+- **FORGE-8g, find it, open it, keep it current (task 7149, 2026-12-29).** The owner asked for a program that a person can install from Metorite with clear steps, and for a clear screen. It adds no route, no flag and no migration. It amends D1 of FORGE-8d-1 and A5 of FORGE-8b.
+  - **G1, the installer.** On a PC with a display, the installer offers the Start menu and desktop entry. Enter means yes. The entry opens the page, and it adds no second start at sign-in. A second run writes the entry again with no question. A server gets no question. The last text says how to open the screen.
+  - **G2, the screen.** It shows a list of four steps while one is left, and only the first open step shows a command. It shows the version, the install date, and the commands to update and to remove. A part of the page is drawn again only when its data changed. The first list of machines shows as soon as Metorite gives it.
+  - **G3, the page of Metorite.** "Run agents on your own machine" is a section of its own on AI agents, behind the same four switches (D1). It says what the program is, what the machine needs and what the person does. It also holds the commands to open, update and remove it. A server gets the state command, because it has no display.
+  - **The screen stays read-only.** A button that allows a folder or commands lets another program press it. That is a decision of the owner.
+- **FORGE-8g, known limits.** No real macOS ran the entry, and the Mac entry has no icon. The real Windows walk stays with task 5964. An npm copy of Foreman gets no update command.
+- **FORGE-8g, fences.** `setup.test.mjs` (G1), `screen.test.mjs` (G2), `safety.test.mjs` and `RunAgentsHere.test.tsx` (G3).
 - **FORGE-8d-1, status (2026-12-27).** Merged (#5214, `28813c803a`), dark behind `FORGE_ORGS`. It adds no migration, no route and no flag, and it changes no server code.
 - **FORGE-8d-1, the interaction.** A member presses "Run agents on this machine", gives the machine a name and gets five steps with two tokens. When the program calls in, the dialog says "Connected".
 - **FORGE-8d-1, done when.** The rules are in `lib/runAgents.ts`, and the dialog is `RunAgentsHere.tsx`, both under `src/app/integrations`.
@@ -2393,3 +2401,4 @@ Verify:
 - 2026-12-27. CLI-3c (task 6654): the Foreman half of "Update now" is built, off by default. The owner answered CQ1: the person of a machine agrees on that machine first. The audit changed §20.6 in eight places. The update is a process of its own, a restart does not end it, and a stopped update reads `lost`. §20.7 and FORGE-8b read merged.
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
+- 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.

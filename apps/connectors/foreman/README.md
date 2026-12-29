@@ -14,7 +14,9 @@ FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built 
 
 ## Install it
 
-Run one command in your own terminal, as an ordinary user.
+In Metorite, open **Integrations**, then **AI agents**, and press **Set up a machine**. It gives you the command and the setup code.
+
+Run the command in your own terminal, as an ordinary user.
 
 - Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
 - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
@@ -24,6 +26,9 @@ Run one command in your own terminal, as an ordinary user.
 3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
 4. It starts `foreman watch`, now and at each sign-in.
 5. On Linux, it offers to keep the agents after you log out.
+6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. On a server it does not ask.
+
+To see your agents and machines, open **Metorite Foreman** on the desktop, or run `foreman open`.
 
 On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
@@ -318,7 +323,7 @@ That is more than this slice needs, so the table uses each CLI's own headless mo
 
 On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
 
-The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the allowed folders, the start at sign-in and the jobs of this PC. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
+The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the Claude account, the version, the allowed folders and the agents of this PC. It also holds the commands to update and to remove the program. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
 
 | Command | What it does |
 |---|---|
@@ -329,6 +334,13 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | `foreman app uninstall` | Removes both. |
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
 | `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. A Foreman of the install command refuses it: run that command again. |
+
+### Set up this machine (FORGE-8g)
+
+While a step is left, the page shows a list of four steps. They are Claude Code, the link to Metorite, a folder, and the start of new agents. The first open step shows its one command with a **Copy** button. The list goes when all steps are done.
+
+- The screen changes nothing on this machine. A person types each command. Another program that reaches the page can then not allow a folder or a command.
+- The rules are in `src/screen/steps.mjs`.
 
 ### The Machines view (FORGE-W12)
 
