@@ -25,6 +25,9 @@ Mutations, each red:
 * ask the loader again after a refusal           -> test_a_refused_load_asks_the_loader_once
 * keep a refusal that a sibling load caused      -> test_the_second_missing_pack_of_one_answer_runs_later
 * write LOADED_FOR_CALL for a tool left out      -> test_a_pack_that_loads_without_the_tool_says_so
+* drop ``_hold_back``                            -> test_a_wrong_argument_name_never_runs_on_the_default_target
+* drop ``put_back``                              -> test_a_wrong_argument_name_never_runs_on_the_default_target
+* put back a tool whose pack left                -> test_put_back_leaves_out_a_tool_of_a_pack_that_left
 
 Run: ``uv run pytest tests/unit/test_unknown_name_first_call.py -q``.
 """
@@ -380,3 +383,80 @@ async def test_a_refused_load_asks_the_loader_once() -> None:
     assert steps == [(ut.MEMBER_LINE, False)] * 2
     assert _tool_texts(client.wire[1])[0].startswith(
         ut.LOAD_FAILED.format(name="create_task", slug="projects"))
+
+
+def _edit_chat(ran: list[str]) -> Any:
+    """A write with a DEFAULT target, as ``edit_chat``: an empty id is this chat."""
+    from agent_framework import tool
+
+    async def edit_chat(action: str, chat_id: str = "") -> str:
+        ran.append(f"{action}:{chat_id or 'THIS CHAT'}")
+        return "done"
+
+    return tool(edit_chat, name="create_task", approval_mode="never_require")
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["batch", "stream"])
+async def test_a_wrong_argument_name_never_runs_on_the_default_target(stream: bool) -> None:
+    """MAF drops an argument that the tool does not declare. A first call has no
+    schema, so a guessed name for the target would act on the default target."""
+    ran: list[str] = []
+    loader = _loader(made={"projects": [_edit_chat(ran)]})
+    client, steps = await _drive(
+        [[("create_task", {"action": "archive", "thread_id": "other"})],
+         [("create_task", {"action": "archive", "chat_id": "other"})], "done"],
+        loader, stream=stream)
+    assert ran == ["archive:other"], "only the call with the real argument ran"
+    assert [ok for _text, ok in steps] == [False, True]
+    assert steps[0][0] == ut.MEMBER_LINE, "the member reads no argument name"
+    assert "create_task" in client.tools[1], "the next request holds the tool"
+    text = _tool_texts(client.wire[1])[0]
+    assert "has no argument thread_id. Its arguments are: action, chat_id." in text
+    assert "Not run" in text
+
+
+async def test_a_wrong_name_holds_each_call_of_that_tool_and_no_other_tool() -> None:
+    ran: list[str] = []
+    loader = _loader(made={"projects": [_edit_chat(ran), _pack_tool("list_tasks", ran)]})
+    _client, steps = await _drive(
+        [[("create_task", {"action": "rename", "chat_id": "a"}),
+          ("create_task", {"action": "rename", "id": "b"}),
+          ("list_tasks", {"title": "x"})], "done"], loader)
+    assert ran == ["list_tasks:x"]
+    assert sorted(ok for _text, ok in steps) == [False, False, True]
+
+
+async def test_a_later_load_that_fails_leaves_no_unchecked_call(monkeypatch) -> None:
+    """Mutation: call ``_hold_back`` after the loop and not in ``finally``."""
+    ran: list[str] = []
+    loader = _loader(made={"projects": [_edit_chat(ran)]})
+    real = ut.UnknownToolAnswer._autoload
+
+    async def _fails(self: Any, name: str, *args: Any) -> Any:
+        if name == "send_email":
+            raise RuntimeError("the load failed")
+        return await real(self, name, *args)
+
+    monkeypatch.setattr(ut.UnknownToolAnswer, "_autoload", _fails)
+    await _drive([[("create_task", {"action": "archive", "thread_id": "other"}),
+                   ("send_email", {})], "done"], loader)
+    assert ran == []
+
+
+async def test_broken_json_arguments_never_run() -> None:
+    ran: list[str] = []
+    call = Content.from_function_call("c1", "create_task", arguments='{"action": "arch')
+    assert ut._undeclared(_edit_chat(ran), call) == ("raw",)
+    assert ut._undeclared(object(), call) is None, "no schema to read: the call is held"
+
+
+def test_put_back_leaves_out_a_tool_of_a_pack_that_left() -> None:
+    loader = _loader(held=("projects",))
+    answer = ut.UnknownToolAnswer(loader)
+    here, gone = _marked("projects", "create_task", []), _marked("email", "send_email", [])
+    answer._kept_out = [here, gone]
+    live: list[Any] = []
+    with _in_run(loader):
+        answer.put_back(live)
+        answer.put_back(live)
+    assert live == [here]
