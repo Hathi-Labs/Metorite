@@ -1350,7 +1350,7 @@ function packageDetail(id: string, body: unknown): PackageDetail {
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
-  const can = access === "viewer" ? parseCan(pkg.can) : undefined;
+  const can = access === "viewer" ? parseCan(pkg.can, pkg.core === true) : undefined;
   const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}) };
   // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
   if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {

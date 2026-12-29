@@ -83,7 +83,9 @@ mid-meeting:
   The worker streams only while the Note Taker setting asks for it (task 4126).
   Before it opens the stream, and each `LIVE_RECHECK_SECONDS`, it asks
   `GET /notes/meetings/{id}/live/wanted`. `never` opens no stream. `always`
-  streams the whole call. `auto` streams while the copilot is on.
+  streams the whole call. `auto` streams while the copilot is on. With
+  the gateway flag `STT_LIFECYCLE_ORGS` on, a good answer for a suspended or closed
+  organization is `false` too. `customer_console.md` §6A.10d holds the limits.
 
   A failed check keeps the stream, with one warning for each call. When the
   token endpoint refuses, the worker logs one warning for each cause. It then

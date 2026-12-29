@@ -553,6 +553,14 @@ describe("a Studio change reads in words (task 6727)", () => {
     expect(list).not.toContain("<b>x");
   });
 
+  it("shows a percent in its unit when the card holds the types of the server (task 6775)", () => {
+    const req = studioRequest("Quotes", "object:quote.update", "Change a record of quote.", { id: SHIPMENT, data: { discount: 10 } });
+    expect(parts(req).list).toContain(">10</span>");
+    const typed = { ...req, card: { ...req.card, fields: { types: [{ field: "discount", type: "percent" }] } } };
+    expect(parts(typed).list).toContain(">0.1%</span>");
+    expect(parts(typed).fold).toContain("&quot;discount&quot;: 10");
+  });
+
   it("gives a long key a line of its own, whole", () => {
     const key = "pay_ravi_".repeat(40);
     const { list } = parts(studioRequest("Visits", "object:visit.update", "Change.", { id: SHIPMENT, data: { [key]: "yes" } }));

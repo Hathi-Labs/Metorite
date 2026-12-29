@@ -48,6 +48,8 @@ export type DaysLeft = {
   /** Average credits a day over the burn window, or `null` if unknown. */
   perDay: number | null;
   state: "ok" | "owing" | "idle";
+  /** Below zero with the credit limit on: AI does not run. */
+  stopped?: boolean;
   how: string;
 };
 
@@ -396,9 +398,12 @@ export function daysLeft(row: OrgUsageRow, now: Date): DaysLeft {
       days: 0,
       perDay,
       state: "owing",
+      ...(row.aiStopsAtZero ? { stopped: true } : {}),
       how:
         `The balance is ${formatCr(balance)} credits: below zero. ` +
-        "AI calls still go through, so every call adds to what they owe.",
+        (row.aiStopsAtZero
+          ? "AI stopped, and it runs again when somebody adds credits."
+          : "AI calls still go through, so every call adds to what they owe."),
     };
   }
   const days = row.runwayDays;
