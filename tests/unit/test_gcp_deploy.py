@@ -1015,7 +1015,7 @@ def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, 
 
 # ── AROH-7b (task 4927): the MCP edge behind mcp.<base> ──────────────────────
 # external_agent_access.md §15.3 pins the env file of the edge. The edge is on
-# (CONN-11d), and so is the gateway half (D270, task 7195). No other file of
+# (CONN-11d). The key aroh-agent-access decides the gateway half (D270, task 7195). No other file of
 # deploy/gcp sets AGENT_ACCESS_ENABLED.
 
 EDGE_ENV = ENV / "agent_edge.env.template"
@@ -1102,8 +1102,9 @@ def test_the_dark_fence_catches_each_form():
 
 
 def test_only_the_two_env_templates_turn_agent_access_on():
-    # Ishaan, 2026-12-29 (D270, task 7195): agent access is on for Aroh, so the
-    # gateway template says so beside the edge template. Exactly these two. Any
+    # Ishaan, 2026-12-29 (D270, task 7195): agent access is built for Aroh. The
+    # gateway template takes the value of the key aroh-agent-access, and the edge
+    # template says true for the local connector. Exactly these two. Any
     # other file that turns agent access on is a third switch, and a defect.
     allowed = (EDGE_ENV, ENV / "app.env.template")
     files = [p for p in _gcp_files() if p.is_file()]
@@ -1114,8 +1115,9 @@ def test_only_the_two_env_templates_turn_agent_access_on():
             if p not in allowed and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
                                         if "(val AGENT_ACCESS_ENABLED" not in ln])}
     assert not hits, f"a file other than the two env templates turns agent access on: {hits}"
-    for p in allowed:
-        assert _agent_access_hits(_read(p), p.suffix) == ["AGENT_ACCESS_ENABLED=true"], p.name
+    assert _agent_access_hits(_read(EDGE_ENV), ".template") == ["AGENT_ACCESS_ENABLED=true"]
+    assert _agent_access_hits(_read(ENV / "app.env.template"), ".template") == [
+        "AGENT_ACCESS_ENABLED={{var:AGENT_ACCESS_ON}}"]
 
 
 def test_caddy_serves_the_mcp_host_to_the_edge():
