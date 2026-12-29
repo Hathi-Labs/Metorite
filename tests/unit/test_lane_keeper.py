@@ -2324,3 +2324,96 @@ def test_life3_a_brief_mark_inside_a_line_is_neutralised(keeper):
     body = "\n".join(lines[2:-1])
     assert "BRIEF>>>" not in body and "<<<BRIEF" not in body
     assert lines[-1] == "BRIEF>>>"
+
+
+# Task 7141: a session continues only under the account that owns it.
+
+
+def _login(home, account, org="org-1"):
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "oauthAccount": {
+                    "emailAddress": f"{account}@x.io",
+                    "accountUuid": account,
+                    "organizationUuid": org,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _owned(home, sid, *owners, age_s=1200):
+    _transcript(home, sid, age_s)
+    f = home / ".claude" / "projects" / "-p" / f"{sid}.jsonl"
+    rows = [
+        {"type": "session-owner", "accountUuid": a, "organizationUuid": o, "sessionId": sid}
+        for a, o in owners
+    ]
+    quote = {"type": "user", "message": {"content": 'a text with "session-owner" in it'}}
+    f.write_text("\n".join(json.dumps(r) for r in [*rows, quote]), encoding="utf-8")
+    os.utime(f, (NOW - age_s, NOW - age_s))
+
+
+def _start_note(home, lane, text):
+    (home / "lanes" / "start").mkdir(parents=True, exist_ok=True)
+    (home / "lanes" / "start" / f"{lane}.txt").write_text(text, encoding="utf-8")
+
+
+def test_task_7141_a_lane_of_another_account_starts_fresh_from_its_note(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
+    assert calls[0] == ["claude", "stop", "abcd1234"]
+    assert calls[1][:4] == ["claude", "--bg", "-n", "lane-ci"]
+    assert not {"--resume", "--fork-session"} & set(calls[1])
+    assert calls[1][-1].endswith("You are lane-ci.") and "another Claude account" in calls[1][-1]
+    assert "fresh start" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [(), (("acc-b", "org-1"),), (("acc-a", "org-1"), ("acc-b", "org-1"))],
+    ids=["no owner row", "the live account", "the last row wins"],
+)
+def test_task_7141_a_lane_of_the_live_account_still_resumes(keeper, monkeypatch, owners):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", *owners)
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert calls[0][:4] == ["claude", "--bg", "--resume", "s-ci"]
+
+
+def test_task_7141_another_organization_of_the_same_account_counts_as_another(keeper):
+    mod, home = keeper
+    _login(home, "acc-a", org="org-2")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    assert mod.of_another_account("s-ci") is True
+
+
+def test_task_7141_with_no_start_note_nothing_starts_and_no_other_lane_wakes_again(
+    keeper, monkeypatch
+):
+    mod, home = keeper
+    _login(home, "acc-a")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _owned(home, "s-a", ("acc-b", "org-1"))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done"), _agent("lane-a", "s-a", "done")])
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run([]))
+    mod.run_pass(agents, now=NOW)
+    _login(home, "acc-b")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(agents, now=NOW + 60)
+    assert [c[3] for c in calls if "--resume" in c] == ["s-a"]
+    assert "no start note" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+    assert mod.run_pass(agents, now=NOW + 120) == []

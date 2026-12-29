@@ -196,6 +196,11 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 - A session counts as a lane only when its name starts with a prefix of
   `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
   process beats a stopped session of the same name.
+- **After an account change, a lane starts fresh** (task 7141). A session continues
+  only under the account that started it. A resume and a fork both open on a
+  dialog that nobody sees, and still exit 0. So the keeper reads the last
+  `session-owner` row and starts the lane from its start note. A lane with no
+  start note stays down, and `keeper.log` says so. Give each listed lane a note.
 - Each start and each resume of the keeper passes
   `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes

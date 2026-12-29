@@ -264,6 +264,15 @@ LIMIT_ORDER = (*LIMIT_KINDS.values(), SIGNED_OUT)
 END_SUBTYPES = ("turn_duration", "stop_hook_summary")
 MEANINGFUL_TYPES = ("user", "assistant", "system")
 TAIL_BYTES = 262144
+# The last ``session-owner`` row can sit before a long turn, so this tail is longer.
+OWNER_TAIL_BYTES = 4_000_000
+# The exit code of a wake that did not run: a session of another account, no start note.
+NO_START_NOTE = 78
+FRESH_NOTE = (
+    "The earlier session of this lane ({sid}) belongs to another Claude account, so you start "
+    "fresh. Its files are still in {cwd}. Before new work, read the task of the lane in Metorite, "
+    "its branch and its open pull request, and continue from there. The start note of the lane: "
+)
 # Only an API error record (isApiErrorMessage) or a tool result is read. Tool
 # output such as a `git fetch` log holds "fetch failed" in a normal turn.
 NETWORK_RE = re.compile(
@@ -1170,6 +1179,56 @@ def account_email() -> str:
     return ""
 
 
+def live_owner() -> tuple[str, str] | None:
+    """(account, organization) of the live login, or None when it is not known."""
+    for base in (os.environ.get("CLAUDE_CONFIG_DIR"), str(HOME)):
+        if not base:
+            continue
+        try:
+            doc = json.loads((Path(base) / ".claude.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        return _owner_key(doc.get("oauthAccount") if isinstance(doc, dict) else None)
+    return None
+
+
+def _owner_key(rec: object) -> tuple[str, str] | None:
+    if not isinstance(rec, dict) or not rec.get("accountUuid"):
+        return None
+    return str(rec["accountUuid"]), str(rec.get("organizationUuid") or "")
+
+
+def session_owner(tail: str) -> tuple[str, str] | None:
+    """(account, organization) that owns a session: its last ``session-owner`` row. Pure."""
+    for line in reversed(tail.splitlines()):
+        if '"session-owner"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "session-owner":
+            return _owner_key(rec)
+    return None
+
+
+def of_another_account(sid: str) -> bool:
+    """True when the session belongs to an account that is not live (task 7141).
+
+    Claude Code 2.1.347 and later then opens a resume, and also a fork, on the
+    dialog "This session belongs to another account", with exit 0. The note is
+    never sent. An owner that nobody can read counts as the live one."""
+    live = live_owner()
+    path = next(iter((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl")), None)
+    if live is None or path is None:
+        return False
+    try:
+        owner = session_owner(read_tail(path, OWNER_TAIL_BYTES))
+    except OSError:
+        return False
+    return owner is not None and owner != live
+
+
 def log(line: str) -> None:
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     LANES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1179,7 +1238,15 @@ def log(line: str) -> None:
 
 def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]:
     """Stop the ended session when it still has a process, then resume it under the
-    lane's name. Returns (exit code, a short reason). Never raises."""
+    lane's name. Returns (exit code, a short reason). Never raises.
+
+    A session of another account starts fresh from the start note of the lane
+    (task 7141). No text of the old session goes to the live account."""
+    other = of_another_account(sid)
+    fresh = start_notes({name}).get(name) if other else None
+    if other and not fresh:
+        why = " the session belongs to another account, and the lane has no start note"
+        return NO_START_NOTE, why
     # Claude refuses to resume from an untrusted directory such as the home
     # directory ("Workspace not trusted", exit 1). Resume from the cwd of the lane.
     cwd = agent.get("cwd")
@@ -1196,6 +1263,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             )
             if r.returncode:
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
+        if fresh:
+            rc, why = _start(name, FRESH_NOTE.format(sid=sid[:8], cwd=cwd or "unknown") + fresh)
+            return rc, f" fresh start, the old session belongs to another account{why}"
         r = subprocess.run(
             in_lane_slice(
                 [
@@ -1424,6 +1494,9 @@ def _wake_all(
             state[name] = now
             if cause == "network":
                 net[name] = int(net.get(name, 0)) + 1  # the next network stop waits longer
+        elif rc == NO_START_NOTE:
+            # A repeat cannot help, and it would wake every other lane again.
+            state[name] = now
         elif reason == "account change":
             failed_forced = True
     return failed_forced
