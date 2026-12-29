@@ -506,7 +506,7 @@ def _new_http_client(timeout: float = _HTTP_TIMEOUT_SECONDS) -> Any:
 
 
 async def _post_resolve(
-    email: str, display_name: str
+    email: str, display_name: str, *, tenant_org_id: str | None = None
 ) -> tuple[int, dict[str, Any]]:
     """Present the deployment key and ask about one address.
 
@@ -514,7 +514,8 @@ async def _post_resolve(
     to. The org is the ANSWER, not the assertion — R11 at its strongest
     available reading, *"the caller makes no tenant claim at all"* — and the
     Console refuses a deployment key that names an ``org_slug`` with 400 rather
-    than ignoring it.
+    than ignoring it. With *tenant_org_id*, the org of the person row, the
+    header ``X-CC-Session-Org`` names it. It chooses nothing (task 7079).
     """
     settings = get_settings()
     base = settings.customer_console_url.strip().rstrip("/")
@@ -524,12 +525,13 @@ async def _post_resolve(
     if display_name:
         payload["display_name"] = display_name
 
+    named = await _person_org_headers(tenant_org_id)
     try:
         client = _new_http_client()
         async with client:
             response = await client.post(
                 f"{base}/registry/resolve",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}", **named},
                 json=payload,
             )
     except Exception as exc:
@@ -2733,6 +2735,13 @@ async def _forget_all(email: str) -> None:
         _log.warning("console_resolve.forget_failed", error=str(exc)[:200])
 
 
+async def forget_signin_answer(email: str) -> None:
+    """Make the next sign-in of this person ask the Console (task 7084). Never raises."""
+    key = (email or "").lower().strip()
+    if key:
+        await _forget_all(key)
+
+
 # ── The decision ────────────────────────────────────────────────────────────
 
 def _admit(record: _Record, source: str) -> ResolveDecision:
@@ -2932,7 +2941,8 @@ async def resolve_for_signin(
         return _admit(cached, "cache-fresh")
 
     try:
-        status_code, body = await _post_resolve(key, display_name)
+        status_code, body = await _post_resolve(
+            key, display_name, tenant_org_id=tenant_org_id)
     except _Unreachable as exc:
         if cached is not None and _within(cached, ceiling):
             _log.warning(
@@ -3250,6 +3260,30 @@ _SESSION_ORG_TIMEOUT_SECONDS = 1.0
 _session_orgs: dict[str, tuple[float, str | None]] = {}
 
 
+def _console_slug(org_id: str, slug: str) -> str:
+    """The slug of the Console for one org of this box. The first org can have two."""
+    return next((c for c, t in console_org_aliases().items() if t == org_id), slug)
+
+
+async def _person_org_headers(org_id: str | None) -> dict[str, str]:
+    """The header that names the org of the person row at a sign-in (task 7079).
+
+    ``active_org_of`` cannot answer here, because the person can still be
+    ``invited``. With no answer it sends no header, and the Console refuses two
+    rows as before.
+    """
+    if not org_id:
+        return {}
+    try:
+        from acb_auth.access import org_slug_of
+
+        slug = await asyncio.wait_for(org_slug_of(org_id), _SESSION_ORG_TIMEOUT_SECONDS)
+    except Exception as exc:
+        _log.warning("console_resolve.person_org_unread", error=type(exc).__name__)
+        return {}
+    return {SESSION_ORG_HEADER: _console_slug(org_id, slug)} if slug else {}
+
+
 async def _session_org_headers(member: str | None) -> dict[str, str]:
     """The header that names the organization where *member* works on THIS box.
 
@@ -3277,8 +3311,7 @@ async def _session_org_headers(member: str | None) -> dict[str, str]:
         slug = None
         if found is not None:
             org_id, slug = found
-            # The first org of a box can have another slug on the Console.
-            slug = next((c for c, t in console_org_aliases().items() if t == org_id), slug)
+            slug = _console_slug(org_id, slug)
         if len(_session_orgs) >= 10_000:
             _session_orgs.clear()
         hit = (now + _SESSION_ORG_TTL_SECONDS, slug)

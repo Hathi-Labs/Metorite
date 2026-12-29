@@ -8541,7 +8541,8 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             return _resolve_for_app(conn, req, caller, served)
 
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=caller.deployment_id, email=req.email
+            conn, deployment_id=caller.deployment_id, email=req.email,
+            works_in=caller.session_org,
         )
 
         # Partitioned by the ONE state machine, never by a local frozenset of
@@ -10223,7 +10224,8 @@ def _admin_scheme_for_deployment(
         )
 
     visible = store.deployment_visible_orgs(
-        conn, deployment_id=caller.deployment_id, email=req.actor_email
+        conn, deployment_id=caller.deployment_id, email=req.actor_email,
+        works_in=caller.session_org,
     )
     admissible = [o for o in visible if capabilities_of(o["status"]).can_sign_in]
     if not admissible:

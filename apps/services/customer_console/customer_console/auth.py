@@ -1033,7 +1033,7 @@ def _caller_for_member(
         app = store.deployment_app(conn, deployment_id=deployment_id)
         if app is None:
             placed = store.deployment_visible_orgs(
-                conn, deployment_id=deployment_id, email=member
+                conn, deployment_id=deployment_id, email=member, works_in=x_cc_session_org
             )
             visible = _drop_closed_orgs(placed)
             # 🔴 This read still returns a removed person, unlike the app read

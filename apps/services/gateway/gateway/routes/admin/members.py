@@ -35,6 +35,7 @@ from acb_auth.access import (
 )
 from acb_auth.console_resolve import (
     ConsoleMemberWriteUnavailable,
+    forget_signin_answer,
     invite_member_on_console,
     remove_member_on_console,
 )
@@ -42,6 +43,7 @@ from acb_auth.integration_access import RULE_SOURCE, USE_ALL, USE_PREFIX
 from acb_auth.permissions import matched_by
 from acb_auth.seat_waiting import drop_waiting, people_waiting
 from acb_common.assistant_profile import CLEAR_FOR_MEMBER_SQL_TEMPLATE, mark_changed
+from acb_common.settings import get_settings
 from fastapi import Depends, HTTPException
 from gateway.assistant_summaries import clear_for_member
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -428,6 +430,7 @@ async def update_member(
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
         member = await get_member(db, org_id, email)
+        old_status = member["status"]
 
         # Invariant 4 — nobody locks themselves out. The same helper guards the
         # DELETE below: this route reaches the identical `is_active = False`,
@@ -539,6 +542,15 @@ async def update_member(
     record_admin_change(admin.email, "org.member_updated",
                         f"user:{member['email']}", status=member["status"],
                         tree=tree_action, tree_projects=tree_projects)
+    # Task 7084. `suspended` counts too: a person can go removed, suspended,
+    # active. The Console changes only a `removed` row, so an extra call is safe.
+    if (old_status in ("removed", "suspended")
+            and patch.status in ("active", "invited")
+            and get_settings().member_return_mirror_enabled == "true"):
+        await _mirror_return_to_console(
+            actor_email=admin.email or "", member_email=member["email"],
+            display_name=member["display_name"] or "",
+        )
     return MemberEntry(
         email=member["email"],
         display_name=member["display_name"] or "",
@@ -713,6 +725,36 @@ async def _mirror_removal_to_console(*, actor_email: str, member_email: str) -> 
         # type must not turn a committed removal into a 500.
         _log.warning("member_remove_console_failed",
                      email=member_email, error=str(exc)[:200])
+
+
+async def _mirror_return_to_console(
+    *, actor_email: str, member_email: str, display_name: str
+) -> None:
+    """Tell the Console that a person came back (task 7084). Never raises.
+
+    The posture of :func:`_mirror_removal_to_console`, with the call of the
+    invitation, so the next sign-in goes as after an invitation. The kept answer
+    of an older sign-in goes too. The Console keeps its own ``suspended`` row,
+    and the log line says so. A new invitation sends the person again.
+    """
+    try:
+        cc_status, cc_body = await invite_member_on_console(
+            actor_email=actor_email, member_email=member_email,
+            display_name=display_name,
+        )
+        if cc_status >= 400:
+            _log.warning("member_return_console_refused",
+                         email=member_email, status=cc_status, body=str(cc_body)[:200])
+        elif cc_body.get("status") not in ("invited", "active"):
+            _log.warning("member_return_console_status_mismatch",
+                         email=member_email, console_status=cc_body.get("status"))
+    except ConsoleMemberWriteUnavailable as exc:
+        _log.warning("member_return_console_unavailable",
+                     email=member_email, error=str(exc)[:200])
+    except Exception as exc:
+        _log.warning("member_return_console_failed",
+                     email=member_email, error=str(exc)[:200])
+    await forget_signin_answer(member_email)
 
 
 # ── Permanent deletion ──────────────────────────────────────────────────────
