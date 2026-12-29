@@ -601,7 +601,7 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     # c. The compose check. catalog_rows opens its own session, so it runs
     # before any session of the hook.
     from acb_common.db import tenant_session
-    from gateway.routes.studio.actions import catalog_rows, is_core_read
+    from gateway.routes.studio.actions import catalog_rows, only_for_apps
     from gateway.studio import package_search
     from gateway.studio import tool_gaps as gaps_store
 
@@ -611,8 +611,8 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     if features is None:
         return None
     catalog = await catalog_rows(may_use=await in_app_path.member_permission_check())
-    # BRAIN-8b: a Studio skill cannot name a core read, so the hint offers none.
-    catalog = [r for r in catalog if not is_core_read(str(r["id"]))]
+    # BRAIN-8b, 8c: a Studio skill cannot name a core read or write, so the hint offers none.
+    catalog = [r for r in catalog if not only_for_apps(str(r["id"]))]
     rows = nearest_rows(need, package_search.callable_catalog(features, catalog))
     # d. The library check, in one session that closes here.
     async with tenant_session() as db:

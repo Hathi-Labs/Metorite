@@ -41,6 +41,7 @@ from uuid import UUID
 
 from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import plan_order_allowed
+from acb_common.db import statement_ms
 from acb_common.planning import CLOSED_CATEGORIES
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import (
@@ -263,17 +264,18 @@ _SET_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
 
 class _Budget:
     """A session view that holds every read under ONE deadline. Before each
-    statement it sets ``statement_timeout`` to the time that is left."""
+    statement it sets ``statement_timeout`` to the time that is left
+    (``statement_ms``: never so short that the connection is lost)."""
 
     def __init__(self, db: Any, ms: int) -> None:
         self._db = db
         self._end = time.monotonic() + ms / 1000
 
     async def execute(self, statement: Any, params: Any = None) -> Any:
-        left = int((self._end - time.monotonic()) * 1000)
+        left = self._end - time.monotonic()
         if left <= 0:
             raise TimeoutError("the skip read is out of time")
-        await self._db.execute(text(_SET_TIMEOUT_SQL), {"ms": str(left)})
+        await self._db.execute(text(_SET_TIMEOUT_SQL), {"ms": statement_ms(left)})
         return await self._db.execute(statement, params)
 
 

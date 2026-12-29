@@ -13,6 +13,7 @@ answers_on_at
 answers_paused_at
 approved_at
 archived_at
+armed_at
 auto_run_chosen_at
 avatar_updated_at
 beat_at
@@ -94,7 +95,9 @@ invite_graph_backfill_at
 invited_at
 joined_at
 labeled_at
+labels_act_at
 labels_pushed_at
+labels_tried_at
 landing_at
 last_active_at
 last_activity_at
@@ -132,6 +135,7 @@ migrate_seen_at
 modified_at
 next_attempt_at
 next_check_at
+not_before
 not_useful_at
 note_read_at
 occurred_at

@@ -46,7 +46,7 @@
 import { restartedCardDisplay, restartedCardMessage } from "@/lib/chatRecovery";
 import type { CardAnswer } from "@/lib/cardAnswer";
 import { cardActOf, cardDoneOf, type CardActResult } from "@/lib/cardSend";
-import { RUN_ERROR_WORDS, forwardedThreadOf, runCapFromRaw } from "@/lib/runErrors";
+import { CHAT_REFUSAL_WORDS, RUN_ERROR_WORDS, forwardedThreadOf, hiddenReplyOf, runCapFromRaw } from "@/lib/runErrors";
 import { productName } from "@/lib/brand";
 
 export type RespondOutcome = "ok" | "drop" | "retry" | "answered";
@@ -228,6 +228,7 @@ export function respondFailureText(status: number | undefined, body = ""): strin
   // WhatsApp turn. No web run starts there, so the words name the way out.
   if (status === 409 && forwardedThreadOf(body)) return RUN_ERROR_WORDS.forwarded_thread.body;
   if (status === 409) return "Nothing waits on this answer now. The run ended, or someone answered it.";
+  if (status === 403 && hiddenReplyOf(body)) return CHAT_REFUSAL_WORDS.hiddenReply.body;
   if (status === 403) return "You cannot answer this request. Ask its owner to answer it.";
   if (status === 401) return "Your session ended. Sign in again, then answer.";
   const detail = refusalDetail(body);

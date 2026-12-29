@@ -9,14 +9,14 @@
 
 import { describe, expect, it } from "vitest";
 
+import { STREAMS, usualVerb } from "./invocation";
 import {
   KNOWN_PROVIDERS,
   PROVIDER_GUIDES,
-  SECTIONS,
-  VISION_NOTE,
+  
+  
   guideFor,
-  isRoutedToday,
-  sectionOf,
+  
   vendorLabel,
 } from "./providerGuides";
 
@@ -28,9 +28,7 @@ describe("every card can actually be finished", () => {
     expect(g.setupUrl).toMatch(/^https:\/\//);
     expect(g.steps.length).toBeGreaterThan(0);
     expect(g.label.length).toBeGreaterThan(0);
-    expect(g.description.length).toBeGreaterThan(0);
-    // ⚠️ `serves` drives the section AND the "nothing calls this yet" note.
-    // An empty one silently files the vendor under "not written up".
+    // The key dialog shows `serves`, so an empty one says nothing about the vendor.
     expect(g.serves.length).toBeGreaterThan(0);
   });
 
@@ -53,58 +51,6 @@ describe("every card can actually be finished", () => {
   });
 });
 
-describe("which shelf a vendor sits on", () => {
-  it("files a vendor that does both under chat", () => {
-    // OpenAI transcribes. Nobody looks for OpenAI under Speech to text, and a
-    // vendor appearing twice would double every count on the filter chips.
-    expect(PROVIDER_GUIDES.openai.serves).toContain("transcribe");
-    expect(sectionOf("openai")).toBe("chat");
-    expect(sectionOf("groq")).toBe("chat");
-  });
-
-  it("files a transcribe-only vendor where somebody would look", () => {
-    expect(sectionOf("assemblyai")).toBe("listen");
-    // VOX-4: Scribe is speech to text, and the transcribe shelf wins.
-    expect(sectionOf("elevenlabs")).toBe("listen");
-  });
-
-  it("puts a vendor we have never written up in its own section", () => {
-    expect(sectionOf("some-vendor-we-bought-yesterday")).toBe("other");
-  });
-
-  it("has a section defined for every answer sectionOf can give", () => {
-    // ⚠️ A section with no heading renders as a silently missing group of
-    // cards — the vendor is on the page and invisible.
-    const defined = new Set(SECTIONS.map((s) => s.key));
-    for (const slug of [...KNOWN_PROVIDERS, "unheard-of"]) {
-      expect(defined).toContain(sectionOf(slug));
-    }
-  });
-});
-
-describe("what the Router can actually call", () => {
-  it("🔴 says a transcription vendor is not routed yet", () => {
-    // `main.py` declares exactly one `/v1/` route. An AssemblyAI key installs,
-    // encrypts and is then called by nothing — and an operator who does not
-    // know that will look for the fault in the key.
-    expect(isRoutedToday("assemblyai")).toBe(false);
-    expect(isRoutedToday("elevenlabs")).toBe(false);
-  });
-
-  it("says a chat vendor is", () => {
-    expect(isRoutedToday("anthropic")).toBe(true);
-    // Groq transcribes as well, and the chat half is live, so the card must
-    // not carry a warning that is only true of half of it.
-    expect(isRoutedToday("groq")).toBe(true);
-  });
-
-  it("⚠️ assumes an UNKNOWN vendor is fine", () => {
-    // We do not know what it serves. A warning we cannot justify teaches
-    // people to skip warnings, including the ones that are true.
-    expect(isRoutedToday("some-vendor-we-bought-yesterday")).toBe(true);
-  });
-});
-
 describe("names", () => {
   it("shows the vendor's own name, not the litellm id", () => {
     expect(vendorLabel("together_ai")).toBe("Together AI");
@@ -122,38 +68,28 @@ describe("names", () => {
   });
 });
 
-describe("VOX-4: the Scribe card and the vision note", () => {
-  it("the ElevenLabs card declares Scribe v2 with the litellm verb", () => {
-    const g = PROVIDER_GUIDES.elevenlabs;
-    expect(g.serves).toContain("transcribe");
-    expect(g.serves).toContain("speak");
-    const text = g.steps.join(" ");
-    expect(text).toContain("elevenlabs/scribe_v2");
-    expect(text).toContain("atranscription");
-    expect(text).toContain("tier-stt");
+describe("the vendors with their own call (VOX-2, VOX-4, VOX-6, CP-13b, CP-13h)", () => {
+  // The call type follows the job and the vendor in the form, so the steps
+  // give the model id and the job, and no internal word.
+  const CASES = [
+    ["elevenlabs", "elevenlabs/scribe_v2", "transcribe", "atranscription"],
+    ["assemblyai", "assemblyai/universal-3-5-pro/hi,en", "transcribe", "native_assemblyai"],
+    ["sarvam", "sarvam/saaras:v3/translit", "transcribe", "native_sarvam"],
+    ["typesafe", "typesafe/jev-1.13.0", "decide", "native_typesafe"],
+    ["aimlapi", "aimlapi/typesafe/jev", "decide", "native_aimlapi"],
+  ] as const;
+
+  it.each(CASES)("%s names its model, and the form opens on the right call", (slug, model, task, verb) => {
+    const g = PROVIDER_GUIDES[slug];
+    expect(g.serves).toContain(task);
+    expect(g.steps.join(" ")).toContain(model);
+    expect(usualVerb(task, model)).toBe(verb);
+    expect(STREAMS).not.toContain(task);
   });
 
-  it("the AssemblyAI card names the key, the declared model, the verb and the tier (VOX-6)", () => {
-    const text = PROVIDER_GUIDES.assemblyai.steps.join(" ");
-    expect(text).toContain("provider id assemblyai");
-    expect(text).toContain("assemblyai/universal-3-5-pro/hi,en");
-    expect(text).toContain("native_assemblyai");
-    expect(text).toContain("tier-stt");
-    expect(PROVIDER_GUIDES.assemblyai.description).toContain("until task 2449");
-  });
-
-  it("the Sarvam card is the one VOX-2 wrote", () => {
-    expect(PROVIDER_GUIDES.sarvam.steps.join(" ")).toContain("native_sarvam");
-  });
-
-  it("the vision note names two models, spelled as litellm spells them", () => {
-    expect(VISION_NOTE.tier).toBe("tier-vision");
-    expect(VISION_NOTE.models).toEqual([
-      "gemini/gemini-3.1-flash-lite",
-      "anthropic/claude-haiku-5-5",
-    ]);
-    expect(VISION_NOTE.text).toContain("Gemini 3.1 Flash-Lite");
-    expect(VISION_NOTE.text).toContain("Claude Haiku 5.5");
-    expect(VISION_NOTE.text).toContain("tier-vision");
+  it("no step holds a word of our code", () => {
+    for (const [slug, g] of Object.entries(PROVIDER_GUIDES)) {
+      expect(g.steps.join(" "), slug).not.toMatch(/native_|litellm|tier-|provider id|Router|on Tiers|On Models/);
+    }
   });
 });

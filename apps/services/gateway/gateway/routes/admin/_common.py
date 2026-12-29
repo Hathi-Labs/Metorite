@@ -34,6 +34,7 @@ an access model and an outage:
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1176,3 +1177,22 @@ def record_admin_change(
         acb_audit.record(event)
     except Exception as exc:
         _log.warning("admin_audit_failed", action=action, error=str(exc))
+
+
+async def write_admin_change(
+    db: Any, actor: str | None, action: str, target: str, **payload: Any
+) -> None:
+    """Append an access change to the audit log IN the transaction of ``db``.
+
+    :func:`record_admin_change` writes after the commit and is best effort, so
+    its row can be lost. Use this one where the change removes its own trace,
+    such as a DELETE. The change and its row then land together, or neither
+    does, so a failure here raises. ``db`` is a tenant session, and the tenant
+    of the row comes from its bind.
+    """
+    await db.execute(
+        text("INSERT INTO audit_event (actor, action, target, payload) "
+             "VALUES (:actor, :action, :target, CAST(:payload AS jsonb))"),
+        {"actor": f"user:{actor}" if actor else "system:internal", "action": action,
+         "target": target, "payload": json.dumps(payload)},
+    )

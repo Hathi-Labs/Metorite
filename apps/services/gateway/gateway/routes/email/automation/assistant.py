@@ -22,6 +22,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS  # noqa: E402
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import SignatureForms  # noqa: E402 (as each import here)
@@ -310,6 +311,18 @@ def insights_on(row: Any) -> bool:
     return getattr(row, "insights_enabled", None) is not False
 
 
+def _insights_available() -> bool:
+    """True when Insights exists for the bound organization (task 6933).
+
+    ``EMAIL_INSIGHTS`` and its organization list, through their ONE reader.
+    The settings page draws the Insights switch only for True.
+    """
+    from gateway.routes.email.automation.insights_store import (
+        insights_enabled,
+    )
+    return insights_enabled()
+
+
 def auto_run_chosen(row: Any) -> bool:
     """True when the member chose Auto-run (task 2305, §12.3.13.7).
 
@@ -407,6 +420,9 @@ async def get_assistant_settings(
             "signature_text_forward": signature_text(forms.of("forward")),
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
+            # SG-3d: the forms from before the last edits. They have a stricter
+            # rule (``signature._earlier_place``), so they are a list of their own.
+            "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Read-only (task 2267, rule of task 2305): true when the member
             # chose Auto-run, so the client can tell "the member chose" from
@@ -479,6 +495,8 @@ async def get_assistant_settings(
             # D-EM-76: a missing row, or a row with no stamp, reads ON. The
             # rule of ``insights_store.opt_in_sql``, read in Python.
             "insights_enabled": insights_on(row),
+            # Read-only (task 6933): False hides the Insights switch.
+            "insights_available": _insights_available(),
             # Read-only: the account's own domain, always treated as internal.
             "own_domain": own_domain,
             # Read-only (WS-17 SG-1, §23.3.9): False when this server has no
@@ -528,6 +546,9 @@ async def put_assistant_settings(
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
+        # SG-3e: a draft from before this save can hold the old signature.
+        from gateway.routes.email.signature import keep_pasted
+        await keep_pasted(db, req.account_id, signature)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,
@@ -638,6 +659,9 @@ async def put_assistant_settings(
             "signature_text_forward": signature_text(forms.of("forward")),
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
+            # SG-3d: the forms from before the last edits. They have a stricter
+            # rule (``signature._earlier_place``), so they are a list of their own.
+            "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Task 2305: the GET's rule over the row that the upsert
             # RETURNs. A save of another field is no choice.
@@ -666,6 +690,7 @@ async def put_assistant_settings(
             # D-EM-76: the stored choice, which the upsert RETURNs. A body
             # with no marker changes nothing.
             "insights_enabled": insights_on(saved),
+            "insights_available": _insights_available(),
             "own_domain": own_domain,
             "signature_image_upload": _signature_upload_on(),
             # WS-17 SG-1 (D-EM-70): each link or image address that the clean
@@ -886,7 +911,13 @@ async def list_learned_patterns(
     account_id: str = Query(...),
     user: UserContext = Depends(get_current_user),
 ):
-    """Preferences the assistant has learned from the user's draft edits."""
+    """Preferences the assistant has learned from the user's draft edits.
+
+    Each row holds ``applies`` (task 6913). It is false for a DOMAIN memory
+    of a free mail host, because ``drafting._fetch_reply_memories`` leaves
+    that row out of each draft. The row stays, so the member can delete it. A
+    PREFERENCE row of this kind still feeds the learned writing style.
+    """
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -901,7 +932,11 @@ async def list_learned_patterns(
             {"id": str(r.id), "pattern": r.pattern, "weight": r.weight,
              "kind": getattr(r, "kind", None),
              "scope_type": getattr(r, "scope_type", None),
-             "scope_value": getattr(r, "scope_value", None)}
+             "scope_value": getattr(r, "scope_value", None),
+             "applies": not (
+                 getattr(r, "scope_type", None) == "DOMAIN"
+                 and (getattr(r, "scope_value", None) or "").lower() in CONSUMER_DOMAINS
+             )}
             for r in rows
         ]}
 

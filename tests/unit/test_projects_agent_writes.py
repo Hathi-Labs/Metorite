@@ -570,6 +570,8 @@ def _ea18d_answers(call: dict) -> Any:
 FREE_TASK_ID = "a7e9fad5-d9cb-469f-a165-70867728950e"
 #: FORGE-W4: one open agent session of the member, on the task UUID.
 SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
+#: FORGE-4c-2: the run that a silent machine holds, with an answer that no agent read.
+SILENT_RUN_ID = "e7f9fad5-d9cb-469f-a165-70867728950e"
 
 
 def _forgew4_answers(call: dict) -> Any:
@@ -587,6 +589,18 @@ def _forgew4_answers(call: dict) -> Any:
                         "client_name": "Claude Code", "box": "metorite-home"}}
     if path == f"/projects/agent-runs/{SESSION_RUN_ID}/activities" and method == "POST":
         return {"created": True, "run": {"id": SESSION_RUN_ID, "status": "stopping"}}
+    if path.endswith("/lost-jobs"):
+        # FORGE-10b: one agent of the machine stopped, and a press starts it again.
+        return ({"jobs": [{"run_id": SESSION_RUN_ID, "task_id": UUID, "task_number": 7,
+                           "title": "Fix the extruder"}]} if method == "GET"
+                else {"starts": [{"run_id": OTHER}], "left": 0})
+    if path == "/projects/agent-seats/silent-jobs":
+        return {"jobs": [{"run_id": SILENT_RUN_ID, "task_id": UUID, "task_number": 7,
+                          "title": "Fix the extruder", "seat_connection_id": OTHER,
+                          "last_seen_at": "2026-12-28T08:00:00+00:00",
+                          "answered_at": "2026-12-28T08:05:00+00:00"}]}
+    if path == f"/projects/agent-runs/{SILENT_RUN_ID}/restart-silent":
+        return {"id": OTHER, "run_id": SESSION_RUN_ID, "state": "waiting"}
     return None
 
 
@@ -1073,6 +1087,11 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
         {"instruction": "Build it", "new_task_title": "Fix the extruder", "project": UUID},
     ],
     "stop_agent": [{"run_id": SESSION_RUN_ID}],
+    # FORGE-10b: the agents of the one machine that stopped.
+    "restart_agents": [{}, {"place": "metorite-home"}],
+    # FORGE-4c-2: the one agent of a silent machine.
+    "restart_silent_agent": [
+        {"run_id": SILENT_RUN_ID}, {"run_id": SILENT_RUN_ID, "place": "metorite-home"}],
     # SW-121c: the member names one admin, and ends one record, one card each.
     "add_answer_stand_in": [{"stand_in": "Ravi"}],
     "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
@@ -3292,14 +3311,37 @@ def _finished_task(call: dict) -> Any:
     return responder(call)
 
 
-async def test_the_defer_card_on_a_finished_task_says_inbox_only(monkeypatch) -> None:
+async def test_the_defer_card_on_a_finished_task_says_that_it_stays_done(monkeypatch) -> None:
     """F2 + F4: a defer writes SOMEDAY, which does not reopen a finished
-    task, so "your inbox only" is the true scope even when it is done."""
+    task, and a closed lane reads Done. So the card names no Maybe later."""
     asked = approve(monkeypatch)
     fake_gateway(monkeypatch, _finished_task)
-    await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your inbox only»" in asked[0]["context"]
+    out = await skill_projects.defer(UUID, until="2026-10-06")
+    assert ("scope: «your own view only: the task stays Done, and the board does not change»"
+            in asked[0]["context"])
     assert "reopens" not in asked[0]["context"]
+    assert "Maybe later" not in asked[0]["title"] + asked[0]["context"] + out
+    assert "The task stays Done." in out
+
+
+async def test_the_defer_card_promises_no_return(monkeypatch) -> None:
+    """PF-1: an open task goes to Maybe later, and nothing moves it on the date.
+    So the card, the receipt and the docstring never say To sort, "until" or
+    "back"."""
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.defer(UUID, until="2026-10-06")
+    card = asked[0]
+    assert card["title"] == "Move this task to Maybe later?"
+    assert ("scope: «your own view only: the task goes to Maybe later, and the board "
+            "does not change»" in card["context"])
+    assert "defer date: «2026-10-06»" in card["context"]
+    assert "to Maybe later, with the defer date 2026-10-06." in out
+    assert "in your own view only" in out
+    for text in (card["title"], card["context"], out, skill_projects.defer.__doc__):
+        for wrong in ("To sort", "inbox", "until", "back"):
+            assert wrong not in text, (wrong, text)
+    assert [c["json"] for c in calls if c["path"].endswith("/defer")] == [{"until": "2026-10-06"}]
 
 
 async def test_the_defer_card_names_a_reopen_if_the_rule_ever_reopens(monkeypatch) -> None:
@@ -3310,13 +3352,13 @@ async def test_the_defer_card_names_a_reopen_if_the_rule_ever_reopens(monkeypatc
     fake_gateway(monkeypatch, _finished_task)
     await skill_projects.defer(UUID, until="2026-10-06")
     assert "reopens the task on the board" in asked[0]["context"]
-    assert "your inbox only" not in asked[0]["context"]
+    assert "your own view only" not in asked[0]["context"]
 
-    # An open task keeps "your inbox only" under any rule.
+    # An open task keeps "your own view only" under any rule.
     asked.clear()
     fake_gateway(monkeypatch, responder)
     await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your inbox only»" in asked[0]["context"]
+    assert "scope: «your own view only:" in asked[0]["context"]
 
 
 def test_the_defer_disposition_is_the_gateways() -> None:

@@ -164,6 +164,7 @@ from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.db import statement_ms
 from acb_common.number_sense import (
     CONCENTRATION_MIN_RECORDS,
     COVERAGE_STATUSES,
@@ -1184,11 +1185,10 @@ def _split_columns(scope: FieldScope | None, split: list[FieldRef], measure: str
 async def _keep_deadline(db: Any, deadline: float | None) -> None:
     """A long read has ONE deadline for all its statements (CRM-Q25e). Before
     each heavy statement, the LOCAL ``statement_timeout`` takes the time
-    left, at least 1 ms. A normal read (*deadline* None) keeps the 10 s of
-    each statement, as before."""
+    left, at least ``acb_common.db.MIN_STATEMENT_MS``. A normal read
+    (*deadline* None) keeps the 10 s of each statement, as before."""
     if deadline is not None:
-        left_ms = max(1, int((deadline - time.monotonic()) * 1000))
-        await db.execute(text(_TIMEOUT_SQL), {"ms": str(left_ms)})
+        await db.execute(text(_TIMEOUT_SQL), {"ms": statement_ms(deadline - time.monotonic())})
 
 
 def _day_of(scope: FieldScope | None, module: str | None, grouped: FieldRef | None,

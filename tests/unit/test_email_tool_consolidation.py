@@ -336,20 +336,24 @@ async def test_sync_account_incremental_vs_full(calls, monkeypatch) -> None:
     await agents.sync_account("acc")
     assert calls["post"][-1][0] == "/email/sync"
     await agents.sync_account("acc", full=True)
-    assert "resync" in calls["post"][-1][0]
-    await agents.sync_account("acc", purge=True)
-    assert "purge=true" in calls["post"][-1][0]
+    assert calls["post"][-1][0].endswith("/resync?purge=false")
 
 
-async def test_sync_purge_is_gated_and_fails_closed(calls, monkeypatch) -> None:
-    """purge deletes local mail first — confirm, fail-closed. A declined (or
-    non-interactive) confirmation must not purge or resync."""
-    async def no(**kw):
-        return False
-    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", no)
-    out = await agents.sync_account("acc", purge=True)
-    assert out.startswith(("Declined:", "Not shown:"))  # HRD-7: the one table
-    assert not any("resync" in c[0] for c in calls["post"])
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_hard_resync_is_off_with_no_card(calls, monkeypatch, full) -> None:
+    """Task 6919 (owner answer, 2026-12-27): off until its repair, EM-T6h. The
+    tool shows no card for an act that the route refuses, and sends nothing."""
+    cards: list[dict] = []
+
+    async def yes(**kw):
+        cards.append(kw)
+        return True
+    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", yes)
+    before = list(calls["post"])
+    out = await agents.sync_account("acc", full=full, purge=True)
+    assert "off while it is repaired" in out and "Nothing was deleted" in out
+    assert cards == []
+    assert calls["post"] == before
 
 
 # ── save_knowledge ───────────────────────────────────────────────────────────

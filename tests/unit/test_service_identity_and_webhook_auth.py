@@ -18,8 +18,6 @@ import functools
 import hashlib
 import hmac
 import re
-import unicodedata
-from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -27,6 +25,8 @@ from acb_auth import require_internal_auth, require_llm_api_auth
 from acb_auth.deps import _get_internal_token, _get_llm_api_token
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.unit._word_check import may_hold
 
 IDENTITY = "sk-identity-secret"
 LLM_KEY = "sk-llm-api-key"
@@ -692,46 +692,6 @@ _TOKEN_NAMES = frozenset({"GATEWAY_INTERNAL_TOKEN", "gateway_internal_token"})
 _COPY_NAMES = frozenset({"_internal_token", "internal_token", "internal_service_token"})
 
 
-#: An escape that can stand for a letter, a digit, ``_`` or ``-``.
-_LETTER_ESCAPE = re.compile(r"\\(?:x[2-7]|u00[2-7]|U0{6}[2-7]|N\{|[0-7]{2,3})")
-
-
-def _in_parts(text: str, word: str) -> bool:
-    """True when string literals of *text* can give *word* together.
-
-    Python joins literals that stand side by side. Each part of the word then
-    touches a quote: the first part before one, the last part after one, and a
-    middle part on both sides. This looks for the parts alone, and not for what
-    stands between them. So no comment, prefix or bracket can hide a split. It can
-    say True for parts that are far apart, and then the caller parses the file.
-    *text* has one kind of quote.
-    """
-    ends = [i for i in range(1, len(word)) if f'{word[:i]}"' in text]
-    seen = set(ends)
-    while ends:
-        i = ends.pop()
-        if f'"{word[i:]}' in text:
-            return True
-        more = [j for j in range(i + 1, len(word)) if j not in seen and f'"{word[i:j]}"' in text]
-        seen.update(more)
-        ends += more
-    return False
-
-
-def _may_hold(text: str, words: Iterable[str]) -> bool:
-    """False when no name and no string of the Python *text* holds a word.
-
-    A parse of each file took a minute (task 4037). The second look finds a word
-    in two or more literals (``_in_parts``). It reads the letters as Python does,
-    so a full-width letter hides nothing. An escape can hide a letter, so a text
-    with one always gives True.
-    """
-    if any(word in text for word in words) or _LETTER_ESCAPE.search(text):
-        return True
-    plain = unicodedata.normalize("NFKC", text).replace("\\\n", "").replace("'", '"')
-    return any(word in plain or _in_parts(plain, word) for word in words)
-
-
 #: A word of each name that ``token_hits`` looks for.
 _TOKEN_WORDS = ("internal_token", "INTERNAL_TOKEN", "internal_service_token")
 
@@ -749,7 +709,7 @@ def _py_modules() -> list[tuple[str, object]]:
             rel = p.relative_to(ROOT).as_posix()
             # utf-8-sig: deps.py starts with a BOM, and a skip would hide it.
             text = p.read_text(encoding="utf-8-sig")
-            if _may_hold(text, _TOKEN_WORDS):
+            if may_hold(text, _TOKEN_WORDS):
                 out.append((rel, ast.parse(text, rel)))
     return out
 
@@ -811,12 +771,12 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = "GATEWAY\\N{LOW LINE}INTERNAL_TOKEN"',
 ])
 def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
-    """Task 4037. ``_may_hold`` skips the parse, so it must miss no form."""
+    """Task 4037. ``may_hold`` skips the parse, so it must miss no form."""
     import ast
 
     assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"
-    assert _may_hold(source, _TOKEN_WORDS)
-    assert not _may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', _TOKEN_WORDS)
+    assert may_hold(source, _TOKEN_WORDS)
+    assert not may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', _TOKEN_WORDS)
 
 
 @pytest.mark.parametrize("name", [
@@ -1097,7 +1057,7 @@ def placeholder_hits(rel: str, text: str, values: frozenset[str]) -> list[tuple[
         if _DEV_LLM_KEY in line:
             hits.add((n, _DEV_LLM_KEY))
     if rel.endswith(".py"):
-        if not _may_hold(text, values):
+        if not may_hold(text, values):
             return sorted(hits)
         mod = ast.parse(text, rel)
         docstrings = {

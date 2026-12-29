@@ -535,6 +535,7 @@ class TestTheManualSyncNeverWaits:
             yield _DB()
 
         monkeypatch.setattr(sync_mod, "_tenant_session", _session)
+        monkeypatch.setattr(sync_mod, "HARD_RESYNC_READY", True)
         gate = cycle.park(_BOX_ID)
         holder = asyncio.create_task(sched._sync_account(_BOX_ID))
         await _until(cycle.started[_BOX_ID])
@@ -567,12 +568,55 @@ class TestTheManualSyncNeverWaits:
             yield _DB()
 
         monkeypatch.setattr(sync_mod, "_tenant_session", _session)
+        monkeypatch.setattr(sync_mod, "HARD_RESYNC_READY", True)
         user = type("U", (), {"email": "owner@em-t4f.test"})()
         await sync_mod.resync_account(
             _BOX_ID, BackgroundTasks(), purge=True, user=user)
         assert cycle.calls[0]["purge"] is True
         assert cycle.calls[0]["reset_cursor"] is True
         assert cycle.calls[0]["deep"] is True
+
+    @pytest.mark.parametrize("owned", [True, False])
+    async def test_a_hard_resync_is_refused_before_the_cycle(
+        self, cycle, monkeypatch, owned,
+    ):
+        """Task 6919 (owner answer, 2026-12-27): the route refuses it, so an
+        old browser tab deletes nothing. A plain Resync still runs. A mailbox
+        of another person stays a 404."""
+        statements: list[str] = []
+
+        class _Row:
+            def fetchone(self):
+                return ("acc-1",) if owned else None
+
+        class _DB:
+            async def execute(self, stmt, params=None):
+                statements.append(" ".join(str(stmt).split()))
+                return _Row()
+
+        @asynccontextmanager
+        async def _session(*_a):
+            yield _DB()
+
+        async def _same(_db, account_id, *_a, **_k):
+            return account_id
+
+        monkeypatch.setattr(sync_mod, "_tenant_session", _session)
+        monkeypatch.setattr(sync_mod, "resolve_account_filter", _same)
+        user = type("U", (), {"email": "owner@em-t4f.test"})()
+        with pytest.raises(HTTPException) as err:
+            await sync_mod.resync_account(
+                _BOX_ID, BackgroundTasks(), purge=True, user=user)
+        assert err.value.status_code == (409 if owned else 404)
+        if owned:
+            assert err.value.detail == sync_mod.HARD_RESYNC_OFF_TEXT
+        assert cycle.calls == []
+        assert all(s.startswith("SELECT") for s in statements)
+        if owned:
+            await sync_mod.resync_account(
+                _BOX_ID, BackgroundTasks(), purge=False, user=user)
+            assert cycle.calls[0]["purge"] is False
+            assert cycle.calls[0]["deep"] is True
 
 
 # ── hermetic: structure ─────────────────────────────────────────────────────

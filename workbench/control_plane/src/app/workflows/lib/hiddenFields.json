@@ -1,0 +1,18 @@
+{
+  "names": {
+    "parts": ["apikey", "credential", "credentials", "passcode", "password", "pin", "secret", "token"],
+    "pairs": ["api_key", "access_key", "private_key"]
+  },
+  "cases": [
+    { "key": "title", "hidden": false },
+    { "key": "shipping", "hidden": false },
+    { "key": "author", "hidden": false },
+    { "key": "door_pin", "hidden": true },
+    { "key": "Token", "hidden": true },
+    { "key": "tokens", "hidden": false },
+    { "key": "my_api_key_2", "hidden": true },
+    { "key": "salary", "sensitivity": "personal", "hidden": true },
+    { "key": "salary", "sensitivity": "restricted", "hidden": true },
+    { "key": "salary", "sensitivity": "normal", "hidden": false }
+  ]
+}

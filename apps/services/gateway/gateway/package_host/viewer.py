@@ -66,10 +66,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from acb_common.studio_access import (
     EDITOR,
     AccessChanged,
@@ -78,8 +79,8 @@ from acb_common.studio_access import (
     Viewer,
     stored_access,
 )
-from acb_common.studio_flags import app_roles_on
-from acb_common.studio_manifest import manifest_hash, parse_uses, reads_core
+from acb_common.studio_flags import app_exports_on, app_roles_on
+from acb_common.studio_manifest import OutsideReads, manifest_hash, outside_reads, parse_uses
 from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
@@ -91,7 +92,13 @@ from gateway.studio.objects_store import (
     source_scopes,
     unread_keys,
 )
-from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, ever_reads_core
+from gateway.studio.packages_store import (
+    MAX_APP_SKILLS,
+    AppSkill,
+    CopyTerms,
+    copy_terms,
+    ever_reads,
+)
 
 _log = get_logger(__name__)
 
@@ -190,6 +197,11 @@ class InstalledApp:
         except ConstraintError:
             return stored_rules(raw)
 
+    def rules_of(self, object_name: str) -> tuple[Rule, ...]:
+        """The rules of *object_name* in the installed version, as
+        :meth:`project` gives them, for a caller with no object row (BRAIN-11)."""
+        return self._rules(object_name)
+
     def project(self, obj: StudioObject) -> StudioObject:
         """The object row *obj* as the installed version declares it.
 
@@ -277,16 +289,68 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
     return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
 
 
-async def core_app(db: Any, app: InstalledApp) -> bool:
-    """BRAIN-8b. True when the installed version of *app*, or any other version of
-    it, reads CRM records or tasks. A tab can stay open on an old version after an
-    upgrade, so each version counts. The ONE source of *core* for :func:`may_save`."""
-    return reads_core(app.manifest) or await ever_reads_core(db, app.id)
+async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
+    """BRAIN-8b. What the installed version of *app*, or any other version of it, reads
+    outside the app: CRM records, tasks and exports. A tab can stay open on an old version
+    after an upgrade, so each version counts."""
+    now = outside_reads(app.manifest)
+    return now if now.core else now | await ever_reads(db, app.id)
+
+
+@dataclass(frozen=True)
+class CopyRule:
+    """BRAIN-9c. The part of :func:`core_app` that is the same for each member. *closed*
+    stops a save of each member who does not own the app. Else *exports* are the reads of
+    other apps, and *terms* say what each of those apps allows."""
+
+    closed: bool
+    exports: frozenset[tuple[str, str]] = frozenset()
+    terms: Mapping[str, CopyTerms] = field(default_factory=dict)
+
+
+async def copy_rule(db: Any, app: InstalledApp) -> CopyRule:
+    """The :class:`CopyRule` of *app*. A core read always closes it. A read of an export
+    closes it, unless the flag holds the bound org and the live version of the other app
+    allows a copy. One statement reads all the other apps."""
+    reads = await reads_outside(db, app)
+    if reads.core or not reads.exports:
+        return CopyRule(closed=reads.core)
+    if not app_exports_on(current_tenant()):
+        return CopyRule(closed=True)
+    terms = await copy_terms(db, {package for package, _name in reads.exports})
+    if not all(package in terms and terms[package].allows(terms[package].live, name)
+               for package, name in reads.exports):
+        return CopyRule(closed=True)
+    return CopyRule(False, reads.exports, terms)
+
+
+async def core_app(db: Any, app: InstalledApp, member: str, rule: CopyRule | None = None) -> bool:
+    """BRAIN-8b. True when *app* saves nothing for *member*, who does not own it: it reads
+    CRM records or tasks, or an export that may not be copied (BRAIN-9c). The ONE source of
+    *core* for :func:`may_save`.
+
+    The live version of the other app closes (:func:`copy_rule`). The version of it that
+    *member* reads opens: it must allow the copy too, so a mark waits for the approval of
+    the install. A member who sees no install follows the live version alone, and so does
+    the owner of that app, who reads it (``app_exports.reach``). *member* comes from the
+    session. *rule* is the :func:`copy_rule` of *app* for a caller that asks for more than
+    one member. The answer is a yes or a no, and it names nothing of the other app."""
+    rule = await copy_rule(db, app) if rule is None else rule
+    if rule.closed or not rule.exports:
+        return rule.closed
+    for row in await resolve.visible_installs(db, viewer=member):
+        names = [name for package, name in rule.exports if package == row.app_id]
+        if not names or resolve.owns(row, member):
+            continue
+        given = (_manifest(row.manifest) or {}).get("exports")
+        if row.version is None or not all(rule.terms[row.app_id].allows(given, n) for n in names):
+            return True
+    return False
 
 
 def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
-    """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks:
-    the door saves nothing for a viewer of such an app (BRAIN-8a). The action
+    """SHARE-1f. :func:`may_write`, less an app that :func:`core_app` closes: the
+    door saves nothing for a viewer of such an app (BRAIN-8a, BRAIN-9c). The action
     door (``invoke._check``), the upload and :func:`can_do` ask it, so a new
     condition here binds the three. *core* is the answer of :func:`core_app`. It has
     no default, so no caller can forget it. Pure."""
@@ -295,10 +359,10 @@ def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
 
 async def door_saves(db: Any, app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
     """BRAIN-8b. :func:`may_save` for one object, for the action door and the upload.
-    It reads the versions only when the roles write the object, so a refused write of
-    a viewer with no such role costs no query."""
+    It reads the versions, also those of another app, only when the roles write the
+    object, so a refused write of a viewer with no such role costs no query."""
     return may_write(viewer, object_name) and may_save(
-        viewer, object_name, await core_app(db, app))
+        viewer, object_name, await core_app(db, app, viewer.email))
 
 
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:
@@ -335,8 +399,22 @@ def _saves_lines(viewer: Viewer, name: str | None, rows: Sequence[StudioObject],
         return False
 
 
+def _mark_stopped(out: dict[str, dict[str, Any]], stopped: Sequence[str], app: InstalledApp,
+                  rows: Sequence[StudioObject], declared: Mapping[str, set[str]]) -> None:
+    """SHARE-1g-2. Mark ``write`` on each object of *stopped* that an act of the member
+    writes: its own action, or a save of a parent with the object as a line. The door
+    looks at the access before the closed keys, so a closed lines key changes nothing."""
+    saves = {n for n, one in out.items() if {"create", "update"} & (
+        declared.get(n, set()) if n in stopped else set(one["verbs"]))}
+    lines = {f.to for p in rows if p.name in saves for f in p.fields
+             if f.lines is not None and f.key in app.field_keys(p.name)}
+    for name in stopped:
+        if name in lines or set(WRITE_VERBS) & declared.get(name, set()):
+            out[name]["changed"] = "write"
+
+
 def can_do(app: InstalledApp, viewer: Viewer,
-           rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, list[str]]] | None:
+           rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, Any]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
     None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. Pure.
 
@@ -363,6 +441,11 @@ def can_do(app: InstalledApp, viewer: Viewer,
       one of the two shows, and ``unread`` still names it. So the screen can say
       "Hidden" for an empty value, and it never says "empty" for a hidden one.
 
+    * ``changed`` (SHARE-1g-2): what a newer publish stops, or None. ``read``: the access
+      of the object changed, so the door answers ``app_changed`` for each act of each
+      member. ``write``: the member reads it, and each write that the role has stops for
+      the access of a roll-up parent. A write can be a line of a parent too. So a screen asks for an update, and not for a role.
+
     A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
     holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
     only the surface withholds (``withheld_keys``) is not in ``closed``, because the
@@ -383,10 +466,13 @@ def can_do(app: InstalledApp, viewer: Viewer,
     * an action whose ``set`` pins a key of ``closed``."""
     if viewer.installed is None:
         return None
-    declared, out = _declared_verbs(app), {}
+    declared = _declared_verbs(app)
+    out: dict[str, dict[str, Any]] = {}
     by_name = {o.name: o for o in rows}
     shut: dict[str, frozenset[str]] = {}
     lined: set[str] = set()
+    # The objects whose writes stop, although the role has them.
+    stopped: list[str] = []
     # Read once, so the cost grows with the objects and not with their square.
     sources, names = source_scopes(viewer, rows), app.object_names
     for obj in rows:
@@ -398,16 +484,20 @@ def can_do(app: InstalledApp, viewer: Viewer,
         closed: frozenset[str] = frozenset()
         no_new: list[str] = []
         unread = known
+        changed: str | None = None
         try:
             scope = object_scope(viewer, obj)
             unread = unread_keys(obj, scope, rows, sources) & known
             shut[obj.name] = known & scope.closed_keys()
         except AccessChanged:
             scope = Scope(viewer.email, False)
+            changed = "read"
         if scope.reads:
             verbs += [v for v in READ_VERBS if v in mine]
-        if scope.writes and obj.writer is None and may_save(viewer, obj.name, core) \
-                and not _write_stops(viewer, obj.name, rows):
+        writer = scope.writes and obj.writer is None and may_save(viewer, obj.name, core)
+        if writer and _write_stops(viewer, obj.name, rows):
+            stopped.append(obj.name)
+        elif writer:
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]
             if "create" in writes and create_never_saves(obj, scope, rows, sources, known):
@@ -426,7 +516,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
                                       app.field_keys(child.name), link=f.lines):
                     no_new.append(f.key)
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread),
-                         "no_new": sorted(no_new)}
+                         "no_new": sorted(no_new), "changed": changed}
+    _mark_stopped(out, stopped, app, rows, declared)
     # The door asks no declared verb for a line, so a child with no verb is written too.
     for name in lined & set(out):
         out[name]["closed"] = sorted(set(out[name]["closed"]) | shut.get(name, frozenset()))

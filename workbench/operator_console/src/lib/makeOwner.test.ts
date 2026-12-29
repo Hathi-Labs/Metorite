@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { MemberRow } from "./format";
 import {
   isSplitAnswer,
-  makeOwnerPrompt,
+  makeOwnerLine,
   makeOwnerSummary,
   mayMakeOwner,
   readMakeOwnerRequest,
@@ -44,12 +44,12 @@ describe("showMakeOwner", () => {
   });
 });
 
-describe("makeOwnerPrompt", () => {
-  it("names the person and the org", () => {
-    const p = makeOwnerPrompt("ana@acme.test", "acme");
-    expect(p).toContain("ana@acme.test");
+describe("makeOwnerLine", () => {
+  it("names the org, and says that the other owners stay", () => {
+    // The dialog names the person beside it: `seatTiers.test.ts` of the page.
+    const p = makeOwnerLine("acme");
     expect(p).toContain("acme");
-    expect(p).toContain("stay owners");
+    expect(p).toContain("Other owners stay");
   });
 });
 

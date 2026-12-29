@@ -1,6 +1,9 @@
 """Shared unit-test fixtures."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
 import pytest
 
 from tests.unit import _pending_input, _stop_flags
@@ -91,3 +94,29 @@ def _no_parked_cards_between_tests():
     _pending_input.drop_all()
     yield
     _pending_input.drop_all()
+
+
+@pytest.fixture(autouse=True)
+def _hold_the_prompt_clock() -> Iterator[None]:
+    """The clock line of a prompt stands still inside one test (task 6782).
+
+    Each chat turn carries the member's clock to the minute
+    (``acb_common.today``). A test that builds two prompts and compares their
+    bytes went red when a minute ended between the two builds: 18 tests in 7
+    files. That cost a merge test of 47 minutes on 2026-12-24. The clock holds
+    the real time at which the test starts. A test that passes its own ``now``,
+    or that patches the module itself, sees no change. Fence:
+    ``test_chat_now_line.py::test_the_clock_stands_still_inside_one_test``.
+    """
+    from acb_common import today
+
+    start = datetime.now(UTC)
+
+    class _Held(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else start.astimezone().replace(tzinfo=None)
+
+    today.datetime = _Held
+    yield
+    today.datetime = datetime

@@ -17,7 +17,6 @@
   "dependencies": {
     "@base-ui/react": "^1.7.0",
     "@monaco-editor/react": "^4.7.0",
-    "@phosphor-icons/react": "^2.1.10",
     "@resvg/resvg-js": "^2.6.2",
     "@tiptap/extension-bubble-menu": "^3.29.2",
     "@tiptap/extension-code": "^3.29.2",
@@ -87,6 +86,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "0.187.0",
+    "axe-core": "4.11.4",
     "date-fns": "4.4.0",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",

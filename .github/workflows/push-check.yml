@@ -38,6 +38,7 @@ jobs:
   migration-prefix:
     name: "Migration prefix guard (push)"
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 

@@ -354,8 +354,10 @@ def test_the_store_holds_no_route_and_no_transaction() -> None:
         if isinstance(node, ast.Name) and node.id in (
                 "tenant_session", "get_db", "get_session_factory"):
             found.append(node.id)
+        # `statement_ms` is arithmetic on a number (task 6906). Every other name
+        # of the seam can open a session.
         if isinstance(node, ast.ImportFrom) and node.module and "db" in node.module.split("."):
-            found.append(node.module)
+            found += [f"{node.module}.{a.name}" for a in node.names if a.name != "statement_ms"]
     assert found == [], found
 
 

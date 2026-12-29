@@ -9,9 +9,10 @@ import {
   addApiLabel,
   apiDisconnectCopy,
   chatLaterLine,
-  approveAgainLine,
+  connectAsk,
+  connectStep,
+  withoutConnect,
   apiReturn,
-  apiRowState,
   connectErrorText,
   parseBooksStatus,
   pickErrorText,
@@ -19,6 +20,7 @@ import {
   listedApis,
   parseSalesforceStatus,
   resultCardView,
+  pickCopy,
   returnDecision,
   salesforceErrorText,
   salesforceFormError,
@@ -75,14 +77,6 @@ describe("the T1 list", () => {
 });
 
 describe("the status", () => {
-  it("reads connected only from the gateway's own true", () => {
-    expect(apiRowState(null)).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({}))).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({ connected: "true", status: "connected" }))).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({ connected: true, status: "connected" }))).toBe("connected");
-    expect(apiRowState(parseBooksStatus({ connected: false, status: "needs_reconnect" }))).toBe("needs_reconnect");
-  });
-
   it("keeps the card of a connected row only, and drops a bad choice", () => {
     const s = parseBooksStatus({
       connected: false,
@@ -214,11 +208,44 @@ describe("the decision of a return (P3)", () => {
     expect(returnDecision({ kind: "pick", pick: "x".repeat(20) }, pending)).toEqual({
       kind: "pick",
       choices: [{ id: "60001", name: "A" }],
+      copy: pickCopy(pending),
     });
     expect(returnDecision({ kind: "pick", pick: "x".repeat(20) }, parseBooksStatus({}))).toEqual({
       kind: "toast",
       text: pickErrorText("invalid_pick"),
     });
+  });
+
+  it("says what became of the organization that the connection holds (FLOW-4)", () => {
+    const two = [{ id: "60001", name: "A" }, { id: "60002", name: "B" }];
+    const copy = (attention: string, previous: unknown, choices = two) =>
+      pickCopy(parseBooksStatus({ choices, attention, reasons: [], previous_organization_id: previous }));
+    // It works: the sheet only marks the one in use.
+    expect(copy("none", "60002")).toMatchObject({ note: null, marked: "60002", markLabel: "In use now" });
+    // It needs attention and is in the account: the automatic test read failed.
+    const failed = copy("reconnect", "60002");
+    expect(failed).toMatchObject({ marked: "60002", markLabel: "Used before" });
+    expect(failed.note).toContain('could not read invoices in the organization marked "Used before". Try it again');
+    // More access is a request, and the connection still runs.
+    expect(copy("more_access", "60002")).toMatchObject({ marked: "60002", markLabel: "In use now" });
+    expect(copy("more_access", "60002").note).toContain('marked "In use now". Try it again');
+    // No known state: a mark, and no claim about a read.
+    expect(copy("odd", "60002")).toMatchObject({ note: null, marked: "60002" });
+    // It is not in this account. The gateway keeps no name, so the id shows.
+    expect(copy("disconnected", "70009").note).toContain("used the organization with ID 70009");
+    expect(copy("disconnected", "70009").note).toContain("sign in with the Zoho account that has it");
+    // It still runs, so closing is enough to keep it.
+    for (const running of ["none", "more_access"]) {
+      expect(copy(running, "70009").note).toContain("uses the organization with ID 70009");
+      expect(copy(running, "70009").note).toMatch(/To keep that one, close this\. Nothing changes\.$/);
+    }
+    expect(copy("disconnected", "70009").marked).toBeNull();
+    // One organization reads as one.
+    expect(copy("disconnected", "70009", two.slice(0, 1)).line).toContain("1 Zoho Books organization.");
+    // No stored one, the flag off, or a value that is no id.
+    for (const none of [undefined, null, 5, "<b>", ""]) {
+      expect(copy("reconnect", none)).toMatchObject({ note: null, marked: null });
+    }
   });
 
   it("gives the words of an error code", () => {
@@ -247,8 +274,10 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     ...over,
   });
 
-  it("lists nothing for an API connection today, and says so", () => {
-    expect(usedBy(row())).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
+  it("says that the chat reads an API only when it does", () => {
+    expect(usedBy(row({ attention: "none" }))).toEqual({ names: [], line: "The chat can read this connection." });
+    expect(usedBy(row({ attention: "disconnected" }))).toBeNull();
+    expect(usedBy(row({ provider: SALESFORCE_PROVIDER }))).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
     expect(usedBy(row({ provider: "zoho" }))).toBeNull();
     expect(usedBy(row({ provider: "github" }))).toBeNull();
   });
@@ -258,7 +287,8 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     expect(copy).toEqual(apiDisconnectCopy(row()));
     expect(copy.title).toBe("Disconnect Zoho Books?");
     expect(copy.body).toContain("revokes the sign-in at Zoho");
-    expect(copy.body).toContain("Nothing uses this connection now, so nothing stops.");
+    expect(copy.body).toContain("The chat then cannot read Zoho Books.");
+    expect(disconnectCopy(row({ provider: SALESFORCE_PROVIDER, label: "Salesforce" })).body).toContain("so nothing stops.");
     expect(copy.confirmLabel).toBe("Disconnect");
     expect(disconnectCopy(row({ provider: "zoho" })).title).toBe("Disconnect Zoho?");
   });
@@ -285,8 +315,6 @@ describe("Salesforce: the switch, the status and the form", () => {
     });
     expect(s).toMatchObject({ connected: true, domain: "acme.my.salesforce.com", choices: [] });
     expect(JSON.stringify(s)).not.toContain("never-read");
-    expect(apiRowState(s)).toBe("connected");
-    expect(apiRowState(parseSalesforceStatus({ status: "needs_reconnect" }))).toBe("needs_reconnect");
   });
 
   it("reads the Salesforce return, and only its own shape", () => {
@@ -323,24 +351,31 @@ describe("Salesforce: the switch, the status and the form", () => {
   });
 });
 
-describe("a template that gained ops (API-10a)", () => {
-  const changed = { connected: true, status: "connected", operations_changed: true };
+describe("the deep link (FLOW-5)", () => {
+  const ask = (q: string) => connectAsk(new URLSearchParams(q));
 
-  it("asks the row to connect again, with one line", () => {
-    for (const status of [parseBooksStatus(changed), parseSalesforceStatus(changed)]) {
-      expect(apiRowState(status)).toBe("needs_reconnect");
-      expect(approveAgainLine(status, "Zoho Books")).toBe(
-        "Zoho Books has new reads. Connect again to approve them.",
-      );
+  it("names an API that the console can sign in to, and nothing else", () => {
+    expect(ask("view=apis&connect=zoho_books")).toBe(BOOKS_PROVIDER);
+    expect(ask("view=apis&connect=salesforce")).toBe(SALESFORCE_PROVIDER);
+    for (const q of ["", "view=apis", "connect=", "connect=acme_erp", "connect=api:zoho_books", "connect=__proto__"]) {
+      expect(ask(q), q).toBeNull();
     }
   });
 
-  it("says nothing when the ops did not change, or no connection holds", () => {
-    const same = parseBooksStatus({ ...changed, operations_changed: false });
-    expect(apiRowState(same)).toBe("connected");
-    expect(approveAgainLine(same, "Zoho Books")).toBe("");
-    expect(parseBooksStatus({ connected: true, operations_changed: "true" }).operations_changed).toBe(false);
-    expect(approveAgainLine(parseBooksStatus({ ...changed, connected: false }), "Zoho Books")).toBe("");
-    expect(approveAgainLine(null, "Zoho Books")).toBe("");
+  it("drops only its own key from the address", () => {
+    expect(withoutConnect("/integrations", new URLSearchParams("view=apis&connect=zoho_books&kind=apps"))).toBe(
+      "/integrations?view=apis&kind=apps",
+    );
+    expect(withoutConnect("/integrations", new URLSearchParams("connect=zoho_books"))).toBe("/integrations");
+  });
+
+  it("opens for a manager, asks an admin for each other member, and stays dark for a company with no API connections", () => {
+    const base = { accessLoading: false, canManage: true, status: {}, failed: false };
+    expect(connectStep(base)).toBe("open");
+    expect(connectStep({ ...base, accessLoading: true })).toBe("wait");
+    expect(connectStep({ ...base, status: undefined })).toBe("wait");
+    expect(connectStep({ ...base, status: undefined, failed: true })).toBe("failed");
+    expect(connectStep({ ...base, status: null })).toBe("nothing");
+    expect(connectStep({ ...base, canManage: false, status: undefined })).toBe("ask_admin");
   });
 });

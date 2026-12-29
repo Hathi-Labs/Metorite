@@ -350,7 +350,9 @@ export function splitPatch(patch: Record<string, unknown>): SplitPatch {
     if (key === "important") {
       out.task.importance = importanceFor(Boolean(value));
     } else if (key in TASK_KEYS) {
-      out.task[TASK_KEYS[key]] = value;
+      // This app says "no date" with "". The project route reads "" as a broken
+      // date (422), and null as none.
+      out.task[TASK_KEYS[key]] = key === "due_at" && value === "" ? null : value;
     } else if (OVERLAY_KEYS.includes(key)) {
       out.personal[key] = value;
     } else if (key === "workflow_stage") {
@@ -691,7 +693,7 @@ export async function lensCapture(
   title: string,
   notes?: string,
   attachments?: TaskAttachment[],
-  dates?: { deferUntil?: string; dueAt?: string; isHardDate?: boolean },
+  dates?: import("./api").CaptureDates,
 ): Promise<MyTask> {
   // A pasted link has no row of its own under one store (`pm_task_attachments`
   // is the FILE registry), so it rides in the notes — which is where "keep it
@@ -707,6 +709,7 @@ export async function lensCapture(
     title,
     notes: body || null,
     due_at: dates?.dueAt ?? null,
+    ...(dates?.filed ? { filed: dates.filed } : {}),
   });
   const id = String(created.id ?? "");
   const overlay: Record<string, unknown> = {};
@@ -1269,11 +1272,25 @@ export async function lensItemDetail(id: string): Promise<ProviderTaskDetail> {
 }
 
 /** Many thoughts, ONE transaction — the multi-line capture box. */
-export async function lensCaptureBatch(titles: string[]): Promise<MyTask[]> {
+export async function lensCaptureBatch(lines: import("./api").BatchLine[]): Promise<MyTask[]> {
   const res = (await post(MY_ROUTES.batch, {
-    items: titles.map((title) => ({ title })),
+    items: lines.map(({ title, dueAt, filed }) => ({
+      title,
+      ...(dueAt ? { due_at: dueAt } : {}),
+      ...(filed ? { filed } : {}),
+    })),
   })) as unknown as ListResponse;
-  return rowsOf(res).map(mapLensItem);
+  const rows = rowsOf(res).map(mapLensItem);
+  // A day in a line is a deadline, as in `lensCapture`. The tasks are saved, so
+  // a flag that fails must not turn the capture into a failure.
+  await Promise.allSettled(
+    lines.flatMap(({ dueAt }, i) =>
+      dueAt && rows[i]
+        ? [projectsCall<Raw>(`tasks/${rows[i].id}/personal`, { method: "PATCH", body: JSON.stringify({ is_hard_date: true }) })]
+        : [],
+    ),
+  );
+  return rows.map((row, i) => (lines[i]?.dueAt ? { ...row, isHardDate: true } : row));
 }
 
 /** The selection, read back after a bulk write. */

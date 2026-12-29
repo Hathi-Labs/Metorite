@@ -71,7 +71,7 @@ async def test_activity_events_carry_what_the_panel_renders() -> None:
             consults=1, detail="needs task-manager")
         return [{"agent": "task-manager", "question": "What is the status?"}]
 
-    async def fake_run_agent(_agent: str, _payload: dict) -> dict:
+    async def fake_run_agent(_agent: str, _payload: dict, **_kw: object) -> dict:
         return {"answer": "Dispatching 29 July."}
 
     import sys

@@ -67,11 +67,11 @@ describe("the name and the avatar", () => {
 describe("the wiring", () => {
   const read = (p: string) => readFileSync(join(__dirname, p), "utf8");
 
-  it("🔴 the sidebar mounts the row, and the row judges through this module", () => {
-    expect(read("../app/Header.tsx")).toContain("<Identity />");
-    const identity = read("../app/Identity.tsx");
-    expect(identity).toContain("showable(");
-    expect(identity).toContain("readWhoami(");
+  it("🔴 the menu mounts the row, and the row judges through this module", () => {
+    expect(read("../app/ui/Sidebar.tsx")).toContain("<Account />");
+    const account = read("../app/ui/Account.tsx");
+    expect(account).toContain("showable(");
+    expect(account).toContain("readWhoami(");
   });
 
   it("the route answers for the CALLER, through the gate every route uses", () => {

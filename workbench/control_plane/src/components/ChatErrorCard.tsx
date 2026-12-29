@@ -113,7 +113,8 @@ function InfoNotice({
  *   own block. Every text node carries `wrap-anywhere` and `min-w-0`, so a
  *   long token can never push the card wider than its column.
  * - No member sees an operator instruction, a server name or a unit name,
- *   admin or not. The fold shows the ref, and staff grep the logs for it.
+ *   admin or not. The card shows the ref on its face (task 6818), and staff
+ *   grep the logs for it.
  * - Retry re-sends the member's last message through the chat's one retry
  *   path (`AgentChat`'s `handleRetryMessage`).
  * - A `notice` code (an app update, a run an update ended) draws as a status
@@ -186,6 +187,11 @@ export function ErrorCardView({
       />
       <RollupBody>
       <p className="mt-1 min-w-0 text-xs leading-relaxed text-foreground wrap-anywhere glass:text-label">{noticeBody(words, error.raw)}</p>
+      {error.ref && (
+        <p className="mt-1 min-w-0 text-[11px] text-muted-foreground wrap-anywhere">
+          Reference: <span className="font-mono">{error.ref}</span>
+        </p>
+      )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         {onRetry && words.retry && (
           // The label may carry an address (the other-account Switch), so it
@@ -214,15 +220,10 @@ export function ErrorCardView({
         )}
       </div>
       {!notice && expanded && (
-        <div className="mt-2 min-w-0 space-y-2" data-chat-error-fold>
+        <div className="mt-2 min-w-0" data-chat-error-fold>
           <pre className="max-h-40 min-w-0 max-w-full overflow-auto whitespace-pre-wrap rounded-lg bg-muted/60 p-2 font-mono text-[10px] text-muted-foreground wrap-anywhere glass:rounded-[10px] glass:bg-secondary glass:p-3 glass:text-caption">
             {error.raw || "(no error details)"}
           </pre>
-          {error.ref && (
-            <p className="min-w-0 text-[11px] text-muted-foreground wrap-anywhere">
-              Reference: <span className="font-mono">{error.ref}</span>
-            </p>
-          )}
         </div>
       )}
       </RollupBody>

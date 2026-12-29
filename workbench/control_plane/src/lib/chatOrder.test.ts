@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ChatMessage } from "@/lib/chatStore";
-import { hydrateRows, mergePolledRows, mergeServerRows, placeReplayRows } from "@/lib/chatOrder";
+import { growRow, hydrateRows, mergePolledRows, redactionChanged, mergeServerRows, placeReplayRows } from "@/lib/chatOrder";
 import { planReplay, rejectFor } from "@/lib/runReplay";
 
 const T = 1_795_816_137_033; // 2026-11-28 05:48:57.033, the prompt's stamp
@@ -298,5 +298,41 @@ describe("the history load and the refusal row", () => {
     const a = { id: "a", role: "user", content: "hi", timestamp: 1 } as ChatMessage;
     const b = { id: "b", role: "assistant", content: "yo", timestamp: 2 } as ChatMessage;
     expect(hydrateRows([a, row], [a, b], null).map((m) => m.id)).toContain("chat-sync-refusal");
+  });
+});
+
+describe("a hidden reply follows the server on each read (task 6875)", () => {
+  const segments = [{ id: "s1", text: "The deal is worth 4 crore." }] as ChatMessage["segments"];
+  const full = msg("a1", "assistant", "The deal is worth 4 crore.", { segments });
+  const stub = msg("a1", "assistant", "Not shown to you.", {
+    redacted: true, redactedCaps: ["integrations:use:zoho-crm"], segments: undefined,
+  });
+
+  it("keeps nothing of the old text when the notice comes", () => {
+    const row = growRow(full, stub);
+    expect(row.redacted).toBe(true);
+    expect(JSON.stringify(row)).not.toContain("4 crore");
+  });
+
+  it("shows a second notice, although its words are on screen already", () => {
+    const q2 = msg("u2", "user");
+    const second = { ...stub, id: "a2" };
+    const rows = mergePolledRows([msg("u1", "user"), stub, q2], [msg("u1", "user"), stub, q2, second]);
+    expect(ids(rows)).toEqual(["u1", "a1", "u2", "a2"]);
+  });
+
+  it("sees the change in both directions, and only for a row it holds", () => {
+    expect(redactionChanged([full], [stub])).toBe(true);
+    expect(redactionChanged([stub], [full])).toBe(true);
+    expect(redactionChanged([full], [full])).toBe(false);
+    expect(redactionChanged([], [stub])).toBe(false);
+  });
+
+  it("drops the notice when the reader gets the access back", () => {
+    const short = msg("a1", "assistant", "Yes.", { segments });
+    const row = growRow(stub, short);
+    expect(row.redacted).toBeUndefined();
+    expect(row.redactedCaps).toBeUndefined();
+    expect(row.content).toBe("Yes.");
   });
 });

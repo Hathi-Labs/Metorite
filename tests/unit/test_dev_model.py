@@ -243,6 +243,35 @@ class TestKeyFile:
         assert proc.returncode == 143
         assert not list(tmp.glob("dev-model-*.yaml"))
 
+    @pytest.mark.skipif(os.name == "nt", reason="SIGTERM")
+    @pytest.mark.parametrize("stop", ["SIGTERM", "SIGINT"])
+    def test_a_stop_right_after_the_key_is_written_leaves_no_key_on_disk(self, tmp_path, stop):
+        """Task 6808: the stop lands between the write of the keyed config and
+        the call that registers its cleanup. Mutation: drop ``_stop_waits`` → red."""
+        fake = self._fake_litellm(tmp_path, "def run_server():\n    pass\n", import_sleep=30)
+        env = self._env(tmp_path, fake, "8474")
+        driver = tmp_path / "driver.py"
+        driver.write_text(
+            "import importlib.util, os, signal, sys\n"
+            f"spec = importlib.util.spec_from_file_location('r', {RUNNER.as_posix()!r})\n"
+            "r = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['r'] = r\n"
+            "spec.loader.exec_module(r)\n"
+            "write = r.keyed_config\n"
+            "def write_then_stop(*a, **k):\n"
+            "    path = write(*a, **k)\n"
+            "    assert path.exists()\n"
+            "    print('WROTE', flush=True)\n"
+            f"    os.kill(os.getpid(), signal.{stop})\n"
+            "    return path\n"
+            "r.keyed_config = write_then_stop\n"
+            "sys.exit(r.main([]))\n", encoding="utf-8")
+        res = subprocess.run([sys.executable, driver.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=25, env=env)
+        assert "WROTE" in res.stdout, res.stderr
+        assert res.returncode != 0
+        assert not list(Path(env["TMPDIR"]).glob("dev-model-*.yaml"))
+
     def test_a_start_sweeps_a_keyed_config_that_a_kill_left(self, tmp_path):
         tmp = tmp_path / "tmp"
         tmp.mkdir()

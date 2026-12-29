@@ -29,6 +29,7 @@ from gateway.routes.email.transport import sent_mark
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._attachment_provider import put_sender
 
 TO = ["Kim@Contoso.test"]
 CC = ["lee@contoso.test"]
@@ -173,10 +174,6 @@ async def _route_send(monkeypatch, redis: F.FakeRedis | None) -> list[dict[str, 
     async def session(*_a: Any, **_k: Any):
         yield _Db()
 
-    @asynccontextmanager
-    async def provider_session(*_a: Any, **_k: Any):
-        yield SimpleNamespace(provider=_Provider())
-
     async def target(*_a: Any) -> Any:
         return None, None
 
@@ -184,7 +181,7 @@ async def _route_send(monkeypatch, redis: F.FakeRedis | None) -> list[dict[str, 
 
     monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "", raising=False)
     monkeypatch.setattr(snd, "_tenant_session", session)
-    monkeypatch.setattr(snd, "provider_session", provider_session)
+    put_sender(monkeypatch, snd, _Provider())
     monkeypatch.setattr(snd, "_reply_target", target)
     await snd.send_email(SendEmailRequest(
         account_id="acc-1", to=TO, cc=CC, bcc=BCC, subject="Rates", body_text="Hi"),
@@ -288,7 +285,7 @@ async def test_with_the_flag_off_the_draft_send_touches_no_mark(flag, monkeypatc
 
 @pytest.mark.parametrize("fn,first_slow_step", [
     (fwd.forward_email, "signature_forms("),
-    (snd.send_plain_as_owner, "provider_session("),
+    (snd.send_plain_as_owner, "_tenant_session("),
     (snd.send_plain_to_many_as_owner, "provider_session("),
     (snd.send_email, "_bodies_of("),
     (d.send_draft_endpoint, "check_draft_files("),
@@ -303,8 +300,9 @@ def test_each_send_path_writes_the_mark_first(fn: Any, first_slow_step: str) -> 
     assert call in src
     mark = src.index(call)
     assert mark < src.index(first_slow_step)
-    if "provider_session(" in src:
-        assert mark < src.index("provider_session(")
+    for sign_in in ("provider_session(", "signed_in_provider("):
+        if sign_in in src:
+            assert mark < src.index(sign_in)
     if fn is d.send_draft_endpoint:
         assert "await sent_mark.note_send(" in inspect.getsource(d._note_draft_send)
     assert "sent_mark.note_send(" not in inspect.getsource(fwd._send_forward)

@@ -418,7 +418,7 @@ def _audit(world: SimpleNamespace) -> list[tuple]:
 
 def _assert_no_session_across_an_act(world: SimpleNamespace) -> None:
     """The one test of the fence ``email-rule-run-no-session-across-io``. The
-    projection stays in the final block until PR 5."""
+    projection writes the status row, so it stays in the final block."""
     held = [c for c in world.box.calls if c[2]] + [
         a for a in world.acts if a[1] and a[0] != "project"]
     assert held == [], f"a session was open during {held}"

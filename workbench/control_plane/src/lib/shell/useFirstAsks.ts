@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The first asks of this member (`firstAsks.ts`, WS-OB OB-10), for the two
+ * The first asks of this member (`firstAsksModel.ts`, WS-OB OB-10), for the two
  * places that show them: the empty chat and My Day. Behind the flag of the Get
  * started card (`getStartedCardOn`), so one flip turns on the whole rung.
  *
@@ -13,7 +13,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAccess } from "@/components/AccessProvider";
 import type { StarterPill } from "@/lib/starterPills";
 
-import { asksState, firstAskPills } from "./firstAsks";
+import { asksState, firstAskPills } from "./firstAsksModel";
 import { getStartedCardOn, getStartedCardOnServer } from "./getStartedFlag";
 import { useShellPrefs } from "./shellPrefs";
 

@@ -184,7 +184,8 @@ class TestAHitSendsNoSql:
                                    "providers": "absent",
                                    "approvals": "absent", "calendar": "ok",
                                    "integrations": "absent", "studio_connections": "absent",
-                                   "mcp_health": "absent", "whatsapp_numbers": "absent"}
+                                   "mcp_health": "absent", "whatsapp_numbers": "absent",
+                                   "own_mailboxes": "absent", "own_calendars": "absent"}
         assert f"tasks:{seeded['task']}" in [c["signal_id"] for c in body["cards"]]
         assert len(miss) > 0, "the miss sent no SQL: the count is blind"
         tag = first.headers["etag"]

@@ -1079,7 +1079,7 @@ async def test_a_count_that_answers_503_still_writes_every_message(core) -> None
     every = {i for f in _THREE for i in graph.ids(f)}
     assert every <= {pid for _, pid in core.upserts}
     [(_, done)] = _stmts(core.log, "import_phase = 'done'")
-    assert done == {"id": "acc-1"}
+    assert set(done) == {"id", "floor"} and done["id"] == "acc-1"
 
 
 # ── 3. The catch-up after a pause (hermetic, real Outlook) ─────────────────
@@ -1112,6 +1112,21 @@ async def test_after_21_days_a_sync_writes_all_600_new_messages(core) -> None:
     for path in ("sentitems", "drafts", "archive", "junkemail", "deleteditems",
                  "F-user"):
         assert graph.page_count(path) == 2, path
+
+
+async def test_a_catch_up_at_the_page_cap_says_so(core, monkeypatch, caplog) -> None:
+    """EM-T6i, a named limit. The log names the kind of the folder."""
+    now = _now()
+    p = _outlook(_catch_up_graph(now), ("F-user",))
+    monkeypatch.setattr(p, "DEEP_SYNC_MAX_PAGES", 2, raising=False)
+
+    with caplog.at_level("WARNING"):
+        await core.run(p, _row(initial_sync_done=True, import_since=None,
+                               last_synced_at=now - timedelta(days=21)))
+
+    lines = [r.getMessage() for r in caplog.records
+             if r.getMessage().startswith("outlook.catch_up_capped")]
+    assert lines == ["outlook.catch_up_capped folder=inbox count=200"]
 
 
 async def test_five_minutes_after_a_sync_each_folder_reads_two_pages(core) -> None:

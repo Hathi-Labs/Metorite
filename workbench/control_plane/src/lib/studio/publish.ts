@@ -16,8 +16,10 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { copyBlockedLines } from "./copyBlocked";
+import { COPY_HOW } from "./installWords";
 import { cleanName } from "./manifestDiff";
-import { EVERY, type Levels } from "./packageLevels";
+import { EVERY, type Levels, MORE } from "./packageLevels";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -41,10 +43,15 @@ export const HONEST_LINE =
 export type PublishResult =
   | { kind: "published"; version: number; created: string[]; fieldsAdded: number; opened?: string[] }
   | { kind: "stale"; message: string }
-  | { kind: "problems"; message: string; problems: Problem[] }
+  | { kind: "problems"; message: string; problems: Problem[]; move?: DataMove }
+  /** Another install holds the app, so a version waits for the press of the owner (STU-MCP S3d). */
+  | { kind: "prepared"; backupId: string }
   | { kind: "busy"; message: string }
-  | { kind: "unknown"; message: string }
+  | { kind: "unknown"; message: string; /** The backup of a press that may still run (S2b). */ backupId?: string }
   | { kind: "failed"; message: string };
+
+/** What a publish that moves the data takes out of the live app (STU-MCP S2b). The server sends the whole list. */
+export interface DataMove { tables: string[]; fields: { table: string; field: string }[]; /** The live version that the list was made for. */ liveVersion: number }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -60,6 +67,17 @@ export function syncProblems(body: unknown): Problem[] {
     const said = typeof p.message === "string" && p.message ? p.message : "This part does not fit the stored records.";
     return { severity: "error" as const, path, message: said };
   });
+}
+
+/** The `move` of a refused publish, or null when the server offers none or no migration can carry the change. */
+export function moveOf(body: unknown): DataMove | null {
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+  const move = isObject(detail.move) ? detail.move : {};
+  if (move.possible !== true || typeof move.live_version !== "number" || !Array.isArray(move.tables) || !Array.isArray(move.fields)) return null;
+  const pairs = move.fields.map(strings);
+  // A list that does not read whole is no list to agree to.
+  if (strings(move.tables).length !== move.tables.length || pairs.some((f) => f.length !== 2)) return null;
+  return { tables: strings(move.tables), fields: pairs.map(([table, field]) => ({ table, field })), liveVersion: move.live_version };
 }
 
 /** The code files that the member saw when the box opened. `known` false means the page has no read. */
@@ -132,7 +150,7 @@ export async function publishDraft(
     if (detail.reason === "files_unnamed") return { kind: "failed", message: PUBLISH_FILES_UNNAMED };
     if (detail.code === "objects_out_of_sync") {
       const problems = syncProblems(body);
-      return { kind: "problems", problems, message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };
+      return { kind: "problems", problems, ...(moveOf(body) ? { move: moveOf(body)! } : {}), message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };
     }
     return { kind: "stale", message: PUBLISH_STALE };
   }
@@ -144,6 +162,11 @@ export async function publishDraft(
   }
   if (res.status === 503) return { kind: "busy", message: PUBLISH_BUSY };
   if (!res.ok) return { kind: "failed", message: PUBLISH_FAILED };
+  return publishedOf(pkg, body);
+}
+
+/** The answer of a publish that went live. */
+export function publishedOf(pkg: string, body: unknown): PublishResult {
   const v = isObject(body) && isObject(body.version) ? body.version : {};
   const sync = isObject(body) && isObject(body.sync) ? body.sync : {};
   // The app page of this package reads the new version, so it never draws the screen of the old one.
@@ -156,13 +179,34 @@ export async function publishDraft(
   };
 }
 
-/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level. */
-function openedLines(sync: Record<string, unknown>): string[] {
+/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level.
+ * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
+export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
+  const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  // BRAIN-9d and BRAIN-9c. One line for each record type.
+  const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+    `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${ahead ? key : cleanName(key)}»`).join(", ")} in «${ahead ? ahead(o) : cleanName(o)}»`);
+  const others = [
+    ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
+    ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+  ];
+  if (ahead) {
+    return [
+      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
+      ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
+      ...raw(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}» in the AI chat too.`),
+      ...others,
+      ...copyBlockedLines(sync.copy_blocked, ahead),
+    ];
+  }
   const rows = (v: unknown, size: number): string[][] =>
     (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
   return [
     ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+    ...rows(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${role}»`} reads the field «${key}» in «${o}» in the AI chat too now.`),
+    ...others,
+    ...copyBlockedLines(sync.copy_blocked),
   ];
 }
 

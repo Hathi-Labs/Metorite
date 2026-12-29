@@ -896,8 +896,11 @@ class TestConnect:
 
         audits = _audits(rig.db, email)
         assert [a for a, _ in audits] == ["provider.credential.install"]
+        new = audits[0][1].pop("new")
+        assert new.pop("credential_id") and new == {"label": _LABEL}
         assert audits[0][1] == {"provider": "sarvam", "label": _LABEL, "rotated": 0,
-                                "api_base": None, "via": "connect"}
+                                "api_base": None, "via": "connect",
+                                "old": {"credential_id": None, "label": None}}
         _assert_no_key(r.text, [good])
         _assert_no_key(caplog.text, [good])
 

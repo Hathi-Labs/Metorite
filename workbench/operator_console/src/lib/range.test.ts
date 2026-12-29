@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { consoleQuery, presetHref, rangeFrom, todayIst } from "./range";
+import { consoleQuery, presetHref, rangeBefore, rangeFrom, todayIst } from "./range";
 
 // 2026-10-09 22:30 UTC is already 10 October in India.
 const LATE = new Date("2026-10-09T22:30:00Z");
@@ -45,6 +45,25 @@ describe("rangeFrom", () => {
     );
     expect(rangeFrom({ range: "custom", from: "nope" }, NOON).error).toContain("both dates");
     expect(rangeFrom({ range: "custom", from: "2024-01-01", to: "2026-08-01" }, NOON).key).toBe("30d");
+  });
+
+  it("🔴 refuses a day that no calendar has, and never throws on it", () => {
+    for (const p of [{ from: "2026-08-00" }, { from: "2026-08-32", to: "2026-09-01" }, { from: "2026-08-01", to: "2026-08-32" }, { from: "2026-02-30", to: "2026-03-05" }]) {
+      const r = rangeFrom({ range: "custom", ...p }, NOON);
+      expect(r.error, JSON.stringify(p)).toContain("both dates");
+      expect(() => rangeBefore(r, NOON)).not.toThrow();
+    }
+  });
+});
+
+describe("rangeBefore", () => {
+  it("gives the same length, and it ends the day before", () => {
+    const of = (p: Parameters<typeof rangeFrom>[0]) => rangeBefore(rangeFrom(p, NOON), NOON);
+    // Today is 9 Oct, so the last 7 days start on 3 Oct.
+    expect(of({ range: "7d" })).toEqual({ from: "2026-09-26", to: "2026-10-02", days: 7 });
+    expect(of({ range: "month" })).toEqual({ from: "2026-09-22", to: "2026-09-30", days: 9 });
+    expect(of({ range: "last-month" })).toEqual({ from: "2026-08-02", to: "2026-08-31", days: 30 });
+    expect(of({ range: "custom", from: "2026-08-01", to: "2026-08-31" })).toEqual({ from: "2026-07-01", to: "2026-07-31", days: 31 });
   });
 });
 

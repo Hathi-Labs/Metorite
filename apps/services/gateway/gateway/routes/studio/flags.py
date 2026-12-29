@@ -18,6 +18,10 @@ default. With it, that source also reads an app whose manifest has no
 ``shell.search`` key. :func:`search_default_allowed` is its one reader, and it
 also needs ``STUDIO_SEARCH_ORGS`` and ``STUDIO_FIELD_SENSITIVITY_ORGS``.
 
+``STUDIO_SEARCH_MEANING_ORGS`` (BRAIN-10a) has the same grammar and the same
+default. It lets a publish opt an object in to the search by meaning.
+:func:`search_meaning_allowed` asks its one reader.
+
 ``STUDIO_LOGIC_ORGS`` (B4a) has the same grammar and the same default. It
 opens the logic module of the action door: a ``logic:<name>`` action runs a
 first-party module. :func:`logic_allowed` is its one reader.
@@ -210,7 +214,7 @@ from decimal import Decimal, InvalidOperation
 
 from acb_auth import agent_oauth
 from acb_common import get_settings
-from acb_common.studio_flags import field_sensitivity_on
+from acb_common.studio_flags import app_exports_on, field_sensitivity_on, search_meaning_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -252,6 +256,30 @@ def core_reads_allowed(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_core_reads_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def core_writes_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_WRITES_ORGS`` holds the org, or holds ``*``
+    (BRAIN-8c), and the three flags that a write needs hold it too: the core
+    reads, the door ops and the approval cards. Default OFF. The one reader of
+    the setting. The org comes from the session, never from request input
+    (R5)."""
+    from gateway.app_requests import requests_allowed
+
+    if not organization_id or not (core_reads_allowed(organization_id)
+                                   and door_ops_allowed(organization_id)
+                                   and requests_allowed(organization_id)):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_writes_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_exports_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_EXPORTS_ORGS`` holds the org, or holds ``*``
+    (BRAIN-9a). Default OFF. ``acb_common.studio_flags.app_exports_on`` is the one
+    reader of the setting. The org comes from the session, never from request input
+    (R5)."""
+    return app_exports_on(organization_id)
 
 
 def logic_allowed(organization_id: str | None) -> bool:
@@ -601,3 +629,11 @@ def search_default_allowed(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_search_default_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def search_meaning_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SEARCH_MEANING_ORGS`` and the three flags that it needs hold the org
+    (BRAIN-10a, task 6771). Default OFF. ``acb_common.studio_flags.search_meaning_on`` is the
+    one reader of the setting, because the object store reads it too. The org comes from the
+    session, never from request input (R5)."""
+    return search_meaning_on(organization_id)

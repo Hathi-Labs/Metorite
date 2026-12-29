@@ -25,6 +25,8 @@
 #                           events and their numeric fields (ops_logs.py)
 #          sql TEMPLATE     one fixed read-only template of ops_sql/, as acb
 #                           (ops_sql.sh)
+#          report NAME      one fixed read-only report of the live release, as
+#                           acb: counts and org ids only (ops_report.sh)
 #
 # ⚠️ Project VIEWERS read the serial port and the guest attributes. So every
 # byte goes through redact(): no e-mail address, no token, no secret value.
@@ -50,6 +52,9 @@ JOURNALCTL="${AROH_AGENT_JOURNALCTL:-journalctl}"
 SYSTEMCTL="${AROH_AGENT_SYSTEMCTL:-systemctl}"
 # flags: ops_flags.py owns the path of the app file; a test sets another.
 APP_ENV="${AROH_AGENT_APP_ENV:-}"
+# The same for ops_console_flags.py: the Console file, and the operator app file.
+CONSOLE_ENV="${AROH_AGENT_CONSOLE_ENV:-}"
+OPERATOR_ENV="${AROH_AGENT_OPERATOR_ENV:-}"
 # The longest that one logs or sql request may hold the agent (task 6366).
 OPS_TIMEOUT="${AROH_AGENT_OPS_TIMEOUT:-300}"
 # restart waits up to TRIES x 2 s for the unit and its health URL.
@@ -181,10 +186,10 @@ run_req() {  # ID CMD SHA BACKUP
       done
       rc="${PIPESTATUS[0]}"
       rm -f "$copy" ;;
-    logs|sql|restart|flags)
+    logs|sql|restart|flags|report)
       # $3 and $4 are the checked slots of release_request.py: the seconds
-      # and the unit for logs, the template for sql, the unit for restart.
-      # Rows go to port 2 only. logs and sql end after OPS_TIMEOUT (rc 124).
+      # and the unit for logs, the template for sql, the name for report, the unit for restart.
+      # Rows go to port 2 only. logs, sql and report end after OPS_TIMEOUT (rc 124).
       case "$cmd" in
         logs)
           timeout "$OPS_TIMEOUT" "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
@@ -193,13 +198,20 @@ run_req() {  # ID CMD SHA BACKUP
         sql)
           timeout "$OPS_TIMEOUT" bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
           rc=$? ;;
+        report)
+          timeout "$OPS_TIMEOUT" bash "$LIB/ops_report.sh" "$3" > "$RUN/ops.out"
+          rc=$? ;;
         restart)
           do_restart "$3" > "$RUN/ops.out" 2>&1
           rc=$? ;;
         flags)
           # Names and on/off only: ops_flags.py never prints a value.
           python3 -I "$LIB/ops_flags.py" ${APP_ENV:+"$APP_ENV"} > "$RUN/ops.out" 2>/dev/null
-          rc=$? ;;
+          rc=$?
+          # Then the fixed Console settings (task 7073), also with no value.
+          python3 -I "$LIB/ops_console_flags.py" ${CONSOLE_ENV:+"$CONSOLE_ENV" "$OPERATOR_ENV"} >> "$RUN/ops.out" 2>/dev/null
+          crc=$?; rc=$(( rc | crc ))
+          [ -f "$LIB/ops_console_flags.py" ] || echo "AROH-CONSOLE-FLAGS not installed on this machine" >> "$RUN/ops.out" ;;
       esac
       redact < "$RUN/ops.out" | while IFS= read -r line; do
         printf 'aroh-ops[%s]: %s\n' "$id" "$line" >&4

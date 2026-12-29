@@ -9,7 +9,8 @@ Two lists, two scans, both AST-parsed and never grepped:
    proof in its own body, or has an entry in :data:`OWNER_SCOPE_EXEMPT` with a
    reason. An owner proof is a SQL string literal with a predicate on
    ``user_id`` (``user_id = :uid``), or a call to ``_account_scope``,
-   ``_assert_account_owner`` or ``provider_session``.
+   ``_assert_account_owner``, ``provider_session`` or another name of
+   :data:`OWNER_HELPERS`.
 2. **Every module outside ``routes/email``** that names an email child table in
    a SQL string literal has an entry in :data:`OUTSIDE_EMAIL_READERS` with a
    reason. The child tables come from ``infra/postgres/``: each ``email_*``
@@ -54,7 +55,7 @@ _OUTSIDE_ROOTS = (_ROOT / "apps", _ROOT / "packages")
 #: and ``test_email_shared_mailbox_r8.py`` check it.
 OWNER_HELPERS = frozenset({
     "_account_scope", "_assert_account_owner", "provider_session",
-    "_fetch_owned_attachment",
+    "_fetch_owned_attachment", "_provider_for_account",
     "mailbox_predicate", "mailbox_ids_sql", "private_predicate",
     "assert_mailbox_access", "may_access", "_owned_accounts_sql",
 })
@@ -162,6 +163,15 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "member and a §18.10 form record stay as they are. The record route "
         "plain_mail_card calls _assert_account_owner (test_late_plain_card_send.py)."
     ),
+    "spend_send_card": (
+        "Task 5668. Reads no email table and no mailbox, and sends nothing. It "
+        "acts as spend_plain_mail_card does, on the records of send_card: it "
+        "reads the record first (peek_send_card, through peek_record), and "
+        "acts only on a record whose owner is the session's member and whose "
+        "thread is the request's. The record routes hold the mailbox check: "
+        "forward_card joins mailbox_predicate, and draft_card calls "
+        "_assert_account_owner (test_late_forward_draft_send.py)."
+    ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
         "draft row with _DRAFT_STATE_SQL, whose join holds mailbox_predicate("
@@ -239,6 +249,13 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "read through _public_image, the same headers, and no body "
         "(test_email_signature_images_r8.py)."
     ),
+    "notify_channels": (
+        "Task 6997. Reads no mail. It answers booleans about the channels of "
+        "the session member: WhatsApp and web push. The org and the member "
+        "come from the session only. With an account_id it says only if that "
+        "mailbox is the member's own (mail_push.own_mailbox, "
+        "test_mail_push.py and test_mail_push_r8.py)."
+    ),
     "preview_signature": (
         "WS-17 SG-2, D-EM-65. Reads no email table and no mailbox, and writes "
         "nothing. It renders the layout and the fields of the request body "
@@ -270,6 +287,14 @@ OUTSIDE_EMAIL_READERS: dict[str, str] = {
         "user_id = that owner, skips shared mailboxes, and returns one "
         "boolean. The owner comes from the email_accounts row, never from "
         "the mail. Fence: test_calendar_mail_invites.py."
+    ),
+    "apps/services/gateway/gateway/reach/mail_push.py": (
+        "The web push of an email rule (task 6997). It reads the sender, the "
+        "subject and the time of ONE mail for the push to the owner of its "
+        "mailbox. The read runs inside tenant_session(org) under RLS, names "
+        "the organization and user_id = that owner, and skips shared "
+        "mailboxes. The send reads it again before the push goes. Fence: "
+        "test_mail_push_r8.py."
     ),
     "apps/services/gateway/gateway/kb_entities/graph.py": (
         "The WS-KG graph sweep (KG-5) runs as the graph.sweep job inside "
@@ -582,10 +607,17 @@ class TestTheHandlerScanCanFail:
         "    await _assert_account_owner(db, account_id, user.email)\n",
         "    async with provider_session(db, user.email, account_id=a) as s:\n"
         "        pass\n",
+        "    p, s, _ = await _provider_for_account(db, account_id, user.email)\n",
     ])
     def test_each_kind_of_proof_passes(self, proof):
         src = self._LEAK.replace("    return", proof + "    return", 1)
         assert handlers_of(src) == [("leak", True)]
+
+    def test_the_loader_of_a_background_job_is_not_a_proof(self):
+        """``_provider_for_account_any`` has no owner predicate."""
+        src = self._LEAK.replace(
+            "    return", "    p = await _provider_for_account_any(db, account_id)\n    return", 1)
+        assert handlers_of(src) == [("leak", False)]
 
     def test_a_comment_is_not_a_proof(self):
         src = self._LEAK.replace(

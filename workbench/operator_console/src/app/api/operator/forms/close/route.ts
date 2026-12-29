@@ -28,12 +28,16 @@ import {
   type FormState,
 } from "@/lib/formClose";
 import { DOOR_UNCONFIGURED, formCaller, own } from "@/lib/formGate";
+import { askTicket } from "@/lib/operatorTicket";
 import { gate, json, readJsonBody } from "@/lib/route";
 import { closeTenantForm, readTenantForm, TenantDoorUnconfigured } from "@/lib/tenantDoor";
 
 export const dynamic = "force-dynamic";
 
 type Step = "asked" | "closed" | "not_closed" | "unconfirmed";
+
+/** The word of a ticket for each end. The Console then writes the same row. */
+const RESULT = { closed: "done", not_closed: "failed", unconfirmed: "unconfirmed" } as const;
 
 /** The state that the gateway gives, or null when it gives none. */
 async function stateOf(slug: string, formId: string): Promise<FormState | null> {
@@ -68,7 +72,17 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (!before.up) return json(200, { form: before.form, already_closed: true, recorded: true });
 
+    // With a ticket, its ask IS the row `asked`, and its close is the end row.
+    const asked = await askTicket(
+      { org_slug: slug, act: "form_close", target: formId, value: reason, label: before.form },
+      caller.deps,
+    );
+    if (!asked.ok) return own(asked.status, asked.error);
+    const { ticket } = asked;
     const record = async (step: Step): Promise<boolean> => {
+      if (ticket.token !== undefined) {
+        return step === "asked" || ticket.close(RESULT[step]);
+      }
       try {
         const body = { org_slug: slug, form_id: formId, form: before.form, reason, step };
         return (await recordFormTakedown(body, caller.deps)).status === 200;
@@ -85,7 +99,8 @@ export async function POST(request: Request): Promise<Response> {
     let status: number | null = null;
     let said: unknown = null;
     try {
-      const closed = await closeTenantForm(slug, formId, reason, caller.staff);
+      const door = ticket.token === undefined ? [] : [{ ticket: ticket.token }];
+      const closed = await closeTenantForm(slug, formId, reason, caller.staff, ...door);
       status = closed.status;
       said = parseBody(closed.body);
     } catch {
@@ -114,6 +129,8 @@ export async function POST(request: Request): Promise<Response> {
     }
     // Another operator closed it a moment ago, so this act changed nothing.
     if ((said as { already_closed?: unknown } | null)?.already_closed === true) {
+      // The old rows get no second end. A ticket must have an end.
+      if (ticket.token !== undefined) await record("closed");
       return json(200, { form: before.form, already_closed: true, recorded: true });
     }
     // 5 — the form is down. A lost row here costs no name: `asked` has it.

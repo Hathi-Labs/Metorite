@@ -31,6 +31,9 @@ Production runs it when the flag is on there. The box had it on at
 (§4.8b). An answer that used its credits keeps its work, and the chat offers
 Continue. Part 3 (a long bulk job runs in the background) is open.**
 
+**Task 6818 is BUILT, 2026-12-25, with no flag (§4.8c). A refused chat says
+why, and its reference finds the log line.**
+
 **Task 4036 (the HRD-16 follow-up) is BUILT, 2026-11-27, with no flag. The
 answered mark holds the responder, from the session and never from the body.
 A repeat of the same member gets `by_you` true and reads "You already answered
@@ -879,9 +882,9 @@ no text. The notice spoke of a build and a draft, and it had no button. The
 limit itself does not change here.
 
 **The code.** `acb_llm.run_errors` gives `run_ceiling_exceeded` its own code,
-`answer_cap`. A Studio build keeps `credit_cap`, and every other 403 keeps
-`permission`. A browser from before this slice draws the `unknown` words with
-Retry.
+`answer_cap`. A Studio build keeps `credit_cap`. §4.8c names three more, and
+every other 403 keeps `permission`. A browser from before this slice draws the
+`unknown` words with Retry.
 
 **The reply.** `executor._answer_cap_end` sends one line just before the
 `RUN_ERROR`, with no model call (`orchestrator/answer_cap.py`). The line says
@@ -918,6 +921,33 @@ meets both caps in one answer shows this notice first.
 
 **Fences.** `tests/unit/test_answer_cap.py`, `tests/unit/test_run_errors.py`,
 and in the workbench `src/lib/answerCap.test.ts`.
+
+### 4.8c As built: a refused answer says why (task 6818)
+
+On 2026-12-24 a member saw "Not allowed", and no log line of the gateway named
+the cause.
+
+**The codes.** `acb_llm.run_errors` reads the fixed text of a Router 403.
+`no_seat` is a member with no seat of the app. `org_suspended` is an
+organization that is suspended, cancelled or deleted. `no_org` is a member for
+whom the Router found no organization. Those words never say if the person is a
+member somewhere else.
+
+**The reference.** The error card shows `Reference:` and 8 hex characters. The
+gateway writes the same value on `run_error`, on `acb_llm.router_refused` and on
+`v1.router_stream_refused`. A run id that is not a UUID gives the start of its
+hash. `infra.sh logs` shows the reference and the slug of the refusal
+(`deploy/gcp/ops_logs.py`).
+
+**Not covered.** A credit limit can stop a sub-agent first. The run then ends
+with no second call to the Router, so the refusal line holds the reference of
+the sub-agent. The `run_error` line of the card still names the code. The
+resting card (`ai_unavailable`) shows no reference. A reload drops the card of a
+refusal, because only `ai_unavailable` is saved (`SAVED_FAILURE_CODES`).
+
+**Fences.** `tests/unit/test_chat_refusal_reason.py`,
+`tests/unit/test_run_errors.py`, `tests/unit/test_aroh_release_agent.py`, and in
+the workbench `src/lib/runErrors.test.ts`.
 
 ## 5. The ladder (D211)
 

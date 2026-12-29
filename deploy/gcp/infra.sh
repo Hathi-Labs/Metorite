@@ -10,6 +10,9 @@
 #   bash deploy/gcp/infra.sh apply         make the subnet, the rules and the service account
 #   bash deploy/gcp/infra.sh apply --with-iap-ssh   also open TCP 22 from IAP
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
+#   bash deploy/gcp/infra.sh github-app [replace]  put the GitHub App of this stack from
+#                                          the drop folder into six secrets (GITHUB_APP.md).
+#                                          `replace` writes over other values (rotation)
 #   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
 #   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it (downtime)
@@ -21,8 +24,10 @@
 #                                          (default acb-gateway), SINCE like 6h
 #   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
 #                                          (agent_run_timings, agent_run_summary)
+#   bash deploy/gcp/infra.sh report NAME   one fixed read-only report, counts and org ids
+#                                          only (signin_landing, task 6733)
 #   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
-#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
+#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env and the fixed Console settings, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
@@ -101,6 +106,56 @@ AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # for the workbench and the gateway.
 AROH_SELF_SIGNUP="${AROH_SELF_SIGNUP:-}"
+# The sign-in landing (task 6733): `on` renders SIGNIN_LANDING_ENABLED as true
+# for the workbench and the gateway. Unset is off.
+AROH_SIGNIN_LANDING="${AROH_SIGNIN_LANDING:-}"
+# The waiting card for a member with no free seat (task 6956): `on` renders
+# SEAT_WAITING_ORGS=*, for every org, because the landing covers the whole box.
+AROH_SEAT_WAITING="${AROH_SEAT_WAITING:-}"
+# The Usage pages of the operator console (USG-1, task 7034): on or off. `on`
+# renders OPERATOR_USAGE=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_USAGE="${AROH_OPERATOR_USAGE:-}"
+# The clean start of customers (OPC-8, task 7048): on or off. `on` renders
+# OPERATOR_CLEAN_START=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_CLEAN_START="${AROH_OPERATOR_CLEAN_START:-}"
+# How a new company starts (OPC-9, task 7055): the free credits, and the last
+# day of the trial such as 2027-03-31. Blank or `none` keeps the normal start.
+# This is a money setting. Ishaan approves each value.
+AROH_START_CREDITS="${AROH_START_CREDITS:-}"
+AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
+# renders into the env of the Customer Console, of the console app, or of both,
+# so a release keeps it. Unset is the behaviour of today: the staff secret.
+#   IDENTITY             on = OPERATOR_IDENTITY_ENABLED=1. The LAST step of the flip.
+#   PASSPHRASE_FALLBACK  on = the staff secret stays a second door. `on` comes first.
+#   TOKEN_SOURCE         google or supabase. One key feeds both env files.
+#   SIGNIN_PROVIDER      google or azure. One key feeds both env files.
+#   ADMISSION_MODE       directory (the default of the Console) or registry.
+#   GOOGLE_HD            the Workspace domain, one domain.
+#   STAFF_DOMAINS        the email domains, separated by ";".
+#   BOOTSTRAP_EMAIL      the first admin, while the staff list is empty.
+AROH_OPERATOR_IDENTITY="${AROH_OPERATOR_IDENTITY:-}"
+AROH_OPERATOR_PASSPHRASE_FALLBACK="${AROH_OPERATOR_PASSPHRASE_FALLBACK:-}"
+AROH_OPERATOR_TOKEN_SOURCE="${AROH_OPERATOR_TOKEN_SOURCE:-}"
+AROH_OPERATOR_SIGNIN_PROVIDER="${AROH_OPERATOR_SIGNIN_PROVIDER:-}"
+AROH_OPERATOR_ADMISSION_MODE="${AROH_OPERATOR_ADMISSION_MODE:-}"
+AROH_OPERATOR_GOOGLE_HD="${AROH_OPERATOR_GOOGLE_HD:-}"
+AROH_OPERATOR_STAFF_DOMAINS="${AROH_OPERATOR_STAFF_DOMAINS:-}"
+AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
+# The role super_admin of the operator console (OPC-ID-9a, task 7017): on or
+# off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
+# super admin changes the staff list. Ishaan approves each flip.
+AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
+# Which staff person sees which customer (OPC-ID-9b, task 7018): off, report or
+# enforce. `report` changes no answer, and the Console logs ids. ⚠️ No `enforce`
+# before OPC-ID-9c is live: six routes of the console app reach the tenant first.
+# Ishaan approves each flip.
+AROH_OPERATOR_CUSTOMER_SCOPE="${AROH_OPERATOR_CUSTOMER_SCOPE:-}"
+# The ticket of the gateway operator door (OPC-ID-6, task 6975): off, report or
+# require. One value goes to the gateway and to the operator console. A value
+# other than off also gives the box key the capability door_redeem (cc_key.sh).
+# Ishaan approves each flip (task 6976). Set report first.
+AROH_OPERATOR_TICKET="${AROH_OPERATOR_TICKET:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -125,6 +180,11 @@ AROH_TEAM_CHATS_OFF_ORGS="${AROH_TEAM_CHATS_OFF_ORGS:-}"
 # The organizations that may pair a Business Central connector (task 6632), as
 # tenant org ids separated by ";". Never "*": each org needs its own yes.
 AROH_BC_CONNECTOR_ORGS="${AROH_BC_CONNECTOR_ORGS:-}"
+# The GitHub App (task 6868): `on` renders GITHUB_APP_ENABLED=true, when the six
+# secrets github-app-* are ready. The orgs are org ids separated by ";", `none`,
+# or exactly `all` for every org. Never "*". GITHUB_APP.md.
+AROH_GITHUB_APP="${AROH_GITHUB_APP:-}"
+AROH_GITHUB_APP_ORGS="${AROH_GITHUB_APP_ORGS:-}"
 # The Console slug of an org whose tenant slug differs, as slug=orgid entries
 # separated by ";" (task 6417). The operator member doors find the tenant org
 # by it. Empty: each Console slug must equal its tenant slug, as on Metorite.
@@ -143,8 +203,32 @@ case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;
 [ "$AROH_WA_LINK" != on ] || [ "$AROH_METORITE_PARITY" = on ] \
   || fail "AROH_WA_LINK=on needs AROH_METORITE_PARITY=on: only the parity overlay opens TEAM_CHATS_CONNECT_ORGS"
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
+case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
+case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
+case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
+case "$AROH_OPERATOR_CLEAN_START" in ""|on|off) ;; *) fail "AROH_OPERATOR_CLEAN_START must be on or off" ;; esac
+[[ "$AROH_START_CREDITS" =~ ^(none|[1-9][0-9]{0,4})?$ ]] || fail "AROH_START_CREDITS must be a whole number from 1 to 99999, or none"
+[[ "$AROH_TRIAL_ENDS_ON" =~ ^(none|20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "AROH_TRIAL_ENDS_ON must be a date such as 2027-03-31, or none"
+# The customers of a person. The staff secret names nobody and has all customers.
+case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
+if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_CUSTOMER_SCOPE=enforce needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
+case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
+# Never the landing alone (signin_and_joining.md §4.8). A member with no free
+# seat would read "Ask your admin for an invite", which is the wrong cause.
+[ "$AROH_SIGNIN_LANDING" != on ] || [ "$AROH_SEAT_WAITING" = on ] \
+  || fail "AROH_SIGNIN_LANDING=on needs AROH_SEAT_WAITING=on: a member with no free seat must see the waiting card"
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
+case "$AROH_OPERATOR_TICKET" in
+  ""|off) ;;
+  report|require) [ "$AROH_CC_DEPLOYMENT_KEY" = on ] \
+    || fail "AROH_OPERATOR_TICKET=$AROH_OPERATOR_TICKET needs AROH_CC_DEPLOYMENT_KEY=on: the gateway checks a ticket with that key" ;;
+  *) fail "AROH_OPERATOR_TICKET must be off, report or require" ;;
+esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
   || fail "AROH_CC_ARM_ORG is not an org id"
@@ -162,7 +246,8 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
-         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
+         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_GITHUB_APP_ORGS" \
+         "$AROH_OPERATOR_GOOGLE_HD" "$AROH_OPERATOR_STAFF_DOMAINS" "$AROH_OPERATOR_BOOTSTRAP_EMAIL" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -185,12 +270,64 @@ done
 for e in ${AROH_BC_CONNECTOR_ORGS//;/ }; do
   [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_BC_CONNECTOR_ORGS holds '$e', which is not an org id"
 done
+case "$AROH_GITHUB_APP_ORGS" in
+  ""|none|all) ;;
+  *) for e in ${AROH_GITHUB_APP_ORGS//;/ }; do
+       [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_GITHUB_APP_ORGS holds '$e', which is not an org id, none or all"
+     done ;;
+esac
 # Each alias is slug=orgid, with the regex of lib.sh org_aliases (task 6417).
 for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
   [[ "$e" =~ ^[a-z0-9][a-z0-9-]{0,62}=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
     || fail "AROH_OPERATOR_ORG_ALIASES holds '$e', which is not slug=orgid"
 done
 set +f
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Every value
+# is checked here first, because a bad one stops the boot of the VM later.
+case "$AROH_OPERATOR_IDENTITY" in ""|on|off) ;; *) fail "AROH_OPERATOR_IDENTITY must be on or off" ;; esac
+case "$AROH_OPERATOR_PASSPHRASE_FALLBACK" in ""|on|off) ;; *) fail "AROH_OPERATOR_PASSPHRASE_FALLBACK must be on or off" ;; esac
+case "$AROH_OPERATOR_TOKEN_SOURCE" in ""|google|supabase) ;; *) fail "AROH_OPERATOR_TOKEN_SOURCE must be google or supabase" ;; esac
+case "$AROH_OPERATOR_SIGNIN_PROVIDER" in ""|google|azure) ;; *) fail "AROH_OPERATOR_SIGNIN_PROVIDER must be google or azure" ;; esac
+case "$AROH_OPERATOR_ADMISSION_MODE" in ""|directory|registry) ;; *) fail "AROH_OPERATOR_ADMISSION_MODE must be directory or registry" ;; esac
+# The same patterns as operator_setting in render_env.sh, so a value that passes
+# here never stops the boot.
+operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+[ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [[ "$AROH_OPERATOR_GOOGLE_HD" =~ ^$operator_domain$ ]] \
+  || fail "AROH_OPERATOR_GOOGLE_HD is not one domain"
+[ -z "$AROH_OPERATOR_STAFF_DOMAINS" ] || [[ "$AROH_OPERATOR_STAFF_DOMAINS" =~ ^$operator_domain(;$operator_domain)*$ ]] \
+  || fail "AROH_OPERATOR_STAFF_DOMAINS is not a list of domains separated by ';'"
+# The Console ignores a first admin outside the staff domains, with only a log
+# line. So refuse that pair here.
+if [ -n "$AROH_OPERATOR_BOOTSTRAP_EMAIL" ]; then
+  [[ "$AROH_OPERATOR_BOOTSTRAP_EMAIL" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] \
+    || fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not a lower-case address"
+  case ";$AROH_OPERATOR_STAFF_DOMAINS;" in
+    *";${AROH_OPERATOR_BOOTSTRAP_EMAIL##*@};"*) ;;
+    *) fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not on a domain of AROH_OPERATOR_STAFF_DOMAINS" ;;
+  esac
+fi
+# The lock-out fence: the named sign-in with a part missing admits nobody. Aroh
+# has no Supabase, so only Google works. The fallback stays on until OPC-ID-8
+# (task 6978) removes the staff secret, and that slice changes this check.
+if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
+  if [ "$AROH_OPERATOR_TOKEN_SOURCE" != google ] || [ "$AROH_OPERATOR_SIGNIN_PROVIDER" != google ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google"
+  fi
+  if [ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [ -z "$AROH_OPERATOR_STAFF_DOMAINS" ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS"
+  fi
+  [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
+    || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
+fi
+# The role super_admin needs people with names, and no shared door beside them
+# (operator_signin_and_record.md §11.3). ⚠️ The check above refuses the fallback
+# off, so no Aroh box can turn this on before OPC-ID-8 (task 6978).
+case "$AROH_OPERATOR_SUPER_ADMIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_SUPER_ADMIN must be on or off" ;; esac
+if [ "$AROH_OPERATOR_SUPER_ADMIN" = on ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_SUPER_ADMIN=on needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 
 cmd="${1:-plan}"
 shift || true
@@ -310,6 +447,14 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-outlook-connect=${AROH_OUTLOOK_CONNECT:-off}"
   # Public signup (task 6336). Always written: `off` clears an old `on`.
   m="$m,aroh-self-signup=${AROH_SELF_SIGNUP:-off}"
+  # The sign-in landing (task 6733). Always written: `off` clears an old `on`.
+  m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
+  # The waiting card (task 6956). Always written: `off` clears an old `on`.
+  m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
+  m="$m,aroh-operator-usage=${AROH_OPERATOR_USAGE:-off}"
+  m="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"
+  m="$m,aroh-start-credits=${AROH_START_CREDITS:-none}"
+  m="$m,aroh-trial-ends-on=${AROH_TRIAL_ENDS_ON:-none}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -323,9 +468,29 @@ vm_metadata() {  # SQL_IP [REF]
   # The Business Central connector orgs (task 6632). Always written: `none`
   # clears an old list, and the render then closes the kind for every org.
   m="$m,aroh-bc-connector-orgs=${AROH_BC_CONNECTOR_ORGS:-none}"
+  # The GitHub App and its orgs (task 6868). Always written: `off` clears an
+  # old `on`, and `none` clears an old list.
+  m="$m,aroh-github-app=${AROH_GITHUB_APP:-off}"
+  m="$m,aroh-github-app-orgs=${AROH_GITHUB_APP_ORGS:-none}"
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
+  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
+  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
+  m="$m,aroh-operator-customer-scope=${AROH_OPERATOR_CUSTOMER_SCOPE:-off}"
+  # The ticket of the operator door (task 6975). Always written: `off` clears
+  # an old value, and the next release then mints a box key with no door_redeem.
+  m="$m,aroh-operator-ticket=${AROH_OPERATOR_TICKET:-off}"
+  # The named sign-in of the operator console (task 6968). Always written:
+  # `off` and `none` clear an old value, and the render then writes a blank.
+  m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"
+  m="$m,aroh-operator-passphrase-fallback=${AROH_OPERATOR_PASSPHRASE_FALLBACK:-off}"
+  m="$m,aroh-operator-token-source=${AROH_OPERATOR_TOKEN_SOURCE:-none}"
+  m="$m,aroh-operator-signin-provider=${AROH_OPERATOR_SIGNIN_PROVIDER:-none}"
+  m="$m,aroh-operator-admission-mode=${AROH_OPERATOR_ADMISSION_MODE:-none}"
+  m="$m,aroh-operator-google-hd=${AROH_OPERATOR_GOOGLE_HD:-none}"
+  m="$m,aroh-operator-staff-domains=${AROH_OPERATOR_STAFF_DOMAINS:-none}"
+  m="$m,aroh-operator-bootstrap-email=${AROH_OPERATOR_BOOTSTRAP_EMAIL:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
@@ -564,6 +729,12 @@ SECRETS=(
   "zoho-client-id:operator"
   "zoho-client-secret:operator"
   "cc-org-key:operator"
+  "github-app-id:operator"
+  "github-app-slug:operator"
+  "github-app-client-id:operator"
+  "github-app-client-secret:operator"
+  "github-app-webhook-secret:operator"
+  "github-app-private-key:operator"
 )
 
 secrets() {
@@ -596,6 +767,83 @@ secrets() {
   done
   say "$SA_EMAIL must hold roles/secretmanager.secretAccessor on each secret above."
   note "The admin gives it (per secret on test, on the project for aroh-prod). We never give it."
+}
+
+# ── github-app: the GitHub App of this stack, into Secret Manager (task 6868) ─
+# A person runs it on their own machine, after scripts/github_app_manifest.py
+# --env aroh wrote the two files (GITHUB_APP.md). It gives no role.
+# A value goes from the file to gcloud on stdin only: never on a command line,
+# in the output, in the environment or in a temp file. bash 3.2 makes a temp
+# file for `<<<`, so no value goes through one. `test` and `printf` are builtins,
+# so their arguments reach no process list. Every check comes before the first
+# write, so a refusal changes nothing.
+GITHUB_APP_KEYS="github-app-id=GITHUB_APP_ID github-app-slug=GITHUB_APP_SLUG
+  github-app-client-id=GITHUB_APP_CLIENT_ID github-app-client-secret=GITHUB_APP_CLIENT_SECRET
+  github-app-webhook-secret=GITHUB_APP_WEBHOOK_SECRET github-app-private-key=PEM"
+
+github_app() {  # [replace]
+  # `bash -x infra.sh` would print each value.
+  { set +x; } 2>/dev/null
+  local dir="$HOME/.metorite/secrets" want env pem f item id key v cur name names have new="" differ="" write=""
+  case "${1:-}" in ""|replace) ;; *) fail "github-app takes no word but replace" ;; esac
+  [ -n "$AROH_BASE_HOST" ] \
+    || fail "$conf names no AROH_BASE_HOST, and a GitHub App serves one host. Use AROH_CONF=gcp.prod.conf. Nothing was written."
+  # shellcheck source=deploy/gcp/envfile.sh
+  . "$here/envfile.sh"
+  env="$dir/github-app-aroh.env"; pem="$dir/github-app-aroh.pem"
+  for f in "$env" "$pem"; do
+    if [ ! -f "$f" ] || [ -L "$f" ]; then
+      fail "$f is missing or is a symlink. Run: uv run python scripts/github_app_manifest.py --env aroh --owner <org>. Nothing was written."
+    fi
+  done
+  # The last line of the name, as data: the file is never sourced.
+  gh_line() { { grep -E "^$1=" "$env" || true; } | tail -1 | cut -d= -f2- | tr -d '\r'; }
+  want="https://app.$AROH_BASE_HOST"
+  [ "$(gh_line APP_PUBLIC_URL)" = "$want" ] \
+    || fail "APP_PUBLIC_URL in $env is not $want, so this App is not the App of this stack. Nothing was written."
+  for item in $GITHUB_APP_KEYS; do
+    key="${item#*=}"
+    [ "$key" != PEM ] || continue
+    v="$(gh_line "$key")"
+    # The characters that render_env.sh accepts. Else the VM would refuse it.
+    [[ "$v" =~ ^[A-Za-z0-9._~-]+$ ]] || fail "$key in $env is empty or holds a character that is not allowed. Nothing was written."
+  done
+  rsa_private_key_ok "$pem" || fail "$pem is not an RSA private key in PEM form. Nothing was written."
+  mode=apply; check
+  names="$(gcloud secrets list "${P[@]}" --filter="name~$AROH_SECRET_PREFIX-github-app-" --format='value(name.basename())')" \
+    || fail "gcloud could not list the secrets of $AROH_PROJECT. Nothing was written."
+  for item in $GITHUB_APP_KEYS; do
+    id="${item%%=*}"; key="${item#*=}"; name="$AROH_SECRET_PREFIX-$id"
+    if ! grep -qx -- "$name" <<< "$names"; then new="$new $id"; write="$write $item"; continue; fi
+    have="$(gcloud secrets versions list "$name" "${P[@]}" --filter="state=ENABLED" --limit=1 --format='value(name)')" \
+      || fail "gcloud could not list the versions of $name. Nothing was written."
+    if [ -z "$have" ]; then write="$write $item"; continue; fi
+    cur="$(gcloud secrets versions access latest --secret="$name" "${P[@]}")" \
+      || fail "gcloud could not read $name, so nobody can say if it differs. Nothing was written.
+   Its newest version may be disabled or destroyed. Enable that version, or add a version by hand (gcloud secrets versions add $name). Then run the same command again."
+    if [ "$key" = PEM ]; then v="$(cat "$pem")"; else v="$(gh_line "$key")"; fi
+    if [ "$cur" = "$v" ]; then note "$name: has this value, kept"
+    else differ="$differ $name"; write="$write $item"; fi
+  done
+  if [ -n "$differ" ] && [ "${1:-}" != replace ]; then
+    fail "these secrets hold another value:$differ. Nothing was written.
+   To rotate the App, run: AROH_CONF=$conf bash deploy/gcp/infra.sh github-app replace"
+  fi
+  for item in $write; do
+    id="${item%%=*}"; key="${item#*=}"; name="$AROH_SECRET_PREFIX-$id"
+    case " $new " in
+      *" $id "*) gcloud secrets create "$name" "${P[@]}" --replication-policy=user-managed \
+                   --locations="$AROH_REGION" --labels="$AROH_LABELS" >/dev/null \
+                   || fail "could not make $name. Run the same command again: it goes on from here." ;;
+    esac
+    if [ "$key" = PEM ]; then gcloud secrets versions add "$name" "${P[@]}" --data-file=- < "$pem" >/dev/null
+    else printf '%s' "$(gh_line "$key")" | gcloud secrets versions add "$name" "${P[@]}" --data-file=- >/dev/null; fi \
+      || fail "could not write $name. Run the same command again: it goes on from here."
+    note "$name: written"
+  done
+  say "Done. $SA_EMAIL must hold roles/secretmanager.secretAccessor on the six secrets. We never give it."
+  note "The VM does not hold them yet. A release of a commit that is NOT live renders them (GITHUB_APP.md §2)."
+  note "A release of the live commit renders nothing. For that commit: infra.sh redeploy <sha>, which resets the VM (downtime)."
 }
 
 # ── dbuser: the Cloud SQL user of the stack ─────────────────────────────────
@@ -935,6 +1183,9 @@ ops() {
     sql)
       [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
       fields=",\"template\":\"$2\"" ;;
+    report)
+      [ "${2:-}" = signin_landing ] || fail "report NAME: signin_landing"
+      fields=",\"report\":\"$2\"" ;;
     restart)
       [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
       fields=",\"unit\":\"$2\"" ;;
@@ -964,6 +1215,7 @@ case "$cmd" in
   apply)    mode=apply; check; infra; say "Done. Next: bash deploy/gcp/infra.sh secrets" ;;
   vm)       mode=apply; check; vm ;;
   secrets)  mode=apply; check; secrets ;;
+  github-app) github_app "${1:-}" ;;
   dbuser)   mode=apply; check; dbuser ;;
   status)   mode=apply; check; status ;;
   psc)      mode=apply; check; psc ;;
@@ -973,7 +1225,8 @@ case "$cmd" in
   rollback) rollback ;;
   logs)     ops logs "${1:-}" "${2:-}" ;;
   sql)      ops sql "${1:-}" ;;
+  report)   ops report "${1:-}" ;;
   restart)  ops restart "${1:-}" ;;
   flags)    ops flags ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, report, restart or flags." ;;
 esac
