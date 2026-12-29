@@ -88,6 +88,13 @@ export const ACTION_WORDS: Record<string, string> = {
   "operator.named_usage": "Changed who may see named use",
   "operator.breakglass": "Used the emergency key",
   "operator.key_limited": "Refused many wrong emergency keys",
+  "operator.code_sent": "Sent a sign-in code",
+  "operator.code_send_failed": "Could not send a sign-in code",
+  "operator.code_limited": "Refused many sign-in codes",
+  "operator.signin_refused": "Refused a sign-in",
+  "operator.passkey_added": "Added a passkey",
+  "operator.passkey_removed": "Removed a passkey",
+  "operator.passkey_reset": "Reset the passkeys of an operator",
   "registry.resolve": "Looked up a customer's box",
   "router.failover": "A backup model answered",
   "router.unpriced_tier": "Served a tier with no price",
@@ -118,6 +125,11 @@ export function actionWords(code: string, detail?: unknown): string {
   }
   if (code === "operator.add" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
     return "Added an operator again, and nothing changed";
+  }
+  if (code === "operator.signin") {
+    const method = (detail as { method?: unknown } | null | undefined)?.method;
+    if (method === "passkey") return "Signed in with a passkey";
+    if (method === "setup") return "Signed in with a code, and set up a passkey";
   }
   // With the flag of the role on, the first person of an empty list gets it.
   if (code === "operator.bootstrap" && (detail as { role?: unknown } | null | undefined)?.role === "super_admin") {

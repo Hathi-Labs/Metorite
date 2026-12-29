@@ -6,6 +6,7 @@
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import Checkbox from "@/components/ui/Checkbox";
 import SelectButton from "@/components/ui/SelectButton";
 import Icon from "@/components/Icon";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -1141,12 +1142,11 @@ function RuleEditor({
       {!rule.system_type && (
         <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-start gap-3">
           <label className={`flex items-start gap-2 flex-1 min-w-0 ${blocked ? "" : "cursor-pointer"}`}>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={!!draft.one_time}
               disabled={!!blocked && !draft.one_time}
               onChange={(e) => setOnce(e.target.checked)}
-              className="accent-primary mt-0.5"
+              className="mt-0.5"
             />
             <span>
               <span className="block text-xs text-foreground">Run once, then turn off</span>

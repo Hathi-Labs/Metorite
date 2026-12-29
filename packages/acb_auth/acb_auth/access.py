@@ -2482,6 +2482,16 @@ async def active_org_of(email: str) -> tuple[str, str] | None:
     return (rows[0]["id"], rows[0]["slug"]) if len(rows) == 1 else None
 
 
+async def org_slug_of(org_id: str) -> str | None:
+    """The slug of one organization of this box. A failed read raises."""
+    from sqlalchemy import text
+
+    async with tenant_session(org_id) as session:
+        return (await session.execute(
+            text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": org_id},
+        )).scalar_one_or_none()
+
+
 async def membership_of(email: str | None) -> tuple[str, str] | None:
     """Return ``(org_slug, org_display_name)`` for the org this email belongs to.
 

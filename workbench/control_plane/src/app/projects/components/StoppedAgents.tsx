@@ -25,7 +25,9 @@ import { failureWords } from "@/lib/failureWords";
 
 import { agentRunsApi } from "../lib/api";
 import {
+  type NoticeRead,
   type StartAgainResult,
+  type StoppedAgent,
   type StoppedRead,
   STOPPED_COPY,
   STOPPED_REREAD_MS,
@@ -129,59 +131,65 @@ export function StoppedAgentsView({
 }
 
 /** The facts of one screen: the read, and what the last press did. */
-interface Facts {
-  /** The machine and the task of these facts. Another one starts from nothing. */
+interface Facts<A> {
+  /** The source and the task of these facts. Another one starts from nothing. */
   scope: string;
-  read: StoppedRead;
+  read: NoticeRead<A>;
   busy: boolean;
   said: string | null;
   error: string | null;
 }
-const nothing = (scope: string): Facts => ({ scope, read: { kind: "loading" }, busy: false, said: null, error: null });
+const nothing = <A,>(scope: string): Facts<A> => ({
+  scope, read: { kind: "loading" }, busy: false, said: null, error: null,
+});
 
 /**
- * The read and the press. It reads at once and each `STOPPED_REREAD_MS` while the
- * tab shows, until the route answers "off". `connectionId` null reads nothing.
- * `onStarted` ends before the notice changes, so a task card shows no old agent.
+ * The read and the press of ONE notice, for the agents that stopped and for the
+ * agent of a silent machine (`SilentAgent.tsx`). It reads at once and each
+ * `STOPPED_REREAD_MS` while the tab shows, until the route answers "off".
+ * `source` names what `load` reads, and null reads nothing.
  * `onReread` runs with each repeated read while an agent waits, so the host reads
  * again if the machine is on.
  * `actAt` is the newest act of the agent of `runId`. The host reads it each 5
  * seconds. A new act of an agent in the list reads the list again at once, so a
  * session that a person resumed by hand gets its controls back (FORGE-10c).
  */
-export function useStoppedAgents({
-  connectionId,
+export function useAgentNotice<A extends { runId: string }>({
+  source,
+  load,
   runId,
   actAt,
-  onStarted,
   onReread,
 }: {
-  connectionId: string | null;
+  source: string | null;
+  /** Throws on a failure. `null` means that the notice draws nothing. */
+  load: (source: string) => Promise<A[] | null>;
   runId?: string;
   actAt?: string | null;
-  onStarted?: (result: StartAgainResult) => void | Promise<void>;
   onReread?: () => void;
 }) {
-  const scope = `${connectionId ?? ""}|${runId ?? ""}`;
-  const [held, setHeld] = useState<Facts>(() => nothing(scope));
-  const facts = held.scope === scope ? held : nothing(scope);
+  const scope = `${source ?? ""}|${runId ?? ""}`;
+  const [held, setHeld] = useState<Facts<A>>(() => nothing<A>(scope));
+  const facts = held.scope === scope ? held : nothing<A>(scope);
   const [tick, setTick] = useState(0);
   const scopeRef = useRef(scope);
+  const loadRef = useRef(load);
   const rereadRef = useRef(onReread);
   const actRef = useRef(actAt);
   /** The act that the newest read already knew. */
   const readActRef = useRef(actAt);
   useEffect(() => {
     scopeRef.current = scope;
+    loadRef.current = load;
     actRef.current = actAt;
     rereadRef.current = onReread;
   });
   /** A late answer of another machine or task changes nothing. */
   const change = useCallback(
-    (next: (f: Facts) => Partial<Facts>) => {
+    (next: (f: Facts<A>) => Partial<Facts<A>>) => {
       if (scopeRef.current !== scope) return;
       setHeld((h) => {
-        const base = h.scope === scope ? h : nothing(scope);
+        const base = h.scope === scope ? h : nothing<A>(scope);
         return { ...base, ...next(base) };
       });
     },
@@ -189,21 +197,22 @@ export function useStoppedAgents({
   );
 
   useEffect(() => {
-    if (connectionId === null) return undefined;
+    if (source === null) return undefined;
     let live = true;
     readActRef.current = actRef.current;
-    void readStopped(connectionId).then((next) => {
+    void readNotice(() => loadRef.current(source)).then((next) => {
       if (live) change((f) => ({ read: afterStoppedRead(f.read, next) }));
     });
     return () => {
       live = false;
     };
-  }, [connectionId, tick, change]);
+  }, [source, tick, change]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
 
-  const repeats = connectionId !== null && facts.read.kind !== "off" && !facts.busy;
-  const waits = facts.read.kind === "ready" && shownAgents(facts.read.agents, runId).length > 0;
+  const repeats = source !== null && facts.read.kind !== "off" && !facts.busy;
+  const waits =
+    facts.read.kind === "ready" && facts.read.agents.some((a) => runId === undefined || a.runId === runId);
   useEffect(() => {
     if (repeats && waits && readActRef.current !== actAt) reload();
   }, [repeats, waits, actAt, reload]);
@@ -219,33 +228,74 @@ export function useStoppedAgents({
     return () => window.clearInterval(timer);
   }, [repeats, waits, reload, change]);
 
-  async function start(runIds: string[]) {
-    if (connectionId === null || facts.busy) return;
+  /**
+   * One press. `send` writes, and it ends before the notice changes, so a task
+   * card shows no old agent. `failed` gives the words of a refusal, and `said`
+   * the line after the read that follows. `after` is null when that read failed.
+   */
+  async function press<R>(
+    send: () => Promise<R>,
+    words: { failed: (err: unknown) => string; said: (result: R, after: A[] | null) => string | null },
+  ) {
+    if (source === null || facts.busy) return;
     change(() => ({ busy: true, error: null, said: null }));
-    let result: StartAgainResult | null = null;
+    let done: { result: R } | null = null;
     let error: string | null = null;
     try {
-      result = await agentRunsApi.startAgain(connectionId, runIds);
-      if (result.started > 0) await onStarted?.(result);
+      done = { result: await send() };
     } catch (err) {
-      error = failureWords(err, STOPPED_COPY.startFailed);
+      error = words.failed(err);
     }
     // Also after a failure: a press whose answer got lost can have worked.
-    const next = await readStopped(connectionId);
-    const said = result ? pressText(result.started, next.kind === "ready" ? next.agents : null, runId) : null;
+    const next = await readNotice(() => load(source));
+    const said = done ? words.said(done.result, next.kind === "ready" ? next.agents : null) : null;
     change((f) => ({ busy: false, error, said, read: afterStoppedRead(f.read, next) }));
   }
 
-  return { ...facts, start, reload };
+  return { ...facts, press, reload };
 }
 
-async function readStopped(connectionId: string): Promise<StoppedRead> {
+async function readNotice<A>(load: () => Promise<A[] | null>): Promise<NoticeRead<A>> {
   try {
-    const agents = await agentRunsApi.stoppedAgents(connectionId);
+    const agents = await load();
     return agents === null ? { kind: "off" } : { kind: "ready", agents };
   } catch {
     return { kind: "error" };
   }
+}
+
+/** The stopped agents of one own machine. `connectionId` null reads nothing. */
+export function useStoppedAgents({
+  connectionId,
+  runId,
+  actAt,
+  onStarted,
+  onReread,
+}: {
+  connectionId: string | null;
+  runId?: string;
+  actAt?: string | null;
+  onStarted?: (result: StartAgainResult) => void | Promise<void>;
+  onReread?: () => void;
+}) {
+  const { press, ...facts } = useAgentNotice<StoppedAgent>({
+    source: connectionId, load: agentRunsApi.stoppedAgents, runId, actAt, onReread,
+  });
+  async function start(runIds: string[]) {
+    if (connectionId === null) return;
+    await press(
+      async () => {
+        const result = await agentRunsApi.startAgain(connectionId, runIds);
+        if (result.started > 0) await onStarted?.(result);
+        return result;
+      },
+      {
+        failed: (err) => failureWords(err, STOPPED_COPY.startFailed),
+        said: (r, after) => pressText(r.started, after, runId),
+      },
+    );
+  }
+  return { ...facts, start };
 }
 
 /** The notice of the row of an own machine. The task card holds the hook itself. */

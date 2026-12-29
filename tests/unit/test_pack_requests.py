@@ -385,6 +385,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # FORGE-10b: the agents that stopped before they finished.
     "stopped_agents": ("did my agents crash?", "which agents stopped?"),
     "restart_agents": ("start the stopped agents again",),
+    # FORGE-4c-2: the agent of a silent machine, with the saved answer.
+    "restart_silent_agent": ("start the agent again on another machine, its machine is silent",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
