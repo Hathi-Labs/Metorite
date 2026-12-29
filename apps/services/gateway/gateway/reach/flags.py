@@ -66,6 +66,16 @@ def pause_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def settings_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_SETTINGS_ORGS`` holds the org, or holds ``*``. Default
+    OFF, and no org answers False. It gates the change of a setting and the "seen"
+    rule. A stored setting binds without it (``reach/settings.py``)."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_settings_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def enabled() -> bool:
     """True when ``REACH_ENABLED`` is on. Default OFF."""
     return get_settings().reach_enabled is True

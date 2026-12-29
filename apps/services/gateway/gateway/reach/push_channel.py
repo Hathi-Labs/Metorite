@@ -81,6 +81,11 @@ kind with a key that starts ``mail:``. It has its own cap and its own read.
 read holds an interrupt row and a summary row, and never a reminder or a
 "Notify me" push. When the pause ends, the held rows go as ONE push.
 
+**The settings of the member** (WN-2, ``reach/settings.py``). An interrupt, a mail
+push and a summary read them at the claim: the channel of the group, the limit,
+quiet hours and the switch of the brief. An interrupt and a mail push read them at
+the plan too. No setting binds a reminder that the member set.
+
 Fence: ``tests/unit/test_reach_push.py`` (R8, frozen clock, two orgs, a fake
 push service at ``outbound_guard.request_https``), and
 ``tests/unit/test_due_push_r8.py`` for the summary, and
@@ -100,7 +105,7 @@ from acb_common import get_logger
 from sqlalchemy import text
 
 from gateway.push import sender
-from gateway.reach import classes, outbox, pause, push_message
+from gateway.reach import classes, outbox, pause, push_message, settings
 
 _log = get_logger("reach.push")
 
@@ -179,13 +184,18 @@ def cap_of(kind: str) -> int | None:
     return None
 
 
-def quiet_blocks(kind: str, day: Any, now: datetime) -> bool:
+def quiet_blocks(kind: str, day: Any, now: datetime,
+                 mine: settings.Settings = settings.DEFAULT) -> bool:
     """True when *now* is in the member's quiet hours and *kind* may not
     break them. Only an ``urgent`` kind may (``reminder_due``). Quiet hours
     are ``reach.plan.in_quiet_hours``, with every day a working day, as the
-    reminder loop reads them (``slot.quiet``)."""
+    reminder loop reads them (``slot.quiet``). The member's own hours in *mine*
+    replace them (WN-2). A reminder passes none."""
     if classes.REACH_CLASS.get(kind) == "urgent":
         return False
+    own = mine.in_quiet(day, now)
+    if own is not None:
+        return own
     from gateway.reach.plan import in_quiet_hours
 
     return in_quiet_hours(day, now, True)
@@ -273,17 +283,20 @@ async def _stale(db: Any, row: outbox.PushRow, rid: str, eid: str) -> tuple[str 
     return ("moved" if step.newer else None), rem
 
 
-async def _held_back(db: Any, row: outbox.PushRow, now: datetime) -> str | None:
+async def _held_back(db: Any, row: outbox.PushRow, now: datetime,
+                     mine: settings.Settings = settings.DEFAULT) -> str | None:
     """``quiet`` or ``capped``, or None when the row may send now."""
     if classes.REACH_CLASS.get(row.kind) != "urgent":
         from gateway.reminders.loop import member_day
 
-        if quiet_blocks(row.kind, await member_day(db, row.member), now):
+        if quiet_blocks(row.kind, await member_day(db, row.member), now, mine):
             return "quiet"
     from gateway.reach import mail_push
 
     mail = mail_push.is_mail(row.key)
     cap = mail_push.DAILY_CAP if mail else cap_of(row.kind)
+    if cap is not None and row.kind == push_message.INTERRUPT and not mail:
+        cap = mine.daily_cap(cap)
     if cap is not None and row.local_date is not None:
         counted = await outbox.pushes_counted(db, row.member, kind=row.kind,
                                               local_date=row.local_date, self_id=row.id,
@@ -306,18 +319,26 @@ async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
     """The read of a summary row or an interrupt row: does the item still wait
     for the member, and which words does the push take? The batch of a pause
     asks it for each held row too (``pause.end_batch``)."""
+    mine = await settings.read(db, row.member)
     if row.kind in push_message.SUMMARIES:
         from gateway.reach import due_push, groups_push
 
+        # Both summaries are the morning brief of the phone. The due one also
+        # belongs to the group of the tasks.
+        if not mine.brief or (row.kind == push_message.DUE_SUMMARY
+                              and not mine.app("due_today")):
+            return Facts("turned_off")
         source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
         return await source.read_facts(db, row, now)
     from gateway.reach import interrupt_push, mail_push
 
     if mail_push.is_mail(row.key):
+        if not mine.app("needs_reply"):
+            return Facts("turned_off")
         return await mail_push.read_facts(db, row)
     if pause.is_batch(row.key):
         return await pause.read_facts(db, row)
-    return await interrupt_push.read_facts(db, row, now)
+    return await interrupt_push.read_facts(db, row, now, mine)
 
 
 async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
@@ -335,7 +356,7 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
             if until is not None:
                 await outbox.hold_push(db, row.id, until)
                 return Facts(outbox.PAUSED)
-        why = await _held_back(db, row, now)
+        why = await _held_back(db, row, now, await settings.read(db, row.member))
         if why is not None:
             return Facts(why)
         return await read_item(db, row, now)

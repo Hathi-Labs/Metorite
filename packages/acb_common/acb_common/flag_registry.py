@@ -3169,6 +3169,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_reach_pause_r8.py.
     reach_pause_orgs: str = ""
 
+    # WN-2 (task 7153): REACH_SETTINGS_ORGS lists the org ids whose members can
+    # change the Reach settings: the channel of each group, the limit, quiet
+    # hours, the brief and "hide details". It also turns on the rule that a card
+    # seen in My Day sends no WhatsApp interrupt. `*` opens every org. Empty opens
+    # none, the default. A stored setting binds after a flip back too. Reader:
+    # `gateway.reach.flags.settings_allowed`. A SIGHUP reload applies a change.
+    # Spec: proactive_reach.md section 20.4. Fence: test_reach_settings_r8.py.
+    reach_settings_orgs: str = ""
+
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -4407,6 +4416,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     public_door_orgs
     push_interrupts_orgs
     reach_pause_orgs
+    reach_settings_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs

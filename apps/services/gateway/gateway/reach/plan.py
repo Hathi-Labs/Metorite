@@ -51,6 +51,9 @@ PARAM_CHARS = 160
 #: A template parameter is never empty. Meta refuses an empty one.
 EMPTY_PARAM = "\u2013"  # an en dash
 
+#: The line of the brief template of a member who hides the details.
+HIDDEN_LINE = "Open My Day for the details"
+
 #: The card states that may reach. The state join already drops a card that
 #: is snoozed or dismissed. ``later`` is the member's own "not now".
 OPEN_STATES = frozenset({"new", "seen"})
@@ -182,22 +185,29 @@ def in_quiet_hours(day: Any, now: datetime, working_day: bool) -> bool:
     return not (start <= now < end)
 
 
-def brief_date(day: Any, now: datetime, working_day: bool) -> date | None:
+def brief_date(day: Any, now: datetime, working_day: bool,
+               own: tuple[datetime, datetime] | None = None) -> date | None:
     """The local date whose brief is due now, or None.
 
     The brief is due on a working day, from the day start until the day end
     (RE-2a). So a member who first writes to the bot at 14:00 gets the brief
-    then. The loop sends it once for each date.
+    then. The loop sends it once for each date. *own* is the span of a member
+    who set the time of the brief (``settings.brief_span``).
     """
     if not working_day:
         return None
+    if own is not None:
+        return own[0].date() if own[0] <= now < own[1] else None
     start, end, local_day = _day_span(day, now)
     return local_day if start <= now < end else None
 
 
-def brief_morning(day: Any, now: datetime) -> bool:
-    """True in the first :data:`BRIEF_WINDOW_HOURS` hours of the member's day.
-    Only then may a brief go as the template."""
+def brief_morning(day: Any, now: datetime,
+                  own: tuple[datetime, datetime] | None = None) -> bool:
+    """True in the first :data:`BRIEF_WINDOW_HOURS` hours of the member's day, or
+    after the time that the member set. Only then may a brief go as the template."""
+    if own is not None:
+        return own[0] <= now < own[0] + timedelta(hours=BRIEF_WINDOW_HOURS)
     start, end, _ = _day_span(day, now)
     return start <= now < min(end, start + timedelta(hours=BRIEF_WINDOW_HOURS))
 
@@ -312,15 +322,38 @@ def compose_one_request(card: dict[str, Any], app_url: str) -> str:
     return text if len(text) <= ONE_REQUEST_CHARS else text[:ONE_REQUEST_CHARS - 1] + "…"
 
 
-def compose_message(cards: list[dict[str, Any]], app_url: str, *,
+def _things(n: int, words: str = "you") -> str:
+    """"1 thing needs you", "3 things need you"."""
+    return f"{n} thing{'' if n == 1 else 's'} need{'s' if n == 1 else ''} {words}"
+
+
+def _hidden_message(cards: list[dict[str, Any]], app_url: str, *,
                     now: datetime) -> tuple[str, list[dict[str, Any]]]:
+    """:func:`compose_message` with the details hidden (WN-2, §20.4): a count and
+    the link. The member's own words of "Tell me on WhatsApp" stay. *cards* holds
+    one card or more that is no such request."""
+    own = [c for c in cards if is_self_request(c)]
+    rest = [c for c in cards if not is_self_request(c)]
+    tail = f"Open My Day: {app_url.rstrip('/')}/"
+    head = f"*{_things(len(rest), 'you now')}*"
+    if not own:
+        return f"{head}\n\n{tail}", rest
+    text, kept = _fit_count(head, [line(c, now) for c in own], tail)
+    return text, own[:kept] + rest
+
+
+def compose_message(cards: list[dict[str, Any]], app_url: str, *, now: datetime,
+                    hide: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """One batched message for *cards*, which must not be empty, and the
     cards it holds. A card whose line does not fit is not in the message,
     so the caller logs only the kept cards (review of RE-5, P1-5).
 
     A message of exactly one request is that request: its title, its whole
     body and its link. In a batch, each request line carries its body, cut
-    to :data:`REQUEST_BODY_CHARS`."""
+    to :data:`REQUEST_BODY_CHARS`. *hide* leaves out each sender, subject and
+    reason (:func:`_hidden_message`)."""
+    if hide and not all(map(is_self_request, cards)):
+        return _hidden_message(cards, app_url, now=now)
     if len(cards) == 1 and is_request(cards[0]):
         return compose_one_request(cards[0], app_url), list(cards)
     lines = [line(c, now, kind=reach_kind(c)) for c in cards]
@@ -330,9 +363,9 @@ def compose_message(cards: list[dict[str, Any]], app_url: str, *,
 
 
 def compose_interrupt(cards: list[dict[str, Any]], app_url: str, *,
-                      now: datetime) -> str:
+                      now: datetime, hide: bool = False) -> str:
     """The text of :func:`compose_message`."""
-    return compose_message(cards, app_url, now=now)[0]
+    return compose_message(cards, app_url, now=now, hide=hide)[0]
 
 
 #: The words for the source of a request that the member did not ask for now.
@@ -410,19 +443,20 @@ def brief_lead(parts: BriefParts) -> str:
     """The brief's first sentence, from the counts: the words of the chat
     turn that carries the card (``my_day_feed.md`` §5.7, "code writes it from
     the counts")."""
-    n = parts.total
-    return f"{parts.title}. {n} thing{'' if n == 1 else 's'} need{'s' if n == 1 else ''} you."
+    return f"{parts.title}. {_things(parts.total)}."
 
 
 def compose_brief(cards: list[dict[str, Any]], app_url: str, local_date: date, *,
-                  now: datetime) -> str | None:
+                  now: datetime, hide: bool = False) -> str | None:
     """The morning brief on WhatsApp, or None when no open card is in Now or
     Needs you. A card that may not go on WhatsApp is not in it
-    (:func:`on_whatsapp`)."""
+    (:func:`on_whatsapp`). *hide* gives the count and the link only."""
     parts = brief_parts(on_whatsapp(cards), local_date, now=now)
     if parts is None:
         return None
     tail = f"My Day: {app_url.rstrip('/')}/"
+    if hide:
+        return f"*{parts.title}*\n{_things(parts.total)}.\n\n{tail}"
     if parts.rest > 0:
         tail = f"+{parts.rest} more. {tail}"
     return _fit(f"*{parts.title}*", parts.lines, tail)
@@ -454,9 +488,13 @@ def first_name(display_name: str | None, email: str) -> str:
     return "there"
 
 
-def needs_you_params(name: str, cards: list[dict[str, Any]], now: datetime) -> list[str]:
+def needs_you_params(name: str, cards: list[dict[str, Any]], now: datetime, *,
+                     hide: bool = False) -> list[str]:
     """The parameters of the needs-you template: the name, then the first
-    card's line and the count of the rest. *cards* must not be empty."""
+    card's line and the count of the rest. *cards* must not be empty. *hide* gives
+    the count only."""
+    if hide:
+        return [template_param(name, 40), _things(len(cards))]
     rest = len(cards) - 1
     tail = f" (and {rest} more)" if rest > 0 else ""
     head = template_param(line(cards[0], now, kind=reach_kind(cards[0])),
@@ -465,13 +503,13 @@ def needs_you_params(name: str, cards: list[dict[str, Any]], now: datetime) -> l
 
 
 def brief_params(name: str, cards: list[dict[str, Any]], local_date: date,
-                 now: datetime) -> list[str]:
+                 now: datetime, *, hide: bool = False) -> list[str]:
     """The parameters of the brief template: the name, the date, the count of
     brief items and the first line, over the cards that may go on WhatsApp
     (:func:`on_whatsapp`). They must hold a brief item."""
     items = brief_items(on_whatsapp(cards))
     return [template_param(name, 40), _date_words(local_date), str(len(items)),
-            template_param(line(items[0], now))]
+            HIDDEN_LINE if hide else template_param(line(items[0], now))]
 
 
 # ── The dedupe key ──────────────────────────────────────────────────────────

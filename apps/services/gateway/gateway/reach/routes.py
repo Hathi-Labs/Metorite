@@ -28,17 +28,18 @@ because Reach speaks through that channel.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any, Literal
+from datetime import UTC, datetime, time
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common.brand import branded
+from acb_common.db import tenant_session
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from gateway.brief import flags as brief_flags
-from gateway.reach import consent, exceptions, flags, loop, outbox, pause, plan, requests
+from gateway.reach import consent, exceptions, flags, loop, outbox, pause, plan, requests, settings
 from gateway.reach import whatsapp as channel
 
 router = APIRouter(
@@ -75,14 +76,19 @@ async def reach_preview(user: UserContext = Depends(get_current_user)) -> dict[s
                                            muted=await loop.muted_rules(org, email),
                                            lowered=snap.lowered)
     wa_id, is_open = await channel.reach_state(org, email)
+    mine = await settings.of(org, email)
+    candidates, _ = settings.split(candidates, mine,
+                                   seen_rule=flags.settings_allowed(org))
+    cards = [c for c in cards if mine.whatsapp(c)]
     if wa_id is not None and not await consent.consented(org, email, wa_id):
         candidates = []  # no yes to nudges, so no interrupt would go (WN-1)
     held = (wa_id is not None and not is_open and bool(candidates)
             and flags.needs_you_template() is None)
     return {
         "brief": plan.compose_brief(cards, loop.app_url(), snap.local_date,
-                                    now=snap.now),
-        "interrupts": (plan.compose_interrupt(candidates, loop.app_url(), now=snap.now)
+                                    now=snap.now, hide=mine.hide),
+        "interrupts": (plan.compose_interrupt(candidates, loop.app_url(), now=snap.now,
+                                              hide=mine.hide)
                        if candidates else None),
         "linked": wa_id is not None,
         "window_open": is_open,
@@ -112,7 +118,8 @@ async def reach_brief_now(user: UserContext = Depends(get_current_user)) -> dict
     key = plan.dedupe_key("brief-now", email, [minute])
     return result_body(await loop.send_brief(org, email, snap, key=key,
                                              template=flags.brief_template(),
-                                             own_act=True))
+                                             own_act=True,
+                                             mine=await settings.of(org, email)))
 
 
 def result_body(outcome: str) -> dict[str, Any]:
@@ -162,6 +169,94 @@ async def reach_pause_write(req: PauseBody,
     now = datetime.now(UTC)
     await pause.set_pause(org, user.email, req.length, now)
     return _pause_body(*await pause.read_pause(org, user.email, now))
+
+
+Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+Group = Literal["email", "tasks", "calendar", "approvals", "agents", "crm", "knowledge"]
+Channel = Literal["whatsapp", "app", "both", "none"]
+
+
+class QuietBody(BaseModel):
+    """Quiet hours in the member's own zone. They may cross midnight."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    start: Clock = Field(alias="from")
+    to: Clock
+
+    @model_validator(mode="after")
+    def _two_times(self) -> QuietBody:
+        if self.start == self.to:
+            raise ValueError("Quiet hours need two different times.")
+        return self
+
+
+class SettingsBody(BaseModel):
+    """The keys to change. A key that is not sent stays, and null gives back the
+    default. No member and no org: they come from the session (R5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    channels: dict[Group, Channel | None] | None = None
+    cap: Annotated[StrictInt, Field(ge=0, le=settings.MAX_CAP)] | None = None
+    quiet: QuietBody | None = None
+    brief: StrictBool | None = None
+    brief_at: Clock | None = None
+    hide: StrictBool | None = None
+
+
+async def _settings_body(org: str, email: str) -> dict[str, Any]:
+    """The stored choices, and the value that binds for each key. A null in
+    ``chosen`` means that the member set nothing."""
+    from gateway.reminders.loop import member_day
+
+    chosen = await settings.stored(org, email)
+    async with tenant_session(org) as db:
+        day = await member_day(db, email)
+    wa_id, _ = await channel.reach_state(org, email)
+    mine = settings.parse(chosen)
+    quiet = mine.quiet or (time(day.end_hour % 24), time(day.start_hour % 24))
+    picked = chosen.get("channels") if isinstance(chosen.get("channels"), dict) else {}
+    return {
+        "available": True,
+        "whatsapp": {
+            "linked": wa_id is not None,
+            "nudges": wa_id is not None and await consent.consented(org, email, wa_id),
+        },
+        "chosen": {k: chosen.get(k) for k in settings.KEYS},
+        "effective": {
+            "channels": {g: picked.get(g) or "both" for g in settings.GROUPS},
+            "cap": mine.daily_cap(flags.daily_cap()),
+            "quiet": {"from": f"{quiet[0]:%H:%M}", "to": f"{quiet[1]:%H:%M}"},
+            "brief": mine.brief,
+            "brief_at": f"{mine.brief_at or time(day.start_hour % 24):%H:%M}",
+            "hide": mine.hide,
+        },
+    }
+
+
+@router.get("/settings")
+async def reach_settings_read(
+        user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The Reach settings of the signed-in member (WN-2, §20.4). Always 200: the
+    flag off reads ``available: false``, so Settings hides the pane."""
+    org = str(getattr(user, "organization_id", None) or "")
+    if not user.email or not flags.settings_allowed(org):
+        return {"available": False}
+    return await _settings_body(org, user.email)
+
+
+@router.put("/settings")
+async def reach_settings_write(
+        req: SettingsBody, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """Change the Reach settings of the signed-in member. It gives no consent:
+    WhatsApp stays off until the member says yes (WN-1)."""
+    org = str(getattr(user, "organization_id", None) or "")
+    if not user.email or not flags.settings_allowed(org):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    await settings.change(org, user.email,
+                          req.model_dump(exclude_unset=True, by_alias=True))
+    return await _settings_body(org, user.email)
 
 
 class TellMeBody(BaseModel):

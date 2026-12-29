@@ -2399,6 +2399,16 @@ Its one reader is `gateway.reach.flags.pause_allowed`, and a reload applies at
 the next call. After a pause, one push reaches a real person. So the owner
 approves the flip, `enforcement-flip`.
 
+`REACH_SETTINGS_ORGS` lets a member of each listed org change the Reach settings
+(`proactive_reach.md` §20.4, WN-2, task 7153). They are the channel of each
+group, the daily limit, quiet hours, the brief and "hide details". It also turns
+on the rule that a card seen in My Day sends no WhatsApp interrupt. `*` lists
+every org, and the default is empty. Empty answers 404 on `PUT /reach/settings`.
+A stored setting still binds after a flip back, so a hidden subject stays hidden.
+
+Its one reader is `gateway.reach.flags.settings_allowed`, and a reload applies at
+the next call. The owner approves the flip, `enforcement-flip`.
+
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
 org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
