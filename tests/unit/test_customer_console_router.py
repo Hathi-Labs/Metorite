@@ -3900,3 +3900,67 @@ class TestPromptCachePerStep:
             assert self.BREAK in sent["messages"][0]["content"]
             assert "cache_control" not in str(sent)
 
+
+
+class TestTheHoldRefusalIsTheSameWall:
+    """Task 7139. The hold is a balance refusal, so it speaks as one.
+
+    It answered 402 with a sentence. No refusal row was written, the app could
+    not read the reason, and a paying organization never got its grace.
+    The hold of `_complete` is about 24.6 credits: 4,096 output tokens at 6
+    credits for each 1,000, and one word.
+    """
+
+    def _activate(self, db, org_id):
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+
+    def test_it_names_the_reason_and_writes_one_refusal_row(
+            self, client, org_key, org_id, db, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "10")
+
+        r = _complete(client, key)
+
+        assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert detail["reason"] == "insufficient_credits"
+        assert Decimal(detail["top_up"]["balance_credits"]) == 10
+        assert detail["top_up"]["is_trial"] is True
+        assert Decimal(detail["hold_credits"]) > 10
+        assert _refusal_row(db, org_id)["refusal_reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_paying_organization_uses_its_grace_and_a_trial_does_not(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 402
+
+        self._activate(db, org_id)
+        assert _complete(client, key).status_code == 200
+
+        # 10 - 1.29 - 85 = -76.29. The hold would pass -100, so it stops.
+        _charge(client, org_id, "85")
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert Decimal(r.json()["detail"]["top_up"]["grace_credits"]) == 100
+
+    def test_a_top_up_opens_the_door_at_once(
+            self, client, org_key, gate_on, priced_card):
+        slug, key = org_key
+        assert _complete(client, key).status_code == 402
+        _grant(client, slug, "100")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_picture_does_not_read_as_a_million_words(
+            self, client, org_key, gate_on, priced_card):
+        # 3 MB of base64. As text it is 750,000 tokens, or 1,500 credits.
+        slug, key = org_key
+        _grant(client, slug, "100")
+        picture = "data:image/png;base64," + "A" * 3_000_000
+        r = _complete(client, key, messages=[{"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": picture}}]}])
+        assert r.status_code == 200

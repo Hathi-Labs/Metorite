@@ -229,6 +229,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
+from customer_console.prompt_size import estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -12216,6 +12217,9 @@ def _place_call_hold(
     task: str,
     messages: list[Any],
     max_tokens: int | None,
+    tools: list[Any] | None = None,
+    completions: int = 1,
+    is_trial: bool = True,
 ) -> HTTPException | None:
     """Reserve the worst case for one completion. Returns a refusal or None.
 
@@ -12226,10 +12230,16 @@ def _place_call_hold(
     the same posture the meter takes.
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
-    Four characters per token is the usual rough figure, and it is an ESTIMATE
-    used only to size a reservation that is released minutes later — never to
-    bill. `credit_pricing.md` §10.1 records that tokenizers differ by vendor,
-    which is exactly why this number may not reach a charge.
+    `prompt_size` holds the estimate. It sizes a reservation that is released
+    minutes later, and it never bills.
+
+    🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
+    paying organization go to -100. The hold stopped it at 0, so the grace
+    never worked on a chat call. A trial has no grace at either of them.
+
+    🔴 **The refusal is the 402 body of `decide_spend`.** It was a sentence, so
+    no refusal row was written, and the app could not see that the credits
+    are the reason.
     """
     try:
         card = router_mod.resolve_tier_rate(conn, tier, task)
@@ -12237,16 +12247,9 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
-    # ⚠️ A rough character count, deliberately generous. Under-reserving is
-    # the failure that matters: it lets a call through that the settle cannot
-    # cover. Over-reserving costs a customer headroom for the length of one
-    # request, and the release gives it straight back.
-    chars = sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
-    prompt_estimate = chars // 4 + 1
-
     estimate = estimate_hold(
         card,
-        prompt_tokens=prompt_estimate,
+        prompt_tokens=estimate_prompt_tokens(messages, tools),
         # ⚠️ No `max_tokens` means the provider's own ceiling, which we cannot
         # see from here. `MAX_OUTPUT_FOR_HOLD` stands in for it — a number
         # chosen to be larger than any real completion rather than accurate.
@@ -12255,20 +12258,31 @@ def _place_call_hold(
         # `_kwargs_for` sends the provider. Unclamped, `max_tokens=10_000_000`
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
-        max_output_tokens=min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS),
+        max_output_tokens=(
+            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
+        ),
     )
     if estimate.credits <= 0:
         return None
 
     try:
-        store.place_hold(conn, org_id=org_id, request_id=request_id, credits=estimate.credits)
+        store.place_hold(
+            conn,
+            org_id=org_id,
+            request_id=request_id,
+            credits=estimate.credits,
+            floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+        )
     except store.HoldRefused as refused:
+        # The same policy and the same floor, so it refuses here too.
+        decision = decide_spend(refused.balance, refused.needed, is_trial=is_trial)
         return HTTPException(
             status_code=402,
-            detail=(
-                f"insufficient credits: this call reserves {refused.needed} "
-                f"credits and the balance is {refused.balance}"
-            ),
+            detail={
+                "reason": "insufficient_credits",
+                "hold_credits": str(refused.needed),
+                "top_up": decision.top_up,
+            },
         )
     except Exception:
         # See the docstring. A broken reserve must not break a completion.
@@ -13371,6 +13385,9 @@ def _preflight_gates(
             task=req.task,
             messages=req.messages,
             max_tokens=req.max_tokens,
+            tools=req.tools,
+            completions=req.n or 1,
+            is_trial=(caller.organization_status == "trial"),
         )
 
     return credentials, refusal, hold_refusal

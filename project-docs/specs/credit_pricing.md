@@ -486,6 +486,13 @@ charge at settle time.
 3. The prompt-token estimate is a character count divided by four. It sizes a
    reservation and never a charge.
 
+**Changed 2026-12-29 (task 7139).** `prompt_size.py` owns the estimate of item 3.
+It counts a picture as 5,000 tokens and not as text. It counts the tool schemas
+too. The hold uses the same floor as `decide_spend`: a trial stops at 0, and a
+paying organization stops at -100. Its 402 has the reason `insufficient_credits`
+and the `top_up` body, so the meter writes a refusal row. Fence:
+`test_customer_console_router.py::TestTheHoldRefusalIsTheSameWall`.
+
 ### 5.4 `MIN_CHARGE`
 
 1. `floor_charge` applies the floor. `MIN_CHARGE_ENV` carries the figure.
