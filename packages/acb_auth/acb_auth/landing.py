@@ -30,8 +30,9 @@ Case   The person                  The landing
 8      no row, sign-up closed      a session with no company
 =====  ==========================  =======================================
 
-Case 6 (join by domain) has no answer of its own here before SGN-4d. The person
-gets case 7 or 8, and ``Landing.may_join`` is True. ``POST /signin/join`` (SGN-4c,
+Case 6 (join by domain) has no answer of its own here. The person gets case 7 or
+8, and ``POST /signin/companies`` reads the list of case 6 after it (SGN-4d-1).
+For such a person ``Landing.may_join`` is True. ``POST /signin/join`` (SGN-4c,
 ``gateway/routes/signin_join.py``) reads it, writes the ``invited`` row, and asks
 for the landing again. The person is then case 2 or 3, so the join has no seat
 step and no promotion of its own. A session with no company opens nothing: the

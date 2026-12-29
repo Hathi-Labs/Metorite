@@ -571,6 +571,32 @@ async def _post_resolve(
     return response.status_code, {}
 
 
+class ConsoleListUnavailable(Exception):
+    """The Console did not say if it lists the person. It never means "no"."""
+
+
+async def person_is_listed_on_console(email: str) -> bool:
+    """Does the Console list this person in a company of this box? A read.
+
+    ``POST /registry/resolve/check`` (SGN-4d-1). It is the question that
+    ``signup_eligible`` of :func:`resolve_for_signin` answers, with no seat, no
+    promotion, no cache and no write on either plane. So a list that a page
+    reads again and again may call it. The address is the session's (R11).
+
+    Raises:
+        ConsoleListUnavailable: the box is not wired, no answer came, or the
+            answer is not a clear yes or no.
+    """
+    if not is_wired():
+        raise ConsoleListUnavailable("unwired")
+    code, body = await _post_deployment_door(
+        "/registry/resolve/check", {"email": email}, unavailable=ConsoleListUnavailable)
+    listed = body.get("listed")
+    if code != 200 or not isinstance(listed, bool):
+        raise ConsoleListUnavailable(f"HTTP {code} with no answer")
+    return listed
+
+
 # ── The Console-provision client (CP-2c slice 2) ─────────────────────────────
 #
 # ⚠️ **This module is the ONE Console httpx client and the sole reader of

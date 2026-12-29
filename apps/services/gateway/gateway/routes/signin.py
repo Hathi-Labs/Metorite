@@ -53,8 +53,16 @@ bearer, so no control-plane route may pass a browser body here. Fence:
 
 ``POST /signin/join`` is the press on **Join**. It completes the same sign-in, so
 it takes the same proof and asks the same landing, before the write and after it.
-``signin_join.py`` holds the write. It answers 404 with either flag off. No
-workbench route calls it before SGN-4d.
+``signin_join.py`` holds the write. It answers 404 with either flag off.
+
+## The list of the join screen (SGN-4d-1, §3.2)
+
+``POST /signin/companies`` decides case 6 of §3.0 at each read. It takes the
+proof and the session address, and it names the companies that the person can
+join. 🔴 It is a READ: no seat, no promotion and no write on either plane. So it
+never asks the landing, and never asks ``resolve_for_signin``.
+
+One file of the workbench calls both routes: ``src/lib/signinJoin.ts``.
 """
 
 from __future__ import annotations
@@ -62,19 +70,25 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
-from acb_auth.access import promote_invited_member
+from acb_auth.access import (
+    companies_open_to_domain,
+    promote_invited_member,
+    read_person_row,
+)
 from acb_auth.console_resolve import (
     CONSOLE_UNAVAILABLE,
     is_wired,
+    person_is_listed_on_console,
     resolve_for_signin,
 )
 from acb_auth.landing import (
     LANDING_OFF,
     SignInClaims,
     landing_is_on,
+    proof_refusal,
     resolve_landing,
 )
-from acb_common import get_logger
+from acb_common import get_logger, get_settings
 from acb_common.domain_join_flag import domain_join_orgs
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.routes import signin_join
@@ -130,6 +144,27 @@ class JoinRequest(BaseModel):
     landing: LandingClaims
 
 
+class CompaniesRequest(BaseModel):
+    """What the list may say: the proof of the address, and nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    landing: LandingClaims
+
+
+def _claims(said: LandingClaims) -> SignInClaims:
+    return SignInClaims(said.provider, said.email_verified, said.xms_edov)
+
+
+def _joiner(user: UserContext | None) -> str:
+    """The address of the person who asks to join, or the refusal of the request."""
+    if not landing_is_on() or not domain_join_orgs():
+        raise HTTPException(status_code=404, detail="Not Found")
+    if user is None or not user.email or user.agent or user.sandbox or user.run_agent:
+        raise HTTPException(status_code=403, detail="Only a person joins a company.")
+    return user.email
+
+
 async def _land(req: SignInResolveRequest, claims: LandingClaims, email: str) -> dict[str, Any]:
     """The answer of a landing call. ``landing`` names the case, or ``off``.
 
@@ -147,7 +182,7 @@ async def _land(req: SignInResolveRequest, claims: LandingClaims, email: str) ->
     landing = await resolve_landing(
         email,
         req.display_name,
-        claims=SignInClaims(claims.provider, claims.email_verified, claims.xms_edov),
+        claims=_claims(claims),
     )
     line = _log.info if landing.admit else _log.warning
     line("signin.landed", case=landing.case.value, code=landing.code, source=landing.source)
@@ -264,23 +299,61 @@ async def join_company(
     any list is read. A person who already holds a row gets the answer of that
     row, so a second press and an older invite both end well.
     """
-    if not landing_is_on() or not domain_join_orgs():
-        raise HTTPException(status_code=404, detail="Not Found")
-    if user is None or not user.email or user.agent or user.sandbox or user.run_agent:
-        raise HTTPException(status_code=403, detail="Only a person joins a company.")
-    said = req.landing
-    claims = SignInClaims(said.provider, said.email_verified, said.xms_edov)
-    before = await resolve_landing(user.email, req.display_name, claims=claims)
+    email = _joiner(user)
+    claims = _claims(req.landing)
+    before = await resolve_landing(email, req.display_name, claims=claims)
     if not before.may_join:
         return {"join": signin_join.word_of(before).value}
     pressed = await signin_join.press(
-        email=user.email, display_name=req.display_name,
-        provider=str(said.provider), company=req.company,
+        email=email, display_name=req.display_name,
+        provider=str(claims.provider), company=req.company,
     )
     word = pressed.word
     if word is None:
         after = await resolve_landing(
-            user.email, req.display_name, claims=claims, finish=False)
-        word = await signin_join.settle(pressed, after, user.email)
+            email, req.display_name, claims=claims, finish=False)
+        word = await signin_join.settle(pressed, after, email)
     _log.info("signin.join_pressed", word=word.value)
     return {"join": word.value}
+
+
+async def _listed_elsewhere(email: str) -> bool:
+    """Does the Console list the person? Only a dev box may have no Console (F5)."""
+    if not is_wired() and get_settings().acb_env == "dev":
+        return False
+    return await person_is_listed_on_console(email)
+
+
+@router.post("/companies")
+async def companies_to_join(
+    req: CompaniesRequest,
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> dict[str, Any]:
+    """The companies that this person can join by the mail domain (case 6 of §3.0).
+
+    ``answer`` is ``choose`` with one to five companies, ``none``, or
+    ``sign-in-again`` when the sign-in holds no proof. The last two name nobody.
+    A member row of any status gives ``none``, and so does a company on the
+    Console: such a person can never join (``Landing.may_join``).
+
+    🔴 A fault is a 503. It is never an empty list, because the person would then
+    make a second company. It is a read, so it never asks the landing.
+    """
+    email = _joiner(user)
+    nothing: dict[str, Any] = {"answer": "none", "companies": []}
+    if proof_refusal(_claims(req.landing)) is not None:
+        return {"answer": signin_join.JoinWord.SIGN_IN_AGAIN.value, "companies": []}
+    try:
+        if await read_person_row(email) is not None:
+            return nothing
+        listed = await companies_open_to_domain(email)
+        # The Console last, and only for a person who would read a name.
+        if not listed or await _listed_elsewhere(email):
+            return nothing
+    except Exception as exc:
+        # The type only: the text of a database error can hold the address.
+        _log.error("signin.companies_failed", error=type(exc).__name__)
+        raise HTTPException(
+            status_code=503, detail="The list of companies cannot be read now.") from exc
+    _log.info("signin.companies_listed", count=len(listed))
+    return {"answer": "choose", "companies": listed}

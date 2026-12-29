@@ -41,7 +41,8 @@ from gateway.routes import signin as route
 from gateway.routes import signin_join
 from gateway.routes.admin import members
 from gateway.routes.admin._common import find_member, provision_member
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -58,6 +59,7 @@ pytestmark = [_DB_GATE, pytest.mark.skipif(
 PROVED = {"provider": "google", "email_verified": True}
 DOOR = "/registry/members/domain-join"
 RESOLVE = "/registry/resolve"
+CHECK = "/registry/resolve/check"
 NOW_ACTIVE = (200, {"outcome": "already", "status": "active"})
 
 
@@ -261,6 +263,13 @@ class Box:
             UserContext(email=email, role=UserRole.EMPLOYEE))
         assert set(out) == {"join"}
         return out["join"]
+
+    async def list(self, email: str, claims: dict | None = None) -> dict:
+        """The list of the join screen, as the workbench asks for it (SGN-4d-1)."""
+        async with tenant_engine_scope(self.dsn):
+            return await route.companies_to_join(
+                route.CompaniesRequest(landing=claims or PROVED),
+                UserContext(email=email, role=UserRole.EMPLOYEE))
 
     async def presses(self, people: list[str], co: Company) -> list[str]:
         """Each person presses at the same moment, in one process."""
@@ -1013,3 +1022,150 @@ def test_the_column_is_nullable_with_no_default(promoted) -> None:  # noqa: F811
                 "YES", None, "text")
         assert c.execute(text("SELECT count(*) FROM app_user WHERE joined_by IS NOT NULL "
                               "AND joined_by <> 'domain'")).scalar_one() == 0
+
+
+# ── The list of the join screen (SGN-4d-1, task 7269) ────────────────────────
+
+NOBODY = {"answer": "none", "companies": []}
+
+
+@pytest.fixture
+def statements():
+    """Each SQL statement of both planes. A list that only reads sends SELECTs."""
+    sent: list[str] = []
+
+    def note(_c: Any, _cur: Any, sql: str, *_: Any) -> None:
+        sent.append(" ".join(sql.split()))
+
+    event.listen(Engine, "before_cursor_execute", note)
+    yield sent
+    event.remove(Engine, "before_cursor_execute", note)
+
+
+def _only_reads(sent: list[str]) -> bool:
+    return bool(sent) and all(s.upper().startswith(("SELECT", "SET LOCAL", "SHOW")) for s in sent)
+
+
+@pytest.mark.parametrize("claims", [
+    PROVED, {"provider": "microsoft-entra-id", "xms_edov": True}, {"provider": "resend"}],
+    ids=["google", "microsoft", "code"])
+async def test_the_list_names_the_company_and_writes_nothing(box, statements, claims) -> None:
+    co = box.company()
+    box.member(co, co.person())
+    who = co.person()
+    before = box.seats(co)
+    statements.clear()
+    assert await box.list(who.upper(), claims) == {"answer": "choose", "companies": [
+        {"id": co.org, "name": co.slug, "owner": co.owner, "members": 2}]}
+    assert _only_reads(statements), statements
+    assert box.asked == [CHECK], "it never asks the resolve, which takes a seat"
+    assert (box.row(co, who), box.there(co, who), box.seats(co)) == (None, None, before)
+    # The id is the choice that the press takes.
+    assert await box.press(who, co.org, claims) == "open"
+    assert await box.list(who, claims) == NOBODY, "a member has nothing to join"
+
+
+async def test_the_list_puts_the_largest_company_first_and_stops_at_five(box) -> None:
+    domain = f"sgn4d-{uuid.uuid4().hex[:8]}.example"
+    made = [box.company(domain=domain) for _ in range(6)]
+    for _ in range(2):
+        box.member(made[5], made[5].person())
+    said = await box.list(f"p@{domain}")
+    assert [c["id"] for c in said["companies"]] == [made[5].org, *(c.org for c in made[:4])]
+
+
+@pytest.mark.parametrize("where", ["here", "elsewhere"])
+@pytest.mark.parametrize("status", ["active", "invited", "suspended", "removed"])
+async def test_a_member_row_of_any_status_gives_no_list(box, statements, status, where) -> None:
+    co, other = box.company(), box.company()
+    home = co if where == "here" else other
+    who = box.member(home, co.person(), status=status)
+    before = box.row(home, who)
+    statements.clear()
+    assert await box.list(who) == NOBODY
+    assert _only_reads(statements), statements
+    assert box.asked == [], "the row is the answer, so nothing asks the Console"
+    assert box.row(home, who) == before, "an invited row becomes active at a sign-in only (D50.3)"
+
+
+@pytest.mark.parametrize("status", ["active", "invited", "removed", "suspended"])
+async def test_a_company_on_the_console_gives_no_list_and_takes_no_seat(
+        box, statements, status) -> None:
+    co, other = box.company(), box.company()
+    who = box.console_member(other, co.person(), status)
+    statements.clear()
+    assert await box.list(who) == NOBODY
+    assert _only_reads(statements), statements
+    assert box.asked == [CHECK]
+    # A resolve here would give `("active", "member", 1)` for the invited person.
+    assert box.there(other, who) == (status, "member", 0)
+
+
+async def test_a_company_that_the_console_locks_is_still_a_company(box) -> None:
+    co, other = box.company(), box.company()
+    who = box.console_member(other, co.person(), "active")
+    with box.db.begin() as c:
+        c.execute(text("UPDATE organization SET status = 'deleted' WHERE id = CAST(:o AS uuid)"),
+                  {"o": other.console_org})
+    assert await box.list(who) == NOBODY
+
+
+async def test_no_open_company_asks_nobody(box) -> None:
+    assert await box.list(f"p@sgn4d-{uuid.uuid4().hex[:8]}.example") == NOBODY
+    assert await box.list("p@gmail.com") == NOBODY
+    assert box.asked == []
+
+
+@pytest.mark.parametrize("claims", [
+    {"provider": "google"}, {"provider": "google", "email_verified": "true"},
+    {"provider": "microsoft-entra-id", "email_verified": True}, {"provider": "github"}, {}])
+async def test_a_list_with_no_proof_reads_nothing(box, statements, claims) -> None:
+    who = box.company().person()
+    statements.clear()
+    async with tenant_engine_scope(box.dsn):
+        said = await route.companies_to_join(
+            route.CompaniesRequest(landing=claims), UserContext(email=who, role=UserRole.EMPLOYEE))
+    assert said == {"answer": "sign-in-again", "companies": []}
+    assert statements == [] and box.asked == []
+
+
+@pytest.mark.parametrize("broken", ["_PERSON_ORGS_SQL", "_JOIN_ORGS_FOR_DOMAIN_SQL",
+                                    "_ACTIVE_OWNER_SQL"])
+async def test_a_database_fault_is_a_503_and_never_an_empty_list(box, broken) -> None:
+    who = box.company().person()
+    box.patch.setattr(access_mod, broken, "SELECT * FROM no_such_table")
+    with pytest.raises(HTTPException) as fault:
+        await box.list(who)
+    assert fault.value.status_code == 503
+
+
+@pytest.mark.parametrize("said", [
+    None, (500, {}), (401, {}), (429, {}), (403, {"detail": "deployment key lacks the resolve"}),
+    (404, {"detail": "Not Found"}), (200, {}), (200, {"listed": "no"}), (200, {"organizations": []})])
+async def test_a_console_fault_is_a_503_and_never_an_empty_list(box, said) -> None:
+    who = box.company().person()
+    box.script[CHECK] = [said]
+    with pytest.raises(HTTPException) as fault:
+        await box.list(who)
+    assert fault.value.status_code == 503
+    assert box.asked == [CHECK], "an older Console is a fault, and no second door is tried"
+
+
+async def test_the_list_of_a_box_with_no_console(box) -> None:
+    co = box.company()
+    who = co.person()
+    _set(box, CUSTOMER_CONSOLE_DEPLOYMENT_KEY="")
+    with pytest.raises(HTTPException) as fault:
+        await box.list(who)
+    assert fault.value.status_code == 503
+    _set(box, ACB_ENV="dev")
+    assert [c["id"] for c in (await box.list(who))["companies"]] == [co.org]
+
+
+@pytest.mark.parametrize("off", [{"DOMAIN_JOIN_ORGS": ""}, {"SIGNIN_LANDING_ENABLED": "false"}])
+async def test_with_a_flag_off_the_list_is_not_there(box, off) -> None:
+    who = box.company().person()
+    _set(box, **off)
+    with pytest.raises(HTTPException) as refused:
+        await box.list(who)
+    assert refused.value.status_code == 404 and box.asked == []
