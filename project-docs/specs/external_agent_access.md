@@ -3549,7 +3549,7 @@ header_up -X-Agent-Signature
 ```
 
 - A public request then names no member and no agent connection. Only the edge reaches branch 0, and it calls the gateway on loopback.
-- **No internal caller uses the public host.** On 2026-10-13 the repo shows that each caller of these headers calls the gateway on loopback. These are the workbench BFF (`GATEWAY_BASE_URL`), the agents and skills (`GATEWAY_URL`), the WhatsApp bridge and the edge. `GATEWAY_PUBLIC_URL` builds callback links only. The CI and health probes send no identity header.
+- **No internal caller uses the public host.** On 2026-10-13 the repo shows that each caller of these headers calls the gateway on loopback. These are the workbench BFF (`GATEWAY_BASE_URL`), the agents and skills (`GATEWAY_URL`), the WhatsApp bridge and the edge. `GATEWAY_PUBLIC_URL` builds callback links only. Since task 619 the meeting bot calls the public host too, but it sends none of these headers. The CI and health probes send no identity header.
 - The repo cannot see the env files of the box. Before the merge, the owner checks that no `GATEWAY_URL` or `GATEWAY_BASE_URL` on the box names `api.metorite.com`.
 - **Done when** `tests/unit/test_caddy_auth_gate.py` passes after the owner adds `CADDY-AUTH-APPROVED <sha>` to `.claude/OWNER_GRANTS.md`. The H-303 grep also counts 3 or more: `grep -cE "header_up -X-(User-Email|User-Role|Actor-Via)" deploy/hostinger/caddy/Caddyfile`.
 

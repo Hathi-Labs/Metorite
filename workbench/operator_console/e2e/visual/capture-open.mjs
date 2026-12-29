@@ -21,9 +21,9 @@ async function shot(route, clicks, name, w = 1440, light = false) {
   await c.close();
 }
 
-await shot("/pricing", ["Change the credit price"], "open_creditprice");
-await shot("/pricing", ["Set the price"], "open_setprice");
-await shot("/pricing", ["Set the margin"], "open_setmargin");
-await shot("/tiers", ["Add a backup"], "open_addbackup");
-await shot("/pricing", ["Set the price"], "open_setprice_light", 1440, true);
+await shot("/ai", ["Change the credit price"], "open_creditprice");
+await shot("/ai", ["Set the price"], "open_setprice");
+await shot("/ai", ["Set the margin"], "open_setmargin");
+await shot("/ai", ["Add a backup"], "open_addbackup");
+await shot("/ai", ["Set the price"], "open_setprice_light", 1440, true);
 await browser.close();

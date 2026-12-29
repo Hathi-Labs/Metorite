@@ -6,8 +6,8 @@ The rules (R7):
    workbench and the gateway agree. A missing key is off.
 2. ⚠️ The landing refuses every person on a box with no Console deployment
    key. So the render keeps it off until this boot proved the arm.
-3. No conf file and no Metorite deploy file sets it, until the owner of Aroh
-   approves the flip on a clean report (``signin_and_joining.md`` §4.8).
+3. Only the Aroh production conf sets it (Ishaan, 2026-12-28, task 6733). No
+   other conf file and no Metorite deploy file does.
 """
 from __future__ import annotations
 
@@ -68,9 +68,10 @@ def test_infra_always_writes_the_key_and_it_defaults_off() -> None:
         assert LINE in _read(GCP / "env" / name).splitlines(), name
 
 
-def test_no_box_has_it_on_yet() -> None:
-    for conf in GCP.glob("*.conf"):
-        assert _env_of(conf).get("AROH_SIGNIN_LANDING", "off") == "off", conf.name
+def test_only_aroh_production_has_it_on() -> None:
+    on = {c.name for c in GCP.glob("*.conf") if _env_of(c).get("AROH_SIGNIN_LANDING", "off") != "off"}
+    assert on == {"gcp.prod.conf"}
+    assert _env_of(GCP / "gcp.prod.conf")["AROH_SIGNIN_LANDING"] == "on"
     for path in (ROOT / "deploy" / "hostinger").rglob("*"):
         if path.is_file():
             assert "SIGNIN_LANDING" not in path.read_text(encoding="utf-8", errors="ignore"), path

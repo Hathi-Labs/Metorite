@@ -180,3 +180,47 @@ def test_the_org_rename_door_is_an_editor_act_with_no_window():
     assert rule is not None, "the org-rename door has no matrix row"
     assert rule.min_role == EDITOR
     assert not rule.elevated
+
+
+def test_a_super_admin_passes_each_row_of_an_admin():
+    """OPC-ID-9a (D277). A test for the word ``admin`` alone would lock the
+    super admin out, and ``ADMIN_ROLES`` and the rank must say the same."""
+    from customer_console import operator_elevation, operator_roles
+    from customer_console.operators import ADMIN, ADMIN_ROLES, ROLES, SUPER_ADMIN
+
+    assert max(ROLES, key=operator_roles.rank) == SUPER_ADMIN
+    assert {r for r in ROLES if operator_roles.rank(r) >= operator_roles.rank(ADMIN)} == ADMIN_ROLES
+    for method, path in operator_roles.MATRIX:
+        operator_roles.check_route(SUPER_ADMIN, method, path)
+    operator_elevation.may_elevate(SUPER_ADMIN)
+
+
+def test_the_staff_writes_stay_at_admin():
+    """OPC-ID-9a. Who writes a staff row depends on the flag and on the list, so
+    ``main._staff_writer`` decides. A row at ``super_admin`` would lock each
+    person out while no super admin exists."""
+    from customer_console import operator_roles
+    from customer_console.operators import ADMIN
+
+    for key in (("POST", "/operators"), ("PATCH", "/operators/{operator_id}"),
+                ("DELETE", "/operators/{operator_id}")):
+        assert operator_roles.rule_for(*key).min_role == ADMIN
+
+
+def test_each_write_of_a_staff_row_takes_the_lock_of_the_list():
+    """OPC-ID-9a. A new writer that skips ``_staff_writer`` skips each guard."""
+    import ast
+
+    writes = {"operator_insert", "operator_set_role", "operator_set_status"}
+    for name, lock in (("main.py", "_staff_writer"), ("operators.py", "lock_staff_list")):
+        tree = ast.parse((_MAIN.parent / name).read_text(encoding="utf-8"))
+        seen = 0
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            at = [(n.lineno, getattr(n.func, "attr", getattr(n.func, "id", ""))) for n in ast.walk(fn)
+                  if isinstance(n, ast.Call)]
+            if first := min((line for line, called in at if called in writes), default=0):
+                seen += 1
+                assert any(line < first for line, called in at if called == lock), f"{name}:{fn.name}"
+        assert seen, f"{name} writes no staff row, so this test reads nothing"

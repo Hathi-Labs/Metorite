@@ -4,7 +4,8 @@
  * Each token comes from the hidden prompt of a terminal, and from nowhere else.
  */
 import fs from 'node:fs';
-import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, saveRunner, savedOrganization } from './connection.mjs';
+import readline from 'node:readline';
+import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, savePair, saveRunner, savedOrganization } from './connection.mjs';
 import { serviceFile } from './store.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
 
@@ -80,6 +81,55 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
   });
 }
 
+/** A person pressed Ctrl+C at a visible question of the installer. */
+export class Stopped extends Error {
+  constructor() { super('You stopped the installation before its end. To finish it, run the install command again, type n, and paste the same code again.'); }
+}
+
+/**
+ * Drop the keys that a person pressed before a visible question, such as a second Enter after the hidden prompt.
+ * Else that Enter answers a question that the person did not see yet. True when one of them was Ctrl+C.
+ * @param {any} input
+ */
+async function dropTyped(input) {
+  let stop = false;
+  const drop = (chunk) => { if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
+  input.setRawMode(true); // no echo of the dropped keys
+  input.on('data', drop);
+  input.resume();
+  await new Promise((r) => { setTimeout(r, 150); });
+  input.off('data', drop);
+  input.pause();
+  input.setRawMode(false);
+  return stop;
+}
+
+/**
+ * Read one line that a person sees, or null when the terminal closes. Ctrl+C throws `Stopped`. Never for a token.
+ * @param {string} prompt @param {any} [input] @param {any} [output] @returns {Promise<string|null>}
+ */
+export async function readLine(prompt, input = process.stdin, output = process.stderr) {
+  if (input.isTTY && await dropTyped(input)) throw new Stopped();
+  return new Promise((resolve, reject) => {
+    const rl = readline.createInterface({ input, output, terminal: Boolean(input.isTTY) });
+    rl.once('close', () => resolve(null));
+    rl.once('SIGINT', () => { output.write('\n'); reject(new Stopped()); rl.close(); });
+    rl.question(prompt, (text) => { resolve(text); rl.close(); });
+  });
+}
+
+/**
+ * The setup code of FORGE-8f: the agent token, the runner token and the project, with a dot between them.
+ * The dialog of Metorite makes it (`setupCode` of `lib/runAgents.ts`). The project can be absent.
+ * @param {string} text @returns {{agent:string,runner:string,projectId:string|null}|null}
+ */
+export function readCode(text) {
+  const [agent, runner, project, ...more] = text.split('.');
+  if (more.length || !TOKEN_RE.test(agent) || !TOKEN_RE.test(runner || '') || agent === runner) return null;
+  if (project !== undefined && !ORG.test(project)) return null;
+  return { agent, runner, projectId: project === undefined ? null : project.toLowerCase() };
+}
+
 /**
  * `foreman connect`. `readSecret` is a parameter for the tests of this program only.
  *
@@ -92,16 +142,22 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
 export async function connect({ readSecret = readHidden } = {}) {
   const token = (await readSecret('Paste the box token of this machine. Nothing shows while you paste. Then press Enter: ')).trim();
   if (!TOKEN_RE.test(token)) throw new Error('That is not a box token. In Metorite, open Integrations, AI agents, Connect a box, and copy the token. Foreman saved nothing.');
-  const who = await whoIs(createReader(token));
-  if (!who.machine) throw new Error('Metorite gave no name for this machine. Make a new box token with a short name, such as "My PC". Foreman saved nothing.');
-  if (!who.scopes.includes('projects:read') || !who.scopes.includes('projects:write')) {
-    throw new Error('This token may not read and change tasks, so an agent cannot work with it. Make a new box token with both choices on. Foreman saved nothing.');
-  }
+  const who = await checkAgent(token);
   const same = who.organizationId !== null && savedOrganization() === who.organizationId && connectionInfo()?.email === who.email;
   const drop = hasRunner() && !same;
   if (drop) forgetRunner(); // first, so the two never stand side by side
   saveConnection({ token, email: who.email, machine: who.machine, organizationId: who.organizationId });
   return { email: who.email, machine: who.machine, ...(drop ? { runnerForgotten: true } : {}) };
+}
+
+/** Prove the first token with one `whoami`. It saves nothing. @param {string} token */
+async function checkAgent(token) {
+  const who = await whoIs(createReader(token));
+  if (!who.machine) throw new Error('Metorite gave no name for this machine. Make a new box token with a short name, such as "My PC". Foreman saved nothing.');
+  if (!who.scopes.includes('projects:read') || !who.scopes.includes('projects:write')) {
+    throw new Error('This token may not read and change tasks, so an agent cannot work with it. Make a new box token with both choices on. Foreman saved nothing.');
+  }
+  return { ...who, machine: who.machine };
 }
 
 /**
@@ -112,8 +168,20 @@ export async function connect({ readSecret = readHidden } = {}) {
  * @param {{readSecret?:(prompt:string)=>Promise<string>}} [o]
  */
 export async function connectRunner({ readSecret = readHidden } = {}) {
+  const token = await askRunner(readSecret);
+  await checkRunner(token);
+  saveRunner(token);
+}
+
+/** @param {(prompt:string)=>Promise<string>} readSecret */
+async function askRunner(readSecret) {
   const token = (await readSecret('Paste the runner token of this machine. Nothing shows while you paste. Then press Enter: ')).trim();
   if (!TOKEN_RE.test(token)) throw new Error('That is not a box token. In Metorite, open Integrations, AI agents, Connect a box, turn on Machine reporter, and copy the token. Foreman saved nothing.');
+  return token;
+}
+
+/** Prove that a token is live, and that it is a runner token. It saves nothing. @param {string} token */
+async function checkRunner(token) {
   let runner = false;
   try {
     await createReader(token).read('whoami');
@@ -123,17 +191,44 @@ export async function connectRunner({ readSecret = readHidden } = {}) {
     runner = true;
   }
   if (!runner) throw new Error('This token can do more than the sync, so it is not a runner token. Make a new box token with Machine reporter on. Foreman saved nothing.');
-  saveRunner(token);
+}
+
+/** A refused half of a code. The usual sentence names `foreman connect`, and that takes no code and can make a mixed pair. @param {unknown} e @returns {never} */
+function newCode(e) {
+  if (e instanceof MetoriteError && ['signin', 'revoked', 'refused'].includes(e.kind)) {
+    throw new Error('Metorite did not accept what you pasted. In Metorite, set up this machine again and copy the new code. Foreman saved nothing.');
+  }
+  throw e;
 }
 
 /**
- * The three commands. The token is never an argument, so any other word is refused and not repeated.
+ * `foreman connect --code` (FORGE-8f): both tokens and the project from ONE paste. It saves both tokens or none.
+ *
+ * An older dialog gives two tokens. The first one at this prompt works too, and then the second prompt comes.
+ * @param {{readSecret?:(prompt:string)=>Promise<string>}} [o]
+ * @returns {Promise<{email:string,machine:string,projectId:string|null}>}
+ */
+export async function connectCode({ readSecret = readHidden } = {}) {
+  const text = (await readSecret('Paste the setup code from Metorite. Nothing shows while you paste. Then press Enter: ')).trim();
+  const alone = TOKEN_RE.test(text);
+  const code = alone ? { agent: text, runner: '', projectId: null } : readCode(text);
+  if (!code) throw new Error('That is not a complete setup code. In Metorite, press Copy beside the code, then run this command again. Foreman saved nothing.');
+  const who = await checkAgent(code.agent).catch(newCode);
+  const runner = alone ? await askRunner(readSecret) : code.runner;
+  await checkRunner(runner).catch(newCode);
+  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId });
+  return { email: who.email, machine: who.machine, projectId: code.projectId };
+}
+
+/**
+ * The four commands. The token is never an argument, so any other word is refused and not repeated.
  * @param {string} cmd @param {string[]} argv @param {(data:any,text:string)=>void} out
  */
 export async function connectCommand(cmd, argv, out) {
   const runner = cmd === 'connect' && argv.includes('--runner');
-  if (argv.some((a) => a !== cmd && a !== '--json' && !(runner && a === '--runner'))) {
-    throw new Error(`Give nothing after "foreman ${cmd}${runner ? ' --runner' : ''}". If you typed a token, revoke it in Metorite, because this terminal keeps what you type.`);
+  const code = cmd === 'connect' && !runner && argv.includes('--code');
+  if (argv.some((a) => a !== cmd && a !== '--json' && !(runner && a === '--runner') && !(code && a === '--code'))) {
+    throw new Error(`Give nothing after "foreman ${cmd}${runner ? ' --runner' : code ? ' --code' : ''}". If you typed a token, revoke it in Metorite, because this terminal keeps what you type.`);
   }
   if (cmd === 'disconnect') {
     const had = forgetConnection();
@@ -144,6 +239,11 @@ export async function connectCommand(cmd, argv, out) {
   if (runner) {
     await connectRunner();
     out({ runner: true }, `Saved the runner token. Foreman cannot check whose token it is, so use only one that you made for this machine.\nforeman watch now gets its work from the sync, in place of the look every 20 seconds. ${NEEDS_ORDERS}`);
+    return 0;
+  }
+  if (code) {
+    const c = await connectCode();
+    out({ connected: true, runner: true, ...c }, `Connected as ${shown(c.email)} on ${shown(c.machine)}.${c.projectId ? `\nProject: ${c.projectId}` : ''}`);
     return 0;
   }
   const c = await connect();

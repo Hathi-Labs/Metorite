@@ -31,6 +31,8 @@ import {
 import { purgeTenantOrg, TenantDoorUnconfigured } from "@/lib/tenantDoor";
 import { OWN_REFUSAL, type ElevationRead } from "@/lib/memberRemove";
 import { mayPurgeOrg } from "@/lib/orgPurge";
+import { REASON_MAX, typedReason } from "@/lib/reason";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 import { ConsoleUnconfigured } from "@/lib/console";
@@ -63,6 +65,7 @@ export async function POST(request: Request): Promise<Response> {
     org_slug?: string;
     confirm?: string;
     accept_absent?: boolean;
+    reason?: unknown;
   };
   const slug = (body.org_slug ?? "").trim();
   const confirm = (body.confirm ?? "").trim();
@@ -71,6 +74,11 @@ export async function POST(request: Request): Promise<Response> {
     return json(400, {
       error: "confirm must equal the organization slug, verbatim",
     });
+  }
+  // Here, because the Console reads it only AFTER the tenant data is gone.
+  const reason = typedReason(body.reason);
+  if ((reason.reason ?? "").length > REASON_MAX) {
+    return json(400, { error: `the reason is ${REASON_MAX} letters at most` });
   }
 
   try {
@@ -115,7 +123,10 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // 2 — the tenant plane.
-    const tenant = await purgeTenantOrg(slug);
+    // The ticket closes before step 3, because the registry purge deletes it.
+    const asked = await askTicket({ org_slug: slug, act: "purge" }, d);
+    if (!asked.ok) return own(asked.status, { error: asked.error });
+    const tenant = await withTicket(asked.ticket, (...door) => purgeTenantOrg(slug, ...door));
     if (tenant.status !== 200) {
       return json(502, {
         error:
@@ -146,7 +157,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // 3 — the registry plane.
-    const registry = await purgeOrgRegistry({ org_slug: slug, confirm }, d);
+    const registry = await purgeOrgRegistry({ org_slug: slug, confirm, ...reason }, d);
     if (registry.status !== 200) {
       return json(502, {
         error:

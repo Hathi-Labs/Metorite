@@ -162,7 +162,8 @@ def _audits(db, org_id: str) -> list[tuple]:
     with db.begin() as c:
         return [tuple(r) for r in c.execute(
             text(
-                "SELECT actor, action, detail FROM control_audit "
+                "SELECT actor, actor_kind, action, target_kind, target_id, detail "
+                "FROM control_audit "
                 "WHERE organization_id = :o AND action LIKE 'member.%' ORDER BY created_at"
             ),
             {"o": org_id},
@@ -498,7 +499,7 @@ class TestTheAudit:
     def test_the_row_names_the_kind_and_the_joiner(self, client, db, key, boxes):
         org, who = _org(client), _who()
         assert _join(client, key, org["slug"], who).status_code == 200
-        assert _audits(db, org["id"]) == [(who, "member.domain_join", {
+        assert _audits(db, org["id"]) == [(who, "member", "member.domain_join", "member", who, {
             "kind": "domain_join", "email": who, "status": "invited",
             "deployment_id": boxes[BOX],
         })]
