@@ -114,6 +114,7 @@ from customer_console import (
     operator_breakglass,
     operator_code,
     operator_elevation,
+    operator_passkey,
     operator_passkey_config,
     operator_roles,
     operator_sessions,
@@ -210,7 +211,9 @@ from customer_console.keys import (
     ENV_DISCOUNT,
     MintedKey,
     is_discount_code,
+    is_operator_session,
     is_org_key_prefix,
+    is_setup_ticket,
     mint_key,
     split_key,
     verify_secret,
@@ -2296,21 +2299,29 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     except operators.OperatorForbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    return {
-        "token": issued.token,
-        "expires_at": _iso(issued.expires_at),
-        "operator": {
-            "id": operator.id,
-            "email": operator.email,
-            "role": operator.role,
-        },
-    }
+    return _session_body(
+        issued.token, issued.expires_at, id=operator.id, email=operator.email, role=operator.role
+    )
 
 
-# ── The sign-in with a code by mail (OPC-PK-1b, task 7028) ──────────────────
+def _session_body(token: str, expires_at: datetime, **person: str) -> dict[str, Any]:
+    """The body of each route that makes a session. The token is here one time."""
+    return {"token": token, "expires_at": _iso(expires_at), "operator": person}
+
+
+# ── The sign-in with a code by mail and a passkey (OPC-PK-1b, OPC-PK-2a-i) ──
 #
-# Spec: operator_passkey_signin.md §4. The two steps are in `operator_code`,
-# and the settings are in `operator_passkey_config`.
+# Spec: operator_passkey_signin.md §4. The steps are in `operator_code` and
+# `operator_passkey`, and the settings are in `operator_passkey_config`.
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+#: The same for a body with an answer of an authenticator. The largest correct one
+#: is under 12 KiB: a credential id of 1,023 bytes stands in it four times, and the
+#: public key stands in it three times. `test_the_largest_answer_fits_the_limit`
+#: measures it.
+PASSKEY_BODY_BYTES = 16_384
 
 
 class _PasskeySigninRoute(APIRoute):
@@ -2323,9 +2334,11 @@ class _PasskeySigninRoute(APIRoute):
     FastAPI repeats the input, and the error line of SQLAlchemy holds each
     parameter. Here that is an address, a code or a flow id.
 
-    A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
-    longer body, and a body that no parser takes, get the same 422.
+    A stranger can call it, so it reads at most :attr:`body_bytes`. A longer
+    body, and a body that no parser takes, get the same 422.
     """
+
+    body_bytes = SIGNIN_BODY_BYTES
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if operator_passkey_config.signin_word() == "off":
@@ -2337,7 +2350,7 @@ class _PasskeySigninRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
-            body = await _small_body(request)
+            body = await _small_body(request, self.body_bytes)
             if body is None:
                 # The server then stops reading the rest of it.
                 refusal.headers["Connection"] = "close"
@@ -2367,22 +2380,23 @@ class _PasskeySigninRoute(APIRoute):
         return handler
 
 
-#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
-#: code are far under it, also when JSON escapes each character.
-SIGNIN_BODY_BYTES = 4096
+class _PasskeyAnswerRoute(_PasskeySigninRoute):
+    """The same route, for a body with an answer of an authenticator."""
+
+    body_bytes = PASSKEY_BODY_BYTES
 
 
-async def _small_body(request: Request) -> bytes | None:
+async def _small_body(request: Request, limit: int) -> bytes | None:
     """The body, or ``None`` when it is too long or the caller went away. It stops
     at the limit, so a long body never fills the memory."""
     said = request.headers.get("content-length", "")
-    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
+    if said.isdecimal() and (len(said) > 9 or int(said) > limit):
         return None
     body = bytearray()
     try:
         async for part in request.stream():
             body += part
-            if len(body) > SIGNIN_BODY_BYTES:
+            if len(body) > limit:
                 return None
     except ClientDisconnect:
         return None
@@ -2431,6 +2445,8 @@ _SIGNIN_WAIT = "Too many requests. Wait, then try again."
 _SIGNIN_NOT_VALID = "the request is not valid"
 #: The one text of a database fault, for each address.
 _SIGNIN_BROKEN = "the sign-in does not work now"
+#: The one text of each 401 of these routes. The log and the record say why.
+_SIGNIN_REFUSED = "not accepted"
 
 
 class _SigninAddress(BaseModel):
@@ -2497,7 +2513,7 @@ def verify_signin_code(
         )
     if checked.limited == "try":
         return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
-    return JSONResponse({"detail": "not accepted"}, status_code=401, background=after)
+    return JSONResponse({"detail": _SIGNIN_REFUSED}, status_code=401, background=after)
 
 
 def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
@@ -2509,16 +2525,146 @@ def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
     )
 
 
-for _path, _endpoint in (
-    ("/operators/signin/code", request_signin_code),
-    ("/operators/signin/code/verify", verify_signin_code),
+@dataclass(frozen=True)
+class _EnrolCall(_SigninCall):
+    """A call of route 3 or 4, with the ticket or the session that it brought."""
+
+    token: str
+
+
+def _enrol_door(request: Request) -> _EnrolCall:
+    """The settings, and a credential of a class that these two routes know.
+
+    ⚠️ It proves NOBODY. :func:`operator_passkey.enrol` checks the credential, under
+    the lock of the staff row. The shared key is no person, so it gets the 401.
+    """
+    config = _signin_config()
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    if scheme != "Bearer" or not (is_setup_ticket(token) or is_operator_session(token)):
+        raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
+    return _EnrolCall(config, operator_code.client_group(request), token)
+
+
+EnrolCall = Annotated[_EnrolCall, Depends(_enrol_door)]
+
+
+class PasskeyNew(BaseModel):
+    credential: dict[str, Any]
+    #: The name that the person gives the device. Team and Account show it.
+    label: str = Field(default="Passkey", max_length=60)
+
+    @field_validator("label")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        value = value.strip()
+        if not value.isprintable():
+            raise ValueError("this is not a name")
+        # The table and the record keep these words, and no purge reaches the two.
+        # A mark can be longer than the words it replaces, so cut again after it.
+        return without_keys(without_addresses(value))[:60].strip() or "Passkey"
+
+
+class PasskeyAnswer(BaseModel):
+    flow: str = Field(min_length=1, max_length=200)
+    credential: dict[str, Any]
+
+
+def _from_where(request: Request) -> dict[str, str | None]:
+    """What a session row keeps of the call, as :func:`operator_sign_in` does."""
+    return {
+        "ip": operator_signin.safe_ip(request.client.host if request.client else None),
+        "user_agent": request.headers.get("user-agent"),
+    }
+
+
+def _passkey_answer(
+    said: operator_passkey.SignedIn | operator_passkey.Added | operator_passkey.Refused,
+    step: str,
+    client: str,
+) -> JSONResponse:
+    """The answer of routes 4 and 6. Each refusal has one body, but the limit."""
+    if isinstance(said, operator_passkey.SignedIn):
+        return JSONResponse(
+            _session_body(
+                said.token, said.expires_at, id=said.operator_id, email=said.email, role=said.role
+            )
+        )
+    if isinstance(said, operator_passkey.Added):
+        made = said.passkey
+        return JSONResponse({"passkey": {
+            "id": str(made["id"]), "label": made["label"],
+            "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
+        }})
+    return JSONResponse(
+        {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
+        status_code=409 if said.full else 401,
+        background=BackgroundTask(operator_passkey.after_refusal, said, step, client),
+    )
+
+
+_PASSKEYS_FULL = (
+    f"you have {operator_passkey.MAX_PASSKEYS} passkeys, and that is the limit. Remove one first"
+)
+
+
+def passkey_register_options(call: EnrolCall) -> JSONResponse:
+    """Route 3. The creation options, for a set-up ticket or a fresh session."""
+    said = operator_passkey.enrol_options(call.config, call.token)
+    if isinstance(said, operator_passkey.Refused):
+        return _passkey_answer(said, "register-options", call.client)
+    return JSONResponse(said)
+
+
+def passkey_register_verify(
+    req: PasskeyNew, call: EnrolCall, request: Request
+) -> JSONResponse:
+    """Route 4. With a ticket it makes the FIRST passkey and the session. With a
+    session it makes one more passkey, and no session."""
+    said = operator_passkey.enrol(
+        call.config, call.token, credential=req.credential, label=req.label, **_from_where(request)
+    )
+    return _passkey_answer(said, "register", call.client)
+
+
+def passkey_signin_options(
+    call: Annotated[_SigninCall, Depends(_signin_door("options"))],
+) -> JSONResponse:
+    """Route 5. ⚠️ **Deliberately UNAUTHENTICATED.** It takes no address, so its
+    answer has the same form for each caller."""
+    return JSONResponse(
+        operator_passkey.signin_options(call.config),
+        background=BackgroundTask(operator_code.sweep_challenges),
+    )
+
+
+def passkey_signin_verify(
+    req: PasskeyAnswer,
+    call: Annotated[_SigninCall, Depends(_signin_door("passkey"))],
+    request: Request,
+) -> JSONResponse:
+    """Route 6. ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the signature
+    of the authenticator over a challenge that works one time."""
+    said = operator_passkey.sign_in(
+        call.config, flow=req.flow, credential=req.credential, **_from_where(request)
+    )
+    return _passkey_answer(said, "passkey", call.client)
+
+
+for _path, _endpoint, _route in (
+    ("/operators/signin/code", request_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/options", passkey_register_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/verify", passkey_register_verify, _PasskeyAnswerRoute),
+    ("/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
 ):
     app.router.add_api_route(
         _path,
         _endpoint,
         methods=["POST"],
         response_model=None,
-        route_class_override=_PasskeySigninRoute,
+        route_class_override=_route,
         include_in_schema=False,  # the schema of a box does not change either
     )
 

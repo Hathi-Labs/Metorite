@@ -131,6 +131,8 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "operator.code_sent",
     "operator.elevate",
     "operator.elevate_close",
+    # A person adds their own passkey. A stamp would hide who last changed the row.
+    "operator.passkey_added",
     "operator.signin",
     "operator.signin_refused",
     "operator.signout",

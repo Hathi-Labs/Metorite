@@ -109,9 +109,16 @@ INT = {"Authorization": f"Bearer {INTERNAL}"}
 #: too. The limits and the code guard them. A correct code gives a set-up ticket,
 #: which opens no route. They do not exist while `OPERATOR_PASSKEY_SIGNIN` is
 #: off, which is the default.
+#: ⚠️ **Four more, 2026-12-28, by OPC-PK-2a-i**, dark behind the same setting. The
+#: two of `register` check a set-up ticket or a fresh staff session themselves,
+#: under the lock of the staff row. They open to no other credential. The other
+#: two are doors: the signature of the authenticator guards the sign-in, and the
+#: options say nothing about a person.
 _UNAUTHENTICATED_ROUTES = frozenset({
     "/health", "/operators/session",
     "/operators/signin/code", "/operators/signin/code/verify",
+    "/operators/signin/passkey/register/options", "/operators/signin/passkey/register/verify",
+    "/operators/signin/passkey/options", "/operators/signin/passkey/verify",
 })
 
 #: Routes that authenticate by SIGNATURE rather than by a bearer token (WS-31
