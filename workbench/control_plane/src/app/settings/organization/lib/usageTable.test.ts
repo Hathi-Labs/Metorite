@@ -185,6 +185,14 @@ describe("credits and the rupee value", () => {
     expect(restLine(report())).not.toContain("₹");
   });
 
+  it("the rupee value uses the price that the server sent (task 7139)", () => {
+    const at = (inr_per_credit: string | null) =>
+      companyLine(report({ company: { members: 4, used: 2, questions: 11, credits: "17.5", inr_per_credit } })).credits;
+    expect(at("1.0000")).toContain("₹17.5");
+    expect(at("1.0000")).not.toContain("175");
+    expect(at(null)).not.toContain("₹");
+  });
+
   it("with the Console out, the company line says Not available and the rest line goes", () => {
     const out = report({ company: { members: 4, used: 2, questions: 11, credits: null }, rest: { credits: null } });
     expect(companyLine(out).credits).toBe("AI used: Not available");

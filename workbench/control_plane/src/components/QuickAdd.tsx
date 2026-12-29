@@ -26,6 +26,8 @@ interface Props {
   /** Create the task. Throwing keeps the draft and shows the message. */
   onAdd: (title: string) => Promise<void>;
   className?: string;
+  /** The words of the closed control. "Add" when a group names the place. */
+  triggerLabel?: string;
   /** Compact trigger for tight cells (calendar days). */
   compact?: boolean;
   /** Open at once, as the board's header "+" asks (`BoardColumn`). */
@@ -34,7 +36,7 @@ interface Props {
   onClose?: () => void;
 }
 
-export function QuickAdd({ label, onAdd, className = "", compact = false, startOpen = false, onClose }: Props) {
+export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", compact = false, startOpen = false, onClose }: Props) {
   const [open, setOpen] = useState(startOpen);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,7 +52,7 @@ export function QuickAdd({ label, onAdd, className = "", compact = false, startO
         className={`flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground ${className}`}
       >
         <Icon name="Plus" size={12} />
-        {compact ? null : <span>Add</span>}
+        {compact ? null : <span>{triggerLabel}</span>}
       </button>
     );
   }
