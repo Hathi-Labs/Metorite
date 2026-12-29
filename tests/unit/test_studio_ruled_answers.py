@@ -339,7 +339,7 @@ async def test_a_page_of_a_stored_answer_shows_no_value(stored, monkeypatch, unt
     assert DERIVED not in plain and step_text(plain) == plain
 
 
-@pytest.mark.parametrize("code", [0, 1])
+@pytest.mark.parametrize("code", [0, 1, None])
 async def test_the_output_of_a_code_run_on_ruled_records_stays_out_of_the_step(
         stored, monkeypatch, code) -> None:
     """A failed run prints too. Mutation C1 -> red."""
@@ -358,6 +358,8 @@ async def test_the_output_of_a_code_run_on_ruled_records_stays_out_of_the_step(
         assert SECRET not in step_text(text) and HIDDEN_VALUES in step_text(text)
     shown = json.loads(step_text(json.dumps(out)))
     assert shown["exit_code"] == code and shown["stdout"] == HIDDEN_VALUES
+    # A run that the memory limit stopped has no exit code. The run card reads this sentence.
+    assert shown["stderr"] == (compute_run.STOPPED if code is None else "")
     plain = await compute_run.compute_run("print(1)", [stored("only words")])
     assert "app_rules_note" not in plain
     assert step_text(json.dumps(plain)) == json.dumps(plain)

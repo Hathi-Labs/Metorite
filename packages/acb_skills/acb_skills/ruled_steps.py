@@ -67,13 +67,17 @@ def from_ruled(text: str) -> bool:
 
 
 def _derived_step(text: str) -> str:
-    """The step of a page or of a code run. A run keeps its exit code and its files."""
+    """The step of a page or of a code run. A run keeps its exit code, its files and the fixed
+    sentence that says that the memory limit stopped it, because the run card reads that one."""
+    from acb_skills.compute_run import STOPPED
+
     try:
         run = json.loads(text) if text.startswith("{") else None
     except ValueError:
         run = None
     if isinstance(run, dict):
-        return json.dumps({**run, "stdout": HIDDEN_VALUES, "stderr": ""}, ensure_ascii=False)
+        stopped = STOPPED if STOPPED in str(run.get("stderr")) else ""
+        return json.dumps({**run, "stdout": HIDDEN_VALUES, "stderr": stopped}, ensure_ascii=False)
     return text[:text.index(DERIVED)] + HIDDEN_VALUES
 
 
