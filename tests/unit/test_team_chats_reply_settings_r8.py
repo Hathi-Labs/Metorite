@@ -322,7 +322,8 @@ async def test_what_the_team_can_open_is_what_an_admin_can_share(ans) -> None:
                 {"records": {"tickets": []}}, {"projects": ["x"]}, {"other": 1}):
         assert _code(await _save(ans, cid, share=bad)) == "bad_request", bad
     assert _code(await _save(ans, cid, team="nobody-has-this")) == "no_team"
-    assert _code(await _get(ans, cid, team="nobody-has-this")) == "no_team"
+    for nobody in ("nobody-has-this", "a\x00b"):
+        assert _code(await _get(ans, cid, team=nobody)) == "no_team"
     assert (await _get(ans, cid)).json()["share"] == share, "a refused save changes nothing"
 
     # A project that the team lost leaves the page, and a save does not fail on it.

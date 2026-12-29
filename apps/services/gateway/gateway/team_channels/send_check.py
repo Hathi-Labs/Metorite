@@ -197,6 +197,13 @@ async def _still_reads(db: Any, scope: Any, returned: dict[str, str]) -> bool:
     return True
 
 
+def _lost_a_detail(before: Any, now: Any, returned: dict[str, str]) -> bool:
+    """True when an admin took away a detail of a kind that the run read. A phone
+    number in a sentence holds no reference, so no later step finds it."""
+    return any(frozenset(before.fields.get(kind, ())) - frozenset(now.fields.get(kind, ()))
+               for kind in set(returned.values()))
+
+
 async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     """Check *text* of the channel run *run* before a send.
 
@@ -219,7 +226,9 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         # The person is no longer that member: a new match, a new verified phone,
         # or a person who left. The answer holds what the member may read.
         return SendVerdict(None, ASKER_CHANGED, (), version, changed)
-    if run.answer is not None and not await _still_reads(db, scope, run.pin.returned):
+    if run.answer is not None and (
+            _lost_a_detail(run.scope, scope, run.pin.returned)
+            or not await _still_reads(db, scope, run.pin.returned)):
         return SendVerdict(None, RECORD_CHANGED, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
