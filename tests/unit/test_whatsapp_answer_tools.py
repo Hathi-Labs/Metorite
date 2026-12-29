@@ -12,6 +12,7 @@ Mutation table (R7).
 |---|---|---|
 | M1 | the pack ignores the reply flag | ``test_the_pack_is_dark`` |
 | M2 | a write skips ``_write_held`` | ``test_a_chat_that_read_outside_text_changes_nothing`` |
+| M12 | a write skips ``_still_clear`` after Approve | ``test_a_chat_that_reads_outside_text_during_the_card_changes_nothing`` |
 | M3 | the notice differs from the page | ``test_the_notice_is_the_one_of_the_page`` |
 | M4 | ``notice_confirmed`` goes with a change of a running group | ``test_a_change_keeps_what_it_does_not_name`` |
 | M5 | no second read | ``test_a_change_while_the_card_was_open_sends_nothing`` |
@@ -577,6 +578,26 @@ async def test_a_chat_that_read_outside_text_changes_nothing(
         late = await ti._pack_tools(PACK, ctx)
         assert late.held and not {t.__name__ for t in late.tools} & set(WRITES)
     assert not card.cards and not gw.calls
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_a_chat_that_reads_outside_text_during_the_card_changes_nothing(
+    gw: Gateway, card: Any, monkeypatch: pytest.MonkeyPatch, name: str,  # noqa: F811
+) -> None:
+    """Another run of the same chat can read a mail while the card is open."""
+    from tests.unit._egress_mark_store import install_memory_mark_store
+
+    install_memory_mark_store(monkeypatch)
+    with _main_chat():
+        ctx = artifact_context()
+
+        async def mail() -> None:
+            assert await egress.mark_untrusted_answer(ctx, source=egress.MARK_SOURCE_TEAM_CHAT)
+
+        card.while_open = mail
+        _no(await _tool(name, **CALLS[name]), "cannot change what Mira does")
+    assert len(card.cards) == 1, "non-vacuity: the member approved"
+    assert not gw.writes()
 
 
 @pytest.mark.parametrize("switch", ["", "*"])
