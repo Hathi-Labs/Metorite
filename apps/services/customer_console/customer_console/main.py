@@ -3034,12 +3034,11 @@ def list_operators(staff: Operator) -> dict[str, Any]:
 
     Readable by a `viewer` on purpose. Who holds power over our customers is
     exactly the thing the team should be able to see without asking.
-
-    With the sign-in by passkey on, a row also has the count of live passkeys and
-    the end of an open set-up window. With it off, the row has no new key.
     """
     with get_engine().begin() as conn:
         rows = store.operator_list(conn)
+    # OPC-PK-2a-ii. With the setting off, a row has no new key. This is a comment,
+    # because the text above is in the API schema, which stays as it is.
     passkeys = operator_passkey_config.signin_word() == "on"
     return {
         "operators": [
