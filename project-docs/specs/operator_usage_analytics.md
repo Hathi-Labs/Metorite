@@ -4,8 +4,9 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. USG-1, the Console half of USG-3
-and the cards of USG-3 (task 7063) are built and dark. The board holds the
+approved the plan and the build on 2026-12-28. USG-1, the Console half of USG-3,
+the cards of USG-3 (task 7063) and the Console half of USG-6 (task 7054) are built
+and dark. The board holds the
 state of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
@@ -243,37 +244,62 @@ One row for each customer, person, day, kind and key.
 
 ### 4.4 The health totals (USG-6)
 
-One row for each customer, India day, kind, key and department. No row holds a
-person. The box counts, and only the count leaves it.
+One row for each customer, India day, kind, key, module and department. No row
+holds a person. The box counts, and only the count leaves it. `cc/usage_health.py`
+is the one writer on the Console (migration 057).
 
 | Kind | Closed keys | Source on the box | Split |
 |---|---|---|---|
-| `answer` | `ok`, `failed`, `slow` | `agent_run.status`, and `duration_ms` over 30,000 | Module |
+| `answer` | `ok`, `failed` | `agent_run.status` | Module |
 | `error` | The values of `failure_events.surface` | `failure_events` | None |
-| `vote` | `up`, `down` | `audit_event`, action `message_feedback`, `payload.vote`. The last vote on a message counts | None: chat only |
-| `input` | `typed`, `voice`, `whatsapp` | `chat_message.member_typed`, `usage_event` with the agent `chat.voice`, `whatsapp_bot_messages.direction` = `in` | None |
-| `record` | `task`, `crm_activity`, `app_record` | `created_by` and `created_at` of each table | Department |
-| `record` | `crm_lead`, `crm_deal`, `crm_contact`, `crm_company` | `created_at`. No column names the maker, and an owner is not the maker | None |
-| `fill` | The same four CRM kinds | `crm_field_fill.filled` and `total`, as the two sums | None |
+| `vote` | `up`, `down` | `audit_event`, action `message_feedback`, `payload.vote`. The last vote of one person on one message counts | None: chat only |
+| `input` | `typed`, `whatsapp` | `chat_message.member_typed` is true, `whatsapp_bot_messages.direction` = `in` | None |
+| `voice` | `voice_clips` | `usage_event` on the Console, with the agent `chat.voice` | None |
+| `record` | `task`, `crm_activity`, `app_record` | `created_by` and `created_at` of `pm_tasks`, `crm_activities` and `studio_records` | Department |
+| Not built | `crm_lead`, `crm_deal`, `crm_contact`, `crm_company` | No column names the maker. So nobody can say that 5 people are behind the count | None |
+| Not built: `fill` | The same four CRM kinds | `crm_field_fill.filled` and `total`, as the two sums | None |
 
 **The rules.**
 
 - **The module of an answer.** `agent_run` has no module. A closed list maps each
   built-in agent to a key of §4.1. Each other agent is Unknown, and its name
   never leaves the box.
-- **A cell with fewer than 5 makers has no number.** The box sends the number of
-  makers with each `record` cell of a department. The Console folds a small cell
-  as §7.1 does. One busy person can be the whole total of a day.
+- **A total of votes, input, voice or records holds only the days with 5 people or
+  more.** The read leaves each other day out and says `partial`. When only small days
+  are there, the count is null, and the page says "too few people". So a small
+  customer has no such total. The box sends the number of people with each row, as
+  `makers`. No answer holds that number, and nobody adds up the makers of days.
+- **A window ends yesterday,** so a total holds full days only. Task 7054 records what
+  this rule covers and what we accept.
+- **A department cell with fewer than 5 makers never leaves the box.** The box adds
+  it to the row with no department. Until USG-4, `department` is null in each row.
+- **Answers and errors show for each customer.** They measure the product.
+- **What the box could not count is not 0.** The push names the kinds that it
+  measured. Each other kind has null in the read.
+- **`completed` is `ok`, `error` is `failed`, and `cancelled` counts nowhere.** A run
+  that stopped for lack of credits counts as failed. A run that a restart ended
+  counts as ok. So the page says "about".
+- **`slow` is not built.** `duration_ms` includes the wait for a person who must
+  approve a step. It needs a column that holds the time without that wait.
+- **The errors are a minimum.** The writer keeps 20 rows for each error and hour. The
+  page says "at least".
+- **A vote that the person cleared still counts,** because the screen sends no clear.
+- **The input kinds are counts, and never a share.** One message can hold many clips.
+- **A record counts only when a person made it by hand.** An import, a sync, a form,
+  a restore and an agent do not count.
+- **Work of our own staff on the box counts,** because a row names nobody. The page
+  says so. The voice clips leave our staff out.
 - **No code selects** `chat_message.content`, `error_message`, `trace`,
   `tool_name`, `crm_field_fill.key` or the name of an app object.
-- **`fill` is a state of today and not of a day.** It counts imported records too.
-  The page says so. It is a mean of all records, and not "6 of 6" for one record.
-- **Two sources are behind a flag:** `failure_events` (`TOOL_FAILURE_LOG_ORGS`)
-  and `crm_field_fill` (`CRM_FILL_RANK_ORGS`). With the flag off, the answer is
-  "not measured" and never 0.
-- **`voice` is counted on the Console,** because `usage_event` is there.
+- **`fill` is not built.** Only the sync of a CRM computes it, so a CRM of our own has
+  none. It is a state of today, and it counts imported records too.
+- **`failure_events` is behind the flag `TOOL_FAILURE_LOG_ORGS`.** With the flag off,
+  the box leaves `error` out of `measured`. It never names a kind for a day from
+  before the flag went on.
+- **`voice` is counted on the Console,** because `usage_event` is there. It needs no
+  push. The switch of the microphone is on the box. So the measured days start at the
+  first clip of the last 90 days, and with none the voice is "not measured".
 - **Mobile is left out.** No table says if a person works on a phone.
-- **The slow limit of 30 seconds is a default.** Ishaan can change it (task 7037).
 - **The cost.** The builder runs `EXPLAIN` on a real Postgres with one large
   customer. A count that reads the whole of `audit_event` or `agent_run` needs an
   index first, in its own migration.
@@ -516,6 +542,22 @@ with no report. Today counts as one until its first report.
 that stopped or a flag that is off changes nothing. It is one more sweeper
 in `_lifespan` (`cc/main.py`), beside `_tier_change_sweeper`.
 
+### 5.5 The push of the health totals (USG-6)
+
+**The door:** `POST /registry/usage/health`. The key, the placement, the body limit,
+the lock, the deadline and the 35 days are those of §5.3.
+
+- The body is `{org_slug, day, measured, rows}`. A row is `{kind, key, module,
+  department, count, makers}`. Each level has `extra: forbid`.
+- `measured` lists the kinds that the box could count that day. A row of another kind
+  gets 422.
+- `makers` is absent for an answer and an error, and required for each other kind.
+- The call replaces the kinds of `measured` for that day. Another kind keeps its rows.
+- The rows go with the purge of the customer, and after 13 months.
+
+**The read:** `GET /admin/usage/health?org_slug=&days=`. `days` is 7, 30 or 90, with no
+free dates.
+
 ## 6. Access
 
 **One system.** Tasks 7017 and 7018 build it (D277). This spec adds one right.
@@ -584,11 +626,11 @@ is a count of a closed list. None of it needs a chat, a search or a field value.
 | Adoption: people who used the platform, of people with a seat | Count and share, company only. The Console knows no department of a person who never used it | USG-4 |
 | Days from the invitation to the first use | Median of the company, of people invited after the first measured day. Under 5 people shows nothing | USG-4 |
 | People who stopped: active in the 30 days before, and not in the last 30 | Count, by department | USG-4 |
-| Errors, failed answers and slow answers | Company total, by module | USG-6 |
-| Thumbs up and thumbs down | Company total, by module | USG-6 |
+| Errors and failed answers | Company total. Failed answers by module, errors by surface | USG-6 |
+| Thumbs up and thumbs down | Company total, chat only | USG-6 |
 | How people give input: typing, voice, WhatsApp | Company total. The list is closed | USG-6 |
-| Records made through the platform, by kind of record | Department total for each day | USG-6 |
-| Fields filled, such as 6 of 6 | Company mean, by kind of record. Never a value | USG-6 |
+| Records made by hand, by kind of record | Company total. Departments after USG-4 | USG-6 |
+| Fields filled, such as 6 of 6 | Not built. See §4.4 | None |
 | AI credits and tokens | By department and app. `ai_metering_and_analytics.md` owns the numbers | USG-6 |
 
 **Apps opened after they were made: the stored rows cannot give it.** An app of the
@@ -624,7 +666,8 @@ shared, so it ships on Metorite too, with each flag off.
 have an `org_placement` on a Metorite box and an `org_app` on the Aroh box. The
 report of a day has no box in it. So the second box replaces the rows of the first
 one, and it can turn a day that is not measured into 0. Look for such a customer
-before each switch, and before a customer with the switch on gets a second box. A switch there needs a box in the four tables first.
+before each switch, and before a customer with the switch on gets a second box. A switch there needs
+a box in the four tables of 051 and the two of 057 first.
 
 | Flag | Where | What it opens |
 |---|---|---|
@@ -744,7 +787,15 @@ alert.
 
 **Two parts.** 6a is the AI credits and tokens by department and app, on the
 Console only, after USG-5. 6b is §4.4: one door and one table on the Console
-first, then the counts on the box.
+first, then the counts on the box. The counts wait for `gw/usage_push.py` of USG-3.
+
+**Files, Console half:** `infra/customer_console/057_usage_health.sql`,
+`cc/usage_health.py`, `cc/usage_keys.py`, `cc/main.py`, `cc/operator_roles.py`.
+**Files, box half:** `gw/usage_health.py`, `gw/usage_push.py`,
+`packages/acb_auth/acb_auth/console_resolve.py`,
+`packages/acb_common/acb_common/usage_keys.py` with a copy of `HEALTH_KEYS` and
+`PEOPLE_KINDS` (add both to the test of the two copies), and an index on `agent_run` and on
+`audit_event`, in `infra/postgres/`.
 
 **Done when.** Each number equals a count by SQL on a real Postgres. A test shows
 that no answer holds a person, a field value or a text. Two votes on one message
@@ -763,6 +814,10 @@ Each rule is advisory until its slice builds the test.
 |---|---|---|
 | A field outside the closed list is refused, on the route of the box | `tests/unit/test_usage_closed_keys.py` | USG-2 |
 | The door of the Console refuses each field and key outside the list, and repeats no value | `tests/unit/test_usage_days_door.py` | USG-3 |
+| The health door refuses each word outside the list, and repeats no value | `tests/unit/test_usage_health_door.py` | USG-6 |
+| A day with fewer than 5 people is in no total | `tests/unit/test_usage_health_r8.py` | USG-6 |
+| A kind that nobody measured is null and never 0 | the same file | USG-6 |
+| A purge and the sweep take the health totals | the same file | USG-6 |
 | `MODULE_KEYS` equals the shell manifests | `tests/unit/test_usage_closed_keys.py` | USG-2 |
 | The two copies of the keys are equal | `tests/unit/test_usage_days_door.py` | USG-3 |
 | Each path of §4.1 gives its key, and no slug is sent | `cp/lib/shell/usageKey.test.ts` | USG-2 |
@@ -808,7 +863,8 @@ eval "$(bash scripts/dev_db.sh --export)"
 UV_PYTHON=3.12 uv run pytest -n 2 tests/unit/test_usage_closed_keys.py \
   tests/unit/test_usage_presence.py tests/unit/test_usage_rls_r8.py \
   tests/unit/test_usage_totals_r8.py tests/unit/test_usage_push_r8.py \
-  tests/unit/test_usage_days_door.py tests/unit/test_usage_days_r8.py
+  tests/unit/test_usage_days_door.py tests/unit/test_usage_days_r8.py \
+  tests/unit/test_usage_health_door.py tests/unit/test_usage_health_r8.py
 cd workbench/control_plane && node scripts/typecheck.mjs && npx vitest run src/lib/shell
 cd workbench/operator_console && npm run typecheck && npm test && npm run build
 ```

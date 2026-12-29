@@ -129,6 +129,7 @@ from customer_console import (
     store,
     try_media,
     usage_days,
+    usage_health,
     vertex_identity,
 )
 from customer_console import router as router_mod
@@ -8053,6 +8054,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # The purge takes `usage_days.lock_use` first, so no push comes after it.
     "usage_person_day",
     "usage_report",
+    # Migration 057 (USG-6). Counts of closed keys. They go with the customer.
+    "usage_health_day",
+    "usage_health_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -10807,9 +10811,12 @@ def _sweep_usage_days_once() -> int:
     while True:
         with get_engine().begin() as conn:
             batch = usage_days.sweep_batch(conn)
-        if not batch:
-            return gone
         gone += batch
+        if not batch:
+            break
+    # Last, so that no fault of it keeps a named row.
+    with get_engine().begin() as conn:
+        return gone + usage_health.sweep(conn)
 
 
 async def _usage_days_sweeper() -> None:
@@ -17711,6 +17718,11 @@ def _usage_door(
         raise HTTPException(status_code=503, detail="the usage record failed") from None
 
 
+def _in_the_window(day: date) -> None:
+    if not 0 <= (usage_days.today() - day).days <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+
+
 def usage_days_of_box(
     request: Request,
     caller: ServeReadCaller,
@@ -17726,9 +17738,7 @@ def usage_days_of_box(
     """
     box = _box_only(caller)
     _usage_served()
-    age = (usage_days.today() - req.day).days
-    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
-        raise HTTPException(status_code=422, detail="the day is outside the window")
+    _in_the_window(req.day)
     with _usage_door(request, box, req.org_slug) as (conn, org_id):
         if req.not_measured:
             usage_days.unmark(conn, org_id=org_id, day=req.day)
@@ -17750,9 +17760,71 @@ def usage_forget_of_box(
     return {"forgotten": True}
 
 
+def usage_health_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_health.HealthRequest = _usage_body(usage_health.HealthRequest),
+) -> dict[str, bool]:
+    """Replace the measured health totals of one customer for one India day (USG-6).
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    _in_the_window(req.day)
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        usage_health.push(conn, org_id=org_id, req=req)
+    return {"stored": True}
+
+
+class HealthTotal(BaseModel):
+    #: A key of ``usage_keys.HEALTH_KEYS``, or ``voice_clips``.
+    key: str
+    #: Only for an answer, a key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    #: None: each day has fewer than 5 people. The page says "too few people".
+    count: int | None
+    #: A day with fewer than 5 people is not in the count. The page says so.
+    partial: bool
+
+
+class HealthKind(BaseModel):
+    kind: str
+    #: The days of the window that the box could count.
+    measured: int
+    #: None is "not measured", and never 0.
+    rows: list[HealthTotal] | None
+
+
+class HealthView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name, an id or a number of people."""
+
+    windowDays: int
+    kinds: list[HealthKind]
+
+
+@app.get("/admin/usage/health")
+def admin_usage_health(
+    staff: Operator, org_slug: str, days: int = store.SPEND_WINDOW_DAYS, older: bool = False
+) -> HealthView:
+    """How well each module works for one customer, in totals (USG-6). The windows are
+    7, 30 and 90 days, and no free dates (§7.1)."""
+    _usage_served()
+    if days not in usage_health.WINDOWS:
+        raise HTTPException(status_code=422, detail="days is 7, 30 or 90")
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        kinds = usage_health.health(
+            conn, org_id=org_id, days=days,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return HealthView(windowDays=days, kinds=kinds)
+
+
 # ``QuietRoute`` is not an argument of ``app.post``.
 for _path, _door in (
     ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/health", usage_health_of_box),
     ("/registry/usage/forget", usage_forget_of_box),
 ):
     app.router.add_api_route(
