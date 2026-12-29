@@ -27,7 +27,6 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
-    _get_db,
     _provider_for_account,
     _tenant_session,
     router,
@@ -58,6 +57,7 @@ def _filename_for(mime: str | None) -> str:
 
 async def transcribe_message(
     db: Any, account_id: str, message_id: str, provider: Any,
+    *, paid: list[str] | None = None,
 ) -> str | None:
     """Transcribe one voice/audio message and fold the text into the brain.
 
@@ -65,7 +65,9 @@ async def transcribe_message(
     downloadable media, produced an empty transcript, or STT/download failed
     (sentinel — never fabricated). Writes ``transcript_text`` and resets the
     intent/commitment watermarks so the next classifier pass re-reads the note.
-    Does NOT commit — the caller owns the transaction.
+    Does NOT commit — the caller owns the transaction. It adds the message id to
+    *paid* just before the speech-to-text call, so a caller that sees a fault
+    knows if the note cost money.
 
     It raises in one case (WS-20 WA-C4a): Meta refuses the stored token of the
     number. The note then stays ``pending``, because nothing is wrong with it.
@@ -98,6 +100,8 @@ async def transcribe_message(
             raise ValueError(f"audio unusable ({len(content or b'')} bytes)")
         from acb_stt import AudioInput, SttOptions, resolve_stt_provider
         stt = await resolve_stt_provider()
+        if paid is not None:
+            paid.append(message_id)
         result = await stt.transcribe(
             AudioInput(
                 data=content,
@@ -153,16 +157,32 @@ async def _reclassify(db: Any, account_id: str) -> None:
     await apply_commitments(db, account_id)
 
 
+async def _mark_note_failed(message_id: str) -> None:
+    """Take one note out of the pending set, in its own session. Best effort: with
+    the database down, the note stays pending and the next cycle tries it."""
+    try:
+        async with _tenant_session() as db:
+            await db.execute(
+                text("UPDATE wa_media SET transcription_status = 'failed' "
+                     "WHERE message_id = :mid AND transcription_status = 'pending'"),
+                {"mid": message_id},
+            )
+    except Exception as exc:
+        _log.warning("whatsapp.transcribe.mark_failed",
+                     message_id=message_id, error_type=type(exc).__name__)
+
+
 async def transcribe_pending(account_id: str) -> int:
     """Transcribe up to ``_MAX_PER_PASS`` pending voice notes for an account,
     then re-run the classifiers once. A schedule/digest trigger, NOT the hot
-    webhook path. Returns how many produced a transcript. Owns its transaction.
+    webhook path. Returns how many produced a transcript.
+
+    The caller binds the org (``scheduler.run_enrichment_cycle``). Each note has
+    its own session, so a fault in one note keeps the transcripts before it, and
+    the notes after it still run (task 566 S3).
     """
     refused: MediaFetchError | None = None
-    # H4: background enrichment pass (scheduler.run_enrichment_cycle) — no
-    # request, no ambient tenant; H4 threads an explicit one per account.
-    db = await _get_db()
-    try:
+    async with _tenant_session() as db:
         rows = (await db.execute(
             text("""SELECT m.id
                     FROM wa_media md
@@ -180,21 +200,32 @@ async def transcribe_pending(account_id: str) -> int:
         except reauth.NumberNeedsReauth:
             # WS-20 WA-C4a: the notes wait, pending, for a new token.
             return 0
-        n = 0
-        for r in rows:
-            try:
-                if await transcribe_message(db, account_id, str(r.id), provider):
-                    n += 1
-            except MediaFetchError as exc:
-                refused = exc
-                break
-        if n:
+    n = 0
+    paid: list[str] = []
+    for r in rows:
+        note = str(r.id)
+        try:
+            async with _tenant_session() as db:
+                done = await transcribe_message(
+                    db, account_id, note, provider, paid=paid)
+        except MediaFetchError as exc:
+            refused = exc
+            break
+        except Exception as exc:
+            # After the paid call, the note leaves the pending set, or each cycle
+            # pays for it again. Before it, nothing is lost, so the note waits.
+            _log.warning("whatsapp.transcribe.note_failed", message_id=note,
+                         error_type=type(exc).__name__, paid=note in paid)
+            if note in paid:
+                await _mark_note_failed(note)
+            continue
+        if done:
+            n += 1
+    if n:
+        async with _tenant_session() as db:
             await _reclassify(db, account_id)
-        await db.commit()
-        _log.info("whatsapp.transcribe_pending.done",
-                  account_id=account_id, transcribed=n, scanned=len(rows))
-    finally:
-        await db.close()
+    _log.info("whatsapp.transcribe_pending.done",
+              account_id=account_id, transcribed=n, scanned=len(rows))
     if refused is not None:
         await reauth.note_refusal(refused, provider)
     return n

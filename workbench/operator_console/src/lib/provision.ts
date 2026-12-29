@@ -15,8 +15,6 @@
 //
 // ⚠️ Pure, and safe for a client file to import. It holds no credential.
 
-import type { MemberRow } from "./format";
-import { isSeated } from "./format";
 import { operatorRank } from "./memberRemove";
 import { slugProblem } from "./slug";
 import type { Whoami } from "./whoami";
@@ -159,9 +157,22 @@ export function tenantOutcomeFrom(text: string): TenantOutcome | null {
 }
 
 /** Did the Console find the customer already there? Then the panel must not
- *  say "created", and the seats of the form were not used. */
+ *  say "created", and the seats of the form were not used.
+ *
+ *  A Console from before SGN-8 sends no `created`. It mints a key for each
+ *  organization with no live key, so a readable answer with no key is a repeat. */
 export function alreadyThere(text: string): boolean {
-  return (parse(text) as { created?: unknown } | null)?.created === false;
+  const body = parse(text) as { created?: unknown; slug?: unknown } | null;
+  if (typeof body?.created === "boolean") return !body.created;
+  return typeof body?.slug === "string" && mintedKeyFrom(text) === null;
+}
+
+/** The title of the panel after a create. An older Console can mint a key for
+ *  a customer that was there, so there a key does not prove "created". */
+export function madeTitle(text: string): string {
+  if (alreadyThere(text)) return "Already a customer";
+  const created = (parse(text) as { created?: unknown } | null)?.created;
+  return created === true ? "Customer created" : "Customer saved";
 }
 
 /** The words of a refusal: FastAPI's `detail`, or this app's `error`. */
@@ -200,35 +211,4 @@ function parse(text: string): unknown {
   } catch {
     return null;
   }
-}
-
-// ── Who joined, and who waits (SGN-8, read-only) ────────────────────────────
-
-export type WaitingRow = { email: string; why: string };
-export type JoinSplit = { joined: string[]; waiting: WaitingRow[] };
-
-/**
- * Split the roster of the billing registry into who joined and who waits.
- *
- * Joined: an `active` person with a seat. Waits: an `invited` person, or an
- * `active` one with no seat. A `removed` or `suspended` person is in neither
- * list, because no step of theirs is open. An unknown status is left out too.
- *
- * ⚠️ The registry marks an OWNER active at the create, before the first
- * sign-in. It can also keep a person `invited` after a sign-in, because on Aroh
- * no sign-in writes the registry. So the label never says "not signed in", and
- * the panel says both facts.
- */
-export function joinSplit(members: MemberRow[]): JoinSplit {
-  const joined: string[] = [];
-  const waiting: WaitingRow[] = [];
-  for (const m of members) {
-    if (m.status === "invited") {
-      waiting.push({ email: m.email, why: "Invited" });
-    } else if (m.status === "active") {
-      if (isSeated(m)) joined.push(m.email);
-      else waiting.push({ email: m.email, why: "Member with no seat" });
-    }
-  }
-  return { joined, waiting };
 }

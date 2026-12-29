@@ -132,22 +132,38 @@ _HELD = (
 
 _PLAN_PUSH_SQL = (
     "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
-    "signal_ids, dedupe_key, body, state, local_date) VALUES "
+    "signal_ids, dedupe_key, body, state, local_date, not_before) VALUES "
     f"({_BOUND_ORG}, :m, 'web_push', :k, CAST(:ids AS text[]), :key, :body, "
-    "'planned', :d) "
+    "'planned', :d, :nb) "
     "ON CONFLICT (organization_id, dedupe_key) DO NOTHING RETURNING id::text"
 )
 
 #: The pushes of one kind that count against its cap for one member and one
 #: local date: each one sent, and each one that another send step holds now.
 #: ``:self`` is the row that the caller holds, so it never counts itself.
+#: The pushes of email rules (key ``mail:``) count apart from the rest of
+#: their kind, so an agent question never uses up their day (task 6997).
 _PUSHES_COUNTED_SQL = (
     "SELECT count(*) FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND channel = 'web_push' AND kind = :k AND local_date = :d "
+    "AND (dedupe_key LIKE 'mail:%') = CAST(:mail AS boolean) "
     "AND id <> CAST(:self AS uuid) "
     f"AND (state = 'sent' OR (state = 'planned' AND {_HELD}))"
 )
+
+#: The mail pushes of one member and one local date that went out or still
+#: wait. ``:key`` is the push that the caller plans, so a second run of one
+#: rule on one mail never counts itself.
+_MAIL_TAKEN_SQL = (
+    "SELECT count(*) FROM reach_outbox "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
+    "AND channel = 'web_push' AND local_date = :d AND dedupe_key LIKE 'mail:%' "
+    "AND dedupe_key <> :key AND state IN ('planned', 'sent')"
+)
+
+#: A row before its ``not_before`` waits, so it takes no place in a batch.
+_DUE = "(not_before IS NULL OR not_before <= now())"
 
 #: The planned push rows that no send step holds, one member after another,
 #: the oldest first. Each tick reads it for each org, so the partial index
@@ -159,7 +175,7 @@ _PUSHES_COUNTED_SQL = (
 _PLANNED_PUSHES_SQL = (
     "SELECT id::text, kind FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
-    f"AND state = 'planned' AND NOT {_HELD} "
+    f"AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
     "ORDER BY CASE kind WHEN 'due_summary' THEN 1 WHEN 'groups_summary' THEN 2 ELSE 0 END, "
     "member_email, created_at, id LIMIT :n"
 )
@@ -169,9 +185,9 @@ _PLANNED_PUSHES_SQL = (
 _CLAIM_PUSH_SQL = (
     "UPDATE reach_outbox SET reason = 'sending', sent_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) "
-    f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} "
+    f"AND channel = 'web_push' AND state = 'planned' AND NOT {_HELD} AND {_DUE} "
     "RETURNING id::text, member_email, kind, dedupe_key, local_date, "
-    "EXTRACT(EPOCH FROM now() - created_at) AS age_s"
+    "EXTRACT(EPOCH FROM now() - COALESCE(not_before, created_at)) AS age_s"
 )
 
 #: One member's claims wait for each other until the commit, so the count of
@@ -218,6 +234,7 @@ _SENT_ROWS_SQL = (
     "SELECT id::text, channel, kind, signal_ids, sent_at FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND state = 'sent' AND sent_at >= :since AND sent_at < :until "
+    "AND dedupe_key NOT LIKE 'mail:%' "
     "ORDER BY sent_at, id LIMIT :n"
 )
 #: The most rows that :func:`sent_rows` gives.
@@ -394,7 +411,9 @@ async def sent_rows(org: str, member: str, since: datetime, until: datetime,
     """The rows in state ``sent`` that went to *member* from *since* up to
     *until*, the oldest first, :data:`SENT_ROWS_MAX` at most (BR-7b-1,
     ``core_brief.md`` §8). The caller takes *org* and *member* from its run,
-    never from request input. A read: it changes no row."""
+    never from request input. A read: it changes no row. The pushes of email
+    rules (key ``mail:``) are left out: the member asked for each one, and they
+    would push the changes out of the close-out (task 6997)."""
     n = max(1, min(int(limit), SENT_ROWS_MAX))
     async with tenant_session(org) as db:
         rows = (await db.execute(text(_SENT_ROWS_SQL), {
@@ -429,25 +448,36 @@ class PushRow:
 
 
 async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], key: str,
-                    body: str, local_date: date | None) -> str | None:
+                    body: str, local_date: date | None,
+                    not_before: datetime | None = None) -> str | None:
     """Insert one planned web push on *db*, the caller's own session of the
     bound tenant, in the caller's transaction. Answers its id, or None when
-    the key already exists, so one step plans one push."""
+    the key already exists, so one step plans one push. With *not_before* the
+    push waits until then, and its age starts there (task 7002)."""
     row = (await db.execute(text(_PLAN_PUSH_SQL), {
         "m": member, "k": kind, "ids": signal_ids, "key": key, "body": body,
-        "d": local_date})).first()
+        "d": local_date, "nb": not_before})).first()
     return None if row is None else str(row[0])
 
 
 async def pushes_counted(db: Any, member: str, *, kind: str, local_date: date,
-                         self_id: str) -> int:
+                         self_id: str, mail: bool = False) -> int:
     """How many pushes of *kind* count against its cap for *member* on
     *local_date*: the ones sent, and the ones that another send step holds
-    now. *self_id* is the caller's own row. Read on *db*, the caller's
+    now. *self_id* is the caller's own row. *mail* counts the pushes of email
+    rules only, and else they are left out. Read on *db*, the caller's
     session."""
     return int((await db.execute(text(_PUSHES_COUNTED_SQL), {
-        "m": member, "k": kind, "d": local_date, "self": self_id,
+        "m": member, "k": kind, "d": local_date, "self": self_id, "mail": mail,
         "lease": PUSH_LEASE_S})).scalar() or 0)
+
+
+async def mail_pushes_taken(db: Any, member: str, *, local_date: date, key: str) -> int:
+    """How many pushes of email rules *member* has on *local_date*, sent or
+    planned, without the one of *key*. ``mail_push.plan`` reads it, so the
+    History of a rule can say that the cap held a mail."""
+    return int((await db.execute(text(_MAIL_TAKEN_SQL), {
+        "m": member, "d": local_date, "key": key})).scalar() or 0)
 
 
 async def planned_pushes(org: str, *, limit: int) -> list[tuple[str, str]]:

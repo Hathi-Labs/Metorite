@@ -2,7 +2,8 @@
 
 **Status: ACTIVE for SGN-1 to SGN-8, 2026-12-27. SGN-9 is PROPOSED, and it
 waits for Q4 of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
-built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
+built behind `SIGNIN_LANDING_ENABLED`. The flag is on at Aroh production since
+2026-12-28 (task 6733, Ishaan's approval). Metorite has the flag off. A
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
 
@@ -28,14 +29,24 @@ Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
 
+SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
+flag on. §7 holds the order of the flips. The claim is the last act of the
+sign-up, in its own transaction, and only for a company that this request made.
+A claim that fails leaves the company and an error line. The operator create
+makes no claim. The operator types the address of the owner, and nobody proved
+it, so the proof `founder_address` would be false. The owner turns the join on
+in Settings. The tests are `tests/unit/test_signup_domain_r8.py` (R8),
+`tests/unit/test_signup_domain_route.py`, `cp/app/signup/domainJoin.test.tsx`
+and `cp/e2e/signup-domain.spec.ts`.
+
 **SGN-6 (task 6619) is ACTIVE and built, 2026-12-27.** Vijay approved it on
 2026-12-27 with 3A (Q3): 5 seats on both products. Ishaan chose 3A for Aroh on
 2026-12-23. SGN-6 has no flag, so each release that holds it gives 5 seats to a
 new company (§4.5).
 
 Vijay approved SGN-7 (task 6620) on 2026-12-27, on task 6610: question 3,
-"Approve all". It is built dark behind `SEAT_WAITING_ORGS`, and no box has the
-flag on. The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
+"Approve all". It is built behind `SEAT_WAITING_ORGS`. On Aroh production it
+is on since 2026-12-28, with the landing (task 6733). The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -200,7 +211,7 @@ change.
 1. An operator opens the operator console and makes the customer: name, slug, the owner's address, the deployment. The seat field starts at 5.
 2. One act writes the Console org and the company in the app. The owner is an active member with the owner role, and holds a seat.
 3. The owner signs in, with a proof of the address. The landing is case 1.
-4. The owner turns on the join for the company domain in Settings. The operator can also set it in the create form (§6 question 1). Each colleague then signs in and gets case 6.
+4. The owner turns on the join for the company domain in Settings. The operator does not set it in the create form, because nobody proved the address that the operator types (SGN-5). Each colleague then signs in and gets case 6.
 5. **The operator makes no member.** The customer page shows who joined and who waits, read-only. It holds no "Assign seat to a person" and no "Make owner" (§6 question 4).
 
 An owner whose address already holds a row in another company cannot be the
@@ -380,7 +391,7 @@ and the gateway checks its signature.
 - **A customer of another server** gets the Console write only, and the answer says so. The tenant door of this console reaches one gateway.
 - **The sweep stays as the repair.** It shares one function with the door, `create_placed_org` (`auth/console_resolve.py`).
 - **Each deployment names the new act.** `organization_provision` is an opt-in act. Aroh names it in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:124`).
-- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org writes nothing. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
+- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org changes nothing. By an operator it leaves one record that says so (task 7024), and by a box it leaves none. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
 - **The customer page** shows who joined and who waits, from the billing registry. An owner reads as joined from the create, before the first sign-in.
 
 SGN-9 is not built. Its rule stays the plan:
@@ -418,7 +429,8 @@ waits for the person who decides (§7).
 `SEAT_WAITING_ORGS` go on together, or `SEAT_WAITING_ORGS` goes on first. Never
 turn `SIGNIN_LANDING_ENABLED` on alone. A member with no seat, in
 a full company, would then read a refusal that names the wrong cause. To turn
-them off, turn `SEAT_WAITING_ORGS` off last.
+them off, turn `SEAT_WAITING_ORGS` off last. The Aroh deploy refuses the
+landing alone: `AROH_SIGNIN_LANDING=on` needs `AROH_SEAT_WAITING=on` (task 6956).
 
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:
@@ -559,7 +571,7 @@ names the effects of §4.8.
 |---|---|---|---|
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
-| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment | The domain line on the new company form and on the operator create | The same |
+| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. ⚠️ **The seats go first too.** SGN-6 gives a new company 5 seats, so production serves SGN-6 and `SEAT_WAITING_ORGS` is `*` before this flip. Without them, a colleague with no free seat gets a plain refusal. No code checks that. ⚠️ **This flag makes risk 10 of §10 the default.** A second company on one domain claims it with no deliberate act, and the request queue of the first company then stops. The founder is not told, because the words would name another customer. Read risk 10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
@@ -636,7 +648,7 @@ colleague. No operator act names a member.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | None. SGN-8 built the door | One create writes the Console org and the tenant org, with the owner active as owner. A second create writes nothing. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
+| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | None. SGN-8 built the door | One create writes the Console org and the tenant org, with the owner active as owner. A second create changes nothing: by an operator it writes one `org.provision` record with `changed: false`, and by a box it writes none. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
 | **SGN-9** | 6622 | No operator button makes a member | HIGH | The demo of SGN-8, Q4 | `member_add` joins `OPT_IN_ACTS`. No env template names `member_add` or `member_make_owner`. Assign seat writes a seat count only. The customer page holds no "Make owner" | `tests/unit/test_operator_door.py`, `tests/unit/test_operator_member_add.py`, `workbench/operator_console/src/lib/seatAssign.test.ts` | `GATEWAY_OPERATOR_ACTS` | None |
 
 ### Later rungs, one line each

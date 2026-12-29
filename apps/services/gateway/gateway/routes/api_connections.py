@@ -1211,7 +1211,10 @@ class ChatConnection:
     reconnect. Such a row gets no tool and one fixed brief line. ``ops`` are
     the op names that the model may see (class A while writes are off).
     ``first_party`` is True for a T1 template (``api.is_first_party``). It
-    holds no host, no client id and no credential."""
+    holds no host, no client id and no credential. FLOW-5: ``reasons`` are
+    the codes of ``connect.attention``, and ``connect_href`` is the deep link
+    of ``connect.connect_href``, or "" for an API with no sign-in in the
+    console."""
 
     name: str
     label: str
@@ -1219,6 +1222,8 @@ class ChatConnection:
     ops: tuple[str, ...]
     usable: bool
     first_party: bool
+    reasons: tuple[str, ...] = ()
+    connect_href: str = ""
 
 
 async def chat_connections(user: Caller) -> list[ChatConnection]:
@@ -1256,8 +1261,50 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
             ops=tuple(op.name for op in template.operations
                       if _visible_op(template, op.name) is not None),
             usable=usable, first_party=api_templates.is_first_party(template),
+            reasons=connect.attention(row.status, row.last_error, template,
+                                      row.provider_meta, row.scopes).reasons,
+            connect_href=connect.connect_href(name),
         ))
     return out
+
+
+@dataclass(frozen=True)
+class AttentionRow:
+    """One API connection of the org that asks for an act of an admin (FLOW-6)."""
+
+    name: str
+    #: The label of a first-party template, else the checked id: the label of
+    #: an org template is text of the API's own document.
+    label: str
+    #: ``reconnect`` or ``more_access`` (``connect.attention``).
+    state: str
+    reasons: tuple[str, ...]
+
+
+async def attention_rows(org: str) -> list[AttentionRow]:
+    """The API connections of *org* that read ``reconnect`` or
+    ``more_access``, in name order, for the bell (FLOW-6,
+    integrations_console.md §3.11.5).
+
+    ``connect.attention`` is the one rule, so the bell and the console never
+    disagree. It reads the rows and their templates in ONE tenant session, and
+    it writes nothing. The caller checks ``integrations:manage``."""
+    async with tenant_session(org) as db:
+        rows = await store.list_by_prefix(db, org, "api:", OWNING_APP)
+        names = sorted({r.provider.removeprefix("api:") for r in rows})
+        templates = await api_org_templates.load_many(db, org, names) if names else {}
+    out: list[AttentionRow] = []
+    for row in rows:
+        name = row.provider.removeprefix("api:")
+        template = templates.get(name)
+        found = connect.attention(row.status, row.last_error, template,
+                                  row.provider_meta, row.scopes)
+        if found.attention not in (connect.ATTENTION_RECONNECT, connect.ATTENTION_MORE_ACCESS):
+            continue
+        ours = template is not None and api_templates.is_first_party(template)
+        out.append(AttentionRow(name, template.label if ours and template else name,
+                                found.attention, found.reasons))
+    return sorted(out, key=lambda r: r.name)
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────

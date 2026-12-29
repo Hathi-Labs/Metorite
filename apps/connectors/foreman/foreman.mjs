@@ -43,6 +43,7 @@ foreman config [key value]              Show or set maxRunning, maxLogBytes, max
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
                                         With cliUpdates on, an admin can ask for that update in Metorite.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
+foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
@@ -75,7 +76,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;

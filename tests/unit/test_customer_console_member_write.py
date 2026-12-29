@@ -86,7 +86,9 @@ def _schema():
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -283,7 +285,7 @@ class TestTheOrgIsDerived:
         dead = _new_org(client)
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": dead["slug"], "target": target,
+                "org_slug": dead["slug"], "target": target, "reason": "test",
             }).status_code == 200
         deleted = _add(client, member_key, member_email="x@y.example",
                        actor_email=dead["owner"])
@@ -316,6 +318,214 @@ class TestTheOrgIsDerived:
                  actor_email=shared)
         # Choosing among them is the chooser, a named non-goal — as at resolve.
         assert r.status_code == 409, r.text
+
+
+# ── Task 7052 — an invitation that nobody accepted changes nothing ───────────
+
+class TestAnUnacceptedInvitationIsNotASecondOrganization:
+    """Task 7052. An invitation that nobody accepted changes no answer of a door."""
+
+    @pytest.fixture(autouse=True)
+    def the_default(self, monkeypatch):
+        """The answers of today. Task 7079 has its own test with its flag."""
+        monkeypatch.delenv(store.REMOVED_ROW_YIELDS_FLAG, raising=False)
+
+    @pytest.fixture
+    def invited_elsewhere(self, client, db, member_key):
+        """``(a, b)``: B invited A's owner through the real door."""
+        a, b = _new_org(client), _new_org(client)
+        r = _add(client, member_key, member_email=a["owner"], actor_email=b["owner"])
+        assert r.status_code == 200, r.text
+        assert r.json() == {"created": True, "status": "invited"}
+        return a, b
+
+    def _a_still_works(self, client, db, member_key, a, b) -> None:
+        who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        r = _add(client, member_key, member_email=who, actor_email=a["owner"])
+        assert r.status_code == 200, r.text
+        # The write landed in A, never in B.
+        assert _status(db, org_id=a["id"], email=who) == "invited"
+        assert _status(db, org_id=b["id"], email=who) is None
+
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert r.status_code == 200, r.text
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
+
+    def test_an_invitation_changes_nothing_for_the_own_org(
+        self, client, db, member_key, invited_elsewhere
+    ):
+        a, b = invited_elsewhere
+        self._a_still_works(client, db, member_key, a, b)
+        # The sign-in in A did not accept B's invitation for the person.
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
+    @pytest.mark.parametrize("end", ["removed", "suspended"])
+    def test_an_invitation_that_ended_unaccepted_changes_nothing_either(
+        self, client, db, member_key, invited_elsewhere, end
+    ):
+        """B takes the invitation back. The row stays, with no `joined_at`."""
+        a, b = invited_elsewhere
+        if end == "removed":
+            assert _remove(client, member_key, member_email=a["owner"],
+                           actor_email=b["owner"]).status_code == 200
+        else:
+            _set_status(db, org_id=b["id"], email=a["owner"], status=end)
+        assert _status(db, org_id=b["id"], email=a["owner"]) == end
+        self._a_still_works(client, db, member_key, a, b)
+
+    @pytest.mark.parametrize("state", ["active", "removed", "suspended"])
+    def test_a_second_ACCEPTED_membership_is_still_409(
+        self, client, db, member_key, invited_elsewhere, state
+    ):
+        """The Console never picks between two organizations a person joined."""
+        a, b = invited_elsewhere
+        with db.begin() as c:
+            assert store.activate_invited_member(
+                c, org_id=b["id"],
+                identity_id=store.ensure_identity(c, email=a["owner"]))
+        _set_status(db, org_id=b["id"], email=a["owner"], status=state)
+        r = _add(client, member_key, member_email="n@x.example", actor_email=a["owner"])
+        assert r.status_code == 409, r.text
+
+    def test_two_invitations_and_no_membership_are_still_409(
+        self, client, db, member_key
+    ):
+        a, b = _new_org(client), _new_org(client)
+        who = f"twice-{uuid.uuid4().hex[:6]}@x.example"
+        for org in (a, b):
+            assert _add(client, member_key, member_email=who,
+                        actor_email=org["owner"]).status_code == 200
+        r = _add(client, member_key, member_email="n@x.example", actor_email=who)
+        assert r.status_code == 409, r.text
+
+    def test_an_invitation_that_ended_does_not_block_another_invitation(
+        self, client, db, member_key
+    ):
+        """B invites A's new colleague and takes it back. The person can still
+        make the first sign-in in A, and it does not touch B's row."""
+        a, b = _new_org(client), _new_org(client)
+        who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        for org in (a, b):
+            assert _add(client, member_key, member_email=who,
+                        actor_email=org["owner"]).status_code == 200
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=b["owner"]).status_code == 200
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=who)
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
+        assert _status(db, org_id=a["id"], email=who) == "active"
+        assert _status(db, org_id=b["id"], email=who) == "removed"
+
+    def test_a_joined_person_whom_a_removed_still_has_two_rows(
+        self, client, db, member_key, invited_elsewhere
+    ):
+        """The rule must not read a removal of a JOINED person as an ended invitation."""
+        a, b = invited_elsewhere
+        _set_status(db, org_id=a["id"], email=a["owner"], status="removed")
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert {o["organization_id"] for o in r.json()["organizations"]} == {a["id"], b["id"]}
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
+    @pytest.mark.parametrize(("flag", "named", "goes"), [
+        ("1", "b", True),
+        # The app names nobody, or the organization that the person left.
+        ("1", None, False),
+        ("1", "a", False),
+        ("1", "no-such-org", False),
+        ("", "b", False),
+    ])
+    def test_a_person_who_left_a_can_start_in_b(
+        self, client, db, member_key, monkeypatch, flag, named, goes
+    ):
+        """Task 7079, through the real doors: join A, leave A, then B invites."""
+        monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+        a, b = _new_org(client), _new_org(client)
+        box = _key(db, deployment_id=_deployment_id(db))
+        who = f"moved-{uuid.uuid4().hex[:6]}@x.example"
+        said = {"a": a["slug"], "b": b["slug"]}.get(named, named)
+
+        def post(path: str, key: str, **body):
+            headers = {"Authorization": f"Bearer {key}"}
+            return client.post(path, headers=headers | ({"X-CC-Session-Org": said} if said else {}),
+                               json=body)
+
+        def orgs() -> set[str]:
+            r = post("/registry/resolve", box, email=who)
+            assert r.status_code == 200, r.text
+            return {o["organization_id"] for o in r.json()["organizations"]}
+
+        assert _add(client, member_key, member_email=who, actor_email=a["owner"]).status_code == 200
+        assert orgs() == {a["id"]}  # the first sign-in joins A
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=a["owner"]).status_code == 200
+        assert _add(client, member_key, member_email=who, actor_email=b["owner"]).status_code == 200
+
+        assert orgs() == ({b["id"]} if goes else {a["id"], b["id"]})
+        assert _status(db, org_id=a["id"], email=who) == "removed"
+        # 🔴 With no clear answer the sign-in writes nothing: no member and no seat.
+        assert _status(db, org_id=b["id"], email=who) == ("active" if goes else "invited")
+        with db.begin() as c:
+            held = {org["id"]: store.live_seats_by_email(c, org_id=org["id"]).get(who, [])
+                    for org in (a, b)}
+        assert held == {a["id"]: [], b["id"]: ["core"] if goes else []}
+
+        # A door for a member acts on B or refuses, and never acts on A.
+        _set_status(db, org_id=b["id"], email=who, status="active")
+        new = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        r = post("/registry/members", member_key, member_email=new, actor_email=who)
+        assert r.status_code == (200 if goes else 409), r.text
+        assert _status(db, org_id=a["id"], email=new) is None
+        assert _status(db, org_id=b["id"], email=new) == ("invited" if goes else None)
+
+        # B removes them too. No row is better now, so both rows count again.
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=b["owner"]).status_code == 200
+        assert orgs() == {a["id"], b["id"]}
+        assert post("/registry/members", member_key, member_email=new,
+                    actor_email=who).status_code == 409
+
+    def test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in(
+        self, client, db, member_key
+    ):
+        """Task 7084. Join, leave, come back, sign in."""
+        a = _new_org(client)
+        box = _key(db, deployment_id=_deployment_id(db))
+        who = f"back-{uuid.uuid4().hex[:6]}@x.example"
+
+        def after_sign_in() -> tuple[str | None, list]:
+            assert _resolve(client, box, email=who).status_code == 200
+            with db.begin() as c:
+                seats = store.live_seats_by_email(c, org_id=a["id"]).get(who, [])
+            return _status(db, org_id=a["id"], email=who), seats
+
+        def told(**extra):
+            r = _add(client, member_key, member_email=who, actor_email=a["owner"], **extra)
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        told()
+        assert after_sign_in() == ("active", ["core"])
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=a["owner"]).status_code == 200
+        assert after_sign_in() == ("removed", [])
+
+        assert told() == {"created": False, "status": "invited"}
+        assert after_sign_in() == ("active", ["core"])
+        # The app sends it again for a pause that ends. Nothing changes.
+        assert told() == {"created": False, "status": "active"}
+
+    def test_a_deleted_own_org_does_not_hide_the_invitation(
+        self, client, db, member_key, invited_elsewhere
+    ):
+        """A is gone, so B's invitation is the one place left to sign in."""
+        a, b = invited_elsewhere
+        for target in ("cancelled", "deleted"):
+            assert client.post("/orgs/lifecycle", headers=OP, json={
+                "org_slug": a["slug"], "target": target, "reason": "test",
+            }).status_code == 200
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert r.status_code == 200, r.text
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [b["id"]]
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "active"
 
 
 # ── Done-when 3 — the member is visible AND seatable ─────────────────────────
@@ -601,7 +811,7 @@ class TestTheActorMustBeAnActiveMember:
     def test_a_suspended_organization_cannot_grow(self, client, member_key):
         org = _new_org(client)
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "suspended",
+            "org_slug": org["slug"], "target": "suspended", "reason": "test",
         }).status_code == 200
         r = _add(client, member_key, member_email="new@x.example",
                  actor_email=org["owner"])
@@ -674,10 +884,10 @@ class TestThePromotionIsGuardedToInvited:
         assert _add(client, member_key, member_email=who,
                     actor_email=org["owner"]).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "cancelled",
+            "org_slug": org["slug"], "target": "cancelled", "reason": "test",
         }).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "deleted",
+            "org_slug": org["slug"], "target": "deleted", "reason": "test",
         }).status_code == 200
 
         r = _resolve(client, resolve_key, email=who)
@@ -984,7 +1194,7 @@ class TestTheRemoveDoorWrites:
         # The staff identity, never a member address. This suite signs in
         # with the break-glass token, which `auth._stash` names so.
         assert row[0] == "breakglass"
-        assert row[1] == {"email": who, "previous_status": "invited",
+        assert row[1] == {"email": who, "mode": "remove", "previous_status": "invited",
                           "released": [],
                           "owner_transferred_to": None}
 
@@ -997,7 +1207,7 @@ class TestTheRemoveDoorWrites:
         assert _add(client, member_key, member_email=who,
                     actor_email=org["owner"]).status_code == 200
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "suspended",
+            "org_slug": org["slug"], "target": "suspended", "reason": "test",
         }).status_code == 200
 
         r = _remove(client, member_key, member_email=who,
@@ -1011,7 +1221,7 @@ class TestTheRemoveDoorWrites:
         org = _new_org(client)
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             }).status_code == 200
         r = _remove(client, None, member_email=org["owner"],
                     org_slug=org["slug"])

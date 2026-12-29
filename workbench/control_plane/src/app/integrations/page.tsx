@@ -61,6 +61,7 @@ import ConnectGuideModal from "./components/ConnectGuideModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView, { DiscoverModal } from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
+import ConnectFromLink from "./components/ConnectFromLink";
 import * as api from "./lib/api";
 import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnectionsList } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
@@ -88,7 +89,7 @@ function IntegrationsPageInner() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { access, loading: accessLoading } = useAccess();
+  const { access, loading: accessLoading, stale: accessStale } = useAccess();
   // INT-SHAPE: the shell read says which rail to draw. Until it answers, the
   // rail holds its place, so its entries never move under a click.
   const shell = useShellPrefs();
@@ -301,6 +302,8 @@ function IntegrationsPageInner() {
         ) : null}
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* FLOW-5: `?connect=<provider>`, the link that the chat gives. */}
+          <ConnectFromLink accessLoading={accessLoading || (accessStale && !canManage)} canManage={canManage} onAddApi={() => setAddingApi(true)} />
           {/* The read floor (`admin:members:read`) gates Connections only.
               The other org views need the
               `integrations` feature, which `parseView` checks here since

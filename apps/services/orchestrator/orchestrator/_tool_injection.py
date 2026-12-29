@@ -2784,11 +2784,18 @@ def _whatsapp_withheld() -> frozenset[str]:
     of that run.
     """
     try:
-        from acb_skills.whatsapp_ui import WITHHELD_TOOLS, current_run  # noqa: PLC0415
+        from acb_skills.whatsapp_ui import (  # noqa: PLC0415
+            FILE_READER_TOOLS,
+            WITHHELD_TOOLS,
+            current_run,
+        )
     except ImportError:
         return frozenset()
     run = current_run()
     out = WITHHELD_TOOLS if run is not None else frozenset()
+    # FILES-5a: the member can send a file, so the run gets its readers.
+    if getattr(run, "files", False) is True:
+        out -= FILE_READER_TOOLS
     # WS-63 PZ-6a fix round 1: a WhatsApp run of an org with its writes off
     # holds no profile write. Its scope rule says that it cannot change
     # data from WhatsApp, and the tools agree. `resolve_person` stays.
@@ -3129,7 +3136,7 @@ def _drop_member_chat_tools(agents: list[Any]) -> None:
         from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
     except Exception:
         names = frozenset({"agent_places", "agent_sessions", "start_agent", "stop_agent",
-                           "stopped_agents", "restart_agents"})
+                           "stopped_agents", "restart_agents", "restart_silent_agent"})
     _drop_own_tools(agents, names)
 
 

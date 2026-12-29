@@ -148,7 +148,6 @@ import {
   subscribeActs,
 } from "./needsActs";
 import { joinNeedsPoll } from "./ShellBell";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { OVERDUE_GROUP, REFRESH_TOP, type RefreshGroup, topGroups, withOverdueGroup } from "./refreshHome";
 
 /** EA-18e. The question list loads when a card opens it, not with My Day. */
@@ -734,7 +733,7 @@ export function FeedColumn({
           id: t.id,
           label: t.label,
           icon: t.icon || undefined,
-          iconClass: refresh ? undefined : t.ai ? accentForHue("amber").text : t.app ? appHue(t.app).text : t.id === REMINDERS_TAB ? accentForHue("amber").text : undefined,
+          iconClass: t.ai ? accentForHue("amber").text : t.app ? appHue(t.app).text : t.id === REMINDERS_TAB ? accentForHue("amber").text : undefined,
           count: t.count,
         }))}
       />
@@ -812,7 +811,7 @@ export function FeedColumn({
             </div>
             {/* One surface per group, a row per card (owner, 2026-11-01:
                 optimise My Day). The rows part with a hairline. */}
-            <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
+            <div className="flex flex-col divide-y divide-border/60 glass:divide-(color:--row-line) overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
             {followUps.at === group.id && followUps.folded > 0 ? (
               <div className="flex justify-center pt-1">
                 <Button
@@ -876,7 +875,7 @@ export function FeedColumn({
               </span>
             </Button>
             {laterOpen ? (
-              <div id="feed-later-cards" className="mt-2 flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">
+              <div id="feed-later-cards" className="mt-2 flex flex-col divide-y divide-border/60 glass:divide-(color:--row-line) overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">
                 {later.cards.map((c) => drawCard(c))}
               </div>
             ) : null}
@@ -1329,7 +1328,7 @@ export function FeedCard({
         data-feed-row=""
         className="flex min-w-0 flex-wrap items-center gap-3 px-3 py-2.5"
       >
-        <span aria-hidden data-feed-icon={DESIGN_REFRESH ? "" : undefined} className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${appHue(card.app).soft} ${appHue(card.app).text}`}>
+        <span aria-hidden className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${appHue(card.app).soft} ${appHue(card.app).text}`}>
           <Icon name={feedAppIcon(card.app)} size={15} />
         </span>
         <div className="min-w-0 flex-1">

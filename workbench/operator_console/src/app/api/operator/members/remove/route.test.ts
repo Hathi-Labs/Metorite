@@ -150,7 +150,7 @@ describe("the order", () => {
       authToken: "cc_sess_test_token",
     });
     expect(removeRegistryMember).toHaveBeenCalledWith(
-      { org_slug: "acme", member_email: EMAIL },
+      { org_slug: "acme", member_email: EMAIL, mode: "purge" },
       { authToken: "cc_sess_test_token" },
     );
     expect(readOperatorSession).toHaveBeenCalledWith({
@@ -426,6 +426,51 @@ describe("auth", () => {
       "tenant",
       "registry",
     ]);
+  });
+
+  // A Console from before `mode` answers 422 to it, AFTER the tenant act.
+  it("a remove sends the Console no mode", async () => {
+    await POST(req(good()));
+    expect(removeRegistryMember).toHaveBeenCalledWith(
+      { org_slug: "acme", member_email: EMAIL },
+      { authToken: "cc_sess_test_token" },
+    );
+  });
+
+  describe("a Console from before `mode`", () => {
+    const REFUSED = { status: 422, body: '{"detail":[{"type":"extra_forbidden"}]}' };
+    const sent = () => removeRegistryMember.mock.calls.map((c) => c[0]);
+
+    it("🔴 a delete goes a second time with no mode, and it finishes", async () => {
+      removeRegistryMember.mockResolvedValueOnce(REFUSED);
+      const res = await POST(req(good("purge")));
+      expect(res.status).toBe(200);
+      expect(calls).toEqual(["session", "elevation", "roster", "tenant", "registry", "registry"]);
+      const who = { org_slug: "acme", member_email: EMAIL };
+      expect(sent()).toEqual([{ ...who, mode: "purge" }, who]);
+      expect(((await res.json()) as { registry: { found: boolean } }).registry.found).toBe(true);
+    });
+
+    it("the second call keeps the new owner", async () => {
+      removeRegistryMember.mockResolvedValueOnce(REFUSED);
+      await POST(req(ownerBody({ mode: "purge", new_owner_email: BEN })));
+      expect(sent()[1]).toEqual({ org_slug: "acme", member_email: OWNER, new_owner_email: BEN });
+    });
+
+    it("asks two times at most, and a remove asks one time", async () => {
+      removeRegistryMember.mockResolvedValue(REFUSED);
+      expect((await POST(req(good("purge")))).status).toBe(422);
+      expect(sent()).toHaveLength(2);
+      removeRegistryMember.mockClear();
+      expect((await POST(req(good()))).status).toBe(422);
+      expect(sent()).toHaveLength(1);
+    });
+
+    it("another refusal of a delete is not sent again", async () => {
+      removeRegistryMember.mockResolvedValue({ status: 409, body: '{"detail":"no"}' });
+      await POST(req(good("purge")));
+      expect(sent()).toHaveLength(1);
+    });
   });
 
   it("break-glass is admitted, as the Console admits it", async () => {

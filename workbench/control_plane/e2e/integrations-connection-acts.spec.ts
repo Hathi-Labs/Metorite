@@ -128,6 +128,42 @@ test("a member who cannot manage reads the state and asks an admin", async ({ pa
   }
 });
 
+// FLOW-5 (task 5244): the link that the chat gives. With the catalog off, `view=apis` is no view of its own.
+for (const catalog of [true, false]) {
+  test(`the deep link opens the dialog once and reaches the consent (catalog ${catalog})`, async ({ page }) => {
+    await setup(page, GONE, ADMIN, catalog);
+    let started = 0;
+    page.on("request", (r) => { if (r.url().endsWith("/zoho_books/start")) started += 1; });
+    await page.goto("/integrations?view=apis&connect=zoho_books");
+    const dialog = page.getByRole("dialog", { name: "Connect an API" });
+    await expect(dialog.getByText("Disconnected", { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/integrations\?view=apis$/);
+    expect(started).toBe(0);
+    await dialog.getByRole("button", { name: "Connect again" }).click();
+    await expect(page.getByRole("heading", { name: "Zoho consent" })).toBeVisible();
+  });
+}
+
+test("the deep link gives a member who cannot manage the words and no button", async ({ page }) => {
+  await setup(page, GONE, READER);
+  await page.goto("/integrations?view=apis&connect=zoho_books");
+  await expect(page.locator("[data-connect-ask]")).toHaveText("Zoho Books: Ask an admin to connect it again.");
+  await expect(page).toHaveURL(/\/integrations\?view=apis$/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect again" })).toHaveCount(0);
+});
+
+test("the deep link does nothing for an unknown API or a company with no API connections", async ({ page }) => {
+  await setup(page, GONE);
+  await page.goto("/integrations?view=apis&connect=acme_erp");
+  await expect(page.getByRole("heading", { name: "Zoho Books" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.route("**/api/integrations/api/zoho_books", (r) => r.fulfill({ status: 404, json: {} }));
+  await page.goto("/integrations?view=apis&connect=zoho_books");
+  await expect(page).toHaveURL(/\/integrations\?view=apis$/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 // FLOW-4 (task 5243): the consent came back, and the gateway asks for a person.
 const HANDLE = "AbCdEfGhIjKlMnOpQrStUv";
 async function openPick(page: Page, choices: object[], previous: string | null, row: Keys) {

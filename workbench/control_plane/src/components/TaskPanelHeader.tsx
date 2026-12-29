@@ -12,9 +12,11 @@
  *
  * One order now, in both apps:
  *
- *   Space › Project › #ref [copy link] · app chips … · app actions · [expand] [close]
+ *   [back] Space › Project › #ref [copy link] · app chips … · app actions · [expand] [close]
  *   Title (click to edit)
  *
+ * - `back` — a Back arrow before the breadcrumb (task 7022). `label` is its
+ *   accessible name and names the task it returns to. Omit it, and no arrow.
  * - `where` — the task's place in the tree, from its space down to its
  *   project. A card opened from the chat or a link says nothing else about
  *   where the task lives (owner, 2026-10-12). Omit it, or pass an empty
@@ -57,9 +59,12 @@ export interface TaskWhere {
   path: readonly TaskCrumb[];
   /** Opens that node. Omit it and the crumbs are plain text. */
   onOpen?: (id: string) => void;
+  /** The task has no project (WS-64 MW-2): the words, and the way into one. */
+  none?: { label: string; moveLabel: string; onMove: () => void };
 }
 
 export function TaskHeaderRow({
+  back,
   where,
   taskRef,
   linkFor,
@@ -69,6 +74,7 @@ export function TaskHeaderRow({
   onClose,
   noun,
 }: {
+  back?: { label: string; onBack: () => void };
   where?: TaskWhere;
   taskRef: string;
   linkFor?: () => string;
@@ -115,13 +121,36 @@ export function TaskHeaderRow({
 
   return (
     <div className="mb-1.5 flex items-start justify-between gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {where && where.path.length > 0 ? (
-          <TaskWhereCrumbs where={where} current={ref} />
-        ) : (
-          <div className="flex min-w-0 items-center gap-0.5">{ref}</div>
-        )}
-        {chips}
+      <div className="flex min-w-0 items-start gap-1">
+        {/* Outside the wrap, so it stays at the top left of a long path. */}
+        {back ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            icon="ArrowLeft"
+            className="shrink-0"
+            aria-label={back.label}
+            title={back.label}
+            onClick={back.onBack}
+          />
+        ) : null}
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {where && where.path.length > 0 ? (
+            <TaskWhereCrumbs where={where} current={ref} />
+          ) : where?.none ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-xs text-muted-foreground" data-no-project="">
+              <span className="px-1">{where.none.label}</span>
+              <Button variant="text" size="none" className="gap-1" icon="FolderInput" onClick={where.none.onMove}>
+                {where.none.moveLabel}
+              </Button>
+              <Chevron />
+              {ref}
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-0.5">{ref}</div>
+          )}
+          {chips}
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         {actions}

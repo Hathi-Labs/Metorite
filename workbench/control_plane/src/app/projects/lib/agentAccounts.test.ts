@@ -244,6 +244,17 @@ describe("the masked name of the live account (FORGE-W10b)", () => {
     const none = accountRowView(machine("a", {}), NOW, new Set());
     expect(none.summary).toBeNull();
   });
+  it("says Private for a list that the server hid, and Not reported for one that never came (FORGE-W10c)", () => {
+    // Mutation: draw "Private" for each `null`, or draw a figure beside it.
+    const row = (over: Parameters<typeof machine>[1]) => accountRowView(machine("a", over), NOW, new Set());
+    const hidden = row({ accounts: null, accounts_at: null, accounts_hidden: true });
+    expect(hidden).toEqual({
+      state: "private", title: "Private", summary: null, session: null, weekly: null, error: null, doubleUse: false,
+    });
+    expect(row({ accounts: null, accounts_at: null }).title).toBe("Not reported");
+    // The person of the machine reads the list. A stray key does not hide it.
+    expect(row({ accounts: [acct(A, { initial: "l" })], accounts_hidden: true }).state).toBe("live");
+  });
   it("names only the live account, never a saved one", () => {
     const m = machine("a", { accounts: [acct(A, { live: false, initial: "s" }), acct(B, { initial: "l" })] });
     expect(accountRowView(m, NOW, new Set(), "UTC").summary).toMatch(/^Account l…@…/);

@@ -40,7 +40,7 @@ import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
 import type { HostSource } from "./agentPlace";
-import { STOPPED_COPY } from "./stoppedAgents";
+import { SILENT_COPY, STOPPED_COPY } from "./stoppedAgents";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -139,6 +139,8 @@ export interface AgentActivity {
     withdrawn?: { at?: string | null; by?: string | null } | null;
     /** SW-43. On the marker prompt of a withdraw: the id of the answer it took back. */
     withdraws?: string | null;
+    /** FORGE-6b. The server wrote this prompt, and not a person. */
+    system?: boolean | null;
     /** SW-24. On a `response`: the note of an agent that stops. */
     handoff?: {
       done?: string | null;
@@ -879,6 +881,11 @@ export interface AgentPillFacts {
    * finished (`isStopped`). The open state of the run is then old.
    */
   stopped?: boolean;
+  /**
+   * FORGE-4c-2. The run panel read that the machine of the agent is silent and
+   * that no agent read the answer. The pill may not say that one picks it up.
+   */
+  silent?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -944,6 +951,7 @@ export function agentPillText(
   const client = clientName(facts.clientVia);
   // Before the note: the last words of a stopped agent say that it works.
   if (facts.stopped === true) return { text: `${client} stopped`, title: STOPPED_COPY.one(client) };
+  if (facts.silent === true) return { text: SILENT_COPY.pill, title: SILENT_COPY.saved };
   const member = firstName(facts.memberEmail, facts.labels);
   const answer = pillText(state, facts, client, member);
   // The agent's newest line is the better hover than a sentence about the
@@ -1344,6 +1352,35 @@ export function stopPayload(idempotencyKey: string = newIdempotencyKey()): Agent
   };
 }
 
+/** The labels of the options that an answer picked. */
+function pickedLabels(prompt: AgentActivity, elicitation: AgentActivity): string[] {
+  const options = elicitation.signal_metadata?.options ?? [];
+  return (prompt.content.selected ?? []).map((id) => options.find((o) => o.id === id)?.label ?? id).filter(Boolean);
+}
+
+/** The newest question and its answer, in words for a new agent, or null with no answer. */
+export function answerWords(activities: readonly AgentActivity[]): { question: string; answer: string } | null {
+  const question = latestElicitation(activities);
+  const answer = question && answerTo(activities, question);
+  if (!question || !answer) return null;
+  const said = [pickedLabels(answer, question).join(", "), answer.content.body?.trim()].filter(Boolean).join("\n");
+  return said ? { question: question.content.body?.trim() ?? "", answer: said } : null;
+}
+
+/** The first words of the server prompt of a new session (`HANDOFF_MARKER` of the gateway). An id follows. */
+export const HANDOFF_MARKER = "ANSWER WATCHER HAND-OFF for run";
+
+/** True for a prompt that the server wrote. No screen may offer it as the words of a person. */
+export function isServerPrompt(a: AgentActivity): boolean {
+  return a.type === "prompt" && (a.content.system === true || Boolean(a.content.body?.startsWith(HANDOFF_MARKER)));
+}
+
+/** The session that this one goes on from, as its server prompt names it, or null. */
+export function handedFrom(activities: readonly AgentActivity[]): string | null {
+  const body = activities.find(isServerPrompt)?.content.body ?? "";
+  return body.startsWith(HANDOFF_MARKER) ? body.slice(HANDOFF_MARKER.length).trim().split(/\s/)[0] || null : null;
+}
+
 /** "Answered by Priya: Option A, Option B", the collapsed card's one line. */
 export function answeredLine(
   prompt: AgentActivity,
@@ -1351,12 +1388,8 @@ export function answeredLine(
   labels?: ReadonlyMap<string, string>,
 ): string {
   const who = personName(prompt.actor, labels) || "a member";
-  const options = elicitation.signal_metadata?.options ?? [];
-  const picked = (prompt.content.selected ?? [])
-    .map((id) => options.find((o) => o.id === id)?.label ?? id)
-    .filter(Boolean);
   const text = prompt.content.body?.trim();
-  const parts = [...picked];
+  const parts = pickedLabels(prompt, elicitation);
   if (text) parts.push(`“${text.length > 80 ? `${text.slice(0, 79)}…` : text}”`);
   return `Answered by ${who}: ${parts.join(", ") || "no choice"}`;
 }

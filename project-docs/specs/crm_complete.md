@@ -1170,6 +1170,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Owner question:** may the sales team see the chats of the company number on a deal? Safe default: no. A member sees their own chats only.
 
 ### 10f. Prices on products (CRX-3a). HIGH, R8
+- **Flip: `CRM_PRICES_ORGS=*` on production since 2026-12-29 04:11 UTC (task 6207).** A Mirror org reads prices and cannot write one.
 - **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
 - **10f-1 (built).** The object `price` of the system package `crm`: product, amount, currency, valid from, valid to. It has no cost field and no `access` list, so each member who passes the CRM gates reads each price, as a product. `routes/crm/prices.py` holds four routes: the list of one product, a new price, a change, and the import of a price list. The flag is `CRM_PRICES_ORGS`, and the routes need `CRM_PRODUCTS_ORGS` too. The Products tab of the CRM shows while both are on. A price is a Studio record, so it needs no migration.
   - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
@@ -1189,16 +1190,18 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `crm_objects.py`, `products.py`, a Products screen. **Fence:** `test_crm_product_owner.py`, `test_crm_prices_r8.py` (new).
 - **Owner question:** where is the price list today: Zoho Books, a spreadsheet, Drive or sent mail? Safe default: a person types the prices or uploads one Excel file. We connect nothing.
 
-### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f-1
+### 10g. A quote, as a draft (CRX-3b). Task 7089. HIGH, migration, R8. After 10f-1 and OI-6
 - **Why:** This is step 4 of the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`.
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
-- **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The page opens in the document editor (`artifact_management.md` AM-12), and the PDF comes from the one seam `gateway/pdf_render.py`.
+- **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The quote opens on the deal screen, and it does not wait for the document editor (D280). The PDF comes from the one seam `gateway/pdf_render.py`. Its base is the record layout (`ai_studio_rows/D13a.md`), which holds a logo and a table of lines today.
+- **The format.** The company details of OI-6 (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank, the terms and the number series. The admin picks one of three fixed layouts and the columns. There is no template designer.
+- **One quote.** `crm_quotes` is the only quote of the product. The Studio template `quote_builder` stays a sample app. A mirrored Zoho quote stays read-only.
 - **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
 - **Files:** a new `routes/crm/quotes.py`, `RecordSheet.tsx`. **Fence:** `test_crm_quotes_r8.py` (new).
-- **OWNER:** the accountant reads the GST rules once. **The part without it:** a quote with the tax line "Tax as applicable", and no tax sum.
+- **The tax (D280).** Code works out CGST and SGST, or IGST, from the place of supply. An admin confirms the tax settings, which Mira drafts from an uploaded old quotation. Code then works out that quotation again and shows each difference. An accountant can check the rules later, and that check blocks nothing. With no confirmed settings, the tax line says "Tax as applicable", with no tax sum.
 - **Owner question:** is a discount above 10% still the line that asks you? Safe default: yes (your answer of 2026-12-10).
 
-### 10h. Send a quote, and "I accept". HIGH. **OWNER**
+### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).
 - **What exists for it:** the member's own mail draft, the public door (`gateway/public_door.py`) and the confirm card. **The part without the owner:** "Download" in 10g. The member sends the file from their own mail.
 - The slices get cut after the owner sees 10g.

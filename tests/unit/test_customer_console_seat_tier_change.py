@@ -531,7 +531,8 @@ def test_a_lower_tier_waits_and_then_applies_once(paid):
     assert org.tiers(email) == ["core"]
     assert org.waiting(email) is None
     assert org.sweep() == []
-    assert org.audits() == [("system", {"email": email, "from": "pro", "to": "core"})]
+    assert org.audits() == [("system", {
+        "email": email, "from": "pro", "to": "core", "asked_by": org.owner})]
     ((actor, detail),) = org.audits("seat.tier_schedule")
     assert actor == org.owner and detail["effective_at"].startswith(due.date().isoformat())
 
@@ -579,7 +580,9 @@ def test_an_admin_cancels_the_change(paid):
     assert org.cancel(email).json() == {"cancelled": True}
     assert org.cancel(email).json() == {"cancelled": False}
     assert org.waiting(email) is None
-    assert org.audits("seat.tier_cancel") == [(org.owner, {"email": email, "to": "core"})]
+    assert org.audits("seat.tier_cancel") == [(org.owner, {
+        "email": email, "to": "core", "present": "pro",
+        "old": {"waiting_tier": "core"}, "new": {"waiting_tier": None}})]
     assert org.tiers(email) == ["pro"]
 
 
@@ -590,7 +593,9 @@ def test_the_present_tier_means_keep_it(paid):
     r = org.move(email, "pro")
     assert (r.status_code, r.json()["changed"], r.json()["effective_at"]) == (200, False, None)
     assert org.waiting(email) is None
-    assert org.audits("seat.tier_cancel") == [(org.owner, {"email": email, "to": "core"})]
+    assert org.audits("seat.tier_cancel") == [(org.owner, {
+        "email": email, "to": "core", "present": "pro",
+        "old": {"waiting_tier": "core"}, "new": {"waiting_tier": None}})]
     assert org.tiers(email) == ["pro"]
 
 
@@ -769,7 +774,7 @@ def test_a_purge_takes_a_waiting_change_with_it(paid):
     org.move(email, "core")
     for target in ("cancelled", "deleted"):
         r = org.client.post("/orgs/lifecycle", headers=_OP,
-                            json={"org_slug": org.slug, "target": target})
+                            json={"org_slug": org.slug, "target": target, "reason": "test"})
         assert r.status_code == 200, r.text
     assert org.waiting(email) == "core", "the purge must find a row, or this proves nothing"
     r = org.client.post("/orgs/purge", headers=_OP,

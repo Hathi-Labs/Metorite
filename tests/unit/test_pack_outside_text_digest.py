@@ -130,10 +130,21 @@ OWNER_FILES: dict[str, str] = {
 #: ``False``.
 #: Task 6941 (2026-12-27): ``_card_shows_mail`` reads the head of the card with
 #: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
+#: Task 6954 (2026-12-27): ``update_assistant_settings`` and
+#: ``apply_settings_to_mailboxes`` name the changed settings in the PUT body.
+#: No answer changed, so both stay as they were classified. The review of that
+#: task added fixed words for a save with no clear end: a line of
+#: ``apply_settings_to_mailboxes`` that names the member's own mailbox, and the
+#: detail of ``_patch_settings``. No outside text reaches either answer.
+#:
+#: Task 6997 (2026-12-28) gave ``create_rule`` the helper ``_notify_not_ready``.
+#: It reads three booleans of the member's own channels and answers fixed words
+#: with the name of the rule. ``_rule_acts`` gained one fixed phrase, which
+#: ``delete_rule`` and ``install_default_rules`` reach. So each stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
-            "b679ee247f107583b83cfcdf20cd1fc3bd5b9ac33b766718fe8eb9c7b1af057d",
+            "f0a2748e75e28417cd665746d124d784815eeb14214616302ca0b6d952279dd5",
         (EA, "bulk_manage_inbox"):
             "b1e82e8bbdc3af9a8bafd75d3c461722868d765ea5b0f7ea262de1defceb6138",
         (EA, "cancel_scheduled_send"):
@@ -141,13 +152,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "5285ee1f727ebef543ab58de9c563326509644c4e58476e24bc48328c9607170",
+            "ecd9b6243c2973d5c519d6f8764de26cea79a5a489cb0afd5744fc03374a5c80",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
-            "933219d8c5fa22fab532772f748520b318a058ac90878d5e1689dda90b81918f",
+            "4dcadb27ce5277cb3ce68d826d09030d98b1dcaa3913ed0148cc8ab5cff47af5",
         (EA, "install_default_rules"):
-            "312c92c5533db934482dbe97f7884ecfac47a7d4c78eb03720d5330ccbe12b9d",
+            "0411bc53caec7f63699ce0419fc3fdf9df61c1f4065122a3c671be9ac0a3b373",
         (EA, "list_accounts"):
             "f755d9d8ed1b92f1ce742d9abef2f0f789ab3e3a023e1a4a6615aa5f6b85b8a2",
         (EA, "mark_thread_done"):
@@ -163,11 +174,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
-            "8b7ff396c50009dca362735da9c8cf50a5ce4bf5a72d8a0d43e3889c4b643510",
+            "d8a9b4ff58170f9344e890a52f72a59915ce35032ed1a7ed3bbed6c977ba7748",
     },
     (3, 13): {
         (EA, "apply_settings_to_mailboxes"):
-            "026229a726c2718119269aacc64ec9d043c87a95abd5755f2834685f7ea5ae69",
+            "c5300e2bbcb1d6b09603f4547ed8083b174263ad62aae6d37a29c33fed4bd206",
         (EA, "bulk_manage_inbox"):
             "3b03c9fe05cb96d0ca0a6663eb4cb37fd1a89b6514488de231ec710410732158",
         (EA, "cancel_scheduled_send"):
@@ -175,13 +186,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "209b8180d74d42f9239822d50a42a0ad76bda919978c28b44f2b31b54e806371",
+            "f09f85e0e5175ecbd71ef658277a9cf3ee23d607b06f9ef0fc58658daea4e031",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
-            "6dc8c3c69ec07749694fbb0b9c558d6657dbcd5348afd92c4c2d091d7bb1b0b9",
+            "c547c73fa137aa2379bd728e349b1c5293816005ca9400af65231d8babc12278",
         (EA, "install_default_rules"):
-            "75ddc5fc04653d7b63c685a105a2dc5291f5b8fe62e4ede79312bd08d093b5c9",
+            "ea06192ac64a9d10ea16f77e83b9d060001b8465819e1380f529ca14577494bf",
         (EA, "list_accounts"):
             "4d64ac973019f7037b58960cf15fb5fcc340e4d11d3f53fbf26bf73eba32d06c",
         (EA, "mark_thread_done"):
@@ -197,7 +208,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):
-            "0061be47eaa9908f9f6b88ba94cc8d413189dc406f1a7002af2dda8a544b7b01",
+            "6eaa9b5c505f52e0c01664995de9cd28da42c1e9307ff410af65632ca0453e54",
     },
 }
 

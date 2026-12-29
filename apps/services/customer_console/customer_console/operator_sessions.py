@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from customer_console.keys import ENV_SESSION, mint_key, verify_secret
+from customer_console.operator_passkey_config import signin_word
 
 _log = logging.getLogger("platform.operators")
 
@@ -42,6 +43,7 @@ __all__ = [
     "idle_ttl",
     "issue",
     "verify",
+    "verify_again",
 ]
 
 #: Twelve hours. Long enough for a working day, short enough that a stolen
@@ -159,6 +161,12 @@ def verify(
     ⚠️ **The operator's status is re-read on every request, not trusted from
     sign-in time.** That is what makes deactivation take effect at once rather
     than whenever the session happened to expire. Done-when 10 is the fence.
+
+    ⚠️ **A session of before the passkey sign-in ends when the box turns it on**
+    (``operator_passkey_signin.md`` §4.2). Else a session of Google or Supabase
+    goes round the passkey for 12 hours. It asks for the WORD of the setting
+    only. A missing part then ends no session that a passkey made, and a wrong
+    word opens no old one. The fences are in ``test_operator_passkey_r8.py``.
     """
     if row is None:
         _log.warning("operator.session_rejected", extra={"session_why": "unknown"})
@@ -168,6 +176,19 @@ def verify(
         # Constant-time inside `verify_secret`. A plain `==` on a hash leaks its
         # prefix through timing, and a leaked prefix narrows an offline search.
         _log.warning("operator.session_rejected", extra={"session_why": "secret"})
+        raise SessionRejected("invalid session")
+
+    verify_again(row, now=now, env=env)
+
+
+def verify_again(row: Any, *, now: datetime, env: dict[str, str] | None = None) -> None:
+    """Each check of :func:`verify` but the secret, for a call that waited for a lock.
+
+    ⚠️ Only for a session that the door let in on this same request. The caller
+    reads *row* by the id of that session, so no secret is there to compare.
+    """
+    if row is None:
+        _log.warning("operator.session_rejected", extra={"session_why": "unknown"})
         raise SessionRejected("invalid session")
 
     if row["revoked_at"] is not None:
@@ -187,4 +208,8 @@ def verify(
             "operator.session_rejected",
             extra={"session_why": "operator_status"},
         )
+        raise SessionRejected("invalid session")
+
+    if not row.get("auth_method") and signin_word(env) != "off":
+        _log.warning("operator.session_rejected", extra={"session_why": "no_passkey"})
         raise SessionRejected("invalid session")

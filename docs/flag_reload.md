@@ -258,11 +258,14 @@ until the owner approves the walk of S6 (D218).
 `API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
 (`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
 the connection with no pick sheet, and the save keeps the grant of the
-connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+connection. The chat says what a connection needs, and it gives an admin the
+link that opens the connect dialog (FLOW-5, `integrations_console.md`
+§3.11.5). The bell of an admin holds one item for each such connection
+(FLOW-6). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
-A reload applies a change at the next consent. ⚠️ The flip needs the console
+A reload applies a change at the next consent and the next chat message. ⚠️ The flip needs the console
 half of FLOW-4 first, because the pick sheet must name the old organization.
 The owner approves the flip after the preview (D218).
 
@@ -2862,8 +2865,8 @@ an open object of a published app.
 
 For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
 
-⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
-agent then names what the publish opened. Until then, that agent does not see it.
+⚠️ **SHARE-2c-2d must be on each box too.** It is built (task 6729). The answer of `studio_publish`
+to an outside agent names what the publish opened. An older box leaves the lists out.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
@@ -3333,6 +3336,25 @@ change. The job also needs `JOB_QUEUE`, and the model mode comes from
 `projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
 job spends credits.
 
+`USAGE_PRESENCE_ORGS` records which modules each member uses
+(`operator_usage_analytics.md` §5.1 and §5.2, USG-2). For a listed org, the app
+shell sends the module on the screen once a minute. One job for each hour
+writes the daily totals. The rows hold ids, counts and keys of a closed list.
+They hold no URL, no title and no name.
+
+`*` lists every org for this flag, and the default is empty. Empty means that no
+statement runs, and that `POST /usage/presence` answers `{"on": false}`. Write
+the id of the tenant org, never a slug. The retention does not read the flag, so
+old rows go when it is off too.
+
+The capture itself needs `JOB_QUEUE`, and so do the totals and the retention.
+With the queue off, the route answers `{"on": false}` for each org, because no
+job would delete the old rows.
+
+The one reader is `gateway.usage_presence.presence_allowed`. A reload applies a
+change. A tab that read "off" records again after its next page load. The flip is
+OWNER-ONLY, because the rows name people. The privacy notice of §9 comes first.
+
 `USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
 sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it
 opens nothing. The `tools` target still needs `tools:<org>` in
@@ -3394,6 +3416,20 @@ Empty means the key is not in the answer. The read also needs
 The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
+
+`WHATSAPP_BOT_FILES_ORGS` lets Mira read a photo or a document that a member
+sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
+§20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
+that chat, and the run can open it. Off, the member gets one plain line, and
+nothing is stored. The files of before stay in their chats. `*` lists every org,
+and the default is empty.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
+asks it again before the fetch, so a reload applies at once. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
+files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
 refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,

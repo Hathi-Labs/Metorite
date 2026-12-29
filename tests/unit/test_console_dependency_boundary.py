@@ -776,12 +776,14 @@ def test_the_landing_touches_only_the_resolve() -> None:
 
 
 def test_the_operator_door_touches_only_the_placed_org() -> None:
-    """``routes/operator.py`` is on the list for THREE names (SGN-8): the read of
-    one placed org, its create, and their outage type. So a later edit cannot
+    """``routes/operator.py`` is on the list for FIVE names: the read of one
+    placed org, its create and their outage type (SGN-8), and the redeem of an
+    operator ticket with its outage type (OPC-ID-6). So a later edit cannot
     reach a seat write, the resolve or the sweep from an operator act."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_OPERATOR_DOOR_CALLER))
     assert (used | imported) == {
         "ConsoleProvisionUnavailable", "create_placed_org", "placed_org",
+        "ConsoleTicketUnavailable", "redeem_ticket_on_console",
     }
 
 

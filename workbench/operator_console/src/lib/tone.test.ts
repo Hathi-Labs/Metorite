@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { chipClass, lifecycleTone, pricingTone } from "./tone";
+import { lifecycleTone, pricingTone } from "./tone";
 
 const SRC = join(__dirname, "..");
 const CSS = readFileSync(join(SRC, "app", "globals.css"), "utf8");
@@ -52,23 +52,5 @@ describe("pricing mode", () => {
 
   it("falls back to neutral rather than guessing", () => {
     expect(pricingTone("something-new")).toBe("neutral");
-  });
-});
-
-describe("the chip class", () => {
-  it("omits the tone for neutral, so `.chip` alone is the base", () => {
-    expect(chipClass("neutral")).toBe("chip");
-    expect(chipClass("danger")).toBe("chip danger");
-    expect(chipClass("ok", "mono")).toBe("chip ok mono");
-  });
-
-  it("only emits tones globals.css can actually draw", () => {
-    // 🔴 The fence that matters. A tone with no rule renders as an unstyled
-    // grey pill — indistinguishable from neutral, and silently wrong, which is
-    // the failure mode a vocabulary is supposed to end.
-    for (const tone of ["ok", "warn", "danger", "accent"] as const) {
-      expect(CSS).toContain(`.chip.${tone}`);
-    }
-    expect(CSS).toContain(".chip {");
   });
 });

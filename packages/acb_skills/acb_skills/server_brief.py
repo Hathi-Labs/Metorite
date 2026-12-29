@@ -508,6 +508,34 @@ def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = 
     return f"- {shown} ({escape(name)}): {text}"
 
 
+#: FLOW-5 (``integrations_console.md`` §3.11.5): what an API connection with
+#: the state ``reconnect`` needs, by the reason code of the gateway
+#: (``connect.attention``). The first code that the row has gives the text, in
+#: the order of ``REASON_LINE`` of ``lib/connectionActs.ts``. Pinned texts.
+API_NEEDS: tuple[tuple[str, str], ...] = (
+    ("token_refused", "It needs a new sign-in."),
+    ("operations_changed", "Its actions changed and need a new approval of an admin."),
+    ("connection_error", "It does not work now."),
+)
+API_NEEDS_ELSE = "It does not work now."
+
+
+def api_attention_line(label: str, name: str, reasons: Iterable[str], *, link: str) -> str:
+    """One line for a first-party API connection that needs a new sign-in
+    (FLOW-5): its label, what it needs, and who can act.
+
+    *link* is the gateway's own deep link as the member's screen shows it. ""
+    means that the member cannot manage connections, so the line says "ask an
+    admin" and holds no link (§3.11.6). No provider text goes in."""
+    codes = set(reasons)
+    need = next((text for code, text in API_NEEDS if code in codes), API_NEEDS_ELSE)
+    shown = escape(_cut(" ".join(str(label or name or "").split()), LABEL_CHARS)) or escape(name)
+    act = (f"This member can fix it. Say what it needs, and give this link: {link}" if link else
+           f"This member cannot fix it. Say what it needs, and tell them to ask an admin to "
+           f"connect {shown} again.")
+    return f"- {shown} ({escape(name)}): This system is not in reach. {need} {act}"
+
+
 def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = ()) -> str:
     """The per-turn block, from ``(server name, brief)`` pairs and ``(server name,
     reason line)`` pairs. Empty for none.
