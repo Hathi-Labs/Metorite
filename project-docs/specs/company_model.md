@@ -671,7 +671,7 @@ A walk that meets a limit is marked `cut`, and the answer says "I read the first
 
 1. `ObjectDef` (`P/studio_manifest.py:581`) gains `company_type`, an optional text with the pattern `[a-z][a-z0-9_]{0,39}`. The model is strict, so the key does not exist before this row.
 2. `validate_manifest` (line 2751) gains the argument `company_types`, in the way of `catalog`. With `None`, only the pattern is checked. With a list, an unknown type is a refusal.
-3. The two calls of `G/studio/packages_store.py` (lines 1274 and 2307) pass the list: the core types, the pack types and the certified company types.
+3. The two calls of `G/studio/packages_store.py` (lines 1274 and 2307) pass the core, pack and certified company types.
 4. **An install refuses nothing for this field.** A store app can name a type that the org does not have. Then the object has no binding, and the builder question below asks.
 5. `P/studio_consent.py` needs a row for each key (`ObjectDef`, line 226). The row of `company_type` is `none`, because the field gives no reach.
 6. A publish makes a **proposal** of a binding, on the one waiting row of ONT-1g. An admin or the holder certifies it.
