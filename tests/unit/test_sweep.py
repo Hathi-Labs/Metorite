@@ -948,7 +948,58 @@ def test_a_timer_drops_no_registration_of_a_gone_folder(fake):
     assert fake.mutating() == []
 
 
+def _transcript(fake, monkeypatch, state, record=None):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake.tmp / "cfg"))
+    fake.sessions = [{"name": "x", "state": state, "sessionId": "abc-1", "pid": 7}]
+    if record:
+        folder = fake.tmp / "cfg" / "projects" / "p"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "abc-1.jsonl").write_text(record + "\n", encoding="utf-8")
+
+
+def test_a_timer_keeps_a_tree_that_a_live_session_works_in(fake, monkeypatch):
+    """The session waits for two days on a person. Its cwd is the main checkout, and there is no owner file."""
+    fake.worktree("wt-a", age_h=48)
+    fake.worktree("wt-a-2", age_h=48)
+    tree, other = str(fake.tmp / "wt-a"), str(fake.tmp / "wt-a-2")
+    for state in ("working", "blocked", "idle"):
+        _transcript(fake, monkeypatch, state, '{"type":"assistant","input":"cd ~/wt-a && ls"}')
+        plan = _mine(fake)
+        assert "works in it" in verdict(plan, "worktree", tree).why
+        assert verdict(plan, "worktree", other).remove
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant","text":"I work in wt-a."}')  # the end of a sentence
+    assert not verdict(_mine(fake), "worktree", tree).remove
+    _transcript(fake, monkeypatch, "done")
+    assert verdict(_mine(fake), "worktree", tree).remove
+    _transcript(fake, monkeypatch, "working", '{"type":"user","result":"wt-a wt-a-2"}')  # a list that a tool printed
+    assert verdict(_mine(fake), "worktree", tree).remove
+
+
+def test_a_timer_keeps_a_tree_that_only_a_sub_agent_works_in(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    sub = fake.tmp / "cfg" / "projects" / "p" / "abc-1" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-1.jsonl").write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert "works in it" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
+
+
+def test_a_timer_keeps_a_tree_when_it_cannot_read_the_live_sessions(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    tree = str(fake.tmp / "wt-a")
+    _transcript(fake, monkeypatch, "working")
+    assert "no transcript" in verdict(_mine(fake), "worktree", tree).why
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    fake.sessions.append({"name": "new", "state": "idle", "sessionId": "abc-2", "pid": 8})  # it did no work yet
+    assert verdict(_mine(fake), "worktree", tree).remove
+    monkeypatch.setattr(sweep, "_named_trees", lambda f: (_ for _ in ()).throw(OSError()))
+    assert "cannot be read" in verdict(_mine(fake), "worktree", tree).why
+    fake.sessions = None
+    assert "not known" in verdict(_mine(fake), "worktree", tree).why
+
+
 def test_a_timer_waits_a_day_for_a_tree_with_no_owner_file(fake):
+    fake.sessions = [{"name": "x", "state": "done"}]
     fake.worktree("wt-new", age_h=23)
     fake.worktree("wt-old", age_h=25)
     plan = _mine(fake)
@@ -971,9 +1022,30 @@ def test_no_removal_starts_near_the_end_of_the_job(fake, monkeypatch):
     _mine(fake, apply=True)
     assert not any("worktree.sh" in " ".join(a) for a, _, _ in fake.calls)
     monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
-    assert sweep.removal_time() == 1840
+    limits = []
+    monkeypatch.setattr(sweep, "remove_worktree", lambda v, facts, bash, limit: limits.append(limit) or (True, "removed"))
     _mine(fake, apply=True)
-    assert any("worktree.sh" in " ".join(a) for a, _, _ in fake.calls)
+    assert limits == [1840]
+
+
+def test_the_time_of_a_removal_is_read_after_the_second_look(fake, monkeypatch):
+    """The second look can take minutes on a slow disk."""
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
+    fake.on_status = lambda cwd: monkeypatch.setattr(sweep, "clock", lambda: NOW + 300)
+    monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it started too near the end"))
+    _mine(fake, apply=True)
+
+
+def test_a_timer_looks_again_with_its_own_session_rule(fake, monkeypatch):
+    """The list can turn empty between the plan and the removal."""
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    assert verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).remove
+    fake.on_status = lambda cwd: setattr(fake, "sessions", [])
+    monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it removed a tree with no session list"))
+    _mine(fake, apply=True)
 
 
 @pytest.mark.parametrize("mine", [True, False])

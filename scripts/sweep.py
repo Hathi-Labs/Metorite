@@ -363,7 +363,7 @@ def load_sessions(mine: bool = False) -> list[dict] | None:
     """The Claude sessions of this machine, ended ones too. None when `claude` is not here.
 
     With `mine`, an empty list is None too: a timer with another CLAUDE_CONFIG_DIR gets []."""
-    r = run([shutil.which("claude") or "claude", "agents", "--json", "--all"], timeout=60)
+    r = run([shutil.which("claude") or "claude", "agents", "--json", "--all"], timeout=GIT_TIMEOUT)
     if r.code != 0:
         return None
     try:
@@ -472,6 +472,45 @@ def live_session_in(path: str, sessions: list[dict] | None) -> dict | None:
         if cwd and _session_state(s) not in ENDED_STATES and _inside(str(cwd), path):
             return s
     return None
+
+
+_NAMED: dict[tuple[str, int, int], set[bytes]] = {}
+
+
+def _named_trees(f: Path) -> set[bytes]:
+    """The `wt-<slug>` names in the assistant records of one transcript. A file that did not change is read once."""
+    st = f.stat()
+    key = (str(f), st.st_size, st.st_mtime_ns)
+    if key not in _NAMED:
+        with f.open("rb") as lines:
+            _NAMED[key] = {n.rstrip(b".") for ln in lines if b'"type":"assistant"' in ln
+                           for n in re.findall(rb"wt-[\w.-]+", ln)}
+    return _NAMED[key]
+
+
+def named_by_a_live_session(path: str, sessions: list[dict] | None) -> str:
+    """With --mine: why a live session keeps this tree, or ''. A session that works by `cd` shows in no
+    cwd, and it can wait for days. So its own actions tell: an assistant record of its transcript that
+    names the folder. A list that a tool printed is no such record, or one `git worktree list` would keep all."""
+    if sessions is None:
+        return "the session list is not known (--mine)"
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    running = read = False
+    for s in sessions:
+        if _session_state(s) in ENDED_STATES:
+            continue
+        sid = str(s.get("sessionId") or "")
+        files = []
+        try:
+            if re.fullmatch(r"[\w-]+", sid):  # its own transcript, and the ones of its sub-agents
+                files = [*root.glob(f"*/{sid}.jsonl"), *root.glob(f"*/{sid}/subagents/**/*.jsonl")]
+            if any(Path(path).name.encode() in _named_trees(f) for f in files):
+                return f"the live session {_session_label(s)} works in it (--mine)"
+        except OSError:
+            return f"the transcript of the live session {_session_label(s)} cannot be read (--mine)"
+        running, read = running or bool(s.get("pid")), read or bool(files)
+    # One session with no transcript did no work yet. When NONE has one, this looks in the wrong folder.
+    return "no transcript of a live session was found (--mine)" if running and not read else ""
 
 
 def lane_owner_reason(gitdir: Path, sessions: list[dict] | None) -> str:
@@ -627,6 +666,9 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
     s = live_session_in(wt.path, facts.sessions)
     if s is not None:
         return v(False, f"session {_session_label(s)} is open here", held_by=_session_key(s))
+    why = named_by_a_live_session(wt.path, facts.sessions) if facts.mine else ""
+    if why:
+        return v(False, why)
     return v(True, merged_why, action="remove", closed=closed)
 
 
@@ -798,10 +840,6 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
         if bash is None:
             log("no Git Bash: worktree.sh cannot run, so no worktree was removed")
             break
-        limit = removal_time()
-        if not limit:
-            log("no time left for one more removal: the next run goes on")
-            break
         # Read the machine again just before the removal. Another session may
         # have started work in this folder since the plan.
         wts = list_worktrees(facts.here) or []
@@ -815,6 +853,10 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
         if not again.remove:
             log(f"skip {v.name}: {again.why}")
             continue
+        limit = removal_time()  # after the second look, which can take minutes on a slow disk
+        if not limit:
+            log("no time left for one more removal: the next run goes on")
+            break
         ok, why = remove_worktree(v, facts, bash, limit)
         log(f"{'removed' if ok else 'FAILED '} {v.name}: {why}")
         if ok:

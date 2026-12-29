@@ -2427,11 +2427,14 @@ tell, it keeps the thing.
 | A test stack of another user of the machine | `test_a_stack_outside_the_home_of_this_user_is_never_listed` (`test_reaper.py`) |
 | A PR that closed with no merge | `test_the_jobs_keep_the_safe_flags` (`test_maint.py`) |
 
-- A worktree must have no activity for 24 hours, because a lane that works by
-  `cd` can show in no list (`test_a_timer_waits_a_day_for_a_tree_with_no_owner_file`).
+- A worktree must have no activity for 24 hours
+  (`test_a_timer_waits_a_day_for_a_tree_with_no_owner_file`).
+- A lane that works by `cd` shows in no cwd. So the sweep reads the transcript
+  of each session that did not end, and of its sub-agents. A tree that one of
+  them named in its own action stays (`test_a_timer_keeps_a_tree_that_a_live_session_works_in`).
 - An empty session list counts as not known
   (`test_a_timer_reads_an_empty_session_list_as_not_known`).
-- No removal starts in the last 30 minutes of the time limit
+- No removal of a worktree starts in the last 30 minutes of the time limit
   (`test_no_removal_starts_near_the_end_of_the_job`).
 - The sweep never starts in a merge freeze, or when a freeze starts before its
   time limit ends (`test_the_sweep_never_runs_in_a_freeze_or_into_one`).

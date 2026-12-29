@@ -171,9 +171,9 @@ def boot(job: str, dry: bool) -> int:
     os.utime(code)
     drop_old_code(sha)
     argv = [sys.executable, str(code / "scripts" / "home_server" / "maint.py"), "job", job, "--sha", sha]
-    before = runs()
     code_no = subprocess.run(argv + (["--dry"] if dry else []), stdin=subprocess.DEVNULL).returncode
-    if code_no and not any(r[2] == job for r in runs()[len(before):]):
+    began = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if code_no and not any(r[2] == job and r[1] >= began for r in runs()):
         # The copy stopped before its own line, such as an error at its import.
         record(start, job, mode, f"exit {code_no}: the runner of {sha[:12]} did not start the job", sha)
     return code_no
