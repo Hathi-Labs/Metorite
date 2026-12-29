@@ -2373,6 +2373,8 @@ def test_task_7141_a_lane_of_another_account_starts_fresh_from_its_note(keeper, 
     assert calls[0] == ["claude", "stop", "abcd1234"]
     assert calls[1][:4] == ["claude", "--bg", "-n", "lane-ci"]
     assert not {"--resume", "--fork-session"} & set(calls[1])
+    # A start with neither option can wait on a prompt that nobody sees.
+    assert calls[1][5:9] == ["--model", "sonnet", "--permission-mode", "auto"]
     assert calls[1][-1].endswith("You are lane-ci.") and "another Claude account" in calls[1][-1]
     assert "fresh start" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
 
@@ -2417,3 +2419,34 @@ def test_task_7141_with_no_start_note_nothing_starts_and_no_other_lane_wakes_aga
     assert [c[3] for c in calls if "--resume" in c] == ["s-a"]
     assert "no start note" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
     assert mod.run_pass(agents, now=NOW + 120) == []
+    mod.run_pass(agents, now=NOW + 4000)
+    notes = (home / "lanes" / "merge-queue.log").read_text(encoding="utf-8")
+    assert notes.count("lane-ci is down") == 1
+
+
+def test_task_7141_a_fresh_start_keeps_the_model_and_takes_the_note_of_box_sh(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    f = home / ".claude" / "projects" / "-p" / "s-ci.jsonl"
+    rows = [
+        {"type": "assistant", "message": {"model": m}} for m in ("claude-opus-5-6", "<synthetic>")
+    ]
+    f.write_text(
+        f.read_text(encoding="utf-8") + "\n" + "\n".join(map(json.dumps, rows)), encoding="utf-8"
+    )
+    os.utime(f, (NOW - 1200, NOW - 1200))
+    (home / "lanes" / "lane-ci.txt").write_text("From box.sh.", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert calls[0][5:7] == ["--model", "claude-opus-5-6"]
+    assert calls[0][-1].endswith("From box.sh.")
+
+
+def test_task_7141_an_unreadable_live_login_is_logged(keeper):
+    mod, home = keeper
+    (home / ".claude.json").write_text("{", encoding="utf-8")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    assert mod.of_another_account("s-ci") is False
+    assert "cannot be read" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")

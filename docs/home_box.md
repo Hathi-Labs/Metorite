@@ -199,8 +199,9 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 - **After an account change, a lane starts fresh** (task 7141). A session continues
   only under the account that started it. A resume and a fork both open on a
   dialog that nobody sees, and still exit 0. So the keeper reads the last
-  `session-owner` row and starts the lane from its start note. A lane with no
-  start note stays down, and `keeper.log` says so. Give each listed lane a note.
+  `session-owner` row and starts the lane from its start note, or from
+  `~/lanes/<lane>.txt`. It keeps the model and passes `--permission-mode auto`.
+  A lane with no note stays down, and one NOTE goes to `merge-queue.log`.
 - Each start and each resume of the keeper passes
   `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes

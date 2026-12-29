@@ -1212,21 +1212,55 @@ def session_owner(tail: str) -> tuple[str, str] | None:
     return None
 
 
+def session_model(tail: str) -> str | None:
+    """The model of the last real answer of a session. Pure."""
+    for line in reversed(tail.splitlines()):
+        if '"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        msg = rec.get("message") if isinstance(rec, dict) else None
+        model = msg.get("model") if isinstance(msg, dict) else None
+        # "<synthetic>" marks an error text that no model wrote.
+        if isinstance(model, str) and re.fullmatch(r"claude-[A-Za-z0-9.-]{1,60}", model):
+            return model
+    return None
+
+
+def fresh_note(lane: str) -> str | None:
+    """The note that starts a lane again: its start note, or the note that
+    ``box.sh start`` wrote to ``~/lanes/<lane>.txt``."""
+    if note := start_notes({lane}).get(lane):
+        return note
+    with contextlib.suppress(OSError):
+        return (LANES_DIR / f"{lane}.txt").read_text(encoding="utf-8").strip() or None
+    return None
+
+
+def _session_tail(sid: str) -> str:
+    path = next(iter((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl")), None)
+    try:
+        return read_tail(path, OWNER_TAIL_BYTES) if path else ""
+    except OSError:
+        return ""
+
+
 def of_another_account(sid: str) -> bool:
     """True when the session belongs to an account that is not live (task 7141).
 
     Claude Code 2.1.347 and later then opens a resume, and also a fork, on the
     dialog "This session belongs to another account", with exit 0. The note is
     never sent. An owner that nobody can read counts as the live one."""
+    owner = session_owner(_session_tail(sid))
+    if owner is None:
+        return False
     live = live_owner()
-    path = next(iter((HOME / ".claude" / "projects").glob(f"*/{sid}.jsonl")), None)
-    if live is None or path is None:
+    if live is None:
+        log(f"session {sid[:8]}: the live account cannot be read, so its owner is not checked")
         return False
-    try:
-        owner = session_owner(read_tail(path, OWNER_TAIL_BYTES))
-    except OSError:
-        return False
-    return owner is not None and owner != live
+    return owner != live
 
 
 def log(line: str) -> None:
@@ -1243,7 +1277,7 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
     A session of another account starts fresh from the start note of the lane
     (task 7141). No text of the old session goes to the live account."""
     other = of_another_account(sid)
-    fresh = start_notes({name}).get(name) if other else None
+    fresh = fresh_note(name) if other else None
     if other and not fresh:
         why = " the session belongs to another account, and the lane has no start note"
         return NO_START_NOTE, why
@@ -1264,7 +1298,14 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             if r.returncode:
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         if fresh:
-            rc, why = _start(name, FRESH_NOTE.format(sid=sid[:8], cwd=cwd or "unknown") + fresh)
+            # Both options, always: a start with neither can wait on a permission
+            # prompt that nobody sees (docs/home_box.md §3.3).
+            rc, why = _start(
+                name,
+                FRESH_NOTE.format(sid=sid[:8], cwd=cwd or "unknown") + fresh,
+                model=session_model(_session_tail(sid)) or "sonnet",
+                permission_mode=PERMISSION_MODE,
+            )
             return rc, f" fresh start, the old session belongs to another account{why}"
         r = subprocess.run(
             in_lane_slice(
@@ -1363,6 +1404,8 @@ def _orch_wake(
     if a:
         sid = a["sessionId"]
         rc, why = _wake(ORCH_LANE, sid, a, note=ORCH_NOTE)
+        if rc == NO_START_NOTE:
+            _no_note(ORCH_LANE, sid, state, now)
         log(f"wake {ORCH_LANE} session={sid[:8]} reason=orch-events ({why_new}) exit={rc}{why}")
     elif ORCH_LANE in notes:
         sid = ""
@@ -1467,6 +1510,20 @@ def _write_limits(
             log(f"limit-state: not written ({type(exc).__name__})")
 
 
+def _no_note(lane: str, sid: str, state: dict, now: float) -> None:
+    """Tell metorite-78 once for each session that a lane cannot start again."""
+    told = state.get("_no_note")
+    if not isinstance(told, dict):
+        told = state["_no_note"] = {}
+    if told.get(lane) == sid:
+        return
+    told[lane] = sid
+    write_note(
+        f"NOTE\tlane-keeper\t{_hhmm(now)} UTC: {lane} is down. Its session belongs to another "
+        f"Claude account, and it has no start note. Write ~/lanes/start/{lane}.txt.\n"
+    )
+
+
 def _wake_all(
     agents: list[dict],
     wakes: list[tuple[str, str, str]],
@@ -1497,6 +1554,7 @@ def _wake_all(
         elif rc == NO_START_NOTE:
             # A repeat cannot help, and it would wake every other lane again.
             state[name] = now
+            _no_note(name, sid, state, now)
         elif reason == "account change":
             failed_forced = True
     return failed_forced
