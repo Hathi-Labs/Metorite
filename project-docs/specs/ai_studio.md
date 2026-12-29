@@ -1057,7 +1057,7 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
-Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g, S2b and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3h, S2b and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
 
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
@@ -1075,6 +1075,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3f | 6864 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A restore names each role that reads a sensitive field again, before the press, in the answer and in the audit row. The version that comes back names each stored level | HIGH, who sees a sensitive field | S3d | `tests/unit/test_studio_data_restore_r8.py`: `test_r8_a_restore_says_who_reads_a_sensitive_field_again` (R8). The flip of the flag waits for this slice |
 | S3g | 6869 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A migration names a workflow whose start condition reads a field, a type or an option that goes | STANDARD | S3f | `tests/unit/test_studio_data_prepared_r8.py`: `test_r8_a_start_condition_that_no_record_can_meet_is_stale` (R8) |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
+| S3h | 6531 | TO BUILD. A published field takes a new label, an added option, and required to optional, with no migration. Dark behind `STUDIO_DATA_MIGRATE_ORGS` | HIGH, it changes a live table definition | S2b | `tests/unit/test_studio_field_edits_r8.py` (new, R8): each safe change lands with each record as it was, and each other change is refused as today |
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
 
 #### The flags
@@ -1314,6 +1315,38 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 - Two exports at one time make one job. A sixth unused backup replaces the oldest one.
 - A backup past its 30 days goes with the daily loop, and a delete of the app removes its backups.
 - The pages of the export give each record once, at most 500 records and 1 MB for a page.
+
+#### S3h: a safe change of a published field (task 6531)
+
+**Why.** A publish refuses each change of a published field. So a member cannot rename a label or add an option without a backup and a migration, although no record changes. The task comes from the architecture review of 2026-12-23.
+
+**What is on main already.** S3b, S3c and S2b carry each change that touches records: a new type, an option that goes, optional to required, a new `to`, and a field that goes. They back up first, name each record that does not fit, and restore. S3h adds no second path for these.
+
+**The safe changes.** The sync writes these three in place, and it rewrites no record:
+
+1. **The label**: a new one, a changed one or none.
+2. **The options of a select field**: each stored option stays, and the new list may add options and change the order.
+3. **Required to optional.**
+
+A field with one safe change and one other change is `field_changed`, and nothing of it lands. The task also names a longer maximum length. No field has one, because the store caps each text type for all apps. The `max` of a rating stays `field_changed`.
+
+**The rules:**
+
+1. **One reader, one writer.** `objects_store` holds one function that says if a change is safe. `_plan_fields`, `data_changes` and the writer call it. `set_field_options` (CRX-1a) uses the same writer. The writer takes the org lock and the lock of the object row, and it compares again with the stored field.
+2. **The writer keeps the rest.** It writes the label, the options and `required` over the stored spec. The type, `hot`, the stored level and each other part stay.
+3. **The caller asks for it.** `sync_objects`, `data_changes` and `_plan_sync` take `edits`, which is false by default. Only the publish path of a Studio app (`_land`, `_with_move` and `_replace_changes`) sends it. The sync of a system package (`packages_store._sync_system`) never does. An older release would refuse the longer options after a roll back of the code, and the CRM would then answer 503.
+4. **The flag is `STUDIO_DATA_MIGRATE_ORGS`.** Its reader is `flags.data_migrate_allowed`. S3h adds no flag. An option that was added goes away only through a migration, so the two belong together. With the flag off, each answer is the one of today.
+5. **An older installed version keeps its label.** The org and the groups can stay on an older version (S3d). `InstalledApp.project` takes the label of a field from the installed version, because that is the text that they agreed to. The options and `required` come from the store, because a record of now can hold a new option or no value.
+6. **A ledger takes a safe change.** An `append_only` table takes no shape change, but a safe change touches no record.
+7. **The way back.** A rollback to an older version writes no table, as today. The next publish of that draft changes the label back in place. An option that it lacks is `field_changed`, and the migration of S3b carries it.
+8. **The answers.** `sync.fields_edited` lists the object, the field and the parts that changed (`label`, `options`, `required`). It is absent when it is empty. The audit row names the same, and no value. `studio_publish` of the MCP and the publish tool of Mira pass it on. `data.edited` of the folder check lists the same before a replace, and the zip panel names each one.
+9. **The words of the page.** The note on a live field in Studio says which changes need a move of the data. It uses the new words only when the answer of the package says that the org may change fields.
+
+**Fences (R7):**
+
+- `tests/unit/test_studio_field_edits_r8.py` (new, R8). Each safe change lands, and the records, the history and the hot rows equal those of before. Each other change, alone or with a safe one, is `field_changed`. With the flag off, each safe change is refused as today. Org A changes no field of org B. An install of an older version keeps its label and accepts a record with a new option. A system package refuses a changed label. A stored level stays.
+- The same file proves the chain for a type change: backup, migrate, publish and restore, with the records equal at the end.
+- `tests/unit/test_mcp_edge_studio_publish.py`: the MCP gives the same list as the page.
 
 #### Out of scope
 
