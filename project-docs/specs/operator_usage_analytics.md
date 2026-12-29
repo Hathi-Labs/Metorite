@@ -4,9 +4,9 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. USG-1 and the Console half of
-USG-3 are built and dark. The cards of USG-3 are not. The board holds the state
-of each slice.
+approved the plan and the build on 2026-12-28. USG-1, the Console half of USG-3
+and the cards of USG-3 (task 7063) are built and dark. The board holds the
+state of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
 Console, and the Usage pages of the operator console.
@@ -550,6 +550,8 @@ entries stay. Metorite and Aroh use one code path.
 1. **Customer page, tab Usage.** USG-1: people who used AI, by day, and AI use
    by module, with all calls beside the people. USG-3: active people for a day,
    a week and a month, modules, minutes, acts. USG-4: departments, roles, people.
+   "Real use" stands over "AI use". A day with no report is a gap in the
+   chart, and never a 0. A figure says how many of its days are not measured.
 2. **Person drawer (USG-4).** Modules, days, minutes, last seen.
 3. **Customers, tab Usage (USG-5).** One row for each customer in the scope.
 4. **Alerts (USG-5).** The words go in the Alert column that exists

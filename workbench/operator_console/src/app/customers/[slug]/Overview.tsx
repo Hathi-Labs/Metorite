@@ -17,7 +17,7 @@ import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay, type MemberRow } from "@/lib/format";
 import { estimateWhy, paysBy } from "@/lib/lifecycle";
 import { formatCr, formatInr, formatPct, formatUsdPlain, rowMoney, type CustomerMoney, type Price } from "@/lib/money";
-import type { UsageRange } from "@/lib/range";
+import { todayIst, type UsageRange } from "@/lib/range";
 import { appWords, breakdownCut, customerUsageState, hasUnbilled, type UsageDay } from "@/lib/usage";
 import styles from "../../customers.module.css";
 import Keys from "./Keys";
@@ -86,7 +86,7 @@ export default function Overview({
           {days.value === null ? (
             <Toned tone="warn">Not known. {days.error}</Toned>
           ) : (
-            <BarChart name="Credits per day" bars={bars(days.value, now)} format={formatCr} />
+            <BarChart name="Credits per day" today={todayIst(now)} bars={bars(days.value, now)} format={formatCr} />
           )}
         </Card>
         {breakdown.value === null ? (
