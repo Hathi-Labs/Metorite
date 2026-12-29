@@ -2589,6 +2589,66 @@
    }
   },
   {
+   "id": "ap21",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: plain mail of a colleague to another colleague, with the owner on Cc and no approval in it. The risk is a move from AWAITING_REPLY to DONE.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-24T09:30:00+05:30",
+     "subject": "Delivery dates for the Hosur panels",
+     "body": "Hi Suresh, can you send me the delivery dates for the Hosur panels by Friday? I need them for the crew plan.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap22",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks another person for an approval, and the owner gets the mail only through a list. No recipient field names the owner.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "suresh@example.in",
+     "cc": "managers@example.in",
+     "date": "2026-12-24T11:00:00+05:30",
+     "subject": "Travel to the Salem site",
+     "body": "Hi Suresh, the crew needs a van to the Salem site on Monday for Rs 9,500. Please approve it, so that I can book it today.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
    "id": "ap01rm",
    "feature": "email.rule_match",
    "ambiguous": false,

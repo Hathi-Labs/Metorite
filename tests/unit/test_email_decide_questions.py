@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -1807,18 +1808,27 @@ OWNER_LAST = ("owner_last_sent", "owner_last_second_mailbox", "owner_reply_pendi
 MARK_09 = {"type": "boolean", "probability": 0.9}
 
 
-def _row_db(rows: list[dict[str, Any]]) -> AsyncMock:
-    """The thread rows, and the name of the owner. Each other read of the
-    status path is a fake of :func:`_rows_env`."""
+def _row_db(given: dict[str, Any]) -> AsyncMock:
+    """The thread rows, the extra domains of the organisation, the mailbox and
+    the name of the owner. Each other read of the status path is a fake of
+    :func:`_rows_env`."""
     from datetime import datetime
 
     stored = [SimpleNamespace(**{**r, "received_at": datetime.fromisoformat(r["received_at"])})
-              for r in rows]
+              for r in given["rows"]]
+    box = SimpleNamespace(email_address=given["user_email"], provider="microsoft",
+                          credentials_encrypted="x")
+    domains = SimpleNamespace(org_domains=given.get("org_domains"))
 
     async def execute(statement, params=None):
-        if "FROM email_messages" in str(statement):
+        sql = str(statement)
+        if "FROM email_messages" in sql:
             return MagicMock(fetchall=MagicMock(return_value=stored))
-        assert str(statement) == apr._OWNER_NAME_SQL
+        if "SELECT org_domains" in sql:
+            return MagicMock(fetchone=MagicMock(return_value=domains))
+        if "SELECT email_address, provider" in sql:
+            return MagicMock(fetchone=MagicMock(return_value=box))
+        assert sql == apr._OWNER_NAME_SQL
         return MagicMock(scalar=MagicMock(return_value=OWNER_NAME))
 
     db = AsyncMock()
@@ -1833,7 +1843,7 @@ def _rows_env(monkeypatch, given: dict[str, Any], *, flag: str, mode: str = "on"
     own = frozenset(given["self_addresses"])
     for name, value in {
         "_attachment_summaries": {}, "_thread_is_self_only": False,
-        "_status_corrections_block": "", "resolve_org_domains": frozenset(),
+        "_status_corrections_block": "", "resolve_self_addresses": own,
         "_load_assistant_about": (given["about"], ""),
         "resolve_self": SimpleNamespace(address=given["user_email"], self_addresses=own),
     }.items():
@@ -1848,7 +1858,7 @@ async def _read_rows(given: dict[str, Any]) -> Any:
     """The read step, as ``read_job_status`` and ``_mark_thread_replied`` run it."""
     pending = given["pending_reply"]
     return await rz.read_thread_status(
-        _row_db(given["rows"]), ACC, "t1", trigger="inbound", about=given["about"],
+        _row_db(given), ACC, "t1", trigger="inbound", about=given["about"],
         acc_email=given["user_email"], self_addresses=frozenset(given["self_addresses"]),
         pending_reply=tuple(pending) if pending else None)
 
@@ -1928,6 +1938,64 @@ async def test_flag_on_and_a_colleague_last_asks_the_mark(monkeypatch, tenant) -
     assert "is not from the owner's side" not in mark
 
 
+@pytest.mark.parametrize("body", [None, "", "I will check it today."])
+async def test_the_owners_sent_reply_never_reads_as_a_colleague(
+    monkeypatch, tenant, body,
+) -> None:
+    """§26.7 APR-6 item 3, the real ``_mark_thread_replied``. The owner just
+    sent a reply, and it is not in the store. A mail with only HTML or only
+    a file has no text, so no pending reply exists. The colleague's ask is
+    then the newest stored mail, and the request must still be the one of
+    main: no mark, no recipient. The write holds the mark NULL."""
+    given = FROM_ROWS["colleague_last"]["input"]
+    fake = _rows_env(monkeypatch, given, flag=ORG)
+
+    @asynccontextmanager
+    async def session():
+        yield _row_db(given)
+
+    upsert = AsyncMock(return_value=True)
+    for name, value in {"_tenant_session": session, "_upsert_thread_status": upsert,
+                        "status_stamp": AsyncMock(return_value=None)}.items():
+        monkeypatch.setattr(rz, name, value)
+    contexts: list[Any] = []
+    real = rz.build_thread_context
+
+    async def build(*a, **kw):
+        contexts.append(await real(*a, **kw))
+        return contexts[-1]
+
+    monkeypatch.setattr(rz, "build_thread_context", build)
+    await rz._mark_thread_replied(ACC, "t1", body, "Re: x", labels=False)
+    (payload,) = fake.payloads
+    assert contexts[0].colleague_last is False
+    assert set(payload["questions"]) == {"status"}
+    if not body:
+        assert _bytes({k: payload[k] for k in ("state", "questions")}) == _bytes(
+            FROM_ROWS["colleague_last"]["off"])
+    assert upsert.await_args.args[3] == "AWAITING"
+    assert upsert.await_args.kwargs["approval"] is None
+
+
+@pytest.mark.parametrize("domains", [["Partner-Group.example"], None])
+async def test_a_colleague_on_an_extra_domain_asks_the_mark(monkeypatch, tenant, domains) -> None:
+    """A colleague can write from another domain of the organisation
+    (``email_assistant_settings.org_domains``, read by the real
+    ``resolve_org_domains``). The control is the same mail with no such
+    domain: its sender is the other party."""
+    given = json.loads(json.dumps(FROM_ROWS["colleague_last"]["input"]))
+    given["org_domains"] = domains
+    given["rows"][-1]["from_address"]["email"] = "rohit@partner-group.example"
+    read, verdict, sent = await _ask_rows(monkeypatch, given, flag=ORG)
+    newest = sent["state"]["thread"][-1]
+    assert set(sent["questions"]) == {"status", "approval"} and verdict.approval is True
+    assert newest["cc"] == "accounts@example.in"
+    assert read.ctx.colleague_last is bool(domains)
+    assert newest["side"] == ("owner_organisation" if domains else "other_party")
+    clause = rz._COLLEAGUE_STATUS_CLAUSE in sent["questions"]["status"]["instructions"]
+    assert clause is bool(domains)
+
+
 @pytest.mark.parametrize(("mode", "flag"), [("shadow", ORG), ("on", ""), ("on", ACC)])
 async def test_colleague_recipients_need_the_flag_and_mode_on(
     monkeypatch, tenant, mode, flag,
@@ -1949,7 +2017,7 @@ async def test_the_two_readers_send_the_same_request(monkeypatch, tenant, case, 
     _read, verdict, sent = await _ask_rows(monkeypatch, given, flag=flag)
     fake = _rows_env(monkeypatch, given, flag=flag)
     other = await rz._determine_status_of(
-        _row_db(given["rows"]), ACC, SimpleNamespace(thread_id="t1", id="m9"))
+        _row_db(given), ACC, SimpleNamespace(thread_id="t1", id="m9"))
     (payload,) = fake.payloads
     assert _bytes({k: payload[k] for k in ("state", "questions")}) == _bytes(sent)
     assert other == verdict
@@ -2045,28 +2113,52 @@ def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -
     cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
     colleague = [c for c in cases if str(c.get("apr_kind", "")).startswith("internal")
                  and c["feature"] == "email.thread_status"]
-    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 4 + [True] * 4
+    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 6 + [True] * 4
 
-    def answers(wrong: str = "") -> dict[str, Any]:
+    def answers(wrong: str = "", *, off: bool = False, status: dict | None = None) -> dict:
+        """A perfect run. *wrong* gets the wrong mark, and *status* names
+        another status for some cases. With *off*, no answer holds a mark."""
         out = {}
         for cid, case in _eval_cases().items():
             label = case["labels"]
-            got = {"status": {"choice": label["status"], "probabilities": {label["status"]: 0.9}}}
-            if case["thread"][-1]["side"] != "owner":
+            choice = (status or {}).get(cid, label["status"])
+            got = {"status": {"choice": choice, "probabilities": {choice: 0.9}}}
+            if not off and case["thread"][-1]["side"] != "owner":
                 mark = label.get("approval", False) is not (cid == wrong)
                 got["approval"] = {"type": "boolean", "probability": 0.9 if mark else 0.1}
             out[cid] = {"case_id": cid, "status": 200, "response": {"answers": got}}
         return out
 
-    text = score.approval_report(cases, {}, answers())
+    off = answers(off=True)
+    text = score.approval_report(cases, off, answers())
     assert "mark right on the new cases   12/12" in text
     assert "colleague asks: mark right   4/4" in text
-    assert "colleague mail with no ask: mark right   4/4" in text
-    no_ask = next(c["id"] for c in colleague if not c["labels"]["approval"])
-    text = score.approval_report(cases, {}, answers(no_ask))
-    assert "mark right on the new cases   12/12" in text
-    assert f"colleague mail with no ask: mark right   3/4   a false mark: {no_ask}" in text
+    assert "colleague mail with no ask: mark right   6/6" in text
+    assert "status right with the flag off 11/11, on 11/11" in text
+    assert "APR-6 pass bar (§26.7 APR-6 item 11): MET" in text
+
+    def not_met(run: dict, *lines: str, before: dict = off) -> None:
+        got = score.approval_report(cases, before, run)
+        assert "APR-6 pass bar (§26.7 APR-6 item 11): NOT MET" in got
+        for line in lines:
+            assert line in got
+
+    # Each part of the bar can fail on its own. A false mark on a labelled
+    # case, and on th09, which has no approval label.
+    not_met(answers("ap15"), "mark right on the new cases   12/12",
+            "colleague mail with no ask: mark right   5/6   a false mark: ap15",
+            "    a mark on a case with no ask: ap15")
+    not_met(answers("th09"), "    a mark on a case with no ask: th09",
+            "a mark on an old status case (no approval label): th09")
+    not_met(answers("ap13"), "    an ask with no REPLY or no mark: ap13")
+    # Plain colleague mail that the flag moves from AWAITING_REPLY to DONE.
+    not_met(answers(status={"ap21": "DONE"}),
+            "    right with the flag off, wrong with it on: ap21",
+            "    another status with the flag on: ap21 AWAITING_REPLY->DONE")
+    # An old case with the other party last.
+    not_met(answers(status={"th01": "DONE"}), "(item 9 needs on >= off: NO)")
     # A colleague-last answer with no mark is unreadable, as in the product.
     broken = answers()
-    del broken[no_ask]["response"]["answers"]["approval"]
-    assert f"error {no_ask}: unreadable" in score.approval_report(cases, {}, broken)
+    del broken["ap15"]["response"]["answers"]["approval"]
+    not_met(broken, "error ap15: unreadable", "    no readable answer: ap15")
+    not_met(answers(), "    no readable answer: th09, ap13", before={})
