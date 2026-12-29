@@ -22,7 +22,7 @@
 
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
-**FILES-5a is built on branch `wa-files-5` (2026-12-28, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 867. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`. FILES-5b is not built.
+**FILES-5a is built on branch `wa-files-5` (2026-12-28, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`. FILES-5b is not built.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 

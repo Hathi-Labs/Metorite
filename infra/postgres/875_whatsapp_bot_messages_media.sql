@@ -1,5 +1,5 @@
 -- ============================================================================
--- 867_whatsapp_bot_messages_media.sql: the photo or the document of one message
+-- 875_whatsapp_bot_messages_media.sql: the photo or the document of one message
 -- to the WhatsApp bot (FILES-5a, Metorite task 6803).
 --
 -- What: `whatsapp_bot_messages.media`, nullable JSONB, with no default. NULL
