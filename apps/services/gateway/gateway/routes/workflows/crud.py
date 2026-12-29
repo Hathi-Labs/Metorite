@@ -48,9 +48,11 @@ from gateway.routes.workflows.core import (
     studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import (
+    pin_problem,
     retired_agent_nodes,
     studio_write_prints,
     validate_graph,
+    without_pins,
 )
 
 # `__init__` imports publish before crud, so this import keeps the order in
@@ -116,9 +118,11 @@ async def list_workflows(
                     """SELECT w.*,
                       (SELECT status FROM workflow_runs r
                         WHERE r.workflow_id = w.id AND r.run_mode IS NULL
+                          AND r.status <> 'queued'
                         ORDER BY r.started_at DESC LIMIT 1) AS last_run_status,
                       (SELECT started_at FROM workflow_runs r
                         WHERE r.workflow_id = w.id AND r.run_mode IS NULL
+                          AND r.status <> 'queued'
                         ORDER BY r.started_at DESC LIMIT 1) AS last_run_at,
                       (SELECT count(*) FROM workflow_triggers t
                         WHERE t.workflow_id = w.id AND t.enabled) AS trigger_count
@@ -177,6 +181,7 @@ async def duplicate_workflow(
     enabled — safe to copy verbatim because triggers only fire for PUBLISHED
     workflows, and the copy starts as a draft with no versions). The webhook
     hook token is always regenerated: it is a credential, never cloned.
+    The sample data of a step stays with the source (FO-61b).
 
     BRAIN-5f: a trigger with a condition goes to another owner only when that
     owner may store it. Else the copy has no such trigger.
@@ -200,7 +205,7 @@ async def duplicate_workflow(
                     "description": row.description or "",
                     "owner": _uid(user),
                     "token": new_hook_token(),
-                    "graph": json.dumps(parse_jsonb(row.graph, {}), default=str),
+                    "graph": json.dumps(without_pins(parse_jsonb(row.graph, {})), default=str),
                     "variables": json.dumps(parse_jsonb(row.variables, {}), default=str),
                 },
             )
@@ -299,6 +304,7 @@ async def update_workflow(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     if body.graph is not None:
+        refuse_bad_pins(body.graph)
         encoded = json.dumps(body.graph, default=str)
         if len(encoded.encode()) > MAX_GRAPH_BYTES:
             raise HTTPException(status_code=413, detail="Graph too large")
@@ -452,6 +458,13 @@ async def validate_workflow(
         record_values=studio_write_on(getattr(row, "organization_id", None)),
     )
     return {"ok": not issues, "issues": [i.as_dict() for i in issues]}
+
+
+def refuse_bad_pins(graph: Any) -> None:
+    """422 in plain words when the sample data of a step cannot be saved (FO-61b)."""
+    problem = pin_problem(graph)
+    if problem is not None:
+        raise HTTPException(status_code=422, detail=problem)
 
 
 def refuse_retired_agents(graph: Any) -> None:

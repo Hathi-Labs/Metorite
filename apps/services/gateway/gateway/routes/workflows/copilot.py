@@ -56,7 +56,9 @@ from gateway.routes.workflows.engine.graph import (
     RETIRED_AGENT_MESSAGE,
     GraphIssue,
     is_retired_agent,
+    keep_pins,
     validate_graph,
+    without_pins,
 )
 from gateway.routes.workflows.engine.modules import validate_module_code
 from gateway.routes.workflows.modules import _extract_json
@@ -169,6 +171,10 @@ async def _call_copilot(messages: list[dict[str, str]]) -> dict[str, Any]:
         )
     except Exception as exc:
         _log.warning("workflows.copilot_failed", error=str(exc)[:200])
+        from acb_llm.run_errors import OUT_OF_CREDITS, credits_refused
+
+        if credits_refused(exc):
+            raise HTTPException(status_code=402, detail=OUT_OF_CREDITS) from exc
         raise HTTPException(status_code=502, detail="Copilot is unavailable") from exc
     try:
         content = resp.choices[0].message.content or ""
@@ -332,7 +338,9 @@ async def workflow_copilot(
 ) -> dict[str, Any]:
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
-        graph = parse_jsonb(row.graph, {"nodes": [], "edges": []})
+        stored = parse_jsonb(row.graph, {"nodes": [], "edges": []})
+        # FO-61b: the model never reads the sample data of a step.
+        graph = without_pins(stored)
         context = await _capability_context(body.message, db)
         offer = await record_offer.load(db, row, user, body.message, graph, body.history)  # BRAIN-5e
 
@@ -409,7 +417,10 @@ async def workflow_copilot(
     record_offer.settle(offer, result, graph)
     return {
         "reply": str(result.get("reply") or ""),
-        "graph": result.get("graph") if isinstance(result.get("graph"), dict) else None,
+        # The answer replaces the whole draft, so the sample data goes back here,
+        # after the last prompt.
+        "graph": (keep_pins(result["graph"], stored)
+                  if isinstance(result.get("graph"), dict) else None),
         "created_modules": [{"id": mid, "name": name} for name, mid in sorted(created.items())],
         "issues": result.get("_issues", []),
         "problems": result.get("_problems", []),

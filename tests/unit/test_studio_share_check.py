@@ -321,12 +321,14 @@ _ED = "+editor"
 
 @pytest.mark.parametrize("on, role, core, verbs, want", [
     (False, _ED, False, ["create"], {}),
-    (True, "ghost", False, ["create"], ([], False, False, set())),
-    (True, _ED, False, ["create"], ([_ED], True, False, {_ED})),
-    (True, _ED, False, ["list", "update"], ([_ED], True, False, {_ED})),
-    (True, _ED, True, ["create", "delete"], ([_ED], False, False, {_ED})),
-    (True, _ED, False, ["list", "get", "delete"], ([_ED], False, True, {_ED})),
-    (True, _ED, False, ["update", "delete"], ([_ED], True, True, {_ED}))])
+    (True, "ghost", False, ["create"], ([], False, False, set(), False)),
+    (True, _ED, False, ["create"], ([_ED], True, False, {_ED}, False)),
+    (True, _ED, False, ["list", "update"], ([_ED], True, False, {_ED}, False)),
+    (True, _ED, True, ["create", "delete"], ([_ED], False, False, {_ED}, True)),
+    # SHARE-3a-2b: a person with no role reads it too, so the card does not ask for a role.
+    (True, "ghost", True, ["create"], ([], False, False, set(), True)),
+    (True, _ED, False, ["list", "get", "delete"], ([_ED], False, True, {_ED}, False)),
+    (True, _ED, False, ["update", "delete"], ([_ED], True, True, {_ED}, False))])
 def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
     monkeypatch: pytest.MonkeyPatch, on: bool, role: str, core: bool, verbs: list[str], want: Any,
 ) -> None:

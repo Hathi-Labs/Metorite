@@ -19,10 +19,14 @@
  * - One act runs at a time, so a second press sends nothing.
  * - After each act the flow reads the audience again, and `acts` goes up, so the other tab reads the roles again.
  *
+ * A share with a team or with everyone is a step of this flow too, so one act runs at a time. `appPlace.ts` holds it.
+ *
  * Fence: `appShare.test.ts`. The words are in `appShareModel.ts`.
  */
 import { type Answer, REFUSED_SHARE_WORDS, SIGNED_OUT_WORDS, ask, readAudience } from "./appAccess";
 import { type Audience, PUBLISH_THEN_SHARE } from "./appAccessModel";
+import { type PlaceStep, createPlaceFlow } from "./appPlace";
+import type { Place, PlaceAct } from "./appPlaceModel";
 import {
   type Act, type Card, type CardPerson,
   ASK_FAILED_WORDS, CANNOT_ASK_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NOTHING_SENT_WORDS,
@@ -84,6 +88,8 @@ export type Step =
   | { kind: "again"; act: Act; who: Who; words: string; settle: boolean }
   /** The server refuses the act. `offer` is the one thing that helps. */
   | { kind: "refused"; act: Act; who: Who; words: string; offer: "keep" | "restore" | "approval" | null; version: number | null }
+  /** A team, or everyone in the company (SHARE-3a-2b). */
+  | PlaceStep
   /** No act works any more in this window. */
   | { kind: "stopped"; words: string };
 
@@ -118,6 +124,8 @@ export interface ShareFlow {
   read: (after?: string | null) => Promise<void>;
   /** The first press: read what the act does, and show the card. */
   start: (act: Act, who: Who) => Promise<void>;
+  /** The first press for a team or for everyone. */
+  place: (act: PlaceAct, to: Place) => Promise<void>;
   /** The second press: send the act of the card. */
   press: () => Promise<void>;
   /** Read again after a lost answer or a failed check. */
@@ -253,6 +261,25 @@ export function createShareFlow(
     if (alive) await read();
   }
 
+  const placed = createPlaceFlow(pkg, {
+    fetchImpl,
+    audience: () => (view.found?.kind === "ok" ? view.found.data : null),
+    async reread() {
+      await read();
+      return view.found?.kind === "ok" && !view.old ? view.found.data : null;
+    },
+    step: () => (view.step.kind === "place" ? view.step : null),
+    show: (step, busy) => set({ step, busy, notice: null, problem: null }),
+    stop: (words) => set({ busy: false, step: { kind: "stopped", words } }),
+    // The list reads first, and the card stays busy. Else the row of a place that went shows again with a Remove
+    // that works, and the roles of that place read once more and find nothing.
+    async done(words) {
+      set({ busy: true, problem: null });
+      if (alive) await read();
+      set({ busy: false, step: PICK, notice: words, acts: view.acts + 1 });
+    },
+  });
+
   /** Read what the act does now, and show it. `lead` says why a card shows again. */
   async function check(act: Act, who: Who, lead: string | null): Promise<void> {
     const mine = ++job;
@@ -308,21 +335,39 @@ export function createShareFlow(
     set({ busy: false, step: await refuse(got, "unshare", who) });
   }
 
+  /** Ask for the approval of the version that a team waits for. */
+  async function askForPlace(step: PlaceStep, version: number): Promise<void> {
+    const got = await askApproval(pkg, version, fetchImpl);
+    if (got.kind === "lost") return set({ busy: false, problem: ASK_FAILED_WORDS });
+    // Somebody approved it while the words were on the screen.
+    if (got.kind === "changed" && got.review === "approved") return placed.open(step.act, step.to);
+    if (got.kind === "refused" || got.kind === "signedOut") return set({ busy: false, step: { kind: "stopped", words: got.kind === "refused" ? REFUSED_SHARE_WORDS : SIGNED_OUT_WORDS } });
+    if (got.kind === "off" || got.kind === "gone") return set({ busy: false, step: { kind: "stopped", words: NOT_THERE_WORDS } });
+    const words = got.kind === "ok" ? askedWords(version) : got.kind === "changed" && got.review === "rejected" ? approvalWords(version, "rejected") : CANNOT_ASK_WORDS;
+    set({ busy: false, step: { ...step, words, offer: null } });
+  }
+
   return {
     view: () => view,
-    dispose: () => { alive = false; },
+    dispose: () => { alive = false; placed.leave(); },
     read: (after) => read(after === undefined ? want : after),
     async start(act, who) {
       if (view.busy || view.step.kind !== "pick") return;
       await check(act, who, null);
     },
+    async place(act, to) {
+      if (view.busy || view.step.kind !== "pick") return;
+      await placed.open(act, to);
+    },
     async press() {
       const { step } = view;
+      if (!view.busy && step.kind === "place") return placed.press();
       if (view.busy || step.kind !== "card" || !step.card.person || sharedAlready(step.card)) return;
       await (step.act === "share" ? share : unshare)(step.who, step.card, step.card.person);
     },
     async again() {
       const { step } = view;
+      if (!view.busy && step.kind === "place") return placed.again();
       if (view.busy || step.kind !== "again") return;
       if (!step.settle) return check(step.act, step.who, null);
       set({ busy: true });
@@ -333,6 +378,7 @@ export function createShareFlow(
       const { step } = view;
       set({ busy: true, problem: null, notice: null });
       if (offer === "approval") {
+        if (step.kind === "place" && step.version !== null) return askForPlace(step, step.version);
         if (step.kind !== "refused" || step.version === null) return set({ busy: false });
         const { version, act, who } = step;
         const got = await askApproval(pkg, version, fetchImpl);
@@ -355,6 +401,7 @@ export function createShareFlow(
     cancel() {
       if (view.busy) return;
       job += 1;
+      placed.leave();
       set({ step: PICK, notice: null, problem: null });
     },
   };

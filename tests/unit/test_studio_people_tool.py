@@ -209,6 +209,15 @@ async def test_each_line_of_a_card_is_a_row(gw, card) -> None:
         "the share, gets it by your share. Gets no role, and cannot add, edit or delete records."]
 
 
+async def test_a_card_of_an_app_that_no_role_changes_says_so(gw, card) -> None:
+    """SHARE-3a-2b. Mutation: ``_ppl_rights`` without ``core`` -> the card speaks of the role -> red."""
+    gw.people = [_person("Ana", roles=[EDITOR], core=True), _person("Ben", core=False)]
+    await st.studio_app_people(PID, "share", ["a", "b"])
+    ana, ben = (x for x in card.shown[0]["context"].splitlines() if x.startswith("Person "))
+    assert "Gets the role app editor, but only you can change records in this app, because it reads" in ana
+    assert "only you can change records" not in ben
+
+
 async def test_people_that_do_not_fit_get_no_card(gw, card) -> None:
     gw.people = [_person("N" * 80, email=f"{'e' * 240}{n}@acme.test",
                          roles=[f"role_{r}" for r in range(8)]) for n in range(10)]

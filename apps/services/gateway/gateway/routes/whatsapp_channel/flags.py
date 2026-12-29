@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.1 and §7.
 
-This module is the ONE reader of the nine settings below. The webhook branch
+This module is the ONE reader of the ten settings below. The webhook branch
 of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
 
 * ``WHATSAPP_ASSISTANT_ENABLED`` — the kill switch, default OFF.
@@ -33,6 +33,9 @@ of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
   owner's.
 * ``WHATSAPP_GROUP_READBACK_ORGS`` — the orgs where a team group reads back
   its own messages (FO-74, ``front_office_apps.md`` §2.7, D250). Comma list,
+  empty allows none, ``*`` allows every org. The flip is the owner's.
+* ``WHATSAPP_BOT_FILES_ORGS`` — the orgs where Mira reads a photo or a document
+  that a member sends to the bot number (FILES-5a, spec §20.2). Comma list,
   empty allows none, ``*`` allows every org. The flip is the owner's.
 
 The organization always comes from the caller, who takes it from
@@ -99,6 +102,21 @@ def forward_guard_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     orgs = _parse_orgs(str(get_settings().whatsapp_forward_guard_orgs or ""))
+    return "*" in orgs or str(organization_id).strip().lower() in orgs
+
+
+def files_enabled(organization_id: str | None) -> bool:
+    """True when Mira reads a file that a member of the org sends (FILES-5a).
+
+    ``WHATSAPP_BOT_FILES_ORGS``, default empty. The org needs the channel
+    (:func:`org_allowed`) and the profile (:func:`native_ui_enabled`) too,
+    because the profile is what gives the run its tools. It reads the settings
+    on each call, so a SIGHUP reload applies a change. The org comes from the
+    link row.
+    """
+    if not native_ui_enabled() or not org_allowed(organization_id):
+        return False
+    orgs = _parse_orgs(str(get_settings().whatsapp_bot_files_orgs or ""))
     return "*" in orgs or str(organization_id).strip().lower() in orgs
 
 

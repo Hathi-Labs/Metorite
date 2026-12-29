@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus
 
 from tally_bridge.brand import product_name
+from tally_bridge.settings import link_host
 
 NOT_KNOWN = "not known"
 NOT_REACHED = "not reached"
@@ -195,13 +196,15 @@ def build_diagnostics(
     log_lines: Iterable[str] = (),
     company_names: Iterable[str] = (),
     link_note: str | None = None,
+    link_url: str = "",
 ) -> str:
     """The block. A value of None prints ``not known``.
 
     *tally_release* is the release text, ``not reached`` or None.
     *link_mode* is the mode word only. *link_note* is a fixed text for the
     link line when the caller cannot know the mode. *proxy_set* says only whether a proxy
-    setting exists. *clock_offset* is a text such as ``+2 s``, or None."""
+    setting exists. *clock_offset* is a text such as ``+2 s``, or None. Of
+    *link_url* the block prints the host only."""
     names = list(company_names)
     lines = [redact_line(line, names) for line in log_lines if str(line).strip()]
     mode = link_mode if link_mode in LINK_MODES else None
@@ -211,6 +214,7 @@ def build_diagnostics(
         f"Connector version: {_field(version)}",
         f"TallyPrime release: {_field(tally_release)}",
         f"Link state: {_field(link_note) if link_note and not mode else _field(mode)}",
+        f"Link host: {_field(link_host(link_url))}",
         f"Last poll or call: {last_call.isoformat(timespec='seconds') if last_call else NOT_KNOWN}",
         f"Proxy setting on this machine: {proxy}",
         f"Clock offset against {product_name()}: {_field(clock_offset)}",
