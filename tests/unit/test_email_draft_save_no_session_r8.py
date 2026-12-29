@@ -330,6 +330,29 @@ async def test_r8_a_store_that_stops_after_the_move_leaves_no_part_of_the_row(w)
     assert [tuple(r) for r in _drafts(w)] == before
 
 
+async def test_r8_a_copy_that_the_sync_commits_late_does_not_fail_the_save(w) -> None:
+    """The sync commits the new id between the drop of its copy and the move.
+    The move meets the unique key, and the second run drops the copy."""
+    w.sender.kind = "gmail"
+    real, runs = drafting._move_local_draft, []
+
+    async def _late(db: Any, aid: str, local: str, pmid: str) -> None:
+        runs.append(pmid)
+        if len(runs) > 1:
+            return await real(db, aid, local, pmid)
+        copy = h.mail(w.p, w.org, w.aid, folder="drafts")
+        h.seed(w.p, "UPDATE email_messages SET provider_message_id = :p "
+               "WHERE id = CAST(:d AS uuid)", p=pmid, d=copy)
+        await db.execute(text(drafting._MOVE_LOCAL_DRAFT_SQL),
+                         {"aid": aid, "id": local, "pmid": pmid})
+
+    w.patch.setattr(drafting, "_move_local_draft", _late)
+    assert (await w.save(draft_id=w.draft, body="New."))["id"] == w.draft
+    [row] = _drafts(w)
+    assert (str(row.id), row.provider_message_id, row.body_text) == (w.draft, runs[0], "New.")
+    assert len(runs) == 2 and len(w.sender.writes) == 1
+
+
 @pytest.mark.parametrize("name", ["new", "gmail-update", "outlook-update"])
 async def test_r8_a_store_that_committed_and_then_lost_its_answer(w, name) -> None:
     """The connection drops at the commit, so the block runs again. One row
@@ -369,7 +392,7 @@ async def test_r8_two_saves_of_one_draft_run_in_turn(w, kind) -> None:
     """The provider fails two writes at one time. The row holds the second
     text, and the second save names the id that the first one gave."""
     w.sender.kind = kind
-    got = await _two(w, {"draft_id": w.draft}, {"draft_id": w.draft.upper()})
+    got = await _two(w, {"draft_id": w.draft}, {"draft_id": w.draft.upper().replace("-", "")})
     assert [g["id"] for g in got] == [w.draft, w.draft]
     writes = [c for c in w.sender.writes if c["call"] != "trash"]
     assert [c["body_text"] for c in writes] == ["First.", "Second."]

@@ -849,7 +849,6 @@ async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     db.draft = _draft_row(body, kind)
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
-    put_saver(monkeypatch)
     monkeypatch.setattr(drafting, "_assert_account_owner", _owner)
     await drafting.send_draft_endpoint(drafting.DraftSendRequest(
         account_id=_ACC, draft_id=_DRAFT, expect=expect), BackgroundTasks(), user=_ME)
@@ -1016,7 +1015,6 @@ async def _seal(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str) -> str:
     db.draft = _draft_row(body)
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
-    put_saver(monkeypatch)
     monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
     monkeypatch.setattr(account_ref, "resolve_account_filter", _account)
     out = await drafting.draft_seal(account_id=_ACC, draft_id=_DRAFT, user=_ME)

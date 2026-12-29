@@ -3781,13 +3781,14 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 - The move of the id, the row and the read of the answer are in that ONE block.
 - When the block loses the database, it runs one more time in a new session. Its writes key on the row id and on `(account_id, provider_message_id)`, so a second run changes nothing.
+- The sync can commit its copy of the new id after the store dropped that copy. The unique key then refuses the move. The block runs one more time for this too.
 - When it fails again, the save answers the database error. The log names the class only.
 - No code calls the provider again, and no mail goes out.
 - For Gmail and Outlook, the next sync stores the draft. An IMAP draft stays on the mail server only, because the IMAP sync reads INBOX only.
-- A member who saves a NEW draft again after that error can get a second draft at the provider, as before.
+- A member who saves a NEW draft again after that error can get a second draft at the provider. Before, a full pool refused the save ahead of the provider call. Now the store takes its own connection after that call, so this error can come after the write.
 - When the access of the member ends during the provider call, the row is stored, because the write happened. When the mailbox goes away, no row stays.
 
-**What changed in the order.** A 404 of the draft and a 422 of its text or its files now come before the sign-in. So they win over a 401. A failed save now stores a rotated token.
+**What changed in the order.** A 404 of the draft and a 422 of its text or its files now come before the sign-in. So they win over a 401. A 404 of the draft also comes before a 422 of its files. A failed save now stores a rotated token.
 
 **Slice 4b accepts when.** The tests are in `tests/unit/test_email_draft_save_no_session_r8.py`.
 
@@ -3796,7 +3797,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 3. R8: a Gmail update keeps the row id and holds the new provider id. When the sync stored the new id first, one row stays.
 4. R8: the first store loses the database. The answer is good, with one provider write and one row.
 5. R8: both stores lose it. The save raises, with one provider write. No row holds a new id with the old text.
-6. R8: a store that committed and then lost its answer runs again, and one row stays.
+6. R8: a store that committed and then lost its answer runs again, and one row stays. A copy that the sync commits late does not fail the save.
 7. R8: two saves of one draft do not overlap at the provider. The row holds the second text. A companion test takes the turn away and goes red.
 8. R8: two drafts do not wait for each other. A save past the wait goes on. A failed save gives its turn back.
 9. R8: a digest that an earlier save made old gives 412, with no sign-in.

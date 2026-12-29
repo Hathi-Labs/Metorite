@@ -4436,7 +4436,7 @@ async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
     if not draft_id:
         yield
         return
-    key = (id(asyncio.get_running_loop()), str(draft_id).strip().lower())
+    key = (id(asyncio.get_running_loop()), _as_uuid(draft_id) or str(draft_id))
     turn = _SAVE_TURNS.get(key)
     if turn is None:
         turn = _SAVE_TURNS[key] = asyncio.Lock()
@@ -4615,10 +4615,13 @@ async def _write_draft_save(
         ), HTML_NONE
 
 
-def _connection_lost(exc: BaseException) -> bool:
-    """The database did not answer. A refused connect is a plain ``OSError`` or
-    ``TimeoutError``, which ``db_busy`` does not name."""
-    return isinstance(exc, (OSError, TimeoutError)) or db_busy.is_db_unavailable(exc)
+def _store_again(exc: BaseException) -> bool:
+    """A second run of the store can end well. The database did not answer, or
+    the sync committed the new id of the draft after ``_DROP_SYNC_COPY_SQL`` ran
+    (a unique violation), and the next run drops that copy. A mailbox that is
+    gone is a foreign key error, and it does not run again."""
+    return (db_busy.is_db_outage(exc)
+            or getattr(getattr(exc, "orig", None), "sqlstate", None) == "23505")
 
 
 async def _store_draft_save(
@@ -4628,8 +4631,8 @@ async def _store_draft_save(
     """Store the row of a draft that the provider took, and read it back.
 
     The crash rule of slice 4b (§10.4.6): the move, the upsert and the read
-    are ONE block. A block that loses the database runs once more in a new
-    session. Its writes key on the row id and on ``(account_id,
+    are ONE block. A block that loses the database, or that meets the copy
+    of the sync, runs once more in a new session. Its writes key on the row id and on ``(account_id,
     provider_message_id)``, so a second run changes nothing. A second loss
     goes up. Nothing calls the provider again. :func:`upsert_draft`
     checked the member, and access that ends during the provider call still
@@ -4657,7 +4660,7 @@ async def _store_draft_save(
     try:
         return await _once()
     except Exception as exc:
-        if not _connection_lost(exc):
+        if not _store_again(exc):
             raise
         # The class only: a driver error can hold the values of the row.
         _log.warning("email.draft_store_again", error=type(exc).__name__)
