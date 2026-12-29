@@ -46,7 +46,9 @@ Every 60 seconds, for each org of ``REACH_ORGS`` and each member of
    that the member did not ask for now goes only when no such message went
    in the last 15 minutes. The cards wait, unlogged. The member's own
    request does not wait.
-9. **A failed send** logs no request. The request stays open until it
+9. **A pause** (NDG-6, §19.4) holds the brief and the interrupts, unlogged.
+   The requests still go.
+10. **A failed send** logs no request. The request stays open until it
    expires, and its key holds a 10-minute bucket, so the send retries at
    most once in 10 minutes. A sent request is logged and never goes again.
 
@@ -84,7 +86,7 @@ from acb_common import get_logger
 
 from gateway.brief import flags as brief_flags
 from gateway.jobs import unattended
-from gateway.reach import consent, exceptions, flags, outbox, plan, requests
+from gateway.reach import consent, exceptions, flags, outbox, pause, plan, requests
 from gateway.reach import whatsapp as channel
 
 _log = get_logger("reach.loop")
@@ -430,6 +432,15 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         return "state_failed"
 
     did: list[str] = []
+    if await pause.paused(org, member, snap.now):
+        # NDG-6 (§19.4): no brief and no interrupt. Nothing is planned or logged,
+        # so the first pass after the pause sends them in one message. The
+        # member's requests go, because the member asked for them.
+        did.append("paused")
+        asks = await _request_cards(org, member, snap, did)
+        await _message_step(org, member, snap, reach, [], asks, did)
+        return ",".join(did)
+
     logged = await outbox.logged_pairs(org, member)
     # WhatsApp only: a reminder never interrupts there, whatever its class
     # (D114.7, RM-9 lifts it).

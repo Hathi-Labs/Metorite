@@ -1,6 +1,6 @@
 """The switches of Reach (WS-59 RE-1a, ``proactive_reach.md``).
 
-This module is the ONE reader of the seven ``REACH_*`` settings, and of
+This module is the ONE reader of the eight ``REACH_*`` settings, and of
 ``DUE_PUSH_ORGS``.
 
 * ``REACH_ENABLED`` — the switch of the loop and the routes, default OFF.
@@ -19,6 +19,11 @@ This module is the ONE reader of the seven ``REACH_*`` settings, and of
   due tasks (RX-5, ``calendar_events_reminders.md`` §5.11), or ``*`` for each
   org. Empty allows none. No ``REACH_*`` switch gates it, because the summary
   goes by web push and never on WhatsApp.
+
+* ``REACH_PAUSE_ORGS`` — the organization ids whose members can pause Reach
+  (NDG-6, ``proactive_reach.md`` §19.4), or ``*`` for each org. Empty allows
+  none. No other ``REACH_*`` switch gates it, because a pause also holds a web
+  push.
 
 The organization and the member always come from a session or from the loop's
 own list, never from request input (R5, R11).
@@ -49,6 +54,15 @@ def due_push_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = due_push_orgs()
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def pause_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_PAUSE_ORGS`` holds the org, or holds ``*``. Default OFF,
+    and no org answers False. The org comes from the session or the loop."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_pause_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

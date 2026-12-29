@@ -728,6 +728,27 @@ def _home_tools_enabled(org: str | None = None) -> bool:
         return False
 
 
+def _reach_pause_enabled(org: str | None = None) -> bool:
+    """True when ``REACH_PAUSE_ORGS`` names this assistant's org (NDG-6, task
+    7008, ``proactive_reach.md`` §19.4). The rule is
+    ``acb_skills.reach_tools.pause_tool_on``. The org is found as
+    :func:`_home_tools_enabled` finds it, and none fails closed. Never raises."""
+    try:
+        from acb_skills.reach_tools import pause_tool_on
+
+        if not org:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        if not org:
+            from orchestrator.executor import _current_run_org
+
+            org = _current_run_org()
+        return pause_tool_on(org)
+    except Exception:
+        return False
+
+
 def _find_enabled(org: str | None = None) -> bool:
     """True when ``FIND_ORGS`` names this assistant's organization (WS-FIND
     FIND-5). The rule is ``acb_skills.company_search_tools.find_on`` (FIND-6),
@@ -1544,6 +1565,14 @@ def build_orchestrator_agent(
         from acb_skills.home_tools import HOME_TOOLS as _HOME_TOOLS
 
         home_tools = list(_HOME_TOOLS)
+    # WS-59 NDG-6 (proactive_reach.md §19.4, task 7008): the pause of the nudges,
+    # the orchestrator's own. Dark until REACH_PAUSE_ORGS names the org. Fence:
+    # tests/unit/test_reach_tools.py.
+    reach_tools: list[Any] = []
+    if _reach_pause_enabled(organization_id):
+        from acb_skills.reach_tools import REACH_TOOLS as _REACH_TOOLS
+
+        reach_tools = list(_REACH_TOOLS)
     core_tools: list[Any] = [
         *retrieval_tools,
         *profile_tools,
@@ -1555,6 +1584,7 @@ def build_orchestrator_agent(
         *spawn_tools,
         *pin_tools,
         *home_tools,
+        *reach_tools,
         spawn_copilot_agent,
         delegate_to_agent,
         *_memory_tools,

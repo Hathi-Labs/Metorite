@@ -1104,6 +1104,32 @@ shows it.
   chat itself through a chat tool (chat parity).
 - The chat header shows "Paused until 15:30 · Resume" while the pause runs.
 
+**As built (NDG-6, task 7008, dark).** Migration 880 adds
+`user_settings.reach_prefs`. `reach/prefs.py` is its one reader and writer, and
+`reach/pause.py` holds the rules.
+
+- **Web push.** The claim of a push reads the pause. A held row stays `planned`
+  with the reason `paused`, and its `not_before` is the end of the pause. A
+  resume makes the held rows due at once.
+- **The batch.** The first held row that comes due closes them all and plans
+  one push. It says how many things need the member, and it opens My Day. An item
+  that closed during the pause does not count. A morning summary alone gives
+  "Your day is ready".
+- **The budget.** The batch takes the interrupt cap and quiet hours. A pause
+  that ends in quiet hours sends no push, and My Day still holds the items.
+- **WhatsApp.** The pass logs nothing for a held card. The first pass after
+  the pause sends the cards in one message. The brief that the member asks for
+  by hand still goes. The 24-hour window of WhatsApp still binds. While it is
+  closed, the cards wait until the member writes. A brief can use its template
+  only in the first 3 hours of the day, so a pause that ends later leaves the
+  brief waiting too.
+- **Before 05:00**, "tomorrow" is the 09:00 that comes next.
+- **The three ways in.** The bell control of the chat header, the menu of the Chat
+  row, and the chat tool `pause_nudges`. On a phone the control is in the "…" menu
+  of the chat. The server computes the end, and the client sends only a length.
+- **Not held:** the credit alert of an AI vendor (`provider_alerts.py`), because
+  Reach does not send it.
+
 ### 19.5 The new kinds (BUD-6 to BUD-9)
 
 | Kind | Class | Source | Slice |
@@ -1128,7 +1154,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
 | **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
-| **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008 |
+| **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008. Built, dark |
 | **NDG step 2 demo** | A push opens the chat of its item, and the same chat opens the next day | NDG-4, NDG-5, NDG-6 | — | Metorite 7010 |
 | **BUD-7** | `waiting_on_you` (this is AP-5) | AP-1, AP-4, NDG-5 | HIGH | Metorite 1624 |
 

@@ -257,6 +257,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   home_prefs: { kind: "edit", verb: V.save, object: "a Home setting" },
   home_layout: { kind: "edit", verb: V.set, object: "the default sidebar" },
   home_test_push: { kind: "run", verb: V.check, object: "your notifications" },
+  pause_nudges: { kind: "edit", verb: V.set, object: "the pause of your nudges" },
   // ── AI Studio (the `studio` pack) ─────────────────────────────────────────
   // STB-6a and STU-E4b: a noun-first name. The derived words would read "Used studio workflow read".
   studio_workflow_read: { kind: "read", verb: V.read, object: "a workflow" },

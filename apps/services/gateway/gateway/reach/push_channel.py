@@ -77,6 +77,10 @@ its words are in ``interrupt_push.read_facts``.
 **An email rule** (task 6997). ``reach/mail_push.py`` plans a row of the same
 kind with a key that starts ``mail:``. It has its own cap and its own read.
 
+**A pause** (NDG-6, ``reach/pause.py``). While the member's pause runs, the claim
+read holds an interrupt row and a summary row, and never a reminder or a
+"Notify me" push. When the pause ends, the held rows go as ONE push.
+
 Fence: ``tests/unit/test_reach_push.py`` (R8, frozen clock, two orgs, a fake
 push service at ``outbound_guard.request_https``), and
 ``tests/unit/test_due_push_r8.py`` for the summary, and
@@ -96,7 +100,7 @@ from acb_common import get_logger
 from sqlalchemy import text
 
 from gateway.push import sender
-from gateway.reach import classes, outbox, push_message
+from gateway.reach import classes, outbox, pause, push_message
 
 _log = get_logger("reach.push")
 
@@ -298,32 +302,43 @@ async def reader_of(db: Any, member: str) -> tuple[str, bool]:
     return str(name or ""), hide
 
 
+async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
+    """The read of a summary row or an interrupt row: does the item still wait
+    for the member, and which words does the push take? The batch of a pause
+    asks it for each held row too (``pause.end_batch``)."""
+    if row.kind in push_message.SUMMARIES:
+        from gateway.reach import due_push, groups_push
+
+        source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
+        return await source.read_facts(db, row, now)
+    from gateway.reach import interrupt_push, mail_push
+
+    if mail_push.is_mail(row.key):
+        return await mail_push.read_facts(db, row)
+    if pause.is_batch(row.key):
+        return await pause.read_facts(db, row)
+    return await interrupt_push.read_facts(db, row, now)
+
+
 async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
     """The claim read: on the claim's own session, in its transaction. The
-    TTL comes first, so an old row ends even when a later read fails."""
-    summary = row.kind in push_message.SUMMARIES
-    interrupt = row.kind == push_message.INTERRUPT
-    if row.kind not in push_message.KINDS and not summary and not interrupt:
+    TTL comes first, so an old row ends even when a later read fails. A pause
+    comes next: it holds the row in the same transaction (NDG-6)."""
+    item = row.kind in push_message.SUMMARIES or row.kind == push_message.INTERRUPT
+    if row.kind not in push_message.KINDS and not item:
         return Facts("unknown_kind")
     if row.age_s > push_message.ttl_of(row.kind):
         return Facts("expired")
-    if summary:
-        from gateway.reach import due_push, groups_push
-
+    if item:
+        if pause.holds(row.kind, row.key):
+            until = await pause.paused_until(db, row.member, now)
+            if until is not None:
+                await outbox.hold_push(db, row.id, until)
+                return Facts(outbox.PAUSED)
         why = await _held_back(db, row, now)
         if why is not None:
             return Facts(why)
-        source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
-        return await source.read_facts(db, row, now)
-    if interrupt:
-        from gateway.reach import interrupt_push, mail_push
-
-        why = await _held_back(db, row, now)
-        if why is not None:
-            return Facts(why)
-        if mail_push.is_mail(row.key):
-            return await mail_push.read_facts(db, row)
-        return await interrupt_push.read_facts(db, row, now)
+        return await read_item(db, row, now)
     ids = parse_key(row.key)
     if ids is None:
         return Facts("bad_key")
@@ -353,6 +368,8 @@ async def _send_one(org: str, outbox_id: str, now: datetime) -> str:
     if got is None:
         return "held"
     row, facts = got
+    if facts.skip == outbox.PAUSED:  # the claim read held it: the row stays planned
+        return outbox.PAUSED
     if facts.skip is not None:
         await outbox.finish_push(org, row.id, state="skipped", reason=facts.skip)
         _log.info("reach.push.skipped", kind=row.kind, reason=facts.skip)
@@ -407,8 +424,9 @@ async def send_planned(org: str, clock: Callable[[], datetime],
     bound. *clock* gives the time of each row as the row starts, so the quiet
     hours of a late row read the time of its send (ruling k). *stopping* is
     read before each row: a row that does not start stays planned for the
-    next tick. *summaries_over* is read before each summary row: each reminder
-    row comes first, so a true answer leaves only summaries, and they stay
+    next tick. *summaries_over* is read before each summary row and each row
+    that a pause held: each reminder row comes first, so a true answer leaves
+    only those, and they stay
     planned for the next tick. One failed row never stops the others."""
     counts: Counter[str] = Counter()
     if not push_on():
@@ -416,11 +434,18 @@ async def send_planned(org: str, clock: Callable[[], datetime],
     for outbox_id, kind in await outbox.planned_pushes(org, limit=SEND_BATCH):
         if stopping is not None and stopping():
             break
-        if (kind in push_message.SUMMARIES and summaries_over is not None
+        if ((kind in push_message.SUMMARIES or kind == outbox.PAUSED)
+                and summaries_over is not None
                 and summaries_over()):
             break
         try:
-            outcome = await _send_one(org, outbox_id, clock())
+            if kind == outbox.PAUSED:
+                # The pause of this member ended. Its held rows become one push,
+                # and the other held rows of the list are then closed (NDG-6).
+                batch = await pause.end_batch(org, outbox_id, clock())
+                outcome = "batched" if batch is None else await _send_one(org, batch, clock())
+            else:
+                outcome = await _send_one(org, outbox_id, clock())
         except Exception as exc:  # the row stays planned, or its claim runs out
             _log.warning("reach.push.row_failed", error=type(exc).__name__)
             outcome = "error"

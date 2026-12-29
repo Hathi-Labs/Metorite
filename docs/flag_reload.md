@@ -2387,6 +2387,18 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
+`REACH_PAUSE_ORGS` lets a member of each listed org pause the nudges
+(`proactive_reach.md` §19.4, NDG-6, task 7008). The pause holds each push and
+each WhatsApp message that Reach decides to send, for 24 hours at most. The
+member's own reminders still come. `*` lists every org, and the default is
+empty. Empty answers 404 on `PUT /reach/pause`, and the chat has no
+`pause_nudges`. After a flip back, the held
+items go as one batch at the end of each stored pause.
+
+Its one reader is `gateway.reach.flags.pause_allowed`, and a reload applies at
+the next call. After a pause, one push reaches a real person. So the owner
+approves the flip, `enforcement-flip`.
+
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
 org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce

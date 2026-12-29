@@ -26,6 +26,7 @@
  * Pure and DOM-guarded, so the node-env vitest holds it.
  */
 
+import { PAUSE_PATH } from "@/lib/shell/nudgePause";
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
@@ -221,6 +222,9 @@ export const APPS_WITH_WRITE_TOOLS: readonly LiveApp[] = [
 
 /** Raise the event for one finished write. Returns the apps it named. */
 export function announceAssistantWrite(toolName: string): LiveApp[] {
+  // NDG-6: the member paused or resumed the nudges in the chat, so the chat
+  // header reads the pause again. It changes no app.
+  if (bareToolName(toolName) === "pause_nudges") invalidate(PAUSE_PATH);
   const apps = appsForWrite(toolName);
   if (apps.length === 0) return apps;
   // STU-B2c-2c: a record write of Mira changes a request of the approval store.

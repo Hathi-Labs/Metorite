@@ -111,7 +111,8 @@ names *are* the theme.
 | `--muted` / `--muted-foreground` | `bg-muted` `text-muted-foreground` | subtle fill / secondary text |
 | `--accent` | `text-accent` | one highlight, used sparingly |
 | `--success` `--warning` `--destructive` (+ `-foreground`) | `text-success` … | states |
-| `--border` / `--input` / `--ring` | `border-border` `ring-ring` | hairlines, focus |
+| `--border` / `--input` / `--ring` | `border-border` `ring-ring` | a divider inside a surface, the edge of a control, focus |
+| `--surface-edge` / `--frame-line` / `--row-line` | set in `globals.css`, not in a page | the line round a surface, beside the frame, between rows. The Aroh look clears all three (`aroh_look.md` decision 25). Never add a line round a card inside a page. |
 | `--cat-1` … `--cat-8` | `bg-cat-3/10` `text-cat-3` `border-cat-3/30` | the **categorical ramp** — see below |
 
 **Never:** `#0ea5e9`, `rgb(…)`, `hsl(…)`, `bg-[#1a1b1e]`, or `style={{ color:

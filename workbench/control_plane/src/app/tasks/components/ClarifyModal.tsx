@@ -14,7 +14,8 @@ import { VIEW_TITLES } from "../lib/viewTitles";
 // Focused overlay for processing an inbox item. Bound to the store's selected
 // item: store.clarify advances the selection to the next inbox item, so the
 // modal walks the inbox automatically and closes when it hits zero.
-export function ClarifyModal() {
+/** *only* names the one task to open (PF-4). The modal then closes after it, and does not walk on. */
+export function ClarifyModal({ only = null }: { only?: string | null } = {}) {
   const open = useTaskStore((s) => s.clarifyModalOpen);
   const close = useTaskStore((s) => s.closeClarify);
   const skip = useTaskStore((s) => s.skipToNextInbox);
@@ -43,16 +44,17 @@ export function ClarifyModal() {
   const total = processed + inboxLeft;
   const pct = total ? Math.round((processed / total) * 100) : 0;
   const clarifiable = !!item && isClarifiable(item, fromProjectIds, done);
-  const active = open && clarifiable;
+  const other = only !== null && selectedItemId !== only;
+  const active = open && clarifiable && !other;
   const nextId = queue[0]?.id;
 
   // The current item left the walk (decided, or re-read out of the group).
   // Advance while the queue still holds items. Close only when it is empty.
   useEffect(() => {
-    if (!open || clarifiable) return;
-    if (nextId) selectItem(nextId);
+    if (!open || (clarifiable && !other)) return;
+    if (nextId && only === null) selectItem(nextId);
     else close();
-  }, [open, clarifiable, nextId, selectItem, close]);
+  }, [open, clarifiable, other, only, nextId, selectItem, close]);
 
   // Keyboard: Escape closes, and the right arrow skips to the next item. The
   // letter keys t/s/r/2 and `]` were removed with the Tasks shortcuts
@@ -71,14 +73,14 @@ export function ClarifyModal() {
           el.tagName === "TEXTAREA" ||
           el.isContentEditable);
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "ArrowRight") {
+      if (e.key === "ArrowRight" && only === null) {
         e.preventDefault();
         skip();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, item, close, skip]);
+  }, [active, item, close, skip, only]);
 
   if (!active || !item) return null;
 
@@ -103,7 +105,7 @@ export function ClarifyModal() {
               {VIEW_TITLES.inbox} · {inboxLeft} left
             </span>
             <div className="flex items-center gap-1">
-              {inboxLeft > 1 && (
+              {inboxLeft > 1 && only === null && (
                 <Button variant="ghost" size="none" radius="keep" layout="inline-flex items-center" type="button" onClick={skip} title={`Leave it in ${VIEW_TITLES.inbox}`} className="gap-1 rounded-md px-2 py-1 text-[11px]">
                   <Icon name="SkipForward" className="h-3.5 w-3.5" />
                   Skip

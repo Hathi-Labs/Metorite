@@ -199,6 +199,8 @@ import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHis
 import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
+import { PausedRow, under, usePauseMenu } from "./NudgePause";
+import { PAUSE_HEADING } from "./nudgePause";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { LAYER_CLASS } from "@/lib/layers";
@@ -802,6 +804,11 @@ function ChatTitle({ session, build }: { session: ChatSession | null; build?: st
   );
 }
 
+/** A label of the chat's head row. It shows in a side panel of the default width (400 px), and hides below about 385 px. */
+const WIDE_ROW_LABEL = "hidden @[22.5rem]:inline";
+/** The same button with no label in the row: the padding of an icon button. */
+const NARROW_ROW_BUTTON = "@max-[22.5rem]:px-1.5 glass:@max-[22.5rem]:px-1.5";
+
 /**
  * The title as the chat switcher (owner, 2026-11-01): the chat's name with a
  * chevron, as ChatGPT and Claude draw it. A press opens the list of chats.
@@ -1365,6 +1372,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const topicable = topicsOn && active != null && active.messageCount > 0 && !active.archivedAt;
   const moveActive = (topic: SessionTopic | null) => chat.move(chat.activeId, topic);
   const topicMenuOpen = topicMenuIsOpen(topicMenuFor, active?.id);
+  // NDG-6: the pause of the nudges. No control shows until the server says
+  // that the org has it (`REACH_PAUSE_ORGS`).
+  const pause = usePauseMenu(st.open);
+  const { available: canPause, open: openPause } = pause;
   const moreActs = useMemo(
     () =>
       phoneChrome && chat.activeId
@@ -1399,9 +1410,20 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                   },
                 }]
               : []),
+            // NDG-6: the pause, for the same reason as the pin.
+            ...(canPause
+              ? [{
+                  icon: "BellOff",
+                  label: PAUSE_HEADING,
+                  onClick: () => {
+                    const more = rootRef.current?.querySelector<HTMLElement>("[data-chat-more] button, button[data-chat-more]");
+                    if (more) openPause(under(more, true));
+                  },
+                }]
+              : []),
           ]
         : [],
-    [phoneChrome, chat, router, pinnable, activePinned, topicable, active],
+    [phoneChrome, chat, router, pinnable, activePinned, topicable, active, canPause, openPause],
   );
   const pickerProps = {
     sessions: chat.sessions,
@@ -1481,8 +1503,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
-          files, and the window controls sit apart, after a rule. */}
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
+          files, and the window controls sit apart, after a rule. In a row
+          with no room, "New" and "Files" show only their icon: the title keeps
+          its room, and its arrow stays off the next button (task 7088). */}
+      <header className="@container flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
         {columnForm ? (
           // The full view lists the chats in a column: this shows or hides it.
           <Button
@@ -1507,13 +1531,13 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           aria-label={chat.build ? "New build chat" : "New chat"}
           title={chat.build ? "Start another build chat for this app" : "Start a new chat"}
           data-chat-new=""
-          className={phoneTap}
+          className={phone ? phoneTap : NARROW_ROW_BUTTON}
           onClick={() => {
             setPickerOpen(false);
             openAssistant({ fresh: true });
           }}
         >
-          {phone ? null : "New"}
+          {phone ? null : <span className={WIDE_ROW_LABEL}>New</span>}
         </Button>
         {columnForm ? (
           <Button
@@ -1537,13 +1561,14 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             size={phone ? "icon-sm" : "sm"}
             icon="Files"
             aria-label="Open this chat's files in Artifacts"
+            className={phone ? "" : NARROW_ROW_BUTTON}
             title="Files in this chat"
             onClick={() => {
               if (phone) closeAssistant();
               router.push(chatFilesHref(chat.activeId));
             }}
           >
-            {phone ? null : "Files"}
+            {phone ? null : <span className={WIDE_ROW_LABEL}>Files</span>}
           </Button>
         ) : null}
         {topicable && !phoneChrome ? (
@@ -1583,6 +1608,21 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             title={activePinned ? "Unpin" : "Pin to the top of your chats"}
             data-chat-pin={activePinned ? "on" : "off"}
             onClick={() => chat.pin(chat.activeId, !activePinned)}
+          />
+        ) : null}
+        {pause.available && !phoneChrome ? (
+          // NDG-6: pause the nudges. A row under 360 px has no room for it
+          // beside the title, and there the Chat row of the sidebar holds it.
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            icon="BellOff"
+            aria-label={PAUSE_HEADING}
+            aria-haspopup="menu"
+            title={PAUSE_HEADING}
+            data-nudge-pause=""
+            className={phone ? "" : "@max-[22.5rem]:hidden"}
+            onClick={(e) => pause.open(under(e.currentTarget, e.detail === 0))}
           />
         ) : null}
         {columnForm ? <span ref={setHeadSlot} data-dock-head-slot="" className="flex shrink-0 items-center" /> : null}
@@ -1629,6 +1669,9 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       </header>
       {/* CO-13: which chat this one continues. A row of its own, under the header. */}
       <ContinuedMark mark={active?.continuedFrom} onOpen={pickerProps.onSelect} />
+      {/* NDG-6: the pause that runs, and the way to end it. */}
+      <PausedRow until={pause.until} onResume={pause.resume} phone={phone} />
+      {pause.menu}
 
       <div className="relative flex min-h-0 flex-1">
         {columnForm && listOpen ? (

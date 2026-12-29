@@ -14,6 +14,10 @@
 * ``GET /reach/status`` — ``{available, linked}`` for the signed-in member.
   The Rules UI reads it to offer the action or not.
 
+* ``GET /reach/pause`` and ``PUT /reach/pause`` — the pause of the nudges
+  (NDG-6, §19.4). The read answers ``available: false`` with the flag off, and
+  the write answers 404 then.
+
 The first two answer 404 when Reach is off for the member, so a closed
 feature looks like no feature. ``tell-me`` answers ``off`` instead and
 records nothing, because the assistant must tell the member why.
@@ -25,15 +29,16 @@ because Reach speaks through that channel.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from gateway.brief import flags as brief_flags
-from gateway.reach import consent, exceptions, flags, loop, outbox, plan, requests
+from gateway.reach import consent, exceptions, flags, loop, outbox, pause, plan, requests
 from gateway.reach import whatsapp as channel
 
 router = APIRouter(
@@ -119,6 +124,44 @@ def result_body(outcome: str) -> dict[str, Any]:
         return {"state": "skipped", "reason": "already_sent"}
     state, _, reason = outcome.partition(":")
     return {"state": state, "reason": reason or None}
+
+
+def _pause_body(end: datetime | None, zone: ZoneInfo) -> dict[str, Any]:
+    """The answer of both pause routes. ``paused_until`` has the offset of the
+    member's own zone, so a client shows it as it is."""
+    return {"available": True,
+            "paused_until": end.astimezone(zone).isoformat() if end else None}
+
+
+@router.get("/pause")
+async def reach_pause_read(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The pause of the signed-in member. Always 200: the flag off reads
+    ``available: false``, so the chat header hides the control."""
+    org = str(getattr(user, "organization_id", None) or "")
+    if not user.email or not pause.allowed(org):
+        return {"available": False, "paused_until": None}
+    return _pause_body(*await pause.read_pause(org, user.email, datetime.now(UTC)))
+
+
+class PauseBody(BaseModel):
+    """How long. None ends the pause. No time from the client: the server
+    computes the end (§19.4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    length: Literal["30m", "1h", "2h", "tomorrow"] | None
+
+
+@router.put("/pause")
+async def reach_pause_write(req: PauseBody,
+                            user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """Pause the nudges of the signed-in member, or resume them."""
+    org = str(getattr(user, "organization_id", None) or "")
+    if not user.email or not pause.allowed(org):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    now = datetime.now(UTC)
+    await pause.set_pause(org, user.email, req.length, now)
+    return _pause_body(*await pause.read_pause(org, user.email, now))
 
 
 class TellMeBody(BaseModel):

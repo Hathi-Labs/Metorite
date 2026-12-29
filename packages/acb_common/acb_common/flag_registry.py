@@ -3160,6 +3160,15 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # NDG-6 (task 7008): REACH_PAUSE_ORGS lists the org ids whose members can
+    # pause Reach, from the chat header, the menu of the Chat row and the chat.
+    # `*` opens every org. Empty opens none, the default. A pause only holds
+    # messages back. After it, one push says what waits, so a flip in
+    # production is the owner's. Reader: `gateway.reach.flags.pause_allowed`.
+    # A SIGHUP reload applies a change. Spec: proactive_reach.md section 19.4.
+    # Fence: tests/unit/test_reach_pause_r8.py.
+    reach_pause_orgs: str = ""
+
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -4397,6 +4406,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_pause_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs
