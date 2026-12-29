@@ -28237,14 +28237,14 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 
 ## 28. The notice question: must the owner know now (WN-5, task 7156, 2026-12-29)
 
-**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 is not built. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
+**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 (the card, §28.9) BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-notify-card`. No slice sends an alert. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
 
 **Why.** Most mail can wait for the daily summary. A few mails cannot. The owner must hear about those few, and about no other mail.
 
 | Slice | What | Tier | Gate |
 |---|---|---|---|
 | PR 1 | The question, the exclusions, the migration and the stored answer. It tells nobody | HIGH | AGENT-SAFE |
-| PR 2 | The card in My Day, the class of the notice and the send | HIGH | AGENT-SAFE to build. The flip is `enforcement-flip` |
+| PR 2 | The card in My Day and its class in Reach (§28.9). It sends nothing itself | HIGH | AGENT-SAFE to build. The flip is `enforcement-flip` |
 
 ### 28.1 The question
 
@@ -28259,7 +28259,7 @@ With the answer `none`, code does not read the reason. A value outside the two l
 |---|---|
 | `off` (the default) | No question, no cost and no added SQL statement |
 | `shadow` | The answer goes in the mail row. Nobody hears of it |
-| `on` | The same as `shadow` in PR 1 |
+| `on` | The same as `shadow`, and the owner gets the card of §28.9 |
 
 `email.notify` has no old answer to compare. So it never calls `decide_features.shadow`.
 
@@ -28347,3 +28347,45 @@ An excluded mail costs nothing. The one retry costs the host request a second ti
 ### 28.8 Verify
 
 `uv run pytest tests/unit/test_email_notify_flag.py tests/unit/test_decide_seam.py -q`, then the same with `tests/unit/test_email_notify_flag_r8.py -rs` and `TENANT_LADDER_DATABASE_URL` set. A skip is no pass.
+
+For the card, run `tests/unit/test_email_notify_card.py`, and `tests/unit/test_email_notify_card_r8.py -rs` with the database.
+
+### 28.9 The card in My Day (PR 2)
+
+**The interaction.** The owner opens My Day and sees one card for a mail that cannot wait. The card says why in one fixed sentence. The owner opens the thread from the card, and the card goes away.
+
+**One kind.** The kind is `email_notify`. The gated source has the same name. The provider is `_email_notify` in `routes/shell/feed.py`, and the read is `automation/notify_card.open_notices`. The feed specification holds its rows in the kind tables (`my_day_feed.md` §5.3 and §5.9).
+
+**Three gates, and each one is off by default.**
+
+1. `MY_DAY_PROVIDERS` must list `email_notify`.
+2. `email.notify` must be `on` for the organization. In `off` and in `shadow` the source is `absent`, before any session or statement.
+3. The member must hold `feature:email`.
+
+**A shared mailbox never flags to one person.** PR 1 never asks about a shared mailbox. The card checks again at each read, in the same statement as the mail. The mailbox must belong to the member, and `shared_since` must be NULL (`mailbox_access.private_predicate`). So a mailbox that became shared after the answer shows nothing. A separate mailbox stays out too (D-EM-30).
+
+**When the card goes.** Nothing stores "closed". The statement tests the state of the mail each time.
+
+| The card goes when | The test |
+|---|---|
+| The owner read the mail | `is_read` |
+| The mail left the inbox | `folder` |
+| The mail is snoozed | `snoozed_until` is in the future. The card returns after the snooze, when the mail is still new enough |
+| The thread is done | `email_thread_status.status` is `DONE` |
+| The owner's side sent a later message | A later message of the thread in Sent, or from an own address. A draft does not count |
+| The mail is 24 hours old | `notify_card.MAX_AGE`, from the mail time and from the ask time |
+| The sender is cold | `email_cold_senders` holds the sender as `AI_LABELED_COLD` |
+
+The read cache of My Day keeps this card for 60 seconds at most. No event says that the owner read a mail.
+
+⚠️ The model of the thread status can also write `DONE`. Then a mail with the answer `now` shows no card. Count these rows in `shadow` before the flip.
+
+**One card for each thread.** The newest open notice of the thread gives the card. The signal id is `email:<account>:<thread>`, the id of `needs_reply`. So the two kinds give one card. `needs_reply` leads it, because its base is 47 and this base is 42. The reason then follows the line of `needs_reply`. A dismissed card stays away for the same mail, and a new mail in the thread brings it back.
+
+**The words.** `NOTICE_REASON_WORDS` in `feed.py` maps each reason key to one fixed sentence. The card also shows the subject and the sender, as the other mail cards do. It shows no text of the body and no text of a model.
+
+**The place.** `now` is in the group Now, and `brief` is in Needs you. The source gives 15 cards at most, and `now` comes first.
+
+**The class.** `reach/classes.py` holds one row: `email_notify` is `brief`. The answer is in `facts.notify`, and the reason is in `facts.notify_reason`. Reach alone decides the time and the channel. With this row, a `now` answer interrupts nobody. The step to an alert for `now` belongs to `proactive_reach.md`.
+
+**The cost.** One session and one statement for each run of the feed, for all the mailboxes of the member. The statement walks `idx_email_messages_unread` over the last 24 hours. So the size of the mailbox does not matter, and this slice adds no index and no migration.

@@ -134,6 +134,10 @@ BASE: dict[str, int] = {
     # BRAIN-11 (ai_studio_rows/BRAIN-11.md): a Studio record that is late and
     # waits on the member. It ties with a promise that the member made.
     "record_late": 42,
+    # WN-5 PR 2 (email_app_master_plan.md §28.9): a mail that I must know
+    # about. Below `needs_reply` (47), so that kind leads the card of the same
+    # thread. Below each kind that waits on an answer, and it ties with a promise.
+    "email_notify": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
     "block_overlap": 40,
@@ -349,6 +353,9 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind == "crm_open_questions":
         # CRM-Q32-4: needs you while a question about money is open.
         return "needs_you" if facts.get("money") is True else "fyi"
+    if kind == "email_notify":
+        # WN-5: `now` is "within the hour", and `brief` is "today".
+        return "now" if facts.get("notify") == "now" else "needs_you"
     if kind in ("promise_due", "crm_followup_due"):
         return "now" if _due_within_soon(facts, now) else "needs_you"
     if kind == "notification":

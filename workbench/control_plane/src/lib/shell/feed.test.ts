@@ -1883,6 +1883,40 @@ describe("the record_late card kind", () => {
   });
 });
 
+// ── The mail that I must know about (WN-5, email_app_master_plan.md §28.9) ──
+
+describe("the email_notify card kind", () => {
+  // Mutation: drop `email_notify` from FEED_KIND_LABELS, and the label case fails.
+  const HREF = "/email?email=m-9&account=a-1";
+  const WIRE = {
+    signal_id: "email:a-1:th-9",
+    app: "email",
+    source: "email_notify",
+    kind: "email_notify",
+    folded: [],
+    group: "now",
+    score: 42,
+    title: "The payment failed",
+    why: "Money is at risk. Dana Fox wrote today at 09:12.",
+    at: "2026-12-29T09:12:00+00:00",
+    href: HREF,
+    acts: [{ id: "open-thread", label: "Open thread", class: "A", way: "open", href: HREF }],
+  };
+
+  it("reads as one card in Now, with one act that opens the thread", () => {
+    const [card] = readFeedAnswer({ cards: [WIRE] }).cards;
+    expect(card.kind).toBe("email_notify");
+    expect(card.group).toBe("now");
+    expect(card.acts).toHaveLength(1);
+    expect(card.acts[0]).toMatchObject({ id: "open-thread", way: "open", href: HREF });
+  });
+
+  it("names its state, and draws the icon of the email app", () => {
+    expect(FEED_KIND_LABELS.email_notify).toBe("Important mail");
+    expect(feedAppIcon("email")).not.toBe("Circle");
+  });
+});
+
 // ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8) ────────────
 
 describe("the usage_week card kind", () => {
