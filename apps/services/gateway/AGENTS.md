@@ -1401,7 +1401,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
     - **WS-STU BRAIN-10c, the search by meaning** (task 6773, `studio/search_meaning.py`). The `studio` source gets `by_meaning`. A vector only chooses record ids, and `read_records_by_id` gives the values.
         - ⚠️ `objects_store.nearest_records` is the ONE read of these vectors. The row rule and the stored level stay inside `near`, before its LIMIT. Outside it, closed records take the places of the open ones. `near` names no `embedding` and no text, because each one opens a large value.
         - ⚠️ Read the apps again after the wait for the vector, and hold no session in the wait.
-        - Postgres computes `bits` (migration 876). No code writes it.
+        - Postgres computes `bits` (migration 885). No code writes it.
         - Fences: `test_studio_search_meaning.py` and `test_studio_search_meaning_r8.py` (R8).
     - **WS-STU SHARE-2b, the right to a sensitive field** (task 6586). A stored level binds with the flag on or off.
         - ⚠️ `studio_access.scope_for(sensitive=)` is the ONE place of the right. A grant hides each sensitive key that it does not `reveal`, so `hide` carries it to each read, query, write and refusal text. Pass the STORED levels, never those of the installed manifest. Only a call that asks for the row rule alone passes none.

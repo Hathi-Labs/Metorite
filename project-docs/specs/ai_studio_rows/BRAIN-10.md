@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 876. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
+Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026-12-27, and 10c is of 2026-12-28. 10a has migration 864, 10b has none, and 10c has migration 885. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
 
 ## What
 
@@ -95,7 +95,7 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 
 **BUILT, 2026-12-28 (task 6773).** `gateway/studio/search_meaning.py` and `objects_store.nearest_records`.
 
-- **Two steps.** Migration 876 adds `studio_record_vectors.bits`, which Postgres computes from the vector. The read ranks each vector of one object by its bits. Then it takes the exact distance of the nearest 100 rows only (`NEAREST_ROWS`), and it compares their md5 with the text of now.
+- **Two steps.** Migration 885 adds `studio_record_vectors.bits`, which Postgres computes from the vector. The read ranks each vector of one object by its bits. Then it takes the exact distance of the nearest 100 rows only (`NEAREST_ROWS`), and it compares their md5 with the text of now.
 - **Why the bits.** Production took 0.81 s to read 5,000 vectors of mail, and an organization can hold 50,000 here. On a test database, 50,000 vectors of one object took 444 ms with the exact distance alone and 29 ms with the bits. The bits read 2,500 pages, and the vectors 320,000.
 - The real read ran on 25,000 vectors of one object, with a warm cache. The time was 28 milliseconds for an owner. It was 70 milliseconds for a member with a row rule on half of the records. Nobody measured it on a cold cache.
 - **The rights.** The row rule and the stored level are inside the ranking. So closed records take no place of an open one. The viewer has the surface `search`. No key of `maybe_hidden()` is asked.
@@ -165,7 +165,7 @@ SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vend
 
 - 10a: `infra/postgres/<number>_studio_record_vectors.sql`, `infra/AGENTS.md`, `packages/acb_common/acb_common/studio_manifest.py`, `flag_registry.py`, `.env.example`, `docs/flag_reload.md`, `gateway/routes/studio/flags.py`, `gateway/studio/objects_store.py`, `workbench/control_plane/src/lib/studio/manifest.ts`
 - 10b: new `gateway/studio/record_vectors.py`, `gateway/studio/objects_store.py` (the writer of a failure row), `gateway/studio/packages_store.py`, `gateway/main.py`
-- 10c: `infra/postgres/876_studio_record_vector_bits.sql`, new `gateway/studio/search_meaning.py`, `gateway/studio/objects_store.py`, `gateway/studio/search.py`, `gateway/retrieval/sources.py`, `gateway/retrieval/company.py`
+- 10c: `infra/postgres/885_studio_record_vector_bits.sql`, new `gateway/studio/search_meaning.py`, `gateway/studio/objects_store.py`, `gateway/studio/search.py`, `gateway/retrieval/sources.py`, `gateway/retrieval/company.py`
 
 ## Verify with
 
