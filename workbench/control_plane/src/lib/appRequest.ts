@@ -76,6 +76,25 @@ export interface FileItem {
   name?: string;
 }
 
+/** Task 6775. The place of a field: of the record, or of the line `line` (from 1) of the lines field `list`. */
+export interface AppRequestPlace {
+  field: string;
+  list?: string;
+  line?: number;
+}
+
+/**
+ * Task 6775. What the gateway knows of the fields of a Studio write (`invoke._ask_fields`), from the stored object and
+ * never from the caller. `types` has one entry for each field, and `list` names the lines field of a field of a line.
+ * `names` holds the name of each linked record in the order of the value, or null, and no id. `blanks` are the blank
+ * texts that the store reads as no change. An older card has none of it.
+ */
+export interface AppRequestFields {
+  types: { field: string; type: string; list?: string; min?: number; max?: number }[];
+  names?: (AppRequestPlace & { names: (string | null)[] })[];
+  blanks?: AppRequestPlace[];
+}
+
 /** The server's words for the card. */
 export interface AppRequestCardWords {
   app_name?: string;
@@ -84,6 +103,8 @@ export interface AppRequestCardWords {
   client?: string;
   /** STU-FILE Q3. The files that the write attaches. Absent on each other card. */
   files?: AppRequestFile[];
+  /** Task 6775. The types, the names and the blanks of the fields. Absent on an older card and on each other card. */
+  fields?: AppRequestFields;
   /** BRAIN-8c. What a Studio app changes in the CRM or in Projects, by name. Absent on each other card. */
   change?: AppRequestChange;
 }
