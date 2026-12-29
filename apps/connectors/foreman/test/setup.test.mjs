@@ -45,7 +45,7 @@ async function world(platform, body) {
   process.env.FOREMAN_HOME = state;
   const m = { kids: [], sys: [], said: [], asked: [], known: false, admin: false, fail: '', answer: '', missing: '', found: null, project: PROJECT, lines: [], shown: [], linger: 'yes', lingerOk: true, folderFails: 0 };
   const o = {
-    platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me' },
+    platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me', FOREMAN_SCREEN: '0' }, // no display, so no question of G1
     find: (n) => (n === m.missing ? null : n === 'foreman' ? m.found : path.join(bin, n)),
     ask: async (q) => { m.asked.push(q); return m.answer; },
     line: async (q) => { m.shown.push(q); const t = m.lines.length ? m.lines.shift() : ''; if (t instanceof Error) throw t; return t; },
@@ -396,7 +396,7 @@ test('F3 on Linux the installer offers to keep agents after a logout, for this p
 }));
 
 for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer offers the entry, says how to open the screen, and uninstall removes it`, { skip, timeout: 60000 }, () => world(p, async ({ root, home, base, m, o }) => {
-  const env = { ...o.env, DISPLAY: ':0', GH_TOKEN: STRAY };
+  const env = { ...o.env, DISPLAY: ':0', FOREMAN_SCREEN: undefined };
   const from = program(root);
   const desktop = { platform: p, home, env, node: o.node, foreman: 'f', run: () => ({ status: 0 }) };
   const files = plan(desktop);

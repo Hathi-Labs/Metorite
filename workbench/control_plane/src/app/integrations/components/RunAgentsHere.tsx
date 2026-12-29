@@ -7,7 +7,8 @@
  * - `RunAgentsHere`: the form, then three steps with one code. It takes
  *   props only and reads no switch, so another page can mount it (CLD-2). The
  *   host opens it only when `runAgentsReady` says yes.
- * - `RunAgentsRow`: the entry of the "AI agents" page, with its dialog.
+ * - `RunAgentsRow`: the section of the "AI agents" page, with its dialog and the
+ *   commands to open, update and remove the program (FORGE-8g, task 7149).
  *
  * ⚠️ The two raw tokens live in the state of `RunAgentsHere`, which unmounts
  * when the dialog closes. They are in no URL, no storage, no log and no cached
@@ -24,6 +25,7 @@ import type { ProjectNode } from "@/app/projects/lib/tree";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
+import { CollapsibleSection } from "@/components/ui/Collapsible";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
@@ -33,8 +35,10 @@ import {
   DEFAULT_MACHINE_NAME,
   MACHINE_NAME_MAX,
   MACHINE_SEEN_WORDS,
+  OPEN_COMMAND,
   REMOVE_COMMAND,
   SETUP_SYSTEMS,
+  STATUS_COMMAND,
   allowCommand,
   closedWords,
   freeName,
@@ -464,8 +468,46 @@ export function RunAgentsHere({
 
 // ── The entry ──────────────────────────────────────────────────────────────
 
+/** The three commands of a machine that is set up (FORGE-8g). None holds a token or a name. */
+export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem } = {}) {
+  const [system, setSystem] = useState<SetupSystem>(
+    () => initialSystem ?? systemOf(typeof navigator === "undefined" ? "" : navigator.userAgent),
+  );
+  const update = installCommand(SETUP_SYSTEMS.find((s) => s.id === system)?.os ?? "linux");
+  return (
+    <div data-testid="run-agents-manage" className="flex flex-col gap-4 pt-2">
+      <Tabs
+        variant="segmented"
+        chrome="inline"
+        tabs={SETUP_SYSTEMS.map((s) => ({ id: s.id, label: s.label }))}
+        activeTab={system}
+        onTabChange={(id) => setSystem(id as SetupSystem)}
+      />
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-foreground">{system === "server" ? "See its state" : "Open its screen"}</span>
+        <Command
+          text={system === "server" ? STATUS_COMMAND : OPEN_COMMAND}
+          label={system === "server" ? "Copy the state command" : "Copy the open command"}
+        />
+      </div>
+      {update ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-foreground">Update it</span>
+          <Command text={update} label="Copy the update command" />
+          <Note>This is the install command. When it asks, press Enter to keep the sign-in.</Note>
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-foreground">Remove it</span>
+        <Command text={REMOVE_COMMAND} label="Copy the remove command" />
+        <Note>Then revoke the machine under My connected agents. Your projects on the machine stay.</Note>
+      </div>
+    </div>
+  );
+}
+
 /**
- * The entry on the "AI agents" page. It draws nothing until each of the four
+ * The section on the "AI agents" page (FORGE-8g). It draws nothing until each of the four
  * switches says yes (D1), so the page stays as it was while one is off.
  * `initialReady` skips the probes, for a render without effects.
  */
@@ -473,11 +515,14 @@ export function RunAgentsRow({
   quickStart,
   onMade,
   initialReady,
+  initialMore = false,
 }: {
   /** `FORGE_ORGS`, as the list of the member says it. */
   quickStart: boolean;
   onMade: () => void;
   initialReady?: boolean;
+  /** Starts with the commands open, for a render without a press. */
+  initialMore?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(initialReady ?? false);
@@ -496,16 +541,47 @@ export function RunAgentsRow({
   // An open dialog stays: a switch that goes off must not take the tokens from the member.
   if (!ready && !open) return null;
   return (
-    <div
+    <section
+      aria-labelledby="agents-run-here-title"
       data-testid="agents-run-here"
-      className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4"
+      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4 sm:p-5"
     >
-      <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-        Your own computer or a server can run agents for you, also when your editor is closed.
-      </p>
-      <Button variant="secondary" size="sm" icon="Bot" onClick={() => setOpen(true)}>
-        {RUN_AGENTS_TITLE}
-      </Button>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <Icon name="Monitor" size={18} />
+          </div>
+          <div className="min-w-0">
+            <h2 id="agents-run-here-title" className="text-sm font-semibold text-foreground">
+              Run agents on your own machine
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Install Metorite Foreman on your computer or on a server. It is a small program that starts an agent there
+              when you press “Ask an agent”, also when your editor is closed.
+            </p>
+          </div>
+        </div>
+        <Button variant="primary" size="sm" icon="Download" className="shrink-0 self-start" onClick={() => setOpen(true)}>
+          Set up a machine
+        </Button>
+      </div>
+      <dl className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <dt className="text-xs font-semibold text-foreground">What the machine needs</dt>
+          <dd className="mt-1 text-xs text-muted-foreground">
+            Windows, macOS or Linux, with Node 20 or newer, git, and Claude Code that is signed in.
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs font-semibold text-foreground">What you do</dt>
+          <dd className="mt-1 text-xs text-muted-foreground">
+            Run one command, paste one code, and choose the folder of your project.
+          </dd>
+        </div>
+      </dl>
+      <CollapsibleSection label="Open, update or remove it" defaultOpen={initialMore}>
+        <MachineCommands />
+      </CollapsibleSection>
       <Modal open={open} onClose={guard.request} title={RUN_AGENTS_TITLE} icon="Bot" size="lg">
         {/* Mounted only while open, so the tokens leave state on close. */}
         {open ? (
@@ -515,6 +591,6 @@ export function RunAgentsRow({
         ) : null}
       </Modal>
       {guard.dialog}
-    </div>
+    </section>
   );
 }
