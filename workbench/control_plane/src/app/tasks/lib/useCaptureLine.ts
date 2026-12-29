@@ -14,7 +14,7 @@
  * ⚠️ **Enter never waits (item 4).** `file()` takes the line as it stands. With
  * no answer yet, the task goes to To sort.
  */
-import { type ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
 import type { PickerRow } from "@/app/projects/lib/assignees";
@@ -23,12 +23,14 @@ import { useAccess } from "@/components/AccessProvider";
 
 import {
   type CaptureLineState,
+  type GuessAnswer,
   type HeldGuess,
   type LinePerson,
   type LinePick,
   GUESS_LIMIT_MS,
   GUESS_WAIT_MS,
   askGuess,
+  dayOf,
   isFragmentOf,
   pickFor,
   guessText,
@@ -45,6 +47,62 @@ import type { MyTasksProject, TaskAttachment } from "./types";
 
 /** What the route said about the flag, for this page load. Null before the first answer. */
 let supported: boolean | null = null;
+const flagListeners = new Set<() => void>();
+function setSupported(next: boolean): void {
+  if (supported === next) return;
+  supported = next;
+  flagListeners.forEach((l) => l());
+}
+const subscribeFlag = (l: () => void) => {
+  flagListeners.add(l);
+  return () => void flagListeners.delete(l);
+};
+const useSupported = () => useSyncExternalStore(subscribeFlag, () => supported, () => null);
+
+/** Did the flag answer yes the last time in this browser? Then To sort waits a moment for the route, and the list does not flash. */
+const SEEN_KEY = "cc.tasks.plainFlow";
+const seenBefore = () => {
+  try {
+    return window.localStorage.getItem(SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * PF-4 — is the plain flow on? "asking" only when it was on before and the
+ * route has not answered yet. *words* is any text to ask the route with, and
+ * null asks nothing.
+ */
+export function usePlainFlow(words: string | null): "on" | "off" | "asking" {
+  const live = useTaskStore((s) => s.backend) === "live";
+  const known = useSupported();
+  const [failed, setFailed] = useState(false);
+  const seen = useSyncExternalStore(subscribeFlag, seenBefore, () => false);
+  const ask = live && known === null && words !== null;
+  const first = useRef(words);
+  useEffect(() => {
+    if (first.current === null) first.current = words;
+  }, [words]);
+  useEffect(() => {
+    if (!ask) return;
+    let mine = true;
+    void flagOn(first.current ?? "task").then((yes) => mine && !yes && supported === null && setFailed(true));
+    return () => {
+      mine = false;
+    };
+  }, [ask]);
+  useEffect(() => {
+    if (known === null) return;
+    try {
+      if (known) window.localStorage.setItem(SEEN_KEY, "1");
+      else window.localStorage.removeItem(SEEN_KEY);
+    } catch { /* private mode */ }
+  }, [known]);
+  if (!live) return "off";
+  if (known !== null) return known ? "on" : "off";
+  return seen && ask && !failed ? "asking" : "off";
+}
 
 /** Ask the route once whether the flag is on. A slow or failed answer is a no for this paste only. */
 async function flagOn(words: string): Promise<boolean> {
@@ -52,9 +110,9 @@ async function flagOn(words: string): Promise<boolean> {
   const limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
   try {
     await projectsApi.guessProject(guessText(words), ctl.signal);
-    supported = true;
+    setSupported(true);
   } catch (err) {
-    if (err instanceof ProjectsApiError && err.status === 404) supported = false;
+    if (err instanceof ProjectsApiError && err.status === 404) setSupported(false);
   } finally {
     clearTimeout(limit);
   }
@@ -82,6 +140,10 @@ export interface CaptureLineControl {
    */
   onPaste: (e: ClipboardEvent<HTMLInputElement>, take: (lines: string[]) => void) => void;
   line: CaptureLineState;
+  /** PF-4 — the guess that the line stands on, or null: none yet, or a late one. */
+  answer: GuessAnswer | null;
+  /** PF-4 — the guess for this text is on its way. */
+  looking: boolean;
   open: LinePart | null;
   setOpen: (part: LinePart | null) => void;
   /** `fromList` is true for a pick in the project list, and false for an offer or another part. */
@@ -104,19 +166,30 @@ export interface CaptureLineControl {
   projects: MyTasksProject[];
 }
 
-export function useCaptureLine({ text, setText, ready }: {
+export function useCaptureLine({ text, setText, ready, saved, writtenAt }: {
   text: string;
   setText: (next: string) => void;
   /** Loads the task store, on a page that loads it late. A paste waits for it. */
   ready?: () => Promise<unknown>;
+  /**
+   * PF-4 — the text is the title of a saved task, and not words that a member
+   * types. So a "#" is part of the title, and the guess does not wait for a
+   * pause. The value is what the task holds already.
+   */
+  saved?: LinePick;
+  /** PF-4 — when the member wrote the title, so an old "tomorrow" is not tomorrow. */
+  writtenAt?: string;
 }): CaptureLineControl {
   const { access } = useAccess();
   const live = useTaskStore((s) => s.backend) === "live";
   const areas = useTaskStore((s) => s.areas);
   const projects = useTaskStore((s) => s.projects);
-  const [known, setKnown] = useState(supported);
+  const known = useSupported();
   const [guess, setGuess] = useState<HeldGuess | null>(null);
-  const [held, setPickState] = useState<LinePick>({});
+  const [held, setPickState] = useState<LinePick>(saved ?? {});
+  const isSaved = saved !== undefined;
+  /** The text that got no answer in time. */
+  const [lost, setLost] = useState<string | null>(null);
   const [part, setPart] = useState<LinePart | null>(null);
   /** Where the `#` stood when the member closed its picker, so it stays closed. */
   const [closedHash, setClosedHash] = useState(-1);
@@ -140,7 +213,7 @@ export function useCaptureLine({ text, setText, ready }: {
   );
   const parsed = useMemo(() => parseProjectToken(text.trim(), targets), [text, targets]);
   // A token with no title is a plain capture, as in `captureLine` of the store.
-  const hash = parsed.title ? (parsed.match ?? null) : null;
+  const hash = !isSaved && parsed.title ? (parsed.match ?? null) : null;
   const title = hash ? parsed.title : text.trim();
   const asked = guessText(text);
 
@@ -151,17 +224,15 @@ export function useCaptureLine({ text, setText, ready }: {
     if (!live || known === false || settled || asked.length < 2) return;
     return askGuess(asked, projectsApi.guessProject, {
       answer: (held) => {
-        supported = true;
-        setKnown(true);
+        setSupported(true);
         setGuess(held);
       },
-      off: () => {
-        supported = false;
-        setKnown(false);
-      },
+      off: () => setSupported(false),
       isOff: (err) => err instanceof ProjectsApiError && err.status === 404,
-    });
-  }, [live, known, settled, asked]);
+      lost: () => setLost(asked),
+    }, isSaved ? 0 : undefined);
+  }, [live, known, settled, asked, isSaved]);
+  const answer = guess?.text === asked ? guess.answer : null;
 
   // ── The person that the words name ──
   const said = on && pick.person === undefined ? personWords(title) : null;
@@ -185,10 +256,13 @@ export function useCaptureLine({ text, setText, ready }: {
   }, [peopleKey]);
   const named = people?.key === peopleKey ? personNamed(said, people.rows) : null;
 
-  const line = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null, now: new Date() });
+  const line = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null,
+    now: writtenAt ? new Date(writtenAt) : new Date(),
+    ...(writtenAt ? { today: dayOf(new Date(), 0) } : {}),
+  });
 
   const hashAt = text.lastIndexOf("#");
-  const fragment = on ? openHashQuery(text) : null;
+  const fragment = on && !isSaved ? openHashQuery(text) : null;
   // A new "#" at the same place opens the picker again.
   if (fragment === null && closedHash !== -1) setClosedHash(-1);
   // Tab on an open "#" list keeps its filter, so the fragment is never left behind.
@@ -202,6 +276,8 @@ export function useCaptureLine({ text, setText, ready }: {
   return {
     on,
     line,
+    answer,
+    looking: on && !settled && !answer && lost !== asked && asked.length >= 2,
     open,
     setOpen,
     show: on && Boolean(text.trim() || pick.waits),
@@ -229,7 +305,6 @@ export function useCaptureLine({ text, setText, ready }: {
       const all = (mid: string) => (first ?? value.slice(0, selectionStart ?? value.length)) + mid + value.slice(selectionEnd ?? value.length);
       const rows = () => {
         waiting.current = null;
-        setKnown(true);
         take(linesOf(all(pasted)));
       };
       if (supported && live) return rows();

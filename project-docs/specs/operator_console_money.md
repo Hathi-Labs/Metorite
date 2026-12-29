@@ -108,7 +108,8 @@ credit price and labelled the same way.
 
 **Decided for Aroh by Ishaan, 2026-12-29.** No Aroh customer has a real paid plan
 now. Each one is a free test customer, so each one gets a clean start. The act on
-a Metorite customer is Vijay's. The code is dark behind `OPERATOR_CLEAN_START`.
+a Metorite customer is Vijay's. The page opens only with `OPERATOR_CLEAN_START`.
+`deploy/gcp/gcp.prod.conf` holds the value of Aroh production, and Metorite has none.
 
 `POST /orgs/clean-start` takes a list of customers, and only an admin may send it.
 For each customer, in one transaction:
