@@ -707,16 +707,21 @@ build_console_database() {
     || { tail -20 "$STATE_DIR/console-migrate.log" >&2; fail "the Console ladder failed. Log: $STATE_DIR/console-migrate.log"; }
 }
 
+# Only what --operator started. On Windows, stop_one cannot tell whose process
+# listens on a port, so with no pid file it must not look there.
 stop_operator() {
-  stop_one operator "$OPERATOR_PORT"
-  stop_one console "$CONSOLE_PORT"
-  stop_one mail "$MAIL_PORT"
+  if [ -f "$STATE_DIR/operator.pid" ]; then stop_one operator "$OPERATOR_PORT"; fi
+  if [ -f "$STATE_DIR/console.pid" ]; then stop_one console "$CONSOLE_PORT"; fi
+  if [ -f "$STATE_DIR/mail.pid" ]; then stop_one mail "$MAIL_PORT"; fi
 }
 
 cmd_operator() {
   local app="$REPO/workbench/operator_console" p i
+  [ "$DATA_ARG" != prod ] || fail "--operator has its own empty database. It takes no --data prod."
   refuse_dotenv
-  [ ! -f "$app/.env.local" ] || fail "$app/.env.local exists, and Next.js reads it. Move it away first."
+  for p in .env .env.local .env.development .env.development.local; do
+    [ ! -f "$app/$p" ] || fail "$app/$p exists, and Next.js reads it. Move it away first."
+  done
   case "${DEV_UP_BRAND:-metorite}" in metorite|aroh) ;; *) fail "DEV_UP_BRAND takes metorite or aroh" ;; esac
   load_state && set_mode
   need_tools

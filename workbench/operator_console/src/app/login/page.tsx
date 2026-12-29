@@ -10,7 +10,7 @@ import {
 import { directorySigninEnabled, emailCodeConfig } from "@/lib/otp";
 import { START_PATH, googleConfig, tokenSource } from "@/lib/googleSignin";
 import { signInPlace } from "@/lib/brand";
-import { passkeyMissing, passkeyWord, setupTicket } from "@/lib/passkeySignin";
+import { passkeyMissing, passkeyWord, setupFor, setupTicket } from "@/lib/passkeySignin";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
 import CodeIn from "./CodeIn";
@@ -59,7 +59,8 @@ function authorizeUrl(origin: string, provider: string): string | null {
  *  the old sign-in by itself. */
 async function PasskeyLogin({ error, code }: { error?: string; code: boolean }) {
   const missing = passkeyMissing();
-  const setup = missing.length === 0 && setupTicket(await cookies()) !== null;
+  const jar = await cookies();
+  const setup = missing.length === 0 && setupTicket(jar) !== null;
   // The emergency way in (R-7). On a box with no staff sessions it is the one door.
   const passphrase = !setup && (!usesSessions() || passphraseFallbackEnabled());
   return (
@@ -77,7 +78,7 @@ async function PasskeyLogin({ error, code }: { error?: string; code: boolean }) 
           .
         </Notice>
       )}
-      {missing.length === 0 && (setup ? <PasskeySetup /> : code ? <CodeIn /> : <PasskeyIn />)}
+      {missing.length === 0 && (setup ? <PasskeySetup email={setupFor(jar)} /> : code ? <CodeIn /> : <PasskeyIn />)}
       {passphrase && (
         <>
           {missing.length === 0 && <div className={s["or-rule"]}>or</div>}

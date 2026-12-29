@@ -89,6 +89,6 @@ export function promptWords(e: unknown, act: "use" | "make"): string {
     return name === "NotAllowedError" ? "No passkey was made. Try again." : "This browser could not make a passkey. Try again.";
   }
   return name === "NotAllowedError"
-    ? "No passkey was used. Try again. If this device has none, use a code."
+    ? "No passkey was used. Try again. If you never made one, use a code."
     : "This browser could not use a passkey. Try again.";
 }

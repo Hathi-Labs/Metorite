@@ -523,12 +523,16 @@ The console app gets one route for each of routes 1 to 9, under
 `OC/app/api/operator/signin/` and `OC/app/api/operator/passkeys/`. Each one
 calls the Console and decides nothing.
 
-- The set-up ticket lives in an `httpOnly` cookie, `operator_setup`, for 10 minutes. The page script never reads it.
+- The set-up ticket lives in an `httpOnly` cookie, `__Host-operator_setup`, for 10 minutes. The page script never reads it.
+- A second `httpOnly` cookie holds the address of the ticket, for the same time. The passkey step shows it, so a second person at the same desk sees whose account it is.
+- Each cookie of the sign-in steps has the prefix `__Host-`, so no other host of the domain can plant one.
+- After a correct code, the app revokes the old session of the browser and drops its cookie.
 - The flow id of routes 5 and 6 lives in an `httpOnly` cookie too.
 - The app makes a random flow id for the code step, in an `httpOnly` cookie. It sends the id with routes 1 and 2.
 - The app sends the client address to the Console in the header `X-Operator-Client-IP`. It reads the address only from `X-Real-IP` (§8.3).
 - The app builds the headers of its call from nothing. So an `X-Operator-Client-IP` or an `X-Forwarded-For` that a request brings never goes on.
-- Each sign-in route refuses a request with the `Origin` of another site.
+- When the setting of the app is not off, the 2 Google routes send the person to the sign-in page. The word of the Console does not change that.
+- Each sign-in route refuses a request with the `Origin` of another site, or with a `Sec-Fetch-Site` that is not `same-origin`.
 - Of a refusal of the Console, only the status and the name of a missing setting reach the page.
 - After route 4 or route 6, the app writes the session cookie with `writeOperatorSession`, as today.
 - The gate of `OC/lib/route.ts` opens only the passkey step for a ticket. The Console is the control: a ticket is not a session.
@@ -1218,9 +1222,9 @@ each page. OPC-PK-2b uses the shared parts of `OC/app/ui` and adds no colour.
 
 | Page | What it has |
 |---|---|
-| Sign in | One main button with a key icon: **Sign in with a passkey**. Below it: **First time, or a new device? Use a code** |
-| The code step | One field for the address. Then one field for 6 digits. One line: "If this address is on the staff list, a code is on its way." |
-| The passkey step | One main button: **Set up a passkey**. One line that says why |
+| Sign in | One main button with a key icon: **Sign in with a passkey**. Below it: **First time here? Use a code**. The small text: "On a new device, use the passkey of your phone, or ask an admin to reset it." A person who has a passkey gets no code (T8) |
+| The code step | One field for the address. Then one field for 6 digits. One line: "If this address is on the staff list, a code is on its way." **I have a code** opens the second field with no new send, because a phone can reload the page |
+| The passkey step | One main button: **Set up a passkey**. One line that says why, with the address of the account |
 | Account | The list of the person's passkeys: label, made, last used. Add, and Remove |
 | Team, Staff | On each row: the count of passkeys, or "Set-up open until ...". One act: Reset, with a reason. `has_signed_in` is also true for a person with a live passkey: `operator_list` reads it |
 
@@ -1229,7 +1233,8 @@ of 390. The skill `visual-review` holds the steps. Post the captures on the
 task.
 
 **A browser with no passkey support.** The page says so in one line, and it
-names the emergency way to an admin. The code step alone admits nobody.
+names the emergency way to an admin. It offers no code there, because the code
+step alone admits nobody.
 
 ---
 

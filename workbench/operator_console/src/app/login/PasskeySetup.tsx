@@ -11,38 +11,37 @@ import s from "./login.module.css";
 
 /** The step between a correct code and the console. The server gives no session
  *  before the passkey is there (R-3), so no link here goes past it. */
-export default function PasskeySetup() {
+export default function PasskeySetup({ email }: { email: string }) {
   const has = usePasskeySupport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
 
+  /** The refusal, or null when the person is in. */
+  async function attempt(): Promise<{ error: string; again: boolean } | null> {
+    const asked = await answerOf<{ options: CreateJson }>(
+      await fetch("/api/operator/signin/passkey/register/options", asPost()),
+    );
+    if (!asked.ok) return asked;
+    let credential: object;
+    try {
+      credential = await makePasskey(asked.body.options);
+    } catch (e) {
+      return { error: promptWords(e, "make"), again: false };
+    }
+    const said = await answerOf(await fetch("/api/operator/signin/passkey/register/verify", asPost({ credential })));
+    return said.ok ? null : said;
+  }
+
   async function go() {
     setBusy(true);
     setError(null);
-    const stop = (said: { error: string; again: boolean }) => {
-      setError(said.error);
-      setEnded(said.again);
-    };
-    try {
-      const asked = await answerOf<{ options: CreateJson }>(
-        await fetch("/api/operator/signin/passkey/register/options", asPost()),
-      );
-      if (!asked.ok) return stop(asked);
-      let credential: object;
-      try {
-        credential = await makePasskey(asked.body.options);
-      } catch (e) {
-        return setError(promptWords(e, "make"));
-      }
-      const said = await answerOf(await fetch("/api/operator/signin/passkey/register/verify", asPost({ credential })));
-      if (!said.ok) return stop(said);
-      window.location.href = "/";
-    } catch {
-      setError(NO_ANSWER);
-    } finally {
-      setBusy(false);
-    }
+    const refused = await attempt().catch(() => ({ error: NO_ANSWER, again: false }));
+    // The button stays off while the next page loads.
+    if (refused === null) return void (window.location.href = "/");
+    setError(refused.error);
+    setEnded(refused.again);
+    setBusy(false);
   }
 
   /** The ticket is in a cookie that this page cannot read, so the server drops it. */
@@ -59,7 +58,10 @@ export default function PasskeySetup() {
 
   return (
     <div className={s.form}>
-      <p>Your code is correct. From now on, you sign in with your finger, your face or your device PIN.</p>
+      <p>
+        Your code is correct. {email && <>This passkey is for <strong>{email}</strong>. </>}
+        From now on, you sign in with your finger, your face or your device PIN.
+      </p>
       {has === false && <NoPasskeys />}
       {error && <Notice tone="danger">{error}</Notice>}
       {ended ? (

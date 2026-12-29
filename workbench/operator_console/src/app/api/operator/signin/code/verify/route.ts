@@ -37,6 +37,6 @@ export async function POST(request: Request): Promise<Response> {
     (x) => typeof x.setup_token === "string" && x.setup_token.startsWith("cc_setup_") && !Number.isNaN(Date.parse(String(x.expires_at))),
   );
   if (!won) return broken();
-  keepTicket(jar, won.setup_token, won.expires_at);
+  await keepTicket(jar, won.setup_token, won.expires_at, email.trim());
   return say(200, { ok: true });
 }

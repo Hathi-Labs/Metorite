@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from customer_console.operator_passkey_config import signin_config
 
-from tests.unit.test_dev_up import _fn, _held, _print_env, needs_bash
+from tests.unit.test_dev_up import _fn, _held, _print_env, _run, needs_bash
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / "scripts" / "dev_up.sh").read_text(encoding="utf-8")
@@ -89,7 +89,27 @@ def test_stop_and_down_end_its_processes() -> None:
     launched = re.findall(r"^\s*launch (\w+)", _fn("cmd_operator"), re.MULTILINE)
     assert sorted(launched) == ["console", "mail", "operator"]
     for name in launched:
-        assert f"stop_one {name} " in stop
+        # On Windows, stop_one stops each listener of the port. So a plain --stop
+        # must not go near a port that this command never opened.
+        assert f'if [ -f "$STATE_DIR/{name}.pid" ]; then stop_one {name} ' in stop
+
+
+@needs_bash
+@pytest.mark.parametrize("name", [".env", ".env.local", ".env.development", ".env.development.local"])
+def test_it_refuses_a_settings_file_that_next_reads(tmp_path: Path, name: str) -> None:
+    app = tmp_path / "workbench" / "operator_console"
+    app.mkdir(parents=True)
+    (app / name).write_text("OPERATOR_GOOGLE_CLIENT_SECRET=x\n", encoding="utf-8")
+    done = _run(tmp_path, "--operator")
+    assert done.returncode == 1
+    assert f"{name} exists, and Next.js reads it" in done.stderr
+
+
+@needs_bash
+def test_it_takes_no_copy_of_production(tmp_path: Path) -> None:
+    done = _run(tmp_path, "--operator", "--data", "prod")
+    assert done.returncode == 1
+    assert "takes no --data prod" in done.stderr
 
 
 def test_the_mail_file_holds_the_mail_for_this_user_only(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 
-import { ConsoleUnconfigured, type ConsoleResult, callConsole } from "./console";
+import { ConsoleUnconfigured, type ConsoleResult, callConsole, revokeSession } from "./console";
 import { IDENTITY_FLAG, SESSION_COOKIE, usesSessions } from "./identity";
 import { COOKIE_OPTIONS, type IssuedSession, writeOperatorSession } from "./sessionCookie";
 import { STAFF_COOKIE } from "./staff";
@@ -33,7 +33,9 @@ export function passkeyWord(env: Env = process.env): "off" | "on" | "wrong" {
 /** The origin of this console, or null. The Console takes the same forms. */
 export function consoleOrigin(env: Env = process.env): string | null {
   const said = (env[ORIGIN_FLAG] ?? "").trim();
-  return /^(https:\/\/[a-z0-9.-]+|http:\/\/localhost)(:\d{1,5})?$/.test(said) ? said : null;
+  if (!/^(https:\/\/[a-z0-9.-]+|http:\/\/localhost)(:\d{1,5})?$/.test(said)) return null;
+  // What a browser sends has no default port. With one, no request would match.
+  return !said.includes("..") && URL.canParse(said) && new URL(said).origin === said ? said : null;
 }
 
 /** The settings of this app that are missing or wrong, by name. */
@@ -49,12 +51,12 @@ export function passkeyMissing(env: Env = process.env): string[] {
 
 /** The set-up ticket. The sign-in page reads that it is there, so its path is
  *  the whole app. It is no session: `gate` and `staffSession` never read it. */
-export const SETUP_COOKIE = "operator_setup";
-export const CODE_FLOW_COOKIE = "operator_code_flow";
-export const PASSKEY_FLOW_COOKIE = "operator_passkey_flow";
-
-const FLOW_PATH = "/api/operator/signin";
-const FLOW_OPTIONS = { ...COOKIE_OPTIONS, path: FLOW_PATH } as const;
+export const SETUP_COOKIE = "__Host-operator_setup";
+/** Whose account it is. The step shows it, so that a second person at the same
+ *  desk does not put a passkey on the account of the first. */
+export const SETUP_FOR_COOKIE = "__Host-operator_setup_for";
+export const CODE_FLOW_COOKIE = "__Host-operator_code_flow";
+export const PASSKEY_FLOW_COOKIE = "__Host-operator_passkey_flow";
 
 export type Jar = {
   get: (name: string) => { value: string } | undefined;
@@ -62,15 +64,17 @@ export type Jar = {
   delete: (name: string) => unknown;
 };
 
-// `delete` of Next clears a cookie on the path `/` only.
-const dropFlow = (jar: Jar, name: string) => jar.set(name, "", { ...FLOW_OPTIONS, maxAge: 0 });
+// 🔴 `__Host-`: the browser takes such a cookie from this exact host only, so no
+// other host of the domain can plant one. It then refuses each answer that is
+// not `Secure`, and `delete` of Next sends none. So clear one with a full set.
+const drop = (jar: Pick<Jar, "set">, name: string) => jar.set(name, "", { ...COOKIE_OPTIONS, maxAge: 0 });
 
 /** The flow id of the code step. 🔴 An old one stays for the next send: the live
  *  code belongs to the flow of its send, and a refused send makes no new code. */
 export function codeFlow(jar: Jar): string {
   const old = jar.get(CODE_FLOW_COOKIE)?.value ?? "";
   const flow = /^[\w-]{43}$/.test(old) ? old : randomBytes(32).toString("base64url");
-  jar.set(CODE_FLOW_COOKIE, flow, { ...FLOW_OPTIONS, maxAge: 3600 });
+  jar.set(CODE_FLOW_COOKIE, flow, { ...COOKIE_OPTIONS, maxAge: 3600 });
   return flow;
 }
 
@@ -78,38 +82,45 @@ export const setupTicket = (jar: Jar): string | null => {
   const ticket = (jar.get(SETUP_COOKIE)?.value ?? "").trim();
   return ticket.startsWith("cc_setup_") ? ticket : null;
 };
+export const setupFor = (jar: Jar): string => jar.get(SETUP_FOR_COOKIE)?.value ?? "";
 
 /** The code was correct. The ticket goes in its cookie, and each older way in
  *  goes away: an old cookie would open a page past the passkey step. */
-export function keepTicket(jar: Jar, ticket: string, expiresAt: string): void {
-  jar.set(SETUP_COOKIE, ticket, { ...COOKIE_OPTIONS, expires: new Date(expiresAt) });
-  dropFlow(jar, CODE_FLOW_COOKIE);
+export async function keepTicket(jar: Jar, ticket: string, expiresAt: string, email: string): Promise<void> {
+  const options = { ...COOKIE_OPTIONS, expires: new Date(expiresAt) };
+  jar.set(SETUP_COOKIE, ticket, options);
+  jar.set(SETUP_FOR_COOKIE, email, options);
+  drop(jar, CODE_FLOW_COOKIE);
+  // The old session ends on the Console too, as on a sign-out. A failure stops
+  // nobody: the cookie goes, and the session ends on its own.
+  const old = jar.get(SESSION_COOKIE)?.value ?? "";
+  if (old.startsWith("cc_sess_")) await revokeSession({ authToken: old }).catch(() => null);
   jar.delete(SESSION_COOKIE);
   jar.delete(STAFF_COOKIE);
 }
 
 export function keepPasskeyFlow(jar: Jar, flow: string): void {
-  jar.set(PASSKEY_FLOW_COOKIE, flow, { ...FLOW_OPTIONS, maxAge: 300 });
+  jar.set(PASSKEY_FLOW_COOKIE, flow, { ...COOKIE_OPTIONS, maxAge: 300 });
 }
 
 /** Read it one time. The Console spends the challenge on each answer. */
 export function takePasskeyFlow(jar: Jar): string | null {
   const flow = (jar.get(PASSKEY_FLOW_COOKIE)?.value ?? "").trim();
-  dropFlow(jar, PASSKEY_FLOW_COOKIE);
+  drop(jar, PASSKEY_FLOW_COOKIE);
   return flow || null;
 }
 
-export function dropTicket(jar: Pick<Jar, "delete">): void {
+export function dropTicket(jar: Pick<Jar, "set">): void {
   // With the setting off no ticket exists, and the answer stays as it was.
-  if (passkeyWord() !== "off") jar.delete(SETUP_COOKIE);
+  if (passkeyWord() === "off") return;
+  drop(jar, SETUP_COOKIE);
+  drop(jar, SETUP_FOR_COOKIE);
 }
 
 /** The person is in. */
 export function openSession(jar: Jar, issued: IssuedSession): void {
   writeOperatorSession(jar, issued);
-  jar.delete(SETUP_COOKIE);
-  dropFlow(jar, CODE_FLOW_COOKIE);
-  dropFlow(jar, PASSKEY_FLOW_COOKIE);
+  for (const name of [SETUP_COOKIE, SETUP_FOR_COOKIE, CODE_FLOW_COOKIE, PASSKEY_FLOW_COOKIE]) drop(jar, name);
 }
 
 // ── What the page may read ─────────────────────────────────────────────────
@@ -208,7 +219,10 @@ export function signinDoor(request: Request): Response | null {
   // A browser sends its origin with each POST. Another site must not start a
   // sign-in, or spend a try, in the browser of a staff person.
   const from = request.headers.get("origin");
-  if (from !== null && from !== consoleOrigin()) return refuse(403, "try", WORDS.elsewhere);
+  const site = request.headers.get("sec-fetch-site");
+  if ((from !== null && from !== consoleOrigin()) || (site !== null && site !== "same-origin")) {
+    return refuse(403, "try", WORDS.elsewhere);
+  }
   return null;
 }
 

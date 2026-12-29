@@ -10,7 +10,7 @@ import {
   stateMatches,
 } from "@/lib/googleSignin";
 import { ConsoleUnconfigured, exchangeSession } from "@/lib/console";
-import { isMoved, WORDS } from "@/lib/passkeySignin";
+import { isMoved, passkeyWord, WORDS } from "@/lib/passkeySignin";
 import { json } from "@/lib/route";
 import { type IssuedSession, writeOperatorSession } from "@/lib/sessionCookie";
 
@@ -52,6 +52,10 @@ export async function GET(request: Request): Promise<Response> {
   // Spend it first. `delete` alone would clear the cookie on path `/`, and
   // this one lives on the flow path.
   jar.set(FLOW_COOKIE, "", { path: FLOW_COOKIE_PATH, maxAge: 0 });
+
+  // The new sign-in is on in this app. The Console can still have it off, and
+  // then its 200 would open a session with no passkey.
+  if (passkeyWord() !== "off") return toLogin(cfg, WORDS.moved);
 
   const params = new URL(request.url).searchParams;
   if (params.get("error")) {

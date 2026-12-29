@@ -17,7 +17,8 @@ vi.mock("next/headers", () => ({
       if (options.maxAge === 0) jar.delete(name);
       else jar.set(name, value);
     },
-    delete: (name: string) => void jar.delete(name),
+    // As a browser: an answer that is not `Secure` clears no `__Host-` cookie.
+    delete: (name: string) => void (name.startsWith("__Host-") || jar.delete(name)),
   }),
 }));
 
@@ -27,13 +28,15 @@ import { POST as signinOptions } from "@/app/api/operator/signin/passkey/options
 import { POST as signinVerify } from "@/app/api/operator/signin/passkey/verify/route";
 import { POST as setupOptions } from "@/app/api/operator/signin/passkey/register/options/route";
 import { POST as setupVerify } from "@/app/api/operator/signin/passkey/register/verify/route";
+import { GET as googleBack } from "@/app/api/operator/google/callback/route";
+import { GET as googleStart } from "@/app/api/operator/google/start/route";
 import { DELETE as signOut, POST as oldSignin } from "@/app/api/operator/session/route";
 import LoginPage from "@/app/login/page";
 import { proxy } from "@/proxy";
 import { gate } from "./route";
 import { staffSession } from "./session";
 import { answerOf } from "./signinPost";
-import { CODE_FLOW_COOKIE, clientHeaders, passkeyWord, PASSKEY_FLOW_COOKIE, SETUP_COOKIE, waitWords, WORDS } from "./passkeySignin";
+import { CODE_FLOW_COOKIE, clientHeaders, passkeyWord, PASSKEY_FLOW_COOKIE, SETUP_COOKIE, SETUP_FOR_COOKIE, consoleOrigin, waitWords, WORDS } from "./passkeySignin";
 
 const ORIGIN = "https://operator.example.test";
 const TICKET = `cc_setup_${"t".repeat(20)}`;
@@ -184,7 +187,23 @@ describe("what goes to the Console", () => {
     for (const from of ["https://evil.test", "null", `${ORIGIN}.evil.test`]) {
       expect((await checkCode(post({ email: "a@example.com", code: "123456" }, { origin: from }))).status).toBe(403);
     }
+    for (const site of ["cross-site", "same-site", "none"]) {
+      expect((await checkCode(post({ email: "a@example.com", code: "123456" }, { "sec-fetch-site": site }))).status).toBe(403);
+    }
     expect(calls).toEqual([]);
+    // A caller that is no browser sends neither. The Console decides.
+    say(401, { detail: "not accepted" });
+    const bare = new Request(`${ORIGIN}/api`, { method: "POST", body: JSON.stringify({ email: "a@example.com", code: "123456" }) });
+    expect(bare.headers.get("origin")).toBeNull();
+    expect((await checkCode(bare)).status).toBe(401);
+    expect((await checkCode(post({ email: "a@example.com", code: "123456" }, { "sec-fetch-site": "same-origin" }))).status).toBe(401);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("takes an origin only in the form that a browser sends", () => {
+    const of = (o: string) => consoleOrigin({ OPERATOR_CONSOLE_ORIGIN: o });
+    for (const good of ["https://operator.example.test", "https://operator.example.test:8443", "http://localhost:3450"]) expect(of(good)).toBe(good);
+    for (const bad of ["", "https://x.test:443", "http://localhost:80", "https://x.test:99999", "https://a..b", "https://x.test/", "http://x.test", "https://X.test"]) expect(of(bad), bad).toBeNull();
   });
 
   it("a bad form spends no try, and spaces in a code are fine", async () => {
@@ -219,8 +238,21 @@ describe("the cookies", () => {
     await run(ROUTES["/operators/signin/passkey/verify"]);
     expect(read).toEqual(['{"ok":true}', '{"ok":true}', '{"options":{"challenge":"abc"}}', '{"ok":true}', '{"options":{"challenge":"abc"}}', '{"ok":true}']);
     const secret = sets.filter((x) => x.value !== "");
-    expect(new Set(secret.map((x) => x.name))).toEqual(new Set([CODE_FLOW_COOKIE, SETUP_COOKIE, PASSKEY_FLOW_COOKIE, "operator_session"]));
+    expect(new Set(secret.map((x) => x.name))).toEqual(new Set([CODE_FLOW_COOKIE, SETUP_COOKIE, SETUP_FOR_COOKIE, PASSKEY_FLOW_COOKIE, "operator_session"]));
     for (const x of secret) expect(x.options, x.name).toMatchObject({ httpOnly: true, secure: true, sameSite: "lax" });
+    // `__Host-` needs `Secure`, the path `/` and no domain, on a clear too.
+    for (const name of [CODE_FLOW_COOKIE, PASSKEY_FLOW_COOKIE, SETUP_COOKIE, SETUP_FOR_COOKIE]) {
+      const mine = sets.filter((x) => x.name === name);
+      expect(name).toMatch(/^__Host-/);
+      expect(mine.some((x) => x.options.maxAge === 0), name).toBe(true);
+      for (const x of mine) {
+        expect(x.options).toMatchObject({ secure: true, path: "/" });
+        expect(x.options).not.toHaveProperty("domain");
+      }
+    }
+    for (const name of [SETUP_COOKIE, SETUP_FOR_COOKIE]) {
+      expect(secret.find((x) => x.name === name)!.options.expires).toEqual(new Date(LATER));
+    }
     // Signed in: no part of the way in is left.
     expect([...jar.keys()]).toEqual(["operator_session"]);
   });
@@ -245,12 +277,15 @@ describe("the cookies", () => {
     jar.set("operator_staff", "a-long-passphrase");
     say(200, { setup_token: TICKET, expires_at: LATER });
     await ROUTES["/operators/signin/code/verify"]();
-    expect([...jar.keys()]).toEqual([SETUP_COOKIE]);
+    expect([...jar.keys()]).toEqual([SETUP_COOKIE, SETUP_FOR_COOKIE]);
+    // The old session ends on the Console too, with its own token.
+    expect(calls.at(-1)).toMatchObject({ path: "/operators/session", headers: { Authorization: `Bearer ${SESSION}` } });
     expect((await gate()).ok).toBe(false);
     expect((await staffSession()).ok).toBe(false);
     // Each page sends the person to the sign-in page, and it draws this step only.
     const page = await html({ use: "code" });
     expect(page).toContain("Set up a passkey");
+    expect(page).toContain("a@example.com");
     expect(page).not.toMatch(/Email me a code|Staff passphrase|Sign in with a passkey/);
   });
 
@@ -364,6 +399,42 @@ describe("a tab of before the flip", () => {
     expect((await oldSignin(post({ access_token: "t" }))).status).toBe(409);
     say(403, { detail: "not on the list" });
     expect((await oldSignin(post({ access_token: "t" }))).status).toBe(403);
+  });
+});
+
+describe("the Google door", () => {
+  const google = () => {
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "google");
+    vi.stubEnv("OPERATOR_GOOGLE_CLIENT_ID", "client.apps.googleusercontent.com");
+    vi.stubEnv("OPERATOR_GOOGLE_CLIENT_SECRET", "made-up");
+  };
+  const moved = `/login?error=${encodeURIComponent(WORDS.moved)}`;
+
+  it("🔴 is shut by the setting of this app, also when the Console has it off", async () => {
+    google();
+    say(200, IN);
+    for (const word of ["on", "yes"]) {
+      vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", word);
+      for (const go of [googleStart(), googleBack(new Request(`${ORIGIN}/api/operator/google/callback?code=c&state=s`))]) {
+        expect((await go).headers.get("location")).toBe(ORIGIN + moved);
+      }
+    }
+    expect(calls).toEqual([]);
+    expect([...jar.keys()]).toEqual([]);
+  });
+
+  it("says the same when the Console was turned on first", async () => {
+    google();
+    vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", "");
+    await googleStart();
+    const flow = sets.find((x) => x.name === "operator_google_flow")!;
+    jar.set(flow.name, flow.value);
+    const state = flow.value.split(".")[0];
+    vi.stubGlobal("fetch", async (url: string) =>
+      String(url).includes("googleapis") ? Response.json({ id_token: "made-up" }) : Response.json({ detail: "signin_moved" }, { status: 403 }));
+    const res = await googleBack(new Request(`${ORIGIN}/api/operator/google/callback?code=c&state=${state}`));
+    expect(res.headers.get("location")).toBe(ORIGIN + moved);
+    expect(jar.has("operator_session")).toBe(false);
   });
 });
 

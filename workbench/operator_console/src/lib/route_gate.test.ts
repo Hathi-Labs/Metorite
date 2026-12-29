@@ -84,6 +84,8 @@ describe("every operator API route goes through the gate", () => {
     if (UNGATED.has(name)) {
       it(`${label} is DELIBERATELY ungated and declared as such`, () => {
         expect(source).toContain("deliberately ungated");
+        // The door of the sign-in routes: the setting, and the site of the caller.
+        if (name === "signin") expect(source).toContain("const shut = signinDoor(request);\n  if (shut) return shut;");
       });
       continue;
     }

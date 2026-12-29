@@ -52,18 +52,18 @@ const browser = await chromium.launch({ executablePath: browserPath() });
 const faults = [];
 
 /** One person at one device: an own cookie jar and an own authenticator. */
-async function device() {
+async function device(transport = "internal") {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   page.on("pageerror", (e) => faults.push(e.message));
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+    options: { protocol: "ctap2", transport, hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
   });
   const verified = (isUserVerified) => cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified });
   const keys = async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length;
-  return { context, page, verified, keys };
+  return { context, page, verified, keys, cdp, id: authenticatorId };
 }
 
 const press = (page, name) => page.getByRole("button", { name, exact: true }).or(page.getByRole("link", { name, exact: true })).first().click();
@@ -136,6 +136,7 @@ try {
 
   await typeCode(a.page, await codeFor(admin, 0));
   await reads(a.page, "Your code is correct.");
+  await reads(a.page, admin);
   await shot(a.page, "6-set-up");
   // R-3: a correct code is no session.
   for (const path of ["/", "/team", "/ai", "/login?use=code"]) {
@@ -154,7 +155,7 @@ try {
   await press(a.page, "Set up a passkey");
   await home(a.page);
   assert.equal(await a.keys(), 1);
-  const left = (await a.context.cookies()).map((c) => c.name).filter((n) => n.startsWith("operator_"));
+  const left = (await a.context.cookies()).map((c) => c.name).filter((n) => n.includes("operator_"));
   assert.deepEqual(left, ["operator_session"]);
   step(4, "a cancel keeps the step open, and the first passkey signs the admin in");
 
@@ -181,6 +182,15 @@ try {
   await home(b.page);
   step(6, "the same person signs out, and comes back with the passkey only");
 
+  // ── A new device, with a passkey that is not in it (a phone or a key) ──
+  const { credentials } = await b.cdp.send("WebAuthn.getCredentials", { authenticatorId: b.id });
+  const n = await device("usb");
+  await n.cdp.send("WebAuthn.addCredential", { authenticatorId: n.id, credential: credentials[0] });
+  await n.page.goto(`${BASE}/login`, { waitUntil: "networkidle" });
+  await press(n.page, "Sign in with a passkey");
+  await home(n.page);
+  step("6b", "a passkey that is not in the device signs the person in on a new device");
+
   // ── A code admits nobody who has a passkey ──
   const c = await device();
   const mailed = mails().length;
@@ -197,7 +207,12 @@ try {
     await reads(c.page, i < 3 ? "a code is on its way" : "Too many tries.");
   }
   await shot(c.page, "8-too-many");
-  step(8, "the fourth code in one hour is refused, with the time to wait");
+  // The last code can still be live, so the page keeps a field for it.
+  await press(c.page, "I have a code");
+  await c.page.getByLabel("Code").waitFor();
+  assert.equal(await c.page.getByText("a code is on its way").count(), 0);
+  await shot(c.page, "11-have-a-code");
+  step(8, "the fourth code in one hour is refused, and a code from before still has its field");
 
   // ── A browser with no passkeys ──
   const old = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -206,6 +221,7 @@ try {
   await page.goto(`${BASE}/login`, { waitUntil: "networkidle" });
   await reads(page, "This browser cannot use passkeys.");
   assert(await page.getByRole("button", { name: "Sign in with a passkey" }).isDisabled());
+  assert.equal(await page.getByRole("link", { name: "Use a code" }).count(), 0);
   await shot(page, "3-no-support");
   step(9, "a browser with no passkeys says so");
 

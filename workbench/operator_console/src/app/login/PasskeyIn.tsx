@@ -26,26 +26,28 @@ export default function PasskeyIn() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** The words of a refusal, or null when the person is in. */
+  async function attempt(): Promise<string | null> {
+    const asked = await answerOf<{ options: GetJson }>(await fetch("/api/operator/signin/passkey/options", asPost()));
+    if (!asked.ok) return asked.error;
+    let credential: object;
+    try {
+      credential = await usePasskey(asked.body.options);
+    } catch (e) {
+      return promptWords(e, "use");
+    }
+    const said = await answerOf(await fetch("/api/operator/signin/passkey/verify", asPost({ credential })));
+    return said.ok ? null : said.error;
+  }
+
   async function go() {
     setBusy(true);
     setError(null);
-    try {
-      const asked = await answerOf<{ options: GetJson }>(await fetch("/api/operator/signin/passkey/options", asPost()));
-      if (!asked.ok) return setError(asked.error);
-      let credential: object;
-      try {
-        credential = await usePasskey(asked.body.options);
-      } catch (e) {
-        return setError(promptWords(e, "use"));
-      }
-      const said = await answerOf(await fetch("/api/operator/signin/passkey/verify", asPost({ credential })));
-      if (!said.ok) return setError(said.error);
-      window.location.href = "/";
-    } catch {
-      setError(NO_ANSWER);
-    } finally {
-      setBusy(false);
-    }
+    const refused = await attempt().catch(() => NO_ANSWER);
+    // The button stays off while the next page loads.
+    if (refused === null) return void (window.location.href = "/");
+    setError(refused);
+    setBusy(false);
   }
 
   return (
@@ -61,10 +63,16 @@ export default function PasskeyIn() {
       >
         {busy ? "Waiting for your passkey…" : "Sign in with a passkey"}
       </Button>
-      <p className={s.note}>First time, or a new device?</p>
-      <Button icon="email" href="/login?use=code">
-        Use a code
-      </Button>
+      {/* A code leads to a new passkey, and this browser cannot make one. */}
+      {has !== false && (
+        <>
+          <p className={s.note}>First time here?</p>
+          <Button icon="email" href="/login?use=code">
+            Use a code
+          </Button>
+          <p className={s.note}>On a new device, use the passkey of your phone, or ask an admin to reset it.</p>
+        </>
+      )}
     </div>
   );
 }
