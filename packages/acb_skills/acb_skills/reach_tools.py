@@ -183,7 +183,8 @@ TURNED_ON = "WhatsApp messages are on. Send STOP at any time to end them. "
 PARTIAL = "The rest of the change may not be saved. Read the settings, then try the rest again."
 PARTIAL_NO_LINK = ("WhatsApp is still off, because no phone is linked. Only the member can link "
                    "one, on My profile.")
-CHANGED = "The settings changed while the card was open, so nothing was sent. Ask again."
+CHANGED = "The settings changed while the card was open, so the card changed nothing. Ask again."
+UNSURE = "The change may be saved. Read the settings before you try again."
 NUDGES_OFF = "WhatsApp messages are off. They start only after you turn them on."
 
 
@@ -341,6 +342,14 @@ async def _my_phone(member: str) -> dict[str, Any]:
     return mine[0] if mine else home_tools._fail(NO_LINK, open=LINK_PAGE)
 
 
+def _save_fail(status: int, data: Any) -> dict[str, Any]:
+    """The answer of a write that did not succeed. After a fault of the server nobody
+    knows if the change is stored, so it never says "Nothing changed"."""
+    if status == 0 or status >= 500:
+        return home_tools._fail(UNSURE, status=status)
+    return home_tools._route_fail(status, data, "save")
+
+
 async def _change_whatsapp(member: str, act: str,
                            phone: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """Send the one route of *act*. None is a success. A removal takes *phone*, the
@@ -348,13 +357,13 @@ async def _change_whatsapp(member: str, act: str,
     if act == "remove":
         gone = str((phone or {}).get("id") or "")
         status, data = await home_tools._send("DELETE", f"/me/whatsapp-link/{gone}", member)
-        return None if status == 204 else home_tools._route_fail(status, data, "save")
+        return None if status == 204 else _save_fail(status, data)
     status, data = await home_tools._send("PUT", NUDGES_PATH, member,
                                           body={"nudges": act == "on"})
     if status == 409:
         return home_tools._fail(NO_LINK, open=LINK_PAGE, status=status)
     if status != 200 or not isinstance(data, dict) or data.get("nudges") is not (act == "on"):
-        return home_tools._route_fail(status, data, "save")
+        return _save_fail(status, data)
     return None
 
 
@@ -436,7 +445,7 @@ async def _apply(member: str, body: Mapping[str, Any], act: str | None,
     if body:
         status, data = await home_tools._send("PUT", SETTINGS_PATH, member, body=body)
         if status != 200 or not isinstance(data, dict):
-            return _partial(done, home_tools._route_fail(status, data, "save"))
+            return _partial(done, _save_fail(status, data))
         done += "The settings are saved. "
     if act is not None:
         failed = await _change_whatsapp(member, act, phone)

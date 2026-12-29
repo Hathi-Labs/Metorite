@@ -129,8 +129,9 @@ export async function saveSettings(
     if (!res.ok) return await refusal(res);
     const got = asSettings(await res.json());
     if (got?.available) onSaved?.(got);
+    // First drop a read that left before this save: its answer holds the old values.
+    invalidate(SETTINGS_PATH);
     if (got) put(SETTINGS_PATH, got);
-    else invalidate(SETTINGS_PATH);
     return null;
   } catch {
     return NOT_SAVED;
