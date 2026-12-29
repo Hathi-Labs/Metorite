@@ -177,7 +177,7 @@ export function AppRequestCardView({
               <Icon name={ASKER_ICON[writer] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
               {askerMark(writer)}
             </p>
-            {inWords ? <AppRequestChange call={request.call} files={request.card.files} /> : (
+            {inWords ? <AppRequestChange call={request.call} files={request.card.files} fields={request.card.fields} /> : (
               <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
                 {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
                 {rows.map((row) => <AppRequestRow key={row.key} row={row} />)}

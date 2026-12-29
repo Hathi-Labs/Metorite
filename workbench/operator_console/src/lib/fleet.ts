@@ -319,7 +319,7 @@ export function rowTips(m: CustomerMoney, price: Price | null): Record<"charged"
           (given > 0 ? `. ${formatInr(given)} given away` : ""),
     profit: estimateWhy(m) ?? "",
     margin: ai === null ? "" : `AI alone: ${formatPct(ai)}`,
-    credits: (m.owed.value ?? 0) > 0 ? `Owes ${formatInr(m.owed.value)}. AI still runs` : "",
+    credits: (m.owed.value ?? 0) > 0 ? `Owes ${formatInr(m.owed.value)}. ${m.daysLeft.stopped ? "AI stopped" : "AI still runs"}` : "",
   };
 }
 
@@ -331,10 +331,10 @@ function runOutDay(now: Date, days: number): string {
   return `${dayWord(end)}${year === india(now.getTime()).slice(0, 4) ? "" : ` ${year}`}`;
 }
 
-/** The days-left cell. Below zero is not "no days": we still serve them. */
+/** The days-left cell. Below zero is not "no days": with no limit, we still serve them. */
 export function daysCell(m: CustomerMoney, now: Date): { text: string; tip: string; tone: "warn" | "danger" | null; muted: boolean } {
   const { state, days, perDay } = m.daysLeft;
-  if (state === "owing") return { text: "0", tip: "Below zero, and still served", tone: "danger", muted: false };
+  if (state === "owing") return { text: "0", tip: m.daysLeft.stopped ? "Below zero, AI stopped" : "Below zero, and still served", tone: "danger", muted: false };
   if (state === "idle") return { text: "No use", tip: `No AI call in ${BURN_WINDOW_DAYS} days`, tone: null, muted: true };
   const tone = runwayTone(days);
   return {
