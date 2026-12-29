@@ -160,7 +160,11 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: Task 5648 (migration 786) added ``thread_refs``, a copy of the ids of the
 #: References header. The re-thread job fills it for stored mail, so a count
 #: of it would grow a mailbox with no choice by the member.
-MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names", "thread_refs")
+#: Task 7156 (migration 874) added ``notify_answer`` and ``notify_reason``, two
+#: short keys that the rules job writes. The member does not choose them.
+MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = (
+    "fts", "attachment_names", "thread_refs", "notify_answer", "notify_reason",
+)
 #: Task 5779 (migration 660) added ``provider_part_id``, the dedupe key.
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",

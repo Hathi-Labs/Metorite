@@ -3404,8 +3404,8 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
 
-Turn on in this order: `SIGNIN_LANDING_ENABLED`, then `MEMBER_RETURN_MIRROR_ENABLED`,
-then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
+Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
 before the last one. It asks with the organization of the person row.
 
 Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
@@ -6754,7 +6754,11 @@ conflict. The person then signed in, the resolve wrote no seat, and they
 worked with no bill.
 
 The fix: the Console invite door now applies the tenant rule. Its
-conflict arm moves `removed` to `invited` and keeps the role. It does not
+conflict arm moves `removed` to `invited` and keeps the role. With
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` on (task 7134, off by default), it sets the
+role to `member`, so a removed person comes back as a plain member. The audit row
+`member.add` then holds the old role, and an operator can make the person an owner
+again with `POST /registry/members/make-owner`. The invitation does not
 change `active` or `suspended`. The first sign-in activates the row and
 allocates the seat. The invite mirror in the gateway logs
 `member_invite_console_status_mismatch` when the Console keeps a status other
@@ -6762,7 +6766,7 @@ than `invited` or `active`. Fence:
 `TestRemoveThenReInviteIsBilledAgain` (R8).
 
 **Review round 1, P1-b — FIXED (owner decision 2026-10-15, in chat: "Acting
-admin inherits").** Only `provision` writes `org_membership.role`, so the
+admin inherits").** On that date, only `provision` wrote `org_membership.role`, so the
 founder is the only registry owner. The door used to refuse to remove the
 founder for good. A registry with no owner is not an option either, because
 the seat-admin doors (`/registry/seats`, `/registry/seats/release` and
@@ -6785,7 +6789,7 @@ The rule as built:
   `new_owner_email` and answers `owner_transferred_to: null`. The door does
   not refuse it, because the operator BFF acts on the tenant plane first. A
   400 after that act would leave the planes in disagreement.
-- The removed row keeps its `role`. `store.deployment_placed_orgs` now
+- The row keeps its `role` while it is `removed`. `store.deployment_placed_orgs` now
   returns one row for each org and puts the active owner first, because an
   org can hold two `owner` rows after a transfer.
 - The gateway needs no new call: its mirror is the deployment arm, so the
@@ -9804,7 +9808,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a AND 2b BUILT
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a, 2b AND 3 BUILT
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9834,7 +9838,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
 | 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
-| 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Open. Gateway only, and the worker does not change |
+| 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Built, dark behind `STT_LIFECYCLE_ORGS`. Gateway only |
 
 **The flag of Notes.** `STT_LIFECYCLE_ORGS`, default empty. The flip is OWNER-GATE
 (`enforcement-flip`), after slice 2b and the owner preview. The owner also needs the
@@ -9842,7 +9846,8 @@ count of the meeting owners that the Console does not resolve to one organizatio
 Transcription works for them today, and it would stop.
 
 **The payer in Notes.** `meeting.owner_email`. An old row with no owner takes the
-member who started the job. On the recording and bot paths, a payer who left the
+member who started the job. For the bot captions, it takes
+the member who sent the newest bot of the meeting. On the recording and bot paths, a payer who left the
 organization (`my_day_loop.departed`) gives `unknown`.
 
 **Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
@@ -9866,9 +9871,21 @@ has no hard limit, so a shorter time could pay the vendor twice. Before that tim
 `POST /notes/meetings/{id}/retranscribe` answers 409. After it, the route closes the
 dead run and starts one new run.
 
-**Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
-the worker opens no stream, and it closes an open one at its next question. For
-`unknown`, a payer who left, or no payer, the answer does not change.
+**Done when (3).** `live/wanted` answers 200 with `wanted: false` when all of these are
+true: the flag holds the org of the meeting, the setting wants captions, the payer is an active
+member of that org, and the Console answers `closed`. The route asks once for each
+request, for the payer, with no open database session.
+
+- In each other case the answer does not change: flag off, no payer, a payer who left, a
+  failed membership read, `open` and `unknown`. A failure answers true, never a 500.
+- With the flag off, or when the setting already answers false, the route asks nothing.
+- The worker does not change. It opens no stream, and it closes an open one at its next
+  question.
+
+**The limit of slice 3.** `POST /notes/stt/bot-live-token` names no meeting, so it cannot
+ask. The worker streams when its question fails or gets no answer in 10 seconds. So a
+closed organization can still spend for one recheck, and for the whole call when each
+question fails. An old worker image that asks no question spends as before.
 
 **Non-goals.** This section adds no metering, no credits and no hold. The move of
 these calls to the metered door is a billing change, and the owner decides it
@@ -9889,7 +9906,7 @@ download and no vendor call, and the note stays `pending`. A later click works.
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
-In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings and the bot captions (R8).
 `tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)

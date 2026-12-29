@@ -14,6 +14,8 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
+> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** BUILT, NOT MERGED, on branch `miq-6954-settings-saves`. No flag and no migration. Each save names the settings that it changes.
+
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
 > **Dated 2026-12-27, the Insights switch of a mailbox (EM-T14d-2a, task 6933, §13.9.4).** BUILT, NOT MERGED, on branch `miq-6933-insights-switch`. No new flag and no migration.
@@ -5382,6 +5384,7 @@ The fences are `tests/unit/test_email_decide_questions.py` and the updated `test
    A stored floor for each account, a nullable column, is the later fix.
 8. No member chooses the rules model (D-EM-7). The card is gone from Settings, and `rule_model` is gone from the settings model, the GET answer, the PUT SQL, `_account_models` and the email agent tool. The column stays (R6), and nothing reads or writes it. The old rule call that runs outside `on` uses `tier-fast`.
 9. `decide.decided` logs the keys, the probabilities, the `message_id` and each `request_id`, with no tenant text. `decide.unavailable` logs the feature, the account, the `message_id` and the reason.
+10. **A saved draft is no message of its thread (task 7164, 2026-12-29).** The Reply Zero backfill and the status question leave out each draft. So a saved reply keeps its thread in Needs Reply, and it costs no model call. A draft that Metorite wrote stays a draft after a discard in Metorite, also in the trash. Fence: `tests/unit/test_email_draft_status_r8.py`.
 
 **Fix round 2 (2026-10-02).**
 
@@ -20209,8 +20212,7 @@ digest line and the view are not built.
 - It shows only when the settings read gives `insights_available: true`.
 - A change sends `insights_enabled` with the marker `insights_choice`. No other save sends the marker.
 - The switch changes only after the server answers, and then it changes its one field.
-- Each save of this page sends the whole settings. Two saves that run at the same time can write
-  an older value back, as the other settings do on main today.
+- Each save names the setting that it changes, so it keeps each change of another setting (D-EM-87, below).
 - A refused save shows its reason on the row.
 - The right is `manage` on the mailbox, as for each other setting of the page.
 - OFF stops new reads. The job reads the choice before each mail, and a later ON reads the rest.
@@ -20261,6 +20263,43 @@ accent. Look at its neighbour, Analytics, too.
 **The live check (🔴 after the flip).** The owner opts in one mailbox. Within one day, the Finance
 tab shows a real invoice with its quote. The owner asks the chat "what invoices are due this
 week?", and the answer names the same rows and the same sum.
+
+#### 13.9.4a The settings saves of a mailbox (task 6954, D-EM-87)
+
+**Status.** BUILT, NOT MERGED, on branch `miq-6954-settings-saves` (2026-12-27). No flag and no migration.
+
+**The fault.** `PUT /email/assistant/settings` stores the whole body, and each client sends back the
+body that it read. So two saves at the same time can undo each other.
+
+**The server (D-EM-87).**
+
+- The body takes an optional write-only field, `changed`, that names the changed settings.
+- With `changed`, the PUT writes only the named settings. Each other setting keeps its stored value.
+- With no stored row, each other setting gets the default that the GET answers.
+- One `INSERT ... ON CONFLICT` does this, so two first saves at the same time keep both changes.
+- An unknown name gives 422. A name whose value is not in the body gives 422.
+- `insights_enabled` with no `insights_choice` gives 422, because the PUT would not write it.
+- A failed reply-rule sync rolls back to a savepoint, so the settings stay stored.
+- `follow_up_awaiting_days` and its old alias `follow_up_days` change together.
+- A choice marker counts only when `changed` names its setting.
+- The answer carries the stored settings with each key of the GET.
+- With no `changed`, the PUT behaves as before. An old tab and an old client keep their behaviour.
+
+**The clients.**
+
+- Each save of the web app and of the chat tools names its changed settings.
+- The page takes from an answer only the named settings and the read-only fields that follow them.
+- The page uses an answer only for the mailbox that it came from. No queue holds a save.
+- After a refused save, the page reads the settings again, and shows the value of the server.
+- For an error with no status or a 5xx, the page says "We could not confirm the change. Load the page again."
+- A form that stays open names again what it could not confirm. A generated writing style counts as stored.
+- A chat tool never says "not changed" after a 5xx or a lost answer.
+
+**Not closed.** Two saves of the same setting can answer in the other order from the one that the
+server stored. The page then shows the value of the newer save until the next load.
+
+**Fences (R7).** `tests/unit/test_email_settings_changed.py`, `tests/unit/test_email_settings_changed_r8.py`
+(R8, two connections), `workbench/control_plane/src/app/email/lib/settingsSaves.test.tsx`.
 
 #### 13.9.5 EM-T14e — Projects
 
