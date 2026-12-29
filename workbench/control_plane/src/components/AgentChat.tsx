@@ -771,9 +771,9 @@ export default function AgentChat({
   );
   // The composer is declared below the hook, so the run-cap restore reaches
   // it through this ref (WS-51 D-3).
-  const restoreCappedRef = useRef<(text: string, typed: boolean) => void>(() => {});
+  const restoreCappedRef = useRef<(text: string, typed: boolean, example: boolean) => void>(() => {});
   const restoreCappedText = useCallback(
-    (text: string, typed: boolean) => restoreCappedRef.current(text, typed), []);
+    (text: string, typed: boolean, example: boolean) => restoreCappedRef.current(text, typed, example), []);
   // WS-63 D-PZ-37: whether a send from the box carries the typed mark. Words
   // that a program puts in the box take it away until the box is empty
   // (`lib/typedMark.ts`). A ref: only the send reads it.
@@ -1161,8 +1161,8 @@ export default function AgentChat({
   // member typed since then keeps its place, and the refused words follow
   // it, so nothing they wrote is lost (`mergeCappedText`).
   useEffect(() => {
-    restoreCappedRef.current = (text: string, typed: boolean) => {
-      boxMarkRef.current = filled(boxMarkRef.current, typed);
+    restoreCappedRef.current = (text: string, typed: boolean, example: boolean) => {
+      boxMarkRef.current = filled(boxMarkRef.current, typed, example);
       // The words go in the box and the files come back as chips, never the note.
       const back = editStart(text, (p) => workspaceFileUrl(sessionIdRef.current, p));
       setInput((prev) => mergeCappedText(prev, back.words));

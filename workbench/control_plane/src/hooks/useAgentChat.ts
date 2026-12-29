@@ -271,9 +271,10 @@ interface UseAgentChatOptions {
    * has left the thread, and the surface puts these words back in its
    * composer. Nothing is held, and nothing sends again by itself.
    * `typed` is the typed mark of that send (WS-63 D-PZ-37), so the box
-   * keeps the mark only for words that the member typed.
+   * keeps the mark only for words that the member typed. `example` is the mark
+   * of a tapped example question (task 7135).
    */
-  onRunCapped?: (pendingText: string, typed: boolean) => void;
+  onRunCapped?: (pendingText: string, typed: boolean, example: boolean) => void;
   /**
    * §18.11: the member's version of EACH open new-mail card, edited or not
    * (`lib/redraftCard.ts`). Each steer asks it once, and carries the answer
@@ -1102,7 +1103,7 @@ export function useAgentChat({
           // The words go back with their typed mark (D-PZ-37).
           onRunCapped: opts?.cardAnswer || !onRunCappedRef.current
             ? undefined
-            : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true),
+            : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true, opts?.example === true),
           // Task 5635: a 503 with a Retry-After goes again ONCE, after that
           // wait. Its card shows while it waits. A 403 never goes again.
           retryAfter: failedRetryAfter,

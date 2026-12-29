@@ -89,6 +89,8 @@ describe("who sends the mark", () => {
     expect(chat).toContain("void (mark ? steerMessage(trimmed, mark) : steerMessage(trimmed)).then");
     expect(chat).toContain("filled(boxMarkRef.current, h.opts.typed === true, h.opts.example === true);");
     expect(chat).toContain("filled(boxMarkRef.current, askTyped, autoSend.example === true);");
+    // The words that a refused steer or the run cap gives back keep it too.
+    expect(chat.match(/boxMarkRef\.current = filled\(boxMarkRef\.current, typed, example\);/g)).toHaveLength(2);
     expect(chat).toContain("const ghostIsExample = messages.length === 0 || (briefOnly && starterFeedWanted);");
   });
 
