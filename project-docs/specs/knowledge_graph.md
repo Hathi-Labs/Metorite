@@ -758,7 +758,8 @@ A question goes through six steps:
    and the source model (SEM-14), and pick the sources.
 2. **Identity.** Which Acme? The chat asks when the name is AMBIGUOUS.
 3. **Neighbourhood and timeline.** At most 2 hops, inside the token budget of
-   §7.1.
+   §7.1. A path that names each link type may go 6 hops
+   (`company_model.md` §11.1.5, ONT-3d).
 4. **Live reads.** The content comes from the owning apps, as the member.
 5. **Compute.** Only when the question needs a join or statistics (KG-25).
 6. **The answer.** A citation for each item, a level label (fact,
