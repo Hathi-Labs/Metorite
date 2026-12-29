@@ -45,6 +45,12 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``, ``B`` is
   ``test_a_release_makes_no_second_agent``.
 * R16. ``S`` ``_RUNS_SQL``: compare with ``o.at`` alone.
   ``test_the_release_of_the_last_run_keeps_the_machine_set_aside``.
+* R17. ``S`` ``_WAIT_SQL``: read ``r.waiting_until`` for each run.
+  ``test_the_close_of_a_run_in_a_declared_wait_is_no_proof``.
+* R18. ``S`` ``set_in_use``: drop the check of the name.
+  ``test_a_name_that_no_machine_can_have_is_a_404``.
+* R19. ``B`` ``post_in_use``: ask for ``_ORG_READ`` before ``_MANAGE``.
+  ``test_a_holder_of_the_settings_right_needs_no_right_to_read``.
 """
 from __future__ import annotations
 
@@ -232,17 +238,21 @@ def _run(w: Any, label: str, at: datetime, *, task: str | None = None, member: s
 
 
 def _close(w: Any, run: str, at: datetime, *, last: datetime,
-           connection: str | None = None) -> None:
+           connection: str | None = None, wait: int | None = None) -> None:
     """What ``release`` and ``finish`` of an agent do to a run: the close moves
     its own clock, clears its session and writes the *connection* of the agent
-    that closed it. Its last note came at *last*."""
+    that closed it. Its last note came at *last*, and it declared a wait of
+    *wait* minutes. The close clears the wait of the run, as the server does."""
     with w.p.admin_engine.begin() as c:
         for when in (last, at):
             c.execute(text(
                 "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
                 " content, actor, actor_via, created_at) SELECT organization_id, id, task_id,"
-                " 'thought', '{}', member_email, client_via, :at FROM pm_agent_runs"
-                " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": when})
+                " 'thought', CAST(:c AS jsonb), member_email, client_via, :at FROM pm_agent_runs"
+                " WHERE id = CAST(:r AS uuid)"), {
+                    "r": run, "at": when, "c": json.dumps(
+                        {"waiting": {"on": "ci", "until_minutes": wait}}
+                        if wait and when == last else {})})
         c.execute(text(
             "UPDATE pm_agent_runs SET status = 'abandoned', ended_at = :at, session_key = NULL,"
             " last_activity_at = :at, last_agent_activity_at = :at,"
@@ -430,6 +440,17 @@ class TestTheReplay:
         other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
         _close(w, runs[1], OUT + 45 * MIN, last=OUT - MIN, connection=other)
         assert (await _states(w))["mcap6-vj:Mac"]["state"] == "resting"
+
+    @pytest.mark.parametrize(("wait", "state"), [(None, "down"), (120, "resting"), (30, "down")])
+    async def test_the_close_of_a_run_in_a_declared_wait_is_no_proof(
+        self, w, wait, state,
+    ) -> None:
+        """One agent went quiet. The other one said that it waits on CI, and
+        somebody closed its run later. A wait that ended is no excuse."""
+        _run(w, "one", OUT)
+        _close(w, _run(w, "waits", OUT), OUT + 40 * MIN, last=OUT, wait=wait)
+        w.at(OUT + 60 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == state
 
     async def test_the_release_of_the_newest_runs_keeps_the_outage(self, w) -> None:
         other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
@@ -640,6 +661,27 @@ class TestNotInUse:
             answer = await call(w.vj, "POST", IN_USE, {"host": HOME, "in_use": False})
         assert (answer.status_code, answer.json()["detail"]["error"]) == (409, "machine_active")
         assert _marks(w) == []
+
+    @pytest.mark.parametrize("name", ["home\x00", "home\ud800"])
+    async def test_a_name_that_no_machine_can_have_is_a_404(self, w, name) -> None:
+        _outage(w)
+        async with _client(w) as call:
+            answer = await call(w.vj, "POST", IN_USE, {"host": name, "in_use": False})
+        assert answer.status_code in (404, 422), answer.text
+        assert _marks(w) == []
+
+    async def test_a_holder_of_the_settings_right_needs_no_right_to_read(self, w) -> None:
+        from acb_auth import build_access
+
+        keeper = dataclasses.replace(w.viewer, access=build_access(
+            ["feature:projects", "admin:settings:manage"]))
+        _outage(w, member=ISHAAN, host="Ishaan Mac", kind="computer")
+        off = {"host": "Ishaan Mac", "in_use": False, "person": ISHAAN}
+        async with _client(w) as call:
+            answer = await call(keeper, "POST", IN_USE, off)
+            missing = await call(keeper, "POST", IN_USE, {**off, "host": "No such"})
+        assert (answer.status_code, missing.status_code) == (200, 404), answer.text
+        assert answer.json()["state"] == "not_in_use"
 
     async def test_who_may_set_a_machine_aside(self, w) -> None:
         """Each person for their own machine, and an admin for each one."""

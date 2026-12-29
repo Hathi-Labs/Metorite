@@ -1662,9 +1662,12 @@ async def post_in_use(
     me = str(user.email or "").strip().lower()
     person = (payload.person or me).strip().lower()
     if person != me:
-        if not user.has_permission(_ORG_READ):
+        # A holder of the settings right may change each machine, also with no
+        # right to read them all. The answer then holds no time of another person.
+        may_manage = user.has_permission(_MANAGE)
+        if not may_manage and not user.has_permission(_ORG_READ):
             raise HTTPException(status_code=404, detail="Not Found")
-        if not user.has_permission(_MANAGE):
+        if not may_manage:
             raise HTTPException(status_code=403, detail={
                 "error": "not_your_machine",
                 "message": "Only an admin can change a machine of another person."})

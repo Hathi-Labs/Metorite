@@ -1653,7 +1653,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 
 **MCAP-6: a machine that went down (task 7131, owner request of 2026-12-29).**
 
-**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). MCAP-6c waits for a build.**
+**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). The notice of MCAP-6c is BUILT AND DARK behind it too (task 7143, migration 879). The answer of Mira waits for a build.**
 
 **Why.** On 2026-12-28 metorite-home stopped with 13 agents on it, and the map did not say so. The owner asked to see such a machine, apart from a machine that nobody needs now.
 
@@ -1682,14 +1682,13 @@ The `offline` label of SW-77b stays at 3 minutes.
 1. The choice "Not in use" is a row of its own small table, `agent_machine_marks`. A machine that sends no report has no row in the machine record. The table holds no health value, so rule 1 of this section holds.
 2. Silence reads the clock of the agent (`last_agent_activity_at`). A CI event or an answer of a person moves the other clock while the machine is off.
 3. Two agents must stop, not two runs. One orchestrator can hold ten runs. "13 agents stopped" counts the same agents.
-4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet.
+4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c).
 
 **Known limits.**
 
 - With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
 - A note from another machine on a run that stays open counts as a sign of life. No row says which machine sent the note.
 - Two sessions of one member with one label on one machine count as one agent. The lane rules ask for one label for each session.
-- A close clears the declared wait of a run. So a run that waited, and that the server closed more than 30 minutes after the silence, counts as proof of an outage. MCAP-6c repairs this before its notice ships.
 - A report of a job (`report_job`) moves the clock of the job only. An agent that sends no thought for 30 minutes looks silent, unless it declared a wait.
 
 **A shared server.** Members share a server when their own runs give it the kind `server` and the same name. A sign of life of one keeps it alive for all, and two agents of two members prove an outage. A computer has one person, because two people may both name a laptop "Mac".
@@ -1700,6 +1699,12 @@ The `offline` label of SW-77b stays at 3 minutes.
 
 **The write.** `POST /agent-machines/in-use` takes `{host, in_use, person?}`. A person changes their own machine, and a holder of `admin:settings:manage` changes each one. An agent gets 403. A machine that works now gives 409 `machine_active`. A mark has no effect after a newer sign of life, so the machine comes back alone. The write starts, stops and moves nothing.
 
+**The notice (MCAP-6c).** The run sweep looks every five minutes, and it needs `agent_run_sweep_enabled`. The person whose agents stopped gets one bell: "metorite-home is down since 28 Dec 05:49 UTC. 13 agents stopped." It says "seems down" for the source `runs`. A second bell says that the machine is back. No mail and no push go out.
+- `agent_machine_outages` holds the last outage of each machine, so a repeat of the sweep sends nothing. `machine_outages.tell` is its one writer. No screen reads it.
+- When somebody released the work, the machine is `resting` and the outage stays open. So the person still hears when it is back. A machine that a person set aside, or that nobody used for 14 days, ends its outage with no bell.
+- On a shared server each member hears of their own agents only. A bell points at a task of a stopped agent. A person who can open none of these tasks gets no bell.
+- At the flip of the flag, each machine that is down at that time gives one bell.
+
 **The screen (MCAP-6b).** `lib/machineStates.ts` holds the words and the order, and its one rule about time is the 2-hour window of the server. Each part draws nothing while the answer has no `machines` or `states` key.
 - **The interaction.** A member opens the Agents map. One line above it says "metorite-home is down since 11:30. 13 agents stopped." The member presses "See", and the card of that machine opens. With more than one machine down, "See" opens the Machines panel, but only when the panel holds each of them. A member reads only their own machines there.
 - **The map.** The node of the machine keeps its place, also under Active, and its border and its words take the error tone. The cards of the agents that stopped with it draw muted. An agent that went quiet more than 2 hours before the outage, that asks a person, that failed or that a Claude limit paused did not stop with it. A wait on CI still counts as work. With "Group by machine" off, the line and the muted cards stay.
@@ -1708,7 +1713,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 - **Known limit.** FORGE-4c starts an agent again only when a saved answer waits on its run. The start for each other run is FORGE-20, so there the way out is Release.
 - **Not on the old map.** `AgentMapView`, which draws while the lenses are off, shows no state.
 
-**Fences.** `tests/unit/test_machine_state.py` holds the pure rule. `tests/unit/test_machine_state_r8.py` holds the replay of 2026-12-28, the visibility, the write and the flag, on a real database.
+**Fences.** `tests/unit/test_machine_state.py` holds the pure rule. `tests/unit/test_machine_outages_r8.py` holds the two notices. `tests/unit/test_machine_state_r8.py` holds the replay of 2026-12-28, the visibility, the write and the flag, on a real database.
 
 **Demo (task 4493, D211).** The owner opens the Agents map on production, hovers the VJ PC chip, opens Machines, and sees which machine has room.
 

@@ -94,6 +94,15 @@ def test_a_run_that_was_quiet_for_hours_is_not_live() -> None:
     assert m.decide(f, T0 + 40 * MIN).state == m.RESTING
 
 
+def test_the_limits_of_time_belong_to_the_rule() -> None:
+    """An event exactly 2 hours before the silence is live work, and a mark of
+    the same instant as the last sign of life holds. Mutation: ``<`` to ``<=``
+    in ``_stopped``, or ``>=`` to ``>`` for the mark in ``decide``."""
+    f = facts(run("a"), run("b", 120))
+    assert m.decide(f, T0 + 40 * MIN).agents == 2
+    assert m.decide(facts(run("a"), run("b"), marked_at=T0), T0 + 40 * MIN).state == m.NOT_IN_USE
+
+
 def test_a_declared_wait_is_no_proof() -> None:
     """Two agents that said "I wait for CI until 07:00" are not silent."""
     until = T0 + 71 * MIN

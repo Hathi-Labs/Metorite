@@ -1073,6 +1073,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # row of the same address in another org.
     _PersonRows("machine_marks", "agent_machine_marks",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # MCAP-6c: the last outage of each machine of the member. A row holds the
+    # address, the name of the machine and times. The org clause keeps the row
+    # of the same address in another org.
+    _PersonRows("machine_outages", "agent_machine_outages",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # CLD-3a: the member's cloud places. A row holds the address and the kind,
     # and no other person reads it. No run points at it. The org clause keeps
     # the row of the same address in another org.

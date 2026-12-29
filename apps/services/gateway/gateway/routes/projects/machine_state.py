@@ -277,6 +277,18 @@ _BEFORE_CLOSE_SQL = """
                         AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
                       ORDER BY a.seq DESC LIMIT 1), r.started_at, r.created_at)"""
 
+#: The declared wait of a run. A close clears it, so a CLOSED run reads the wait
+#: of its last own event before the close. An agent that said "I wait on CI" is
+#: then no proof of an outage, also after somebody closed its run.
+_WAIT_SQL = """
+       CASE WHEN r.status IN """ + _OPEN_SQL + """ THEN r.waiting_until ELSE (
+           SELECT a.created_at + make_interval(
+                      mins => CAST(a.content #>> '{waiting,until_minutes}' AS integer))
+             FROM pm_agent_run_activities a
+            WHERE a.run_id = r.id AND a.actor_via IS NOT NULL AND a.type <> 'prompt'
+              AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
+            ORDER BY a.seq DESC LIMIT 1) END AS waiting_until"""
+
 #: The runs of the bound organization near the newest event of their machine.
 #: ``slim`` gives each run its clock, ``machines`` the newest clock of each
 #: member and name, and the last step reads the runs of the last hours only.
@@ -326,8 +338,8 @@ WITH opened AS (
 ), shared AS (
     SELECT host_key, max(run_at) AS shared_at FROM machines WHERE is_server GROUP BY host_key
 )
-SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,
-       r.waiting_until, r.ended_at, s.agent_at, m.run_at, m.is_server,
+SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,""" + _WAIT_SQL + """,
+       r.ended_at, s.agent_at, m.run_at, m.is_server,
        CASE WHEN m.is_server THEN shared.shared_at END AS shared_at,
        concat_ws('|', m.person, COALESCE(
            'l:' || r.agent_label,
@@ -540,6 +552,9 @@ async def set_in_use(db: Any, *, org: str, person: str, host: str, in_use: bool,
     """Set one machine of *person* aside, or take it back. The state after
     the write, or ``None`` for a machine that the organization does not have.
     A machine that is active does not change: the caller refuses it."""
+    # PostgreSQL holds no NUL and no lone surrogate, so no machine has such a name.
+    if "\x00" in host or any("\ud800" <= c <= "\udfff" for c in host):
+        return None
     # The database folds the name, as it does for the runs and the reports.
     key = (await db.execute(text("SELECT lower(btrim(CAST(:h AS text)))"), {"h": host})).scalar_one()
 
