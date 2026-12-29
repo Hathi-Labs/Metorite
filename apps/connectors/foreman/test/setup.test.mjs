@@ -108,7 +108,7 @@ const lines = (m) => m.kids.map((k) => k.line);
 each('A3 A5 install places the program, signs in with one code, sets up the service and says the one step that is left', async (p, { root, home, base, m, o }) => {
   const from = program(root);
   const r = await install({ ...o, from });
-  assert.deepEqual(files(r.app), files(from));
+  assert.deepEqual(files(r.app), ['command.txt', ...files(from)]);
   assert.equal(r.app, path.join(base, 'app'));
   assert.deepEqual(lines(m), ['connect --code', 'service install']);
   assert.deepEqual(m.asked, [], 'a new machine gets no question of the installer');
@@ -221,7 +221,7 @@ test('a second install renews the program, keeps the sign-in when the person say
   fs.rmSync(path.join(from, 'src', 'reach.mjs'));
   const go = async (answer) => { m.kids.length = 0; m.answer = answer; await install({ ...o, from }); return lines(m); };
   assert.deepEqual(await go(''), ['service uninstall', 'service install']);
-  assert.deepEqual(files(path.join(base, 'app')), files(from), 'no file of the old program stays');
+  assert.deepEqual(files(path.join(base, 'app')), ['command.txt', ...files(from)], 'no file of the old program stays');
   assert.deepEqual(['allowed.json', 'connection.json', 'connection-runner.json'].map((f) => fs.readFileSync(path.join(state, f), 'utf8')), kept);
   assert.deepEqual(await go('Y'), ['service uninstall', 'service install']);
   assert.deepEqual(await go('n'), ['connect --code', 'service uninstall', 'service install']);

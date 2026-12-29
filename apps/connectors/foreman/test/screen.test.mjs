@@ -202,7 +202,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
       const r = installApp(o);
       assert.ok(r.files.length >= 1);
       assert.equal(appStatus(o).installed, true);
-      const all = r.files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+      const all = r.files.map((f) => fs.readFileSync(f, f.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n');
       if (platform === 'win32') {
         assert.match(all, /sh\.Run .* 0, False/, 'window style 0 hides the console');
         assert.equal(calls.length, 3, 'start menu, desktop, startup');
