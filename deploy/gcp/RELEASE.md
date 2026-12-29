@@ -449,7 +449,7 @@ VM.
 | `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
 | `infra.sh report <name>` | One fixed read-only report of the live release: `signin_landing` (`project-docs/specs/signin_and_joining.md` §4.8). It prints counts for each org id, and no address. `ops_report.sh` drops each line of another form. Rows on serial port 2 (task 6733) |
 | `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
-| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
+| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Then the fixed list of Console settings in `ops_console_flags.py`, each with `on` or `off`. `OPERATOR_CUSTOMER_SCOPE` can also say `report` or `enforce`. It reads the env files, not the running services. Read-only, and it never prints a value (tasks 6366 and 7073) |
 
 ⚠️ **`restart` stops the unit for its start time.** A restart of `acb-gateway`
 ends the chat runs in flight, and api answers 502 for 10 to 25 s. Use a
