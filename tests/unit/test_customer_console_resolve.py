@@ -187,6 +187,7 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # eighth capability: a box that sends its chat through the Router may ask
     # whether the Router's vendors can serve.
     "/registry/providers/health": "serve",
+    "/registry/serving/stops": "serve",
     # 2026-09-23, H-152 — the Router's chat door, on the FIFTH capability.
     #
     # 🔴 **It had to gain an arm, because the alternative was structural

@@ -32,6 +32,8 @@
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
 #                                          production, REF (default main) is pinned to its SHA.
+#   bash deploy/gcp/infra.sh credit-contact  read the address for more credits from stdin,
+#                                          and put it on the VM. It prints no address.
 #
 # PRODUCTION (AROH-7, task 4257): put AROH_CONF=gcp.prod.conf before each
 # command. It then acts in the project aroh-prod, on aroh-prod-1 (README.md §12).
@@ -123,6 +125,13 @@ AROH_OPERATOR_CLEAN_START="${AROH_OPERATOR_CLEAN_START:-}"
 # This is a money setting. Ishaan approves each value.
 AROH_START_CREDITS="${AROH_START_CREDITS:-}"
 AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
+# The credit limit (task 7139): on or off. `on` stops AI at the last credit of a
+# company, and it charges a stopped answer by an estimate. It needs a contact
+# address on the VM first (`infra.sh credit-contact`). A NEW VM needs it too, or
+# its first boot stops at the render. The address is never in a
+# file, because this repository is public.
+# This is a money setting. Ishaan approves each flip.
+AROH_CREDIT_LIMIT="${AROH_CREDIT_LIMIT:-}"
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
 # renders into the env of the Customer Console, of the console app, or of both,
 # so a release keeps it. Unset is the behaviour of today: the staff secret.
@@ -210,6 +219,7 @@ case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must b
 case "$AROH_OPERATOR_CLEAN_START" in ""|on|off) ;; *) fail "AROH_OPERATOR_CLEAN_START must be on or off" ;; esac
 [[ "$AROH_START_CREDITS" =~ ^(none|[1-9][0-9]{0,4})?$ ]] || fail "AROH_START_CREDITS must be a whole number from 1 to 99999, or none"
 [[ "$AROH_TRIAL_ENDS_ON" =~ ^(none|20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "AROH_TRIAL_ENDS_ON must be a date such as 2027-03-31, or none"
+case "$AROH_CREDIT_LIMIT" in ""|on|off) ;; *) fail "AROH_CREDIT_LIMIT must be on or off" ;; esac
 # The customers of a person. The staff secret names nobody and has all customers.
 case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
 if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
@@ -455,6 +465,7 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"
   m="$m,aroh-start-credits=${AROH_START_CREDITS:-none}"
   m="$m,aroh-trial-ends-on=${AROH_TRIAL_ENDS_ON:-none}"
+  m="$m,aroh-credit-limit=${AROH_CREDIT_LIMIT:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -610,6 +621,37 @@ vm() {
   fi
 }
 
+# credit_contact_on_vm: succeeds when the VM holds a contact address (task 7139).
+# It prints no address.
+credit_contact_on_vm() {
+  gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --format=json 2>/dev/null \
+    | python3 -I -c '
+import json, sys
+items = (json.load(sys.stdin).get("metadata") or {}).get("items") or []
+sys.exit(0 if any(i["key"] == "aroh-credit-contact" and "@" in i.get("value", "") for i in items) else 1)'
+}
+
+# require_credit_contact: a customer at zero must be able to ask for credits.
+require_credit_contact() {
+  [ "$AROH_CREDIT_LIMIT" = on ] || return 0
+  credit_contact_on_vm || fail "AROH_CREDIT_LIMIT=on needs a contact address on $AROH_VM. Run: AROH_CONF=$conf bash deploy/gcp/infra.sh credit-contact"
+}
+
+# credit_contact: read ONE email address from stdin and put it on the VM. It is
+# on no command line and in no output. `configure` never writes this key, so it
+# stays. A release then renders it for the Customer Console.
+credit_contact() {
+  local address=""
+  printf 'The email address that a customer writes to for more credits: ' >&2
+  IFS= read -r address || true
+  [[ "$address" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || fail "that is not one email address"
+  RUN_DIR="$(mktemp -d)"; trap 'rm -rf "${RUN_DIR:-}"' EXIT
+  printf '%s' "$address" > "$RUN_DIR/contact"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata-from-file=aroh-credit-contact="$RUN_DIR/contact" >/dev/null
+  note "the contact address is on $AROH_VM. The next release uses it."
+}
+
 # ── configure: the settings of a VM that exists (production, AROH-7) ────────
 # aroh-prod-1 was made by hand on 2026-11-30, stopped, with no external IP.
 # configure writes its metadata and its startup script, and attaches the
@@ -621,6 +663,7 @@ configure() {  # [REF]
   say "The VM $AROH_VM: metadata, startup script and static IP (it is not started)"
   exists gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     || fail "$AROH_VM does not exist. configure changes a VM that exists, and makes none."
+  require_credit_contact
   sql_ip="$(sql_private_ip)"
   pub="$(sql_has_public_ip)"
   [ -n "$sql_ip" ] || fail "$AROH_SQL_INSTANCE has no private address in $AROH_NETWORK yet. Run: AROH_CONF=$conf bash deploy/gcp/infra.sh psc"
@@ -1220,6 +1263,7 @@ case "$cmd" in
   status)   mode=apply; check; status ;;
   psc)      mode=apply; check; psc ;;
   configure) mode=apply; check; configure "${1:-}" ;;
+  credit-contact) mode=apply; check; credit_contact ;;
   redeploy) redeploy "${1:-}" ;;
   release)  release "${1:-}" ;;
   rollback) rollback ;;
@@ -1228,5 +1272,5 @@ case "$cmd" in
   report)   ops report "${1:-}" ;;
   restart)  ops restart "${1:-}" ;;
   flags)    ops flags ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, report, restart or flags." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, credit-contact, status, redeploy, release, rollback, logs, sql, report, restart or flags." ;;
 esac
