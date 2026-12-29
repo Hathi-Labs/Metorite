@@ -260,7 +260,8 @@ until the owner approves the walk of S6 (D218).
 the connection with no pick sheet, and the save keeps the grant of the
 connection. The chat says what a connection needs, and it gives an admin the
 link that opens the connect dialog (FLOW-5, `integrations_console.md`
-§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+§3.11.5). The bell of an admin holds one item for each such connection
+(FLOW-6). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
