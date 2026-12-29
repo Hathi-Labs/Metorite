@@ -1796,7 +1796,7 @@ def test_the_writer_removes_a_whole_key_from_each_field(eng):
         write_audit(
             conn, None, "seed3",
             {"name": secret, "previous_name": secret, "description": secret,
-             "reason": {"code": [secret]}, token: 1},
+             "reason": {"words": [secret]}, token: 1},
             # The cut at 512 leaves 22 characters of the key.
             actor=Actor("system", "system"), target_id=f"{'x' * 490}{token}")
     # One transaction gives both rows one time, so read each by its name.
@@ -1808,7 +1808,7 @@ def test_the_writer_removes_a_whole_key_from_each_field(eng):
     [third] = _rows(eng, "action = 'seed3'")
     assert third["detail"] == {
         "name": "[key]", "previous_name": "[key]", "description": "[key]",
-        "reason": {"code": ["[key]"]}, "[key]": 1}
+        "reason": {"words": ["[key]"]}, "[key]": 1}
     assert third["target_id"] == f"{'x' * 490}[key]"
     _no_part_of(token, eng)
 

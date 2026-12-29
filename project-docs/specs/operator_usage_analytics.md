@@ -4,8 +4,9 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. USG-1 is built and dark. The
-board holds the state of each slice.
+approved the plan and the build on 2026-12-28. USG-1 and the Console half of
+USG-3 are built and dark. The cards of USG-3 are not. The board holds the state
+of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
 Console, and the Usage pages of the operator console.
@@ -82,6 +83,8 @@ improve the product and does not infringe on too much privacy.
 **Who does not count.** A background job, an agent, a sandbox call, and our own
 staff. Staff are the addresses in the Console table `operator`, in any state.
 
+An act of an outside agent holds `via` in its audit row. The totals leave it out.
+
 **AI use is not proof of an active person.** `usage_event.member_proven` is TRUE
 when the caller verified the member (migration 045). A background job can work
 for a proved member: `job_member_scope` binds the owner of a mailbox or a workflow
@@ -147,8 +150,7 @@ plus `custom-app`. On 2026-12-28 the ids are:
   `ACT_KEYS` and `ROLE_LABELS`. A test compares `MODULE_KEYS` with the files.
 - The server refuses an unknown key.
 - The Console holds a copy in `cc/usage_keys.py`, because it does not import
-  tenant code. USG-1 makes that copy, and USG-3 adds the test that compares the
-  two.
+  tenant code. `test_usage_days_door.py` compares the two.
 
 **From a path to a key.** The longest prefix wins, on a whole path part, as
 `featureForPath` in `cp/lib/access.ts` does. `/` is an exact match only.
@@ -181,9 +183,9 @@ row again, on a real database.
 
 | Act key | Source | The person | The time |
 |---|---|---|---|
-| `app_made` | `apps` | `owner_email` | `created_at` |
-| `app_published` | `app_audit`, kind `publish`, with no `op` and no `repair_of` in `detail` | `user_email` | `at` |
-| `app_shared` | `app_audit`, kind `action`, `detail.action` = `grant_upsert` or `detail.op` = `package.share` | `user_email` | `at` |
+| `app_made` | `apps`, with no `via` in the `package.create` row of `app_audit` | `owner_email` | `created_at` |
+| `app_published` | `app_audit`, kind `publish`, with no `op`, no `repair_of` and no `via` in `detail` | `user_email` | `at` |
+| `app_shared` | `app_audit`, kind `action`, `detail.action` = `grant_upsert` or `detail.op` = `package.share`, with no `via` | `user_email` | `at` |
 | `person_invited` | `app_user` | `invited_by` | `invited_at` |
 | `tool_connected` | `integration_connections` | `connected_by` | `created_at` |
 | `assistant_connected` | `agent_connection` | `member_email` | `created_at` |
@@ -195,6 +197,14 @@ row again, on a real database.
 `workflows`. So without this rule, the acts from before a purge come back when
 the same address is invited again.
 
+**No act from before the flag.** An act counts only from the first India day with
+a presence row of the organization. A day before it gets no row, and an
+organization with no presence row gets no act.
+
+**An outside agent.** Over MCP it can make an app and publish one, and both write
+`via`. It reaches no route of the other six acts. A test holds that list of
+routes closed.
+
 **Two acts have no key.** An app that a person opens is a visit of `custom-app`,
 because no table records the open of a Studio app. A shared file has no key,
 because no code writes `artifact_shares`.
@@ -202,6 +212,10 @@ because no code writes `artifact_shares`.
 **Known limits.** The page shows a count as "about", and these are the causes.
 
 - A row that a person deletes before the totals run is not counted.
+- An app from before USG-2 has no `via`, so it counts as made by a person.
+- A run that a person gives to an agent in Projects writes no `via`. Its acts
+  count for that person. `PROJECTS_AGENT_DISPATCH` is off, and USG-3 repairs it.
+- The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
 - `person_invited` also counts a yes on a sign-in request. A second invitation
@@ -245,21 +259,28 @@ acts that exist --------> usage_day (tenant, 60 days)
 **The hook.** `cp/lib/shell/usePresence.ts` runs in `AppShell`, beside
 `usePinOpenCount`. It does not run on a chromeless route.
 
-- It sends at a module change, and then once a minute.
+- It sends at a module change, and then once a minute. The send of a new minute
+  needs an act after the last send, so one act gives one send.
 - It sends only while the tab is visible and the person acted in the last 60 s.
 - It reads that an act occurred. It never reads the key, the target or the text.
+- After a skip for no act or a hidden tab, the next act sends at once.
+- A custom app runs in a frame, and nothing reads the frame. The move of the
+  focus into the frame is one act. An open app is not a person at work, so the
+  focus alone gives no more minutes. **The minutes of a custom app are low.**
 - A send has a limit of 3 s and no retry. The hook drops each error.
 - The answer `{"on": false}` stops the hook until the next page load.
 
 **The route.** `POST /usage/presence`, through `cp/app/api/usage/presence/route.ts`.
 
 - The body is `{module, app_id?}`, with `extra: forbid`. No other field is legal.
+  A refused body gives 422, and the answer and the log hold no value of it.
+- The answer is `{"on": false}` when `JOB_QUEUE` is off, because no prune runs.
 - The org and the person come from the session. The server sets the minute.
 - A signed agent call, a sandbox call and a dispatched run write nothing. The
   rule is the rule of `_stamp_visit` in `gw/routes/admin/me.py`.
 - An `app_id` that names no app of the org is dropped.
 - The write runs under a statement limit of 1 s. A failure answers
-  `{"on": true}` and logs the class of the error only.
+  `{"on": true}` and logs the class of the error only, with no address.
 
 **The table `usage_minute`:** `organization_id`, `user_id`, `minute`, `module`,
 `app_id`, `at`. One row for each person, minute, module and app. A second send
@@ -307,17 +328,45 @@ person. The row stays until the person goes. It is the evidence for a forget.
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
 
-- The body is `{org_slug, day, people}`, with 500 people at most. Each person is
-  `{email, department, role, rows}`. Each level has `extra: forbid`.
+- The body is `{org_slug, day, people, not_measured?}`, 500 people at most. Each person is
+  `{email, department, role, rows}`. A row is `{kind, key, app_id, count, minutes}`.
+  Each level has `extra: forbid`. Until USG-4, `department` is null and `role` is
+  `unknown`.
+- A refused body gets 422 with the kind and the place of each error. No answer, no
+  log line and no error holds a value of the body.
 - **Placement is the boundary.** The Console takes `org_slug` only when
   the deployment of the key serves that org. A box with `deployment.app` reads
   `org_app`, enabled. Each other box reads `org_placement`. This is the rule of
-  sign-in (`cc/auth.py`). Another slug gets 404, as an absent slug does.
+  sign-in (`cc/auth.py`). An unknown slug and a slug of another box get the same
+  404, `no such organization`.
+- **A body has 10 MiB at most, and a person 500 rows.** The Console checks the key
+  first. Then it counts the bytes while they arrive, and stops with 422 before the
+  parse. The parse runs in a thread, because the process also carries the AI streams.
+  An object with more than 20 fields stops the parse. Such a body of 9 MB stops the
+  other calls of the process for about 0.3 s. It needs the key of a box, so we
+  accept that.
+- **A call waits 8 s at most for a lock.** Then it gets 503. The box gives up at 10 s.
+- **`not_measured`: true or false, and false when absent.** The box sends it with
+  `people: []` after a 422 for a batch of that day. The Console then removes the mark
+  of the day. The mark stays when the day has a total, because somebody was accepted.
+  With people it gets 422.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request.
+- **No text of an address gives 422.** An address that names nobody goes in
+  `dropped`, also an empty one and one that Postgres cannot hold. A forget of it
+  answers 200. If not, one bad address stops the pushes of that customer. A second
+  spelling of one person goes in `dropped` too.
+- **A call commits within 60 s of its arrival, or never.** The Console takes the
+  time before the read of the body, and checks it as the last act before the
+  commit. A later call rolls back and gets 503. So the second forget of a person
+  comes after each push that was in flight.
 - `day` is not in the future, and not more than 35 days ago.
-- Each person must have a membership in that org. The Console drops the others
-  and answers their positions in the list, never their addresses.
+- Each person must have a membership in that org: `active`, or `suspended` after
+  the person joined. An open invitation and a removed member do not count. The
+  Console drops the others and answers their positions in the list, as
+  `{"dropped": [int]}`, and never their addresses.
+- A person of our own staff is accepted and not stored. So the box sends nothing
+  again, and it does not learn who is staff.
 - The Console replaces the rows of each person and day in one transaction. So
   the same push twice changes nothing.
 
@@ -334,7 +383,15 @@ gets no row, so no address stays for nothing.
 - The body is `{org_slug, emails}`, 100 at most, with `extra: forbid`. The rule
   of placement is the rule of the push.
 - The Console deletes each `usage_person_day` row of that person in that org,
-  and answers 200 also when there is none. Company totals stay.
+  and answers `{"forgotten": true}`, also when there is none. Company totals stay.
+- The Console asks no flag for a forget. It also works for a customer that is
+  suspended, cancelled or deleted, and while its app is switched off. The push of
+  an app that is off gets the 404.
+- **What remains.** When a customer moves to another box, or its placement is gone,
+  the old box gets 404. The named rows then stay until 13 months, or until the purge
+  of the customer.
+- The box sends each forget twice, the second one 1 hour later or more. The door
+  takes the same forget many times. So a push that was in flight leaves no row.
 - The job deletes the row only after a 200. **A forget that fails stops the
   pushes of that org.** If not, a later forget would delete new rows of a person
   who was invited again.
@@ -348,7 +405,11 @@ gets no row, so no address stays for nothing.
 with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
-`usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
+`usage_person_day` and `usage_report`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
+The two doors and the purge take one advisory lock for each customer. So a push
+that comes after a purge gets 404, and no two wait for each other. The two company
+tables name nobody. They stay as long as the row of the purged customer, with no end
+date.
 
 ### 5.4 The Console tables (USG-3)
 
@@ -357,9 +418,56 @@ with the organization.
 | `usage_person_day` | org, `user_identity_id`, day, kind, key, app | 13 months |
 | `usage_company_day` | org, day, kind, key: people, count, minutes | Kept |
 | `usage_company_active` | org, day: active in 1, 7 and 30 days | Kept |
+| `usage_report` | org, day: the last moment of a report | Until the purge of the customer. The sweep leaves it |
 
-The door computes the two company tables again after each push. Our own staff
-are out of each count.
+Our own staff are out of each count, also a person who becomes staff later. The
+stored totals still count that person until the next push of the customer. When the
+customer sends no more pushes, they keep that person.
+
+**A push moves the totals by the change of its people.** It does not count the day
+again from the named rows. If it did, the next push after a forget would take the
+person out of the totals. The Console keeps no trace of a forgotten person. So a
+person who comes back counts as a new one. That person counts twice in the totals of
+the same day, and in the figures of 7 and 30 days for up to 30 days.
+
+`usage_company_active` also holds the 29 days after the last use, because that use
+counts in their windows. So a day with no push has its counts.
+
+**The size of a push.** Measured on 2026-12-29 on a real Postgres, with 500 people
+of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
+2,268,000 named rows. The box waits 10 s. The read of the tab takes 1.5 s there.
+
+**A push never slows an AI call.** Each AI call takes the row of the customer `FOR
+UPDATE`. So a push holds no lock on that row, and the four tables have no foreign
+key to `organization`. New code that deletes or moves a customer must delete or move
+their rows too. The daily sweep also deletes the rows of a customer that is gone.
+
+**A day is measured when the box reported on it.** Each accepted push writes a row
+of `usage_report` for its own day, and for no other day. A push with `people: []` is
+legal, and it touches no total. The box sends one for today each hour while its
+capture is on. So a customer with nobody active and a customer with tracking off do
+not look alike. With the capture off and the push on, `tracking` is `stopped` after
+26 hours. A day whose batch got a 422 loses its mark, so it reads as null and never 0.
+
+**The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
+
+| Field | Meaning |
+|---|---|
+| `tracking` | `never`: no day is measured. `on`: the newest measured day is today or yesterday, with a report in the last 26 hours. `stopped`: each other case |
+| `since`, `lastDay` | The first and the last measured day |
+| `unmeasuredDays` | The days of the period, from `since` to today, that are not measured |
+| `active` | The people of 1, 7 and 30 days up to today, and of the window before |
+| `days` | The active people of each day of the period. Null when the day is not measured |
+| `minutes`, `modules` | All minutes. For each module: people, minutes, visits, share |
+| `acts` | For each act: people and count |
+
+A count is null when its window has no measured day, and never 0. With some days
+missing it stays a number, and `unmeasuredDays` says how many. The window before is
+null unless each day of both windows is measured. The people of a module are never fewer than on
+its busiest day, because a forgotten person is in the totals only.
+
+The read counts from the start date of the customer (`organization.counts_from`), and
+`older=true` counts the days before it too.
 
 **The 13 months do not depend on a push.** The Console deletes the older rows of
 `usage_person_day` for all organizations, on its own schedule, once a day. A push
@@ -426,7 +534,8 @@ is a count of a closed list. None of it needs a chat, a search or a field value.
 
 | Item | How it shows | Slice |
 |---|---|---|
-| Apps made, and apps that somebody opened in the 30 days after | Company total | USG-3 |
+| Apps made | Company total, the act `app_made` | USG-3 |
+| Apps that somebody opened in the 30 days after | Not built. See the text under this table | None |
 | Habit: people with 20 or more active days in the last 30 | Count and share, by department | USG-4 |
 | Adoption: people who used the platform, of people with a seat | Count and share, by department and role | USG-4 |
 | Days from the invitation to the first use | Median of the company | USG-4 |
@@ -437,6 +546,11 @@ is a count of a closed list. None of it needs a chat, a search or a field value.
 | Records made through the platform, by kind of record | Department total for each day | USG-6 |
 | Fields filled, such as 6 of 6 | Company mean, by kind of record. Never a value | USG-6 |
 | AI credits and tokens | By department and app. `ai_metering_and_analytics.md` owns the numbers | USG-6 |
+
+**Apps opened after they were made: the stored rows cannot give it.** An app of the
+older kind opens at `/build/apps/<slug>`, and §4.1 sends no id for that path. The
+row of the app has an id and no kind. So such an app looks like one that nobody
+opened. The box must send the id of that app first.
 
 **Left out, because each one measures a person and not the product:** errors for
 each person, records for each person, records of each sales person before and after
@@ -456,7 +570,7 @@ shared, so it ships on Metorite too, with each flag off.
 
 | Flag | Where | What it opens |
 |---|---|---|
-| `OPERATOR_USAGE` | Console | The Usage reads. Off, they answer 404 and the tab is absent |
+| `OPERATOR_USAGE` | Console | The Usage reads and the push door. Off, they answer 404 `usage_off`, the tab is absent and the Console stores nothing. The forget door and the 13 months work also when it is off |
 | `USAGE_PRESENCE_ORGS` | Box, a list of orgs | Capture and daily totals |
 | `USAGE_PUSH_ORGS` | Box, a list of orgs | The push |
 
@@ -524,9 +638,10 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
 ### USG-3
 
-**Files.** One migration in `infra/customer_console/`, one in `infra/postgres/`
+**Files.** `infra/customer_console/051_usage_days.sql`, one migration in `infra/postgres/`
 (`usage_push_mark`, `usage_push_member`, `usage_forget`), `cc/usage_days.py` (new),
-`cc/main.py` (two doors and one read), `gw/usage_push.py`,
+`cc/main.py` (two doors, one read and the sweeper), `cc/operator_roles.py` (one
+row), `oc/lib/activeUse.ts` (the types and the words of the read), `gw/usage_push.py`,
 `packages/acb_auth/acb_auth/console_resolve.py` (two client functions),
 `gw/routes/admin/members.py` (the forget row), `Usage.tsx`.
 
@@ -572,16 +687,34 @@ Each rule is advisory until its slice builds the test.
 
 | Rule | Test | Slice |
 |---|---|---|
-| A field outside the closed list is refused, on the route and on the door | `tests/unit/test_usage_closed_keys.py` | USG-2, USG-3 |
-| `MODULE_KEYS` equals the shell manifests, and the two copies are equal | the same file | USG-2, USG-3 |
+| A field outside the closed list is refused, on the route of the box | `tests/unit/test_usage_closed_keys.py` | USG-2 |
+| The door of the Console refuses each field and key outside the list, and repeats no value | `tests/unit/test_usage_days_door.py` | USG-3 |
+| `MODULE_KEYS` equals the shell manifests | `tests/unit/test_usage_closed_keys.py` | USG-2 |
+| The two copies of the keys are equal | `tests/unit/test_usage_days_door.py` | USG-3 |
 | Each path of §4.1 gives its key, and no slug is sent | `cp/lib/shell/usageKey.test.ts` | USG-2 |
 | A raw `module_slug` never leaves the Console | `tests/unit/test_operator_usage_people.py` | USG-1 |
 | An org or a person in the body gets 422 | `tests/unit/test_usage_presence.py` | USG-2 |
 | Another tenant reads no row and writes no row | `tests/unit/test_usage_rls_r8.py` | USG-2 |
 | Two tabs in one minute give one minute | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A slow or failed capture changes no page | `cp/lib/shell/usePresence.test.ts` | USG-2 |
-| The same push twice changes nothing | `tests/unit/test_usage_push_r8.py` | USG-3 |
-| A box cannot write an org that is not placed on it | the same file | USG-3 |
+| The same push twice changes nothing in the Console | `tests/unit/test_usage_days_r8.py` | USG-3 |
+| A box cannot write an org that is not placed on it, for both kinds of placement | the same file | USG-3 |
+| The company totals equal a count of the named rows, and a forget leaves them | the same file | USG-3 |
+| A call that waits more than 60 s commits nothing | the same file | USG-3 |
+| No text of an address gives 422 | the same file | USG-3 |
+| A body over the limit stops before the parse, and after the key | `test_usage_days_door.py` | USG-3 |
+| The parse of the largest push stops no other call for 100 ms | the same file | USG-3 |
+| No code deletes a row of `organization` | the same file | USG-3 |
+| A push marks only its own day | `test_usage_days_r8.py` | USG-3 |
+| A day whose batch was refused reads as null and never 0 | the same file | USG-3 |
+| A new report of an old day does not make `tracking` say `on` | the same file | USG-3 |
+| An AI call and a sign-in never wait for a push | the same file | USG-3 |
+| A forget works for a customer that is suspended, cancelled, deleted or switched off | the same file | USG-3 |
+| Tracking that is on with nobody active, off, and off for some days look different | the same file | USG-3 |
+| Our own staff is stored for nobody | the same file | USG-3 |
+| A purge, a push, a forget and the sweep never lock each other | the same file | USG-3 |
+| Named rows go after 13 months, also for an org with no push and with the flag off | the same file | USG-3 |
+| The read of the tab holds no person, and "not known" is never 0 | the same file, and `oc/lib/activeUse.test.ts` | USG-3 |
 | An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A dropped person has no mark, and is sent again | the same file | USG-3 |
@@ -590,7 +723,6 @@ Each rule is advisory until its slice builds the test.
 | A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
 | A purge and a first send at the same time leave a forget row | the same file | USG-3 |
 | A purge that rolls back leaves no forget row | the same file | USG-3 |
-| Named rows go after 13 months, also for an org with no push | the same file | USG-3 |
 | Each usage route is in `MATRIX`, with a scope class | `tests/unit/test_operator_scope_matrix.py` | 7018, USG-3 to USG-5 |
 | The shared passphrase gets 403 on each named read | `tests/unit/test_usage_named.py` | USG-4 |
 | Each opening of a named page is in Activity | the same file | USG-4 |
@@ -601,7 +733,8 @@ Each rule is advisory until its slice builds the test.
 eval "$(bash scripts/dev_db.sh --export)"
 UV_PYTHON=3.12 uv run pytest -n 2 tests/unit/test_usage_closed_keys.py \
   tests/unit/test_usage_presence.py tests/unit/test_usage_rls_r8.py \
-  tests/unit/test_usage_totals_r8.py tests/unit/test_usage_push_r8.py
+  tests/unit/test_usage_totals_r8.py tests/unit/test_usage_push_r8.py \
+  tests/unit/test_usage_days_door.py tests/unit/test_usage_days_r8.py
 cd workbench/control_plane && node scripts/typecheck.mjs && npx vitest run src/lib/shell
 cd workbench/operator_console && npm run typecheck && npm test && npm run build
 ```

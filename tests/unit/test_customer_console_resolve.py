@@ -104,7 +104,15 @@ INT = {"Authorization": f"Bearer {INTERNAL}"}
 #: ⚠️ `DELETE /operators/session` on the SAME path DOES authenticate. That is
 #: why the skip below is per ROUTE and not per path — skipping the path would
 #: quietly drop the gated half out of clause 1.
-_UNAUTHENTICATED_ROUTES = frozenset({"/health", "/operators/session"})
+#: ⚠️ **Two more entries, 2026-12-28, by WS-31 OPC-PK-1b.** They are the sign-in
+#: with a code by mail (`operator_passkey_signin.md` §4), so they are doors
+#: too. The limits and the code guard them. A correct code gives a set-up ticket,
+#: which opens no route. They do not exist while `OPERATOR_PASSKEY_SIGNIN` is
+#: off, which is the default.
+_UNAUTHENTICATED_ROUTES = frozenset({
+    "/health", "/operators/session",
+    "/operators/signin/code", "/operators/signin/code/verify",
+})
 
 #: Routes that authenticate by SIGNATURE rather than by a bearer token (WS-31
 #: CP-9 §9.5). They are **not** exempt from authentication — the verifier is
@@ -214,6 +222,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # The same capability as the other spend reads: it is a read of the
     # member's own org, and it writes nothing.
     "/registry/usage/run": "billing_read",
+    # USG-3 — the push of the use of each person, and the forget of a person. The
+    # box that serves the customer sends them, on the key that it has.
+    "/registry/usage/days": "serve",
+    "/registry/usage/forget": "serve",
     # The checkout half, on the SEVENTH capability.
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",

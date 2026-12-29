@@ -41,11 +41,13 @@ ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
 KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
 
 #: Where a staff or a shared-key actor gets its NAME, as (function, expression).
-#: The sign-in proved the first two. The others come from `StaffIdentity`.
+#: A sign-in proved the first two and `_first_admin`. The others come from `StaffIdentity`.
 PROVED_NAMES = frozenset({
     ("main.py:operator_sign_in", "identity.email"),
     ("main.py:operator_sign_in", "operator.email"),
     ("main.py:_admin_scheme_context", "name"),
+    # OPC-PK-1b: the address of the bootstrap setting, after a correct code.
+    ("operator_code.py:_first_admin", "address"),
     ("operator_breakglass.py:announce_use", "actor"),
     ("auth.py:audit_actor", "self.actor"),
 })
@@ -370,9 +372,10 @@ def test_the_fence_refuses(judge, source):
     assert len(judge([_Module("main.py", source)])) == 1
 
 
-def test_the_word_staff_has_three_homes():
-    """The session property, and the two rows of the sign-in that MAKES the
-    session. A fourth home is a place that could forge a staff record."""
+def test_the_word_staff_has_four_homes():
+    """The session property, the two rows of the sign-in that MAKES the session,
+    and the first admin, whom a correct code proved (OPC-PK-1b). One more home
+    is a place that could forge a staff record."""
     homes = []
     for m in _modules():
         made = {
@@ -386,7 +389,8 @@ def test_the_word_staff_has_three_homes():
             if node in made or (name == "actor_kind" and isinstance(node, ast.Constant)
                                 and node.value == "staff"):
                 homes.append(f"{m.name}:{name}")
-    assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in"]
+    assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in",
+                     "operator_code.py:_first_admin"]
 
 
 def test_one_insert_of_control_audit_in_the_service():
