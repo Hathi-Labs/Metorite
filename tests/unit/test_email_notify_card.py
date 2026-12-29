@@ -248,6 +248,13 @@ def test_a_hostile_subject_reads_as_a_quote_of_a_mail() -> None:
     assert plan.brief_parts([c], NOW.date(), now=NOW).lines == [plan.line(c, NOW)]
 
 
+def test_no_invisible_character_can_turn_the_line_around() -> None:
+    [c] = _cards(_notice(subject="Pay\u202e now\u2066\x1b\x00\u200b", who="Dana\u202e Fox"))
+    assert c["title"] == 'Mail from Dana Fox: "Pay now"'
+    [c] = _cards(_notice(subject="\u0928\u094d\u200d\u092f", who="Dana"))
+    assert "\u200d" in c["title"], "a joiner is part of the word"
+
+
 # ── The fold ────────────────────────────────────────────────────────────────
 
 

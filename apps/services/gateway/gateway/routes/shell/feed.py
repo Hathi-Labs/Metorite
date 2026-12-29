@@ -97,6 +97,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -772,8 +773,15 @@ _ONE_QUOTE = str.maketrans(dict.fromkeys("\"\u201c\u201d\u201e\u201f\uff02", "'"
 
 
 def _quotable(value: Any) -> str:
-    """A text of the mail on one line, with no double quote in it."""
-    return " ".join(str(value or "").split()).translate(_ONE_QUOTE)
+    """A text of the mail on one line, with no double quote in it. A control
+    character and an invisible format character go too, because one of them can
+    draw the rest of the line in reverse. The two joiners stay: emoji and many
+    Indian scripts need them."""
+    line = " ".join(str(value or "").split())
+    return "".join(
+        c for c in line
+        if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf")
+    ).translate(_ONE_QUOTE)
 
 
 def _notice_title(who: Any, subject: str) -> str:
