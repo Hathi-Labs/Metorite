@@ -186,6 +186,8 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
     small button or link that had a plain line, and a choice that is not
     chosen, has a soft fill and its words, with no edge. The chosen one has the
     accent edge.
+  - A card or a box inside a card has a soft fill (`--inner-card`), with no
+    line and no shadow.
   - A menu, the Ask bar and a sidebar that peeks float, so each keeps a hair
     of an edge.
 - **One ground:** the sidebar, the title bar, the rails and the page have no

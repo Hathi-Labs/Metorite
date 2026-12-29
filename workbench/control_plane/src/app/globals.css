@@ -469,6 +469,8 @@ html[data-look="glass"] {
      class `page-card` draws nothing. */
   --page-card: transparent;
   --page-card-solid: var(--background-grouped);
+  --inner-card: var(--card);
+  --inner-box: transparent;
   --page-card-shadow: 0 0 0 0 transparent;
   --page-card-radius: 0px;
   --page-card-pad: 0px;
@@ -743,6 +745,9 @@ html[data-look="glass"][data-brand="aroh"] {
   --page-card: var(--card);
   /* A pinned column in that card. */
   --page-card-solid: var(--card);
+  /* A card or a box inside a card: a soft fill, and no line. */
+  --inner-card: color-mix(in srgb, var(--foreground) 4%, var(--card));
+  --inner-box: var(--inner-card);
   --page-card-shadow: var(--card-shadow);
   --page-card-radius: var(--aroh-radius-card);
   --page-card-pad: 1.25rem;
@@ -4083,8 +4088,7 @@ html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .b
 }
 /* Each rule below leaves alone an element that names its own glass edge, and
    an element in a hover or a focus state that names a colour for it. A card
-   inside a card has the same fill as its parent, so it keeps its faint line
-   and takes no shadow. */
+   inside a card takes a soft fill, with no line and no shadow. */
 html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .page-card *, :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"]) *, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-top-color: var(--surface-edge);
   border-right-color: var(--surface-edge);
@@ -4115,6 +4119,14 @@ html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hov
   html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not(.w-4, [aria-pressed="true"], [aria-checked="true"]) {
     background-color: var(--choice-fill);
   }
+}
+html[data-look="glass"] main .page-card .border.border-border:is(.bg-card, button.rounded-xl):not(input, select, textarea, .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover, [class*="hover:bg-"]:hover, :focus-visible) {
+  border-color: var(--surface-edge);
+  background-color: var(--inner-card);
+}
+html[data-look="glass"] main .page-card :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .border-dashed, [class*="glass:border-"], [class*="glass:bg-"], [class*="hover:border-"]:hover) {
+  border-color: var(--surface-edge);
+  background-color: var(--inner-box);
 }
 /* A forced-colours page drops each tone and each shadow. A clear border comes
    back there by itself. A surface with a shadow and no border takes a line. */
