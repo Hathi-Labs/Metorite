@@ -38,7 +38,7 @@ from customer_console.usage_days import _Closed, _Text
 
 __all__ = ["MIN_PEOPLE", "WINDOWS", "HealthRequest", "health", "push", "sweep"]
 
-#: A smaller group is a person, or can become one.
+#: The least number of people behind a count that shows (§7).
 MIN_PEOPLE = 5
 #: Fixed windows only (§7.1).
 WINDOWS = (7, 30, 90)
@@ -152,7 +152,7 @@ def sweep(conn: Connection) -> int:
 
 #: The sum of the days that may show, and if a day is left out. *per_day* gives a row
 #: for each day, with ``count`` and ``makers``. ``makers`` is NULL for an answer and an
-#: error, which always show. ⚠️ Never sum the makers: two people on 15 days are two people.
+#: error, which always show. ⚠️ Never sum the makers: one person can count on many days.
 _FOLD = f"""
 SELECT {{by}} COALESCE(sum(count) FILTER (WHERE shows), 0) AS count, COALESCE(bool_or(NOT shows), false) AS partial
 FROM (SELECT d.*, makers IS NULL OR count = 0 OR makers >= {MIN_PEOPLE} AS shows FROM ({{per_day}}) d) f
