@@ -34,12 +34,14 @@ const CHANGES = {
   files: { added: ["screens/map/index.tsx"], changed: ["app.json", "data/visit.json"], removed: ["screens/old/index.tsx"], kept: ["functions/price.py"] },
   data: {
     added: [{ object: "visit", field: "region" }], refused: [], labels: { visit: "Visits" },
+    // S3h: a new label needs no migration, so it is no part of `shape`.
+    edited: [{ object: "visit", field: "title", part: "label" }],
     shape: [{ kind: "field_removed", object: "visit", field: "city", message: "Field `city` of `visit` is not in the manifest. A published field cannot go yet." }],
   },
 };
 const ZIP = () => Buffer.from(zipSync({ "app.json": strToU8(JSON.stringify(NEW)), "data/visit.json": strToU8("{}") }));
 
-interface World { canReplace?: boolean; changes?: typeof CHANGES; right?: "migrate" | "backup" | "none"; backup?: "ready" | "failed"; stale?: number }
+interface World { canReplace?: boolean; changes?: typeof CHANGES; right?: "migrate" | "backup" | "none"; backup?: "ready" | "failed"; stale?: number; liveEdits?: boolean }
 
 async function install(page: Page, w: World = {}) {
   const right = w.right ?? "migrate";
@@ -66,7 +68,8 @@ async function install(page: Page, w: World = {}) {
     }
     if (path === "/api/studio/folder/check") return send(CHECK);
     if (path === at) {
-      return send({ package: { id: PKG, name: "Site visits", access: "owner", status: "live", live_version: app.live, manifest: app.draft, manifest_hash: HASH }, objects: [] });
+      return send({ package: { id: PKG, name: "Site visits", access: "owner", status: "live", live_version: app.live, manifest: app.draft, manifest_hash: HASH },
+        objects: w.liveEdits === undefined ? [] : OLD.objects, ...(w.liveEdits ? { can_edit_live_fields: true } : {}) });
     }
     if (path === `${at}/tree/check`) return send({ ...CHECK, base: `tree-${app.stale}`, changes: w.changes ?? CHANGES });
     if (path === `${at}/tree`) {
@@ -140,6 +143,7 @@ test.describe("a zip replaces an app", () => {
     await expect(list.locator('[data-replace-files="changed"]')).toContainText("data/visit.json");
     await expect(list.locator('[data-replace-files="removed"]')).toContainText("screens/old/index.tsx");
     await expect(list.locator("[data-replace-data]")).toContainText("Visits loses the field city, with its values.");
+    await expect(list.locator("[data-replace-new]")).toContainText("The field title in Visits gets a new label.");
     await expect(list.locator("[data-replace-backup]")).toContainText("keeps the backup for 30 days");
     // The check wrote nothing.
     expect(w.names()).toEqual(["POST /api/studio/folder/check", "POST /tree/check"]);
@@ -180,6 +184,18 @@ test.describe("a zip replaces an app", () => {
     await page.getByRole("button", { name: "Restore", exact: true }).last().click();
     await expect(page.getByText("The backup is back, as version 3.")).toBeVisible({ timeout: 30_000 });
     expect(w.app.draft).toEqual(OLD);
+  });
+
+  test("the Data tab says what Publish takes for a live field (S3h)", async ({ page }) => {
+    for (const liveEdits of [true, false]) {
+      await page.unrouteAll();
+      await install(page, { liveEdits });
+      await page.goto(`/studio/build?pkg=${PKG}`);
+      await page.getByRole("tab", { name: "Data" }).or(page.getByRole("button", { name: "Data", exact: true })).first().click();
+      await expect(page.getByText("A change is a draft until you press Save.")).toContainText(
+        liveEdits ? "Publish takes a new label, added options" : "publish is refused until you press Revert", { timeout: 60_000 });
+      if (SHOTS) await captureContexts(page, liveEdits ? "live-field" : "live-field-off", { out: SHOTS });
+    }
   });
 
   test("a backup that fails replaces nothing", async ({ page }) => {

@@ -2803,6 +2803,10 @@ the flag also opens the restore route, the Restore button of the page and
 `studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+With `STUDIO_DATA_MIGRATE_ORGS` on, a plain publish also takes a safe change of a
+published field (STU-MCP S3h): a new label, added options, and required to
+optional. A system package never takes one.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.

@@ -1084,7 +1084,7 @@ Each flag is a list of org ids, and each is empty by default. The owner flips th
 
 - **`STUDIO_MCP_PUBLISH_ORGS`** opens S1 and S2. Its one reader is `agent_oauth.studio_publish_allowed`, which also needs `studio_folder_allowed`.
 - **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
-- **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d. Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
+- **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d, and the safe change of a published field (S3h). Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
 
 With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
@@ -1325,28 +1325,31 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 **The safe changes.** The sync writes these three in place, and it rewrites no record:
 
 1. **The label**: a new one, a changed one or none.
-2. **The options of a select field**: each stored option stays, and the new list may add options and change the order.
+2. **The options of a `select` or `multiSelect` field**: each stored option stays, and the new list may add options and change the order.
 3. **Required to optional.**
 
 A field with one safe change and one other change is `field_changed`, and nothing of it lands. The task also names a longer maximum length. No field has one, because the store caps each text type for all apps. The `max` of a rating stays `field_changed`.
 
 **The rules:**
 
-1. **One reader, one writer.** `objects_store` holds one function that says if a change is safe. `_plan_fields`, `data_changes` and the writer call it. `set_field_options` (CRX-1a) uses the same writer. The writer takes the org lock and the lock of the object row, and it compares again with the stored field.
+1. **One reader, one writer.** `objects_store` holds one function that says if a change is safe. `_plan_fields`, `data_changes` and the writer call it. `set_field_options` (CRX-1a) uses the same writer. The writer takes the org lock and the lock of the object row, and it compares again with the stored field. The edits run in the SAVEPOINT of `_apply_sync`, after pass 1 of the rules and before pass 2. So a new rule can read the edited field.
 2. **The writer keeps the rest.** It writes the label, the options and `required` over the stored spec. The type, `hot`, the stored level and each other part stay.
 3. **The caller asks for it.** `sync_objects`, `data_changes` and `_plan_sync` take `edits`, which is false by default. Only the publish path of a Studio app (`_land`, `_with_move` and `_replace_changes`) sends it. The sync of a system package (`packages_store._sync_system`) never does. An older release would refuse the longer options after a roll back of the code, and the CRM would then answer 503.
 4. **The flag is `STUDIO_DATA_MIGRATE_ORGS`.** Its reader is `flags.data_migrate_allowed`. S3h adds no flag. An option that was added goes away only through a migration, so the two belong together. With the flag off, each answer is the one of today.
-5. **An older installed version keeps its label.** The org and the groups can stay on an older version (S3d). `InstalledApp.project` takes the label of a field from the installed version, because that is the text that they agreed to. The options and `required` come from the store, because a record of now can hold a new option or no value.
-6. **A ledger takes a safe change.** An `append_only` table takes no shape change, but a safe change touches no record.
-7. **The way back.** A rollback to an older version writes no table, as today. The next publish of that draft changes the label back in place. An option that it lacks is `field_changed`, and the migration of S3b carries it.
-8. **The answers.** `sync.fields_edited` lists the object, the field and the parts that changed (`label`, `options`, `required`). It is absent when it is empty. The audit row names the same, and no value. `studio_publish` of the MCP and the publish tool of Mira pass it on. `data.edited` of the folder check lists the same before a replace, and the zip panel names each one.
-9. **The words of the page.** The note on a live field in Studio says which changes need a move of the data. It uses the new words only when the answer of the package says that the org may change fields.
+5. **An older installed version keeps its label.** The org and the groups can stay on an older version (S3d). `InstalledApp.project` takes the label of a field from the installed version, because that is the text that they agreed to. The options and `required` come from the store, because a record of now can hold a new option or no value. So a plain publish loosens `required` for those members too, as a rule of the store does. The card of a workflow write takes its labels from the installed version too, also for a line.
+6. **A ledger takes a safe change.** An `append_only` table takes no shape change, but a safe change touches no record. A restore keeps the rows of a ledger. So `fit_to_rows` gives each field of a kept ledger the label, the options and `required` of its row, as it does for the level. The restore sync sends no `edits`.
+7. **The way back.** No route rolls back without a restore. A member reverts the draft to an older revision and publishes it. The label then changes back in place. An option that it lacks, and optional to required, are `field_changed`, and the migration of S3b carries them.
+8. **The answers.** `sync.fields_edited` holds one row for each part that changed: the object, the field and `label`, `options` or `required`. It is absent when it is empty. The audit row names the same, and no value, also when a publish changes nothing else. `studio_publish` of the MCP (its output schema is closed) and `_published` of the tools of Mira pass each row on. `data.edited` of the folder check lists the same before a replace, and the zip panel names each one.
+9. **With a migration,** `_land` works out the list before `_start_move`, because `reshape` writes the whole new field first. So the answer, the prepared answer and the audit row name the same changes.
+10. **A sensitive field.** `move_guard` stays as it is. A new option on such a field beside a migration is refused, so the member publishes the safe change first.
+11. **The words of the page.** The note on a live field in Studio says which changes need a move of the data. It uses the new words only when the answer of the package says that the org may change fields.
 
 **Fences (R7):**
 
-- `tests/unit/test_studio_field_edits_r8.py` (new, R8). Each safe change lands, and the records, the history and the hot rows equal those of before. Each other change, alone or with a safe one, is `field_changed`. With the flag off, each safe change is refused as today. Org A changes no field of org B. An install of an older version keeps its label and accepts a record with a new option. A system package refuses a changed label. A stored level stays.
+- `tests/unit/test_studio_field_edits_r8.py` (new, R8). Each safe change lands, and the records, the history and the hot rows equal those of before. Each other change, alone or with a safe one, is `field_changed`. With the flag off, each safe change is refused as today. Org A changes no field of org B. An install of an older version keeps its label and accepts a record with a new option. A system package refuses a changed label. A stored level stays. A new formula on a field that turns optional lands in the same publish, and so does a new state with its option. A ledger with a safe change restores an older backup, and the undo of that restore works. A publish with only an edit writes its audit row. A migration names its safe changes.
+- `tests/unit/test_studio_field_edits.py` (new): only the publish path of `routes/studio/packages.py` sends `edits`, and the card of a workflow shows the label of the installed version.
 - The same file proves the chain for a type change: backup, migrate, publish and restore, with the records equal at the end.
-- `tests/unit/test_mcp_edge_studio_publish.py`: the MCP gives the same list as the page.
+- `tests/unit/test_mcp_edge_studio_publish.py`: the MCP gives the same list as the page. The test of `_published` proves the same for Mira, and a vitest proves the zip panel and the note on a live field.
 
 #### Out of scope
 

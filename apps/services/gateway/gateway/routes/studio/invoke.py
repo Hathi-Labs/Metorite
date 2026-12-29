@@ -4142,6 +4142,9 @@ class WorkflowWritePlan:
     #: BRAIN-5b. The published version of the app that the plan read. The card
     #: of a record change binds it. It never enters :attr:`digest`.
     version: int | None = None
+    #: STU-MCP S3h. The installed version of a member who does not own the app, for the
+    #: labels of the card. None for the owner. It never enters :attr:`digest`.
+    installed: _viewer.InstalledApp | None = None
 
 
 def _verb_refusal(op: str, record_id: Any) -> str | None:
@@ -4286,7 +4289,8 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
                                      record_id=record_id, data=data),
         data=data, title=title, title_hidden=hidden,
-        record_gone=gone, version=_running_version(package))
+        record_gone=gone, version=_running_version(package),
+        installed=package if isinstance(package, _viewer.InstalledApp) else None)
 
 
 def _running_version(package: _App) -> int | None:
