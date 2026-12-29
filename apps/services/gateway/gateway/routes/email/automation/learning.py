@@ -340,6 +340,10 @@ async def _sender_consistent_for_rule(
                       AND NOT EXISTS (SELECT 1 FROM email_actions a
                                WHERE a.rule_id = email_executed_rules.rule_id
                                  AND a.type <> 'NOTIFY_ME'))
+                  -- Task 7002: a one-time rule says nothing about later mail.
+                  AND NOT EXISTS (SELECT 1 FROM email_rules r
+                                   WHERE r.id = email_executed_rules.rule_id
+                                     AND r.one_time)
                 GROUP BY rule_id"""
         ), {"aid": account_id, "sender": sender})).fetchall()
     except Exception as exc:  # noqa: BLE001

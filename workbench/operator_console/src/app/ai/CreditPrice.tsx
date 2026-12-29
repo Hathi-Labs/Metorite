@@ -16,6 +16,7 @@ import { send } from "@/lib/send";
 import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Form";
+import { Stamp } from "../ui/Stamp";
 import { Toned } from "../ui/Status";
 import s from "./ai.module.css";
 
@@ -50,12 +51,13 @@ export default function CreditPrice({ price, open: start = false }: { price: Pri
   return (
     <>
       {price ? (
-        <>
+        <span className={s.credit}>
           <span data-tip={price.effectiveFrom ? `Since ${dayText(price.effectiveFrom)}` : undefined}>
             1 credit = ₹{trim(price.inrPerCredit)}
           </span>
           <span data-tip="Our planning rate, not a live rate">$1 = ₹{trim(price.usdToInr)}</span>
-        </>
+          <Stamp kind="credit_price" id="global" />
+        </span>
       ) : (
         <Toned tone="danger">No credit price</Toned>
       )}
