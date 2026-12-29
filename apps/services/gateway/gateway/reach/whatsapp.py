@@ -13,7 +13,11 @@ One message goes out like this:
    the message goes as the approved template the caller names, with its body
    parameters. With no template it skips ``window_closed``. The loop decides
    which template, and when it holds a message instead (RE-2a).
-4. **The record.** A sent message becomes an ``out`` row of
+4. **The yes** (WN-1, §20.3). A nudge goes only to a link that holds a yes and
+   no later stop. The read runs right before the send, also when the loop gave
+   the link, so a STOP of a second ago holds. Only an act of the member of
+   this moment (``own_act``) goes without a yes. No yes: skip ``no_consent``.
+5. **The record.** A sent message becomes an ``out`` row of
    ``whatsapp_bot_messages`` and an assistant turn in the member's WhatsApp
    thread, with the id ``reach-<outbox id>``. So a reply to it has context.
 
@@ -34,7 +38,7 @@ from sqlalchemy import text
 # The one retry classification lives in the provider package (WS-WB WB-1c).
 from whatsapp_ingestion.providers.failure import send_failure
 
-from gateway.reach import flags
+from gateway.reach import consent, flags
 
 _log = get_logger("reach.whatsapp")
 
@@ -134,8 +138,12 @@ def channel_ready(org: str) -> bool:
 async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str,
                   template: str | None = None, template_params: list[str] | None = None,
                   reach: tuple[str | None, bool] | None = None,
-                  record: str | None = None) -> Delivery:
+                  record: str | None = None, own_act: bool = False) -> Delivery:
     """Send *body* to *member* on WhatsApp. Never raises.
+
+    *own_act* is True only for a message that the member asked for now, such
+    as "Send my brief now". Every other message is a nudge, and it needs the
+    member's yes (WN-1). The default is the strict one.
 
     *reach* is the ``(wa_id, window_open)`` the loop already read, so the
     loop's choice and the send agree. None reads them here. *record* is
@@ -159,6 +167,14 @@ async def deliver(org: str, member: str, *, kind: str, body: str, outbox_id: str
         return Delivery("skipped", reason="no_link")
     if not is_open and not template:
         return Delivery("skipped", reason="window_closed")
+    if not own_act:
+        try:
+            yes = await consent.consented(org, member, wa_id)
+        except Exception as exc:
+            _log.warning("reach.whatsapp.consent_failed", error_class=type(exc).__name__)
+            return Delivery("failed", reason="read_failed")
+        if not yes:
+            return Delivery("skipped", reason="no_consent")
 
     from whatsapp_ingestion.providers.factory import build_provider
 

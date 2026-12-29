@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from acb_common.brand import branded
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
 from email_ingestion.providers.base import trash_checked
 from gateway import outbound_guard
@@ -616,6 +617,9 @@ async def _notify_me(
         raise RuntimeError("Tell me on WhatsApp is not on for this mailbox owner yet")
     if not linked:
         raise RuntimeError("Link WhatsApp in My Profile first")
+    if not await reach_requests.may_nudge(str(org), user_email):
+        # No yes, no nudge (WN-1), and History says so.
+        raise RuntimeError(branded("Send START to Metorite on WhatsApp first"))
     sender = (email.get("from") or "").strip() or "an unknown sender"
     subject = (email.get("subject") or "").strip() or "(no subject)"
     urgency = "urgent" if str(action.get("label") or "").strip().lower() == "urgent" \
