@@ -12313,7 +12313,7 @@ def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, 
 def credits_check(_: Operator) -> dict[str, Any]:
     """Each customer whose credit numbers do not agree (task 7139). Read-only.
 
-    Cross-tenant by design, as ``GET /orgs`` is, so it takes staff only.
+    It reads all customers, so it takes staff with all customers only.
     """
     with get_engine().begin() as conn:
         return check_credits(conn)
