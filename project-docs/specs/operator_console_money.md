@@ -198,18 +198,37 @@ credit, we should be able to give them more credits." This is for Aroh.
   chats of a company. The other doors (speech, pictures, search)
   reserve nothing, and they stop when the credits are used.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
-  below is `out`. A balance under 500 credits, or under 3 days of recent use, is
-  `low`. The customer's admin sees a line above each page, and staff see "No
+  below is `out`. When 80% is used, it is `low`. A one-time grant has no month, so
+  the 80% is of the balance just after the last top-up (`store.last_top_up_by_org`).
+  A clean start counts as a top-up, and a correction does not.
+  So a company that got credits only by a correction gets no `low`. For goodwill
+  credits, staff use "Free". The customer's admin sees a line above each page, and staff see "No
   credits" or "Low credits" in the customer list. A new company that got no free
   credits shows "No credits" too.
-- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the email address that a
-  customer writes to, until a customer can pay in the app.
+- **Add credits.** Until a customer can pay in the app, the button sends a request.
+  It charges nothing and adds nothing. A company has one open request, and staff
+  see the person, the number and the time on the customer. A top-up closes it.
+  With no top-up it ends after 7 days, so staff can also leave it. When a top-up and
+  a request come in the same second, the request can stay open. Staff read the
+  history before they add credits a second time.
+  When payment comes, the same button opens the payment. So the right to spend
+  (`billing:purchase`) shows it. A Manager without that right sees no button.
+- **Ask an admin.** A member asks at most once a day. The admins see how many
+  people asked in the line above each page. The answer names nobody. Both asks are rows of `control_audit`
+  (`credits.requested`, `credits.asked`), so they need no table of their own.
+- **The chat at zero.** It is a calm notice with no reference, no raw text and no
+  copy button. The Billing page shows 0, and small text says how much the next
+  top-up pays back.
+- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the address of the small
+  "Need help?" line.
 - **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
   each customer whose usage rows, ledger, lots or reserves do not agree. An empty
   list is good. `credit_check.py` owns the rules.
 
 Fences: `test_customer_console_credit_notice.py` (R8),
-`test_customer_console_credit_check.py` (R8), `creditNotice.test.ts` and `roster.test.ts`.
+`test_customer_console_credit_ask.py` (R8), `test_customer_console_credit_check.py`
+(R8), `test_billing_proxy_route.py`, `creditNotice.test.ts`, `outOfCreditsCard.test.ts`
+and `roster.test.ts`.
 
 ## 4. The slices
 

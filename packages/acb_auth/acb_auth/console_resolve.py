@@ -198,6 +198,7 @@ __all__ = [
     "ConsoleTicketUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
+    "ask_credits_on_console",
     "assign_seat_on_console",
     "billing_read_on_console",
     "chat_completion_on_console",
@@ -1550,6 +1551,25 @@ async def read_order_on_console(
     return await _post_deployment_door(
         _order_path(order_id),
         {"actor_email": actor_email},
+        unavailable=ConsoleBillingUnavailable,
+    )
+
+
+async def ask_credits_on_console(
+    *, actor_email: str, credits: int | None = None
+) -> tuple[int, dict[str, Any]]:
+    """Ask for credits (task 7139). It moves no credit.
+
+    With *credits*, an admin asks us. With none, a member asks their admins. The
+    gateway route decides who is an admin. The answer and the raise are those of
+    :func:`create_order_on_console`.
+    """
+    if not is_wired():
+        raise ConsoleBillingUnavailable("unwired")
+    asked = credits is not None
+    return await _post_deployment_door(
+        "/registry/billing/credit-request" if asked else "/registry/billing/credit-ask",
+        {"actor_email": actor_email, **({"credits": credits} if asked else {})},
         unavailable=ConsoleBillingUnavailable,
     )
 
