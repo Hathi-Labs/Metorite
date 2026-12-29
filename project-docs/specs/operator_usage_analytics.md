@@ -359,7 +359,8 @@ is false by default.
   the mark of the day, when nobody has a row on that day. The day then reads as null.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
-`user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
+`user_id`, `day`, `digest` and
+`refused_on`. The digest is the SHA-256 of the sorted rows that
 the Console accepted or refused.
 
 - The job looks at the last 34 India days only. It deletes each older mark.
@@ -369,10 +370,15 @@ the Console accepted or refused.
   a person that the Console dropped. The column `usage_push_member.dropped_on` holds
   the India day of the drop, and no address. The job tries that person again on the
   next India day.
-- **413 and 422 refuse the content.** The same content of a person and day never goes
-  again, and new content does. The other batches and days go on. The job writes one
-  log line with the org, the number of people and the status. The run fails at the
-  end, with the count of the refused batches.
+- **413 and 422 refuse the content.** The job sends the two halves of the batch, down
+  to one person, so one bad person holds back only that person. The halves cost 20
+  calls more in a run at most.
+- The content that stays refused gets the India day in `usage_push_mark.refused_on`.
+  The same content goes again once on each later India day, while the day is in the
+  34 days. So a repair of the Console heals the days. New content goes at once.
+- The other batches and days go on. The job writes one log line for each part that
+  stays refused, with the org, the number of people and the status. The run fails at
+  the end, with the count.
 - **408 and 503 say "later".** They stop the run of this org, and the next run sends
   the same content. They pause no other org. Each other failure stops the run too.
 
@@ -628,7 +634,7 @@ Each rule is advisory until its slice builds the test.
 | An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A dropped person has no mark, and is sent again once a day | the same file | USG-3 |
-| Refused content (413, 422) stops no other batch, and never goes again | the same file | USG-3 |
+| Refused content (413, 422) stops no other person, and goes again once a day | the same file | USG-3 |
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
 | A forget that waits stops the pushes of its address only | the same file | USG-3 |
 | A push that the Console ends late does not outlive the forget | the same file | USG-3 |

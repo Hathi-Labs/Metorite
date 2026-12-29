@@ -42,9 +42,11 @@ the mark is sent. A mark with no rows now is sent with ``rows: []``, and that
 clears the day in the Console. A mark holds the last content that the Console took
 or refused. There is none for a person that the Console dropped. That person is tried again on the next India
 day (``usage_push_member.dropped_on``). A batch that the Console refuses (413 or
-422) gets its marks too, so the same content never goes again. The other batches
-go on, and the run fails at its end. Each other status is a failure of the run, and
-the next run sends the same content.
+422) goes again in two halves, down to one person, with :data:`SPLITS` halvings in
+a run at most. The part that stays refused gets its marks with ``refused_on``, and
+the same content goes again on the next India day. The other batches go on, and the
+run fails at its end. Each other status is a failure of the run, and the next run
+sends the same content.
 
 **The lock.** One advisory lock for each org keeps two runs apart. The run holds
 it in a transaction of its own through the calls, because the pooler allows no
@@ -73,6 +75,7 @@ Fences: ``tests/unit/test_usage_push.py``, ``tests/unit/test_usage_push_r8.py``
 from __future__ import annotations
 
 import time as _clock
+from collections import deque
 from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -99,6 +102,10 @@ DAYS = 34
 #: The people of one push, and the addresses of one forget (the door's limits).
 PEOPLE = 500
 FORGETS = 100
+#: The refused batches that one run halves. Each one costs two more calls.
+SPLITS = 10
+#: The mark of a person with no rows on the day, when the Console refused that.
+NO_ROWS = "0" * 64
 #: No new call starts this many seconds after the first one.
 BUDGET_S = 30.0
 #: The time with no call of any org, after two orgs in a row got no answer.
@@ -134,7 +141,8 @@ _DIGEST = (
     "ORDER BY d.kind COLLATE \"C\", d.key COLLATE \"C\", d.app_id), 'UTF8')), 'hex')"
 )
 
-#: Each person and day whose digest differs from the mark, the newest day first.
+#: Each person and day whose digest differs from the mark, the newest day first. A
+#: refusal of an older day goes again too.
 _CHANGED_SQL = f"""
 SELECT COALESCE(n.day, m.day) AS day,
        CAST(COALESCE(n.user_id, m.user_id) AS text) AS user_id
@@ -143,11 +151,12 @@ SELECT COALESCE(n.day, m.day) AS day,
          WHERE d.organization_id = {_BOUND_ORG}
            AND d.day BETWEEN CAST(:first AS date) AND CAST(:last AS date)
          GROUP BY d.user_id, d.day) n
-  FULL JOIN (SELECT user_id, day, digest FROM usage_push_mark
+  FULL JOIN (SELECT user_id, day, digest, refused_on FROM usage_push_mark
               WHERE organization_id = {_BOUND_ORG}
                 AND day BETWEEN CAST(:first AS date) AND CAST(:last AS date)) m
     ON m.user_id = n.user_id AND m.day = n.day
- WHERE n.digest IS DISTINCT FROM m.digest
+ WHERE COALESCE(n.digest, '{NO_ROWS}') IS DISTINCT FROM m.digest
+    OR m.refused_on <> CAST(:last AS date)
  ORDER BY 1 DESC, 2
 """
 
@@ -210,11 +219,12 @@ WITH live AS (
      ORDER BY id
        FOR KEY SHARE
 )
-INSERT INTO usage_push_mark (organization_id, user_id, day, digest)
-SELECT {_BOUND_ORG}, live.id, CAST(:day AS date), sent.digest
+INSERT INTO usage_push_mark (organization_id, user_id, day, digest, refused_on)
+SELECT {_BOUND_ORG}, live.id, CAST(:day AS date), sent.digest, CAST(:refused_on AS date)
   FROM unnest(CAST(:ids AS uuid[]), CAST(:digests AS text[])) AS sent (id, digest)
   JOIN live ON live.id = sent.id
-ON CONFLICT (user_id, organization_id, day) DO UPDATE SET digest = excluded.digest
+ON CONFLICT (user_id, organization_id, day)
+  DO UPDATE SET digest = excluded.digest, refused_on = excluded.refused_on
 """
 
 _UNMARK_SQL = (
@@ -417,21 +427,27 @@ async def _send_forgets(org: str, slug: str, until: float) -> bool:
 # ── The push ────────────────────────────────────────────────────────────────
 
 
-async def _mark(db: Any, day: date, people: list[dict[str, Any]]) -> None:
-    """Note the content of each of *people* that has rows on *day*."""
-    marks = [p for p in people if p["digest"]]
-    if marks:
+class _BatchRefused(Exception):
+    """The Console refused a batch. It holds the people that went."""
+
+    def __init__(self, people: list[dict[str, Any]], answer: str) -> None:
+        super().__init__(answer)
+        self.people = people
+
+
+async def _mark(db: Any, day: date, people: list[dict[str, Any]],
+                refused_on: date | None = None) -> None:
+    """Note the content of each of *people* on *day*, accepted or refused."""
+    if people:
         await db.execute(text(_MARK_SQL), {
-            "day": day, "ids": [p["user_id"] for p in marks],
-            "digests": [p["digest"] for p in marks]})
+            "day": day, "ids": [p["user_id"] for p in people], "refused_on": refused_on,
+            "digests": [p["digest"] or NO_ROWS for p in people]})
 
 
-async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date,
-                      *, day_taken: bool = False) -> bool:
+async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> bool:
     """Send one day of at most :data:`PEOPLE` people, and mark what was taken.
-    False when each person must wait, so nothing went. *day_taken* is true when
-    the run had another batch of the day accepted: a refusal is then no refusal
-    of the day."""
+    False when each person must wait, so nothing went. Raises
+    :class:`_BatchRefused`."""
     from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
     async with tenant_session(org) as db:
@@ -448,18 +464,13 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
             people=[{"email": p["email"], "department": None, "role": "unknown",
                      "rows": p["rows"] or []} for p in people])))
     except ConsoleUsageRefused as exc:
-        _log.warning("usage_push.refused", org=org, people=len(people), answer=str(exc))
-        async with tenant_session(org) as db:
-            if not day_taken:
-                await db.execute(text(_REFUSED_SQL), {"day": day})
-            await _mark(db, day, people)
-        raise
+        raise _BatchRefused(people, str(exc)) from None
     taken = [p for at, p in enumerate(people) if at not in dropped]
     clear = [p["user_id"] for p in taken if not p["digest"]]
     out = [p["user_id"] for at, p in enumerate(people) if at in dropped]
     async with tenant_session(org) as db:
         await db.execute(text(_ACCEPTED_SQL), {"day": day})
-        await _mark(db, day, taken)
+        await _mark(db, day, [p for p in taken if p["digest"]])
         if clear:
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
         if out:
@@ -473,7 +484,7 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     A batch that the Console refuses stops no other batch. The run raises at the
     end, with the count only. After the batches come the report of today and the
     refused days (see the module)."""
-    from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
+    from acb_auth.console_resolve import push_usage_days_on_console
 
     first, last = window(now)
     async with tenant_session(org) as db:
@@ -483,19 +494,33 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     days: dict[date, list[str]] = {}
     for day, user_id in changed:
         days.setdefault(day, []).append(user_id)
-    batches = [(day, ids[at:at + PEOPLE])
-               for day, ids in days.items() for at in range(0, len(ids), PEOPLE)]
-    refused, in_time = 0, True
+    batches = deque((day, ids[at:at + PEOPLE])
+                    for day, ids in days.items() for at in range(0, len(ids), PEOPLE))
+    refused, total, splits, in_time = 0, len(batches), 0, True
     accepted: set[date] = set()
-    for day, ids in batches:
+    while batches:
+        day, ids = batches.popleft()
         if _clock.monotonic() > until:
             in_time = False
             break
         try:
-            if await _send_batch(org, slug, day, ids, last, day_taken=day in accepted):
+            if await _send_batch(org, slug, day, ids, last):
                 accepted.add(day)
-        except ConsoleUsageRefused:
-            refused += 1
+        except _BatchRefused as exc:
+            went = [p["user_id"] for p in exc.people]
+            split = len(went) > 1 and splits < SPLITS
+            async with tenant_session(org) as db:
+                if day not in accepted:
+                    await db.execute(text(_REFUSED_SQL), {"day": day})
+                if not split:
+                    await _mark(db, day, exc.people, refused_on=last)
+            if split:
+                half = len(went) // 2
+                batches.extendleft([(day, went[half:]), (day, went[:half])])
+                splits, total = splits + 1, total + 1
+            else:
+                refused += 1
+                _log.warning("usage_push.refused", org=org, people=len(went), answer=str(exc))
     async with tenant_session(org) as db:
         told = {r.day: bool(r.told) for r in await db.execute(text(_REFUSALS_SQL))}
     extra = [(day, True) for day, known in told.items() if not known]
@@ -511,7 +536,7 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
             async with tenant_session(org) as db:
                 await db.execute(text(_TOLD_SQL), {"day": day})
     if refused:
-        raise UsagePushFailed(f"the Console refused {refused} of {len(batches)} batches")
+        raise UsagePushFailed(f"the Console refused {refused} of {total} batches")
     return in_time
 
 

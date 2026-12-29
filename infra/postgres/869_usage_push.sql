@@ -11,7 +11,8 @@
 -- What:
 --   `usage_push_mark` holds the SHA-256 of the rows of one person and India day
 --     that the Console accepted or refused. A day with an equal digest is not
---     sent again.
+--     sent again. `refused_on` is the India day of a refusal, and the same rows go
+--     again on the next one.
 --   `usage_push_member` holds each person of whom the box ever sent a row. The
 --     job commits the row before the first send. It is the evidence of a forget.
 --     `dropped_on` is the India day on which the Console last said that it holds
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS usage_push_mark (
     digest           TEXT NOT NULL
                      CONSTRAINT usage_push_mark_digest
                      CHECK (digest ~ '^[0-9a-f]{64}$'),
+    refused_on       DATE,
     PRIMARY KEY (user_id, organization_id, day)
 );
 CREATE INDEX IF NOT EXISTS usage_push_mark_org_day

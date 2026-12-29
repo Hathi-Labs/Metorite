@@ -9,6 +9,7 @@ How to run: as ``test_usage_rls_r8.py`` says. A skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import os
 import time
@@ -21,6 +22,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from acb_auth import console_resolve
 from acb_common.db import tenant_session
 from acb_common.settings import get_settings
 from gateway import usage_push, usage_totals
@@ -229,17 +231,17 @@ async def test_a_day_with_a_refused_batch_is_not_measured_until_one_is_accepted(
     """A quiet run marks the day, and then a batch of it is refused. Without
     ``not_measured`` the Console would show 0 people for the day. Three days."""
     slug, ana = w.slug(w.a), w.member()
+    w.console.refuse = lambda _body: True
     for n in range(3):
         day, now = TODAY + timedelta(days=n), NOW + timedelta(days=n)
         w.console.today = day
         w.console.reports.clear()
-        await w.push(now=now)
+        with contextlib.suppress(usage_push.UsagePushFailed):  # The older days go once more.
+            await w.push(now=now)
         assert (slug, day) in w.console.measured
         w.used(ana, day)
-        w.console.refuse = lambda _body: True
         with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 1 batches"):
             await w.push(now=now)
-        w.console.refuse = lambda _body: False
         assert (slug, day) not in w.console.measured
         for _ in range(2):  # The same content does not go again, so these are quiet.
             assert await w.push(now=now) is True
@@ -248,6 +250,7 @@ async def test_a_day_with_a_refused_batch_is_not_measured_until_one_is_accepted(
         assert w.console.unmeasured == [
             (slug, (TODAY + timedelta(days=m)).isoformat()) for m in range(n + 1)], "one time each"
     # An accepted batch measures the day again, and a quiet run reports again.
+    w.console.refuse = lambda _body: False
     w.used(ana, day, "tasks")
     await w.push(now=now)
     assert w.console.measured == {(slug, day)}
@@ -387,11 +390,71 @@ async def test_a_refused_day_goes_again_only_with_other_content(w, monkeypatch, 
     w.console.calls.clear()
     w.console.refuse = lambda _body: False
     assert await w.push() is True
-    assert w.console.calls == [], "the same content never goes again"
+    assert w.console.calls == [], "the same content waits for the next day"
     w.used(ana, TODAY, "tasks")
     assert await w.push() is True
     assert w.console.sent() == [(ana["email"].lower(), TODAY, 2)]
     assert w.held(ana)[-1] == TODAY
+
+
+@_DB_GATE
+async def test_refused_content_goes_again_once_a_day(w) -> None:
+    """A repair of the Console heals the days with no act of a person."""
+    ana, bo = w.member(), w.member()
+    w.used(ana)
+    w.used(bo)
+    await w.push()
+    w.used(ana, TODAY, "tasks")
+    w.run(w.a, "DELETE FROM usage_day WHERE user_id = CAST(:u AS uuid)", u=bo["id"])
+    w.console.refuse = lambda _body: True
+    for n in range(3):  # Ana has new rows, and the rows of bo are to be cleared.
+        w.console.today = TODAY + timedelta(days=n)
+        w.console.calls.clear()
+        with pytest.raises(usage_push.UsagePushFailed, match="refused 2 of 2 batches"):
+            await w.push(now=NOW + timedelta(days=n))
+        assert len(w.console.calls) == 3, "both, and then each one"
+        for _ in range(2):
+            await w.push(now=NOW + timedelta(days=n, hours=1))
+        assert len(w.console.calls) == 3
+    w.console.refuse = lambda _body: False
+    w.console.today += timedelta(days=1)
+    await w.push(now=NOW + timedelta(days=3))
+    assert (w.held(ana), w.held(bo), w.marks(bo)) == ([TODAY], [], [])
+    assert (w.slug(w.a), TODAY) in w.console.measured
+    w.console.calls.clear()
+    w.console.today += timedelta(days=1)
+    await w.push(now=NOW + timedelta(days=4))
+    assert w.console.calls == []
+
+
+@_DB_GATE
+async def test_one_bad_person_holds_back_only_that_person(w) -> None:
+    people = [w.member() for _ in range(8)]
+    for who in people:
+        w.used(who)
+    bad = people[3]["email"].lower()
+    w.console.refuse = lambda body: any(p["email"] == bad for p in body["people"])
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 4 batches"):
+        await w.push()
+    assert [len(b["people"]) for _p, b in w.console.calls].count(1) == 2
+    assert len(w.console.calls) == 7
+    assert [w.held(who) for who in people] == [[TODAY]] * 3 + [[]] + [[TODAY]] * 4
+    assert (w.slug(w.a), TODAY) in w.console.measured and w.console.unmeasured == []
+    await w.push()
+    assert len(w.console.calls) == 7
+
+
+@_DB_GATE
+async def test_the_split_of_refused_batches_has_an_end(w) -> None:
+    for _ in range(40):
+        w.used(w.member())
+    w.console.refuse = lambda _body: True
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 11 of 11 batches"):
+        await w.push()
+    assert len(w.console.calls) == 21, "the batch, and 20 calls of its parts"
+    assert sum(len(b["people"]) for _p, b in w.console.calls) > 40
+    await w.push()
+    assert len(w.console.calls) == 21, "no part goes again on this day"
 
 
 @_DB_GATE
@@ -1235,11 +1298,15 @@ async def test_the_real_console_and_the_box_agree(w, monkeypatch) -> None:
         now = usage_push._now()
         assert await w.push(now=now) is True  # No use at all: the box reports in.
         assert measured() == [today] and held() == []
+        async with tenant_engine_scope(w.dsn):
+            await console_resolve.push_usage_days_on_console(
+                org_slug=slug, day=today, people=[], not_measured=True)
+        assert measured() == [], "the Console takes the mark of the day away"
         for who in (ana, bo, gone):
             w.used(who, today)
         assert await w.push(w.a, now) is True
         both = [(who["email"].lower(), today, "module", "crm", 1, 5) for who in (ana, bo)]
-        assert held() == sorted(both)
+        assert held() == sorted(both) and measured() == [today]
         assert (w.marks(ana), w.marks(gone)) == ([today], [])
         w.run(w.a, "DELETE FROM usage_day WHERE user_id = CAST(:u AS uuid)", u=bo["id"])
         await w.push(now=now)
