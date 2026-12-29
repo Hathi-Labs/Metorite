@@ -172,9 +172,8 @@ async def test_a_tag_wakes_the_worker_and_a_plain_message_does_not(ns, monkeypat
 
     async def take(_org: str, _body: dict[str, Any]) -> tuple[str, dict[str, int]]:
         return next(codes), {}
-    monkeypatch.setattr(wa_door.voice, "take", take)
     for wakes in (1, 2):
-        await wa_door._voice(ns.a, {})
+        await wa_door._taken(take, ns.a, {})
         assert len(held) == wakes
 
 
