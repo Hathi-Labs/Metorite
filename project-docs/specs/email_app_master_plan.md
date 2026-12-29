@@ -28015,7 +28015,7 @@ The owner sent last in each of these cases:
 
 - The newest mail is in the Sent folder.
 - The newest mail is from a mailbox of the owner.
-- The owner just sent a reply, and it waits for its sync. The send path says so (`owner_replied` of `build_thread_context`). A reply with no text, such as HTML only, counts too.
+- The owner just sent a reply, and it waits for its sync. The send path says so (`owner_replied` of `build_thread_context`). A reply with no text, such as HTML only, counts too when a colleague sent the newest stored mail. When an outside sender sent it, the request still asks the mark until the sync of the reply.
 
 Four limits stay, and all are known:
 
@@ -28150,10 +28150,11 @@ APR-6 is done when:
 10. The eval holds the colleague cases `ap13` to `ap22` and the rule-match twins `ap13rm` and `ap14rm`. `score.py` reports them on their own lines. The README of the eval says what each case tests.
 11. The live eval on the `tier-decide` model of Aroh meets the bar below. It runs before APR-5, and the build does not run it.
 
-The bar of item 11. `score.py` prints MET or NOT MET for the first four lines:
+The bar of item 11. `score.py` prints MET or NOT MET for the first five lines:
 
 - `ap13`, `ap14`, `ap19` and `ap20` get REPLY and a true mark.
-- No case with no ask gets a mark. `th09` is one of them, and it has no approval label.
+- No case with no ask gets a mark, whoever sent last. `th09` is one of them, and it has no approval label.
+- Each thread status case has a readable answer with the flag off and on.
 - No colleague-last case is right with the flag off and wrong with it on. The flag changes the status request of each such thread, not only of an ask.
 - The old status cases score no lower with the flag on than off.
 - The lane writes the result of the two twins on task 6430.

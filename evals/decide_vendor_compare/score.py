@@ -372,7 +372,11 @@ def colleague_bar(ts, j_off, j_on, old_ok: bool) -> list[str]:
     sent last. With the flag on, each such thread gets a changed status
     request, not only an approval ask. So this compares its status with the
     flag off and on. A case with no approval label, such as th09, counts as a
-    case with no ask. *old_ok* is the comparison of the old status cases."""
+    case with no ask. *old_ok* is the comparison of the old status cases.
+
+    Two parts read EVERY thread status case, not only the colleague ones. A
+    case with no readable answer, in either run, fails the bar: a count over
+    fewer rows proves nothing. A mark on any case with no ask fails it too."""
     sel = [c for c in ts if c["thread"][-1]["side"] == "owner_organisation"]
 
     def right(c, judged):
@@ -385,11 +389,11 @@ def colleague_bar(ts, j_off, j_on, old_ok: bool) -> list[str]:
     def ids(found):
         return ", ".join(found) or "none"
 
-    unread = [c["id"] for c in sel if "error" in j_off[c["id"]] or "error" in j_on[c["id"]]]
+    unread = [c["id"] for c in ts if "error" in j_off[c["id"]] or "error" in j_on[c["id"]]]
     asks = [c for c in sel if c["labels"].get("approval") is True]
     bad_ask = [c["id"] for c in asks if "error" in j_on[c["id"]] or j_on[c["id"]]["ts"]["mark"] is not True
                or j_on[c["id"]]["ts"]["status"] != "REPLY"]
-    marked = [c["id"] for c in sel if c not in asks and "error" not in j_on[c["id"]]
+    marked = [c["id"] for c in ts if c["labels"].get("approval") is not True and "error" not in j_on[c["id"]]
               and j_on[c["id"]]["ts"]["mark"] is True]
     lower = [c["id"] for c in sel if right(c, j_off) and not right(c, j_on)]
     changed = [f"{c['id']} {read(c, j_off)}->{read(c, j_on)}" for c in sel if read(c, j_off) != read(c, j_on)]

@@ -2161,4 +2161,17 @@ def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -
     broken = answers()
     del broken["ap15"]["response"]["answers"]["approval"]
     not_met(broken, "error ap15: unreadable", "    no readable answer: ap15")
-    not_met(answers(), "    no readable answer: th09, ap13", before={})
+    not_met(answers(), "    no readable answer: th01, ", before={})
+    # A false mark on a case that the other party sent last fails it too.
+    not_met(answers("ap11"), "    a mark on a case with no ask: ap11")
+    not_met(answers("th01"), "    a mark on a case with no ask: th01")
+    # A missing or refused old case fails it, in either run or in both. The
+    # count of the old cases alone reads 14/14 against 14/14, or 15/15.
+    fewer_off, fewer_on = answers(off=True), answers()
+    del fewer_off["th01"], fewer_on["th01"]
+    not_met(answers(), "    no readable answer: th01", before=fewer_off)
+    not_met(fewer_on, "    no readable answer: th01")
+    not_met(fewer_on, "    no readable answer: th01", before=fewer_off)
+    refused = answers()
+    refused["th01"] = {"case_id": "th01", "status": 502, "response": {"detail": "x"}}
+    not_met(refused, "    no readable answer: th01")
