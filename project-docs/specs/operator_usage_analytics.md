@@ -437,9 +437,10 @@ the Console accepted or refused.
   Each later run then starts the same split again. Example: 500 people, one bad person
   in each quarter, and 3 s for each call. In a test, 8 runs marked nobody. The day
   reads as null, and a faster Console or a repair of the bad content ends it.
-- **Accepted limit:** the box can stop between the answer of one half and the send of the
-  other half. The day then shows a number that is too low until the next run. It stays only
-  when a purge takes a refused person before that run. That needs both within about 1 hour.
+- **Accepted limit:** the box can stop after a refused batch and before its halves, or
+  between the two halves. The day then shows a number that is too low until the next run. It
+  stays only when a purge takes a refused person before that run. That needs both within
+  about 1 hour.
 - The content that stays refused gets the India day in `usage_push_mark.refused_on`.
   The same content goes again once on each later India day, while the day is in the
   34 days. So a repair of the Console heals the days. New content goes at once.
