@@ -592,8 +592,10 @@ async def _notify_me(
     It tells the MAILBOX OWNER, never the sender. The action's ``label`` holds
     its one option. ``push`` plans a web push (``reach/mail_push.py``, task
     6997). ``normal`` and ``urgent`` record a WhatsApp request (WS-59 RE-5),
-    and the Reach loop decides when it goes. Raises when the owner, the rule
-    or the tenant is unknown, so History shows the issue."""
+    and the Reach loop decides when it goes. Both follow one owner rule: a
+    shared mailbox tells nobody, because its ``user_id`` is only the member
+    who connected it (D-SM-3, task 7046). Raises when the owner, the rule or
+    the tenant is unknown, so History shows the issue."""
     from acb_common.db import current_tenant
     from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
@@ -609,6 +611,8 @@ async def _notify_me(
         await mail_push.plan(str(org), user_email, message_id=str(message_id),
                              rule_id=str(rule_id))
         return
+    if not await mail_push.own_mailbox(str(org), user_email, str(account_id)):
+        raise RuntimeError(mail_push.NOT_YOURS)
     # A request that Reach cannot deliver is not a silent success. History
     # shows the reason (review of RE-5, P1-4).
     available, linked = await reach_requests.reach_status(str(org), user_email)

@@ -23,6 +23,7 @@ from gateway.routes.workflows import (
     publish,
     record_condition,
     record_loss,
+    record_queue,
     record_write,
     scheduler,
     service,
@@ -190,7 +191,9 @@ class TestTheLostMatchesOnARealDatabase:
 
     @pytest.fixture(autouse=True)
     def _ready(self, v, monkeypatch):  # noqa: F811
-        """One card first, and each sweep of these tests runs at once."""
+        """One card first, and each sweep of these tests runs at once. No change of these tests
+        may wait for a place (BRAIN-5f-3b), as in a workflow with one more kind of step."""
+        monkeypatch.setattr(record_queue, "can_wait", lambda *_a: False)
         monkeypatch.setattr(record_loss, "SCAN_EVERY_S", 0.0)
         monkeypatch.setattr(record_loss, "_next", {})
         if not hasattr(v, "carded"):

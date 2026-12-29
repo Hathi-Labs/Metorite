@@ -34,7 +34,7 @@ describe("a refused signature save", () => {
     expect(after).toBe(STORED);
     expect(after.signature).toBe("<p>Jane Doe</p>");
     // The body that went to the server held the edit on top of the stored row.
-    expect(refuse).toHaveBeenCalledWith({ ...STORED, signature: EDIT });
+    expect(refuse).toHaveBeenCalledWith({ ...STORED, signature: EDIT, changed: ["signature"] });
   });
 
   it("does not send the unsaved edit with a later toggle", async () => {
@@ -109,6 +109,8 @@ describe("SettingsTab wires the rules", () => {
   });
 
   it("builds a toggle on the settings state", () => {
-    expect(tab).toMatch(/persist\(patchBody\(s, p\)\)/);
+    // A toggle names its patch, and `persist` builds on the settings state.
+    expect(tab).toMatch(/const persistPatch = \(p: Partial<AssistantSettings>\) => persist\(p\);/);
+    expect(tab).toContain("settingsSaveBody(patchBody(opened, patch), autoRunChoice, names)");
   });
 });

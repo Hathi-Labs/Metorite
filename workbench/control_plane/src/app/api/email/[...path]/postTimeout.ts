@@ -63,10 +63,18 @@ export function isStorageRemoval(path: readonly string[]): boolean {
  */
 export const FILE_SEND_POST_PATHS: ReadonlySet<string> = new Set(["forward"]);
 
+/**
+ * "Fix it" of a signature (WS-17 SG-3c). It hosts up to five pictures one
+ * after the other, and each one can take 10 s and wait for its turn. At 30 s
+ * the page said "not changed" while the gateway still changed the signature.
+ */
+export const IMAGE_HOST_POST_PATHS: ReadonlySet<string> = new Set(["signature/fix-images"]);
+
 /** The abort budget of one POST, by the path segments after `/email/`. */
 export function postTimeoutMs(path: readonly string[]): number {
   const joined = path.join("/");
-  return AI_SLOW_POST_PATHS.has(joined) || FILE_SEND_POST_PATHS.has(joined) || isStorageRemoval(path)
+  return AI_SLOW_POST_PATHS.has(joined) || FILE_SEND_POST_PATHS.has(joined)
+    || IMAGE_HOST_POST_PATHS.has(joined) || isStorageRemoval(path)
     ? AI_SLOW_TIMEOUT_MS
     : DEFAULT_POST_TIMEOUT_MS;
 }

@@ -260,7 +260,8 @@ until the owner approves the walk of S6 (D218).
 the connection with no pick sheet, and the save keeps the grant of the
 connection. The chat says what a connection needs, and it gives an admin the
 link that opens the connect dialog (FLOW-5, `integrations_console.md`
-§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+§3.11.5). The bell of an admin holds one item for each such connection
+(FLOW-6). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
@@ -2535,8 +2536,8 @@ value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
 they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
 every org, and the default lists none. A recording needs a clear yes, and its file
-stays when the answer is no. The browser captions stop only for a closed org. The
-OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+stays when the answer is no. The live captions of the browser and of the meeting
+bot stop only for a closed org. The OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
 count of the meeting owners that the Console does not resolve.
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
@@ -3400,6 +3401,16 @@ an explicit org entry opens an org. The one reader is
 `gateway.studio.packages_store.tool_share_open`. A reload applies a change.
 The flip is OWNER-ONLY (gate SBX-G7).
 
+`WAITING_CHAT_ORGS` lets `home_read` serve the view `waiting` in the chat of each
+listed org (`waiting_on_me.md` §8, AP-10b, task 2227). The view reads what waits
+on the member, and it writes nothing. `*` lists every org, and the default is
+empty. It also needs `HOME_TOOLS_ORGS`. The route needs `WAITING_ORGS`, and
+without it the view says that waits are not on.
+
+Its one reader is
+`acb_skills.home_tools.waiting_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
@@ -3415,6 +3426,20 @@ Empty means the key is not in the answer. The read also needs
 The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
+
+`WHATSAPP_BOT_FILES_ORGS` lets Mira read a photo or a document that a member
+sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
+§20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
+that chat, and the run can open it. Off, the member gets one plain line, and
+nothing is stored. The files of before stay in their chats. `*` lists every org,
+and the default is empty.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
+asks it again before the fetch, so a reload applies at once. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
+files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
 refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
