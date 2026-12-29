@@ -174,7 +174,7 @@ PACK: dict[str, Any] = {
     "rules": [_rule(area="procurement", types=["purchase_order"],
                     text="A large purchase order needs an approval.")],
     "measures": [_measure(area="procurement", types=["purchase_order"])],
-    "questions": [{"id": "risk", "text": "Which risks cost us the most this week?"},
+    "questions": [{"id": "owner_risk", "text": "Which risks cost us the most this week?"},
                   {"id": "late", "text": "Which orders are late?", "area": "procurement"}],
 }
 
