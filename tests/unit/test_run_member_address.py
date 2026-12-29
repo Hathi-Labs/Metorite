@@ -316,8 +316,9 @@ async def test_in_a_real_room_the_home_tools_refuse_and_a_solo_twin_sends(
         return False
 
     monkeypatch.setattr(egress, "write_must_show_card", _no_card)
+    monkeypatch.setattr(ht, "waiting_view_on", lambda: True)  # AP-10b
     with _real_room(solo=False):
-        outs = [await ht.home_read(v) for v in ("feed", "needs", "brief", "prefs")]
+        outs = [await ht.home_read(v) for v in ("feed", "needs", "brief", "prefs", "waiting")]
         outs.append(await ht.home_read("find", words="rent"))
         outs.append(await ht.home_card("tasks:7a7a7a7a-0000-4000-8000-00000000007a", "dismiss"))
         outs.append(await ht.home_prefs("mutes", '["overdue"]'))
