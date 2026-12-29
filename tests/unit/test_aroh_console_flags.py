@@ -63,7 +63,7 @@ def test_only_listed_names_print_and_never_a_value(tmp_path: Path) -> None:
     assert [row.split()[0] for row in rows] == NAMES
     assert {row.split()[1] for row in rows} <= {"on", "off", "report", "enforce"}
     assert "OPERATOR_IDENTITY_ENABLED off" in rows
-    assert last.startswith("AROH-CONSOLE-FLAGS-SUMMARY settings=10 ")
+    assert last.startswith("AROH-CONSOLE-FLAGS-SUMMARY settings=12 ")
     assert mark not in r.stdout
 
 
