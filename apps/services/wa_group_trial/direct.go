@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,13 +65,15 @@ const (
 	firstTry   = 3 * time.Second // of a direct message, before it waits beside the line
 	lockWait   = 2 * time.Second
 	maxWaiting = 200       // direct messages that wait for the gateway, for one device
+	hisWaiting = 20        // the same for one person, so nobody fills the line of the others
 	waitingFor = time.Hour // then the service gives a message up
 )
 
 var (
 	directID  = regexp.MustCompile(`^3EB0[0-9A-F]{18}$`)
 	phoneText = regexp.MustCompile(`^[1-9][0-9]{5,19}$`)
-	linkText  = regexp.MustCompile(`(?is)^\s*link\s*me\s*:(.*)$`)
+	// The spaces are the ones of the bot, which reads each Unicode space.
+	linkText = regexp.MustCompile(`(?is)^[\s\v\p{Z}\x{85}]*link[\s\v\p{Z}\x{85}]*me[\s\v\p{Z}\x{85}]*:(.*)$`)
 	// linkCode is the code of a link message with no space and no hyphen, in
 	// upper case. The gateway reads O, I and L as digits, so they pass here.
 	linkCode = regexp.MustCompile(`^[0-9A-TV-Z]{10}$`)
@@ -88,6 +91,7 @@ type directBody struct {
 	Forwarded bool   `json:"forwarded"`
 
 	address types.JID // where an answer goes
+	wrote   time.Time // when the person sent it, as WhatsApp says
 	since   time.Time // when this process got it
 }
 
@@ -176,7 +180,7 @@ func directOf(e *events.Message) (directBody, bool) {
 		ID: clean(e.Info.ID, maxLabel), Kind: kindText,
 		SentAt: e.Info.Timestamp.UTC().Format(time.RFC3339),
 		Phone:  phoneOf(e.Info.Sender, e.Info.SenderAlt), Text: clean(text, maxBody),
-		Forwarded: contextInfoOf(m).GetIsForwarded(), address: sender,
+		Forwarded: contextInfoOf(m).GetIsForwarded(), address: sender, wrote: e.Info.Timestamp,
 	}
 	// whatsmeow sends to a LID through the session that it has. For a phone it
 	// first looks for the LID, and may ask WhatsApp who the phone is.
@@ -189,8 +193,7 @@ func directOf(e *events.Message) (directBody, bool) {
 		return directBody{}, false
 	}
 	if isLinkText(out.Text) {
-		// Another person wrote a forwarded one, and no phone means nobody to link.
-		if out.Forwarded || !phoneText.MatchString(out.Phone) {
+		if out.Forwarded { // another person wrote it
 			return directBody{}, false
 		}
 		out.Kind = kindLink
@@ -205,6 +208,8 @@ type directLine struct {
 	// busy covers one send, or one message on its way to the gateway. So the
 	// answer to a link message never comes before its person is on the list.
 	busy sync.Mutex
+
+	modes sync.Mutex // one change of the mark at a time, in the store and in `on`
 
 	mu      sync.Mutex
 	waiting []directBody // the gateway did not take them, oldest first
@@ -252,35 +257,71 @@ func (r *relay) onDirect(one directBody) (ok bool) {
 			ok = true
 		}
 	}()
-	if one.Kind != kindLink {
-		phone, err := r.store.directPerson(r.ctx, one.address.String())
-		if err != nil {
-			r.state.failed("store")
+	one.since = time.Now()
+	switch {
+	case one.Kind != kindLink:
+		// The link of this person may wait for the gateway. Then this text waits
+		// behind it, or a STOP right after the link would be lost. This check
+		// comes first: a link leaves the line only when its person is on the list.
+		if r.direct.linkWaits(one.address) {
+			r.waitDirect(one)
 			return false
 		}
-		if phone == "" {
+		known, err := r.isListed(&one)
+		if err != nil {
+			return false
+		}
+		if !known {
 			r.state.dropped(dropDirect)
 			return true
 		}
-		one.Phone = phone // the phone that this address linked with
-	} else if !r.direct.mayTry(one.address, time.Now()) {
+	case one.address.Server != types.HiddenUserServer || !phoneText.MatchString(one.Phone):
+		// A link needs both. The LID says who the person is, because a phone can
+		// get a new holder. The phone is what the gateway links.
+		r.state.failed("direct_half_known")
+		r.state.dropped(dropDirect)
+		return true
+	case !r.direct.mayTry(one.address, time.Now()):
 		r.state.dropped(dropDirect)
 		return true
 	}
-	one.since = time.Now()
-	// Older messages go first, so a STOP never passes a START. A greeting that
-	// did not go yet may be slow, so it runs beside this handler too.
+	// Older messages of the line go first. A greeting that did not go yet may be
+	// slow, so it runs beside this handler too.
 	if !r.direct.mustWait() && r.isGreeted() && r.direct.lockFor(lockWait) {
 		ctx, cancel := context.WithTimeout(r.ctx, firstTry)
-		done := r.giveDirect(ctx, one)
-		cancel()
-		r.direct.busy.Unlock()
-		if done {
+		defer cancel()
+		if r.giveLocked(ctx, one) {
 			return true
 		}
 	}
 	r.waitDirect(one)
 	return false
+}
+
+// isListed says whether the sender is on the list, and takes the phone that this
+// address linked with.
+func (r *relay) isListed(one *directBody) (bool, error) {
+	phone, err := r.store.directPerson(r.ctx, one.address.String())
+	if err != nil {
+		r.state.failed("store")
+		return false, err
+	}
+	one.Phone = phone
+	return phone != "", nil
+}
+
+// giveLocked is giveDirect for a caller that holds direct.busy. It frees the
+// lock, also after a panic.
+func (r *relay) giveLocked(ctx context.Context, one directBody) bool {
+	defer r.direct.busy.Unlock()
+	return r.giveDirect(ctx, one)
+}
+
+// linkWaits says whether a link message of this person waits.
+func (l *directLine) linkWaits(who types.JID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.waiting, func(w directBody) bool { return w.Kind == kindLink && w.address == who })
 }
 
 // mustWait says whether older messages wait.
@@ -333,7 +374,7 @@ func (r *relay) giveDirect(ctx context.Context, one directBody) bool {
 	}
 	var err error
 	if said.Person == "linked" {
-		err = r.store.keepDirectPerson(ctx, one.address.String(), one.Phone, time.Now())
+		err = r.store.keepDirectPerson(ctx, one.address.String(), one.Phone, earlier(one.wrote, time.Now()))
 	} else {
 		err = r.store.dropDirectPerson(ctx, one.address.String())
 	}
@@ -344,8 +385,23 @@ func (r *relay) giveDirect(ctx context.Context, one directBody) bool {
 	return true
 }
 
-// retryOne tries one message that waits, after the greeting of this device.
-func (r *relay) retryOne(one directBody) bool {
+// earlier keeps a wrong clock of WhatsApp out of the future.
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// retryOne tries one message that waits, after the greeting of this device. True
+// takes it out of the line, also after a panic, so it cannot stop the others.
+func (r *relay) retryOne(one directBody) (done bool) {
+	defer func() {
+		if recover() != nil {
+			r.state.failed("direct_panic")
+			done = true
+		}
+	}()
 	switch r.greet() {
 	case notTaken:
 		return false
@@ -354,25 +410,40 @@ func (r *relay) retryOne(one directBody) bool {
 		return true
 	}
 	r.direct.busy.Lock()
-	defer r.direct.busy.Unlock()
-	return r.giveDirect(r.ctx, one)
+	if one.Kind != kindLink {
+		// The list can be another one now: a link before this text came, or ended.
+		known, err := r.isListed(&one)
+		if err != nil || !known {
+			r.direct.busy.Unlock()
+			if err == nil {
+				r.state.dropped(dropDirect)
+			}
+			return err == nil
+		}
+	}
+	return r.giveLocked(r.ctx, one)
 }
 
 // waitDirect keeps one message in memory, and tries it again beside the line of
-// the groups. A fault of this door never takes the device off WhatsApp. WhatsApp
-// keeps the message too, because nobody acknowledged it, and gives it again
-// after a new connection. The gateway knows an id that it had before.
+// the groups. This code never disconnects the device for a fault of this door.
+// Nobody acknowledged the message, so WhatsApp can give it again after a new
+// connection, and later than a newer one. So the gateway drops an id that it
+// had before, and it orders STOP and START by `sent_at`.
 func (r *relay) waitDirect(one directBody) {
 	r.direct.mu.Lock()
 	defer r.direct.mu.Unlock()
-	if len(r.direct.waiting) >= maxWaiting {
+	his := 0
+	for _, w := range r.direct.waiting {
+		if w.address == one.address {
+			his++
+			if w.ID == one.ID {
+				return // WhatsApp gave it again after a new connection
+			}
+		}
+	}
+	if len(r.direct.waiting) >= maxWaiting || his >= hisWaiting {
 		r.state.failed("direct_full")
 		return
-	}
-	for _, w := range r.direct.waiting {
-		if w.ID == one.ID && w.address == one.address {
-			return // WhatsApp gave it again after a new connection
-		}
 	}
 	r.direct.waiting = append(r.direct.waiting, one)
 	if !r.direct.running {
@@ -381,37 +452,52 @@ func (r *relay) waitDirect(one directBody) {
 	}
 }
 
+// firstOf gives the oldest message that waits, and how many it gave up: each one
+// that is too old, or all of them when the mark is off. With none left, the
+// goroutine of the line ends, and only this function says so.
+func (l *directLine) firstOf(now time.Time) (next directBody, gone int, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	before := len(l.waiting)
+	l.waiting = slices.DeleteFunc(l.waiting, func(w directBody) bool {
+		return !l.on.Load() || now.Sub(w.since) > waitingFor
+	})
+	gone = before - len(l.waiting)
+	if len(l.waiting) == 0 {
+		l.running = false
+		return directBody{}, gone, false
+	}
+	return l.waiting[0], gone, true
+}
+
+func (l *directLine) takeOut(one directBody) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.waiting = slices.DeleteFunc(l.waiting, func(w directBody) bool { return w.ID == one.ID && w.address == one.address })
+}
+
+// retryDirect is the one goroutine of the line. A long outage never makes a
+// newer message wait for the long pause of the one before it.
 func (r *relay) retryDirect() {
-	defer func() {
-		r.direct.mu.Lock()
-		r.direct.running = false
-		r.direct.mu.Unlock()
-	}()
-	for try := 0; ; {
-		r.direct.mu.Lock()
-		if len(r.direct.waiting) == 0 {
-			r.direct.running = false
-			r.direct.mu.Unlock()
+	for try := 0; ; try++ {
+		next, gone, ok := r.direct.firstOf(time.Now())
+		for range gone {
+			r.state.failed("direct_given_up")
+		}
+		if !ok {
 			return
 		}
-		next := r.direct.waiting[0]
-		r.direct.mu.Unlock()
+		if gone > 0 {
+			try = 0
+		}
 		select {
 		case <-r.ctx.Done():
 			return
 		case <-time.After(r.pause(try)):
 		}
-		try++
-		done := time.Since(next.since) > waitingFor || !r.direct.on.Load()
-		if done {
-			r.state.failed("direct_given_up")
-		} else if done = r.retryOne(next); done {
-			try = 0
-		}
-		if done {
-			r.direct.mu.Lock()
-			r.direct.waiting = r.direct.waiting[1:]
-			r.direct.mu.Unlock()
+		if r.direct.on.Load() && r.retryOne(next) {
+			r.direct.takeOut(next)
+			try = -1
 		}
 	}
 }
@@ -439,6 +525,13 @@ func (f *fleet) setDirectMode(ctx context.Context, org string, on bool) (int, an
 	}
 	if !on {
 		// Off holds at once, also when the store does not answer.
+		r.direct.on.Store(false)
+	}
+	// An `on` beside this call can come after that line, so the last word of each
+	// call is under the lock.
+	r.direct.modes.Lock()
+	defer r.direct.modes.Unlock()
+	if !on {
 		r.direct.on.Store(false)
 	}
 	if err := s.setDirectOn(ctx, on); err != nil {
@@ -476,7 +569,7 @@ func (f *fleet) sendDirect(ctx context.Context, org string, ask directAsk) (int,
 		return refused(why)
 	}
 	address, err := types.ParseJID(to)
-	if err != nil || (address.Server != types.HiddenUserServer && address.Server != types.DefaultUserServer) {
+	if err != nil || address.Server != types.HiddenUserServer {
 		r.state.failed("store")
 		return http.StatusBadGateway, errorBody{Error: "unsure"}
 	}

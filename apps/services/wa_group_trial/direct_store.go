@@ -44,12 +44,17 @@ func (s *sessionStore) directPerson(ctx context.Context, address string) (string
 
 // keepDirectPerson keeps a person and the time of the last message. A phone has
 // one address and an address has one phone, so an older row of either one goes.
-func (s *sessionStore) keepDirectPerson(ctx context.Context, address, phone string, now time.Time) error {
+// A message that WhatsApp gives again late never makes the time earlier.
+func (s *sessionStore) keepDirectPerson(ctx context.Context, address, phone string, wrote time.Time) error {
 	return s.inOne(ctx, func(tx *sql.Tx) error {
+		var heard int64
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(heard_at), 0) FROM direct_people WHERE address = ?`, address).Scan(&heard); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM direct_people WHERE address = ? OR phone = ?`, address, phone); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO direct_people (address, phone, heard_at) VALUES (?, ?, ?)`, address, phone, now.UnixMilli())
+		_, err := tx.ExecContext(ctx, `INSERT INTO direct_people (address, phone, heard_at) VALUES (?, ?, ?)`, address, phone, max(heard, wrote.UnixMilli()))
 		return err
 	})
 }

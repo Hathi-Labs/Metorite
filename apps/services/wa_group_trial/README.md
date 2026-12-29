@@ -225,7 +225,7 @@ The code marks these points LIVE. No test can prove them without a SIM.
 - If the list of the groups gives the LID of each admin, so that `by_admin` finds an admin who shows as a LID.
 - If a delete that an admin makes on the phone of the SIM comes to the service as our own message.
 - The memory of a connected device, and of 20 of them.
-- How often a direct message carries the phone of a sender who shows as a LID. A link message with no phone links nobody.
+- How often a direct message carries both the LID and the phone of its sender. A link message with only one of them links nobody.
 - That a direct message reaches the phone, and that WhatsApp does not block the number at this volume.
 - When whatsmeow fills in the name of the number after a new pairing. The service sends `connected` again when the name comes.
 

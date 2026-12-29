@@ -218,7 +218,7 @@ def test_the_direct_messages_start_off() -> None:
     assert "directLine" in RUNS["relay.go"]
     stores = {n: re.findall(r"direct\.on\.Store\(([^\n]*)\)", t) for n, t in RUNS.items()}
     assert {n: v for n, v in stores.items() if v} == {
-        "devices.go": ["d.store.isDirectOn(ctx)"], "direct.go": ["false", "on"]}
+        "devices.go": ["d.store.isDirectOn(ctx)"], "direct.go": ["false", "false", "on"]}
     assert "if r.direct.on.Load() {" in RUNS["relay.go"].split("func (r *relay) onMessage(", 1)[1][:80]
 
 

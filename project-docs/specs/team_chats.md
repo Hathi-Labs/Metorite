@@ -844,13 +844,15 @@ A link message is the whole text "Link me:" with a code of the right shape. Any 
 
 The message then goes to the new door `/internal/team-chats/direct`. The gateway answers `linked` or `none`. On `linked`, the service keeps the address and the phone of that person in its store. On `none`, it takes the person off the list. So a link that ended in the app also ends in the service, at the next message.
 
-**The key of the list is the address, and never the phone.** The address is the LID when WhatsApp gives one. A phone number can get a new holder, and that person has another LID. So the new holder is a stranger, and must link again. A link message with no phone links nobody.
+**The key of the list is the address, and never the phone.** The address is the LID when WhatsApp gives one. A phone number can get a new holder, and that person has another LID. So the new holder is a stranger, and must link again. A link message with no LID or with no phone links nobody.
 
 **The gateway does not answer.** whatsmeow gives the service one message at a time, so a slow door also makes a group message wait. These rules keep that short:
 
 - The first try waits 3 seconds at most, and 2 more for a send that runs. While older direct messages wait, there is no first try.
 - The service then tries again in memory for one hour, in the order of the messages. A fault of this door never disconnects the device and never counts as a break.
-- The service acknowledges a message only when its first try worked. So WhatsApp gives each other one again after a new connection. The gateway knows the id, and it does nothing twice.
+- A text that comes while the link message of the same person waits also waits, behind it. One person has 20 messages in the line at most, and one device 200.
+- The service acknowledges a message only when its first try worked. WhatsApp can then give the other ones again after a new connection. The gateway knows the id, and it does nothing twice.
+- **A message can come late, after a newer one.** So the gateway orders STOP and START by `sent_at`, and never by arrival. The consent of WN-1 works that way.
 - A body that the door refuses as wrong (400, 413 or 422) is dropped, so it cannot stop the line.
 
 **What goes out.** `/v2/direct` takes a phone, an id, a kind and a plain text. The service holds these rules, so a fault of the gateway cannot make the number write to a stranger.
@@ -872,7 +874,7 @@ A fault after the mark is a 502 `unsure`: WhatsApp may have the message. The gat
 
 The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A text holds 4,096 characters at most. The service refuses a longer one with a 401 and never cuts it. The service gives up after 14 seconds, and the control client waits 15 seconds. When the client gets no answer, the gateway takes that as `unsure`.
 
-**The address.** whatsmeow sends to a LID through the session that it has. For a phone with no known LID, it first asks WhatsApp who that phone is. So the service sends to the address that the person wrote from, and it takes the LID when WhatsApp gave one. It never makes an address from the phone of a request.
+**The address.** whatsmeow sends to a LID through the session that it has. For a phone with no known LID, it first asks WhatsApp who that phone is. So the service sends to the address that the person wrote from, and that address is always a LID. It never makes an address from the phone of a request.
 
 **The wire.** Rules 1 to 10 of §7.12.2 bind both new control paths and the new door. The schemas are `direct`, `direct_answer`, `direct_send`, `direct_sent` and `direct_mode`.
 
@@ -912,7 +914,7 @@ The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A t
 | 9 | With no healthy number, nothing goes to WhatsApp and nothing goes through Meta | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
 | 10 | The page shows the words, and the switch is off for a number that was linked before | The tests in `src/app/team-chats/lib/` (planned, part 3). The owner approves the captures on task 7171 |
 
-**What only a live number can prove.** That WhatsApp gives the phone of a sender who shows as a LID. That WhatsApp gives a direct message again after a new connection. That a direct message reaches the phone. That WhatsApp does not block the number at this volume. The first live send is an owner act.
+**What only a live number can prove.** That WhatsApp gives the LID and the phone of a person who writes to the number. That a connection stays up while some messages have no acknowledgement. That a direct message never delays an answer of Mira in a group, because both use one send line of whatsmeow. That WhatsApp gives a direct message again after a new connection. That a direct message reaches the phone. That WhatsApp does not block the number at this volume. The first live send is an owner act.
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 

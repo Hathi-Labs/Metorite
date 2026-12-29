@@ -359,6 +359,172 @@ func TestAFaultOfTheDirectDoorLeavesTheGroupsAlone(t *testing.T) {
 	r.store = b.device(t, testOrg).store
 }
 
+// Who a person is must be sure: a link needs the LID and the phone.
+func TestALinkNeedsTheLIDAndThePhone(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, directEvent("H1", ashaLID, types.JID{}, textOf(linkMe)))
+	b.on(t, testOrg, directEvent("H2", ashaPhone, types.JID{}, textOf(linkMe)))
+	if len(d.direct()) != 0 {
+		t.Errorf("the door got %+v", d.direct())
+	}
+	// The phone as the sender, with the LID beside it, is the same person.
+	b.on(t, testOrg, directEvent("H3", ashaPhone, ashaLID, textOf(linkMe)))
+	b.on(t, testOrg, says("H4", "STOP"))
+	if got := d.direct(); len(got) != 2 || got[0].SenderID != ashaLID.String() || got[1].SenderID != ashaLID.String() {
+		t.Errorf("the door got %+v", got)
+	}
+}
+
+// A STOP right after a link message waits behind it, and is not lost.
+func TestATextBehindAWaitingLinkIsNotLost(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	r := b.device(t, testOrg).relay
+	r.pause = func(int) time.Duration { return 30 * time.Millisecond }
+	d.set(func() { d.directGives = 503 })
+	if b.on(t, testOrg, says("L1", linkMe)) || b.on(t, testOrg, says("L2", "STOP")) {
+		t.Fatal("acknowledged with no answer")
+	}
+	b.on(t, testOrg, directEvent("L3", raviLID, raviPhone, textOf("CANARY of a stranger")))
+	for i := range hisWaiting + 5 {
+		b.on(t, testOrg, says(fmt.Sprint("M", i), "more"))
+	}
+	r.direct.mu.Lock()
+	if n := len(r.direct.waiting); n != hisWaiting {
+		t.Errorf("%d messages of one person wait", n)
+	}
+	r.direct.mu.Unlock()
+	d.set(func() { d.directGives, d.directs = 0, nil })
+	eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+	got := d.direct()
+	if len(got) != hisWaiting || got[0].ID != "L1" || got[1].ID != "L2" || got[1].Phone != ashaPhone.User {
+		t.Errorf("the door got %+v", got)
+	}
+
+	// The gateway refused the code, so the text behind it goes nowhere.
+	b.on(t, testOrg, says("L4", "hello")) // still linked
+	d.set(func() { d.person = "none" })
+	b.on(t, testOrg, says("L5", "hello")) // off the list
+	d.set(func() { d.directGives = 503 })
+	b.on(t, testOrg, says("L6", linkMe))
+	b.on(t, testOrg, says("L7", "CANARY"))
+	d.set(func() { d.directGives, d.directs = 0, nil })
+	eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+	if got = d.direct(); len(got) != 1 || got[0].ID != "L6" {
+		t.Errorf("the door got %+v", got)
+	}
+}
+
+// After a long outage the old messages go at once, and the newer ones do not
+// wait for the long pause of the ones before them.
+func TestTheLineRecoversAfterALongOutage(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("O0", linkMe))
+	r := b.device(t, testOrg).relay
+	r.pause = func(try int) time.Duration {
+		if try < 5 {
+			return 10 * time.Millisecond
+		}
+		return time.Hour // the line must never get here
+	}
+	line := &r.direct
+	hourAgo := time.Now().Add(-waitingFor - time.Minute)
+	d.set(func() { d.directs = nil })
+	line.mu.Lock()
+	for i, since := range []time.Time{hourAgo, hourAgo, hourAgo, hourAgo, hourAgo, hourAgo, time.Now()} {
+		one, _ := directOf(says(fmt.Sprint("O", i+1), "hello"))
+		one.since = since
+		line.waiting = append(line.waiting, one)
+	}
+	line.running = true
+	line.mu.Unlock()
+	go r.retryDirect()
+	eventually(t, "the newest one", func() bool { return !line.mustWait() })
+	if got := d.direct(); len(got) != 1 || got[0].ID != "O7" {
+		t.Errorf("the door got %+v", got)
+	}
+	eventually(t, "the end of the goroutine", func() bool { line.mu.Lock(); defer line.mu.Unlock(); return !line.running })
+
+	// A panic takes one message out, and frees the lock and the line.
+	r.store = nil
+	one, _ := directOf(says("O8", linkMe))
+	one.since = time.Now()
+	r.waitDirect(one)
+	eventually(t, "an empty line", func() bool { return !line.mustWait() })
+	r.store = b.device(t, testOrg).store
+	wants(t, "a send after a panic", b.direct(t, testOrg, ashaPhone.User, kindNudge, 1), 200, "")
+}
+
+// Many messages and many starts of the line at one time: each one goes once.
+func TestOneGoroutineWorksTheLine(t *testing.T) {
+	b, d, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	b.on(t, testOrg, says("G0", linkMe))
+	r := b.device(t, testOrg).relay
+	r.pause = func(int) time.Duration { return 0 }
+	d.set(func() { d.directs = nil })
+	const n = 150
+	for i := range n {
+		one, _ := directOf(says(fmt.Sprint("G", i+1), "hello"))
+		one.since = time.Now()
+		r.waitDirect(one)
+		if i%10 == 0 {
+			eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+		}
+		for r.direct.waitingNow() >= hisWaiting-1 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	eventually(t, "an empty line", func() bool { return !r.direct.mustWait() })
+	got := d.direct()
+	for i, one := range got {
+		if one.ID != fmt.Sprint("G", i+1) {
+			t.Fatalf("message %d is %s", i+1, one.ID)
+		}
+	}
+	if len(got) != n {
+		t.Errorf("%d messages of %d", len(got), n)
+	}
+}
+
+func (l *directLine) waitingNow() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.waiting)
+}
+
+// The store and the process say the same after two mode calls at one time.
+func TestTheModeIsOneThing(t *testing.T) {
+	b, _, _ := teamBench(t)
+	d := b.device(t, testOrg)
+	for range 30 {
+		done := make(chan struct{})
+		go func() { b.fleet.setDirectMode(context.Background(), testOrg, true); close(done) }()
+		b.fleet.setDirectMode(context.Background(), testOrg, false)
+		<-done
+		if d.relay.direct.on.Load() != d.store.isDirectOn(context.Background()) {
+			t.Fatal("the store says one thing and the process another")
+		}
+	}
+}
+
+// A message that comes again late never opens the window of an answer.
+func TestALateMessageOpensNoWindow(t *testing.T) {
+	b, _, _ := teamBench(t)
+	b.mode(t, testOrg, true)
+	old := says("W1", linkMe)
+	old.Info.Timestamp = time.Now().Add(-25 * time.Hour)
+	b.on(t, testOrg, old)
+	wants(t, "an answer to an old message", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 1), refuse, "no_message")
+	b.on(t, testOrg, says("W2", "hello"))
+	old = says("W3", "hello")
+	old.Info.Timestamp = time.Now().Add(-25 * time.Hour)
+	b.on(t, testOrg, old)
+	wants(t, "an answer to a new message", b.direct(t, testOrg, ashaPhone.User, kindAnswer, 2), 200, "")
+}
+
 // Done-when 6, the half of the service: a link in org A opens nothing in org B.
 func TestTheListOfOneOrgIsNotTheListOfAnother(t *testing.T) {
 	d := newDoor(t, 200)
@@ -459,14 +625,13 @@ func TestWhichDirectMessagesPass(t *testing.T) {
 		e    *events.Message
 		kind string
 	}{
-		"a text":               {says("P", "hello"), kindText},
-		"a text with a timer":  {directEvent("P", ashaLID, ashaPhone, timed), kindText},
-		"a forwarded text":     {directEvent("P", ashaLID, ashaPhone, forward("hello")), kindText},
-		"a link message":       {says("P", linkMe), kindLink},
-		"a forwarded link":     {directEvent("P", ashaLID, ashaPhone, forward(linkMe)), ""},
-		"a link with no phone": {directEvent("P", ashaLID, types.JID{}, textOf(linkMe)), ""},
-		"a group":              {groupEvent(textOf(linkMe)), ""},
-		"an edit":              {directEvent("P", ashaLID, ashaPhone, edited(textOf("hello"))), ""},
+		"a text":              {says("P", "hello"), kindText},
+		"a text with a timer": {directEvent("P", ashaLID, ashaPhone, timed), kindText},
+		"a forwarded text":    {directEvent("P", ashaLID, ashaPhone, forward("hello")), kindText},
+		"a link message":      {says("P", linkMe), kindLink},
+		"a forwarded link":    {directEvent("P", ashaLID, ashaPhone, forward(linkMe)), ""},
+		"a group":             {groupEvent(textOf(linkMe)), ""},
+		"an edit":             {directEvent("P", ashaLID, ashaPhone, edited(textOf("hello"))), ""},
 		"a delete": {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 			Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{ID: proto.String("X")}}}), ""},
 		"a poll":     {directEvent("P", ashaLID, ashaPhone, &waE2E.Message{PollCreationMessage: &waE2E.PollCreationMessage{Name: proto.String("Q")}}), ""},
