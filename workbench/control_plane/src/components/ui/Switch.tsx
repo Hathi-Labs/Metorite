@@ -117,6 +117,8 @@ export interface SwitchProps {
   className?: string;
   /** The id that a `<label htmlFor>` names. */
   id?: string;
+  /** The id of the hint, which a screen reader says after the name. */
+  describedBy?: string;
 }
 
 export function Switch({
@@ -128,6 +130,7 @@ export function Switch({
   classic = "default",
   className = "",
   id,
+  describedBy,
 }: SwitchProps) {
   const cls = switchClasses(classic, checked);
   return (
@@ -137,6 +140,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label || undefined}
+      aria-describedby={describedBy}
       title={title}
       disabled={disabled}
       onClick={() => onChange(!checked)}

@@ -742,3 +742,40 @@ The demo tasks are 3046 (rung 1), 3047 (rung 2) and 3048 (rung 3).
 - A member's own writing style from their documents (`personalization.md`).
 - Document templates in AI Studio (STU-D13, task 1421).
 - The same reads and writes through the MCP (KS-5 and KS-6, tasks 2719 and 2720).
+
+### 16.5 From an upload to a proposal (D280, 2026-12-29)
+
+**The owner's ask.** Old quotations, brochures and prices exist in no system today. A member uploads them in the chat. Metorite asks for permission, and then it fills the knowledge base by itself. From that, it makes proposals for one customer.
+
+| Slice | Task | What it does | Tier | Fence |
+|---|---|---|---|---|
+| CON-6 | 7093 | **Learn from this file.** One permission card, then articles, products, prices, company details and proof | HIGH | `test_learn_from_file_r8.py` (new) |
+| CON-7 | 7094 | The proof library: a source, a date and a permission to name. After KS-11 (task 2725) | HIGH | `test_proof_library_r8.py` (new) |
+| CON-8 | 7096 | Mira asks for what is missing, at most 8 questions in a session | STANDARD | An eval case |
+| CON-9 | 7097 | Customer separation | HIGH, R8 | `test_customer_separation_r8.py` (new) |
+| CON-10 | 7098 | The customer brief, from the deal and the web | STANDARD | An eval case |
+| CON-11 | 7099 | The proposal | HIGH | An eval case, a golden PDF |
+
+The demo tasks are 7091 (a quote) and 7100 (a proposal).
+
+**The permission card (CON-6).**
+1. Mira reads the upload and shows what she found, in groups. Each line names its file and page. The member can untick a line.
+2. "Add to Knowledge" writes the ticked lines in one act, and "Undo" takes the act back. Nothing is written before the press.
+3. The press is the consent of that member, so it publishes the article when the member may publish in that space. Any other member makes a draft for review. This amends D-KB-4 for this card only.
+4. Prices need the CRM right of the member. Company details need an admin.
+5. A customer name, a customer price or a customer address from an old quotation is never company knowledge.
+6. A Mirror org gets no product and no price from the card, because Zoho owns them. The card says so.
+
+**The source of each section of a proposal (CON-11).**
+
+| Section | Source |
+|---|---|
+| Their company and their need | The customer brief (CON-10) |
+| Our company and our solution | Published Knowledge pages and products |
+| The price | The quote of that deal (`crm_complete.md` 10g) |
+| Reviews, customers, case studies | The proof library (CON-7), when it fits the industry or the need |
+| Terms | The company details (`organization_identity.md` OI-6) |
+
+**Three rules.** The AI writes no price, no tax and no total. A missing fact is a marked gap. No cost and no margin reach a document.
+
+**Order.** The quote first: OI-6, then 10g. Beside it: CON-1, CON-6, CON-3, KS-11, CON-7 and CON-8. Then CON-9, CON-10, the editor (AM-11 to AM-13, AM-15, tasks 7101 to 7105) and CON-11.

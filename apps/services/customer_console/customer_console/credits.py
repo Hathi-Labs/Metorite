@@ -579,6 +579,12 @@ class OverdraftPolicy:
     #: turns into unrecoverable cost.
     grace_for_trial: bool = False
 
+    def grace_for(self, *, is_trial: bool) -> Decimal:
+        """The credits below zero that this organization may use."""
+        if is_trial and not self.grace_for_trial:
+            return Decimal(0)
+        return self.grace_credits
+
 
 @dataclass(frozen=True)
 class RunCeiling:
@@ -636,7 +642,7 @@ def decide_spend(
     of AI credits will not top up, they will churn.
     """
     policy = policy or OverdraftPolicy()
-    grace = policy.grace_credits if (not is_trial or policy.grace_for_trial) else Decimal(0)
+    grace = policy.grace_for(is_trial=is_trial)
     projected = balance - cost
 
     if projected < -grace:

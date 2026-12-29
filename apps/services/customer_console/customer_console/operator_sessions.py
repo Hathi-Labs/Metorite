@@ -43,6 +43,7 @@ __all__ = [
     "idle_ttl",
     "issue",
     "verify",
+    "verify_again",
 ]
 
 #: Twelve hours. Long enough for a working day, short enough that a stolen
@@ -175,6 +176,19 @@ def verify(
         # Constant-time inside `verify_secret`. A plain `==` on a hash leaks its
         # prefix through timing, and a leaked prefix narrows an offline search.
         _log.warning("operator.session_rejected", extra={"session_why": "secret"})
+        raise SessionRejected("invalid session")
+
+    verify_again(row, now=now, env=env)
+
+
+def verify_again(row: Any, *, now: datetime, env: dict[str, str] | None = None) -> None:
+    """Each check of :func:`verify` but the secret, for a call that waited for a lock.
+
+    ⚠️ Only for a session that the door let in on this same request. The caller
+    reads *row* by the id of that session, so no secret is there to compare.
+    """
+    if row is None:
+        _log.warning("operator.session_rejected", extra={"session_why": "unknown"})
         raise SessionRejected("invalid session")
 
     if row["revoked_at"] is not None:

@@ -38,6 +38,8 @@ export type Brand = {
    * `forms_base_url()` in `brand.py`. S5 (task 4938).
    */
   forms_host: string;
+  /** Where "Contact us" writes to, or "" while the brand has no address (HLP-1). */
+  support_mail: string;
 };
 
 // BRANDS-TABLE-START
@@ -51,7 +53,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "mail_from_name": "Metorite",
     "app_host": "app.metorite.com",
     "mcp_host": "mcp.metorite.com",
-    "forms_host": "forms.metorite.com"
+    "forms_host": "forms.metorite.com",
+    "support_mail": "vjvarada@hathilabs.com"
   },
   "aroh": {
     "key": "aroh",
@@ -62,7 +65,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "mail_from_name": "Aroh",
     "app_host": "app.aroh.si",
     "mcp_host": "mcp.aroh.si",
-    "forms_host": "forms.aroh.si"
+    "forms_host": "forms.aroh.si",
+    "support_mail": ""
   }
 };
 // BRANDS-TABLE-END

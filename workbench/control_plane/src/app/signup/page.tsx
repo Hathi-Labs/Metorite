@@ -4,6 +4,7 @@ import { configuredProviders, type AuthEnv } from "@/authPosture";
 import { currentIdentity } from "@/lib/gateway";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { domainOffer } from "./domainOffer";
 import SignUpForm from "./SignUpForm";
 import { SignupOffActs } from "./SignupOffActs";
 import { arohLook, productName } from "@/lib/brand";
@@ -131,5 +132,7 @@ export default async function SignUp() {
   // this surface refusing is belt-and-braces rather than the only fence.
   if (process.env.SELF_SERVE_SIGNUP_ENABLED !== "true") return <SignupOff />;
 
-  return <SignUpForm providers={configuredProviders(process.env as AuthEnv)} />;
+  // SGN-5: the gateway says whether the form offers the domain of this person.
+  const joinDomain = await domainOffer();
+  return <SignUpForm providers={configuredProviders(process.env as AuthEnv)} joinDomain={joinDomain} />;
 }
