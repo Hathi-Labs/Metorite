@@ -159,7 +159,8 @@ class MachineFacts:
     server: bool = False
     #: The newest agent event of the member on this machine.
     run_at: datetime | None = None
-    #: The newest agent event and report of ANY member. A server only.
+    #: The newest agent event and report of each member whose own runs call
+    #: this name a server. A server only.
     shared_at: datetime | None = None
     reported_at: datetime | None = None
     marked_at: datetime | None = None
@@ -279,12 +280,14 @@ _BEFORE_CLOSE_SQL = """
 #: The runs of the bound organization near the newest event of their machine.
 #: ``slim`` gives each run its clock, ``machines`` the newest clock of each
 #: member and name, and the last step reads the runs of the last hours only.
-#: The close of a run is corrected only where it can matter: it is newer than
-#: an open run of the same name, and the machine is not unused yet.
+#: The close of a run is corrected only where it can matter: no open run of the
+#: same name is newer, and the machine is not unused yet.
 #:
-#: ``agent_key`` is the agent of a run: the connection with the label, else
-#: with the session. It stays in the server. A close clears the session, so a
-#: closed run with no label has no agent, and ``nameless`` says so.
+#: ``agent_key`` is the agent of a run: the member with the label, else with the
+#: connection and the session. It stays in the server. A close writes the
+#: connection of the agent that closed, so the key of a label holds none. A
+#: close also clears the session, so a closed run with no label has no agent,
+#: and ``nameless`` says so.
 #:
 #: ``is_server`` is the word of the member's OWN runs, and ``shared_at`` holds
 #: the signs of the members whose own machine of that name is a server. So
@@ -303,7 +306,8 @@ WITH opened AS (
     SELECT r.id, lower(btrim(r.member_email)) AS person,
            lower(btrim(r.agent_host)) AS host_key, r.agent_host_kind AS kind,
            CASE WHEN r.status NOT IN """ + _OPEN_SQL + """ AND r.ended_at IS NOT NULL
-                 AND COALESCE(r.last_agent_activity_at, r.started_at) > o.at
+                 AND COALESCE(r.last_agent_activity_at, r.started_at)
+                     > COALESCE(o.at, '-infinity')
                  AND COALESCE(r.last_agent_activity_at, r.started_at)
                      >= CAST(:now AS timestamptz) - make_interval(secs => :unused_s)
                 THEN """ + _BEFORE_CLOSE_SQL + """
@@ -325,9 +329,10 @@ WITH opened AS (
 SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,
        r.waiting_until, r.ended_at, s.agent_at, m.run_at, m.is_server,
        CASE WHEN m.is_server THEN shared.shared_at END AS shared_at,
-       concat_ws('|', CAST(r.connection_id AS text),
-                 COALESCE('l:' || r.agent_label,
-                          'k:' || COALESCE(r.session_key, CAST(r.id AS text)))) AS agent_key,
+       concat_ws('|', m.person, COALESCE(
+           'l:' || r.agent_label,
+           concat_ws('|', 'k:' || CAST(r.connection_id AS text),
+                     COALESCE(r.session_key, CAST(r.id AS text))))) AS agent_key,
        (r.status NOT IN """ + _OPEN_SQL + """ AND r.agent_label IS NULL
         AND r.session_key IS NULL) AS nameless,
        """ + stopped_by_limit_sql("r", "s.agent_at") + """ AS limited
@@ -409,6 +414,8 @@ async def machine_states(db: Any, *, org: str) -> list[MachineState]:
     # Not at the top: `box_health` imports this module.
     from gateway.routes.box_health import machine_reports
 
+    # The planner compiles this read for longer than it runs. No other effect.
+    await db.execute(text("SET LOCAL jit = off"))
     now = (await db.execute(text(_NOW_SQL), {"now": _fixed_now})).scalar_one()
     runs = (await db.execute(text(_RUNS_SQL), {
         "org": org, "now": now, "forget_s": int(FORGET_AFTER.total_seconds()),

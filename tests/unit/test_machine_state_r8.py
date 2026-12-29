@@ -41,6 +41,10 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``, ``B`` is
 * R13. ``S`` ``states_if_on``: drop the ``except``. ``test_a_fault_leaves_the_map``.
 * R14. ``limit_pause.stopped_by_limit_sql``: read ``reported_at`` for ``limits_at``.
   ``test_an_old_limit_or_the_limit_of_one_lane_hides_no_outage``.
+* R15. ``S`` ``_RUNS_SQL``: put the connection in the key of a label.
+  ``test_a_release_makes_no_second_agent``.
+* R16. ``S`` ``_RUNS_SQL``: compare with ``o.at`` alone.
+  ``test_the_release_of_the_last_run_keeps_the_machine_set_aside``.
 """
 from __future__ import annotations
 
@@ -227,9 +231,11 @@ def _run(w: Any, label: str, at: datetime, *, task: str | None = None, member: s
     return rid
 
 
-def _close(w: Any, run: str, at: datetime, *, last: datetime) -> None:
+def _close(w: Any, run: str, at: datetime, *, last: datetime,
+           connection: str | None = None) -> None:
     """What ``release`` and ``finish`` of an agent do to a run: the close moves
-    its own clock and clears its session. Its last note came at *last*."""
+    its own clock, clears its session and writes the *connection* of the agent
+    that closed it. Its last note came at *last*."""
     with w.p.admin_engine.begin() as c:
         for when in (last, at):
             c.execute(text(
@@ -239,8 +245,9 @@ def _close(w: Any, run: str, at: datetime, *, last: datetime) -> None:
                 " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": when})
         c.execute(text(
             "UPDATE pm_agent_runs SET status = 'abandoned', ended_at = :at, session_key = NULL,"
-            " last_activity_at = :at, last_agent_activity_at = :at"
-            " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": at})
+            " last_activity_at = :at, last_agent_activity_at = :at,"
+            " connection_id = COALESCE(CAST(:c AS uuid), connection_id)"
+            " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": at, "c": connection})
 
 
 def _box(w: Any, at: datetime, *, member: str = VJ, host: str = HOME, quota: str = "ok",
@@ -413,6 +420,30 @@ class TestTheReplay:
         w.at(close + minutes * MIN)
         row = (await _states(w))[f"mcap6-vj:{HOME}"]
         assert (row["state"], row["agents"], row["down_since"]) == ("down", 7, OUT.isoformat())
+
+    async def test_a_release_makes_no_second_agent(self, w) -> None:
+        """One agent with three runs is one agent, also after an agent of
+        another connection releases one of them."""
+        runs = [_run(w, "nudge", OUT - i * MIN, host="Mac", kind="computer") for i in range(3)]
+        w.at(OUT + 50 * MIN)
+        assert (await _states(w))["mcap6-vj:Mac"]["state"] == "resting"
+        other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
+        _close(w, runs[1], OUT + 45 * MIN, last=OUT - MIN, connection=other)
+        assert (await _states(w))["mcap6-vj:Mac"]["state"] == "resting"
+
+    async def test_the_release_of_the_last_run_keeps_the_machine_set_aside(self, w) -> None:
+        """A person sets the dead machine aside, and an agent cleans it up."""
+        runs = [_run(w, label, OUT) for label in ("one", "two")]
+        w.at(OUT + timedelta(hours=3))
+        async with _client(w) as call:
+            await call(w.vj, "POST", IN_USE, {"host": HOME, "in_use": False})
+        for i, run in enumerate(runs):
+            _close(w, run, OUT + timedelta(hours=3, minutes=i + 1), last=OUT)
+        for minutes in (3, 43):
+            w.at(OUT + timedelta(hours=3, minutes=minutes))
+            row = (await _states(w))[f"mcap6-vj:{HOME}"]
+            assert (row["state"], row["marked"], row["last_run_at"]) == (
+                "not_in_use", True, OUT.isoformat())
 
     async def test_an_agent_that_ends_its_work_shows_life_until_the_end(self, w) -> None:
         """A real end: the last note came 3 minutes before it."""
