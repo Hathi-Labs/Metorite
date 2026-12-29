@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b and 12c are 📋 SPEC'D and have no task yet.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b (task 7256) and 12c (task 7257) are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -58,8 +58,8 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 ## Later slices
 
-- **12b.** The name of the kept record shows on an append-only record that still names the other one.
-- **12c.** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
+- **12b (task 7256).** The name of the kept record shows on an append-only record that still names the other one.
+- **12c (task 7257).** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
 
 ## Files
 
