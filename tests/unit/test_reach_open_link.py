@@ -11,14 +11,16 @@ fails.
 """
 from __future__ import annotations
 
+import importlib
 import re
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from fastapi import HTTPException
-from gateway.reach import plan
+from gateway.reach import flags, plan
 from gateway.reach.item_link import KEY_PATTERN, item_key, item_url
 from gateway.routes.shell import open_item
 
@@ -62,8 +64,27 @@ def test_each_line_is_followed_by_the_link_of_its_own_item():
     assert text.endswith(f"open My Day: {APP}/")
 
 
-def test_a_message_with_no_org_links_my_day_only():
-    assert "/open?" not in plan.compose_interrupt([card("tasks:t1")], APP, now=NOW)
+@pytest.mark.parametrize(("listed", "on"), [
+    ("", False), ("other", False), (ORG, True), ("*", True)])
+def test_the_text_is_the_old_one_until_the_flag_lists_the_org(monkeypatch, listed, on):
+    monkeypatch.setattr(get_settings(), "reach_link_orgs", listed)
+    org = flags.link_org(ORG)
+    assert (org, flags.links_allowed(ORG)) == ((ORG, True) if on else ("", False))
+    assert flags.links_allowed(None) is False
+    text = plan.compose_interrupt([card("tasks:t1")], APP, now=NOW, org=org)
+    ask = plan.compose_interrupt([card("request:r1", "notify_me", href="/x?y=1")], APP,
+                                 now=NOW, org=org)
+    assert ("/open?" in text, "/open?" in ask, ask.endswith(f"{APP}/x?y=1")) == (on, on, not on)
+
+
+@pytest.mark.parametrize("name", ["loop", "routes"])
+def test_each_composer_asks_the_flag(name):
+    """A call with the bare org would give the new text to an org that is off."""
+    path = Path(importlib.import_module(f"gateway.reach.{name}").__file__)
+    calls = re.findall(r"plan\.compose_\w+\((.*?now=snap\.now.*?)\)",
+                       path.read_text(encoding="utf-8"), re.S)
+    assert calls
+    assert all("flags.link_org(org" in c for c in calls), calls
 
 
 def test_a_full_brief_keeps_seven_lines_and_seven_links():
@@ -83,9 +104,11 @@ def test_a_line_and_its_link_leave_together():
 
 
 def test_short_lines_with_links_stay_under_the_limit_of_the_message():
-    cards = [card(f"tasks:{n}", title="Pay") for n in range(40)]
+    cards = [card(f"tasks:{n}", title="P", at=None) for n in range(60)]
     text, kept = plan.compose_message(cards, APP, now=NOW, org=ORG)
-    assert 0 < len(kept) < 40
+    assert 0 < len(kept) < 60
+    words = [r for r in text.splitlines() if "/open?" not in r]
+    assert len("\n".join(words)) < plan.MAX_CHARS  # the links stop it, not the words
     assert len(text) <= plan.MAX_LINKED_CHARS
 
 

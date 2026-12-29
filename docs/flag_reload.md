@@ -1924,6 +1924,12 @@ owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 `gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
 The flip stays OWNER-GATE (`enforcement-flip`).
 
+`REACH_LINK_ORGS` puts the link of each item in a Reach message
+(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
+message, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public

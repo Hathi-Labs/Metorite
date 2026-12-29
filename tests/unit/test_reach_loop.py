@@ -36,7 +36,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.reach import loop, outbox, plan, requests
 from gateway.reach import whatsapp as channel
-from gateway.reach.item_link import item_url
 from gateway.routes.shell import state
 
 ORG = "11111111-1111-1111-1111-111111111111"
@@ -832,7 +831,7 @@ class TestTellMe:
         assert await loop.member_pass(ORG, ME) == "request:sent"
         body = world.sent.calls[0]["body"]
         assert body.startswith("*Call the bank*") and "Ask for the IFSC code." in body
-        assert body.endswith(item_url(loop.app_url(), ORG, "request:r1"))
+        assert body.endswith("/email?email=m1&account=a1")
         assert logged(world, "r1") == "sent"
         # Never sent twice.
         assert await loop.member_pass(ORG, ME) == "nothing"

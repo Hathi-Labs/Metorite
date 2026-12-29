@@ -38,8 +38,9 @@ BRIEF_LINES = 7
 #: The most characters of the words of one message.
 MAX_CHARS = 1000
 #: The most characters of one message with its links (WN-4). A link is about
-#: 115 characters, so the seven lines of a brief keep their links.
-MAX_LINKED_CHARS = 2000
+#: 115 characters. So lines of normal length still stop at :data:`MAX_CHARS`,
+#: and the links take no card out of a message. WhatsApp takes 4,096.
+MAX_LINKED_CHARS = 3500
 #: The most characters of a title inside a line.
 TITLE_CHARS = 80
 #: The most characters of a request's title inside a batched line (RE-5).
@@ -321,7 +322,11 @@ def compose_one_request(card: dict[str, Any], app_url: str, org: str = "") -> st
     body = str((card.get("facts") or {}).get("body") or "").strip()
     if body:
         parts.append(body)
-    parts.extend(link for link in item_links([card], app_url, org) if link)
+    href = str(card.get("href") or "")
+    if org:
+        parts.extend(link for link in item_links([card], app_url, org) if link)
+    elif href.startswith("/"):
+        parts.append(f"{app_url.rstrip('/')}{href}")
     text = "\n\n".join(parts)
     return text if len(text) <= ONE_REQUEST_CHARS else text[:ONE_REQUEST_CHARS - 1] + "…"
 
@@ -337,7 +342,8 @@ def compose_message(cards: list[dict[str, Any]], app_url: str, *,
     to :data:`REQUEST_BODY_CHARS`.
 
     *org* is the organization of the member. Each line then carries the link
-    of its item (WN-4). With no *org* the message links My Day only."""
+    of its item (WN-4). With no *org* the message is the text of before WN-4
+    (``flags.link_org``)."""
     if len(cards) == 1 and is_request(cards[0]):
         return compose_one_request(cards[0], app_url, org), list(cards)
     lines = [line(c, now, kind=reach_kind(c)) for c in cards]

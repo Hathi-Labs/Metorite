@@ -264,7 +264,8 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
     when it chose the template itself. Only the cards that may go on
     WhatsApp are in it (``plan.on_whatsapp``, D114.7)."""
     cards = plan.on_whatsapp(snap.cards)
-    body = plan.compose_brief(cards, app_url(), snap.local_date, now=snap.now, org=org)
+    body = plan.compose_brief(cards, app_url(), snap.local_date, now=snap.now,
+                              org=flags.link_org(org))
     if body is None:
         if record_empty:
             # The day's brief had nothing to say. A row says so, or the first
@@ -379,7 +380,7 @@ async def _brief_step(org: str, member: str, snap: Snapshot,
             # end yet, so the full brief does not follow it as a retry (AUTO-2).
             return None, "none"
         cards = plan.on_whatsapp(snap.cards)
-        body = plan.compose_brief(cards, app_url(), due, now=snap.now, org=org)
+        body = plan.compose_brief(cards, app_url(), due, now=snap.now, org=flags.link_org(org))
         if body is None:
             return None, "none"
         got = await _ledgered(org, full_key, snap, lambda: _send(
@@ -586,7 +587,8 @@ async def _message_step(org: str, member: str, snap: Snapshot,
         sends = Template(needs_you, plan.needs_you_params(name, go, snap.now))
         key = plan.interrupt_key(member, go)
         sent = await _send(org, member, kind="interrupt", cards=go, key=f"{key}:tpl",
-                           body=plan.compose_interrupt(go, app_url(), now=snap.now, org=org),
+                           body=plan.compose_interrupt(go, app_url(), now=snap.now,
+                                                       org=flags.link_org(org)),
                            local_date=snap.local_date, template=sends, reach=reach)
         did.append(f"interrupt:{sent}")
         return
@@ -600,7 +602,7 @@ async def _message_step(org: str, member: str, snap: Snapshot,
     own = [c for c in ready if (c.get("facts") or {}).get("self")]
     rest = [c for c in ready if not (c.get("facts") or {}).get("self")]
     body, cards = plan.compose_message(own + go + rest, app_url(), now=snap.now,
-                                       org=org) \
+                                       org=flags.link_org(org)) \
         if ready or go else ("", [])
     if not cards:
         return

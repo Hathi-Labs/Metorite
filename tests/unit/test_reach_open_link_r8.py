@@ -9,7 +9,7 @@ Mutations, each red here (commit first, restore with git after):
 
 * in ``outbox._SIGNAL_OF_KEY_SQL`` drop the member predicate:
   ``test_the_lookup_reads_the_messages_of_the_member_only``;
-* in ``open_item._open`` answer the recorded place with no ``read_item``:
+* in ``open_item._task_href`` answer with no ``load_visible_task``:
   ``test_a_lost_grant_opens_nothing``;
 * in ``requests._HREF_OF_SQL`` drop the member predicate:
   ``test_a_request_opens_its_own_link``.
@@ -133,6 +133,37 @@ async def test_a_lost_grant_opens_nothing(on, seeded):  # noqa: F811
     assert "href" not in got.json()
 
 
+@pytest.mark.parametrize("chat", [False, True])
+async def test_a_task_opens_after_its_card_ended(on, seeded, monkeypatch, chat,  # noqa: F811
+                                                 graph_as_app):  # noqa: F811
+    """A block started, or the member read the mention: no card, an open task."""
+    async def no_card(user, signal_id, now):
+        return feed.ItemRead(None, False, False)
+
+    monkeypatch.setattr(feed, "read_item", no_card)
+    if chat:
+        monkeypatch.setattr(get_settings(), "item_chat_orgs", on.org_b)
+    task = seeded["later"]
+    key = await _sent(on, f"tasks:{task}")
+    got = await _open(on, key)
+    assert (got.status_code, got.json().get("href")) == (200, needs.task_href(task))
+    # No Projects, no task. A private task of another member stays hidden.
+    assert (await _open(on, key, features=("feature:chat", "feature:email"))).status_code == 404
+    hidden = await _open(on, await _sent(on, f"tasks:{seeded['their_private']}"))
+    assert (hidden.status_code, hidden.json()) == (404, {"detail": item_chat.GONE})
+
+
+async def test_a_real_task_with_no_card_opens(on, seeded):  # noqa: F811
+    """The real feed gives no card for this task, and the link still opens it."""
+    sid = f"tasks:{seeded['later']}"
+    async with _as_member(on, on.org_b):
+        user = UserContext(email=ME, role=UserRole.EMPLOYEE, organization_id=on.org_b,
+                           access=build_access(list(FEATURES), roles=["member"]))
+        assert (await feed.read_item(user, sid, needs._now())).card is None
+    got = await _open(on, await _sent(on, sid))
+    assert (got.status_code, got.json()["href"]) == (200, needs.task_href(seeded["later"]))
+
+
 async def test_an_old_message_opens_nothing(on, seeded):  # noqa: F811
     sid = f"tasks:{seeded['today']}"
     key = await _sent(on, sid)
@@ -180,5 +211,5 @@ async def test_a_source_that_fails_is_not_a_closed_item(on, seeded, monkeypatch)
         return feed.ItemRead(None, True, False)
 
     monkeypatch.setattr(feed, "read_item", unread)
-    got = await _open(on, await _sent(on, f"tasks:{seeded['overdue']}"))
+    got = await _open(on, await _sent(on, f"email:{seeded['mine']}:th-mine-{TAG}"))
     assert got.status_code == 503, got.text

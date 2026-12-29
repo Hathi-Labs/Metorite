@@ -73,9 +73,9 @@ async def reach_preview(user: UserContext = Depends(get_current_user)) -> dict[s
             and flags.needs_you_template() is None)
     return {
         "brief": plan.compose_brief(cards, loop.app_url(), snap.local_date,
-                                    now=snap.now, org=org),
+                                    now=snap.now, org=flags.link_org(org)),
         "interrupts": (plan.compose_interrupt(candidates, loop.app_url(), now=snap.now,
-                                              org=org)
+                                              org=flags.link_org(org))
                        if candidates else None),
         "linked": wa_id is not None,
         "window_open": is_open,

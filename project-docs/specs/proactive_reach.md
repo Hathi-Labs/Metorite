@@ -584,8 +584,9 @@ at least one item.
 
 ### 9.4 The link of each item (WN-4)
 
-**Built, dark (task 7155, part A).** Each line of a message carries the link of
-its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
+**Built, dark (task 7155, part A).** `REACH_LINK_ORGS` is empty, and a message
+then keeps the text of before. For a listed org, each line of a message carries
+the link of its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
 
 - **The key is a digest of the signal id.** The link holds no token and no
   private text. ⚠️ A signal id never goes in a link, because the thread id of an
@@ -598,6 +599,8 @@ its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
 - **Where the link goes.** With `ITEM_CHAT_ORGS` on, it opens the chat of the
   item (§19.1). With the flag off, it opens the item in its app. A batch card
   opens My Day, and a request opens the link that it recorded.
+- **A card ends before its task.** The block starts, or the member reads the
+  mention in the bell. The link then opens the task, when the member may see it.
 - **Two companies.** `OrgLinkGate` switches to the signed-in account of `org`,
   or it asks the member to sign in. The page asks for the item only after that.
   ⚠️ The gate compares accounts. It cannot choose between two companies that
@@ -606,9 +609,10 @@ its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
   that fails, for example with a wrong account, loses the link. The member then
   taps the message again.
 - **Length.** The words stay under 1,000 characters, and the message with its
-  links stays under 2,000. A line and its link leave together.
+  links stays under 3,500. So the links take no card of normal length out of a
+  message. A line and its link leave together.
 
-No new flag: `REACH_ORGS` and `REACH_MEMBERS` gate each message. A template
+`REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
 message carries no link of an item. The reply words LATER and FEWER are part B.
 Fences: `test_reach_open_link.py`, `test_reach_open_link_r8.py` and
 `e2e/open-link.spec.ts`. A check inside WhatsApp on a real iPhone and a real
@@ -936,6 +940,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
 | `REACH_ORGS` | empty | The orgs that may plan. No `*` until the owner says so |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
