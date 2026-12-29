@@ -1081,6 +1081,7 @@ def place_hold(
     credits: Decimal,
     floor: Decimal = Decimal(0),
     to_last_credit: bool = False,
+    whole: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1108,8 +1109,14 @@ def place_hold(
     counting what the running answers reserve. The answers that run then may
     reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
     So a colleague's answer does not stop mine near the end, and a burst of
-    calls on the last credit still has a bound. A call that does not fit in what
-    is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is more.
+    calls on the last credit still has a bound. The FIRST call that does not fit in
+    what is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is
+    more. When the reserves already cover what is left, a call starts only when its
+    full reserve fits in the overlap. So one large call can start near the end, and
+    ten of them cannot.
+
+    *whole*: never reserve a part. A door that bills at most its reserve sends it
+    (the sandbox), because a part there would be free use.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1120,9 +1127,12 @@ def place_hold(
     balance = locked_balance(conn, org_id=org_id)
     if to_last_credit:
         room = balance + LAST_CREDIT_OVERLAP
-        if settled_balance(conn, org_id=org_id) <= 0 or room <= 0:
+        if settled_balance(conn, org_id=org_id) <= 0:
             raise HoldRefused(credits, balance)
-        credits = min(credits, room, max(balance, LAST_CREDIT_CALL))
+        if balance > 0 and not whole:
+            credits = min(credits, max(balance, LAST_CREDIT_CALL))
+        elif credits > room:
+            raise HoldRefused(credits, balance)
     elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 

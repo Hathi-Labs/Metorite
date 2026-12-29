@@ -4105,6 +4105,21 @@ class TestTheLastCredit:
         assert Decimal(d["top_up"]["balance_credits"]) == 10
         assert Decimal(d["top_up"]["credits_required"]) == Decimal(d["hold_credits"]) - 10
 
+    def test_ten_large_calls_at_once_do_not_all_start(self, db, client, org_key, org_id):
+        """A call of 850 reserves 80 near the end, so ten of them could cost 8,500."""
+        slug, _ = org_key
+        _grant(client, slug, "50")
+        held = 0
+        for i in range(10):
+            try:
+                with db.begin() as c:
+                    store.place_hold(c, org_id=org_id, request_id=f"big{i}",
+                                     credits=Decimal(850), to_last_credit=True)
+                held += 1
+            except store.HoldRefused:
+                pass
+        assert held == 1
+
     def test_a_burst_on_the_last_credit_has_a_bound(self, db, client, org_key, org_id):
         import threading
 
@@ -4127,10 +4142,10 @@ class TestTheLastCredit:
             t.start()
         for t in threads:
             t.join(20)
-        # 11 of 72 and one of 13 are the 5 credits and the 800 of overlap.
-        # So the 10 helpers of one agent run together at any balance above zero.
-        assert sorted(done) == ["held"] * 12 + ["refused"] * 2
+        # 11 of 72 fit in the 5 credits and the 800 of overlap. So the 10 helpers
+        # of one agent run together at any balance above zero.
+        assert sorted(done) == ["held"] * 11 + ["refused"] * 3
         with db.begin() as c:
             assert store.open_holds_by_org(c, org_id=org_id) == {
-                org_id: 5 + store.LAST_CREDIT_OVERLAP}
+                org_id: Decimal(11 * 72)}
             assert store.settled_balance(c, org_id=org_id) == 5

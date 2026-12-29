@@ -17159,7 +17159,7 @@ def _sandbox_admit_gates(
     try:
         store.place_hold(
             conn, org_id=caller.organization_id, request_id=request_id,
-            credits=hold, to_last_credit=_to_last_credit(),
+            credits=hold, to_last_credit=_to_last_credit(), whole=True,
         )
     except store.HoldRefused as refused:
         # A dict with the gate's own word, so the refusal row says
