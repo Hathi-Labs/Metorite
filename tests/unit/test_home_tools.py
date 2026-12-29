@@ -814,8 +814,36 @@ async def test_a_capped_source_and_a_total_past_the_rows_say_so(gw: Gateway) -> 
         none = await ht.home_read("waiting")
     assert got["state"] == ht.WAITS_CAPPED.format(kinds="app requests, questions from members")
     assert got["total"] == 5 and got["more"] is True and "5 waits exist in all" in got["page"]
+    assert got["page"].endswith(ht.WAITS_REACH)
     # A cut can hide each row, so zero rows with a cut is not "nothing waits".
     assert none["count"] == 0 and ht.WAITS_NONE not in none["state"]
+
+
+@pytest.mark.parametrize("status", [0, 403, 500, 503])
+async def test_a_failed_request_never_reads_as_nothing_waits(gw: Gateway, monkeypatch,
+                                                             status: int) -> None:
+    """Item 2. Mutation: answer ``WAITS_NONE`` for a status that is not 200 or 404 -> red."""
+    monkeypatch.setattr(ht, "_send", _async((status, {})))
+    with _run():
+        got = await ht.home_read("waiting")
+    assert got["ok"] is False and "state" not in got
+    assert ht.WAITS_NONE not in got["message"]
+
+
+async def test_the_answer_names_the_read_of_the_agent_questions(gw: Gateway) -> None:
+    """The route holds no agent question of a task until AP-1b, so an empty list
+    and a list with rows both name the tool that reads them. AP-1b removes this."""
+    from gateway.routes.shell import waiting
+    from skill_projects.reads import waiting_agent_requests
+
+    assert "agent_question" not in waiting.KINDS
+    name = waiting_agent_requests.__name__
+    gw.waiting = _waits()
+    with _run():
+        none = await ht.home_read("waiting")
+        gw.waiting = _waits(_wait("decision", "d-1"))
+        some = await ht.home_read("waiting")
+    assert name in none["state"] and name in none["note"] and name in some["note"]
 
 
 async def test_the_waiting_read_pages(gw: Gateway) -> None:

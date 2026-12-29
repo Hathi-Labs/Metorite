@@ -574,6 +574,8 @@ Most asks start as a comment today: "@Priya can you confirm supplier X?" AP-11 a
 
 **The limit.** A `chat_ask` row has a fixed title and names no record. So the assistant can match an open item to a record only for the kinds `decision` and `person_ask`.
 
+**The second limit.** The seam holds no agent question of a task until AP-1b. So the answer never says that nothing waits. It names the kinds that it read, and it sends the assistant to `waiting_agent_requests` for the other part. AP-1b removes this text. The tool text names the view also while its flag is off, as it does for `setup`.
+
 The addressee answers in the chat with `answer_decision`. For the key `reply`, the argument `reply` holds the words. The card shows them before they go (AP-9d).
 
 ---
