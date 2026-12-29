@@ -548,6 +548,8 @@ from acb_common.studio_access import (
 )
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
+    DEFAULT_RATING_MAX,
+    DEFAULT_RATING_MIN,
     NAME_PATTERN,
     FieldError,
     FieldSpec,
@@ -3383,6 +3385,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
                         files: _AskFiles | None = None,
+                        fields: Mapping[str, Any] | None = None,
                         title: str = "", class_line: str = "") -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
@@ -3391,11 +3394,14 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
-    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
+    no id. Neither part is in the digest. Task 6775: *fields* are the types, the
+    names and the blanks of :func:`_ask_fields`. An open card with other types is
+    not found again, so the member gets a card in the right units. BRAIN-3: a render sends its own *title*, and
     a render that replaces a file its own *class_line*."""
     digest = _ask_digest(call, binding)
     found = await app_requests.open_studio_request(
-        db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
+        db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest,
+        **({"types": app_requests.clean_fields(fields)["types"]} if fields is not None else {}))
     if found is not None:
         return found
     return await app_requests.open_request(
@@ -3406,7 +3412,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
         app_name=_package_name(package),
-        files=files.entries if files else None,
+        files=files.entries if files else None, fields=fields,
         **({"class_line": class_line} if class_line else {}))
 
 
@@ -3655,6 +3661,145 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
+#: Task 6775. The sentence of a spend whose object has other field types than the card showed.
+FIELDS_MOVED_TEXT = (
+    "The fields of this app changed after the card was made, so ask for the change again.")
+
+
+async def _field_places(db: Any, package: packages_store.Package, obj: Any,
+                        split: tuple[Any, list[_Line]]) -> list[_FilePlace]:
+    """Task 6775. The record of an asked write, then each of its lines, with
+    the stored object of each one. One read for each line object. A line of an
+    object that the package does not hold adds nothing: the write is refused."""
+    data, lines = split
+    found = [_FilePlace(obj, data, None)] if isinstance(data, Mapping) else []
+    children: dict[str, Any] = {}
+    for line in lines:
+        if line.to not in children:
+            try:
+                children[line.to] = await objects_store.get_object_by_name(
+                    db, line.to, package_id=package.id)
+            except objects_store.ObjectStoreError:
+                children[line.to] = None
+        if children[line.to] is not None:
+            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+    return found
+
+
+def _place_types(places: list[_FilePlace]) -> list[dict[str, Any]]:
+    """Task 6775. The type of each field that the write names, in the order of
+    the stored object, and once for each lines field. The words come from the
+    stored object. A key that the object does not hold gives no entry."""
+    out: list[dict[str, Any]] = []
+    named: dict[str | None, tuple[Any, set[str]]] = {}
+    for place in places:
+        key = None if place.line is None else place.line.key
+        named.setdefault(key, (place.obj, set()))[1].update(place.data)
+    for key, (obj, keys) in named.items():
+        for f in obj.fields:
+            if f.key not in keys:
+                continue
+            entry: dict[str, Any] = {"field": f.key, "type": f.type}
+            if key is not None:
+                entry["list"] = key
+            if f.type == "rating":
+                entry |= {"min": DEFAULT_RATING_MIN if f.min is None else f.min,
+                          "max": DEFAULT_RATING_MAX if f.max is None else f.max}
+            out.append(entry)
+    return out
+
+
+async def _ask_fields(db: Any, member: str, package: packages_store.Package, obj: Any,
+                      body: Mapping[str, Any],
+                      split: tuple[Any, list[_Line]]) -> dict[str, Any] | None:
+    """Task 6775. What the card says of the fields of the write, or None for a
+    delete. The store keeps a percent in basis points and a duration in seconds,
+    and the call holds the stored number. So the card needs the type to show
+    the unit.
+
+    ``types`` come from the stored object (:func:`_place_types`). ``names`` hold
+    the name of each linked record of the same app, read as *member* through the
+    one reader of names (:func:`_relation_names`), and no id. A core record (a
+    deal, a task, a person or a project) gets no name: its reader opens a session
+    of its own, and this one is open. ``blanks`` name each blank text that the
+    store reads as no change in an update (``drop_unsaveable_blanks``)."""
+    places = await _field_places(db, package, obj, split)
+    if not places:
+        return None
+    viewer = _row_viewer(member, package, surface=SURFACE_CHAT)
+    names: list[dict[str, Any]] = []
+    blanks: list[dict[str, Any]] = []
+    for place in places:
+        where = _place_of(place)
+        # The record of an update has its id in the body. A changed line has its own.
+        if (body.get("id") if place.line is None else place.line.id) is not None:
+            kept = drop_unsaveable_blanks(place.obj.fields, place.data)
+            blanks += [{"field": k, **where} for k in place.data
+                       if k not in kept and app_requests.is_field_key(k)]
+    for place_obj, group in _by_object(places):
+        titles = await _relation_names(
+            db, package, place_obj, [SimpleNamespace(data=p.data) for p in group], viewer)
+        for place in group if titles else ():
+            for f in place_obj.fields:
+                ids = _link_ids(place.data.get(f.key)) if f.type == "relation" else []
+                shown = [_link_name(rid, titles) for rid in ids]
+                if any(shown):
+                    names.append({"field": f.key, **_place_of(place), "names": shown})
+    return {"types": _place_types(places), "names": names, "blanks": blanks}
+
+
+def _place_of(place: _FilePlace) -> dict[str, Any]:
+    """The lines field and the place of a line, as a card names them."""
+    return {} if place.line is None else {"list": place.line.key, "line": place.line.place}
+
+
+def _by_object(places: list[_FilePlace]) -> list[tuple[Any, list[_FilePlace]]]:
+    """The *places* by their object, so one read names the links of all the
+    lines of one object."""
+    found: dict[str, tuple[Any, list[_FilePlace]]] = {}
+    for place in places:
+        found.setdefault(str(place.obj.id), (place.obj, []))[1].append(place)
+    return list(found.values())
+
+
+def _link_ids(value: Any) -> list[str]:
+    """The ids of a relation value, in its order, or none for another shape."""
+    items = value if isinstance(value, list) else [value]
+    ids = [v.get("id") if isinstance(v, dict) and set(v) == {"id"} else None for v in items]
+    return [i for i in ids if isinstance(i, str)] if all(isinstance(i, str) for i in ids) else []
+
+
+def _link_name(rid: str, titles: Mapping[str, str | None]) -> str | None:
+    """The name of the record *rid*, or None. A record with no title, or with a
+    sensitive one, is named by its id, and the card shows no id."""
+    title = titles.get(rid)
+    return None if title is None or _uuid_or_none(title) == _uuid_or_none(rid) else title
+
+
+async def _types_unmoved(db: Any, package: packages_store.Package, ref: UsesRef,
+                         card: Any, call: Mapping[str, Any], out: _Outcome) -> bool:
+    """Task 6775. True when the fields of the write have the types that the card
+    showed. A published field keeps its type, but an object can go and come back
+    with the same name. "10" is then another amount than the one that the member
+    approved, so the spend gives 409 ``record_changed`` and writes nothing. A
+    card with no types (older than this task) passes, as before."""
+    shown = app_requests.card_types(card)
+    body = call.get("body")
+    if shown is None or not isinstance(body, dict):
+        return True
+    obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+    if obj is None:
+        return True  # the write itself gives the answer of a missing object
+    split = _split_lines(str(ref.op), obj, body)
+    now = [] if isinstance(split, _Fail) else _place_types(
+        await _field_places(db, package, obj, split))
+    if app_requests.clean_fields({"types": now})["types"] == shown:
+        return True
+    out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+        "code": RECORD_CHANGED, "message": FIELDS_MOVED_TEXT}))
+    return False
+
+
 async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
                     split: tuple[Any, list[_Line]] | None) -> _Fail | None:
     """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
@@ -3741,7 +3886,8 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                 call = _door_call(package.id, out.action, out.uses, body, if_match=files.stamp)
                 out.asked = await _open_or_find(db, org=org, member=member, package=package,
                                                 ref=ref, call=call, binding=binding, out=out,
-                                                files=files)
+                                                files=files, fields=await _ask_fields(
+                                                    db, member, package, obj, body, split))
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)
@@ -3794,6 +3940,10 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                 raise _Undo
             # Verifier P2-A: a record that moved after the ask writes nothing.
             if not await _record_unmoved(db, member, package, ref, spent.call, out):
+                raise _Undo
+            # Task 6775: a field with another type than the card showed writes nothing.
+            if not await _types_unmoved(db, package, ref, (stored or {}).get("card"),
+                                        spent.call, out):
                 raise _Undo
             # C4a-1: the history names an agent. A delegated call is the contract
             # of an agent: the chat tools are the senders of ``ask=1``, and a Save

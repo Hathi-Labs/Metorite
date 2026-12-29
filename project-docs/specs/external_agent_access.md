@@ -4298,8 +4298,12 @@ The manifest row picks one of two paths. Neither path runs a write before the me
 - The target, the id and the version of the record, and the ids of the changed lines are not in the list. One sentence under the list says which of them the fold holds.
 - A time shows in the zone of the browser, with its seconds when they are not zero. Two instants can still read the same, so the sentence then names "each exact time".
 - The fold "Show the exact values" holds the whole call as each other card shows it, with the `if_match` stamp. It leaves out only the file fields that the list shows, and it says so. A value that the list cannot read shows as its exact text, in place.
-- **A limit: the call names no field type.** So a percent shows its stored number, in basis points, and a duration shows its seconds. The card does not guess.
-- **A limit: a blank text in an update.** The row reads "Blank text". The store changes nothing for a type that cannot hold a blank, such as an email (`drop_unsaveable_blanks`).
+- **The types of the fields** (task 6775). The call names no type. So the gateway adds `card.fields`, which it reads from the stored object and never from the caller (`invoke._ask_fields`). A percent, a duration and a rating then show in their unit: 10 basis points read "0.1%". The fold keeps the stored number. A value that does not fit its type shows as the call holds it.
+- **The names of linked records.** A relation to a record of the same app shows its name, when the member may read it. `card.fields.names` holds no id. A record with no name reads "Linked record", and the ids stay in the fold.
+- **A blank that changes nothing.** An update can send a blank text to a field that cannot hold one, such as an email. The store keeps the old value (`drop_unsaveable_blanks`), and the row reads "No change".
+- **A type that changed.** The spend compares the types of the card with the types of the stored object now. When they differ, it writes nothing and gives 409 `record_changed`. A new ask of the same change then opens a new card.
+- An older card holds no `card.fields`. It reads as before, and its spend runs.
+- **A limit: a core record has no name.** A relation to a deal, a contact, a task, a project or a person still reads "Linked to 1 record". The reader of those names opens a session of its own, and the ask holds one already.
 - The door does not check the shape of a value before the card opens. So the card reads a call of 32 KiB in linear time, and a value of more than 20 levels shows on one line.
 
 `lib/appRequestChange.ts` holds the rules. Fences: `src/lib/appRequestChange.test.ts` and `src/components/AppRequestCard.test.ts`.

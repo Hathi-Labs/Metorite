@@ -11,10 +11,12 @@
 // - leave a row with a technical value out: "keeps the row of each field" fails;
 // - take the label of `fieldSpec`: "makes a label from the key only" fails;
 // - drop the quotes of `readsAsCard`: "puts a text that reads as the card in quotes" fails;
-// - drop the numbers of `changeLabels`: "keeps two keys with one label apart" fails.
+// - drop the numbers of `changeLabels`: "keeps two keys with one label apart" fails;
+// - drop `checkValue` of `unitText`: "shows a value that does not fit its type as the call holds it" fails;
+// - drop `quoted` of a name: "puts a name that reads as the card in quotes" fails.
 import { describe, expect, it } from "vitest";
 
-import { FILE_CHANGE_WORDS, type AppRequestCall, type FileRow } from "@/lib/appRequest";
+import { FILE_CHANGE_WORDS, type AppRequestCall, type AppRequestFields, type FileRow } from "@/lib/appRequest";
 import {
   belowLine, changeLabels, exactText, isTechnical, readsAsCard, studioChange, type ChangeLine, type ChangeRow,
 } from "@/lib/appRequestChange";
@@ -468,5 +470,62 @@ describe("a large body never holds the page", () => {
     expect(exactText("x\u202ey")).toBe("xy");
     const change = studioChange(update({ more: nest(30) }));
     expect(change.exact.at(-1)?.value).toBe(JSON.stringify({ more: nest(30) }));
+  });
+});
+
+// Task 6775. The store keeps a percent in basis points and a duration in seconds. The types come from `card.fields`.
+describe("what the server says of the fields", () => {
+  const readWith = (call: AppRequestCall, fields: unknown) => studioChange(call, null, fields as AppRequestFields).rows.map((r) =>
+    (isLine(r) ? [`${r.label} <${r.words}>`, ...r.rows.map(flat)] : flat(r)));
+  const rating = { type: "rating", min: 0, max: 10 };
+
+  it("shows a percent, a duration and a rating in their unit, and the stored number in the fold", () => {
+    const call = update({ discount: 10, vat: 1800, effort: 5400, score: 7, stars: 4, count: 10 });
+    const fields = { types: [
+      { field: "discount", type: "percent" }, { field: "vat", type: "percent" }, { field: "effort", type: "duration" },
+      { field: "score", ...rating }, { field: "stars", type: "rating", min: 1, max: 5 }, { field: "count", type: "number" }] };
+    expect(readWith(call, fields)).toEqual(["Discount: 0.1%", "Vat: 18%", "Effort: 1h 30m", "Score: 7 / 10", "Stars: 4 / 5", "Count: 10"]);
+    expect(studioChange(call, null, fields).exact.at(-1)?.value).toContain('"discount": 10,');
+  });
+
+  it("reads a card with no types as before", () => {
+    const call = update({ discount: 10 });
+    for (const fields of [undefined, null, {}, { types: "x" }, { types: [null, 1, { field: "discount" }] }]) expect(readWith(call, fields)).toEqual(["Discount: 10"]);
+  });
+
+  it("shows a value that does not fit its type as the call holds it", () => {
+    const fields = { types: [{ field: "a", type: "percent" }, { field: "b", type: "duration" }, { field: "c", ...rating }, { field: "d", type: "rating" }, { field: "e", type: "percent" }] };
+    expect(readWith(update({ a: "10", b: -5, c: 11, d: 4, e: 1.5 }), fields)).toEqual(["A: 10", "B: -5", "C: 11", "D: 4", "E: 1.5"]);
+    expect(readWith(update({ a: null }), fields)).toEqual(["A: <Cleared>"]);
+  });
+
+  it("keeps the type of a field of a line apart from the field of the record", () => {
+    const call = update({ tax: 500, items: [{ data: { tax: 500 } }, { id: LINE_1, data: { tax: 1250 } }] });
+    expect(readWith(call, { types: [{ field: "tax", type: "percent", list: "items" }] })).toEqual([
+      "Tax: 500", ["Items, line 1 <Adds a line>", "Tax: 5%"], ["Items, line 2 <Changes a line>", "Tax: 12.5%"]]);
+  });
+
+  it("names the linked records, and the fold keeps the ids", () => {
+    const call = update({ opening: { id: OPENING }, others: [{ id: LINE_1 }, { id: LINE_2 }], items: [{ data: { maker: { id: CLAIM } } }] });
+    const fields = { types: [], names: [
+      { field: "opening", names: ["Fitter, Pune"] }, { field: "others", names: ["Lotus", null] },
+      { field: "maker", list: "items", line: 1, names: ["Sai Bearings"] }] };
+    expect(readWith(call, fields)).toEqual(["Opening: Fitter, Pune", "Others: Lotus | Linked record", ["Items, line 1 <Adds a line>", "Maker: Sai Bearings"]]);
+    const change = studioChange(call, null, fields);
+    expect(change.below).toBe("The target, the record id and each id in the list are below.");
+    expect(JSON.stringify(change.exact)).toContain(OPENING);
+  });
+
+  it("puts a name that reads as the card in quotes, and names nothing when the count differs", () => {
+    const call = update({ a: { id: OPENING }, b: { id: OPENING }, c: { id: OPENING } });
+    expect(readWith(call, { types: [], names: [{ field: "a", names: ["No change"] }, { field: "b", names: ["Linked record"] }, { field: "c", names: ["One", "Two"] }] }))
+      .toEqual(['A: "No change"', 'B: "Linked record"', "C: <Linked to 1 record>"]);
+  });
+
+  it("says that a blank changes nothing only where the server says so", () => {
+    const call = update({ email: "", note: "", sent: "x@example.in", items: [{ id: LINE_1, data: { email: " " } }, { id: LINE_2, data: { email: "" } }] });
+    const fields = { types: [], blanks: [{ field: "email" }, { field: "sent" }, { field: "email", list: "items", line: 1 }] };
+    expect(readWith(call, fields)).toEqual(["Email: <No change>", "Note: <Blank text>", "Sent: x@example.in",
+      ["Items, line 1 <Changes a line>", "Email: <No change>"], ["Items, line 2 <Changes a line>", "Email: <Blank text>"]]);
   });
 });
