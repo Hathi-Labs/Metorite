@@ -38,6 +38,10 @@ def finder(st, runner=lambda *a, **k: (1, ""), machine="metorite-home"):
     return st.idle_work.Finder(now=NOW, machine=machine, person=True, runner=runner)
 
 
+def no_prs(st):
+    return st.sweep.PRs({}, set())
+
+
 def run_of(label, ago_s, host="metorite-home", status="in_progress"):
     return {"agent_label": {"untrusted_text": label}, "agent_host": {"untrusted_text": host}, "status": status,
             "task_id": "cb7a29ce-0000", "last_activity_at": iso(ago_s)}
@@ -67,10 +71,13 @@ def test_a_hold_with_no_name_shows_after_24_h_and_not_as_a_stopped_lane(st):
 
 def test_a_hold_with_no_machine_or_on_another_machine_shows_on_the_home_box(st):
     runs = [run_of("a", 30 * H, host=""), run_of("b", 23 * H, host=""), run_of("c", 15 * D, host="VJ PC"),
-            run_of("d", 13 * D, host="VJ PC"), run_of("e", 40 * D, host="VJ PC", status="awaiting")]
+            run_of("d", 13 * D, host="VJ PC"), run_of("e", 40 * D, host="VJ PC", status="awaiting"),
+            run_of("f", 13 * D, host="", status="awaiting"), run_of("g", 40 * D, host="", status="awaiting")]
     rows = st.run_rows(runs, [], "metorite-home", NOW, home=True)
-    assert [(r.target.split(",")[0], r.step) for r in rows] == [("a", "continue"), ("tasks held on VJ PC", "ask the owner")]
-    assert rows[1].why.startswith("1 ")
+    assert [(r.target.split(",")[0], r.step) for r in rows] == [
+        ("a", "continue"), ("g", "ask the owner"), ("tasks held on VJ PC", "ask the owner")]
+    assert "waits on an answer" in rows[1].why
+    assert rows[2].why.startswith("2 ")
     assert st.run_rows(runs, [], "aroh-dev-1", NOW) == []
 
 
@@ -84,9 +91,9 @@ def test_an_unread_source_is_a_row_and_never_silence(st):
     assert [r.kind for r in st.run_rows(None, [], "m", NOW)] == ["not read"]
     assert [r.kind for r in st.run_rows([], None, "m", NOW)] == ["not read"]
     assert [r.kind for r in st.pr_rows(f, True)] == ["not read"]
-    assert [r.kind for r in st.tree_rows(f)] == ["not read"]
+    assert [r.kind for r in st.tree_rows(f, no_prs(st))] == ["not read"]
     assert [r.kind for r in st.branch_rows(f)] == ["not read"]
-    assert [r.kind for r in st.local_rows(f)] == ["not read"]
+    assert [r.kind for r in st.local_rows(f, no_prs(st))] == ["not read"]
 
 
 def test_a_failed_git_read_of_one_branch_or_tree_is_a_row(st, monkeypatch, tmp_path):
@@ -128,7 +135,7 @@ def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch, t
             return 0, "".join(f"{n} {s} {int(NOW - d * D)} {a}\n" for n, (s, d, a) in refs.items())
         assert "--ignore-missing" in argv
         out = {"s6"}.union(*(holds[a] for a in argv if a in holds))
-        return 0, "\n".join(s for s, _, _ in refs.values() if s not in out)
+        return 0, "\n".join(f"{s} {'p1 s6' if s in ('s4', 's8') else 'p1'}" for s, _, _ in refs.values() if s not in out)
 
     f = finder(st, runner)
     monkeypatch.setattr(st, "HEADS", 1)  # more than one git call
@@ -136,11 +143,26 @@ def test_a_local_branch_with_commits_that_no_remote_has_shows(st, monkeypatch, t
                                                  {"path": "/w/gone", "branch": "gone-tree"}])
     head = lambda name, sha: st.sweep.PR(1, "MERGED", name, sha, "main", 0.0, "me")  # noqa: E731
     prs = st.sweep.PRs({"x": [head("x", "h1")], "y": [head("y", "h2")], "after": [head("after", "s0")]}, set())
-    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: prs)
-    assert [(r.target, r.step) for r in st.local_rows(f)] == [
-        ("lost", "continue"), ("after", "continue"), ("old", "ask the owner"), ("gone-tree", "continue")]
-    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: None)
-    assert [r.kind for r in st.local_rows(f)] == ["not read"]
+    assert [(r.target, r.step) for r in st.local_rows(f, prs)] == [
+        ("lost", "continue"), ("gone-tree", "continue"), ("after", "continue"), ("old", "ask the owner")]
+    assert ["merge commits" in r.why for r in st.local_rows(f, prs)] == [False, False, True, True]
+    assert [r.kind for r in st.local_rows(f, None)] == ["not read"]
+
+
+def test_a_worktree_whose_commits_a_pr_holds_does_not_show(st, monkeypatch):
+    """The usual worktree after a squash merge: no remote has its commits, and the PR has them."""
+    def runner(argv, *_a, **_k):
+        assert argv.index("t1") < argv.index("--not") < argv.index("h1")
+        return 0, "t2 c1\nc1 base\nt3 base x\n"
+
+    f = finder(st, runner)
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": f"/w/{h}", "head": h} for h in ("t1", "t3", "t2")])
+    monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 0, "unpushed": 5, "idle": 9 * D})
+    prs = st.sweep.PRs({"x": [st.sweep.PR(1, "MERGED", "x", "h1", "main", 0.0, "me")]}, set())
+    assert [(r.target, r.why[:9]) for r in st.tree_rows(f, prs)] == [("t2", "2 commits"), ("t3", "1 merge c")]
+    rows = st.tree_rows(f, None)
+    assert [(r.kind, r.target) for r in rows] == [("not read", "the commits of the worktrees")]
+    assert rows[0].target in st.HIDES
 
 
 def test_a_pr_list_that_can_be_cut_is_not_read(st, monkeypatch):
@@ -178,7 +200,7 @@ def test_a_pr_with_no_branch_here_shows_on_the_home_box_only(st):
 
 
 def test_old_files_and_old_commits_show_and_fresh_ones_do_not(st, monkeypatch):
-    f = finder(st)
+    f = finder(st, lambda *a, **k: (0, "c1 base\n"))
     facts = {
         "/w/old-files": {"dirty": 2, "unpushed": 0, "idle": 49 * H},
         "/w/new-files": {"dirty": 2, "unpushed": 0, "idle": 47 * H},
@@ -187,27 +209,27 @@ def test_old_files_and_old_commits_show_and_fresh_ones_do_not(st, monkeypatch):
         "/w/slow": {"error": "git status ran past 600 s: state unknown"},
         "/w/gone": None,
     }
-    monkeypatch.setattr(f, "worktrees", lambda: [{"path": p} for p in facts])
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": p, "head": "c1"} for p in facts])
     monkeypatch.setattr(f, "tree_facts", lambda wt: facts[wt["path"]])
-    assert [(r.kind, r.target) for r in st.tree_rows(f)] == [
+    assert [(r.kind, r.target) for r in st.tree_rows(f, no_prs(st))] == [
         ("commits", "commits"), ("files", "old-files"), ("not read", "slow")]
 
 
 def test_the_worktree_of_another_person_never_shows(st, monkeypatch):
-    f = finder(st)
-    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/x", "branch": "ishaan-x"}])
+    f = finder(st, lambda *a, **k: (0, "c1 base\n"))
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": "/w/x", "branch": "ishaan-x", "head": "c1"}])
     monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 2, "unpushed": 1, "idle": 9 * D})
-    assert st.tree_rows(f) == []
+    assert st.tree_rows(f, no_prs(st)) == []
 
 
 def test_the_worktrees_stop_before_the_time_limit_and_say_so(st, monkeypatch):
-    f = finder(st)
+    f = finder(st, lambda *a, **k: (0, ""))
     monkeypatch.setattr(f, "worktrees", lambda: [{"path": f"/w/{i}"} for i in range(5)])
     monkeypatch.setattr(f, "tree_facts", lambda wt: {"dirty": 1, "unpushed": 0, "idle": 9 * D})
     monkeypatch.setenv("METORITE_DEADLINE", str(st.time.time() + 5000))
-    assert len(st.tree_rows(f)) == 5
+    assert len(st.tree_rows(f, no_prs(st))) == 5
     monkeypatch.setenv("METORITE_DEADLINE", str(st.time.time() + 800))
-    [row] = st.tree_rows(f)
+    [row] = st.tree_rows(f, no_prs(st))
     assert (row.kind, row.target, row.why) == ("not read", "the worktrees", "no time for 5 of 5")
     assert row.target in st.HIDES
 
@@ -288,6 +310,14 @@ def test_the_new_rows_come_first_in_the_comment(st):
     assert body.index("| #39 |") < body.index("| #0 |")
 
 
+def test_a_row_that_was_not_read_did_not_go_away(st):
+    files = [st.Row("files", f"wt-{i}", "x", "continue") for i in range(3)]
+    pr1 = st.Row("PR", "#1", "x", "merge")
+    late = st.Row("not read", "the worktrees", "no time for 3 of 3", "continue")
+    body = st.body_of([late, pr1._replace(step="ask the owner")], "box", st.keys_of([*files, pr1], {}))
+    assert "1 are new or changed, and 0 went away" in body
+
+
 def test_a_full_disk_stops_the_comment_and_not_only_the_state(st, monkeypatch):
     """Else the same comment goes out each day."""
     monkeypatch.setattr(st.Path, "write_text", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
@@ -305,10 +335,19 @@ def test_a_name_that_looks_like_a_secret_stays_in_the_log(st, monkeypatch):
 def test_the_report_asks_each_source_and_ends_with_the_slow_one(st, monkeypatch, capsys):
     monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: [])
     monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: [])
+    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: "the PRs")
+    seen = {}
     names = ("run_rows", "pr_rows", "job_rows", "local_rows", "branch_rows", "tree_rows")
     for name in names:
-        monkeypatch.setattr(st, name, lambda *a, _n=name, **k: [st.Row("job", _n, "x", "continue")])
+        monkeypatch.setattr(st, name, lambda *a, _n=name, **k: seen.update({_n: a}) or [st.Row("job", _n, "x", "continue")])
+    monkeypatch.setenv("IDLE_WORK_MACHINE", "other")
     assert st.main(["--dry"]) == 0
+    assert (seen["run_rows"][-1], seen["pr_rows"][-1]) == (False, False)
+    capsys.readouterr()
+    monkeypatch.setenv("IDLE_WORK_MACHINE", st.idle_work.BOX_HOST)
+    assert st.main(["--dry"]) == 0
+    assert (seen["run_rows"][-1], seen["pr_rows"][-1]) == (True, True)
+    assert (seen["local_rows"][-1], seen["tree_rows"][-1]) == ("the PRs", "the PRs")
     assert [ln.split("\t")[1] for ln in capsys.readouterr().out.splitlines() if "\t" in ln] == list(names)
 
 
@@ -317,6 +356,7 @@ def test_a_dry_run_writes_no_comment(st, monkeypatch, capsys):
     monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: [])
     monkeypatch.setattr(st.idle_work, "run", lambda *a, **k: (1, ""))
     monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: None)
+    monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: None)
     for name in ("tree_rows", "branch_rows", "local_rows", "pr_rows"):
         monkeypatch.setattr(st, name, lambda *a, **k: [])
     assert st.main(["--dry"]) == 0

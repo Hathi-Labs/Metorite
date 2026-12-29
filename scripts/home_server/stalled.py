@@ -83,6 +83,7 @@ HIDES = {
     "the sessions": ("lane", "hold"),
     "the open PRs": ("PR",),
     "the worktrees": ("files", "commits"),
+    "the commits of the worktrees": ("commits",),
     "the branches": ("commits",),
     "the local branches": ("commits",),
 }
@@ -132,20 +133,57 @@ def another_person(branch: str, author: str = "") -> bool:
 # --- the sources ----------------------------------------------------------------
 
 
-def tree_rows(f: idle_work.Finder) -> list[Row]:
+class Loose:
+    """The commits of *revs* that no remote and no PR has. None in ``commits`` when that is not known.
+
+    A squash merge leaves the commits of its PR on no remote, often under another local name
+    (`merge-bot/pr-<n>`). So the head of ANY PR counts. `sweep` has the PR list with each head."""
+
+    def __init__(self, f: idle_work.Finder, prs: sweep.PRs | None, revs: list[str]) -> None:
+        self.commits: dict[str, list[str]] | None = None  # each one with its parents
+        if prs is None:
+            return
+        heads, found = sorted({p.head_oid for plist in prs.by_head.values() for p in plist}), None
+        for i in range(0, max(len(heads), 1), HEADS):
+            # `--ignore-missing`: the head of an old PR can be absent here, and then no local branch has it.
+            rc, said = f.git("log", "--format=%H %P", "--ignore-missing", *revs,
+                             "--not", "--remotes", *heads[i:i + HEADS], timeout=600)
+            if rc != 0:
+                return
+            some = {c[0]: c[1:] for c in map(str.split, said.splitlines()) if c}
+            found = some if found is None else {k: v for k, v in found.items() if k in some}
+        self.commits = found
+
+    def of(self, sha: str) -> tuple[int, bool]:
+        """How many of them *sha* holds, and if all are merges. A landing merge of main holds little.
+        It still shows, because it can hold a conflict repair."""
+        todo, done = [sha], set()
+        while todo:
+            c = todo.pop()
+            if c not in done and c in (self.commits or {}):
+                done.add(c)
+                todo += self.commits[c]
+        return len(done), all(len(self.commits[c]) > 1 for c in done)
+
+
+def tree_rows(f: idle_work.Finder, prs: sweep.PRs | None) -> list[Row]:
     """The worktrees, from the finder of IDLE-0. It stops before the time limit of ``maint.py``, so the
     report always gets out. The order is random, so a slow disk does not hide the same ones each day."""
     trees = [t for t in f.worktrees() if not another_person(t.get("branch") or "")]
     if not f.trees_ok:
         return not_read("the worktrees", "git worktree list failed")
+    out: list[Row] = []
+    loose = Loose(f, prs, [t["head"] for t in trees if t.get("head")])  # before the slow part
+    if loose.commits is None:
+        out += not_read("the commits of the worktrees", "gh or git failed")
     random.shuffle(trees)
     end = float(os.environ.get("METORITE_DEADLINE") or "inf") - TREE_ROOM_S
     late = object()
     with ThreadPoolExecutor(max_workers=TREE_JOBS) as pool:
         all_facts = list(pool.map(lambda t: late if time.time() > end else f.tree_facts(t), trees))
-    out: list[Row] = []
     if left := all_facts.count(late):
         out += not_read("the worktrees", f"no time for {left} of {len(trees)}")
+    merges = []
     for wt, facts in sorted(zip(trees, all_facts, strict=True), key=lambda x: x[0]["path"]):
         if facts is None or facts is late:
             continue
@@ -157,9 +195,11 @@ def tree_rows(f: idle_work.Finder) -> list[Row]:
         if facts["dirty"] and quiet > FILES_S:
             out.append(Row("files", name, f"{facts['dirty']} files, {age(quiet)}", step_of(quiet)))
         if facts["unpushed"] and quiet > COMMITS_S:
-            why = f"{facts['unpushed']} commits on no remote, {age(quiet)}"
-            out.append(Row("commits", name, why, step_of(quiet)))
-    return out
+            n, less = loose.of(wt.get("head", ""))
+            if n:
+                why = f"{n} {'merge ' if less else ''}commits in no PR and on no remote, {age(quiet)}"
+                (merges if less else out).append(Row("commits", name, why, step_of(quiet)))
+    return out + merges
 
 
 def branch_rows(f: idle_work.Finder) -> list[Row]:
@@ -184,35 +224,25 @@ def branch_rows(f: idle_work.Finder) -> list[Row]:
     return out
 
 
-def local_rows(f: idle_work.Finder) -> list[Row]:
-    """The local branches with commits on no remote and in no PR, and with no worktree. A squash merge leaves
-    the commits of its PR on no remote too, often under another local name (`merge-bot/pr-<n>`). So this
-    leaves out what the head of ANY PR holds. `sweep` has the PR list with each head."""
-    fail = not_read("the local branches", "gh or git failed")
-    trees, prs = f.worktrees(), sweep.load_prs(str(f.repo))
+def local_rows(f: idle_work.Finder, prs: sweep.PRs | None) -> list[Row]:
+    """The local branches with commits on no remote and in no PR, and with no worktree."""
+    trees, loose = f.worktrees(), Loose(f, prs, ["--branches"])
     rc, refs = f.git("for-each-ref", "--sort=-committerdate",
                      "--format=%(refname:short) %(objectname) %(committerdate:unix) %(authorname)", "refs/heads")
-    if rc != 0 or not f.trees_ok or prs is None:
-        return fail
-    heads = sorted({p.head_oid for plist in prs.by_head.values() for p in plist})
-    loose: set[str] | None = None
-    for i in range(0, max(len(heads), 1), HEADS):
-        # `--ignore-missing`: the head of an old PR can be absent here, and then no local branch has it.
-        rc, tips = f.git("log", "--branches", "--simplify-by-decoration", "--format=%H", "--ignore-missing",
-                         "--not", "--remotes", *heads[i:i + HEADS], timeout=600)
-        if rc != 0:
-            return fail
-        loose = set(tips.split()) if loose is None else loose & set(tips.split())
-    out = []
+    if rc != 0 or not f.trees_ok or prs is None or loose.commits is None:
+        return not_read("the local branches", "gh or git failed")
+    out, merges = [], []
     seen = {t.get("branch") for t in trees if Path(t["path"]).is_dir()}  # tree_rows has them
     for line in refs.splitlines():
         name, sha, when_s, author = (line + " ").split(" ", 3)
         quiet = f.now - float(when_s or f.now)
-        if sha not in (loose or ()) or name in seen or quiet < COMMITS_S or another_person(name, author):
+        n, less = loose.of(sha)
+        if not n or name in seen or quiet < COMMITS_S or another_person(name, author):
             continue
-        what = "commits after the head of its PR" if name in prs.by_head else "commits with no PR"
-        out.append(Row("commits", name, f"{age(quiet)}, {what}, on this machine only", step_of(quiet)))
-    return out
+        what = "commits that its PR does not have" if name in prs.by_head else "commits with no PR"
+        why = f"{n} {'merge ' if less else ''}{what}, {age(quiet)}, on this machine only"
+        (merges if less else out).append(Row("commits", name, why, step_of(quiet)))
+    return out + merges
 
 
 def pr_step(pr: dict, quiet_s: float) -> str:
@@ -268,24 +298,25 @@ def run_rows(runs: list[dict] | None, agents: list[dict] | None, machine: str, n
         if at is None:
             continue
         label, quiet = idle_work._plain(r.get("agent_label")), now - at
+        waits = r.get("status") == "awaiting"
+        asks = ", it waits on an answer" if waits else ""
         if host != machine and host:
-            if home and quiet > OLD_S and r.get("status") != "awaiting":
+            if home and quiet > OLD_S:
                 away[host] = away.get(host, 0) + 1
             continue
         if not host and not home:
             continue
         if not label or not host:  # nothing tells if its session lives
-            if quiet > HOLD_QUIET_S and r.get("status") != "awaiting":
+            if quiet > (OLD_S if waits else HOLD_QUIET_S):  # a question gets 14 days
                 out.append(Row("hold", f"{plain(label) or 'no name'}{'' if host else ', no machine'}, task mt-{str(r.get('task_id'))[:8]}",
-                               f"quiet for {age(quiet)}, its session is not known", step_of(quiet)))
+                               f"quiet for {age(quiet)}, its session is not known{asks}", step_of(quiet)))
             continue
         # A lane sends its label with or without the prefix of its session name.
         alive = bool(live & {label, f"lane-{label}", label.removeprefix("lane-")})
         target = f"{plain(label)}, task mt-{str(r.get('task_id'))[:8]}"
         if not alive and quiet > LANE_GONE_S:
-            asks = ", it waits on an answer" if r.get("status") == "awaiting" else ""
             out.append(Row("lane", target, f"no live session, quiet for {age(quiet)}{asks}", step_of(quiet)))
-        elif alive and quiet > HOLD_QUIET_S and r.get("status") != "awaiting":
+        elif alive and quiet > HOLD_QUIET_S and not waits:
             out.append(Row("hold", target, f"quiet for {age(quiet)}", step_of(quiet)))
     out += [Row("hold", f"tasks held on {plain(h)}", f"{n} are quiet for more than 14 days", ASK)
             for h, n in sorted(away.items())]
@@ -320,9 +351,11 @@ def body_of(rows: list[Row], machine: str, old: dict | None = None, most: int = 
     if not rows:
         return f"**Stalled work on {machine}: none now.**"
     was = {tuple(k) for k in (old or {}).get("keys", [])}
-    now = {(r.kind, r.target, r.step) for r in rows}
+    # `keys_of` keeps the old rows of a source that was not read: they did not go away.
+    now = {tuple(k) for k in keys_of(rows, old or {})["keys"]}
+    gone = {k[:2] for k in was} - {k[:2] for k in now}
     parts = [f"**Stalled work on {machine}: {len(rows)} rows.** Since the last comment, {len(now - was)} are new or "
-             f"changed, and {len(was - now)} went away. This report deletes nothing."]
+             f"changed, and {len(gone)} went away. This report deletes nothing."]
     for kind, title in KINDS.items():
         some = sorted((r for r in rows if r.kind == kind), key=lambda r: (r.kind, r.target, r.step) in was)
         if not some:
@@ -390,13 +423,14 @@ def main(argv: list[str] | None = None) -> int:
     idle_work.STATUS_TIMEOUT_S = 600  # a cold worktree on the slow disk
     f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO)
     runs, rows, home = idle_work.metorite_open_runs(), [], machine == idle_work.BOX_HOST
+    prs = sweep.load_prs(str(f.repo))
     for source in (  # the worktrees are slow, so they are last, and each source prints when it ends
         lambda: run_rows(runs, f.agents(), machine, now, home),
         lambda: pr_rows(f, home),
         lambda: job_rows(maint.runs(), now, maint.is_on),
-        lambda: local_rows(f),
+        lambda: local_rows(f, prs),
         lambda: branch_rows(f),
-        lambda: tree_rows(f),
+        lambda: tree_rows(f, prs),
     ):
         some = source()
         rows += some

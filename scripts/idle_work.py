@@ -234,6 +234,8 @@ class Finder:
             key, _, val = line.partition(" ")
             if key == "worktree":
                 cur["path"] = val
+            elif key == "HEAD":
+                cur["head"] = val
             elif key == "branch":
                 cur["branch"] = val.removeprefix("refs/heads/")
             elif key == "detached":

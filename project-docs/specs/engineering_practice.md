@@ -2409,9 +2409,8 @@ with `--no-worktrees`.
 work that stopped and each job with no good run in its time. It uses the finder
 of IDLE-0 (§7b.11), and each row names the next step: continue, merge, or ask
 the owner. It adds at most one comment a day to task 7194. A source that it
-cannot read is a row, and it is news only from its second day. Commits on a
-local branch with no worktree show too, when no remote and no PR head has
-them. The report stops its reads before its time limit, so it always gets
+cannot read is a row, and it is news only from its second day. Commits of a
+worktree or a local branch show when no remote and no PR head has them. The report stops its reads before its time limit, so it always gets
 out. An unread pushed branch is an `UNKNOWN` line of the finder, and the
 Machines counts include it. Fence: `tests/unit/test_stalled.py`.
 
