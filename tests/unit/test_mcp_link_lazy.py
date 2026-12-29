@@ -296,7 +296,9 @@ async def test_a_new_text_of_the_tool_changes_nothing():
     async with Program(answer=shop).running() as program:
         await _warm(program)
         for day in range(3):
-            shop.tools = [_listed(description=f"Day {day}.", title=f"Balance {day}")]
+            hints = {"readOnlyHint": True, "destructiveHint": False, "title": f"Balance {day}"}
+            shop.tools = [_listed(description=f"Day {day}.", title=f"Balance {day}",
+                                  annotations=hints)]
             async with Turn() as turn:
                 assert turn.of(_maf_mcp.McpLinkWake) is not None
                 assert ANSWER_TEXT in await turn.call()
@@ -542,7 +544,7 @@ async def test_a_second_attach_keeps_the_first_wake():
 async def test_a_stop_in_the_health_write_leaks_nothing(health, monkeypatch):
     from acb_common import mcp_health
 
-    async with Program().running() as program:
+    async with asyncio.timeout(20), Program().running() as program:
         await _warm(program)
         writes = asyncio.Event()
 
@@ -554,8 +556,7 @@ async def test_a_stop_in_the_health_write_leaks_nothing(health, monkeypatch):
         turn = Turn()
         async with turn:
             call = asyncio.create_task(turn.call())
-            async with asyncio.timeout(10):
-                await writes.wait()
+            await writes.wait()
             call.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await call

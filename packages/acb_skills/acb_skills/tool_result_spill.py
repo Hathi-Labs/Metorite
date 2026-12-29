@@ -622,8 +622,9 @@ def spill_result(text: str, tool: str, limit: int, *,
 SHRINK_CHARS = 4_000
 #: The most characters of the head that stays of such an answer.
 SHRINK_HEAD_CHARS = 1_500
-#: The head ends after one of these, so it never shows a part of a number.
-_VALUE_END = re.compile(r"\n|\},|[,;] |,(?=\")")
+#: The head ends after the last of these, so it shows no part of a number. A text
+#: with none of them, such as a compact list of numbers, is cut at the limit.
+_VALUE_END = re.compile(r"[\n\t|]|\},|[,;] |,(?=\")")
 #: The answers that stay whole: the member's own answers, and the text that no
 #: store may keep. The answer of a hand-off stays too (rule 5), because a lost
 #: handle must not make the model hand off again.

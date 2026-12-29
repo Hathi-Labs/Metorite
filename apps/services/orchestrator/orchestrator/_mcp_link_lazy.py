@@ -18,7 +18,7 @@ runs BEFORE ``McpPermissionGate``. The gate then decides on the live hints. A
 tool that the live list does not hold, or holds in another form, does not run.
 The gate reads the hints of the LIVE tool, and each call compares the newest
 live list. So a list that changes in the middle of a run counts at once. The
-description and the title may differ, because no rule reads them. The gate, the
+description and the titles may differ, because no rule reads them. The gate, the
 breaker and the read-only key do not change.
 
 **The breaker** (CSY-12) counts a real connect only. An attach from memory
@@ -217,7 +217,7 @@ class KeptSession:
 
 def _forms(pages: Any) -> dict[str, str]:
     """The form of each tool on *pages*, by name: its schema, its hints and each
-    other field. Its own description and title are left out, because a program
+    other field. Its own description and titles are left out, because a program
     may write a date or a count there, and no rule reads them. A name that is
     listed twice has no form."""
     forms: dict[str, str] = {}
@@ -225,7 +225,8 @@ def _forms(pages: Any) -> dict[str, str]:
     for item in (item for page in pages for item in page.tools):
         if item.name in forms:
             twice.add(item.name)
-        form = item.model_dump(mode="json", by_alias=True, exclude={"description", "title"})
+        form = item.model_dump(mode="json", by_alias=True, exclude={
+            "description": True, "title": True, "annotations": {"title"}})
         forms[item.name] = json.dumps(form, sort_keys=True)
     return {name: form for name, form in forms.items() if name not in twice}
 

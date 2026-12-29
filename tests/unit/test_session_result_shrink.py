@@ -276,12 +276,12 @@ async def test_the_text_of_a_stranger_stays_marked(monkeypatch):
         assert await _stored(plain, "crm_list") is True
 
 
-@pytest.mark.parametrize("sep", ["\n", ", ", ',"'])
+@pytest.mark.parametrize("sep", ["\n", ", ", ',"', "|", "\t"])
 async def test_the_head_never_cuts_a_value(sep):
     text = sep.join(f"INV-{i:05d}; amount 1234567.51" for i in range(400))
     head = (await spill.shrink_stored(text, "t")).split("\n[Stored result")[0]
     assert 1_000 < len(head) <= spill.SHRINK_HEAD_CHARS + 1
-    assert head.rstrip(' ,"\n').endswith(("1234567.51", ";"))
+    assert head.rstrip(' ,"|\t\n').endswith(("1234567.51", ";"))
 
 
 async def test_the_newest_proposal_stays_whole():
