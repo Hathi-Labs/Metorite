@@ -16,7 +16,9 @@ import { shellChatOn } from "./chatFlag";
 import { feedAppIcon } from "./feed";
 import type { NewChatItem, NewChatItems } from "./newChatItems";
 
-const ROW = "min-h-11 w-full min-w-0 rounded-lg px-2 py-1.5 text-left no-underline";
+// A finger gets a 44 px row with its reason. From `sm`, one line: the list
+// shares a half screen with the greeting and the pills.
+const ROW = "min-h-11 w-full min-w-0 rounded-lg px-2 py-1.5 text-left no-underline sm:min-h-8 sm:py-1";
 const ROW_LAYOUT = "flex items-center gap-2.5";
 
 function RowBody({ item }: { item: NewChatItem }) {
@@ -25,7 +27,7 @@ function RowBody({ item }: { item: NewChatItem }) {
       <Icon name={feedAppIcon(item.app)} size={14} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span data-ux="member" className="block truncate text-xs font-medium text-foreground">{item.title}</span>
-        {item.why ? <span className="block truncate text-[11px] text-muted-foreground">{item.why}</span> : null}
+        {item.why ? <span className="block truncate text-[11px] text-muted-foreground sm:hidden">{item.why}</span> : null}
       </span>
     </>
   );
