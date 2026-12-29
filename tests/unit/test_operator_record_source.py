@@ -42,11 +42,15 @@ ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
 KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
 
 #: Where a staff or a shared-key actor gets its NAME, as (function, expression).
-#: The sign-in proved the first two. The others come from `StaffIdentity`.
+#: A sign-in proved the first two, `_first_admin` and `_staff_record`. The others come from `StaffIdentity`.
 PROVED_NAMES = frozenset({
     ("main.py:operator_sign_in", "identity.email"),
     ("main.py:operator_sign_in", "operator.email"),
     ("main.py:_admin_scheme_context", "name"),
+    # OPC-PK-1b: the address of the bootstrap setting, after a correct code.
+    ("operator_code.py:_first_admin", "address"),
+    # OPC-PK-2a-i: the locked staff row, after a correct answer of an authenticator.
+    ("operator_passkey.py:_staff_record", "email"),
     ("operator_breakglass.py:announce_use", "actor"),
     ("auth.py:audit_actor", "self.actor"),
 })
@@ -318,6 +322,15 @@ def test_each_call_names_a_target():
     assert not (bad := _bad_targets(modules)), "\n".join(bad)
 
 
+#: A helper that takes the act from its caller, and the one kind that it writes.
+#: The fence reads each call of the helper, and not the call inside it.
+_PASS_THE_ACT = {
+    "operator_code.py:_note": "operator",
+    "operator_passkey.py:_note": "operator",
+    "operator_passkey.py:_staff_record": "operator",
+}
+
+
 def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:
     """Each act that *arg* can be, or None when a part of it is not readable."""
     if isinstance(arg, ast.IfExp):
@@ -332,8 +345,14 @@ def _unsorted_acts(modules: list[_Module]) -> list[str]:
     bad = []
     for m in modules:
         names = m.constants()
-        for call in m.calls(_WRITERS):
+        helpers = {key.split(":")[1]: kind for key, kind in _PASS_THE_ACT.items() if key.startswith(f"{m.name}:")}
+        for call in m.calls(_WRITERS | helpers.keys()):
+            inside = m.function_of(call)
+            if inside is not None and inside.name in helpers:
+                continue
             kind = next((k.value for k in call.keywords if k.arg == "target_kind"), None)
+            if m.said(call.func) in helpers:
+                kind = ast.Constant(helpers[m.said(call.func)])
             if not isinstance(kind, ast.Constant) or kind.value not in STAMP_ACTIONS:
                 continue
             # `"a" if x else "b"` spells two acts. A try call that
@@ -359,6 +378,8 @@ def test_each_act_on_a_stamped_kind_is_sorted():
                 "NAMES['a'], {}", "'org.rename' if x else act, {}"):
         probe = _Module("main.py", f"_audit(c, o, {act}, actor=a, target_kind='org', target_id=o)")
         assert len(_unsorted_acts([probe])) == 1, act
+    for act, bad in (("'operator.probe'", 1), ("act", 1), ("'operator.code_sent'", 0)):
+        assert len(_unsorted_acts([_Module("operator_code.py", f"_note({act}, {{}}, address)")])) == bad, act
     write = "_audit(c, o, ACT, {}, actor=a, target_kind='org', target_id=o)"
     for top, bad in (("ACT = 'org.probe'\n", 1), ("ACT = 'org.rename'\n", 0),
                      ("ACT = 'org.rename'\ndef f(ACT): pass\n", 1), ("ACT = 'org.rename'\nACT = x\n", 1)):
@@ -428,9 +449,11 @@ def test_the_fence_refuses(judge, source):
     assert len(judge([_Module("main.py", source)])) == 1
 
 
-def test_the_word_staff_has_three_homes():
-    """The session property, and the two rows of the sign-in that MAKES the
-    session. A fourth home is a place that could forge a staff record."""
+def test_the_word_staff_has_five_homes():
+    """The session property, the two rows of the sign-in that MAKES the session,
+    the first admin, whom a correct code proved (OPC-PK-1b), and the person whom
+    an authenticator proved (OPC-PK-2a-i). One more home is a place that could
+    forge a staff record."""
     homes = []
     for m in _modules():
         made = {
@@ -444,7 +467,8 @@ def test_the_word_staff_has_three_homes():
             if node in made or (name == "actor_kind" and isinstance(node, ast.Constant)
                                 and node.value == "staff"):
                 homes.append(f"{m.name}:{name}")
-    assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in"]
+    assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in",
+                     "operator_code.py:_first_admin", "operator_passkey.py:_staff_record"]
 
 
 def test_one_insert_of_control_audit_in_the_service():

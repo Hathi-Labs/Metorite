@@ -126,9 +126,15 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "catalog.vision_try",
     "credits.starter",  # a part of `org.provision`
     "credits.starter_skipped",
+    "operator.code_limited",
+    "operator.code_send_failed",
+    "operator.code_sent",
     "operator.elevate",
     "operator.elevate_close",
+    # A person adds their own passkey. A stamp would hide who last changed the row.
+    "operator.passkey_added",
     "operator.signin",
+    "operator.signin_refused",
     "operator.signout",
     "provider.health.check",
 })

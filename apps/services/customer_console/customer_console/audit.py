@@ -77,7 +77,7 @@ TARGET_KINDS: frozenset[str] = frozenset({
 #: The field names that no record may hold, at any depth (done-when 24).
 #: ``key_prefix`` and ``token_changed`` are other names, and they stay legal.
 SECRET_FIELDS: frozenset[str] = frozenset({
-    "key", "key_hash", "secret", "secret_enc", "token",
+    "challenge", "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
 })
 
 #: The field names that hold words a person typed. There the secret half of a key
@@ -237,7 +237,8 @@ def write_audit(
 ) -> None:
     """Write one row, in the transaction of the caller.
 
-    Raises ``ValueError`` for an operator act that names no target. ⚠️ Some
+    Raises ``ValueError`` for a detail with a field of :data:`SECRET_FIELDS`, at
+    any depth, and for an operator act that names no target. ⚠️ Some
     callers swallow each error, so there the row would go missing with no
     refusal. The source fence is what covers those calls.
 
@@ -247,6 +248,7 @@ def write_audit(
     ``keys.without_keys``. So does a door that CUTS them, because a cut secret
     has no shape.
     """
+    _refuse_secret_fields(detail)
     if actor.kind in _OPERATOR_KINDS and not target_kind:
         raise ValueError(f"the record of {action!r} by {actor.kind} names no target_kind")
     conn.execute(
