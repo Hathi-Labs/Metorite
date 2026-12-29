@@ -1064,9 +1064,17 @@ ACCESS_CHANGED_TEXT = (
 #: SHARE-1c-1. The one text of a write that the roles of a member do not give, when a
 #: chat sends it. The code is :data:`ACCESS_DENIED`. It names no role, key or object, so
 #: each cause looks the same. At most 160 characters, because the chat tools cut there.
+#: They also say that nothing was saved, so no text here does.
 NO_ACCESS_TEXT = (
-    "Your access to this app does not allow this change, so nothing was saved. "
-    "The owner of the app can help.")
+    "Your access to this app does not allow this change. The owner of the app can help.")
+#: SHARE-1c-1. The two options of an object (OPM-1a) for the same chat. No access is at
+#: fault, so neither says so. The text of the store names a module, and it can name a
+#: parent that a roll-up writes. These name nothing.
+#: Each is at most 90 characters, because the place of a line can stand before it.
+APPEND_ONLY_TEXT = (
+    "These records are append-only. Add a new record that corrects the old one.")
+WRITER_ONLY_TEXT = (
+    "Another part of this app writes these records. Use the app itself for this change.")
 #: SHARE-1a. The one text of a viewer's body that names a field or an object
 #: which the installed version does not declare. It echoes no name.
 NOT_INSTALLED_TEXT = (
@@ -2771,7 +2779,14 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
 def _chat_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -> bool:
     """SHARE-1c-1. :func:`_set_write_error` for a write that a chat asks or spends for a
     viewer. Each refusal of the roles gives :data:`NO_ACCESS_TEXT`: the text of the store
-    can name a key, an object or a parent. Each other error keeps its own answer."""
+    can name a key, an object or a parent. ⚠️ An append-only object and an object of a
+    logic module come first, because they are subclasses of ``AccessDenied`` and no role
+    opens them. Each other error keeps its own answer."""
+    option = (APPEND_ONLY_TEXT if isinstance(exc, objects_store.AppendOnly) else
+              WRITER_ONLY_TEXT if isinstance(exc, objects_store.WriterOnly) else None)
+    if option is not None:
+        out.fail = _refused(ACCESS_DENIED, _at(line, option))
+        return True
     if isinstance(exc, (objects_store.AccessDenied, objects_store.ParentDenied)):
         out.fail = _refused(ACCESS_DENIED, NO_ACCESS_TEXT)
         return True

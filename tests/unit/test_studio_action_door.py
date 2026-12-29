@@ -3110,12 +3110,26 @@ def test_only_an_object_write_of_a_role_opens_for_a_viewer():
 
 
 def test_the_text_of_no_access_names_nothing_and_fits_the_chat():
-    """SHARE-1c-1. The chat tools cut a message of the door at 160 characters."""
-    assert len(invoke.NO_ACCESS_TEXT) <= 160 and "`" not in invoke.NO_ACCESS_TEXT
-    assert "role" not in invoke.NO_ACCESS_TEXT.lower()
+    """SHARE-1c-1. The chat tools cut a message of the door at 160 characters. An
+    append-only object and an object of a logic module left the one text on purpose
+    (review): no role opens them, so the text blames no access. Each still names no
+    module, no object and no parent."""
+    for text in (invoke.NO_ACCESS_TEXT, invoke.APPEND_ONLY_TEXT, invoke.WRITER_ONLY_TEXT):
+        assert len(text) <= 160 and "`" not in text and "role" not in text.lower()
+    line = invoke._Line("t" * 48, "task", 200, None, {})
+    for exc, want in (
+            (objects_store.AppendOnly("Records of `job` are append-only."), invoke.APPEND_ONLY_TEXT),
+            (objects_store.WriterOnly("Only the logic module `x` writes records of `slip`."),
+             invoke.WRITER_ONLY_TEXT)):
+        assert "access" not in want.lower()
+        for at in (None, line):
+            out = invoke._Outcome(action="add")
+            assert invoke._chat_write_error(out, exc, at) and out.fail is not None
+            said = out.fail.error.detail
+            assert (out.fail.reason, said["message"]) == ("access_denied", invoke._at(at, want))
+            assert len(said["message"]) <= 160 and "`x`" not in str(said) and "job" not in str(said)
     seen = set()
     for exc in (objects_store.AccessDenied("Your roles cannot set `salary` of `slip`."),
-                objects_store.WriterOnly("Only the logic module `x` writes records of `slip`."),
                 objects_store.ParentDenied("job", "Field `job` names no `job` record.")):
         for line in (None, invoke._Line("tasks", "task", 2, None, {})):
             out = invoke._Outcome(action="add")

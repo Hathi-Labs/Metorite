@@ -2917,6 +2917,87 @@ def test_r8_a_rule_over_a_value_that_only_the_chat_withholds_blocks_no_ask(
     assert _record_data(w, w.job)["fee"] == 5
 
 
+def test_r8_a_key_that_the_role_of_this_record_hides_opens_no_card(aworld) -> None:
+    """Ana has three roles. The owner of a slip writes it and never sets the pay. Its
+    manager writes it and hides nothing. An auditor reads each slip and writes none. No
+    role closes ``salary`` on each record, so the record decides: a slip that Ana owns
+    takes no pay, with the stored value too, and a slip that she manages takes one. A
+    change of the manager in the same write counts too. Mutation: drop ``hides`` in
+    ``_check_step_access`` -> red."""
+    w = aworld
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["roles"] += ["holder", "manager", "auditor"]
+        slip = doc["objects"][1]
+        slip["fields"].append({"key": "boss", "type": "person", "hot": True})
+        slip["access"] += [
+            {"role": "holder", "read": {"where": "who = $me"}, "write": "all", "hide": ["salary"]},
+            {"role": "manager", "read": {"where": "boss = $me"}, "write": "all"},
+            {"role": "auditor", "read": "all"}]
+
+    async def go() -> tuple[Any, ...]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"holder": [ANA], "manager": [ANA], "auditor": [ANA]})
+        led = await _own(w, w.app, "slip", {"who": BEN, "boss": ANA_LOW, "salary": 1})
+        both = await _own(w, w.app, "slip", {"who": ANA_LOW, "boss": ANA_LOW, "salary": 1})
+        _denied(w, [
+            *[await _ask(w, "slip_update", {"id": w.slip, "data": {"salary": v}}) for v in (10, 11)],
+            await _ask(w, "slip_update", {"id": both, "data": {"boss": BEN, "salary": 5}}),
+            await _ask(w, "slip_create", {"data": {"who": ANA_LOW, "salary": 5}})])
+        assert _cards(w) == 0
+        out = []
+        for action, body in (
+                ("slip_update", {"id": w.slip, "data": {"text": "x"}}),
+                ("slip_update", {"id": led, "data": {"salary": 5}}),
+                ("slip_update", {"id": both, "data": {"salary": 5}}),
+                ("slip_create", {"data": {"boss": ANA_LOW, "who": BEN, "salary": 5}})):
+            out.append(await _spend(w, action, await _asked(w, action, body)))
+        return out, _record_data(w, w.slip), _record_data(w, led), _record_data(w, both)
+
+    ran, own, led, both = _run(w, go)
+    assert [s for s, _ in ran] == [200] * 4, ran
+    assert (own["salary"], own["text"], led["salary"], both["salary"]) == (10, "x", 5, 5)
+
+
+@pytest.mark.parametrize("option", ["append_only", "writer"])
+def test_r8_an_option_of_the_object_opens_no_card_and_blames_no_access(
+        aworld, monkeypatch, option: str) -> None:
+    """OPM-1a. No role changes a record of an append-only object, and only the module
+    writes a record of its object. The ask says so after the scope check, and names no
+    module, also for a line. A create of an append-only record opens. A member with
+    no write role hears ``read_only`` as before. The option comes on between Approve and
+    the resend too. Mutation: drop the ``option_refusal`` loop of ``check_write_access``
+    -> red, and take ``AppendOnly`` out of ``_chat_write_error`` -> red."""
+    w = aworld
+    column = {"append_only": "append_only = true", "writer": "writer = 'post_task'"}[option]
+    text_ = {"append_only": invoke.APPEND_ONLY_TEXT, "writer": invoke.WRITER_ONLY_TEXT}[option]
+
+    async def go() -> tuple[Any, ...]:
+        await _map(w, w.app, {"clerk": [ANA]})
+        task = await _own(w, w.app, "task", {"job": {"id": w.job}, "text": "t"})
+        late = await _asked(w, "task_update", {"id": task, "data": {"text": "x"}})
+        _admin(w, f"UPDATE studio_objects SET {column} WHERE name = 'task' "
+                  "AND package_id = CAST(:p AS uuid)", p=w.app)
+        cards = _cards(w)
+        no = [await _ask(w, "task_update", {"id": task, "data": {"text": "x"}}),
+              await _ask(w, "task_delete", {"id": task}),
+              await _ask(w, "job_update", {"id": w.job, "data": {
+                  "tasks": [{"id": task, "data": {"text": "x"}}]}})]
+        no.append(await _spend(w, "task_update", late))
+        assert _cards(w) == cards
+        new = await _ask(w, "task_create", {"data": {"job": {"id": w.job}, "text": "n"}})
+        await _map(w, w.app, {"lead": [ANA]})
+        return no, new, await _ask(w, "task_delete", {"id": task}), await _state(
+            w, late), _record_data(w, task)
+
+    no, new, reads, state, data = _run(w, go)
+    assert [(s, d["code"]) for s, d in no] == [(422, "access_denied")] * 4, no
+    assert {d["message"] for _, d in no} == {text_} and "post_task" not in str(no)
+    assert (new[0] == 202) if option == "append_only" else (new[1]["message"] == text_), new
+    assert _codes([reads]) == [(403, "read_only")]
+    assert state == "refused" and data["text"] == "t"
+
+
 def _bossed(doc: dict[str, Any]) -> None:
     """A helper writes each task, and it writes a job only as its boss."""
     job = doc["objects"][2]

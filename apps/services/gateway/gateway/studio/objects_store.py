@@ -7785,8 +7785,11 @@ def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
     if mark is not None:
         if link is not None:
             _check_line_of(held, link[0], link[1], before)
-        mark.after = {**mark.after, **data} if mark.after is not None else data
+        prior = mark.after or {}
+        mark.after = {**prior, **data}
         named = set(data) | set(step.lines)
+        # As `_check_write`: the keys that each role of this record hides, before and after.
+        hides = scope.unwritable(prior) | scope.unwritable(mark.after)
     else:
         named = _sent(held, drop_blank_texts(held.fields, data)) | set(step.lines)
         if link is not None:
@@ -7799,8 +7802,9 @@ def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
                 step.object_id, index, None, data)
         if scope.write_problem(None, data) is not None:
             raise denied
+        hides = scope.unwritable(data)
         batch.made[index] = f"new:{index}"
-    if named & held.blocked:
+    if named & (hides | held.blocked):
         raise denied
 
 
@@ -7818,17 +7822,19 @@ async def check_write_access(db: Any, *, package_id: str, writes: Sequence[Write
       record of a create
     * each named key that no write of the viewer sets (``Scope.closed_keys``), and
       each one that a rule over unread data blocks (``blocked_keys``)
+    * each named key that each role which writes THIS record hides (``Scope.unwritable``)
     * the parent record of each line, the old one and the new one
+    * the two options of an object: a change of an append-only one, and each write of
+      one that a logic module writes (:func:`option_refusal`)
 
-    Each refusal is :class:`AccessDenied`. A record that the viewer cannot read is
+    Each refusal is :class:`AccessDenied`, or its subclass for an option. A record that the viewer cannot read is
     :class:`RecordNotFound`, and a changed access is ``AccessChanged``.
 
     ⚠️ It is no dry run. It runs no formula, no ``unique``, no ``range`` and no
     roll-up, and it compares no sent value with a stored value. So an ask tells a
     chat nothing about a value that it cannot read. The write finds each other
     refusal: a type, a rule, a write that moves the record out of the rights of the
-    viewer, a parent that only a roll-up names, an append-only object, and an
-    object that a logic module writes."""
+    viewer, and a parent that only a roll-up names."""
     seen = _check_viewer(viewer)
     pid = _uuid(package_id, "package_id")
     steps = _clean_writes(writes)
@@ -7850,6 +7856,13 @@ async def check_write_access(db: Any, *, package_id: str, writes: Sequence[Write
         held = batch.objects[oid] = _held_for_access(batch, by_id[oid], sources)
         if oid in stepped and (held.scope is None or not held.scope.writes):
             raise AccessDenied(_BLOCKED.format(name=held.name))
+    for step in steps:
+        # OPM-1a: after the scope of each object, as `_lock_objects` does. A module
+        # writes each record of its object, and an append-only object takes a create.
+        row = by_id[step.object_id]
+        refused = option_refusal(row)
+        if refused is not None and (row.writer is not None or step.op != "create"):
+            raise refused
     _block_children(batch)
     await _find_lines(db, batch)
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
