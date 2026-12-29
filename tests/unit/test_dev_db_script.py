@@ -275,6 +275,18 @@ class TestNoVolumeStaysBehind:
         want = f"--mount type=volume,dst=/var/lib/postgresql/data,volume-label={_USER_LABEL} "
         assert len(runs) == 2 and all(want in c and "--tmpfs" not in c for c in runs), runs
 
+    def test_a_user_with_no_name_gives_its_number_once(self, tmp_path):
+        """GNU `id -un` prints the number AND exits 1 for such a user."""
+        fake = tmp_path / "repo" / "bin" / "id"
+        fake.parent.mkdir(parents=True)
+        fake.write_text('#!/bin/sh\necho 54321\n[ "$1" = -u ]\n', encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+        proc, calls, _ = _run(tmp_path, "--export", METORITE_SCRATCH_TMPFS="0")
+        assert proc.returncode == 0, proc.stderr
+        text = "\n".join(calls)
+        assert text.count("--label metorite.user=54321 --mount") == 2, text
+        assert text.count("volume-label=metorite.user=54321 ") == 2, text
+
     def test_a_set_in_memory_makes_no_volume(self, tmp_path):
         _, calls, _ = _run(tmp_path, "--export")
         runs = [c for c in calls if c.startswith("run ")]
@@ -295,6 +307,13 @@ def test_each_new_container_names_its_user(name):
     text = (SCRIPT.parent / name).read_text(encoding="utf-8").replace("\\\n", " ")
     runs = [ln for ln in text.splitlines() if re.search(r"\b(docker|dk) run -d\b", ln)]
     assert runs and all('--label "metorite.user=' in ln for ln in runs), runs
+
+
+@pytest.mark.parametrize("name,count", [("dev_db.sh", 1), ("_stuc8a_db.sh", 1), ("dev_up.sh", 2)])
+def test_each_script_reads_the_user_name_the_safe_way(name, count):
+    text = (SCRIPT.parent / name).read_text(encoding="utf-8")
+    assert text.count("id -un") == count
+    assert text.count('owner="$(id -un 2>/dev/null)" || owner="$(id -u)"') == count
 
 
 @pytest.mark.parametrize("name,count", [("dev_db.sh", 1), ("_stuc8a_db.sh", 1), ("dev_up.sh", 2)])
