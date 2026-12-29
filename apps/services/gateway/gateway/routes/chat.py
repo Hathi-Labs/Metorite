@@ -189,6 +189,7 @@ _IS_BRIEF_SQL = (
 #: ``proactive_reach.md`` §19.1): ``item-`` and 32 hex digits
 #: (``shell.item_chat.item_message_id``).
 ITEM_ID_PREFIX = "item-"
+_ITEM_ID = re.compile(r"item-[0-9a-f]{32}")
 
 #: Whether a chat is the chat of a My Day item. The rules of ``_IS_BRIEF_SQL``
 #: hold here too: a sealed agent row that only the server writes, a bounded
@@ -1798,8 +1799,9 @@ def _upsert_messages(
             # run's final reply is then not saved, and only the log says so.
             # That is accepted: no client of ours sends a ``brief-`` id.
             # NDG-3: the same holds for the first row of an item chat.
-            if author_from_run and m.id.startswith((BRIEF_ID_PREFIX, ITEM_ID_PREFIX)):
-                _log.warning("chat.brief_id_fold_refused", session_id=session_id[:12])
+            if author_from_run and (
+                    m.id.startswith(BRIEF_ID_PREFIX) or _ITEM_ID.fullmatch(m.id)):
+                _log.warning("chat.server_id_fold_refused", session_id=session_id[:12])
                 declined.append(m.id)
                 continue
             kind, author = _attribute(m, actor_email, agent_name)

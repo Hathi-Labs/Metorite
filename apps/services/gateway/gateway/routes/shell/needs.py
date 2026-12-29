@@ -1534,7 +1534,9 @@ async def _studio_timers(user: UserContext) -> Found:
     org = getattr(user, "organization_id", None)
     if not studio_flags.timer_bell_allowed(org):
         raise SourceAbsent("STUDIO_TIMER_BELL_ORGS or STUDIO_ORGS does not hold the org")
-    found = await timer_bell.bell_rows(user, limit=per_app())
+    # Never the wide cap: the read refuses more than 100 rows, and this source
+    # gives no card, so the lookup of an item needs no more of it.
+    found = await timer_bell.bell_rows(user, limit=PER_APP)
     items = [
         _item(id=f"studio-timer:{row.package_id}:{row.object_name}:{row.rule}:{row.record_id}",
               app="studio", kind="timer_soon", title=row.title, detail="Its timer ends soon",

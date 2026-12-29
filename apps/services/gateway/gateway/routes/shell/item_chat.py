@@ -25,7 +25,9 @@ The route, in order:
    stored summary, and the link moves. No model runs, so a chat with no stored
    summary gives none. A chat that is held for outside text gives none either.
 6. **Code writes the first row.** Each word that came from outside sits in
-   «marks» (``reminders.context.data``), so the model reads it as data.
+   «marks» (``reminders.context.data``). The title of an email or a CRM card
+   can hold the words of a stranger, so that chat is held BEFORE the row is
+   written, as a chat that read an email is (``egress.mark_untrusted_answer``).
 
 **A closed item.** The chat gets one line that says who closed it. Only the
 app's own Handled read proves a close (``Provider.handled``). A card that is
@@ -67,6 +69,9 @@ BATCH_PREFIXES = ("calendar:", "crm:digest:", "crm:questions:", "crm:waiting:",
                   "machines:idle:", "org:usage:", "questions:")
 REMINDER_PREFIX = "reminders:"
 CHAT_PREFIX = "chat:"
+
+#: The apps whose cards can hold words of a person outside the company.
+OUTSIDE_APPS = frozenset({"crm", "email"})
 
 #: How far back a close is looked up. A push that is older opens nothing.
 CLOSED_WITHIN = timedelta(days=7)
@@ -281,6 +286,28 @@ def _post(org: str, member: str, chat: str, message_id: str, lead: str) -> bool:
     ) or _sealed(org, chat, message_id)
 
 
+async def _hold(card: dict[str, Any], chat: str) -> None:
+    """Hold the chat of a card with words from outside. It raises when the mark
+    did not land, so no such text enters a chat that is not held."""
+    from acb_skills import egress
+
+    if card["app"] in OUTSIDE_APPS and not await egress.mark_untrusted_answer(
+            {"session_id": chat}):
+        raise RuntimeError("the chat could not be held")
+
+
+async def _own_chat(user: UserContext, chat: str) -> bool:
+    """Whether the member may still write in a chat that asked a question. An
+    id with no row reads as the caller's own, so it does not count."""
+    from gateway.rooms import resolve_room_access
+
+    room = await asyncio.to_thread(resolve_room_access, chat, str(user.email),
+                                   organization_id=user.organization_id)
+    if room.resolve_failed:
+        raise RuntimeError("the room of the chat could not be read")
+    return bool(room.can_send) and not room.unknown_session
+
+
 async def _closed(user: UserContext, signal_id: str, now: datetime) -> needs.Closed | None:
     """The app's own record that the item closed, or None for no proof."""
     provider = needs.REGISTRY.get(signal_id.partition(":")[0])
@@ -351,13 +378,15 @@ async def open_item_chat(
 
 async def _open_item(user: UserContext, org: str, member: str,
                      signal_id: str) -> dict[str, Any]:
+    if signal_id.startswith(CHAT_PREFIX):
+        # The item is a question in this chat. It opens after the answer too.
+        chat = signal_id[len(CHAT_PREFIX):]
+        if not await _own_chat(user, chat):
+            raise HTTPException(status_code=404, detail=GONE)
+        return _answer(chat, feed._chat_href(chat))
     now = needs._now()
     found = await feed.read_item(user, signal_id, now)
     card = found.card
-    if card is not None and signal_id.startswith(CHAT_PREFIX):
-        # The chat provider checked that the member may send in it.
-        chat = signal_id[len(CHAT_PREFIX):]
-        return _answer(chat, feed._chat_href(chat))
     old = await asyncio.to_thread(_linked, org, member, signal_id)
     if card is None:
         answer = await _open_closed(user, org, signal_id, now, old)
@@ -375,8 +404,9 @@ async def _open_item(user: UserContext, org: str, member: str,
     if opened.noticed:
         await cache.bump_member(user.organization_id, member)
     # A chat that the member shared keeps its rows: no private line goes in.
-    if (opened.created or old is None or old.solo) and not await asyncio.to_thread(
-            _post, org, member, opened.chat,
-            item_message_id(signal_id), first_message(card, carry)):
-        raise HTTPException(status_code=503, detail=TRY_AGAIN)
+    if opened.created or old is None or old.solo:
+        await _hold(card, opened.chat)
+        if not await asyncio.to_thread(_post, org, member, opened.chat,
+                                       item_message_id(signal_id), first_message(card, carry)):
+            raise HTTPException(status_code=503, detail=TRY_AGAIN)
     return _answer(opened.chat, feed._chat_href(opened.chat), created=opened.created)

@@ -2380,8 +2380,8 @@ async def read_item(user: UserContext, signal_id: str, now: datetime) -> ItemRea
     It runs the providers of the feed, so a grant that the member lost gives
     no card. It joins no state: a card that the member snoozed or dismissed
     is still open in its app, and a tap on its push opens it. A source stops at
-    ``PER_APP`` rows, so when one was cut, a second read uses the wide cap
-    (``needs.item_lookup``)."""
+    ``PER_APP`` rows, and not each one says that it was cut, so a read that
+    finds no card runs again with the wide cap (``needs.item_lookup``)."""
 
     async def once() -> ItemRead:
         got = await _gather(user, slots=FEED_CONCURRENCY)
@@ -2396,7 +2396,7 @@ async def read_item(user: UserContext, signal_id: str, now: datetime) -> ItemRea
                         bool(got.capped) or full)
 
     first = await once()
-    if first.card is not None or not first.capped:
+    if first.card is not None:
         return first
     with needs.item_lookup():
         return await once()

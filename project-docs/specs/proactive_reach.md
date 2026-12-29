@@ -1039,7 +1039,8 @@ chat are two doors to it. One store holds the state: the My Day feed and
   chat. A chat that is held for outside text gives no summary.
 - **Code writes the first message** from the finding, as a reminder does
   (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
-  from outside as data.
+  from outside as data. The chat of an email or a CRM card starts held, because
+  its title can hold the words of a stranger (`one_assistant_context.md` §9).
 - **The server reads the item again as the member** on each open. A lost grant
   opens nothing.
 - **An act closes the item on each surface.** An act in the chat uses the same

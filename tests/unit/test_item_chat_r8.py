@@ -17,6 +17,8 @@ Mutations, each red here (commit first, restore with git after):
   ``test_a_lost_grant_opens_nothing``;
 * in ``_SWEEP_SQL`` drop ``chat_session_id IS NULL``:
   ``test_the_sweep_keeps_a_row_while_its_chat_lives``;
+* in ``needs._studio_timers`` pass ``per_app()``:
+  ``test_the_wide_read_makes_no_source_fail``;
 * in ``feed.read_item`` drop the second read:
   ``test_an_item_past_the_row_cap_of_its_source_still_opens``;
 * in ``item_chat._linked`` drop the archived test:
@@ -351,14 +353,78 @@ async def test_the_list_marks_the_chat_and_a_client_cannot_forge_the_mark(ns):
     assert "isItemChat" not in listed[plain]
 
 
-async def test_a_question_opens_its_own_chat(ns, monkeypatch):
+async def test_a_question_opens_its_own_chat_and_only_for_its_member(ns):
+    mine = str(uuid.uuid4())
+    chat._ensure_session(mine, ns.a, organization_id=ns.p.org_a)
+    before = _counts(ns)
+    got = (await _call(ns, _user(ns.a, ns.p.org_a), f"chat:{mine}")).json()
+    assert (got["session_id"], got["created"]) == (mine, False)
+    for who, sid in ((_user("other@ndg3.test", ns.p.org_a), mine),
+                     (_user(ns.b, ns.p.org_b), mine), (_user(ns.a, ns.p.org_b), mine),
+                     (_user(ns.a, ns.p.org_a), str(uuid.uuid4()))):  # no such chat
+        assert (await _call(ns, who, f"chat:{sid}")).status_code == 404
+    assert _counts(ns) == before
+
+
+@pytest.mark.parametrize("landed", [True, False])
+async def test_a_chat_with_words_from_outside_is_held_first(ns, monkeypatch, landed):
+    from acb_skills import egress
+
+    held = []
+
     async def found(user, signal_id, now):
-        return feed.ItemRead({"signal_id": signal_id, "kind": "agent_asks", "facts": {}}, False)
+        return feed.ItemRead({"signal_id": signal_id, "app": "email", "kind": "needs_reply",
+                              "title": "Send me the list", "why": "", "facts": {}}, False)
+
+    async def mark(ctx=None, **kw):
+        rows = _q(ns, "SELECT 1 FROM chat_message WHERE session_id = :s", s=ctx["session_id"])
+        held.append((ctx["session_id"], len(rows)))
+        return landed
 
     monkeypatch.setattr(feed, "read_item", found)
-    got = (await _call(ns, _user(ns.a, ns.p.org_a), "chat:s-1")).json()
-    assert (got["session_id"], got["created"]) == ("s-1", False)
-    assert _chats(ns, ns.a) == 0 and _row(ns, signal_id="chat:s-1") is None
+    monkeypatch.setattr(egress, "mark_untrusted_answer", mark)
+    got = await _call(ns, _user(ns.a, ns.p.org_a), "email:acc:thread")
+    assert got.status_code == (200 if landed else 503), got.text
+    assert len(held) == 1 and held[0][1] == 0, "the mark comes before the row"
+    rows = _q(ns, "SELECT 1 FROM chat_message WHERE session_id = :s", s=held[0][0])
+    assert len(rows) == (1 if landed else 0)
+
+
+async def test_many_notes_on_one_task_do_not_hide_an_older_item(ns):
+    """15 notes on 14 tasks fold to 14 cards, so no source looks full."""
+    me = _user(ns.a, ns.p.org_a)
+    _q(ns, "UPDATE pm_tasks SET due_at = NULL WHERE id = CAST(:t AS uuid)", t=ns.task)
+
+    def note(c, task, minutes):
+        c.execute(text(
+            "INSERT INTO pm_notifications (recipient, kind, task_id, actor, organization_id, "
+            "created_at) VALUES (:r, 'assigned', CAST(:t AS uuid), 'x@ndg3.test', "
+            "CAST(:o AS uuid), :at)"),
+            {"r": ns.a, "t": task, "o": ns.p.org_a, "at": NOW - timedelta(minutes=minutes)})
+
+    with ns.p.admin_engine.begin() as c:
+        lane = str(c.execute(text("SELECT status_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                             {"t": ns.task}).scalar_one())
+        note(c, ns.task, 600)
+        for n in range(14):
+            task = _task(c, org=ns.p.org_a, project=ns.project, lane=lane, title=f"N {n}",
+                         due=None, assignee=ns.a, number=200 + n)
+            for m in range(2 if n == 0 else 1):
+                note(c, task, n + m + 1)
+    assert await _opened(ns, me)
+
+
+async def test_the_wide_read_makes_no_source_fail(ns, monkeypatch):
+    """A source with a ceiling of its own must not refuse the wide cap."""
+    from gateway.routes.studio import flags as studio_flags
+
+    monkeypatch.setattr(studio_flags, "timer_bell_allowed", lambda org: True)
+    me = _user(ns.a, ns.p.org_a, [*FEATURES, "feature:studio", "feature:crm", "feature:email"])
+    async with _as_member(ns.p, ns.p.org_a):
+        with needs.item_lookup():
+            got = await feed._gather(me, slots=feed.FEED_CONCURRENCY)
+    assert got.sources["studio_timers"] == "ok", got.sources
+    assert [k for k, v in got.sources.items() if v == "failed"] == []
 
 
 async def test_the_flag_off_says_nothing(ns, monkeypatch):
