@@ -154,6 +154,8 @@ async def _page(db: Any, chat_id: str, team: str | None) -> dict[str, Any]:
 
 
 async def _read(chat_id: str, team: str | None) -> dict[str, Any]:
+    if "\x00" in (team or ""):
+        raise _no_team()  # Postgres refuses it in a text
     async with tenant_session() as db:
         return await _page(db, chat_id, (team or "").strip().lower() or None)
 
