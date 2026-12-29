@@ -6362,6 +6362,20 @@ function ProjectsWorkspace() {
   // its node and closes the card, as `projects.open_project` selects one. A
   // node the Center filter hides cannot be selected, so that path is text.
   const openWhere = (task: TaskRow): TaskWhere => {
+    // WS-64 MW-2 — the personal root holds a task with no project (D53.3).
+    if (task.project_id === personalHeadRootId) {
+      return {
+        path: [],
+        none: {
+          label: "No project",
+          moveLabel: "Move to a project",
+          onMove: () => {
+            setMoveTasksError(null);
+            setMovingTasks([task.id]);
+          },
+        },
+      };
+    }
     const shown = taskWhere(visibleRoots, task.project_id);
     if (!shown.length) return { path: taskWhere(allRoots, task.project_id) };
     return {
