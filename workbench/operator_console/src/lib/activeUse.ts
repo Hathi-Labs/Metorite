@@ -28,23 +28,30 @@ export type ActiveUse = {
   /** The windows of 1, 7 and 30 days, in this order. Each ends today, for each
    *  period. `before` is the window before it, or null when a day of one of
    *  the two windows has no report. `unmeasured` is the days of the window from
-   *  `since` to today with no report, also today before its first one. */
-  active: { days: number; people: Known; before: Known; unmeasured: Known }[];
+   *  `since` to today with no report, also today before its first one.
+   *  `atLeast`: a deleted person can be missing, so say "At least 12 people". */
+  active: { days: number; people: Known; before: Known; unmeasured: Known; atLeast: boolean }[];
   /** Each day of the period from `since`. 0 is a day with nobody, and null is a day
    *  with no report. 🔴 Never draw null as 0. */
   days: { day: string; people: Known }[];
   /** All minutes of the period. An estimate, so say "about". */
   minutes: Known;
   /** The most minutes first. `share` is 0 to 1, or null with no minutes. */
-  modules: { module: string; people: Known; minutes: number; visits: number; share: number | null }[];
+  modules: { module: string; people: Known; minutes: number; visits: number; share: number | null; atLeast: boolean }[];
   /** The most first. */
-  acts: { act: string; people: Known; count: number }[];
+  acts: { act: string; people: Known; count: number; atLeast: boolean }[];
 };
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
 const isKnown = (v: unknown): v is Known => v === null || isCount(v);
 const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const isShare = (v: unknown): boolean => v === null || (typeof v === "number" && v >= 0 && v <= 1);
+
+/** The Console says `at_least`. An older Console does not, and that reads as false. */
+function withAtLeast<T extends object>(entry: T): T & { atLeast: boolean } {
+  const { at_least, ...rest } = entry as T & { at_least?: unknown };
+  return { ...(rest as T), atLeast: at_least === true };
+}
 
 /** The answer, or null when it is not one. A missing count is never a zero. */
 export function readActiveUse(body: unknown): ActiveUse | null {
@@ -60,7 +67,10 @@ export function readActiveUse(body: unknown): ActiveUse | null {
   if (!modules.every((m) => typeof m?.module === "string" && isKnown(m.people) && isCount(m.minutes)
     && isCount(m.visits) && isShare(m.share))) return null;
   if (!acts.every((a) => typeof a?.act === "string" && isKnown(a.people) && isCount(a.count))) return null;
-  return b as ActiveUse;
+  return {
+    ...(b as ActiveUse),
+    active: active.map(withAtLeast), modules: modules.map(withAtLeast), acts: acts.map(withAtLeast),
+  };
 }
 
 /** False: no report ever came. The page then shows the AI cards, and one line. */

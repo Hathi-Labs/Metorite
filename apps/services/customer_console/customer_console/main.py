@@ -17103,6 +17103,8 @@ class ActivePeople(BaseModel):
     #: The days of this window from ``since`` to today with no report. None: no
     #: day is measured.
     unmeasured: int | None
+    #: A deleted person can be missing in ``people``. It never says who or how many.
+    at_least: bool
 
 
 class ActiveDay(BaseModel):
@@ -17121,6 +17123,7 @@ class ActiveModule(BaseModel):
     visits: int
     #: The part of all minutes, 0 to 1. None when there are no minutes.
     share: float | None
+    at_least: bool
 
 
 class ActiveAct(BaseModel):
@@ -17128,6 +17131,7 @@ class ActiveAct(BaseModel):
     act: str
     people: int | None
     count: int
+    at_least: bool
 
 
 class ActiveUseView(BaseModel):

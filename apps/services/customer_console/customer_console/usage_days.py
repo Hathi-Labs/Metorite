@@ -625,18 +625,40 @@ def sweep_orphans(conn: Connection) -> int:
 
 #: The people of a module or an act over the period. ⚠️ A person whom somebody
 #: forgot is in the totals only. So the count is never under the busiest day.
+#: ``at_least``: on some day the total has more people than the named rows, our staff
+#: included. A forget did that, so the count over the period can be too low.
+#: ⚠️ A person has one row of a key and day, so ``named`` counts the rows. Only a key of
+#: ``APP_ID_KEYS`` has more, one for each app (a CHECK of 051). A distinct count of each
+#: key took 4 s more for 90 days of 500 people.
+#: ⚠️ ``MATERIALIZED``: on a new table with no statistics, Postgres read the named rows
+#: again for each day and key, and the read did not end in 8 minutes.
 _KEYS_SQL = f"""
+WITH named AS MATERIALIZED (
+    SELECT u.day, u.kind, u.key, count(*) AS people FROM usage_person_day u
+    WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
+      AND u.key <> ALL(:app_keys)
+    GROUP BY u.day, u.kind, u.key
+    UNION ALL
+    SELECT u.day, u.kind, u.key, count(DISTINCT u.user_identity_id) FROM usage_person_day u
+    WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
+      AND u.key = ANY(:app_keys)
+    GROUP BY u.day, u.kind, u.key
+)
 SELECT t.kind, t.key, t.count, t.minutes,
-       CASE WHEN CAST(:first AS date) >= CAST(:today AS date) - interval '{NAMED_LIFE}'
-            THEN GREATEST(t.busiest, COALESCE(p.people, 0)) END AS people
-FROM (SELECT kind, key, max(people) AS busiest, sum(count) AS count, sum(minutes) AS minutes
-      FROM usage_company_day
-      WHERE organization_id = :org AND day BETWEEN :first AND :last GROUP BY kind, key) t
+       CASE WHEN r.known THEN GREATEST(t.busiest, COALESCE(p.people, 0)) END AS people,
+       r.known AND t.at_least AS at_least
+FROM (SELECT d.kind, d.key, max(d.people) AS busiest, sum(d.count) AS count,
+             sum(d.minutes) AS minutes, bool_or(d.people > COALESCE(n.people, 0)) AS at_least
+      FROM usage_company_day d
+      LEFT JOIN named n USING (day, kind, key)
+      WHERE d.organization_id = :org AND d.day BETWEEN :first AND :last
+      GROUP BY d.kind, d.key) t
 LEFT JOIN (SELECT u.kind, u.key, count(DISTINCT u.user_identity_id) AS people
            FROM usage_person_day u
            WHERE u.organization_id = :org AND u.day BETWEEN :first AND :last
              AND u.user_identity_id <> ALL({_STAFF_IDS})
            GROUP BY u.kind, u.key) p USING (kind, key)
+CROSS JOIN (SELECT CAST(:first AS date) >= CAST(:today AS date) - interval '{NAMED_LIFE}' AS known) r
 """
 
 
@@ -654,6 +676,9 @@ def active_use(
 
     ⚠️ The window before is there only when each day of both windows is measured. If
     not, the page would show a growth or a fall that did not happen.
+
+    ``at_least`` is true when a forget can make ``people`` too low. A whole window is
+    exact, because its stored count keeps the person.
 
     The figures of 1, 7 and 30 days always end today. The lists hold *first* to
     *last*. *begins* is the clean start of a customer (task 7048).
@@ -673,7 +698,7 @@ def active_use(
     out: dict[str, Any] = {
         "tracking": {None: "never", True: "on", False: "stopped"}[report.on_time],
         "since": report.first, "last_day": report.last, "unmeasured": None, "minutes": None,
-        "active": [{"days": n, "people": None, "before": None, "unmeasured": None}
+        "active": [{"days": n, "people": None, "before": None, "unmeasured": None, "at_least": False}
                    for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": [],
     }
@@ -699,6 +724,8 @@ def active_use(
         return {now - timedelta(days=i) for i in range(n)}
 
     shorter = 0
+    # Each window that the start date cuts has the same days: from it to today.
+    since_start: tuple[int, bool] | None = None
     for figure in out["active"]:
         n = figure["days"]
         # Today counts here until its first report.
@@ -706,10 +733,13 @@ def active_use(
         if not window(n) & measured:
             continue
         cut = begins is not None and begins > now - timedelta(days=n - 1)
-        figure["people"] = (
+        if cut:
+            since_start = since_start or _people_since(conn, org_id=org_id, first=begins, last=now)
             # A longer window holds the shorter one, also after a forget.
-            max(shorter, _people_since(conn, org_id=org_id, first=begins, last=now)) if cut
-            else people(now, n))
+            figure["people"] = max(shorter, since_start[0])
+            figure["at_least"] = since_start[1]
+        else:
+            figure["people"] = people(now, n)
         shorter = figure["people"]
         if window(2 * n) <= measured:
             figure["before"] = people(now - timedelta(days=n), n)
@@ -720,30 +750,47 @@ def active_use(
     if out["unmeasured"] == len(period):
         return out
     keys = conn.execute(
-        text(_KEYS_SQL), {"org": org_id, "first": first, "last": last, "today": now}).all()
+        text(_KEYS_SQL), {"org": org_id, "first": first, "last": last, "today": now,
+                          "app_keys": sorted(usage_keys.APP_ID_KEYS)}).all()
     total = out["minutes"] = sum(int(k.minutes) for k in keys)
     for k in sorted(keys, key=lambda k: (-k.minutes, -k.count, k.key)):
         if k.kind == "module":
             out["modules"].append({
                 "module": k.key, "people": k.people, "minutes": int(k.minutes), "visits": int(k.count),
-                "share": round(int(k.minutes) / total, 4) if total else None})
+                "share": round(int(k.minutes) / total, 4) if total else None,
+                "at_least": k.at_least})
         else:
-            out["acts"].append({"act": k.key, "people": k.people, "count": int(k.count)})
+            out["acts"].append({"act": k.key, "people": k.people, "count": int(k.count),
+                                "at_least": k.at_least})
     return out
 
 
-def _people_since(conn: Connection, *, org_id: str, first: date | None, last: date) -> int:
-    """The different people from the named rows. For a window that a clean start
-    cuts, because the stored counts are of whole windows.
+def _people_since(
+    conn: Connection, *, org_id: str, first: date | None, last: date
+) -> tuple[int, bool]:
+    """The different people from the named rows, and if a forget can make that too low.
+    For a window that a clean start cuts, because the stored counts are of whole windows.
 
     ⚠️ A person whom somebody forgot is in the stored counts only. So the figure is
-    never under the busiest day, the same rule as :data:`_KEYS_SQL`.
+    never under the busiest day, and a day with more stored people than named ones says
+    that somebody is missing. The same rules as :data:`_KEYS_SQL`.
     """
-    return conn.execute(
+    row = conn.execute(
         text(
-            "SELECT GREATEST((SELECT count(DISTINCT user_identity_id) FROM usage_person_day "
-            "WHERE organization_id = :org AND day BETWEEN :first AND :last "
-            f"AND user_identity_id <> ALL({_STAFF_IDS})), "
-            "(SELECT COALESCE(max(active_1), 0) FROM usage_company_active "
-            "WHERE organization_id = :org AND day BETWEEN :first AND :last))"
-        ), {"org": org_id, "first": first, "last": last}).scalar_one()
+            f"""
+            WITH named AS MATERIALIZED (
+                SELECT day, user_identity_id AS id FROM usage_person_day
+                WHERE organization_id = :org AND day BETWEEN :first AND :last
+                GROUP BY day, user_identity_id
+            ), per_day AS MATERIALIZED (
+                SELECT day, count(*) AS people FROM named GROUP BY day
+            )
+            SELECT GREATEST((SELECT count(DISTINCT id) FROM named WHERE id <> ALL({_STAFF_IDS})),
+                            COALESCE(max(a.active_1), 0)) AS people,
+                   COALESCE(bool_or(a.active_1 > COALESCE(n.people, 0)), false) AS at_least
+            FROM usage_company_active a
+            LEFT JOIN per_day n USING (day)
+            WHERE a.organization_id = :org AND a.day BETWEEN :first AND :last
+            """  # the fragment is a literal
+        ), {"org": org_id, "first": first, "last": last}).one()
+    return row.people, row.at_least
