@@ -21,6 +21,8 @@ FILES = ("maint", "idle_work", "stalled")
 @pytest.fixture
 def st(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):  # a git hook sets them, and then `cwd` does not count
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.syspath_prepend(str(BOX.parent))
     monkeypatch.syspath_prepend(str(BOX))
     for name in FILES:
