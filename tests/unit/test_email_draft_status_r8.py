@@ -135,16 +135,17 @@ async def test_only_a_new_mail_selects_a_thread_with_a_draft(db) -> None:
         assert await _selected(box) == {names_mail, names_draft, undated, sent}
 
 
+@pytest.mark.parametrize("folder", ["archive", "trash"])
 @pytest.mark.parametrize("leftover", [True, False])
-async def test_an_archived_thread_still_becomes_fyi(db, leftover) -> None:
-    """A mail came and was archived before the backfill read it. A leftover
-    draft changes nothing."""
+async def test_an_archived_thread_still_becomes_fyi(db, leftover, folder) -> None:
+    """A mail came and was archived or trashed before the backfill read it. A
+    leftover draft changes nothing, and a trashed mail is no draft."""
     from gateway.routes.email.automation import replyzero
 
     box = _account(db.admin_engine, org=db.org_b, owner=ME)
     thread = f"t-{uuid.uuid4().hex[:8]}"
-    first = _mail(db, box, thread, days_ago=3, folder="archive")
-    last = _mail(db, box, thread, days_ago=2, folder="archive")
+    first = _mail(db, box, thread, days_ago=3, folder=folder)
+    last = _mail(db, box, thread, days_ago=2, folder=folder)
     _status_row(db, box, thread, "NEEDS_REPLY", first, reason="Asks", days_ago=3)
     async with _as_member(db, db.org_b):
         if leftover:

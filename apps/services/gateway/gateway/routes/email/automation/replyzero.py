@@ -102,7 +102,8 @@ def _draft_sql(alias: str) -> str:
     A discard on Outlook and IMAP moves the row to the trash, and it keeps that
     time. ``draft_kind`` is set on each draft that Metorite writes, so such a
     row still counts as a draft. A draft that the member wrote and discarded in
-    the mail app has no ``draft_kind``, and it reads as a trashed mail."""
+    the mail app has no ``draft_kind``, and it reads as a trashed mail. So does
+    a trashed copy that the sync stores as a new row."""
     folder = f"LOWER(COALESCE({alias}.folder, ''))"
     return (f"({folder} = 'drafts' OR ({folder} = 'trash' "
             f"AND {alias}.draft_kind IS NOT NULL))")
@@ -3103,7 +3104,7 @@ _NEEDS_STATUS_SQL = f"""(s.thread_id IS NULL
            AND NOT (COALESCE(s.last_message_at >= l.received_at, false)
                     AND EXISTS (SELECT 1 FROM email_messages d
                                  WHERE d.id = s.last_message_id
-                                   AND d.account_id = s.account_id
+                                   AND d.account_id = :aid
                                    AND {_draft_sql("d")})))
        OR (COALESCE(s.reason, '') LIKE '%· auto'
            AND (s.classified_at IS NULL
