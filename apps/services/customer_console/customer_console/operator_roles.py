@@ -103,7 +103,7 @@ LIST = "list"
 TOTAL = "total"
 #: It changes or uses a thing that each customer shares. 403.
 GLOBAL = "global"
-#: The own session and the own window of the caller. It lets the person in.
+#: The own session, window and passkeys of the caller. It lets the person in.
 SELF = "self"
 #: It holds no word and no number of a customer. It lets the person in, so the
 #: row says why.
@@ -391,6 +391,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # who somehow held one must be able to see and drop it.
     ("GET", "/operators/elevate"): _R(VIEWER, SELF),
     ("DELETE", "/operators/elevate"): _R(VIEWER, SELF),
+    # OPC-PK-2a-ii, dark behind `OPERATOR_PASSKEY_SIGNIN`. Each person has the own
+    # passkeys, and a reset is a staff write on another person.
+    ("GET", "/operators/me/passkeys"): _R(VIEWER, SELF),
+    ("DELETE", "/operators/me/passkeys/{passkey_id}"): _R(VIEWER, SELF),
+    ("POST", "/operators/{operator_id}/passkeys/reset"): _R(ADMIN, GLOBAL),
     # OPC-ID-9b. ADMIN for the reason above. `patch_operator_scope` then lets only
     # a super admin in, and `patch_operator_named_usage` never the shared key.
     ("PATCH", "/operators/{operator_id}/scope"): _R(ADMIN, GLOBAL),
