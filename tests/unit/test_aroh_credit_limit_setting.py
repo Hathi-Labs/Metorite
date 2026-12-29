@@ -51,7 +51,7 @@ def test_the_box_refuses_a_limit_with_nobody_to_ask(limit: str, contact: str, wa
 def test_uvicorn_reads_the_stop_limit_from_the_env() -> None:
     from uvicorn.main import main
 
-    assert _env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"] == "20"
+    assert _env_of(TEMPLATE)["UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"] == "80"
     assert main.context_settings["auto_envvar_prefix"] == "UVICORN"
     assert "timeout_graceful_shutdown" in {p.name for p in main.params}
 
