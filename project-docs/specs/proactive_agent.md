@@ -636,10 +636,10 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 **One section, two places (D283, 2026-12-29).** The owner agreed in chat that each app shows its own section of the map. This text calls a section a stretch, as above.
 
-1. **The app shows its own stretch, with detail.** The Sales stretch shows inside the CRM, as the view "Flow". Production shows inside the production app, and After-sales inside the support app, when those apps exist.
+1. **The app shows its own stretch, with detail.** The Sales stretch shows inside the CRM, as the view "Sales map". Production shows inside the production app, and After-sales inside the support app, when those apps exist.
 2. **The Company map shows all stretches and their joins.** The joins are its own value: an order won that waits for a part, or a fault that delays a payment.
 3. **One definition and one component.** Both places call the same read and draw the same component. A second read or a second drawing of a stretch is a defect.
-4. **The same access rule in both places.** The rule of the app decides who reads its stretch. The Company map never widens it.
+4. **The same access rule in both places.** The rule of the app decides who reads its stretch. The Company map never widens it. Option (a) and MAP-6 stand.
 5. **A tap goes to the detail.** A stage on the Company map opens that stretch in its app, with the same filter.
 6. **A stretch lives in an app and never in a Center (D49).**
 7. **A new app is designed with its stretch.** Its spec names the stages, the measure and the leaks. An app with no flow of work says "no stretch".
@@ -662,7 +662,7 @@ One drawing never mixes two measures. Where two stretches meet on the Company ma
 4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
 5. The map opens at a stage, a stretch or a record, and never at the whole company. The panel "Where to look first" ranks only the leaks of the stretch on screen.
 6. The map adds no store. It reads the books, the CRM and the company model.
-7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
+7. The pane shipped as `preview`. It joined the live nav on 2026-12-12, after the owner approved the preview (D145).
 
 **The value of an enquiry with no answer (MAP-Q3).** The owner decided three things on 2026-12-10. The value is the median first quote of the same segment over the last 12 months. The admin confirms it once. The leak then draws dashed, with "about ₹X".
 
@@ -717,22 +717,22 @@ Fences: `test_crm_company_map_r8.py` (R8), `app/company-map/lib/companyMap.test.
 | **MAP-7** | 5846 | 3 | "Compare with" the last quarter or the last year. Each stage and each leak shows its change | On fixtures, each change equals the difference of two figures. A period with no data says "no earlier data". `crm_status_changes` records native moves only, so imported deals have few dates | STANDARD, UI |
 | **MAP-8** | 5847 | 4 | "Kept" divides by segment, from the margin of FIN-4 | The parts add up to "Kept". With no certified split, "Kept" is one band. A member who did not connect the books gets no margin | STANDARD, UI. Needs FIN-4 (5823) and MAP-4 |
 | **MAP-9** | 5848 | Later | Connections: "What if it arrives on <date>". Move the date of a late record, and see which orders slip | A fixture date gives the slip of each order. It is a forecast, so it runs in shadow until its hit rate passes ONT-Q1 | STANDARD, UI. Needs ONT-6c (5345) and MAP-5 |
-| **MAP-10** | 7112 | 3 | The Sales stretch inside the CRM, as the view "Flow" (D283). It uses the read and the component of MAP-2 and MAP-3. A stage on the Company map opens it with the same filter | The CRM and the Company map show the same figures on one fixture. A fence fails on a second read or a second drawing. A member whom the CRM refuses sees neither | STANDARD, UI, D145 preview |
+| **MAP-10** | 7112 | 3 | The Sales stretch inside the CRM, as a view of its own, "Sales map" (D283). It is not in Reports, whose flow chart (`FlowScreen.tsx`) stays as it is. The body of `CompanyMap.tsx` becomes one shared component, and both places use it with `getCompanyMap`. A stage on the Company map opens it with the same split and owner filter. `COMPANY_MAP_ORGS` gates it | The CRM and the Company map show the same figures on one fixture. A fence fails on a second read or a second drawing. A member whom the CRM refuses sees neither. Fences: `test_crm_company_map_r8.py`, and a source test in `companyMap.test.ts` | AGENT-SAFE · STANDARD, UI, D145 preview |
 
 The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 has no demo yet. It joins the ladder after the ONT Rung 6 demo (task 5310).
 
 ### 13.11 Offer the document that the moment needs (D284, 2026-12-29)
 
-**Status: ACCEPTED, 2026-12-29. Nothing is built.** The owner said in chat: "Once those systems are done and the ability to create those artifacts, proposals, and documents is there, the ontology system should also be proactive in asking whether it should create one of those documents as and when needed."
+**Status: ACCEPTED as a direction, 2026-12-29. Nothing is built, and no slice may start.** Each slice needs its own audit after the app that makes its document is in `main`. The owner said in chat: "Once those systems are done and the ability to create those artifacts, proposals, and documents is there, the ontology system should also be proactive in asking whether it should create one of those documents as and when needed."
 
 **The rule.** When the facts show that a document is due and none exists, Mira asks one person: "Shall I draft it?" The person says yes, and the app that owns the document makes the draft. A person sends it (§13.1).
 
-**One list of document types.** The app that owns a document adds one row. No app builds its own offer. A row fills the eight parts of §13.2, and it names these five things.
+**One list of document types.** The app that owns a document adds one row. No app builds its own offer. A row fills the eight parts of §13.2, and it names these five things. PW-4 writes the full row for the quote.
 
 | Field | Example for a quote |
 |---|---|
-| The moment | An enquiry asks for a price, and 1 business day passed |
-| The check | No quote exists for this enquiry, and no person started one |
+| The moment | A deal is in a stage that the admin marked "needs a quote", for 1 business day |
+| The check | The deal has no quote in any state, a draft included |
 | The facts | The customer, the products, the quantity, the price, the tax details |
 | The person | The owner of the deal |
 | The act | The draft act of the CRM quote (task 7089) |
@@ -741,7 +741,8 @@ The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 h
 
 | Moment | Mira offers | To | The document comes from | Slice |
 |---|---|---|---|---|
-| An enquiry asks for a price, and no quote exists | A quote | The owner of the deal | 7089 | PW-4 |
+| A deal is in a stage that needs a quote, and no quote exists | A quote | The owner of the deal | 7089 | PW-4 |
+| A mail asks for a price. No code detects this today | A quote | The member who owns the mailbox. If the mail is private, nobody else learns of it | 7089, and a fact of mail intelligence (`mail_intelligence.md`) | Later, after PW-4 |
 | A deal enters the stage that the admin marked for proposals | A proposal | The owner of the deal | 7099 | PW-5 |
 | A sent quote has no answer, and its end date is near | A new version of the quote | The owner of the deal | 7089 | PW-5 |
 | A part runs short, and no valid supplier price exists | A price request (RFQ) to its known suppliers | The buyer | Not planned yet. `operations_apps.md` §1.2 keeps only the comparison of RFQs out of v1 | PW-6 |
@@ -756,9 +757,9 @@ The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 h
 
 **How it behaves.**
 
-1. **One item, one chat (D276).** The offer shows on the My Day card of its deal, part or customer, and in the chat of that item. It is never a second card for the same item.
-2. **Four answers.** "Draft it", Snooze, "Not this time" and "Stop offering this". "Stop offering this" holds for this person and this type of document.
-3. **"Always draft these for me".** Mira shows this choice after the person accepted 3 offers of one type. Then the draft waits ready, with no question. It still sends nothing. The choice shows its credit cost, and the person can turn it off.
+1. **One item, one chat (D276).** The offer is a signal of its deal, part or customer. The feed folds it into the one card of that entity, so no second card comes. The chat of the item comes with NDG-3.
+2. **Four answers.** "Draft it", Snooze, "Not this time" and "Stop offering this". "Stop offering this" holds for this person and this type of document. PW-4 names its store, one new key of `my_day_prefs`.
+3. **"Always draft these for me".** D131 point 5 holds: after 5 accepted offers in a row with no edit, Mira offers this once. The draft then waits ready, with no question. It still sends nothing. The choice shows its credit cost, and the person can turn it off. PW-5 builds it.
 4. **A missing fact is named.** "I have no price for the 5 kW motor." Mira never fills a gap with a guess. When a source is not connected, the offer gives the setup item (`personalization.md` §18.15).
 5. **Access.** The person gets an offer only when they may read each record that caused it, and only when they may make that document. Else the offer goes to the next person of the one router (LOOP-30). A price or a stock figure from the books follows §13.3.
 6. **The load.** The cap of 5 cards of one kind holds (§13.2). An offer is not a setup question, so it does not use the budget of the setup coach.
@@ -768,9 +769,11 @@ The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 h
 
 | Id | Task | What | Done when | Fence (R7) | Tier |
 |---|---|---|---|---|---|
-| **PW-4** | 7124 | The list of document types, the offer card with its four answers, and the quote as the first type | An enquiry with no quote gives one offer, and one with a quote gives none. A missing price is named. "Draft it" sends nothing. A member who may not open the deal gets no offer | `test_document_offers.py`, `test_document_offers_r8.py` | HIGH, dark. Waits for 7089 |
+| **PW-4** | 7124 | The list of document types, the offer card with its four answers, and the quote as the first type | A deal in a marked stage with no quote gives one offer after 1 business day. A deal with a draft or a sent quote gives none. A missing price is named. "Draft it" sends nothing. A member who may not open the deal gets no offer | `test_document_offers.py`, `test_document_offers_r8.py` | HIGH, dark behind the new flag `DOCUMENT_OFFERS_ORGS`. Waits for 7089 and NDG-3 |
 | **PW-5** | 7125 | The proposal, and the new version of a quote | Each moment gives one offer, and none when the document exists | `test_document_offers.py` | STANDARD. Waits for PW-4 and 7099 |
-| **PW-6** | 7126 | The price request and the purchase order | An open purchase order that covers the need gives no offer. The offer names only the orders that this person may open | `test_document_offers_r8.py` | HIGH. Waits for PW-4, OPM-3, ONT-4d and an RFQ document |
-| **PW-7** | 7127 | The order confirmation, the draft invoice and the renewal quote | Each moment gives one offer to the right person | `test_document_offers.py` | Set at dispatch. Waits for PW-4 and the owning apps |
+| **PW-6** | 7126 | The price request and the purchase order | An open purchase order that covers the need gives no offer. The offer names only the orders that this person may open | `test_document_offers_r8.py` | HIGH. Waits for PW-4, OPM-3, ONT-4d and an RFQ document. No spec owns the RFQ document yet |
+| **PW-7** | 7127 | The order confirmation, the draft invoice and the renewal quote | Each moment gives one offer to the right person | `test_document_offers.py` | STANDARD. HIGH for the invoice. Waits for PW-4 and the owning apps |
 
-PW-4 joins the demo of PW rung 3 (task 5817). Until the slices build, each fence is planned and its rule is advisory.
+**The rung.** PW-4 is in PW rung 3 (demo 5817), PW-5 follows it, and PW-6 and PW-7 are later. **It amends §13.3 and §13.5:** the offer of a quote needs no books, so it goes to the owner of the deal. The check of stock and dues still runs only for the admin who connected the books.
+
+**Not here:** a send with no person, a price that a model makes, and a comparison of RFQs. Until the slices build, each fence is planned and its rule is advisory.

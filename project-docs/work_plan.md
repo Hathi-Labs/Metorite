@@ -303,7 +303,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-60 | Artifacts: one library | 🟢 open | `specs/artifact_management.md` | now in WS-CHAT |
 | WS-61 | Knowledge | 🟢 open | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | now in WS-KB |
 | WS-62 | Chat first | 🟢 open | `specs/chat_first_surface.md` | now in WS-CHAT. CF-4b (D-CF-8): the starter pills become action prompts from the feed, built 2026-11-03 |
-| WS-63 | Personalization | 🟢 open | `specs/personalization.md` | now in WS-CHAT · §15 (D142, 2026-10-30) adds PZ-33 to PZ-36 · PZ-33a and PZ-35 built (dark) 2026-11-01, PZ-33b (the summary job) built (dark) 2026-11-02, and its round 4 adds the ONE typed mark (D-PZ-37, migration 337). PZ-34 (the briefing at the start of a chat) built (dark) 2026-11-04, behind `ASSISTANT_BRIEFING_ORGS`, and the owner decided its two defaults as D-PZ-38. PZ-36 is not built |
+| WS-63 | Personalization | 🟢 open | `specs/personalization.md` | now in WS-CHAT · §15 (D142, 2026-10-30) adds PZ-33 to PZ-36 · PZ-33a and PZ-35 built (dark) 2026-11-01, PZ-33b (the summary job) built (dark) 2026-11-02, and its round 4 adds the ONE typed mark (D-PZ-37, migration 337). PZ-34 (the briefing at the start of a chat) built (dark) 2026-11-04, behind `ASSISTANT_BRIEFING_ORGS`, and the owner decided its two defaults as D-PZ-38. PZ-36 is not built · §18.15 company setup (D282), epic 940 |
 | WS-64 | One Projects app | 🟢 open | `specs/one_projects_app.md` | now in WS-PT |
 | WS-65 | Shared mailbox | 🟢 open | `specs/shared_mailbox.md` | now in WS-EM |
 | WS-66 | Reminders and web push | 🟢 open | `specs/calendar_events_reminders.md` §5 | now in WS-CAL |
@@ -7592,6 +7592,8 @@ The owner asked for this in chat on 2026-12-29 and left the design to us ("I'll 
 5. **What cannot be set up now is hidden.** The list grows with each connector.
 6. **Amends** D-SH-4, D-SH-6 and D-SH-8 of D196, and D-PZ-13 of D110. §18.15 f holds each change.
 
+**Fence.** §18.15 g names the test of each slice. Each rule is advisory until its slice builds. **Re-check this number at merge.**
+
 ### D283 — A section of the Company map shows in its own app too: one definition, one component, two places. It amends D262.6 (DECIDED, owner, 2026-12-29)
 
 The owner proposed it in chat on 2026-12-29 and accepted the shape ("go ahead with your recommendations"). Owning spec: `specs/proactive_agent.md` §13.10.
@@ -7602,6 +7604,8 @@ The owner proposed it in chat on 2026-12-29 and accepted the shape ("go ahead wi
 4. **A section lives in an app, never in a Center** (D49). A new app is designed with its section.
 5. **First slice:** the Sales section inside the CRM (MAP-10). The production and after-sales sections wait for their apps.
 
+**Fence.** MAP-10 adds the source test of point 2. The other points are advisory. **Re-check this number at merge.**
+
 ### D284 — Mira offers to draft the document that the moment needs: a quote, a proposal, a price request, an order or an invoice. It extends D262 (DECIDED, owner, 2026-12-29)
 
 The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agent.md` §13.11. Tasks 7124 to 7127.
@@ -7610,6 +7614,8 @@ The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agen
 2. **One list of document types.** The app that owns a document adds its row. No app builds its own offer.
 3. **Code decides that a document is due**, from an event or from a finding of the company model. A model writes only the words.
 4. **The quote comes first.** It waits for task 7089 and not for the company model. The RFQ and the purchase order wait for their app and for ONT-4d.
+
+**Fence.** Advisory until PW-4 builds `test_document_offers.py`. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

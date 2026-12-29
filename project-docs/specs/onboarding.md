@@ -122,7 +122,7 @@ The member's default steps: `connect_email`, `ask_assistant`, `know_me` and
 ## 6. The Get started card
 
 **Where.** The top of My Day, above the feed. It is the "one card that lists
-the open setup items" of `personalization.md` §12.5. It is not a second card.
+the open setup items" of `personalization.md` §12.5. It is not a second card. The card `setup_next` of D282 comes only after this one has no open step (`personalization.md` §18.15).
 
 **What it shows.**
 
