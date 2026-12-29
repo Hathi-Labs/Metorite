@@ -54,6 +54,8 @@ describe("the pause of the nudges", () => {
     const hook = read("./NudgePause.tsx");
     expect(hook).toContain("nextChange(end, Date.now())");
     expect(hook).toContain("[end, now]");
+    // A page that opened yesterday reads the clock again at a new pause.
+    expect(hook).toMatch(/setTimeout\(\(\) => setNow\(Date\.now\(\)\), 0\);[^[]*\[end\]\);/);
     expect(hook).toContain('addEventListener("visibilitychange", seen)');
   });
 

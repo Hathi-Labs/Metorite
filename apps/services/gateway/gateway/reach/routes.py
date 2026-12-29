@@ -172,7 +172,8 @@ async def reach_pause_write(req: PauseBody,
 
 
 Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
-Group = Literal["email", "tasks", "calendar", "approvals", "agents", "crm", "knowledge"]
+Group = Literal["email", "tasks", "calendar", "approvals", "agents", "crm", "knowledge",
+                "connections"]
 Channel = Literal["whatsapp", "app", "both", "none"]
 
 

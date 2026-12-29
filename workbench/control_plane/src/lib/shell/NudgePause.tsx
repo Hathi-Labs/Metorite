@@ -60,6 +60,13 @@ export function usePauseMenu(enabled = true): PauseMenu {
   const [now, setNow] = useState(() => Date.now());
   const end = data?.paused_until ?? null;
 
+  // A new pause reads the clock. With no pause no timer runs, so `now` can be
+  // from the day that the page opened.
+  useEffect(() => {
+    const read = setTimeout(() => setNow(Date.now()), 0);
+    return () => clearTimeout(read);
+  }, [end]);
+
   // The words follow the clock with no reload: "tomorrow" goes at midnight, and
   // the row goes at the end. A sleeping tab runs its timer late, so the return
   // of the page reads the clock too.

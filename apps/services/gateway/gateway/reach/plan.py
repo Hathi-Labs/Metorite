@@ -186,7 +186,7 @@ def in_quiet_hours(day: Any, now: datetime, working_day: bool) -> bool:
 
 
 def brief_date(day: Any, now: datetime, working_day: bool,
-               own: tuple[datetime, datetime] | None = None) -> date | None:
+               own: tuple[date, datetime, datetime] | None = None) -> date | None:
     """The local date whose brief is due now, or None.
 
     The brief is due on a working day, from the day start until the day end
@@ -197,17 +197,17 @@ def brief_date(day: Any, now: datetime, working_day: bool,
     if not working_day:
         return None
     if own is not None:
-        return own[0].date() if own[0] <= now < own[1] else None
+        return own[0] if own[1] <= now < own[2] else None
     start, end, local_day = _day_span(day, now)
     return local_day if start <= now < end else None
 
 
 def brief_morning(day: Any, now: datetime,
-                  own: tuple[datetime, datetime] | None = None) -> bool:
+                  own: tuple[date, datetime, datetime] | None = None) -> bool:
     """True in the first :data:`BRIEF_WINDOW_HOURS` hours of the member's day, or
     after the time that the member set. Only then may a brief go as the template."""
     if own is not None:
-        return own[0] <= now < own[0] + timedelta(hours=BRIEF_WINDOW_HOURS)
+        return own[1] <= now < min(own[2], own[1] + timedelta(hours=BRIEF_WINDOW_HOURS))
     start, end, _ = _day_span(day, now)
     return start <= now < min(end, start + timedelta(hours=BRIEF_WINDOW_HOURS))
 
@@ -327,19 +327,37 @@ def _things(n: int, words: str = "you") -> str:
     return f"{n} thing{'' if n == 1 else 's'} need{'s' if n == 1 else ''} {words}"
 
 
+#: After the line of a hidden request with no page of its own.
+HIDDEN_TEXT = ". Its text is hidden, because you hide the details"
+
+
 def _hidden_message(cards: list[dict[str, Any]], app_url: str, *,
                     now: datetime) -> tuple[str, list[dict[str, Any]]]:
     """:func:`compose_message` with the details hidden (WN-2, §20.4): a count and
     the link. The member's own words of "Tell me on WhatsApp" stay. *cards* holds
-    one card or more that is no such request."""
-    own = [c for c in cards if is_self_request(c)]
-    rest = [c for c in cards if not is_self_request(c)]
-    tail = f"Open My Day: {app_url.rstrip('/')}/"
-    head = f"*{_things(len(rest), 'you now')}*"
-    if not own:
-        return f"{head}\n\n{tail}", rest
-    text, kept = _fit_count(head, [line(c, now) for c in own], tail)
-    return text, own[:kept] + rest
+    one card or more that is no such request.
+
+    My Day has no card for a request of a rule or a workflow. So each one takes a
+    line that names only its kind of source, with the link of the request."""
+    base = app_url.rstrip("/")
+    feed = [c for c in cards if not is_request(c)]
+    lines, asks = [], [c for c in cards if is_request(c)]
+    for c in asks:
+        if is_self_request(c):
+            lines.append(line(c, now))
+            continue
+        source = _SOURCE_WORDS.get(str((c.get("facts") or {}).get("source") or ""), "an app")
+        href = str(c.get("href") or "")
+        lines.append(f"{source[:1].upper()}{source[1:]} has a message for you"
+                     + (f": {base}{href}" if href.startswith("/") else HIDDEN_TEXT))
+    if not feed:
+        text, kept = _fit_count("*Needs you now*", lines, f"Open {product_name()}: {base}/")
+        return text, asks[:kept]
+    head, tail = f"*{_things(len(feed), 'you now')}*", f"Open My Day: {base}/"
+    if not asks:
+        return f"{head}\n\n{tail}", feed
+    text, kept = _fit_count(head, lines, tail)
+    return text, asks[:kept] + feed
 
 
 def compose_message(cards: list[dict[str, Any]], app_url: str, *, now: datetime,

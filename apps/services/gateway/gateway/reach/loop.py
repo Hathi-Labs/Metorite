@@ -78,7 +78,7 @@ import asyncio
 import contextlib
 import contextvars
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -144,6 +144,8 @@ class Snapshot:
     #: ``proactive_loop.md`` §7.3 L6): ``state.Applied.lowered``. Empty with
     #: ``MY_DAY_LEARN_ORGS`` off for the org, or after a learned fault (L7).
     lowered: frozenset[str] = frozenset()
+    #: ``working_day`` for the quiet hours, when they read another date (WN-2).
+    quiet_day: bool | None = None
     #: The feed sources whose cards are a floor: the feed cut the read, so
     #: more records exist than the cards show (``brief.gather``, BR-4c).
     capped: frozenset[str] = frozenset()
@@ -369,6 +371,18 @@ async def _ledgered_now(org: str, slot: str, snap: Snapshot,
     return got
 
 
+async def _quiet_day(user: Any, snap: Snapshot, mine: settings.Settings) -> bool:
+    """True when quiet hours read this time as a working day. The member's own hours
+    may end before the start of the day, and the date of the feed is still yesterday
+    then. So with own hours the date on the calendar decides (WN-2)."""
+    today = snap.now.astimezone(snap.day.tz).date()
+    if mine.quiet is None or today == snap.local_date:
+        return snap.working_day
+    from gateway.routes.shell import feed
+
+    return await feed._working_day(user, today)
+
+
 async def _brief_due(org: str, user: Any, snap: Snapshot,
                      mine: settings.Settings) -> tuple[date | None, bool]:
     """The date of the brief that is due now, or None, and True in the hours that
@@ -376,15 +390,14 @@ async def _brief_due(org: str, user: Any, snap: Snapshot,
     brief until they end (WN-2). An own time wins over quiet hours."""
     if not mine.brief:
         return None, False
+    if mine.brief_at is None and mine.in_quiet(snap.day, snap.now):
+        return None, False
     own = settings.brief_span(mine, snap.day, snap.now, plan.BRIEF_WINDOW_HOURS)
     working = snap.working_day
-    if own is None:
-        if mine.in_quiet(snap.day, snap.now):
-            return None, False
-    elif own[0].date() != snap.local_date:
+    if own is not None and own[0] != snap.local_date:
         from gateway.routes.shell import feed
 
-        working = await feed._working_day(user, own[0].date())
+        working = await feed._working_day(user, own[0])
     return (plan.brief_date(snap.day, snap.now, working, own),
             plan.brief_morning(snap.day, snap.now, own))
 
@@ -463,20 +476,12 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         yes = reach[0] is None or await consent.consented(org, member, reach[0])
         stopped = None if yes else await consent.stopped_at(org, member, str(reach[0]))
         mine = await settings.of(org, member)
+        snap = replace(snap, quiet_day=await _quiet_day(user, snap, mine))
     except Exception as exc:
         _log.warning("reach.state_failed", error_class=type(exc).__name__)
         return "state_failed"
 
     did: list[str] = []
-    if await pause.paused(org, member, snap.now):
-        # NDG-6 (§19.4): no brief and no interrupt. Nothing is planned or logged,
-        # so the first pass after the pause sends them in one message. The
-        # member's requests go, because the member asked for them.
-        did.append("paused")
-        asks = await _request_cards(org, member, snap, did)
-        await _message_step(org, member, snap, reach, [], asks, did, mine)
-        return ",".join(did)
-
     logged = await outbox.logged_pairs(org, member)
     # WhatsApp only: a reminder never interrupts there, whatever its class
     # (D114.7, RM-9 lifts it).
@@ -489,6 +494,17 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
 
     if not yes:
         return await _no_consent_step(org, member, snap, reach, candidates, stopped, mine)
+
+    if await pause.paused(org, member, snap.now):
+        # NDG-6 (§19.4): no brief and no interrupt. Nothing is planned or logged,
+        # so the first pass after the pause sends them in one message. What the
+        # member asked for goes: a request, and the alert before each block.
+        did.append("paused")
+        asked = [c for c in candidates if mine.whatsapp(c)
+                 and c.get(exceptions.RULE_KEY) == exceptions.ASKED_RULE]
+        asks = await _request_cards(org, member, snap, did)
+        await _message_step(org, member, snap, reach, asked, asks, did, mine)
+        return ",".join(did)
 
     candidates, stay = settings.split(candidates, mine,
                                       seen_rule=flags.settings_allowed(org))
@@ -655,7 +671,8 @@ async def _message_step(org: str, member: str, snap: Snapshot,
     requests, under the window, quiet hours and the cap."""
     wa_id, is_open = reach
     closed = wa_id is not None and not is_open
-    quiet = settings.quiet_now(mine, snap.day, snap.now, snap.working_day)
+    working = snap.working_day if snap.quiet_day is None else snap.quiet_day
+    quiet = settings.quiet_now(mine, snap.day, snap.now, working)
     budget = _Budget(org, member, snap)
 
     go: list[dict[str, Any]] = []

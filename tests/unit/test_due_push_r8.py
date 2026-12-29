@@ -404,6 +404,44 @@ def test_r8_hide_details_keeps_the_counts_and_drops_the_title(world) -> None:
     assert "Acme" not in str(pushed)
 
 
+def _reach_prefs(world: Any, member: str, prefs: dict[str, Any]) -> None:
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE user_settings SET reach_prefs = CAST(:v AS jsonb) "
+                       "WHERE user_id = :u"), {"u": member, "v": json.dumps(prefs)})
+
+
+def test_r8_own_quiet_hours_move_the_push_to_their_end(world) -> None:
+    """WN-2 (task 7153): the day of Asha starts at 08:00, in her own quiet hours."""
+    _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
+    _reach_prefs(world, world.asha, {"quiet": {"from": "22:00", "to": "13:00"}})
+    _ticks(world, _ist(10, 8, 0), _ist(10, 12, 59))
+    assert _rows(world, world.asha) == [] and world.service.posts == []
+    _ticks(world, _ist(10, 13, 0), _ist(10, 13, 1))
+    assert [(r.state, r.local_date) for r in _rows(world, world.asha)] == [
+        ("sent", date(2099, 3, 10))]
+    assert len(_pushes(world, world.asha)) == 1
+
+
+def test_r8_the_own_brief_time_moves_the_push(world) -> None:
+    """WN-2: before the start of the day, inside quiet hours, and once for the date."""
+    _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
+    _reach_prefs(world, world.asha, {"brief_at": "06:30",
+                                     "quiet": {"from": "22:00", "to": "07:30"}})
+    _ticks(world, _ist(10, 6, 29))
+    assert _rows(world, world.asha) == []
+    _ticks(world, _ist(10, 6, 30), _ist(10, 8, 0), _ist(10, 9, 0))
+    assert [(r.state, r.local_date) for r in _rows(world, world.asha)] == [
+        ("sent", date(2099, 3, 10))]
+    assert len(_pushes(world, world.asha)) == 1
+
+
+def test_r8_no_brief_plans_no_push(world) -> None:
+    _due(world, world.asha, "Call the Acme buyer", _ist(10, 12))
+    _reach_prefs(world, world.asha, {"brief": False})
+    _ticks(world, _ist(10, 8, 0))
+    assert _rows(world, world.asha) == []
+
+
 def test_r8_no_device_is_the_existing_skip(world) -> None:
     _due(world, world.dev, "Call the Acme buyer", _ist(10, 12))
     _ticks(world, _ist(10, 8, 0))

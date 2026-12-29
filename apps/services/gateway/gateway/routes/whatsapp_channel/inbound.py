@@ -76,6 +76,11 @@ REPLY_UNKNOWN = (
     branded("Hi, this is Metorite. To chat with your workspace, open My Profile in "
     "Metorite and select Chat on WhatsApp.")
 )
+#: It names no org, because the phone may belong to several.
+REPLY_NO_CURRENT = (
+    branded("Hi, this is Metorite. This phone has no active workspace now. To chat here, open "
+    "My Profile in Metorite and link this phone again.")
+)
 REPLY_FAILED = (
     branded("That link code did not work. Open My Profile in Metorite and get a new link.")
 )
@@ -678,6 +683,10 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     word = _consent_word(mtype, msg)
     if word is not None:
         return await _handle_consent(word, links, wa_id, msg)
+    if bot_run.current_link(links) is None:
+        # The member removed the current link, and a link of another org stays
+        # (WN-2). Silence would look like a fault, so the reply says what to do.
+        return Reply(wa_id, REPLY_NO_CURRENT, "no_current_link")
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
     # so is a tap on a button or a list row (WAC-10a), as its title. A photo, a
     # file or a voice note gets one plain answer (FILES-5), also with a

@@ -17,16 +17,17 @@ rows to "now", which is what the real clock does at the end of a pause.
 * M3. ``pause.end_batch``: drop the ``read_item`` check.
   ``test_r8_an_item_that_closed_does_not_count``.
 * M4. ``pause.holds``: answer True for a reminder kind, or drop ``is_mail``.
-  ``test_r8_the_members_own_reminder_still_comes`` and
-  ``test_reach_pause.py::test_what_a_pause_holds``.
+  ``test_reach_pause.py::test_what_a_pause_holds``. A pause check on the reminder
+  path of ``read_facts`` turns ``test_r8_the_members_own_reminder_still_comes`` red.
 * M5. ``pause.set_pause``: drop ``move_held``.
   ``test_r8_a_resume_sends_the_batch_at_once``.
 * M6. ``pause.paused_until``: drop the flag check.
   ``test_r8_with_the_flag_off_a_stored_pause_holds_nothing``.
 * M7. ``prefs``: compare ``user_id = :uid`` with no ``lower``.
   ``test_r8_each_spelling_of_the_address_holds_the_pause``.
-* M8. ``pause.end_batch``: drop ``lock_member``.
-  ``test_r8_two_workers_send_one_batch``.
+* M8. ``pause.end_batch``: drop ``lock_member`` AND take a random batch key.
+  ``test_r8_two_workers_send_one_batch``. Each one alone stays green, because the
+  lock and the key cover each other.
 * M10. ``pause._items``: count each row as 1.
   ``test_r8_a_batch_that_a_second_pause_holds_keeps_its_count``.
 * M11. ``pause._waits``: drop the ``except`` or the savepoint.
@@ -246,7 +247,7 @@ def test_r8_a_held_summary_alone_gives_a_push_with_no_count(w, monkeypatch) -> N
     b = w.p.org_b
     from gateway.reach import due_push
 
-    async def open_day(db: Any, row: Any, now: datetime) -> Any:
+    async def open_day(db: Any, row: Any, now: datetime, *_) -> Any:
         return push_channel.Facts(None, message="unused")
 
     monkeypatch.setattr(due_push, "read_facts", open_day)
@@ -325,7 +326,7 @@ def test_r8_one_failed_read_stops_no_other_item(w, monkeypatch) -> None:
     _end_comes(w)
     real, first = push_channel.read_item, _outbox(w, ALICE.lower())[0].id
 
-    async def read_item(db: Any, row: Any, now: datetime) -> Any:
+    async def read_item(db: Any, row: Any, now: datetime, *_) -> Any:
         if row.id == first:
             await db.execute(text("SELECT 1 / 0"))
         return await real(db, row, now)

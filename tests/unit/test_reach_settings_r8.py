@@ -204,7 +204,7 @@ def test_r8_no_setting_holds_a_reminder(ask) -> None:  # noqa: F811
 def test_r8_no_brief_means_no_morning_push(ask, monkeypatch, patch, kind, goes) -> None:  # noqa: F811
     from gateway.reach import groups_push
 
-    async def found(db: Any, row: Any, now: datetime) -> Any:
+    async def found(db: Any, row: Any, now: datetime, mine: Any) -> Any:
         return push_channel.Facts("read")
 
     monkeypatch.setattr(due_push, "read_facts", found)

@@ -101,7 +101,7 @@ from acb_common.db import current_tenant, tenant_session
 from acb_common.tenant_redis import key, organization_scope
 from sqlalchemy import text
 
-from gateway.reach import flags, outbox, push_channel, push_message
+from gateway.reach import flags, outbox, prefs, push_channel, push_message, settings
 
 _log = get_logger("reach.due_push")
 
@@ -134,7 +134,8 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 #: reads their day from the People seed, because ``_load`` does.
 _MEMBERS_SQL = (
     "SELECT DISTINCT ON (lower(u.email)) lower(u.email) AS member, s.timezone, "
-    "NULLIF(s.day_start_hour, 0) AS day_start_hour, s.user_id IS NOT NULL AS has_row "
+    "NULLIF(s.day_start_hour, 0) AS day_start_hour, s.user_id IS NOT NULL AS has_row, "
+    "s.reach_prefs "
     "FROM app_user u LEFT JOIN user_settings s "
     "ON s.organization_id = u.organization_id AND lower(s.user_id) = lower(u.email) "
     f"WHERE u.organization_id = {_BOUND_ORG} AND u.status = 'active' "
@@ -281,8 +282,12 @@ async def _open_slots(db: Any, now: datetime, kind: str = KIND) -> list[Slot]:
         member = str(row.member)
         day = settings_day(row if row.has_row
                            else UserSettingsModel(**seeds.get(member, {})))
-        if not push_channel.too_late(kind, day.day_start(now), now):
-            slots.append(Slot(member, day.feed_day(now), kind))
+        # The own brief time and own quiet hours move the morning (WN-2).
+        mine = settings.parse(prefs.as_object(row.reach_prefs))
+        on = settings.morning_date(mine, day, now)
+        start = settings.morning_start(mine, day, on)
+        if mine.brief and start <= now and not push_channel.too_late(kind, start, now):
+            slots.append(Slot(member, on, kind))
     if not slots:
         return slots
     taken = {str(r[0]) for r in (await db.execute(
@@ -414,7 +419,8 @@ async def plan_morning(push: Morning, org: str, now: datetime,
 # ── The send step ───────────────────────────────────────────────────────────
 
 
-async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> push_channel.Facts:
+async def read_facts(db: Any, row: outbox.PushRow, now: datetime,
+                     mine: settings.Settings = settings.DEFAULT) -> push_channel.Facts:
     """What the claim of ``push_channel._send_one`` reads for one summary row,
     on the claim's own session. The caller checked the TTL of the row, quiet
     hours and the cap. A task closed since the plan leaves the row's count, and
@@ -425,7 +431,8 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> push_channe
         return push_channel.Facts("flag_off")  # the switch stops a planned row too
     if row.local_date is not None:
         day = await member_day(db, row.member)
-        if push_channel.too_late(KIND, day.at(row.local_date, day.start_hour), now):
+        if push_channel.too_late(
+                KIND, settings.morning_start(mine, day, row.local_date), now):
             return push_channel.Facts("expired")
     found = await summary(db, row.member, now)
     if found is None:

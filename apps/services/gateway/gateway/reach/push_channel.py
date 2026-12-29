@@ -286,7 +286,9 @@ async def _stale(db: Any, row: outbox.PushRow, rid: str, eid: str) -> tuple[str 
 async def _held_back(db: Any, row: outbox.PushRow, now: datetime,
                      mine: settings.Settings = settings.DEFAULT) -> str | None:
     """``quiet`` or ``capped``, or None when the row may send now."""
-    if classes.REACH_CLASS.get(row.kind) != "urgent":
+    # An own brief time wins over quiet hours, for both morning summaries (WN-2).
+    own_time = row.kind in push_message.SUMMARIES and mine.brief_at is not None
+    if classes.REACH_CLASS.get(row.kind) != "urgent" and not own_time:
         from gateway.reminders.loop import member_day
 
         if quiet_blocks(row.kind, await member_day(db, row.member), now, mine):
@@ -329,7 +331,7 @@ async def read_item(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
                               and not mine.app("due_today")):
             return Facts("turned_off")
         source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
-        return await source.read_facts(db, row, now)
+        return await source.read_facts(db, row, now, mine)
     from gateway.reach import interrupt_push, mail_push
 
     if mail_push.is_mail(row.key):

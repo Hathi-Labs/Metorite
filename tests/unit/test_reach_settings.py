@@ -22,6 +22,7 @@ from acb_common import get_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.reach import classes, loop, plan, settings
+from gateway.routes.shell import feed_rank
 
 from tests.unit.test_reach_loop import (  # noqa: F401
     DAY,
@@ -54,7 +55,15 @@ def test_each_kind_that_can_reach_has_exactly_one_group() -> None:
     listed = [k for kinds in settings.GROUPS.values() for k in kinds]
     assert len(listed) == len(set(listed))
     reach = {k for k, c in classes.REACH_CLASS.items() if c != "none"}
-    assert set(listed) == reach - settings.UNGROUPED
+    # The WhatsApp brief takes its cards by the group of the feed, not by the class.
+    def in_brief(kind: str) -> bool:
+        try:
+            return feed_rank.group(kind, {}, NOW, NOW.date()) in plan.BRIEF_GROUPS
+        except KeyError:  # planned: no provider gives a card of this kind yet
+            return False
+
+    shown = {k for k in classes.REACH_CLASS if k not in classes.OFF_WHATSAPP and in_brief(k)}
+    assert set(listed) == (reach | shown) - settings.UNGROUPED
 
 
 def test_the_route_takes_the_same_groups_and_channels() -> None:
@@ -160,6 +169,16 @@ def test_the_own_request_keeps_its_words_and_the_rest_is_a_count() -> None:
     text, kept = plan.compose_message([own, secret_card()], "https://x.test", now=NOW, hide=True)
     assert "Vendor number" in text and "1 thing needs you now" in text
     assert SECRET not in text and len(kept) == 2
+    # My Day has no card for a request of a rule, so its own line has the link.
+    mail = {**request(False, SECRET, 2), "href": "/email?thread=t2"}
+    text, kept = plan.compose_message([mail, secret_card()], "https://x.test", now=NOW, hide=True)
+    assert "An email rule has a message for you: https://x.test/email?thread=t2" in text
+    assert "1 thing needs you now" in text and SECRET not in text and len(kept) == 2
+    flow = request(False, SECRET, 3)
+    flow["facts"]["source"], flow["href"] = "workflow", ""
+    text, _ = plan.compose_message([flow], "https://x.test", now=NOW, hide=True)
+    assert "A workflow has a message for you. Its text is hidden" in text
+    assert "My Day" not in text and SECRET not in text
     assert plan.compose_message([own], "https://x.test", now=NOW, hide=True) == \
         plan.compose_message([own], "https://x.test", now=NOW)
 
@@ -364,6 +383,45 @@ class TestTheBriefTime:
         quiet = {"from": "22:00", "to": "10:00"}
         assert await self._brief(world, at(9, 30), quiet=quiet) == "nothing"
         assert await self._brief(world, at(10, 0), quiet=quiet) == "brief:sent"
+
+    async def test_the_template_hours_start_at_the_end_of_quiet_hours(
+            self, world, monkeypatch):  # noqa: F811
+        """With a closed window, only the template can carry the brief."""
+        monkeypatch.setattr(get_settings(), "reach_brief_template", "daily_brief")
+        quiet = {"from": "22:00", "to": "12:30"}
+        world.open = False
+        assert await self._brief(world, at(12, 0), quiet=quiet) == "nothing"
+        assert await self._brief(world, at(12, 35), quiet=quiet) == "brief:sent"
+
+    async def test_quiet_hours_that_end_early_do_not_wake_a_day_off(
+            self, world, monkeypatch):  # noqa: F811
+        """At 07:30 the feed still has the date of yesterday. The day starts at 09:00."""
+        from gateway.routes.shell import feed
+
+        today = {"working": False}
+
+        async def working(user, day):
+            assert day == at(7).date()
+            return today["working"]
+
+        monkeypatch.setattr(feed, "_working_day", working)
+        await loop.member_pass(ORG, ME)
+        world.mine = chose(quiet={"from": "22:00", "to": "07:00"}, brief=False)
+        world.now, world.working = at(7, 30), True  # yesterday was a working day
+        fresh = {"waiting_since": at(7, 20).isoformat()}
+        world.cards = [card("email:a:t1", facts=fresh)]
+        assert await loop.member_pass(ORG, ME) == "quiet"
+        world.cards = [card("email:a:t2", facts=fresh)]
+        today["working"], world.working = True, False  # as a Sunday, then a Monday
+        assert await loop.member_pass(ORG, ME) == "interrupt:sent"
+
+    def test_a_time_before_midnight_keeps_its_hours_after_it(self) -> None:
+        mine = chose(brief_at="23:59")
+        for now, due in ((at(23, 58), False), (at(23, 59), True), (at(0, 5, day=16), True),
+                         (at(3, 0, day=16), False)):
+            own = settings.brief_span(mine, DAY, now, 3)
+            assert (plan.brief_date(DAY, now, True, own) == at(1).date()) is due, now
+            assert plan.brief_morning(DAY, now, own) is due, now
 
     def test_an_own_time_wins_over_quiet_hours(self) -> None:
         mine = chose(brief_at="06:00", quiet={"from": "22:00", "to": "07:00"})

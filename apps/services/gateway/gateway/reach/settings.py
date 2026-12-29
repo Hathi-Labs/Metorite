@@ -61,14 +61,17 @@ MAX_CAP = 6
 GROUPS: dict[str, tuple[str, ...]] = {
     "email": ("needs_reply", "no_answer", "promise_due"),
     "tasks": ("notification", "overdue", "due_today", "unblocked", "waiting_quiet",
-              "stale_next", "absent_on_due", "colleague_out"),
+              "stale_next", "absent_on_due", "colleague_out", "timer_soon"),
     "calendar": ("block_soon", "block_overlap", "day_overbooked", "no_plan_yet"),
     "approvals": ("approval", "decision"),
     "agents": ("agent_asks", "agent_questions", "idle_work"),
     "crm": ("crm_followup_due", "deal_quiet", "deals_waiting", "lead_replied",
-            "deal_stage_changed", "deal_close_passed"),
+            "deal_stage_changed", "deal_close_passed", "form_record"),
     "knowledge": ("kb_gap", "doc_needs_review", "doc_shared_with_me",
                   "source_sync_failed"),
+    # An admin or an owner gets these. None interrupts, and the brief names them.
+    "connections": ("connection_ask", "connection_broken", "server_down",
+                    "provider_alert"),
 }
 #: The kinds that the member asked for one by one, so no group turns them off.
 UNGROUPED = frozenset({"notify_me", *classes.NOT_ON_WHATSAPP})
@@ -196,7 +199,9 @@ async def change(org: str, uid: str, patch: Mapping[str, Any]) -> None:
 
 def quiet_now(mine: Settings, day: Any, now: datetime, working_day: bool) -> bool:
     """Quiet hours of the WhatsApp channel. A day off stays quiet. On a working
-    day the member's own hours replace the hours outside the day."""
+    day the member's own hours replace the hours outside the day. With own hours,
+    *working_day* is of the calendar date: before the start of the day, the date of
+    the feed is still yesterday (``loop._quiet_day``)."""
     from gateway.reach.plan import in_quiet_hours
 
     own = mine.in_quiet(day, now)
@@ -232,20 +237,45 @@ def split(cards: Iterable[dict[str, Any]], mine: Settings, *,
     return go, stay
 
 
+def morning_start(mine: Settings, day: Any, on: date) -> datetime:
+    """When the morning of the date *on* starts: at the member's own brief time, or
+    at the start of the day. Own quiet hours that cover the start of the day move
+    it to their end. The brief, its template hours and both morning pushes use it."""
+    if mine.brief_at is not None:
+        return datetime.combine(on, mine.brief_at, tzinfo=day.tz)
+    start = day.at(on, day.start_hour)
+    moved = mine.quiet_ends(day, start) if mine.in_quiet(day, start) else None
+    return moved or start
+
+
+def morning_date(mine: Settings, day: Any, now: datetime) -> date:
+    """The date of the last morning that started, for an own time. It is the date
+    on the calendar, because an own time may come before the start of the day.
+    Without an own time it is the date of the feed."""
+    if mine.brief_at is None:
+        return day.feed_day(now)
+    today = now.astimezone(day.tz).date()
+    return today if morning_start(mine, day, today) <= now else today - timedelta(days=1)
+
+
 def brief_day(mine: Settings, day: Any, now: datetime) -> date:
-    """The local date that a brief of now is for. With an own time, it is the date
-    on the calendar, because that time may come before the start of the day."""
+    """The local date of a brief that the member asks for by hand."""
     return day.feed_day(now) if mine.brief_at is None else now.astimezone(day.tz).date()
 
 
 def brief_span(mine: Settings, day: Any, now: datetime,
-               first_hours: int) -> tuple[datetime, datetime] | None:
-    """When the brief of an own time may go: from that time until the day end, and
-    for *first_hours* at least. None without an own time."""
-    if mine.brief_at is None:
-        return None
-    today = brief_day(mine, day, now)
-    start = datetime.combine(today, mine.brief_at, tzinfo=day.tz)
-    end_hour = day.end_hour if day.end_hour > day.start_hour else day.end_hour + 24
-    return start, max(day.at(today, end_hour), start + timedelta(hours=first_hours))
+               first_hours: int) -> tuple[date, datetime, datetime] | None:
+    """The date of the brief, and when it may go. None when the day itself decides.
 
+    An own time gives from that time until the day end, and *first_hours* at least.
+    So a time late in the evening keeps its hours after midnight. Quiet hours that
+    move the morning give from their end until the day end."""
+    on = morning_date(mine, day, now)
+    start = morning_start(mine, day, on)
+    if mine.brief_at is None and start == day.at(on, day.start_hour):
+        return None
+    end_hour = day.end_hour if day.end_hour > day.start_hour else day.end_hour + 24
+    end = day.at(on, end_hour)
+    if mine.brief_at is not None:
+        end = max(end, start + timedelta(hours=first_hours))
+    return on, start, end
