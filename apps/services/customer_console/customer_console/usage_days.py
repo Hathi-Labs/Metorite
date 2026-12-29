@@ -681,6 +681,7 @@ def active_use(
     def window(n: int) -> set[date]:
         return {now - timedelta(days=i) for i in range(n)}
 
+    shorter = 0
     for figure in out["active"]:
         n = figure["days"]
         # Today counts here until its first report.
@@ -689,7 +690,10 @@ def active_use(
             continue
         cut = begins is not None and begins > now - timedelta(days=n - 1)
         figure["people"] = (
-            _people_since(conn, org_id=org_id, first=begins, last=now) if cut else people(now, n))
+            # A longer window holds the shorter one, also after a forget.
+            max(shorter, _people_since(conn, org_id=org_id, first=begins, last=now)) if cut
+            else people(now, n))
+        shorter = figure["people"]
         if window(2 * n) <= measured:
             figure["before"] = people(now - timedelta(days=n), n)
     period = [first + timedelta(days=i) for i in range((last - first).days + 1)]

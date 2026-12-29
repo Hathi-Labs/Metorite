@@ -621,7 +621,7 @@ shared, so it ships on Metorite too, with each flag off.
 have an `org_placement` on a Metorite box and an `org_app` on the Aroh box. The
 report of a day has no box in it. So the second box replaces the rows of the first
 one, and it can turn a day that is not measured into 0. Look for such a customer
-before each switch. A switch there needs a box in the four tables first.
+before each switch, and before a customer with the switch on gets a second box. A switch there needs a box in the four tables first.
 
 | Flag | Where | What it opens |
 |---|---|---|

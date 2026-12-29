@@ -1221,6 +1221,19 @@ def test_a_start_date_and_a_person_who_leaves_give_no_false_0(eng, box, read, le
     assert [f["people"] for f in read(one)["active"]] == [2, 2, 2]
 
 
+def test_after_a_forget_30_days_are_never_under_7_days(eng, box, read):
+    """7 days are whole and 30 days are cut. Two people, each on a day of their own."""
+    one = box.org()
+    two = [one.member(), one.member()]
+    box.report(one, range(12))
+    for back, who in enumerate(two, start=1):
+        box.push(one, {who: [module()]}, TODAY - timedelta(days=back))
+    _start(eng, one, 10)
+    assert [f["people"] for f in read(one)["active"]] == [0, 2, 2]
+    assert box.forget(one, *two).status_code == 200
+    assert [f["people"] for f in read(one)["active"]] == [0, 2, 2]
+
+
 def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
     """The operator can choose tomorrow. The box still reports, so ``tracking`` says
     ``on``. Nothing counts yet, so each figure is unknown. ``never`` would say that
