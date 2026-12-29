@@ -8818,6 +8818,8 @@ async def _inject_mcp_servers(
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
                              since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
+            # Task 7239: a local connector that this turn could not use.
+            await _count_connectors_left_out(str(org), [*servers, *parked, *stale], reasons)
         return
 
     for srv in servers:
@@ -9318,6 +9320,29 @@ async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> Non
         _LINK_SOURCES.set(lines)
     except Exception as exc:  # the class only
         _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
+
+
+#: Task 7239: the reasons that say a local connector is not connected.
+_NOT_CONNECTED_REASONS = frozenset({"unreachable", "reconnect", "link_no_poll"})
+
+
+async def _count_connectors_left_out(org: str, rows: list[Any], reasons: dict[str, str]) -> None:
+    """Task 7239: add ONE ``not_connected`` for each local connector that is not
+    connected in this turn. It counts turns, not calls. A URL server is not a
+    connector. A fault never blocks the run."""
+    try:
+        from acb_common import connector_health
+
+        if not org or not reasons or not connector_health.enabled(org):
+            return
+        from gateway import outbound_guard
+
+        links = {str(row.name) for row in rows if outbound_guard.is_link_server(row)}
+        for name, reason in reasons.items():
+            if str(name) in links and str(reason) in _NOT_CONNECTED_REASONS:
+                await connector_health.count(org, "not_connected")
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="left_out", error=type(exc).__name__)
 
 
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:

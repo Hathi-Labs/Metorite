@@ -102,3 +102,18 @@ async def test_the_gate_helper_counts_the_org_of_the_run(redis):
         await _maf_mcp.count_connector_call({"outcome": "ok"}, "stopped")
     day = await ch.read_day(ORG, ch.india_day())
     assert day is not None and day["cut"] == 1 and day["busy"] == 1 and day["ok"] == 0
+
+
+async def test_a_connector_that_is_not_connected_counts_once_a_turn(redis):
+    """Only a ``link`` row is a connector, and only a reason that says not connected."""
+    pytest.importorskip("agent_framework")
+    pytest.importorskip("gateway")
+    from orchestrator import _tool_injection
+
+    rows = [SimpleNamespace(name="books", transport="link"),
+            SimpleNamespace(name="web", transport="http")]
+    await _tool_injection._count_connectors_left_out(
+        ORG, rows, {"books": "link_no_poll", "web": "unreachable"})
+    await _tool_injection._count_connectors_left_out(ORG, rows, {"books": "mail"})
+    day = await ch.read_day(ORG, ch.india_day())
+    assert day is not None and day["not_connected"] == 1

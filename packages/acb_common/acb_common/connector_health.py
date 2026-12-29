@@ -4,7 +4,8 @@ Spec: ``project-docs/specs/integrations_console.md`` §3.8.15.9. COUNTS ONLY.
 A key holds an org, a day and a word of :data:`KEYS`. It never holds a person, a
 server name, a tool name, an argument, an answer or an error text.
 
-The day is the day in India. Each call counts in exactly ONE key:
+The day is the day in India. Each call counts in exactly ONE key. ``not_connected`` is not a call: it counts
+a turn that could not use a connector.
 
 * ``ok``: a whole answer.
 * ``cut``: a shortened answer that came.
@@ -35,7 +36,7 @@ NAMESPACE = "conn-health"
 #: ``other_error``, and ``tests/unit/test_connector_health.py`` fails.
 KEYS: tuple[str, ...] = (
     "ok", "cut", "too_large", "timed_out", "busy", "needs_sign_in", "not_allowed",
-    "refused", "daily_limit", "our_fault", "other_error")
+    "refused", "daily_limit", "our_fault", "other_error", "not_connected")
 TTL_SECONDS = 8 * 24 * 3600
 WRITE_DEADLINE_SECONDS = 1.0
 #: India has no daylight saving, so a fixed offset is exact.
