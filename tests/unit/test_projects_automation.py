@@ -907,9 +907,11 @@ def test_a_failed_run_closes_the_handoff_and_logs_a_warning(
 
 
 def test_a_run_with_no_credits_says_so_on_the_task(monkeypatch, db, project):
-    """Task 7139. "Agent run failed (RoutedRefusal)" told nobody what to do."""
+    """Task 7139, Aroh only. "Agent run failed" told nobody what to do."""
+    from acb_common import brand
     from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal
 
+    monkeypatch.setattr(brand, "current_brand", lambda: brand.BRANDS["aroh"])
     bind_db(monkeypatch, db, (agent_dispatch,))
 
     async def run_agent(agent, payload, **kwargs):

@@ -1024,8 +1024,8 @@ class TestAStoppedAnswerIsNotFree:
         sock.close()
         assert not thread.is_alive()
         row = _rows(db, org)[0]
-        assert (row.metering_fault, Decimal(row.billed_credits)) == (
-            "client_left", CUT_CREDITS)
+        # The body never started, so the customer got no text and pays nothing.
+        assert (row.metering_fault, Decimal(row.billed_credits)) == ("client_left", 0)
         assert _ledger(db, org).get("release"), "the hold stayed open"
 
 

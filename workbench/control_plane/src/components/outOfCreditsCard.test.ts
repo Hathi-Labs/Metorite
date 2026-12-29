@@ -13,10 +13,16 @@ const draw = (admin: boolean, state: CreditState | null, step?: AskStep) =>
   renderToStaticMarkup(createElement(OutOfCreditsView, { admin, state, step }));
 
 describe("the chat at zero credits", () => {
-  it("is a calm notice: no reference, no raw text, no copy, no address", () => {
+  it("keeps the old card, unseen until the Console says if there is a limit", () => {
     const html = renderToStaticMarkup(
       createElement(ErrorCardView, { error: { code: "credits", ref: "71a4d898", raw: "402 Payment required" } }),
     );
+    expect(html).toContain('<div class="invisible">');
+    expect(html).toContain("71a4d898");
+  });
+
+  it("is a calm notice: no reference, no raw text, no copy, no address", () => {
+    const html = draw(false, OUT);
     expect(html).toContain("Out of AI credits");
     expect(html).toContain('role="status"');
     for (const w of ["71a4d898", "402", "Reference", "full error", "Copy", "@", "destructive"]) {

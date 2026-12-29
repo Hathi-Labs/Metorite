@@ -5,12 +5,13 @@
  *
  * Nothing failed, so it is a calm notice and not an error: no reference, no raw
  * text and no Copy. An admin gets "Add credits", and a member gets "Ask an
- * admin". The two buttons show only while the Console says that the limit is on.
+ * admin". It shows only while the Console says that the limit is on. With no limit
+ * (Metorite), the card stays the one that it was.
  *
  * Fence: `components/outOfCreditsCard.test.ts`.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import AddCredits from "@/components/AddCredits";
@@ -79,28 +80,34 @@ export function OutOfCreditsView({
   );
 }
 
-export default function OutOfCreditsCard() {
+/** `before` is the card for a company with no credit limit. */
+export default function OutOfCreditsCard({ before }: { before: ReactNode }) {
   const { access, loading } = useAccess();
   const [state, setState] = useState<CreditState | null>(null);
+  const [read, setRead] = useState(false);
   const [step, setStep] = useState<AskStep>("ready");
   useEffect(() => {
     let live = true;
-    const read = async () => {
+    const load = async () => {
       const r = await fetch("/api/billing/summary", { cache: "no-store" }).catch(() => null);
       const body = r?.ok ? ((await r.json().catch(() => null)) as CreditState | null) : null;
-      if (live && body) setState(body);
+      if (!live) return;
+      if (body) setState(body);
+      setRead(true);
     };
-    void read();
-    window.addEventListener(CREDITS_CHANGED, read);
+    void load();
+    window.addEventListener(CREDITS_CHANGED, load);
     return () => {
       live = false;
-      window.removeEventListener(CREDITS_CHANGED, read);
+      window.removeEventListener(CREDITS_CHANGED, load);
     };
   }, []);
   const ask = async () => {
     setStep("busy");
     setStep((await sendAsk("credit-ask")) === null ? "sent" : "failed");
   };
+  // Unseen until the answer comes, so the wrong card never flashes.
+  if (!limitOn(state)) return <div className={read ? undefined : "invisible"}>{before}</div>;
   return (
     <OutOfCreditsView
       admin={!loading && access.is_admin}

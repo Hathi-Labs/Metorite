@@ -5,6 +5,7 @@ import asyncio
 import importlib
 
 import pytest
+from acb_common import brand
 from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal
 from acb_llm.run_errors import credits_refused
 
@@ -20,9 +21,14 @@ class _RunError(Exception):
         self.original = original
 
 
-def test_the_sentence_names_a_person_and_no_page():
-    assert "Ask an admin" in OUT_OF_CREDITS
-    assert "Billing" not in OUT_OF_CREDITS
+@pytest.fixture(autouse=True)
+def _aroh(monkeypatch):
+    monkeypatch.setattr(brand, "current_brand", lambda: brand.BRANDS["aroh"])
+
+
+def test_metorite_keeps_its_answers(monkeypatch):
+    monkeypatch.setattr(brand, "current_brand", lambda: brand.BRANDS["metorite"])
+    assert not credits_refused(RoutedRefusal(402, "insufficient_credits"))
 
 
 def test_it_finds_a_402_wherever_the_failure_hides():

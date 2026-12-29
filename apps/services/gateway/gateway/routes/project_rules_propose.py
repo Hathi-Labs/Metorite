@@ -153,7 +153,7 @@ ROUTER_OFF = (
 )
 NO_CREDITS = (
     "Your organization has no AI credits left, so Mira made no proposals. "
-    "Ask an admin of your organization to get more credits."
+    "An admin can add credits."
 )
 ROUTER_REFUSED = (
     "The AI service refused the request, so Mira made no proposals. Try "

@@ -13482,13 +13482,11 @@ async def _settle_unstarted_stream(
                 usage = one.usage
         # The database call runs off the loop.
         client_left = not any(one.done for one in read)
-        tally = AnswerTally()
-        for chunk in head:
-            tally.add(chunk)
+        # No tally: the customer got no text, so an estimate has nothing to bill.
         await asyncio.to_thread(
             lambda: _meter_stream(
                 usage, bool(head), client_left,
-                org_id=org_id, request_id=request_id, tally=tally, **call,
+                org_id=org_id, request_id=request_id, **call,
             )
         )
     finally:

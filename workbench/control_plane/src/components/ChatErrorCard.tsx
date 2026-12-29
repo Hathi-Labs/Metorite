@@ -164,7 +164,13 @@ export function ErrorCardView({
   const notice = words.tone === "notice";
   if (isInfoOnlyNotice(words)) return <InfoNotice error={error} words={words} dismissKey={dismissKey} />;
   if (error.code === "ai_unavailable" && !override) return <AiRestingCard onRetry={onRetry} id={id} />;
-  if (error.code === "credits" && !override) return <OutOfCreditsCard />;
+  if (error.code === "credits" && !override) {
+    return (
+      <OutOfCreditsCard
+        before={<ErrorCardView error={error} onRetry={onRetry} id={id} dismissKey={dismissKey} words={words} />}
+      />
+    );
+  }
   const label = words.action ?? "Retry";
 
   const handleCopy = () => {

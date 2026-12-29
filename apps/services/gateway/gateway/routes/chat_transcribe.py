@@ -100,8 +100,8 @@ WAV_MIMES = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
 NO_MODEL = "No speech model is set up yet."
 #: The credits sentence of the chat (`whatsapp_channel/bot_run.py`).
 NO_CREDITS = (
-    "Your organization is out of AI credits. Ask an admin of your organization "
-    "to get more credits."
+    "Your organization is out of AI credits. An admin can add credits in "
+    "Settings, Billing."
 )
 TOO_LONG = "The clip is too long."
 NO_ANSWER = "The speech service did not answer. Try again."

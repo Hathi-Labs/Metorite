@@ -383,8 +383,8 @@ def test_no_credits_answers_the_one_credits_sentence(on, ws, model) -> None:
     _attach(ws, "a.png", PNG)
     out = _analyze(ws, "a.png")
     assert out == OUT_OF_CREDITS == (
-        "Your organization is out of AI credits. Ask an admin of your organization "
-        "to get more credits.")
+        "Your organization is out of AI credits. An admin can add credits in "
+        "Settings, Billing.")
 
 
 @pytest.mark.parametrize("error", [

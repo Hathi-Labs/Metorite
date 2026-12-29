@@ -809,8 +809,7 @@ def test_the_limits_match_the_console() -> None:
 def test_the_chat_texts_are_fixed() -> None:
     """Decision 7: three fixed texts, word for word."""
     assert sm.CAP_TEXT == ("The sandbox did not start. Your organization has no AI "
-                           "credits left. Ask an admin of your organization to get "
-                           "more credits.")
+                           "credits left. An admin can add credits in Billing.")
     assert sm.UNPRICED_TEXT == "The sandbox is not priced yet, so nothing ran."
     assert sm.UNAVAILABLE_TEXT == ("The sandbox could not check credits, so nothing ran. "
                                    "Try once more in a minute. If it fails again, an admin "

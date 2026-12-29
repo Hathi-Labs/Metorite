@@ -523,6 +523,23 @@ class TestTheCap:
             "insufficient_credits"]
         assert _ledger(db, org["id"]) == []
 
+    def test_the_refusal_names_the_credits_that_are_left(
+        self, client, db, meter_key, monkeypatch
+    ):
+        """Task 7139: the reserve of another call is not spent."""
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT", "1")
+        _card(db, "priced", RATE)
+        org = _org(client, credits="10")
+        with pytest.raises(store.HoldRefused):  # until the overlap is full
+            for _ in range(20):
+                with db.begin() as c:
+                    store.place_hold(
+                        c, org_id=org["id"], request_id=f"other-{uuid.uuid4()}",
+                        credits=Decimal(800), to_last_credit=True)
+        r = _admit(client, meter_key, org["owner"], budget_s=3600)
+        assert r.status_code == 402, r.text
+        assert Decimal(r.json()["detail"]["balance_credits"]) == 10
+
     def test_a_run_past_its_ceiling_is_403_with_a_refusal_row(
         self, client, db, meter_key
     ):

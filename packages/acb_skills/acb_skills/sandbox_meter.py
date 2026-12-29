@@ -84,8 +84,8 @@ CHECK_RETRY_S = 0.5
 
 #: The fixed chat texts (decision 7). They never come from the model.
 CAP_TEXT = (
-    "The sandbox did not start. Your organization has no AI credits left. "
-    "Ask an admin of your organization to get more credits."
+    "The sandbox did not start. Your organization has no AI credits left. An "
+    "admin can add credits in Billing."
 )
 #: The credit limit of one run (``run_ceiling_exceeded``, task 6028). The next
 #: message is a new run, so it passes.
