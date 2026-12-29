@@ -1,0 +1,191 @@
+"""Task 7225: the stalled report (scripts/home_server/stalled.py).
+
+A fake runner serves git, gh and claude, and a fake writer takes the comment.
+"""
+
+import datetime as dt
+import importlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+BOX = Path(__file__).resolve().parents[2] / "scripts" / "home_server"
+NOW = 1_800_000_000.0
+H, D = 3600.0, 86400.0
+FILES = ("maint", "idle_work", "stalled")
+
+
+@pytest.fixture
+def st(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(BOX.parent))
+    monkeypatch.syspath_prepend(str(BOX))
+    for name in FILES:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    mod = importlib.import_module("stalled")
+    yield mod
+    for name in FILES:
+        sys.modules.pop(name, None)
+
+
+def iso(ago_s):
+    return dt.datetime.fromtimestamp(NOW - ago_s, dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+def finder(st, runner=lambda *a, **k: (1, ""), machine="metorite-home"):
+    return st.idle_work.Finder(now=NOW, machine=machine, person=True, runner=runner)
+
+
+def run_of(label, ago_s, host="metorite-home", status="in_progress"):
+    return {"agent_label": {"untrusted_text": label}, "agent_host": {"untrusted_text": host}, "status": status,
+            "task_id": "cb7a29ce-0000", "last_activity_at": iso(ago_s)}
+
+
+def rows_of(st, runs, live=("lane-a",)):
+    return [(r.kind, r.step) for r in st.run_rows(runs, [{"name": n, "pid": 1} for n in live], "metorite-home", NOW)]
+
+
+def test_a_stopped_lane_and_a_quiet_hold_show(st):
+    assert rows_of(st, [run_of("lane-gone", 3 * H)]) == [("lane", "continue")]
+    assert rows_of(st, [run_of("lane-gone", 20 * D)]) == [("lane", "ask the owner")]
+    assert rows_of(st, [run_of("lane-a", 25 * H)]) == [("hold", "continue")]
+    assert rows_of(st, [run_of("a", 25 * H)]) == [("hold", "continue")]  # the label with no prefix
+
+
+def test_work_that_moves_or_waits_on_a_person_or_is_elsewhere_does_not_show(st):
+    assert rows_of(st, [run_of("lane-a", 23 * H), run_of("lane-gone", H)]) == []
+    assert rows_of(st, [run_of("lane-a", 48 * H, status="awaiting")]) == []
+    assert rows_of(st, [run_of("lane-gone", 48 * H, host="aroh-dev-1")]) == []
+
+
+def test_a_session_with_no_process_is_not_live(st):
+    rows = st.run_rows([run_of("lane-a", 3 * H)], [{"name": "lane-a"}], "metorite-home", NOW)
+    assert [r.kind for r in rows] == ["lane"]
+
+
+def test_an_unread_source_is_a_row_and_never_silence(st):
+    f = finder(st)
+    assert [r.kind for r in st.run_rows(None, [], "m", NOW)] == ["not read"]
+    assert [r.kind for r in st.run_rows([], None, "m", NOW)] == ["not read"]
+    assert [r.kind for r in st.pr_rows(f, True)] == ["not read"]
+    assert [r.kind for r in st.tree_rows(f)] == ["not read"]
+    assert [r.kind for r in st.branch_rows(f)] == ["not read"]
+
+
+def _prs(st, prs, home=True, local=("here",)):
+    def runner(argv, *_a, **_k):
+        if argv[:2] == ["gh", "api"]:
+            return 0, "me\n"
+        return (0, json.dumps(prs)) if argv[0] == "gh" else (0, "\n".join(local))
+
+    return [(r.target, r.step) for r in st.pr_rows(finder(st, runner), home)]
+
+
+def pr(n, ago_s, state="CLEAN", draft=False, head="here", author="me"):
+    return {"number": n, "updatedAt": iso(ago_s), "mergeStateStatus": state, "isDraft": draft, "headRefName": head,
+            "author": {"login": author}}
+
+
+def test_each_old_pr_gets_its_next_step(st):
+    assert _prs(st, [pr(1, 3 * D), pr(2, 3 * D, "DIRTY"), pr(3, 3 * D, draft=True), pr(4, 15 * D), pr(5, D)]) == [
+        ("#4", "ask the owner"), ("#1", "merge"), ("#2", "continue"), ("#3", "continue")]
+
+
+def test_the_pr_of_another_person_never_shows(st):
+    assert _prs(st, [pr(1, 9 * D, author="other"), pr(2, 9 * D, head="ishaan-x"), pr(3, 9 * D, head="auto-revert/1")]) == []
+
+
+def test_a_pr_with_no_branch_here_shows_on_the_home_box_only(st):
+    assert _prs(st, [pr(1, 3 * D, head="away")]) == [("#1", "merge")]
+    assert _prs(st, [pr(1, 3 * D, head="away")], home=False) == []
+
+
+def test_old_files_and_old_commits_show_and_fresh_ones_do_not(st, monkeypatch):
+    f = finder(st)
+    facts = {
+        "/w/old-files": {"dirty": 2, "unpushed": 0, "idle": 49 * H},
+        "/w/new-files": {"dirty": 2, "unpushed": 0, "idle": 47 * H},
+        "/w/commits": {"dirty": 0, "unpushed": 1, "idle": 73 * H},
+        "/w/new-commits": {"dirty": 0, "unpushed": 1, "idle": 71 * H},
+        "/w/slow": {"error": "git status ran past 600 s: state unknown"},
+        "/w/gone": None,
+    }
+    monkeypatch.setattr(f, "worktrees", lambda: [{"path": p} for p in facts])
+    monkeypatch.setattr(f, "tree_facts", lambda wt: facts[wt["path"]])
+    assert [(r.kind, r.target) for r in st.tree_rows(f)] == [
+        ("files", "old-files"), ("commits", "commits"), ("not read", "slow")]
+
+
+def test_a_pushed_branch_with_no_pr_shows_after_3_days(st, monkeypatch):
+    f = finder(st, lambda argv, *a, **k: (0, str(int(NOW - (4 * D if "old" in argv else D)))))
+
+    def find():
+        for name, sha in (("a", "old"), ("b", "new")):
+            f.branch_items[name] = {"sha": sha}
+            f.add("S3", name, None, "pushed, no PR")
+
+    monkeypatch.setattr(f, "find_branches", find)
+    assert [(r.kind, r.target) for r in st.branch_rows(f)] == [("commits", "a")]
+
+
+def _job(name, ago_s, result="ok", mode="real"):
+    return [iso(ago_s), iso(ago_s), name, mode, result, "abc"]
+
+
+def test_a_job_that_did_not_run_shows(st):
+    def late(runs, on=lambda j: True):
+        return {r.target: r.why for r in st.job_rows(runs, NOW, on)}
+
+    good = [_job("reaper", H), _job("sweep", 20 * H)]
+    assert not {"reaper", "sweep"} & set(late(good))
+    assert "no good run for" in late([_job("sweep", 20 * H), _job("reaper", 5 * H)])["reaper"]
+    assert "freeze" in late([_job("reaper", H), _job("sweep", 60 * H), _job("sweep", H, "freeze")])["sweep"]
+    assert late([_job("reaper", H), _job("sweep", H, mode="dry")])["sweep"] == "no good run yet"
+    assert late(good, on=lambda j: j != "sweep")["sweep"] == "its timer is off"
+
+
+def test_one_comment_a_day_and_only_when_the_rows_changed(st):
+    sent = []
+
+    def post(rows, at, ok=True):
+        return st.post(rows, "box", at, lambda task, body: sent.append((task, body)) or ok)
+
+    row = st.Row("PR", "#1", "x: green, 3 days", "merge")
+    assert post([], NOW) == "no change, no comment"  # nothing stalled, and nothing was
+    assert post([row], NOW, ok=False) == "failed"
+    assert post([row], NOW) == "comment written"
+    assert post([row, row._replace(target="#2")], NOW + H) == "one comment today already"
+    assert post([row._replace(why="x: green, 4 days")], NOW + D) == "no change, no comment"
+    assert post([row._replace(step="ask the owner")], NOW + D) == "comment written"
+    assert post([], NOW + 2 * D) == "comment written"
+    assert "none now" in sent[-1][1]
+    assert {t for t, _ in sent} == {st.TASK_ID}
+
+
+def test_a_dry_run_writes_no_comment(st, monkeypatch, capsys):
+    monkeypatch.setattr(st, "post", lambda *a: pytest.fail("a dry run wrote"))
+    monkeypatch.setattr(st.idle_work, "metorite_open_runs", lambda: None)
+    monkeypatch.setattr(st.idle_work, "run", lambda *a, **k: (1, ""))
+    monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: None)
+    for name in ("tree_rows", "branch_rows", "pr_rows"):
+        monkeypatch.setattr(st, name, lambda *a, **k: [])
+    assert st.main(["--dry"]) == 0
+    assert "dry run, no comment" in capsys.readouterr().out
+
+
+def test_the_comment_is_short_plain_and_names_nobody(st):
+    """A branch name is text of other people: no mention, no link and no table break."""
+    rows = [st.Row("commits", f"b{i} @x@y.z |<b>[l](u)`\n", "a", "continue") for i in range(200)]
+    body = st.body_of(rows, "box")
+    assert len(body) < 20000
+    assert "185 more rows" in body
+    assert not set("@<`[") & set(body.replace("`maint/stalled.log`", ""))
+
+
+def test_the_report_changes_nothing(st):
+    src = (BOX / "stalled.py").read_text(encoding="utf-8")
+    for word in ("unlink", "rmtree", "os.remove", "release_task", "metorite_release", ".apply(", "Rescuer", "Stopper"):
+        assert word not in src
+    assert "--apply" not in " ".join(st.maint.JOBS["stalled"].argv)

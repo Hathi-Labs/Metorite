@@ -70,6 +70,8 @@ JOBS = {
     "reaper": Job(("reaper.py", "--no-worktrees", "--apply"), ("reaper.py", "--no-worktrees", "--dry-run"), 900, 0.5),
     # Never --include-closed: only the owner decides on a PR that closed with no merge.
     "sweep": Job(("sweep.py", "--mine", "--apply"), ("sweep.py", "--mine"), 2 * 3600, 24, no_freeze=True),
+    # A report only. It writes one comment, and it deletes nothing.
+    "stalled": Job(("home_server/stalled.py",), ("home_server/stalled.py", "--dry"), 2 * 3600, 24),
 }
 
 
@@ -282,6 +284,15 @@ def run_job(name: str, dry: bool, sha: str) -> int:
 
 def timer(job: str) -> str:
     return f"metorite-maint-{job}.timer"
+
+
+def is_on(job: str) -> bool:
+    """Is the timer of this job on? A machine with no systemd says no."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", "-q", timer(job)], capture_output=True)
+    except OSError:
+        return False
+    return r.returncode == 0
 
 
 def systemctl(*args: str) -> int:
