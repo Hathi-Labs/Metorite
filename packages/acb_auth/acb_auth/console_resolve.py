@@ -2638,6 +2638,13 @@ async def _forget_all(email: str) -> None:
         _log.warning("console_resolve.forget_failed", error=str(exc)[:200])
 
 
+async def forget_signin_answer(email: str) -> None:
+    """Make the next sign-in of this person ask the Console (task 7084). Never raises."""
+    key = (email or "").lower().strip()
+    if key:
+        await _forget_all(key)
+
+
 # ── The decision ────────────────────────────────────────────────────────────
 
 def _admit(record: _Record, source: str) -> ResolveDecision:

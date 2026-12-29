@@ -918,6 +918,26 @@ def test_the_report_names_a_member_of_another_or_of_two_console_orgs(world, box)
 
 @_DB_GATE
 @_CC_GATE
+@pytest.mark.parametrize("flag", ["", "1"])
+def test_the_report_asks_with_the_org_of_the_person_row(world, box, monkeypatch, flag) -> None:
+    """Task 7084. The person left another organization, and works in this one."""
+    from customer_console import store
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+    who = world.person("active")
+    home = box.org(world.org_a, seats=5, seated=(who,), members={who: "active"})
+    left = box.org(None, seats=5, members={who: "removed"})
+    with box.db.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership m SET joined_at = now() FROM user_identity u "
+            "WHERE u.id = m.user_identity_id AND u.email = :e"), {"e": who})
+    named = [x for x in box.run() if who in x]
+    assert [x.split()[0] for x in named] == ([] if flag else ["MANY-ORGS"])
+    assert flag or (home in named[0] and left in named[0])
+
+
+@_DB_GATE
+@_CC_GATE
 @pytest.mark.parametrize("state", ["removed", "suspended"])
 def test_the_report_lists_a_member_that_the_console_holds_inactive(world, box, state) -> None:
     """The real Console answers this person 200 with no seat, and the landing

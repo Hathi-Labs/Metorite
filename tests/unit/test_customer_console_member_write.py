@@ -481,6 +481,36 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
         assert post("/registry/members", member_key, member_email=new,
                     actor_email=who).status_code == 409
 
+    def test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in(
+        self, client, db, member_key
+    ):
+        """Task 7084. Join, leave, come back, sign in."""
+        a = _new_org(client)
+        box = _key(db, deployment_id=_deployment_id(db))
+        who = f"back-{uuid.uuid4().hex[:6]}@x.example"
+
+        def after_sign_in() -> tuple[str | None, list]:
+            assert _resolve(client, box, email=who).status_code == 200
+            with db.begin() as c:
+                seats = store.live_seats_by_email(c, org_id=a["id"]).get(who, [])
+            return _status(db, org_id=a["id"], email=who), seats
+
+        def told(**extra):
+            r = _add(client, member_key, member_email=who, actor_email=a["owner"], **extra)
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        told()
+        assert after_sign_in() == ("active", ["core"])
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=a["owner"]).status_code == 200
+        assert after_sign_in() == ("removed", [])
+
+        assert told() == {"created": False, "status": "invited"}
+        assert after_sign_in() == ("active", ["core"])
+        # The app sends it again for a pause that ends. Nothing changes.
+        assert told() == {"created": False, "status": "active"}
+
     def test_a_deleted_own_org_does_not_hide_the_invitation(
         self, client, db, member_key, invited_elsewhere
     ):
