@@ -386,11 +386,14 @@ def clean_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
     * ``blanks``: each field whose blank text the store reads as no change.
 
     The server builds it, so a bad shape is a fault of the server. It is in no
-    digest: the digest covers the call. The spend compares the ``types``."""
+    digest: the digest covers the call. The spend compares the ``types``. They are in
+    the order of their keys, so a field that only moves is no other type."""
     names = [{**_clean_place(n), "names": [card_record_name(one) for one in n["names"]]}
              for n in fields.get("names") or ()]
     blanks = [_clean_place(b) for b in fields.get("blanks") or ()]
-    return {"types": [_clean_type(t) for t in fields.get("types") or ()],
+    types = sorted((_clean_type(t) for t in fields.get("types") or ()),
+                   key=lambda t: (t.get("list") or "", t["field"]))
+    return {"types": types,
             **({"names": names} if names else {}),
             **({"blanks": blanks} if blanks else {})}
 

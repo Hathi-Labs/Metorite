@@ -3664,6 +3664,10 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
 #: Task 6775. The sentence of a spend whose object has other field types than the card showed.
 FIELDS_MOVED_TEXT = (
     "The fields of this app changed after the card was made, so ask for the change again.")
+#: Task 6775. The most links of one value that get names (``MAX_BULLETS`` of the card draws no
+#: more), and the most names of one card. A call can repeat one id some 700 times.
+MAX_CARD_LINKS = 50
+MAX_CARD_LINK_NAMES = 200
 
 
 async def _field_places(db: Any, package: packages_store.Package, obj: Any,
@@ -3728,6 +3732,7 @@ async def _ask_fields(db: Any, org: str, member: str, package: packages_store.Pa
         return None
     viewer = _row_viewer(member, package, org, SURFACE_CHAT)
     names: list[dict[str, Any]] = []
+    left = MAX_CARD_LINK_NAMES
     blanks: list[dict[str, Any]] = []
     for place in places:
         where = _place_of(place)
@@ -3742,8 +3747,11 @@ async def _ask_fields(db: Any, org: str, member: str, package: packages_store.Pa
         for place in group if titles else ():
             for f in place_obj.fields:
                 ids = _link_ids(place.data.get(f.key)) if f.type == "relation" else []
+                if len(ids) > min(left, MAX_CARD_LINKS):
+                    continue  # the card then says how many records it links
                 shown = [_link_name(rid, titles) for rid in ids]
                 if any(shown):
+                    left -= len(ids)
                     names.append({"field": f.key, **_place_of(place), "names": shown})
     return {"types": _place_types(places), "names": names, "blanks": blanks}
 
@@ -3779,14 +3787,25 @@ def _link_name(rid: str, titles: Mapping[str, str | None]) -> str | None:
 async def _types_unmoved(db: Any, package: packages_store.Package, ref: UsesRef,
                          card: Any, call: Mapping[str, Any], out: _Outcome) -> bool:
     """Task 6775. True when the fields of the write have the types that the card
-    showed. A published field keeps its type, but an object can go and come back
-    with the same name. "10" is then another amount than the one that the member
-    approved, so the spend gives 409 ``record_changed`` and writes nothing. A
-    card with no types (older than this task) passes, as before."""
+    showed. An object can go and come back with the same name, and a publish that
+    moves the data (``data_publish``) changes a type in place. "10" is then another
+    amount than the one that the member approved, so the spend gives 409
+    ``record_changed`` and writes nothing. A card with no types (older than this
+    task) passes, as before.
+
+    ⚠️ It takes the locks of the write BEFORE it reads the types, in the one lock
+    order (``lock_package``). Without them, a publish could commit another type
+    while the write waits for the org lock. A busy store gives 503, and the
+    request stays approved."""
     shown = app_requests.card_types(card)
     body = call.get("body")
     if shown is None or not isinstance(body, dict):
         return True
+    try:
+        await objects_store.lock_package(db, package.id)
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return False
     obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
     if obj is None:
         return True  # the write itself gives the answer of a missing object

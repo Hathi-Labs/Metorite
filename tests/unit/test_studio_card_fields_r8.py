@@ -11,6 +11,9 @@ Mutations, each one red here:
 * read a type from the body in ``_place_types``: the first test fails;
 * drop ``_types_unmoved`` of ``_run_spend``: the spend of the moved type writes;
 * drop the ``types`` of ``open_studio_request``: the second ask gives the old card;
+* drop the ``lock_package`` of ``_types_unmoved``: the type moves under the wait, and it writes;
+* drop the sort of ``clean_fields``: a field that only moves refuses the spend;
+* drop the ``MAX_CARD_LINKS`` test: 51 links give 51 names;
 * give each title in ``_link_name``: the id of the record with no title shows.
 
 The sensitive name stays out in ``objects_store.record_titles``, for each viewer. That
@@ -19,6 +22,7 @@ rule is not of this task. The test here holds that the card adds no way around i
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import uuid
@@ -34,6 +38,7 @@ from acb_common.studio_access import Viewer
 from gateway import app_requests
 from gateway.routes.studio import invoke
 from gateway.studio import objects_store
+from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -136,8 +141,8 @@ def test_r8_the_card_holds_the_stored_type_of_each_field_and_no_word_of_the_call
         {"field": "discount", "type": "percent"}, {"field": "effort", "type": "duration"},
         {"field": "score", "type": "rating", "min": 0, "max": 10},
         {"field": "stars", "type": "rating", "min": 1, "max": 5},
-        {"field": "what", "type": "text", "list": "items"},
-        {"field": "tax", "type": "percent", "list": "items"}]}
+        {"field": "tax", "type": "percent", "list": "items"},
+        {"field": "what", "type": "text", "list": "items"}]}
 
 
 def test_r8_the_card_names_each_linked_record_and_holds_no_id(world, cards) -> None:  # noqa: F811
@@ -244,6 +249,65 @@ def test_r8_a_type_that_moved_after_the_ask_writes_nothing_and_a_new_ask_gives_a
     assert kept["discount"] == 5
     assert ran[0] == 200, ran
     assert old_ran[0] == 200, old_ran
+
+
+def test_r8_a_type_that_moves_while_the_spend_waits_for_the_lock_writes_nothing(
+        world, cards) -> None:  # noqa: F811
+    """A publish that moves the data holds the org lock and has not committed. The
+    spend waits, and it reads the types only when it holds the lock."""
+    async def go() -> Any:
+        pid = await _quotes(world)
+        rid = await _record(world.a, OWEN, pid, "quote", {"title": "One", "discount": 5})
+        ask, _ = await _ask(world, "change", {"id": rid, "data": {"discount": 10}})
+        await _approve(world, OWEN, ask)
+        async with tenant_session(world.a) as holder:
+            await objects_store.lock_org(holder)
+            await holder.execute(text(
+                "UPDATE studio_object_fields SET type = 'number' WHERE key = 'discount' "
+                "AND object_id = CAST(:o AS uuid)"), {"o": await _oid(world.a, pid, "quote")})
+            spend = asyncio.create_task(_delegated(world, OWEN, "change", None, ask))
+            await asyncio.sleep(0.5)
+            waited = not spend.done()
+        return waited, await spend, await _data_of(world, rid)
+
+    waited, (status, answer), data = _run(world, go)
+    assert waited
+    assert status == 409 and answer["message"] == invoke.FIELDS_MOVED_TEXT, answer
+    assert data["discount"] == 5
+
+
+def test_r8_a_field_that_only_moves_keeps_the_card_and_the_spend(world, cards) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _quotes(world)
+        rid = await _record(world.a, OWEN, pid, "quote", {"title": "One"})
+        body = {"id": rid, "data": {"discount": 10, "effort": 60}}
+        first, _ = await _ask(world, "change", body)
+        _admin(world, "UPDATE studio_object_fields SET position = 90 WHERE key = 'discount' "
+                      "AND object_id = CAST(:o AS uuid)", o=await _oid(world.a, pid, "quote"))
+        again, _ = await _ask(world, "change", body)
+        await _approve(world, OWEN, first)
+        return first, again, await _delegated(world, OWEN, "change", None, first)
+
+    first, again, (status, answer) = _run(world, go)
+    assert first == again
+    assert status == 200, answer
+
+
+def test_r8_a_long_list_of_links_gets_no_names(world, cards) -> None:  # noqa: F811
+    """The card draws 50 names of a value at most, so the store keeps no more."""
+    async def go() -> Any:
+        pid = await _quotes(world)
+        one = {"id": await _record(world.a, OWEN, pid, "customer", {"name": "Lotus"})}
+        _, most = await _ask(world, "add", {"data": {"others": [one] * 50}})
+        _, over = await _ask(world, "add", {"data": {"others": [one] * 51, "customer": one}})
+        _, five = await _ask(world, "add", {"data": {"items": [
+            {"data": {"what": str(n), "maker": one}} for n in range(5)], "others": [one] * 50}})
+        return most, over, five
+
+    most, over, five = _run(world, go)
+    assert most["fields"]["names"] == [{"field": "others", "names": ["Lotus"] * 50}]
+    assert over["fields"]["names"] == [{"field": "customer", "names": ["Lotus"]}]
+    assert len(five["fields"]["names"]) == 6
 
 
 def test_r8_a_delete_says_nothing_of_a_field(world, cards) -> None:  # noqa: F811
