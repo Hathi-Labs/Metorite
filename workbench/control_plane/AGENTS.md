@@ -599,6 +599,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    sign-out clears it. "Where I left off" opens it, and never the Home. Read
    and write it through `lib/shell/lastRoute.ts`. Fence:
    `src/lib/shell/lastRoute.test.ts`.
+   **The shell records the module on the screen** (USG-2). `AppShell` calls
+   `lib/shell/usePresence.ts` once, and no app calls it.
+   `lib/shell/usageKey.ts` maps a path to a closed key, and it never sends a
+   slug. A new route root needs a row there. Fences:
+   `src/lib/shell/usageKey.test.ts` and `src/lib/shell/usePresence.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,

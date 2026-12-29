@@ -161,6 +161,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
     # without asking, and a number nobody may read is a number nobody
@@ -271,6 +272,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
 
     # ── The sharp edges. Admin, and CP-12e adds a window ────────────────────
     ("POST", "/orgs/lifecycle"): _R(ADMIN, CUSTOMER, elevated=True),
+    # Puts customers on a free trial with a given balance (OPC-8). It closes a
+    # paid period and gives AI away, so it ranks with the lifecycle. GLOBAL and not
+    # LIST: it is an act for the whole fleet, so an assigned person never gets it.
+    ("POST", "/orgs/clean-start"): _R(ADMIN, GLOBAL, elevated=True),
     ("POST", "/keys"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/keys/revoke"): _R(ADMIN, CUSTOMER, elevated=True),
     ("POST", "/discounts"): _R(ADMIN, CUSTOMER, elevated=True),

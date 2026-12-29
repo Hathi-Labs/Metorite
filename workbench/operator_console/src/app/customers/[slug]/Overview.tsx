@@ -10,6 +10,7 @@ import { Fragment, type ReactNode } from "react";
 import type { Bar as ChartBar } from "../../ui/BarChart";
 import { BarChart } from "../../ui/BarChart";
 import { Bar, Card, Notice, Pairs, Stack, Two } from "../../ui/Layout";
+import { CountsFrom } from "../../ui/CountsFrom";
 import { Period } from "../../ui/Period";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
@@ -39,6 +40,7 @@ export default function Overview({
     <>
       <Bar>
         <Period path={`/customers/${encodeURIComponent(org.slug)}`} range={range} />
+        <CountsFrom orgs={[org]} path={`/customers/${encodeURIComponent(org.slug)}`} range={range} now={now} />
       </Bar>
       {usage.error ? (
         <Notice tone="warn">The money did not load. {usage.error}</Notice>

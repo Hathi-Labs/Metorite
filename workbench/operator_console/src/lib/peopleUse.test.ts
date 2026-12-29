@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { figures, knownSince, moduleIcon, moduleWords, notServed, peopleWords, readPeopleUse, totalsBefore, type PeopleUse } from "./peopleUse";
+import { figures, knownSince, moduleIcon, moduleWords, notServed, peopleWords, readPeopleUse, totals, totalsBefore, type PeopleUse } from "./peopleUse";
 import { rangeFrom } from "./range";
 
 const USE: PeopleUse = {
@@ -79,6 +79,22 @@ describe("the figures", () => {
     expect(totalsBefore({ ...FULL, knownFrom: "2026-10-31" }, "2026-10-30", TODAY)).toBeNull();
     expect(totalsBefore({ ...FULL, people: null }, "2026-10-30", TODAY)).toBeNull();
     expect(totalsBefore({ ...FULL, knownFrom: "2026-10-30" }, "2026-10-30", TODAY)).toEqual({ people: 14, perDay: 7 / 3, calls: 5160 });
+  });
+  it("🔴 a window that the start date cuts gives no change, and older records give it back", () => {
+    const cut = (countsFrom: string | null) => totalsBefore({ ...FULL, countsFrom }, "2026-10-30", TODAY);
+    expect(cut("2026-10-31")).toBeNull();
+    expect(cut("2026-12-29")).toBeNull();
+    expect(cut("2026-10-30")).toMatchObject({ people: 14 });
+    expect(cut(null)).toMatchObject({ people: 14 });
+  });
+  it("🔴 the average holds the days from the start date only", () => {
+    const days = [{ day: "2026-12-26", people: 0 }, { day: "2026-12-27", people: 0 }, { day: "2026-12-28", people: 5 }];
+    const perDay = (countsFrom?: string | null) => totals({ ...USE, days, countsFrom }, "2026-12-28")!.perDay;
+    expect([perDay("2026-12-28"), perDay("2026-12-27")]).toEqual([5, 2.5]);
+    expect(perDay(null)).toBe(perDay());
+    expect(perDay()).toBeCloseTo(5 / 3);
+    // A start date after today: no counted day yet.
+    expect(perDay("2026-12-29")).toBe(0);
   });
   it("🔴 a period with no known day says Not known, and never 0", () => {
     const none = { ...USE, people: null, days: [], modules: [], before: { people: 1, perDay: 1, calls: 1 } };

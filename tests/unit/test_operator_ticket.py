@@ -661,3 +661,13 @@ class TestTheRecord:
         assert len(asked) == 3 and "corp.example" not in json.dumps(
             [[x.target_id, x.detail] for x in asked])
         assert {x.actor for x in asked} == {ada["email"]}
+
+
+def test_no_step_of_a_ticket_sets_a_stamp():
+    """The source fence cannot read these acts, because their kind is a variable."""
+    from customer_console import main, operator_activity
+
+    steps = {*main._TICKET_ACTIONS.values()}
+    assert len(steps) == 4 and steps <= operator_activity.UNSTAMPED_ACTIONS
+    stamped = frozenset().union(*operator_activity.STAMP_ACTIONS.values())
+    assert not stamped & (steps | {*main._FORM_TICKET_ACTIONS.values()})

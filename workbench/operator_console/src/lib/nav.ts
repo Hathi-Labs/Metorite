@@ -28,7 +28,7 @@ export const NAV: NavEntry[] = [
     href: "/",
     label: "Customers",
     icon: "customers",
-    covers: ["/customers"],
+    covers: ["/customers", "/clean-start"],
     keywords: "customers organizations orgs home roster seats people members",
     tabs: [
       { href: "/", label: "Accounts", keywords: "customers list" },

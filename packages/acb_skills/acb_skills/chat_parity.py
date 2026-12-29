@@ -185,6 +185,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a (task 6249)
     # serves `/maps` through `src/app/api/maps/[[...path]]/route.ts`.
     ("/api/maps", "shell"),
+    # USG-2 (task 7035): the app shell records which module is on the screen.
+    ("/api/usage", "shell"),
 )
 
 
@@ -1590,6 +1592,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "GET /api/health": (
         "health",
         "The gateway health ping that the chat recovery and the service banner read.",
+    ),
+    # USG-2 (task 7035, operator_usage_analytics.md section 5.1).
+    "POST /api/usage/presence": (
+        "stream",
+        "The heartbeat of the app shell: which module is on the screen, once a minute. It is no act "
+        "of the member, and the gateway writes nothing for an agent.",
     ),
     # ── Settings and the assistant profile ──
     "GET /api/accounts": (
