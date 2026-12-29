@@ -767,9 +767,15 @@ async def _run_and_record(
             "projects.agent_dispatch_failed", task_id=task_id, agent=agent,
             error=(str(exc) or kind)[:300], error_type=kind,
         )
+        from acb_llm.run_errors import OUT_OF_CREDITS, credits_refused
+
+        failed = (
+            f"The run stopped. {OUT_OF_CREDITS} Then assign the task again."
+            if credits_refused(exc)
+            else f"Agent run failed ({kind}). {FAILED_HINT}"
+        )
         await _record_outcome(
-            task_id, agent, organization_id, ok=False, detail="",
-            body=f"Agent run failed ({kind}). {FAILED_HINT}",
+            task_id, agent, organization_id, ok=False, detail="", body=failed,
             run_id=run_id, member=member,
         )
         return

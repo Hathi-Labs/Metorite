@@ -12,7 +12,7 @@
  * 2. **A credit that the Console did not give is not a zero.** It reads
  *    "Not available", and it sorts after every number in both directions.
  * 3. **The rupee value shows only on the company line** (D273 point 5). The
- *    rows show credits. `RUPEES_PER_CREDIT` is the one rate, from Billing.
+ *    rows show credits. `shownRate` of Billing gives the one rate.
  * 4. **One set of people on one screen** (fix round 1). The company line, the
  *    "Not active this week" filter and the empty notice count the members
  *    with status `active` only. An invited or a suspended member keeps a row,
@@ -26,6 +26,7 @@ import {
   creditsToRupees,
   formatCredits,
   formatRupees,
+  shownRate,
 } from "@/app/settings/billing/lib/billing";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
 
@@ -96,7 +97,14 @@ export interface UsageReport {
    * `used` is N, and `questions` sums their rows. `credits` is the whole
    * company, so the rows and the rest line add up to it.
    */
-  company: { members: number; used: number; questions: number; credits: string | null };
+  company: {
+    members: number;
+    used: number;
+    questions: number;
+    credits: string | null;
+    /** The saved price of a credit. Absent on Metorite. */
+    inr_per_credit?: string | null;
+  };
   rest: { credits: string | null };
   ai: { available: boolean };
 }
@@ -257,7 +265,9 @@ export function companyLine(
   let credits = "AI used: Not available";
   if (company.credits !== null) {
     const n = Number(company.credits);
-    credits = `${formatCredits(n)} credits for the whole company (${formatRupees(creditsToRupees(n))})`;
+    const rate = shownRate(company.inr_per_credit);
+    credits = `${formatCredits(n)} credits for the whole company`;
+    if (rate !== null) credits += ` (${formatRupees(creditsToRupees(n, rate))})`;
   }
   return {
     used: `${company.used} of ${company.members} members used the app ${period}`,
