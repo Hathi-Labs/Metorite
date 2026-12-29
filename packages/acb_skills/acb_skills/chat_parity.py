@@ -175,6 +175,9 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/billing", "admin"),
     ("/api/org", "admin"),
     ("/api/signup", "admin"),
+    # SGN-4d-1 (task 7269): the join of a company by its mail domain, before the
+    # person has one. SGN-4d-2 sends the two calls and adds a row for each.
+    ("/api/join", "admin"),
     ("/api/integrations", "integrations"),
     ("/api/agent-access", "integrations"),
     ("/api/agent-kit", "integrations"),

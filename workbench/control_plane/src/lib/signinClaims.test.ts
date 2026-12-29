@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { encode } from "next-auth/jwt";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gatewayUrlEscape } from "./gatewayPath";
@@ -11,6 +12,8 @@ import {
   landingClaims,
   landingIsOn,
   landingVerdict,
+  proofOfToken,
+  signInProof,
 } from "./signinClaims";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
@@ -118,10 +121,30 @@ describe("no route passes a browser body to /signin/ on the gateway", { timeout:
     expect(named.map((f) => relative(SRC, f))).toEqual(["auth.ts"]);
   });
 
-  it("no file builds another gateway path below /signin", () => {
-    const bad = files.filter((f) =>
+  // SGN-4d-1. One server file calls the list and the press. The proof that it
+  // sends comes from the signed token. `signinJoin.test.ts` proves each body.
+  const JOIN = join("lib", "signinJoin.ts");
+
+  it("one file builds two other gateway paths below /signin, and both are fixed", () => {
+    const built = files.filter((f) =>
       /(GATEWAY_URL\}|proxyToGateway\(\s*["'`])\/?signin(?!\/resolve)/.test(code(f)));
-    expect(bad.map((f) => relative(SRC, f))).toEqual([]);
+    expect(built.map((f) => relative(SRC, f))).toEqual([JOIN]);
+    const named = files.filter((f) => /signin\/(companies|join)\b/.test(code(f)));
+    expect(named.map((f) => relative(SRC, f))).toEqual([JOIN]);
+
+    const src = code(join(SRC, JOIN));
+    expect([...src.matchAll(/`\$\{GATEWAY_URL\}([^`]*)`/g)].map((m) => m[1])).toEqual([
+      "/signin/companies", "/signin/join",
+    ]);
+    expect(src.match(/GATEWAY_URL/g)).toHaveLength(3); // the import, and the two paths
+    expect(src.match(/\b(gatewayFetch|fetch|proxyToGateway)\(/g)).toEqual(["gatewayFetch(", "gatewayFetch("]);
+  });
+
+  it("only the two join routes run that file", () => {
+    const uses = files.filter((f) => /import (?!type\b)[^;]*from ["'][^"']*signinJoin["']/.test(code(f)));
+    expect(uses.map((f) => relative(SRC, f)).sort()).toEqual([
+      join("app", "api", "join", "companies", "route.ts"), join("app", "api", "join", "route.ts"),
+    ]);
   });
 
   it("no API route names /signin/, and none forwards a bare path of the browser", () => {
@@ -287,5 +310,142 @@ describe("the signIn callback", () => {
       user: { email: "victim@x.example" } };
     expect(await run(entra)).toBe("/signin?error=ConsoleUnavailable");
     expect(gateway.fetch).not.toHaveBeenCalled();
+  });
+});
+
+// ── The proof in the session token (SGN-4d-1, task 7269) ────────────────────
+
+type JwtCallback = (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+type SessionCallback = (args: Record<string, unknown>) => Promise<unknown>;
+
+describe("the proof in the token", () => {
+  let jwt: JwtCallback;
+  let session: SessionCallback;
+  const AT = 1_800_000_000;
+  /** A completed sign-in. Auth.js starts from a new token with `user.email`. */
+  const signInAs = (provider: string, profile: unknown, userEmail: string) =>
+    jwt({
+      token: { name: "A", email: userEmail, sub: "s" },
+      account: { provider },
+      profile,
+      user: { email: userEmail, name: "A" },
+      trigger: "signIn",
+    });
+
+  beforeAll(async () => {
+    await import("@/auth");
+    jwt = captured.config!.callbacks.jwt as JwtCallback;
+    session = captured.config!.callbacks.session as SessionCallback;
+  });
+  beforeEach(() => {
+    vi.useFakeTimers({ now: AT * 1000 + 999, toFake: ["Date"] });
+    vi.stubEnv("SIGNIN_LANDING_ENABLED", "true");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it("holds the claims of Google, of Microsoft and of the code, with the time", async () => {
+    const google = await signInAs("google", { email: "a@x.example", email_verified: true }, "a@x.example");
+    expect(google).toEqual({
+      name: "A", sub: "s", email: "a@x.example", provider: "google",
+      proof: { provider: "google", email_verified: true, xms_edov: false, at: AT },
+    });
+    const entra = await signInAs("microsoft-entra-id", { email: "a@x.example", xms_edov: true }, "a@x.example");
+    expect(entra.proof).toEqual({
+      provider: "microsoft-entra-id", email_verified: false, xms_edov: true, at: AT,
+    });
+    const otp = await signInAs("resend", undefined, "a@x.example");
+    expect(otp.proof).toEqual({ provider: "resend", email_verified: false, xms_edov: false, at: AT });
+  });
+
+  it("keeps a claim that is not a proof as false, so the gateway refuses it", async () => {
+    const t = await signInAs("google", { email: "a@x.example", email_verified: "true" }, "a@x.example");
+    expect(t.proof).toMatchObject({ email_verified: false });
+  });
+
+  it("gives no proof for an address that the claims do not cover", async () => {
+    // A Microsoft profile with no email: the token takes `user.email`.
+    const t = await signInAs("microsoft-entra-id", { xms_edov: true }, "victim@x.example");
+    expect(t.email).toBe("victim@x.example");
+    expect(t).not.toHaveProperty("proof");
+    for (const email of ["", " ", 1, null]) {
+      expect(await signInAs("microsoft-entra-id", { email, xms_edov: true }, "victim@x.example"))
+        .not.toHaveProperty("proof");
+    }
+    // The code proves `user.email`, and a profile would name another address.
+    expect(await signInAs("resend", { email: "victim@x.example" }, "a@x.example"))
+      .not.toHaveProperty("proof");
+  });
+
+  it("removes an older proof at a sign-in with none, and with the landing off", async () => {
+    const old = { provider: "google", email_verified: true, xms_edov: false, at: 1 };
+    const again = (extra: object) =>
+      jwt({ token: { email: "victim@x.example", proof: old }, user: { email: "victim@x.example" }, ...extra });
+    const entra = { account: { provider: "microsoft-entra-id" }, profile: { xms_edov: true } };
+    expect(await again(entra)).not.toHaveProperty("proof");
+    expect(await again({ account: {} })).not.toHaveProperty("proof");
+    vi.stubEnv("SIGNIN_LANDING_ENABLED", "");
+    const google = { account: { provider: "google" }, profile: { email: "a@x.example", email_verified: true } };
+    expect(await again(google)).not.toHaveProperty("proof");
+  });
+
+  it("a refresh keeps the proof, and an update of a browser cannot set one", async () => {
+    const proof = { provider: "google", email_verified: false, xms_edov: false, at: 1 };
+    const forged = { ...proof, email_verified: true, at: 9 };
+    const kept = await jwt({ token: { email: "a@x.example", proof } });
+    expect(kept.proof).toEqual(proof);
+    for (const token of [{ email: "a@x.example", proof }, { email: "a@x.example" }]) {
+      const before = structuredClone(token);
+      const after = await jwt({
+        token, trigger: "update",
+        session: { proof: forged, email: "victim@x.example", user: { email: "victim@x.example" } },
+      });
+      expect(after).toEqual(before);
+    }
+    const src = code(join(SRC, "auth.ts"));
+    expect(src).toContain("async jwt({ token, profile, account, user }) {");
+  });
+
+  it("never throws, so it never stops a sign-in", async () => {
+    // The profile fails only when the proof reads it: the callback above it reads
+    // the address too, and it did that before SGN-4d-1.
+    const claims = { email: "a@x.example", get email_verified() { throw new Error("no"); } };
+    const t = await signInAs("google", claims, "a@x.example");
+    expect(t).toMatchObject({ email: "a@x.example", provider: "google" });
+    expect(t).not.toHaveProperty("proof");
+    for (const profile of [undefined, null, {}, [], "x", 1]) {
+      expect(await signInAs("google", profile, "a@x.example")).toMatchObject({ email: "a@x.example" });
+    }
+    const symbol = Symbol("p") as unknown as string;
+    expect(signInProof(symbol, { email: "a@x.example" }, null, "a@x.example", NaN)).toBeDefined();
+  });
+
+  it("does not reach the answer of the session", async () => {
+    const token = await signInAs("google", { email: "a@x.example", email_verified: true }, "a@x.example");
+    const said = await session({ session: { user: {}, expires: "x" }, token });
+    expect(said).toEqual({ user: { email: "a@x.example", name: "A" }, expires: "x" });
+    expect(JSON.stringify(said)).not.toMatch(/proof|email_verified|xms_edov/);
+  });
+
+  it("stays small: Auth.js cuts a token of 3936 characters into chunks", async () => {
+    // A chunked session turns the account switcher off (`accountSlots.ts`).
+    const long = (n: number) => "a".repeat(n);
+    const email = `${long(64)}@${long(180)}.example`;
+    const token = await signInAs("microsoft-entra-id", { email, xms_edov: true }, email);
+    const size = async (t: object) =>
+      (await encode({ token: { ...t, name: long(200) }, salt: "s", secret: "x".repeat(32) })).length;
+    expect(await size(token)).toBeLessThan(2_000);
+    expect((await size(token)) - (await size({ ...token, proof: undefined }))).toBeLessThan(200);
+  });
+
+  it("reads back from a token only in its own shape", () => {
+    const proof = { provider: "google", email_verified: true, xms_edov: false, at: 1 };
+    expect(proofOfToken({ proof: { ...proof, email: "x", extra: 1 } })).toEqual(proof);
+    expect(proofOfToken({ proof: { ...proof, email_verified: "true" } })).toMatchObject({ email_verified: false });
+    for (const p of [undefined, null, "x", {}, { ...proof, at: "1" }, { ...proof, provider: "" }]) {
+      expect(proofOfToken({ proof: p })).toBeNull();
+    }
   });
 });

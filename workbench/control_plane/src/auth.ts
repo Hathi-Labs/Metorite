@@ -22,6 +22,7 @@ import {
   landingClaims,
   landingIsOn,
   landingVerdict,
+  signInProof,
 } from "@/lib/signinClaims";
 
 /**
@@ -501,6 +502,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       }
       if (account?.provider) {
         token.provider = account.provider;
+      }
+      if (account) {
+        // SGN-4d-1 (task 7269): the proof of the address, for the join screen.
+        // `account` is there only when a sign-in completes, so a refresh and a
+        // session update keep the proof as it is. ⚠️ Never read the `session`
+        // parameter of this callback: a browser sends it with an update. And
+        // `session()` below never answers the proof. Fence: `signinClaims.test.ts`.
+        const proof = landingIsOn(process.env)
+          ? signInProof(account.provider, profile, user, token.email, Date.now())
+          : null;
+        if (proof) token.proof = proof;
+        else delete token.proof;
       }
       return token;
     },

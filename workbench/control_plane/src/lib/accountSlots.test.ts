@@ -41,6 +41,17 @@ function jar(entries: Record<string, string>) {
 const acct = (email: string, exp: number): Account => ({ email, name: null, exp });
 const slot = (index: number, email: string, exp: number): Slot => ({ index, raw: `raw-${index}`, account: acct(email, exp) });
 
+describe("decodeAccount", () => {
+  it("answers the account only, and never another field of the token", async () => {
+    const raw = await encode({
+      token: { email: "a@x.example", name: "A", proof: { provider: "google" } },
+      salt: SESSION_COOKIE_SECURE, secret: SECRET, maxAge: 60,
+    });
+    const said = await decodeAccount(raw, SESSION_COOKIE_SECURE, SECRET, NOW);
+    expect(Object.keys(said!).sort()).toEqual(["email", "exp", "name"]);
+  });
+});
+
 describe("activeSessionCookie", () => {
   it("finds the secure cookie on https and the plain one on http", () => {
     expect(activeSessionCookie(jar({ [SESSION_COOKIE_SECURE]: "a" }))).toEqual({

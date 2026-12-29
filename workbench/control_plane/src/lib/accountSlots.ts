@@ -12,7 +12,7 @@
  *
  * Fence: `accountSlots.test.ts`.
  */
-import { decode } from "next-auth/jwt";
+import { decode, type JWT } from "next-auth/jwt";
 
 /** Other accounts a browser may hold, besides the active one. */
 export const SLOT_COUNT = 4;
@@ -54,8 +54,9 @@ export interface ActiveCookie {
  *
  * ⚠️ Null for a CHUNKED session too (`…session-token.0`). Auth.js splits a
  * token larger than one cookie, and a slot holds one cookie. Our tokens carry
- * an email, a name and a provider, so they never chunk. If one ever does, the
- * switcher declines rather than store half a token.
+ * an email, a name, a provider and the small proof of a sign-in (SGN-4d-1), so
+ * they never chunk. If one ever does, the switcher declines rather than store
+ * half a token. `signinClaims.test.ts` measures the token.
  */
 export function activeSessionCookie(cookies: CookieReader): ActiveCookie | null {
   for (const [name, secure] of [
@@ -76,6 +77,12 @@ export interface Account {
   exp: number;
 }
 
+/** One good token: its account, and the token that the account came from. */
+export interface DecodedSession {
+  account: Account;
+  token: JWT;
+}
+
 /**
  * Decode one session token. Null unless it decrypts with `secret` and has not
  * expired. A rotated secret therefore drops every slot, which is correct: the
@@ -83,22 +90,35 @@ export interface Account {
  *
  * `salt` is the SESSION cookie's name, because that is what Auth.js encrypted
  * the token with, whichever cookie holds it now.
+ *
+ * ⚠️ The token stays on the server. A caller that needs only the account uses
+ * `decodeAccount`, so nothing else of the token can reach an answer.
  */
+export async function decodeSession(
+  raw: string,
+  salt: string,
+  secret: string,
+  nowMs: number,
+): Promise<DecodedSession | null> {
+  try {
+    const t = await decode({ token: raw, salt, secret });
+    const email = typeof t?.email === "string" ? t.email.trim() : "";
+    const exp = typeof t?.exp === "number" ? t.exp : 0;
+    if (!t || !email || exp * 1000 <= nowMs) return null;
+    return { account: { email, name: typeof t.name === "string" ? t.name : null, exp }, token: t };
+  } catch {
+    return null;
+  }
+}
+
+/** The account of one session token, by the rules of `decodeSession`. */
 export async function decodeAccount(
-  token: string,
+  raw: string,
   salt: string,
   secret: string,
   nowMs: number,
 ): Promise<Account | null> {
-  try {
-    const t = await decode({ token, salt, secret });
-    const email = typeof t?.email === "string" ? t.email.trim() : "";
-    const exp = typeof t?.exp === "number" ? t.exp : 0;
-    if (!email || exp * 1000 <= nowMs) return null;
-    return { email, name: typeof t?.name === "string" ? t.name : null, exp };
-  } catch {
-    return null;
-  }
+  return (await decodeSession(raw, salt, secret, nowMs))?.account ?? null;
 }
 
 export interface Slot {

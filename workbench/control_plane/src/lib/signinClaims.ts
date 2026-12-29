@@ -77,3 +77,49 @@ export function landingVerdict(answer: unknown): true | string | null {
   if (typeof a.code !== "string" || !a.code) return UNAVAILABLE;
   return `/signin?error=${encodeURIComponent(a.code)}`;
 }
+
+/**
+ * The proof of the address, as the signed session token keeps it (SGN-4d-1, §4.3).
+ * `POST /signin/join` and `POST /signin/companies` need it after the sign-in.
+ */
+export interface SignInProof extends LandingClaims {
+  /**
+   * When the provider gave the proof, in seconds since the epoch. ⚠️ Nothing
+   * refuses an old proof today. An age limit is an open decision of the owner.
+   */
+  at: number;
+}
+
+/**
+ * The proof to write into the token at a completed sign-in, or null.
+ *
+ * ⚠️ It covers `tokenEmail` or it is null. A Microsoft profile can hold no
+ * `email`, and the token then takes `user.email`. The claims do not cover that
+ * address, so a proof there would prove the wrong one.
+ *
+ * ⚠️ It never throws. It runs inside the `jwt` callback of each sign-in, and a
+ * throw there stops the sign-in. A fault gives no proof: that person reads
+ * "Sign in again" at the join screen and nothing else changes.
+ */
+export function signInProof(
+  provider: string | null | undefined,
+  profile: unknown,
+  user: { email?: string | null } | null | undefined,
+  tokenEmail: unknown,
+  nowMs: number,
+): SignInProof | null {
+  try {
+    const address = landingAddress(provider, profile, user);
+    if (!provider || !address || address !== tokenEmail) return null;
+    return { ...landingClaims(provider, profile), at: Math.floor(nowMs / 1000) };
+  } catch {
+    return null;
+  }
+}
+
+/** The proof of a DECODED session token, or null when it holds none that we can read. */
+export function proofOfToken(token: Readonly<Record<string, unknown>>): SignInProof | null {
+  const p = claimsOf(token.proof);
+  if (typeof p.provider !== "string" || !p.provider || typeof p.at !== "number") return null;
+  return { ...landingClaims(p.provider, p), at: p.at };
+}
