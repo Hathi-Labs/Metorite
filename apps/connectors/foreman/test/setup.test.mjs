@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { FOREMAN, WIN } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
+import { memory } from '../src/screen/offer.mjs';
 import { plan } from '../src/screen/desktop.mjs';
 import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
 import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
@@ -405,13 +406,16 @@ for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer off
   const run = (cmd, args, opt) => { if (opt && opt.env && opt.env.FM_LNK) { links.push(opt.env); fs.writeFileSync(opt.env.FM_LNK, 'x'); return { status: 0 }; } return o.run(cmd, args, opt); };
   const go = (/** @type {any} */ answer, x = {}) => { m.project = null; m.said.length = 0; m.shown.length = 0; m.lines = [answer]; return install({ ...o, env: { ...env, ...x }, run, from }); };
 
-  for (const no of ['n', null, new Stopped()]) {
+  for (const no of [null, new Stopped(), 'n']) {
     await go(no);
     assert.equal(m.shown.length, 1);
     assert.match(m.shown[0], /^Add Metorite Foreman to .*\? Press Enter for yes, or type n for no: $/);
     assert.ok(files.remove.every((f) => !fs.existsSync(f)), 'a no writes nothing');
     assert.match(m.said.at(-1), /\nTo see your agents and machines, run: .*foreman.* open\n/);
   }
+  await go('');
+  assert.deepEqual(m.shown, [], 'a no is kept, also for `foreman open`');
+  fs.rmSync(memory());
   await go('', { SSH_CONNECTION: 'x' });
   assert.deepEqual(m.shown, [], 'a server gets no question');
   assert.doesNotMatch(m.said.at(-1), /To see your agents/);
@@ -419,17 +423,36 @@ for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer off
   await go('');
   assert.ok(files.entry.check.some((f) => fs.existsSync(f)));
   assert.ok(files.login.check.every((f) => !fs.existsSync(f)), 'the entry alone: no second start at sign-in');
-  assert.match(m.said.at(-1), /open "Metorite Foreman" on the desktop, or run: /);
-  const text = files.entry.files.map((f) => fs.readFileSync(f.file, 'utf8')).join('\n') + JSON.stringify(links);
+  assert.match(m.said.at(-1), /open "Metorite Foreman" from (the Start menu|the Applications folder of your home folder|your applications menu), or run: /);
+  const text = files.entry.files.map((f) => fs.readFileSync(f.file, f.file.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n') + JSON.stringify(links);
   assert.ok(text.includes(path.join(base, 'app', 'foreman.mjs')), 'the entry opens the installed program');
   assert.ok(!text.includes(STRAY));
   if (p === 'win32') { assert.equal(links.length, 2); for (const l of links) assert.ok(fs.readFileSync(l.FM_ICON).subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])), 'a real icon file'); }
 
+  const [kept, gone] = files.entry.check;
+  if (gone) fs.rmSync(gone, { force: true });
   await go('n');
+  assert.ok(fs.existsSync(kept) && !(gone && fs.existsSync(gone)), 'a link that a person deleted stays away');
   assert.deepEqual(m.shown, [], 'the second run renews the entry with no question');
   await uninstall({ ...o, env, run });
   assert.ok(files.remove.every((f) => !fs.existsSync(f)));
 }));
+
+each('G1 an install stops a screen that runs, and starts the new one after the program and its command are there', async (p, { root, base, m, o }) => {
+  const order = [];
+  const at = path.join(base, 'app');
+  const stopScreen = async () => { order.push(['stop', fs.existsSync(at)]); return true; };
+  const startScreen = (/** @type {string} */ main) => { order.push(['start', main === path.join(at, 'foreman.mjs') && fs.existsSync(main), fs.readFileSync(path.join(at, 'command.txt'), 'utf8').trim()]); };
+  const r = await install({ ...o, stopScreen, startScreen, from: program(root) });
+  assert.deepEqual(order, [['stop', false], ['start', true, r.command]]);
+  assert.match(r.command, /foreman/);
+  order.length = 0;
+  await assert.rejects(install({ ...o, stopScreen, startScreen, from: path.join(root, 'nothing') }));
+  assert.deepEqual(order.map((x) => x[0]), ['stop', 'start'], 'a failure brings the old screen back');
+  order.length = 0;
+  await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
+  assert.deepEqual(order, [], 'with no screen before, none starts');
+});
 
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
   await install({ ...o, from: program(root) });

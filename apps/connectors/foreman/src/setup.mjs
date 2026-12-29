@@ -13,17 +13,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readHidden, readLine, Stopped } from './connect.mjs';
-import { INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
+import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { memory } from './screen/offer.mjs';
 import { LINGER, serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { allowedFolders, bindings, commandFolders, copies, homeDir, testOn } from './store.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
 import { isOff } from './watch.mjs';
 
@@ -34,7 +35,7 @@ const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: fore
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,program?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string)=>string|null,ask?:(prompt:string)=>Promise<string>,
  *   line?:(prompt:string)=>Promise<string|null>,cwd?:string,
- *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,wait?:(ms:number)=>void}} o
+ *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -61,6 +62,7 @@ function context(o) {
     cwd: o.cwd || process.cwd(),
     say: o.say || ((t) => console.log(t)),
     stopScreen: o.stopScreen || stopScreen,
+    startScreen: o.startScreen || ((/** @type {string} */ main) => { const p = spawn(process.execPath, [main, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: withoutTokens(env) }); p.on('error', () => {}); p.unref(); }),
   };
 }
 /** @typedef {ReturnType<typeof context>} Ctx */
@@ -199,7 +201,7 @@ async function offerLinger(c) {
 }
 
 /**
- * On a PC with a display, offer the Start menu and desktop entry (FORGE-8g). True when an entry is there at the end.
+ * On a PC with a display, offer the Start menu and desktop entry (FORGE-8g). Returns the place of the entry, or null with no entry.
  * The start at sign-in is not a part of it: the service starts the agents, and the entry opens the page.
  * @param {Ctx} c
  */
@@ -209,13 +211,18 @@ async function offerEntry(c) {
     run: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ env) => c.run(cmd, args, { env, shell: false, windowsHide: true, stdio: 'ignore', timeout: 30000 }),
   });
   // An entry that is there is written again, because it can name the program or the Node of before.
-  if (!appStatus(desktop).entry) {
+  const there = appStatus(desktop).entry;
+  if (!there) {
+    const kept = readJson(memory(), {}) || {};
+    if (kept.entry === 'no') return null;
     const where = c.win ? 'the Start menu and the desktop' : c.platform === 'darwin' ? 'your Applications folder' : 'your applications menu';
     const answer = await c.line(`Add ${NAME} to ${where}? Press Enter for yes, or type n for no: `)
       .catch((e) => { if (e instanceof Stopped) return null; throw e; });
-    if (answer === null || !(yes(answer) || !answer.trim())) return false;
+    if (answer === null) return null;
+    if (!(yes(answer) || !answer.trim())) { writeJson(memory(), { ...kept, entry: 'no' }); return null; } // `foreman open` asks no second time
   }
-  try { installApp({ ...desktop, part: 'entry' }); return true; } catch { c.say(`Foreman could not add ${NAME} to ${c.win ? 'the Start menu' : 'your applications'}. It works without that.`); return false; }
+  const at = c.win ? 'the Start menu' : c.platform === 'darwin' ? 'the Applications folder of your home folder' : 'your applications menu';
+  try { installApp({ ...desktop, part: 'entry', renew: there }); return at; } catch { c.say(`Foreman could not add ${NAME} to ${c.win ? 'the Start menu' : 'your applications'}. It works without that.`); return null; }
 }
 
 /**
@@ -227,8 +234,14 @@ export async function install({ from, ...o }) {
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
   const before = fs.existsSync(c.app);
-  place(c, from);
-  const type = command(c);
+  // A screen that runs holds the old program in memory and would show the new page with old data.
+  const shown = await c.stopScreen();
+  let type = '';
+  try {
+    place(c, from);
+    type = command(c);
+    fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
+  } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
   c.say(`Metorite Foreman is in ${c.app}`);
 
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
@@ -269,7 +282,7 @@ export async function install({ from, ...o }) {
   const allowed = allowedFolders();
   // An older sign-in names no organization. Then each folder counts, as in `foreman watch --status`.
   const bound = bindings().some((b) => allowed.includes(b.folder) && (org === null || b.organizationId === org) && (projectId === null || b.projectId === projectId));
-  const show = screen ? `To see your agents and machines, ${entry ? `open "${NAME}" on the desktop, or ` : ''}run: ${type} open\n` : '';
+  const show = screen ? `To see your agents and machines, ${entry ? `open "${NAME}" from ${entry}, or ` : ''}run: ${type} open\n` : '';
   c.say(bound ? `
 Metorite Foreman is installed${isOff() ? `, and it starts no agent, because watching is off. To turn it on, run: ${type} watch --on` : ', and agents can start on this machine. In Metorite, open a task and press "Ask an agent".'}
 ${show}To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"

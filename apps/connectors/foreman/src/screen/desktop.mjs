@@ -44,12 +44,13 @@ export const xml = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt
 const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, (c) => '\\' + c)}"`;
 export const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
+const utf16 = (/** @type {string} */ t) => Buffer.from('\ufeff' + t, 'utf16le');
 const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); return true; } catch { return false; } };
 
 /**
  * The files that each system gets, in two parts: `entry` (Start menu, desktop: it opens the page in an app window) and
  * `login` (the start at sign-in: the server with no page). `check` names the files that show a part is set up.
- * @typedef {{files:{file:string,text:string|Buffer,mode?:number}[],check:string[],after?:()=>void}} Part
+ * @typedef {{files:{file:string,text:string|Buffer,mode?:number}[],check:string[],after?:(skip?:string[])=>void}} Part
  * @returns {{files:{file:string,text:string|Buffer,mode?:number}[],remove:string[],entry:Part,login:Part}}
  */
 export function plan(c) {
@@ -59,17 +60,22 @@ export function plan(c) {
     const vbs = path.join(app, 'MetoriteForeman', 'launch.vbs');
     const q = (s) => s.replace(/"/g, '""');
     // The arguments of the shortcut ("open --app" or "screen") all go on to Foreman.
-    const text = `' Starts the Metorite Foreman with no console window. The arguments are "open --app" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nargs = ""\r\nFor Each a In WScript.Arguments\r\nargs = args & " " & a\r\nNext\r\nsh.Run """${q(node)}"" ""${q(foreman)}""" & args, 0, False\r\n`;
+    // Windows reads a script in the code page of the machine, and a user name can be outside it. UTF-16 has no such limit.
+    const text = utf16(`' Starts the Metorite Foreman with no console window. The arguments are "open --app" or "screen".\r\nSet sh = CreateObject("WScript.Shell")\r\nargs = ""\r\nFor Each a In WScript.Arguments\r\nargs = args & " " & a\r\nNext\r\nsh.Run """${q(node)}"" ""${q(foreman)}""" & args, 0, False\r\n`);
     const icon = { file: path.join(app, 'MetoriteForeman', 'foreman.ico'), text: ICON };
     const menu = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
     const startup = path.join(app, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`);
-    const desk = path.join(env.USERPROFILE || home, 'Desktop', `${NAME}.lnk`);
+    // OneDrive can hold the desktop that Windows shows. Only one in the home of this person counts.
+    const own = env.USERPROFILE || home;
+    const cloud = [env.OneDrive, env.OneDriveCommercial].filter((d) => d && d.toLowerCase().startsWith(own.toLowerCase() + path.sep)).map((d) => path.join(/** @type {string} */ (d), 'Desktop'));
+    const desks = [...cloud, path.join(own, 'Desktop')];
+    const desk = path.join(desks.find((d) => fs.existsSync(d)) || path.join(own, 'Desktop'), `${NAME}.lnk`);
     const lnk = (file, arg) => { const r = c.run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
       '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FM_LNK);$s.TargetPath="$env:SystemRoot\\System32\\wscript.exe";$s.Arguments=\'"\'+$env:FM_VBS+\'" \'+$env:FM_ARG;$s.IconLocation=$env:FM_ICON;$s.WindowStyle=7;$s.Description=$env:FM_NAME;$s.Save()'],
     { ...env, FM_LNK: file, FM_VBS: vbs, FM_ARG: arg, FM_ICON: icon.file, FM_NAME: NAME }); if (r && r.status !== 0) throw new Error(`Windows could not make the shortcut "${file}".`); };
-    const links = (list) => () => { for (const [f, a] of list) { fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } };
+    const links = (list) => (/** @type {string[]} */ skip = []) => { for (const [f, a] of list) { if (skip.includes(f)) continue; fs.mkdirSync(path.dirname(f), { recursive: true }); lnk(f, a); } };
     return {
-      files: [{ file: vbs, text }, icon], remove: [menu, startup, desk, vbs, icon.file],
+      files: [{ file: vbs, text }, icon], remove: [menu, startup, ...desks.map((d) => path.join(d, `${NAME}.lnk`)), vbs, icon.file],
       entry: { files: [{ file: vbs, text }, icon], check: [menu, desk], after: links([[menu, 'open --app'], [desk, 'open --app']]) },
       login: { files: [{ file: vbs, text }, icon], check: [startup], after: links([[startup, 'screen']]) },
     };
@@ -100,15 +106,17 @@ export function plan(c) {
 /**
  * Set up the entry (Start menu, desktop) and the start at sign-in. `part` picks one: `entry` or `login`.
  * With no `part`, both are set up, as `foreman app install` does.
- * @param {Parameters<typeof context>[0] & {part?:'entry'|'login'}} [o]
+ * `renew` writes only the links that are there, so a link that a person deleted stays away.
+ * @param {Parameters<typeof context>[0] & {part?:'entry'|'login',renew?:boolean}} [o]
  */
 export function installApp(o) {
   const c = context(o);
   const p = plan(c);
   const todo = o && o.part ? [p[o.part]] : [p.entry, p.login];
   /** @type {string[]} */ const files = [];
-  for (const part of todo) for (const f of part.files) if (!files.includes(f.file)) { put(f.file, f.text, f.mode); files.push(f.file); }
-  for (const part of todo) if (part.after) part.after();
+  const skip = o && o.renew ? todo.flatMap((part) => part.check.filter((f) => !fs.existsSync(f))) : [];
+  for (const part of todo) for (const f of part.files) if (!files.includes(f.file) && !skip.includes(f.file)) { put(f.file, f.text, f.mode); files.push(f.file); }
+  for (const part of todo) if (part.after) part.after(skip);
   return { platform: c.platform, files };
 }
 
@@ -200,8 +208,20 @@ export async function openScreen({ show = true, app = false } = {}) {
   return { url: url(), pid: up.pid };
 }
 
+/**
+ * The PATH for a screen that a desktop entry or a sign-in started. macOS and some Linux desktops give a short one, and
+ * then the page says that Claude Code is not there. The usual folders go last, so they never win.
+ * @param {string|undefined} now @param {string} [home] @param {string} [node]
+ */
+export function widePath(now, home = os.homedir(), node = process.execPath) {
+  const dirs = (now || '').split(path.delimiter).filter(Boolean);
+  for (const d of [path.join(home, '.local', 'bin'), path.dirname(node), '/opt/homebrew/bin', '/usr/local/bin']) if (!dirs.includes(d)) dirs.push(d);
+  return dirs.join(path.delimiter);
+}
+
 /** `foreman screen`: the server. It stays until it is stopped. Exits 0 when a Foreman screen already runs. */
 export async function runScreen({ log = () => {} } = {}) {
+  if (process.platform !== 'win32') process.env.PATH = widePath(process.env.PATH);
   try {
     const s = await startScreen();
     log(`The Foreman screen is at ${url(s.port)}`);
@@ -223,5 +243,7 @@ export async function stopScreen() {
   const up = await ownScreen();
   if (!up) return false;
   try { process.kill(up.pid, 'SIGTERM'); } catch { return false; }
+  // The port must be free before a new screen starts.
+  for (const until = performance.now() + 5000; performance.now() < until && await screenAnswers();) await new Promise((r) => setTimeout(r, 100));
   return true;
 }

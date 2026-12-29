@@ -67,8 +67,8 @@ test('stateWords: each state in words, and the limit', () => {
 
 test('the top line: where the orchestrator is, and who asks you, with the Answer link', () => {
   const v = view();
-  assert.equal(v.top.lead, 'metorite-78 on This PC leads 2 sessions');
-  assert.equal(v.top.asksText, '1 asks you');
+  assert.equal(v.top.lead, 'metorite-78 on This PC leads 2 agents');
+  assert.equal(v.top.asksText, '1 agent waits for your answer');
   assert.equal(v.top.answerUrl, `https://app.metorite.com/projects?task=${fx.map.runs[1].task_id}`);
 });
 
@@ -94,7 +94,7 @@ test('one row for each session: name, role, task, state in words, age, leads and
   const lead = pc.sessions[0];
   assert.equal(lead.name, 'metorite-78'); assert.equal(lead.role, 'Orchestrator'); assert.equal(lead.orchestrator, true);
   assert.equal(lead.number, 5929); assert.equal(lead.title, 'Metorite Forge: one session runs many coding agents');
-  assert.equal(lead.leads, 'Leads 2 sessions, on aroh-dev-1 and metorite-home');
+  assert.equal(lead.leads, 'Leads 2 agents, on aroh-dev-1 and metorite-home');
   assert.equal(lead.ledBy, null);
   assert.match(lead.taskUrl, /^https:\/\/app\.metorite\.com\/projects\?task=[0-9a-f-]{36}$/);
   const [asks, forge, ishaan] = cloud.sessions;
@@ -285,7 +285,7 @@ test('the screen serves the machines through an injected reader, with one read f
     for (let i = 0; i < 4; i++) { const st = await state(); assert.equal(st.machines.status, 'ok'); }
     assert.equal(calls, 1);
     const st = await state();
-    assert.equal(st.machines.view.top.lead, 'metorite-78 on This PC leads 2 sessions');
+    assert.equal(st.machines.view.top.lead, 'metorite-78 on This PC leads 2 agents');
     assert.equal(st.machines.mapUrl, 'https://app.metorite.com/agents');
     assert.equal(st.metorite.email, 'a...@example.com', 'the screen shows no full address');
     assert.doesNotMatch(JSON.stringify(st), /alice@|mbt_|AAAAAAAAAA/);
@@ -372,7 +372,7 @@ for (const platform of ['linux', 'darwin', 'win32']) {
       assert.deepEqual([appStatus(d.ctx).entry, appStatus(d.ctx).login], [false, false]);
       const both = installApp(d.ctx); // as `foreman app install`: both
       assert.deepEqual([appStatus(d.ctx).entry, appStatus(d.ctx).login], [true, true]);
-      const all = both.files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+      const all = both.files.map((f) => fs.readFileSync(f, f.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n');
       assert.match(all, /open --app/, 'the entry asks for the app window');
     } finally { d.done(); }
   });

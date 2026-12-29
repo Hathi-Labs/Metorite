@@ -23,14 +23,14 @@ function renderMachines(m) {
   const v = m.view;
   if (!v) {
     top.hidden = true; note.hidden = true;
-    groups.append(el('p', 'calm', m.message));
+    groups.append(el('p', 'calm', m.status === 'notyet' ? `${m.message} You do not need to do anything.` : m.message));
     return;
   }
   const old = m.status === 'old';
   note.hidden = !(old || m.updated);
   if (!note.hidden) { note.textContent = old ? `${m.message} ${m.updated}` : m.updated; note.className = old ? 'notice' : 'muted'; }
   top.hidden = false;
-  $('lead').textContent = v.top.lead ? v.top.lead + '.' : 'No orchestrator is active.';
+  $('lead').textContent = v.top.lead ? v.top.lead + '.' : ''; $('leadsep').hidden = !v.top.lead;
   $('asks').textContent = v.top.asksText + '.';
   const ans = $('answer'); ans.hidden = !(safe(v.top.answerUrl) && v.top.asks > 0);
   if (!ans.hidden) ans.href = v.top.answerUrl;
@@ -67,11 +67,11 @@ function renderMachines(m) {
       row.append(body, el('span', 'sstate ' + r.tone, r.state + (r.age ? ' \u00b7 ' + r.age : '')));
       card.append(row);
     }
-    if (g.hidden) card.append(el('div', 'mfoot', `${g.hidden} more sessions are not shown. Open the map in Metorite.`));
+    if (g.hidden) card.append(el('div', 'mfoot', `${g.hidden} more agents are not shown. Metorite shows all of them.`));
     if (g.noTask) card.append(el('div', 'mfoot', g.noTask));
     groups.append(card);
   }
-  const extra = [v.hiddenGroups ? `${v.hiddenGroups} more machines are not shown.` : '', v.truncated ? 'The list is cut. Open the map in Metorite for all of it.' : ''].filter(Boolean).join(' ');
+  const extra = [v.hiddenGroups ? `${v.hiddenGroups} more machines are not shown.` : '', v.truncated ? 'The list is cut. Metorite shows all of it.' : ''].filter(Boolean).join(' ');
   if (extra) { foot.textContent = extra; foot.hidden = false; }
 }
 
@@ -89,7 +89,7 @@ function command(text, label) {
 /** What is left before an agent can start here. Only the first open step shows how, so there is one thing to do. */
 function renderSetup(steps) {
   const left = steps.filter((x) => !x.done);
-  $('setupleft').textContent = `${steps.length - left.length} of ${steps.length} steps are done. Agents can start here when all are done.`;
+  $('setupleft').textContent = `Steps done: ${steps.length - left.length} of ${steps.length}. Agents can start here when all are done.`;
   $('steps').replaceChildren(...steps.map((x) => {
     const li = el('li', x.done ? 'done' : x === left[0] ? 'now' : 'later');
     const body = el('div', 'sbody'); const t = el('div', 'steptitle', x.title); if (x.done) t.append(el('span', 'sr', ' (done)')); body.append(t);
@@ -107,9 +107,9 @@ const JOB_WORDS = { running: 'Working', done: 'Done', failed: 'Failed', stopped:
 function renderHome(s) {
   const box = $('link'); box.replaceChildren();
   if (s.metorite.connected) {
-    const w = s.watcher;
-    box.append(row('State', 'Connected', 'ok'), row('Account', s.metorite.email || '-'), row('This machine', s.metorite.machine || '-'),
-      row('New agents', !w.on ? 'Turned off' : w.watching ? 'Can start here' : 'Cannot start yet', w.on && w.watching ? 'ok' : 'warn'));
+    const w = s.watcher; const all = s.setup.every((x) => x.done);
+    box.append(w.refused ? row('State', 'Not accepted now', 'bad') : row('State', 'Connected', 'ok'), row('Account', s.metorite.email || '-'), row('This machine', s.metorite.machine || '-'),
+      row('New agents', !w.on ? 'Turned off' : all ? 'Can start here' : 'Cannot start yet', all ? 'ok' : 'warn'));
     if (w.state) box.append(row('Last check', w.state));
   } else box.append(row('State', 'Not connected', 'warn'));
   const a = $('account'); a.replaceChildren();
@@ -126,10 +126,12 @@ function renderHome(s) {
   }
   const p = $('program'); p.replaceChildren(row('Version', s.version || '-'), row('Installed', s.program.since || '-'));
   if (s.program.installed) p.append(el('p', 'muted', 'To update it, run the install command again:'), command(s.program.update, 'Copy the update command'));
-  else p.append(el('p', 'muted', 'This copy did not come from the install command. Update it in the way that you installed it.'));
+  else p.append(el('p', 'muted', 'This copy did not come from the install command of Metorite. Update it in the way that you installed it.'));
+  p.append(el('p', 'muted', 'To open this page again:'), command(s.program.open, 'Copy the open command'));
   p.append(el('p', 'muted', 'To remove it from this machine:'), command(s.program.remove, 'Copy the remove command'));
+  const after = el('p', 'muted', 'Then revoke this machine in Metorite, under My connected agents. '); after.append(link('Open AI agents', s.program.agentsUrl, 'inline')); p.append(after);
   const jobs = $('jobs'); jobs.replaceChildren();
-  if (!s.jobs.length) jobs.append(el('p', 'empty', 'None yet. In Metorite, open a task and press "Ask an agent".'));
+  if (!s.jobs.length) jobs.append(el('p', 'empty', s.setup.every((x) => x.done) ? 'None yet. In Metorite, open a task and press "Ask an agent".' : 'None yet. First do the steps at the top of this page.'));
   else {
     const l = el('div', 'list');
     for (const j of s.jobs) {
@@ -141,12 +143,12 @@ function renderHome(s) {
   }
   const f = $('folders'); f.replaceChildren();
   if (!s.folders.length) f.append(el('p', 'empty', 'No folder yet.'));
-  else { const l = el('div', 'list'); for (const x of s.folders) { const d = el('div'); const n = el('div'); if (x.label) n.append(el('div', null, x.label)); n.append(el('div', 'path', x.folder)); d.append(el('span', 'chip', x.commands ? 'files and commands' : 'files only'), n, el('span')); l.append(d); } f.append(l); }
+  else { const l = el('div', 'list'); for (const x of s.folders) { const d = el('div'); const n = el('div'); if (x.label) n.append(el('div', null, x.label)); n.append(el('div', 'path', x.folder)); d.append(el('span', 'chip', x.commands ? 'Can edit files and run commands' : 'Can edit files'), n, el('span')); l.append(d); } f.append(l); }
 }
 
 /** Draw a part only when its data changed, so a poll never takes the focus or a selected text. */
 const drawn = {};
-function part(name, data, draw) { const sig = JSON.stringify(data); if (drawn[name] !== sig) { drawn[name] = sig; draw(); } }
+function part(name, data, draw) { const sig = JSON.stringify(data); if (drawn[name] !== sig) { draw(); drawn[name] = sig; } }
 
 function render(s) {
   part('setup', s.setup, () => renderSetup(s.setup));
@@ -154,9 +156,9 @@ function render(s) {
     renderMachines(s.machines);
     const ml = $('maplink'); const url = s.metorite.connected && safe(s.machines.mapUrl); ml.hidden = !url; if (url) ml.href = url;
   });
-  part('home', [s.metorite, { ...s.watcher, lastLookSeconds: 0 }, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version], () => renderHome(s));
+  part('home', [s.metorite, { ...s.watcher, lastLookSeconds: 0 }, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version, s.setup], () => renderHome(s));
   part('tabs', s.tabs, () => {
-    const add = (id, title) => { const b = el('button', null, title); b.setAttribute('role', 'tab'); b.dataset.id = id; b.setAttribute('aria-controls', id === 'machines' || id === 'home' ? id : 'addon'); b.onclick = () => show(id, s); $('tabs').append(b); };
+    const add = (id, title) => { const b = el('button', null, title); b.setAttribute('role', 'tab'); b.dataset.id = id; b.setAttribute('aria-controls', id === 'machines' || id === 'home' ? id : 'addon'); b.onclick = () => show(id); $('tabs').append(b); };
     $('tabs').replaceChildren(); add('machines', 'Machines'); for (const t of s.tabs) add(t.id, t.title); add('home', 'This PC');
   });
   show(current, s);
@@ -185,9 +187,12 @@ function show(id, s) {
 async function tick() {
   let next = 5000;
   try {
-    const r = await fetch('/api/state', { cache: 'no-store' });
+    const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw new Error('bad');
-    const s = await r.json(); window.__state = s; lastOk = Date.now(); $('stale').hidden = true; render(s);
+    const s = await r.json();
+    // An older program can still run after an update. It gives this page no list, and only a restart helps.
+    if (!s.setup || !s.program) { $('stale').textContent = 'Foreman was updated, and the old one still runs. Run: foreman screen --stop. Then run: foreman open'; $('stale').hidden = false; setTimeout(tick, next); return; }
+    window.__state = s; render(s); lastOk = Date.now(); $('stale').hidden = true;
     if (s.machines.status === 'loading') next = 700; // the first list shows as soon as Metorite gives it
   } catch { if (Date.now() - lastOk > 12000) $('stale').hidden = false; }
   setTimeout(tick, next);

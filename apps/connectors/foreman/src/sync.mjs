@@ -19,7 +19,7 @@ import { whoIs } from './connect.mjs';
 import { connectionInfo, loadRunner, loadToken, NOT_CONNECTED, savedOrganization, seatStamp } from './connection.mjs';
 import { agentRows, log, newForeman, runForeman } from './forge.mjs';
 import { machineKey } from './machine.mjs';
-import { createReader } from './metorite.mjs';
+import { createReader, refusedKind } from './metorite.mjs';
 import { reportReach } from './reach.mjs';
 import { settings, testOn } from './store.mjs';
 import { isOff, newWatcher, tidy } from './watch.mjs';
@@ -42,7 +42,7 @@ export const mayUpdate = (agent, o) => !o.once && settings().cliUpdates && (!o.l
 /**
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
  * `limit` is what the person gave to `foreman watch`: it can only make the report smaller.
- * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number)=>void}} o
+ * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:boolean)=>void}} o
  */
 export async function prepareSync(o) {
   const stamp = seatStamp(); // first: each later read is of these two files, or nothing is sent
@@ -102,7 +102,7 @@ export async function prepareSync(o) {
           if (!o.once || syncs === 0) error = r.error ? last : '';
           syncs += 1;
           if (o.once) started.push(...f.started);
-          o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000));
+          o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000), Boolean(error) && refusedKind(r.error));
           try { tidy(w, Date.now()); } catch { /* the next sync tries again */ }
           report();
         },

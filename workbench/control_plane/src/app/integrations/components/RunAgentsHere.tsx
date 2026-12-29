@@ -59,7 +59,7 @@ import {
 import { useCopy, useTokenCloseGuard } from "./BoxConnect";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
-export const RUN_AGENTS_TITLE = "Run agents on this machine";
+export const RUN_AGENTS_TITLE = "Set up a machine";
 /** The question of the close. */
 export const CLOSE_ASK_CODE = "You will not see this code again. Close anyway?";
 const NO_PROJECT = "No project yet";
@@ -130,10 +130,10 @@ function CodeField({ code, stops, main, onCopied }: { code: string; stops: strin
 }
 
 const SYSTEM_NOTES: Record<SetupSystem, string> = {
-  windows: "Use PowerShell, and not as an administrator.",
-  macos: "Use Terminal as yourself.",
-  linux: "Use a terminal as yourself, and not as root.",
-  server: "Sign in to the server first. Only root there? The command stops, and it shows how to make a user.",
+  windows: "Open PowerShell from the Start menu, and not as an administrator. Paste the line and press Enter.",
+  macos: "Open the Terminal app as yourself. Paste the line and press Enter.",
+  linux: "Open a terminal as yourself, and not as root. Paste the line and press Enter.",
+  server: "Sign in to the server first. Then paste the line and press Enter. Only root there? The command stops, and it shows how to make a user.",
 };
 
 /** The three steps with the one code. It draws only when both tokens exist (D7). */
@@ -420,7 +420,7 @@ export function RunAgentsHere({
       }}
     >
       <p className="text-sm text-foreground">
-        Agents can start here when you press “Ask an agent”, also when your editor is closed.
+        Agents can start on this machine when you press “Ask an agent”, also when your editor is closed.
       </p>
       <label className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-muted-foreground">Name of the machine</span>
@@ -459,7 +459,7 @@ export function RunAgentsHere({
           Cancel
         </Button>
         <Button variant="primary" size="sm" type="submit" loading={busy}>
-          {error ? "Try again" : "Set up this machine"}
+          {error ? "Try again" : "Set up the machine"}
         </Button>
       </div>
     </form>
@@ -467,6 +467,13 @@ export function RunAgentsHere({
 }
 
 // ── The entry ──────────────────────────────────────────────────────────────
+
+const MANAGE_NOTES: Record<SetupSystem, string> = {
+  windows: "On that machine, open PowerShell from the Start menu. Paste one of these lines and press Enter.",
+  macos: "On that machine, open the Terminal app. Paste one of these lines and press Enter.",
+  linux: "On that machine, open a terminal. Paste one of these lines and press Enter.",
+  server: "Sign in to the server first. Then paste one of these lines and press Enter.",
+};
 
 /** The three commands of a machine that is set up (FORGE-8g). None holds a token or a name. */
 export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem }) {
@@ -483,6 +490,7 @@ export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem
         activeTab={system}
         onTabChange={(id) => setSystem(id as SetupSystem)}
       />
+      <Note>{MANAGE_NOTES[system]}</Note>
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-foreground">{system === "server" ? "See its state" : "Open its screen"}</span>
         <Command
@@ -500,7 +508,7 @@ export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-foreground">Remove it</span>
         <Command text={REMOVE_COMMAND} label="Copy the remove command" />
-        <Note>Then revoke the machine under My connected agents. Your projects on the machine stay.</Note>
+        <Note>Then revoke the machine on this page, under My connected agents. Your projects on the machine stay.</Note>
       </div>
     </div>
   );
@@ -570,6 +578,7 @@ export function RunAgentsRow({
           <dt className="text-xs font-semibold text-foreground">What the machine needs</dt>
           <dd className="mt-1 text-xs text-muted-foreground">
             Windows, macOS or Linux, with Node 20 or newer, git, and Claude Code that is signed in.
+            The install command checks them, and it tells you what is missing.
           </dd>
         </div>
         <div>

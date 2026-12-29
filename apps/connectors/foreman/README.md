@@ -26,9 +26,9 @@ Run the command in your own terminal, as an ordinary user.
 3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
 4. It starts `foreman watch`, now and at each sign-in.
 5. On Linux, it offers to keep the agents after you log out.
-6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. On a server it does not ask.
+6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. It keeps a no, so it asks one time. To add it later, run `foreman app install`. On a server it does not ask.
 
-To see your agents and machines, open **Metorite Foreman** on the desktop, or run `foreman open`.
+To see your agents and machines, open **Metorite Foreman** from the Start menu or your applications, or run `foreman open`.
 
 On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
@@ -337,14 +337,14 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 
 ### Set up this machine (FORGE-8g)
 
-While a step is left, the page shows a list of four steps. They are Claude Code, the link to Metorite, a folder, and the start of new agents. The first open step shows its one command with a **Copy** button. The list goes when all steps are done.
+While a step is left, the page shows a list of four steps. They are Claude Code, the link to Metorite, a folder, and the start of new agents. The first open step shows its one command with a **Copy** button. The list goes when all steps are done. It comes back when Metorite does not accept the machine any more, for example after a person revoked it.
 
 - The screen changes nothing on this machine. A person types each command. Another program that reaches the page can then not allow a folder or a command.
 - The rules are in `src/screen/steps.mjs`.
 
 ### The Machines view (FORGE-W12)
 
-- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 sessions"). It also says how many sessions ask you ("1 asks you"). The **Answer** button opens that task in Metorite.
+- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 agents"). It also says how many agents wait for you ("1 agent waits for your answer"). The **Answer** button opens that task in Metorite.
 - **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
 - **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
 - Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.

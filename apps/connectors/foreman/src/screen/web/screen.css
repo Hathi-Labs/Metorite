@@ -112,7 +112,8 @@ iframe { display: block; width: 100%; height: calc(100vh - 3.5rem); border: 0; b
 .copy { font: inherit; font-size: 0.8125rem; color: var(--foreground); background: none; border: 1px solid var(--border); border-radius: calc(var(--radius) - 4px); padding: 0.25rem 0.625rem; min-height: 2rem; min-width: 4.5rem; cursor: pointer; }
 .copy:hover, #tabs button:hover { background: var(--muted); }
 .rows > .cmd { justify-content: flex-start; gap: 0.5rem; padding: 0; }
+.inline { color: var(--primary-text); }
 .rows > p.muted { margin: 0.5rem 0 0.25rem; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 64rem) { .setup { margin: 1rem 1rem 0; } }
-@media (max-width: 30rem) { .setup { margin: 0.75rem 0.75rem 0; } }
+@media (max-width: 30rem) { .setup { margin: 0.75rem 0.75rem 0; } .grid { padding: 0.75rem; } }
