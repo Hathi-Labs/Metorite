@@ -186,7 +186,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 ### 3.7 Visibility and tenancy
 
 1. **One model for each org.** Nothing learned in one org reaches another (D15). A pack is shared data. The answers to it are not.
-2. **The model is like a schema.** Every member of the org can read the certified model. A draft is for the admin and the holders. One exception: a part whose body names data of the books is private (§11.1.5, "A private body").
+2. **The model is like a schema.** Every member of the org can read the certified model. A draft is for the admin and the holders. One exception: a part that names data of the books is private, also in a draft (§11.1.5).
 3. **A value follows read rights.** An example value shows only when the reader can open its source record (D236.2). This holds for a part, a card and a best guess. The value rule of ONT-2c ships under D247, dark and measured.
 4. **A finding goes only to a person who can open each evidence record** (LOOP-30, `proactive_loop.md` §8.4).
 5. **Model calls go through the Router,** each under one usage name and a credit cap. An eval over USD 0.50 needs the owner.
@@ -251,7 +251,7 @@ The draft shows at once, as the result and not as a form. The admin says which a
 
 - The model body names one holder for each area. A holder is a member.
 - A holder certifies the parts of the holder's own area. A part that two areas use needs the admin.
-- The admin can certify any part.
+- The admin can certify any part, with one exception. Only the member who connected the books certifies a private part (§11.1.5).
 - A part of a source model keeps its own certify: an admin with `integrations:manage` (D-SEM-4, SEM-21). A holder never certifies a source model.
 - No new grant subject exists, and the holder role opens no read (D12).
 
@@ -326,7 +326,7 @@ This table answers the owner's ask that other blocks change so that they work wi
 | Signals and delivery | Amended: pack patterns are finding kinds, `ENTITY_TYPES` takes core and pack types that are no kind of person, and a My Day card for each holder | ONT-4b, ONT-2d |
 | Connections | Amended: SEM-20 v1 maps a source to core and pack types. ONT-5b adds company types | SEM-20 (task 4186), ONT-5b |
 | Machines and accounts | No change | none |
-| Import and mapping | Amended: the plan step asks "is this the same as your <type>?" | ONT-3e |
+| Import and mapping | Amended: the first import that makes an object asks "is this the same as your <type>?". No import does so today (§11.1.6) | A later import row, with `nearest_type` of ONT-3e |
 | AI calls and credits | Amended: new usage names for the seed and the interview, each under one budget key | ONT-1d, ONT-2b |
 | Payments | No change | none |
 | The public door | No change. The model never shows on a public page | none |
@@ -445,12 +445,12 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 |---|---|---|---|---|---|---|
 | ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, and ste-lint on the added lines | none |
 | ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0 |
-| ONT-1b | 5313 | The store `company_models` and its one writer (§3.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new) | ONT-1a |
+| ONT-1b | 5313 | The store `company_models`, its one writer (§3.5) and its one body reader, with the private-part rules (§11.1.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new), `test_company_model_one_body_reader.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
 | ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20b, SEM-20c |
 | ONT-1e | 5316 | The read seam: the route, the `org_facts` provider, the chat tool | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_read_r8.py` (new), `test_chat_parity.py` | ONT-1b |
 | ONT-1f | 5317 | The model view v1 in AI Studio, the Map tab and the turn-on screen | STANDARD UI · owner preview before the nav entry | `COMPANY_MODEL_ORGS` | a Vitest of the page (new), the UI conformance suite | ONT-1e |
-| ONT-1g | 5318 | Areas and holders, the waiting kind, the review and the certify (§4.2, §4.6) | HIGH (fact writes, permission) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_certify_r8.py` (new), `test_shell_feed.py` | ONT-1e, ONT-1f, SEM-21 |
+| ONT-1g | 5318 | Areas and holders, the waiting kind, the review and the certify (§4.2, §4.6). An admin who did not connect the books sees no table of a private part, and cannot certify it | HIGH (fact writes, permission) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_certify_r8.py` (new), `test_shell_feed.py` | ONT-1e, ONT-1f, SEM-21 |
 
 **Rows of other specs inside ONT Rung 1.** SEM-16 (task 3746), SEM-20 (task 4186) and SEM-21 (task 4187) keep their rows in `semantic_model.md` and their tasks. Their own blockers come with them, and the board links each one:
 
@@ -470,8 +470,8 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | ONT-2b | 5320 | The role interview (§4.3). It starts with the design check of §4.3 | HIGH (model calls, fact writes) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_interview_r8.py` (new) | ONT-2a, SEM-9b, MEM-12 |
 | ONT-2c | 5321 | The question card, and the value rule under D247 (§4.4) | HIGH (values) · AGENT-SAFE dark | `COMPANY_MODEL_VALUES_ORGS` | `test_company_model_card_r8.py` (new) | ONT-2b, SEM-23 |
 | ONT-2d | 5322 | Routing and the budget (§4.5) | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_question_budget_r8.py` (new), `test_nudge_route_r8.py` | ONT-2b, LOOP-30 |
-| ONT-2e | 5323 | The session summary and the claim-against-data row | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_conflict.py` (new) | ONT-2b, ONT-2c |
-| ONT-2f | 5324 | The Changes tab and the change-record row | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_change_log_r8.py` (new) | ONT-1g |
+| ONT-2e | 5323 | The session summary and the claim-against-data row. A save of a draft by another admin leaves a private part as it was, byte for byte | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_conflict.py` (new) | ONT-2b, ONT-2c |
+| ONT-2f | 5324 | The Changes tab and the change-record row. A change of a private part shows its sentence, and no old or new row of the table | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_change_log_r8.py` (new) | ONT-1g |
 
 ### 9.3 ONT Rung 3: ask across functions (demo task 5307)
 
@@ -505,10 +505,12 @@ FIN-2, FIN-4 and FIN-5 need the design section of rung 3, and §11.1 is written.
 |---|---|---|---|---|
 | ONT-4a | 5332 | The design section of rung 4 in §11 | LOW docs · spec-auditor | ONT-3a (D281) |
 | ONT-4b | 5333 | Pattern kinds in the finding contract. `ENTITY_TYPES` takes core and pack types that are no kind of person | HIGH · dark | ONT-4a, the Rung 3 demo (5307) |
-| ONT-4c | 5334 | The pattern runner, one finding for each root cause | HIGH · dark | ONT-4b, ONT-3c, ONT-3d, KG-29, KG-30, LOOP-30, the Rung 3 demo (5307) |
-| ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | HIGH (reads across the org) · dark · owner approval: the shared Studio store | ONT-4c, ONT-3d, RE-11, the Rung 3 demo (5307) |
-| ONT-4e | 5336 | The insight card with its chain and the verdict buttons | STANDARD UI · dark | ONT-4b, ONT-4c, ONT-4d, LOOP-32, NDG-3, the Rung 3 demo (5307) |
-| ONT-4f | 5337 | A workflow trigger on a life-cycle event of a type | STANDARD · dark | ONT-4a, ONT-3c, KG-30, the Rung 3 demo (5307) |
+| ONT-4c | 5334 | The pattern runner, one finding for each root cause, with `read_inputs` and the first half of `bound_values_sql` | HIGH (reads across the org, visibility) · dark · owner approval: the shared Studio store | ONT-4b, ONT-3c, ONT-3d, KG-29, KG-30, LOOP-30, the Rung 3 demo (5307) |
+| ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | HIGH (reads across the org) · dark · owner approval: the shared Studio store | ONT-4c, ONT-3d, RE-11, the Rung 3 demo (5307). For the demo: OPM-3, OPM-4, OPM-5 and OPM-11 |
+| ONT-4e | 5336 | The insight card with its chain and the verdict buttons | STANDARD UI · dark | ONT-4b, ONT-4c, ONT-4d, LOOP-32, NDG-3, the Rung 3 demo (5307). For the demo: OPM-3, OPM-4, OPM-5 and OPM-11 |
+| ONT-4f | 5337 | A workflow trigger on a life-cycle event of a type | STANDARD · dark | ONT-4a, ONT-3c, ONT-4c, KG-29, KG-30, the Rung 3 demo (5307). For the demo: OPM-3, OPM-4, OPM-5 and OPM-11 |
+
+**The Rung 4 demo (task 5308) waits on OPM-3, OPM-4, OPM-5 and OPM-11** (§11.2.4). The build of the rows does not, because the tests use a fixture package.
 
 ### 9.5 ONT Rung 5: the model keeps up (demo task 5309)
 
@@ -612,9 +614,9 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 |---|---|---|---|
 | `order_supplier` | Purchase order → supplier | `vendor_id` of `list_purchase_orders` | `purchase_order.party_id`, a text id of a CRM company. It needs OPM-3 |
 | `order_item` | Purchase order → item | The lines of `get_purchase_order` | `purchase_order.lines`, the item. It needs OPM-3 |
-| `receipt_order` | Goods receipt → purchase order | None. The template has no receipt read | `goods_receipt.purchase_order`. It needs OPM-3 |
-| `bom_product` | BOM → the item that it makes | None | `bom.product`. It needs OPM-4 |
-| `bom_item` | BOM → the item that it uses | None | `bom.lines`, the component item. It needs OPM-4 |
+| `receipt_order` | Goods receipt → purchase order | None. The template has no receipt read | `goods_receipt.purchase_order`. It needs OPM-3b |
+| `bom_product` | Active BOM version → the item that it makes | None | `bom.product`, on an `active` version only. It needs OPM-4 |
+| `bom_item` | Active BOM version → the item that it uses | None | `bom.lines`, the component item, on an `active` version only. It needs OPM-4 |
 | `work_product` | Work order → the item that it builds | None | `work_order.product`. It needs OPM-5 |
 | `item_product` | Stock item → catalog product | None. Books has one item record | `item_stock.product`, a relation to `crm.product` (built, OPM-1) |
 | `sales_customer` | Sales order → customer | `customer_id` of `list_sales_orders` | `sales_order`. It needs OPM-11, which lists no field yet |
@@ -631,6 +633,7 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 2. Each edge is EXTRACTED, because a key in the source gives it. A match by name gives no edge.
 3. A line is not a node. The line of an order folds into its order, so an order and an item have one edge.
 4. The relation field of a Studio link is the one that the certified binding of the link type names. Code guesses no field.
+5. **Only an active BOM version gives an edge.** The sweep reads the status of the version. A `draft` or `archived` version gives no edge, and the next sweep deletes an old one. `open_records` also gives no names for such a version. So a version that was archived today ends the path today.
 
 **No migration.** `kb_links.relation` has no closed CHECK (`infra/postgres/355_kb_links_graph_edges.sql:108` asks only that a graph row names one). The node kinds exist already.
 
@@ -638,7 +641,9 @@ ONT-3c adds these relations to `RELATIONS` (`P/edge_vocabulary.py:68`) and to th
 
 `open_records` (`G/studio/graph_records.py:128`) adds the ids of the lines and of the bound `party_id` to the names of the parent. It reads them under the row rules of the member.
 
-**A Studio record opens only when its object is in `shell.search`** with a declared read. An object that is not there ends the path for each member. The catalog product has no such app, so ONT-3c makes `open_records` ask the catalog read of `/crm/products` for it.
+**In the chat, a Studio record opens only when its object is in `shell.search`** with a declared read. An object that is not there ends the path for each member. Today `operations.json` names `item_stock` only. So OPM-3, OPM-4, OPM-5 and OPM-11 must each name their documents there: the purchase order, the BOM, the work order and the sales order. The stock ledger never goes there. A finding does not use this rule (§11.2.6).
+
+The catalog product has no such app, so ONT-3c makes `open_records` ask the catalog read of `/crm/products` for it.
 
 **The seam.** ONT-3c changes the read of `G/studio/graph_records.py` and the sweep SQL of `G/studio/objects_store.py`. Both are the shared Studio store, so ONT-3c has the gate of ONT-3e (§12.3).
 
@@ -685,14 +690,14 @@ A caller that gives none of them gets the answer of today.
 
 **Two marks, and only one shows.**
 
-- `cut` means that OPENED records filled a limit. The answer says "I read the first part only", and it has no total.
-- `unread` means that the pages or the time ended first. Closed records can cause this, so the answer shows no special sign. The log line holds it.
+- `cut` means that OPENED records filled a limit, or that the time ended. The answer says "I read the first part only", and it has no total. A slow read can also end the time, so the sentence tells nothing about a closed record.
+- `unread` means one thing only: the 5 pages of a node ended before its edges did. Closed records can cause this, so the answer shows no special sign. The log line holds it.
 
 **One fixed sentence ends each path answer:** "This covers the records that I opened for you. There can be more." It is the same in each case, so it tells nothing about a hidden record. A total always reads "over the records that I opened".
 
 `knowledge_graph.md` §13.4 allows 2 hops for a free neighbourhood read. A typed path is a different read, because the model names each step. That section now points here.
 
-**The start (ONT-3d).** `company_model_path` takes a type and at most 25 start refs. Mira finds the refs with a list tool of today, as the member:
+**The start (ONT-3d).** `company_model_path` takes a type and ONE start: the result reference (`tr_…`) of a list tool, or one record that the chat has open. Mira calls the list tool first, as the member:
 
 | The type binds to | The tool that lists the start records | One page |
 |---|---|---|
@@ -700,7 +705,13 @@ A caller that gives none of them gets the answer of today.
 | A Zoho Books entity | `api_read` on the list operation, such as `list_purchase_orders`, with a filter | The page of the operation |
 | A core type | The list tool of its app | The page of that tool |
 
-Called with no refs, `company_model_path` gives the binding: the tool, the package or connection, and the object or operation. When the list has a next page, the result is partial. Then the answer covers the first 25 and has no total.
+Called with no start, `company_model_path` gives the binding: the tool, the package or connection, and the object or operation.
+
+**Code reads the list, and the model never copies ids.** The tool reads the stored result with `peek_entry` (`packages/acb_skills/acb_skills/tool_result_spill.py:323`), as `compute_run` does. The key is the org, the member and the chat. One closed table gives a reader for each list tool. The reader takes the ids and the mark of a next page.
+
+- The start is `cut` when the list has a next page or more than 25 records. It is also `cut` when the stored text is not whole, or when the reader cannot tell. Then the walk takes the first 25 and has no total.
+- A list of bare ids is refused, because code cannot know whether it is whole. A reference that is gone, or a tool with no reader, is refused too. Mira then calls the list tool again.
+- Today `KeepForCompute` (line 715) gives a reference to each small result, only for an org with compute on. ONT-3d attaches it also for an org on `COMPANY_MODEL_ORGS`. So a path answer works with compute off.
 
 **Each hop opens as the member.** After each hop, the walk opens the new records with `open_hits` (`visibility.py:221`) and keeps the links of `shown_links` (line 191). It continues only from an opened record. So a step that the member cannot open ends that branch.
 
@@ -718,7 +729,7 @@ Called with no refs, `company_model_path` gives the binding: the tool, the packa
 | Compute is off for the org | The path and its records. No total. It says that the totals are not on |
 | One input is partial | The path and the records that it read. No total, and it names the partial source |
 | The walk or the start list is `cut` | The first part, with no total and no "all" |
-| The walk is `unread` | The records that it opened, with the fixed sentence |
+| The walk is `unread` | The records that it opened, with the fixed sentence. A total reads "over the records that I opened" |
 
 **One definition for each measure.** A measure part holds an id of a formula from a closed list in `G/company_model/measures.py` (new, ONT-3d), its input attributes and its unit. The model body holds no code. The chat, a finding and the Company map call that one function. The answer names the measure and the version. Each figure passes `number_check` (KG-27).
 
@@ -726,7 +737,23 @@ Called with no refs, `company_model_path` gives the binding: the tool, the packa
 
 **A private body.** A ledger name can be a person or a lender, so the table is a figure of the books (§3.9 rule 2). The part carries `private_to`, the id of the connection that gave the ledgers. Only the member in `connected_by` of that connection reads the table. Each other reader, an admin and a holder too, gets one sentence: "A cost split is certified". It names no ledger and no count.
 
-One function, `readable_body` in `G/company_model/store.py` (new, ONT-3b), applies this. The route, the `org_facts` provider, the chat block, the resource, the drafts, the review and the change log all read a body through it. FIN-3 writes the first private body, so FIN-3 waits for ONT-3b.
+**One reader.** `readable_body` in `G/company_model/store.py` (new, ONT-1b) is the only function that gives a body to other code. Each surface reads through it: the route, the `org_facts` provider, the chat block, the resource, the draft, the review and the change log. `test_company_model_one_body_reader.py` (new, ONT-1b) reads the source. It fails when another file selects `company_models.body`, or when `store.py` gives the raw body to a new caller.
+
+**One writer, and it never takes the sentence back.** A surface that shows a draft holds the sentence and not the table. So a save from it could put the sentence in place of the table. These rules stop that:
+
+1. A save sends the changed parts only, and never the whole body.
+2. `store.py` makes each new version from the raw body of the old one. It copies a private part whole, byte for byte.
+3. A save, an archive or a certify of a private part is refused, except from the member in `connected_by`. An admin and a holder get the refusal too (§4.2).
+4. A certify of the other parts carries the private part as it is, with the certify that it had.
+
+**Who is `connected_by`.** The value counts only when it is the address of an active member who still holds the grant of the connection.
+
+- A connection that a member made holds that member. This is true for a Tally link too (`save_link`, `G/routes/integrations_connectors.py:298`).
+- A server that `migrate_legacy` moved holds the word `migrated-from-mcp-servers` (`MIGRATED_BY`, `G/connections/mcp.py:147`). That is no member.
+- With no such member, nobody reads, edits or certifies a private part, and Mira proposes none. The setup page asks an admin to connect the books again. That save writes the address of the admin.
+- When another admin connects the books again on the same connection, that admin reads the table from then on. A new connection has a new id, so it needs a new split.
+
+ONT-1b builds the reader, the copy rule and `private_to`. Rungs 1 and 2 build the surfaces, with their tests. FIN-3 writes the first private body, so it waits for ONT-3b.
 
 #### 11.1.6 The manifest field `objects[].company_type` (ONT-3e)
 
@@ -743,6 +770,7 @@ One function, `readable_body` in `G/company_model/store.py` (new, ONT-3b), appli
 
 - **The builder.** The question is a line of the plan card, one for each new object. `studio_plan` (`packages/acb_skills/acb_skills/studio_tools.py:1311`) asks the gateway for the nearest type, and `studio_plan_card.py` shows it.
 - **The import.** No import makes an object today. `G/studio/csv_import.py` writes rows into an object that exists, and `G/routes/crm/import_plan.py` maps columns to CRM fields. So ONT-3e builds `nearest_type` for both and wires the builder only. The first import that makes an object calls it.
+- **A CRM module.** A person can also make an object as a CRM module (`add_module`, `G/routes/crm/own_modules.py:537`). It is no import and no builder plan, so v1 asks nothing there. The object has no binding until a person certifies one.
 
 **The gate.** The Studio store is a shared seam. The owner approves ONT-3e before its merge (§12.3).
 
@@ -796,9 +824,9 @@ Each row needs the Rung 2 demo (task 5306) first (D281). The flag is `COMPANY_MO
 
 | Row | Done when | Fence (new) |
 |---|---|---|
-| ONT-3b | A question with a synonym puts its type in the block. The block stays inside 12 lines and 1,600 characters with a model of 200 types. An org on `COMPANY_MODEL_ORGS` only, in a run with no CRM tool, holds `org_facts` and no other CRM tool. A `no_egress` run sends no request. An org outside the flag has the same prompt, byte for byte. A member, a holder and an admin who did not connect the books find no ledger in the block, in `org_facts` or in the route | `test_company_model_brief.py`, `test_company_model_private_body_r8.py` |
-| ONT-3c | On a real database, each relation of §11.1.3 comes from its fixture. A second pass writes nothing. A partial pass deletes no edge of an order that it did not read. The job stops at 80 calls. A Studio link goes when the record no longer names the other end, and a Books link stays. A line item and a `party_id` that a field rule hides are not in the names of the parent. A catalog product opens for a member with the CRM read only. A node with 31 edges returns `truncated`. The title names a supplier, an item and an order, each by its entity. The card groups neighbours by area. Org B reads no edge of org A | `test_kg_supply_edges_r8.py`, `test_company_model_typing.py`, and extended: `test_kg_links_writer.py`, `test_api_org_read.py`, `test_job_effects_fence.py`, `test_flag_reload.py` |
-| ONT-3d | The example of §11.1.9 gives its 5 hops, its two orders and its path line. The two answers of the seller equal the answers with no PO-7, byte for byte. A node with 100 closed and 3 open neighbours gives the 3. A start list with a next page gives no total. A partial input gives no total. The chat and a direct call give one figure for one measure. A member who did not connect the books gets no ledger from a measure or a path | `test_company_model_path_r8.py`, `test_company_model_measures.py`, and `test_chat_parity.py` |
+| ONT-3b | A question with a synonym puts its type in the block. The block stays inside 12 lines and 1,600 characters with a model of 200 types. An org on `COMPANY_MODEL_ORGS` only, in a run with no CRM tool, holds `org_facts` and no other CRM tool. A `no_egress` run sends no request. An org outside the flag has the same prompt, byte for byte. A member, a holder and an admin who did not connect the books find no ledger in the block, in `org_facts` or in the route. With `connected_by` as `migrated-from-mcp-servers`, nobody finds one | `test_company_model_brief.py`, `test_company_model_private_body_r8.py` |
+| ONT-3c | On a real database, each relation of §11.1.3 comes from its fixture. A second pass writes nothing. A partial pass deletes no edge of an order that it did not read. The job stops at 80 calls. A Studio link goes when the record no longer names the other end, and a Books link stays. A line item and a `party_id` that a field rule hides are not in the names of the parent. A catalog product opens for a member with the CRM read only. A node with 31 edges returns `truncated`. A draft and an archived BOM version give no edge, and a version that turns `archived` ends the path before the next sweep. The title names a supplier, an item and an order, each by its entity. The card groups neighbours by area. Org B reads no edge of org A | `test_kg_supply_edges_r8.py`, `test_company_model_typing.py`, and extended: `test_kg_links_writer.py`, `test_api_org_read.py`, `test_job_effects_fence.py`, `test_flag_reload.py` |
+| ONT-3d | The example of §11.1.9 gives its 5 hops, its two orders and its path line. The two answers of the seller equal the answers with no PO-7, byte for byte. A node with 100 closed and 3 open neighbours gives the 3. A start list with a next page gives no total. A node with more than 5 pages of closed edges is `unread`: the log line says so, and the answer has no other sign of it. A walk that runs out of time over open records is `cut`. A list of bare ids is refused. A partial input gives no total. The chat and a direct call give one figure for one measure. A member who did not connect the books gets no books figure from a measure or a path (§3.9 rule 2) | `test_company_model_path_r8.py`, `test_company_model_measures.py`, and `test_chat_parity.py` |
 | ONT-3e | A known type passes and an unknown type is refused at publish. With an unknown type, an install, a draft save, `make_live` and a rollback pass. Each manifest of today stays valid. A publish makes one proposal and no certified binding. The plan card asks once for an object near a certified type, and never for one with no near type | `test_studio_company_type.py`, `test_company_model_nearest.py`, and `test_studio_consent.py` (extended) |
 | ONT-3f | The resource gives the text of the route for the same member. A member who did not connect the books gets "A cost split is certified" and no ledger. `get_entity` shows the type and the area. A member with no read of a linked record gets no trace of it | `test_agent_edge_company_model.py` |
 | ONT-3g | `--check` passes in CI. `--scripted` passes on each question and each hostile case. A wrong path, a wrong record or a figure changed by one fails | `test_company_model_eval.py` |
@@ -848,16 +876,21 @@ A finding of a job needs a home, and it lives in the table of its app (`proactiv
 |---|---|
 | `organization_id`, `id` | The tenant, and the id of the row |
 | `kind`, `root_ref` | The kind, and the root record as `<node kind>:<id>` |
-| `inputs` | The refs of EVERY record that decided the condition, 200 at most, as JSONB (§11.2.6) |
+| `inputs` | The refs of EVERY record that decided the condition, 200 at most, as JSONB (§11.2.6). It is whole or empty, and never a first part |
+| `gap` | Null, or why the last check could not decide: `missing_number`, `too_many_records`, `cut` or `books_limit` |
 | `chain` | The refs and relations of the path, 60 refs at most, as JSONB |
 | `affected` | The refs of the affected orders, 60 at most. `affected_cut` is true when the path had more |
 | `due_on` | The promised date of the root, or null. With several late lines, the earliest one |
 | `rule_part`, `model_version` | The rule part of a broken rule, and the version of the model |
 | `routes` | One entry for each recipient: the member, the step of LOOP-30, the affected refs for that member, and the time |
-| `opened_at`, `last_seen_at`, `closed_at` | The times of the finding |
+| `opened_at`, `last_seen_at`, `closed_at` | The times of the finding. A row with no `opened_at` is a gap and no finding |
 | `close_reason` | `solved`, `root_gone`, `path_gone`, `rule_changed` or `kind_off` |
 
 One partial unique index allows ONE open row for each organization, kind, root and `rule_part`. An empty `rule_part` counts as one value. So two broken rules on one order give two rows. A closed row goes after 90 days. The migration only expands (R6), and it takes its number at build time (R1).
+
+**A gap has a row too.** A check that cannot decide writes its `gap` on the open row of that root. With no open row, it writes one with no `opened_at`. Such a row has no route and gives no card. A gap of a whole pass, such as `books_limit`, has no root. The writer deletes the row after the next full check.
+
+The Questions tab reads the kinds and their gaps from this table. It shows "not covered: too many records", with no root, no name and no number.
 
 #### 11.2.3 The runner (ONT-4c)
 
@@ -865,14 +898,16 @@ One partial unique index allows ONE open row for each organization, kind, root a
 
 | Start | When | What it checks |
 |---|---|---|
-| Event | After the job of KG-29 wrote the edges and signals of one record | The roots that this record can change. The walk goes back along each path that holds the type of the record |
+| Event | After the job of KG-29 for one record | The roots that this record can change. The walk goes back along each path that holds the type of the record. It also checks each open finding that holds the record in `inputs` or `chain`, because a removed line has no path back |
 | Zoho Books pass | Inside `graph.supply`, after a full read of the open orders. Books sends no event | Each open purchase order and each open Books finding |
-| Nightly repair | One job for each org, after 22:00 UTC | Each open Studio root, and each open Studio finding |
+| Nightly repair | One job for each org, after 22:00 UTC | Each open Studio root, and each open Studio finding. From ONT-4f, also the states of the changed records (§11.2.9) |
 
 - An event start is one job on the shared queue (`G/jobs/worker.py`). Its key is the organization, the kind, the root and the rule part. So ten changes of one order give one check. No new bus is made.
-- **The job has its own walk.** The walk of §11.1.5 needs a member. `walk_job` in `G/company_model/runner.py` reads the raw edges of the org, with the same path and no open step. It takes 6 hops, 500 records and 20 seconds. Both walks share one SQL, which ONT-3c splits out of `neighbour_edges`.
+- **The job has its own walk, and it reads live fields.** The walk of §11.1.5 needs a member, and its edges can be a day old. So `walk_job` in `G/company_model/runner.py` never reads `kb_links` for a Studio step. It reads the link fields with `bound_values_sql` (§11.2.4), in both directions. A line that changed since the last sweep counts at once.
+- For Zoho Books, `walk_job` uses the order lines that `graph.supply` read in the same pass. It uses no edge of an older pass.
+- `walk_job` takes 6 hops, 500 records and 20 seconds. It has the path of the pattern and no open step. A step to a BOM takes the `active` version only. The one exception is the root of pattern 6, which is a `draft`.
 - No result of `walk_job` leaves the job. The records open later, for each recipient (§11.2.6).
-- `walk_job` reads each page of a node until its edges end. Only the 500 records or the time make it `cut`. The handler limit of the worker is 240 seconds (`HANDLER_TIMEOUT`, line 142).
+- `walk_job` reads each page of a step until its records end. Only the 500 records or the time make it `cut`. The handler limit of the worker is 240 seconds (`HANDLER_TIMEOUT`, line 142).
 - The job opens at most 20 new findings for each kind in one night. The log line gives the number that it left. The next night takes the rest.
 - Its effect is `own_rows`. It sends nothing. My Day and Reach read the table.
 
@@ -921,11 +956,24 @@ need    = max(0, gross - material issued to the open work orders of the product)
 **The rules of the check.**
 
 - **Short** means: stock plus incoming on other orders is below the need. Without "short", no finding opens. A late order that blocks nothing is no risk.
-- **Who reads the numbers.** For Zoho Books, `graph.supply` holds the lines of the open orders in memory. It adds one `get_item` call for each item of a late order, 20 at most. So `org_read` keeps one supply caller. For Studio, `bound_values_sql` in `G/studio/objects_store.py` (new, ONT-4d) serves the org job, as `relation_links_sql` serves the sweep. It gives the record id and the values of the bound fields that a check names. It takes the field types number, money, date, select, checkbox and relation. It never takes a free text, and it skips a sensitive field. A skipped field is a missing number. This function serves patterns and rules.
-- **A number that is missing opens no finding, and it closes none.** The log line names the gap, and the Questions tab shows the pattern as "not covered".
+- **Who reads the numbers.** For Zoho Books, `graph.supply` holds the lines of the open orders in memory. It adds one `get_item` call for each item of a late order, 20 at most. So `org_read` keeps one supply caller. For Studio, `bound_values_sql` serves patterns and rules (below).
+- **A number that is missing opens no finding, and it closes none.** The row holds the gap `missing_number` (§11.2.2), and the Questions tab shows the pattern as "not covered".
 - The affected orders are the open sales orders that need the short item. The path takes the item itself, or one BOM level in v1.
 - No table keeps a quantity. The runner compares the numbers in memory and drops them.
 - **The Books limit.** 60 calls serve the lists and the open orders, and 20 serve the items. Each open order takes one call. So pattern 1 runs on Books only for a company with fewer than about 55 open orders. Above that, each pass is partial, and the page says "Too many open orders for this check". A cursor does not help, because the need adds up ALL open orders at one time.
+
+**The read of the bound fields.** `bound_values_sql` in `G/studio/objects_store.py` (new, ONT-4c) serves the org job, as `relation_links_sql` serves the sweep. It gives the record id and the values of the bound fields that a check names. It skips a sensitive field, and a computed field that reads one. A skipped field is a missing number.
+
+| Field | What the job gets |
+|---|---|
+| Relation, select, checkbox (ONT-4c) | The value. A line object gives its lines and their parent |
+| Number, money, percent, quantity, date and datetime (ONT-4d) | The value |
+| A value that a formula fills, such as `purchase_order.total` (ONT-4d) | The stored value. A formula is a rule and no field type, and the store keeps its result as money or a number (`objects_store.py:127`) |
+| Person (ONT-4c) | The address, for the owner step of the router only. It never goes to a rule or a row |
+| Text that the certified binding marks as a record ref (ONT-4c), such as `stock_ledger.source`, `purchase_order.party_id` and `work_order.task` | The ref, only when the whole value has the shape of one: a UUID, or `<object>:<UUID>`. The job can also give exact refs, and get the ids of the records that hold one. A value of another shape gives nothing |
+| Each other text | Nothing, so it is a missing number |
+
+So no free text enters the job, and none leaves it. The match is equal or not equal, with no `LIKE` and no part of a word.
 
 **Pattern 4, `single_source_item`.** The root is an item. The item has one supplier over the purchase orders of the last 12 months, and at least 3 products with open sales orders use it. The text says "bought from one supplier in 12 months". It never says "has one supplier". It needs a BOM, so it does not run on Zoho Books alone.
 
@@ -947,7 +995,7 @@ One kind, `rule_broken`, serves every rule. The row names the rule part. A rule 
 - The operators are a closed list: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `is_empty` and `not_empty`. `G/company_model/rule_check.py` (new, ONT-4d) holds it. No free expression exists.
 - The type, the attributes and the link must have a certified binding. The type must be in `ENTITY_TYPES`. A type that is a kind of person is refused at certify (ALN-Q5).
 - **The types of v1** are `purchase_order`, `item`, `bom`, `sales_order` and `work_order`. A rule on another type stays prose. "Every dispatch ties to a sales order" (§3.6) is one: no store holds a dispatch, and Dispatch is not in `ENTITY_TYPES`.
-- **The read of the attributes.** For Studio it is `bound_values_sql` (§11.2.4). For Zoho Books it is the list row that `graph.supply` holds in memory. An attribute with free text cannot be in a rule.
+- **The read of the attributes.** For Studio it is `bound_values_sql` (§11.2.4). For Zoho Books it is the list row that `graph.supply` holds in memory. An attribute with free text cannot be in a rule. A record ref in a text field serves a `link` condition only.
 - An attribute that the job cannot read opens no finding and closes none.
 - The rule checks records that were made or changed on or after the `valid_from` of its version. So a new rule does not open a finding for each old record.
 - A draft, an archived rule and a rule in prose only give no finding. The review shows "Mira cannot check this rule".
@@ -977,15 +1025,34 @@ A message by Reach to a routed person needs RE-11. Without it, the card shows on
 1. The person can open every record in `inputs`, with each field that the check used. For pattern 1, that is ALL open sales orders that the need counts. It is also the root, the item, its stock, the other purchase orders, the receipts, the BOMs and work orders.
 2. The person can open each step from the root to each counted order.
 
-Else the router goes to its next step, the admin too. When no step passes, nobody gets the card. A finding with more than 200 inputs does not open, and the log line says why.
+Else the router goes to its next step, the admin too. When no step passes, nobody gets the card.
 
-**A failed source is no answer.** The check calls `open_hits` with `strict=True` (`G/kb_entities/visibility.py:221`). An error leaves the route as it is, and the next run tries again. It never moves the finding to the next person.
+**More than 200 inputs.** The most used item can pass this limit. The rules are fixed:
+
+1. With no open row, no finding opens. The row holds the gap `too_many_records`, and the Questions tab shows it.
+2. An open row that grows past 200 stays open. Its `gap` is `too_many_records`, its `inputs` are empty, and its card hides for everybody. No message goes out.
+3. No check closes a row from a list that is not whole. When a later check has 200 inputs or less, the gap goes. Then the row closes, or its card comes back.
+
+**The read of an input (ONT-4c).** `open_hits` cannot do this check. It gives a title and no field. It opens a Studio record only when its object is in `shell.search`. `open_records` also swallows an error and stops at its deadline, so `strict=True` never sees the failure of Studio (`G/studio/graph_records.py:128`).
+
+So ONT-4c adds one function, `read_inputs` in `G/company_model/inputs.py` (new). It takes a member, the refs, and the used fields of each ref. A Studio record is read through the door of its object:
+
+1. `running_app` (`graph_records.py:80`) gives the app as the member runs it. No app means not readable.
+2. The app must declare a read of the object (`_reads_declared`, `G/studio/search.py:184`). `shell.search` does not count here, and nothing joins it. A card is no search.
+3. `query_hidden_keys` (`G/studio/objects_store.py:3750`) gives the fields that the member has no right to. One used field in that list means not readable. So does a sensitive field, and a field that the installed version does not declare. So a hidden value never reads as an empty one.
+4. `read_records_by_id` (line 4333) reads the records under the row rules, 200 in one call. A record that does not come back is not readable. The lines of an order are read in the same way, through their own object.
+
+It returns the title and the used fields of each readable record. The link fields are among them, so code checks line 2 above from the same answer. A record of a core app opens with `open_hits` and `strict=True`, because no check uses a field of one.
+
+**A failed read is no answer.** `read_inputs` raises on each error, on a time-out and on a deadline that ends before the last record. It never returns a part of the records. Then the route stays as it is, and the next run tries again. The finding never moves to the next person for that reason.
+
+The router, the feed read and the chat of the card use this one function. It reads the shared Studio store, so ONT-4c has its gate (§12.3).
 
 **Zoho Books data goes to one person.** A finding with a Books ref in its `inputs` or its `chain` routes to the member in `connected_by` of that connection only (`G/connections/store.py`). It goes to no other step, also when another member can open each record. That member must still hold the grant.
 
 `proactive_loop.md` §8.5 also names a wider D12 subject on the connection. No field holds one today, so this design does not use it. So "the owner of each order, then procurement" (§7.2) holds for the Operations apps only (D262.3, D263).
 
-**A second check runs at read time.** The provider runs both lines above again as the member, on each feed read. One closed record drops the whole card with no trace. A failed source hides the card for that read and changes no route.
+**A second check runs at read time.** The provider runs both lines above again as the member, on each feed read. One closed record drops the whole card with no trace. A read that raises hides the card for that read and changes no route.
 
 #### 11.2.7 The card (ONT-4e)
 
@@ -1034,11 +1101,17 @@ A message with several items opens My Day. When the row closes, the card goes, a
 
    | The type binds to | When the state is read |
    |---|---|
-   | A Studio object | In the job of KG-29 for that record, and in the nightly repair |
+   | A Studio object | In the job of KG-29 for that record, and in the nightly repair of the changed records |
    | A Zoho Books order | In `graph.supply`, from the list row |
    | A core type | Not in v1. The CRM topics of today serve a deal |
 
-   When the state changes, ONT-4f sends ONE event after the commit. It adds one row to `EMIT_SITES` (`G/core_events.py:295`), and no new bus. `tests/unit/test_core_app_events.py` holds that table. **A rebuild of the signals sends no event.** It runs with `rebuild=True`, and the send step then does nothing.
+   When the state changes, ONT-4f sends ONE event after the commit. It adds one row to `EMIT_SITES` (`G/core_events.py:295`), and no new bus. `tests/unit/test_core_app_events.py` holds that table.
+
+   **The writer of KG-30 gives the last state.** It writes the new signal and returns the state before it, in one transaction. The same state again writes nothing and gives no event. So the event job and the nightly repair never send the same change twice.
+
+   **A rebuild of the signals sends no event.** It runs with `rebuild=True`, and the send step then does nothing.
+
+   **A lost job loses no change of state.** The nightly repair checks more than open roots here, because a record that closed is no open root. It reads each record of a bound Studio life cycle that changed in the last 7 days (`studio_records.updated_at`). A state that differs from the last signal goes to the writer, and the event goes out late. The repair sees only the state of now. So two changes on one day with two lost jobs give one event.
 3. **The payload holds ids only:** the type, the state, the record ref and the kind of actor. It holds no name and no value.
 4. **The state is the certified one.** The binding of the life cycle maps the words of the source to the states of the model. A word with no map sends no event. A record that is seen for the first time sends no event, so a first import starts nothing. A signal that the purge dropped counts as never seen.
 5. **The editor offers it** through `event_topics` (`G/routes/workflows/catalog.py:329`), only for an org on `COMPANY_MODEL_ORGS` and `CORE_EVENTS_ORGS`. `_validate_event_filter` (`G/routes/workflows/crud.py:725`) refuses a filter on this source today. ONT-4f lets it pass, and refuses a type or a state that the certified model does not hold.
@@ -1052,11 +1125,11 @@ A type or a state that a new version archives stops the trigger. The workflow th
 
 The records are those of §11.1.9, in the Operations apps.
 
-The stock is 40 rods and no finished frame. Each frame takes 1 rod, with no scrap. No other order brings rods. SO-1 is for 30 frames and SO-2 for 50. Priya is in the bound owner field of PO-7. Dev owns "Asha Tools" and Meera owns "Brill Labs".
+The stock is 40 rods and no finished frame. Each frame takes 1 rod, with no scrap. No other order brings rods. SO-1 is for 30 frames and SO-2 for 50. PO-7 has no owner field (§11.2.6), so its step is the admin, Priya. Dev owns "Asha Tools" and Meera owns "Brill Labs".
 
 1. On 21 December, the nightly repair checks PO-7. It is late and open. Stock 40 plus 0 is below the need of 80, so the item is short.
 2. One row opens: kind `late_supplier_order`, root PO-7, affected SO-1 and SO-2. The `inputs` are PO-7, the rod, its stock, B-2, Frame A, SO-1 and SO-2.
-3. Priya and Dev can open all of them. Each gets a card that says 2 orders. The card of Dev adds "1 of them yours".
+3. Priya and Dev can read all of them. Each gets a card that says 2 orders. The card of Dev adds "1 of them yours".
 4. Meera cannot open purchase orders. Her step is skipped, and her lead is next. The lead can open all the inputs, so the lead gets the card.
 5. Priya moves the promised date to 5 January. The event starts a check. PO-7 is not late now, so the row closes with `solved`, and the three cards go.
 6. On 6 January PO-7 is late again. A new row opens.
@@ -1085,10 +1158,10 @@ Each row needs the Rung 3 demo (task 5307) first (D281). Each row needs `COMPANY
 | Row | Done when | Fence (new) |
 |---|---|---|
 | ONT-4b | Each pattern of the pack registers with a level, a gate number and two fixtures. A type with `person` in its "kind of" chain fails. A company type fails. Each kind has its row in the two fixed tables. The kinds of today do not change | `test_company_pattern_kinds.py`, and `test_finding_contract.py` (extended) |
-| ONT-4c | On a real database, one root with 12 affected orders gives one row. Two broken rules on one root give two rows. A second check writes nothing new. An event and the nightly repair give the same row. A partial pass and a missing number open and close nothing. Each close reason has its case. **A person who cannot open one input gets no card, and the next step is asked,** also when the three evidence records open. A source that fails moves no route. A finding with a Books ref in its inputs or its chain routes to `connected_by` only, also when another member can open each record. Org B reads no row of org A | `test_company_findings_r8.py`, and extended: `test_job_effects_fence.py`, `test_nudge_route_r8.py`, `test_tenant_coverage.py` |
-| ONT-4d | The example of §11.2.10 gives its rows and recipients, and the hidden order gives Dev no card. The need passes a case for each term: scrap, `basis_qty`, a unit, a part delivery, issued material, finished stock and a draft BOM. A missing number gives no finding. Patterns 4 and 6 pass a positive and a negative fixture, and a hidden input for each. A rule in prose gives none, a rule on a type outside the five gives none, and an old record gives none. `bound_values_sql` gives no free text and no sensitive field. In `shadow`, no feed shows a card. Two kinds on one root give one message | `test_company_patterns_r8.py`, `test_company_rule_check.py` |
+| ONT-4c | On a real database, one root with 12 affected orders gives one row. Two broken rules on one root give two rows. A second check writes nothing new. An event and the nightly repair give the same row. A partial pass and a missing number open and close nothing. A line of an order that changed after the last sweep changes the result of the event check, with no new sweep. Each close reason has its case. **A person who cannot open one input gets no card, and the next step is asked,** also when the three evidence records open. A member with the app opens an input whose object is not in `shell.search`, such as a stock ledger entry. A used field that is hidden from the person counts as not readable, and an empty one as readable. **A Studio read that fails or times out moves no route,** and it shows no card for that read. With 201 inputs, no finding opens and the Questions tab reads "not covered: too many records". An open row that grows to 201 inputs stays open with no card, and its card comes back at 200. `bound_values_sql` gives no free text and no sensitive field. A record ref matches only when it is equal, and a ref field with other text gives nothing. A finding with a Books ref in its inputs or its chain routes to `connected_by` only, also when another member can open each record. Org B reads no row of org A | `test_company_findings_r8.py`, and extended: `test_job_effects_fence.py`, `test_nudge_route_r8.py`, `test_tenant_coverage.py` |
+| ONT-4d | The example of §11.2.10 gives its rows and recipients, and the hidden order gives Dev no card. The need passes a case for each term: scrap, `basis_qty`, a unit, a part delivery, issued material, finished stock and a draft BOM. A missing number gives no finding. Patterns 4 and 6 pass a positive and a negative fixture, and a hidden input for each. A rule in prose gives none, a rule on a type outside the five gives none, and an old record gives none. A rule on `purchase_order.total` reads the value that the formula stored. The issued material is found through `stock_ledger.source`. In `shadow`, no feed shows a card. Two kinds on one root give one message | `test_company_patterns_r8.py`, `test_company_rule_check.py` |
 | ONT-4e | The card shows the level, the chain and the three buttons, in light mode and at compact density. "Already known" is stored, hides the card and counts in no rate. "Not useful" writes the state act and no Reach row. With `affected_cut`, the text says "at least N" with the count of this member. A member who loses one input loses the card. "Open chat" opens the one chat | `FeedCard.test.tsx` (new), `test_company_finding_card_r8.py`, and the UI conformance suite |
-| ONT-4f | A state change starts the workflow once. A first import starts none, and a rebuild starts none. A Studio order and a Books order each write their state. An author who cannot open the record starts none. An unknown state is refused at publish. The payload has no name. The matcher starts a run for the right type and state only | `test_company_lifecycle_trigger_r8.py`, and `test_core_app_events.py` (extended) |
+| ONT-4f | A state change starts the workflow once. A first import starts none, and a rebuild starts none. With the event job lost, the nightly repair starts it once, also for an order that is closed now. The event job and the repair of one change start it once. A Studio order and a Books order each write their state. An author who cannot open the record starts none. An unknown state is refused at publish. The payload has no name. The matcher starts a run for the right type and state only | `test_company_lifecycle_trigger_r8.py`, `test_kg_signals_r8.py` (KG-30, extended), and `test_core_app_events.py` (extended) |
 
 ONT-4e also needs ONT-4c for its migration and ONT-4d for its provider. It needs NDG-3 for the chat link.
 
@@ -1132,7 +1205,7 @@ Not written.
 | ONT-Q1 | The hit-rate floor of a forecast kind before it goes live | 70% |
 | Closed | The owner confirms D257 (O-1 to O-7) before ONT-1a | Confirmed in chat on 2026-12-06, recorded on task 5304 |
 | Gate | The nav entry of the model view (owner preview, D145) | at ONT-1f |
-| Gate | The Studio store changes of ONT-3c, ONT-3e and ONT-4d (shared seam) | at each of the three |
+| Gate | The Studio store changes of ONT-3c, ONT-3e, ONT-4c and ONT-4d (shared seam) | at each of the four |
 | Gate | The `compute:` flip (KG-25) and the `compute_run` production flip | at ONT-3d, ONT-6c |
 | Gate | Each production flag flip, with captures first (D218) | at each demo |
 | FIN-Q1 | Who holds the Finance area of the pilot | The admin who connected the books, until option (b) (D263) |
@@ -1160,6 +1233,7 @@ Not written.
 | One open finding for each root, and a partial read closes none | `test_company_findings_r8.py` (P, ONT-4c) |
 | No kind of person is the entity of a finding | `test_company_pattern_kinds.py` (P, ONT-4b) |
 | Only the member who connected the books reads the table of a cost split | `test_company_model_private_body_r8.py` (P, ONT-3b) |
+| One function reads `company_models.body`, and a save never changes a private part of another member | `test_company_model_one_body_reader.py`, `test_company_model_store_r8.py` (P, ONT-1b) |
 | A card reaches only a person who can open every input of its condition | `test_company_findings_r8.py`, `test_company_patterns_r8.py` (P, ONT-4c, ONT-4d) |
 | A value shows only from a record the reader can open | `test_company_model_read_r8.py`, `test_company_model_card_r8.py` (P) |
 
@@ -1171,8 +1245,8 @@ uv run pytest tests/unit/test_index_completeness.py tests/unit/test_decision_ids
 node .claude/hooks/ste-lint.mjs project-docs/specs/company_model.md project-docs/research/company_ontology_2026-12.md
 git diff origin/main...HEAD -U0 -- project-docs ':!project-docs/specs/company_model.md' ':!project-docs/research/company_ontology_2026-12.md' | grep '^+[^+]' | cut -c2- | node .claude/hooks/ste-lint.mjs --text --tier strict
 
-# ONT-1a, ONT-1c (hermetic)
-uv run pytest tests/unit/test_company_types.py tests/unit/test_company_packs.py -q
+# ONT-1a, ONT-1c, and the source test of ONT-1b (hermetic)
+uv run pytest tests/unit/test_company_types.py tests/unit/test_company_packs.py tests/unit/test_company_model_one_body_reader.py -q
 
 # ONT-1b, ONT-1d, ONT-1e, ONT-1g (R8: a real database first, see engineering_practice.md §1.1)
 uv run pytest tests/unit/test_company_model_store_r8.py tests/unit/test_company_model_seed_r8.py tests/unit/test_company_model_read_r8.py tests/unit/test_company_model_certify_r8.py -p no:xdist -rs -q
