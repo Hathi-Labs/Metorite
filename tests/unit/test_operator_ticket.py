@@ -334,9 +334,12 @@ class TestTheAsk:
 @needs_db
 class TestTheRedeem:
     def test_a_ticket_works_one_time(self, client, db, key, org):
-        ticket = _ask(client, _person(db)["auth"], org).json()["ticket"]
-        assert _redeem(client, key, ticket, org).status_code == 200
-        assert _why(_redeem(client, key, ticket, org)) == "ticket_used"
+        r = _ask(client, _person(db)["auth"], org).json()
+        assert _redeem(client, key, r["ticket"], org).status_code == 200
+        assert _why(_redeem(client, key, r["ticket"], org)) == "ticket_used"
+        box = _box(db)
+        with db.begin() as conn:  # the second guard, alone
+            assert not store.act_ticket_use(conn, r["record"], deployment_id=box)
 
     def test_of_many_redeems_at_once_only_one_passes(self, client, db, key, org):
         ticket = _ask(client, _person(db)["auth"], org).json()["ticket"]
