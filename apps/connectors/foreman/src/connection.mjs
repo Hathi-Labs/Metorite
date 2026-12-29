@@ -50,6 +50,13 @@ export function metoriteUrl(route = 'mcp') {
 
 /** The address of the Metorite app (the pages that a person opens). A link is built from this and a checked id, never from data of a map. */
 export const APP_URL = 'https://app.metorite.com';
+
+/** In the folder of the program: what a person types for `foreman` on this machine. */
+export const COMMAND_FILE = 'command.txt';
+
+/** The page of Metorite that sets up a machine, and the one install command of each system. The same command renews Foreman. */
+export const appAgentsUrl = () => `${APP_URL}/integrations?view=agents`;
+export const INSTALL = Object.freeze({ posix: `bash <(curl --proto '=https' -fsSL ${APP_URL}/foreman/install.sh)`, win: `irm ${APP_URL}/foreman/install.ps1 | iex` });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The link to a task in Metorite, or null when the id is not a UUID. @param {unknown} id */
 export function appTaskUrl(id) {
