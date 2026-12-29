@@ -36,7 +36,7 @@ import {
 
 const BADGE = {
   linked: { tone: "success", label: "Linked" },
-  invited: { tone: "warning", label: "Invited" },
+  invited: { tone: "info", label: "Invited" },
   free: { tone: "neutral", label: "Not linked" },
 } as const;
 
