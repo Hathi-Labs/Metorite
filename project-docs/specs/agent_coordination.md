@@ -1653,7 +1653,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 
 **MCAP-6: a machine that went down (task 7131, owner request of 2026-12-29).**
 
-**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b and MCAP-6c wait for a build.**
+**Status: MCAP-6a is BUILT AND DARK (task 7136, migration 870), behind `AGENT_MACHINE_STATE_ORGS`. MCAP-6b, the screen, is BUILT AND DARK behind the same flag (task 7142). MCAP-6c waits for a build.**
 
 **Why.** On 2026-12-28 metorite-home stopped with 13 agents on it, and the map did not say so. The owner asked to see such a machine, apart from a machine that nobody needs now.
 
@@ -1689,6 +1689,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 - With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
 - A note from another machine on a run that stays open counts as a sign of life. No row says which machine sent the note.
 - Two sessions of one member with one label on one machine count as one agent. The lane rules ask for one label for each session.
+- A close clears the declared wait of a run. So a run that waited, and that the server closed more than 30 minutes after the silence, counts as proof of an outage. MCAP-6c repairs this before its notice ships.
 - A report of a job (`report_job`) moves the clock of the job only. An agent that sends no thought for 30 minutes looks silent, unless it declared a wait.
 
 **A shared server.** Members share a server when their own runs give it the kind `server` and the same name. A sign of life of one keeps it alive for all, and two agents of two members prove an outage. A computer has one person, because two people may both name a laptop "Mac".
@@ -1698,6 +1699,14 @@ The `offline` label of SW-77b stays at 3 minutes.
 **The wire.** With the flag on, the plain map, the summary and the tree get `machines`, and `GET /agent-machines` gets `states`. Each row holds `person`, `host`, `host_kind`, `state`, `source`, `down_since`, `silent_since`, `agents`, `last_run_at` and `marked`. On the map, `last_run_at` is null, and a machine that is not down sends no times. When the read of the states fails, the key is absent and the rest of the answer stays. With the flag off, no answer changes.
 
 **The write.** `POST /agent-machines/in-use` takes `{host, in_use, person?}`. A person changes their own machine, and a holder of `admin:settings:manage` changes each one. An agent gets 403. A machine that works now gives 409 `machine_active`. A mark has no effect after a newer sign of life, so the machine comes back alone. The write starts, stops and moves nothing.
+
+**The screen (MCAP-6b).** `lib/machineStates.ts` holds the words and the order, and it holds no rule about time. Each part draws nothing while the answer has no `machines` or `states` key.
+- **The interaction.** A member opens the Agents map. One line above it says "metorite-home is down since 11:30. 13 agents stopped." The member presses "See", and the card of that machine opens. With more than one machine down, "See" opens the Machines panel.
+- **The map.** The node of the machine keeps its place, also under Active, and its border and its words take the error tone. The cards of its agents draw muted. With "Group by machine" off, the line and the muted cards stay.
+- **The card.** It offers two acts. "Move its work" lists the stopped agents, and each one opens its task. There the member releases the task, or uses "Start again" of FORGE-4c. "Not in use" shows only to the person of the machine and to an admin.
+- **The panel.** A machine that is down comes first. A machine that rests reads "Offline since 3 days. No work." in muted words. The closed group "Not in use" is the last part, and the count on the button leaves it out. "Use again" shows only for a machine that a person set aside, because the others come back by themselves.
+- **Known limit.** FORGE-4c starts an agent again only when a saved answer waits on its run. The start for each other run is FORGE-20, so there the way out is Release.
+- **Not on the old map.** `AgentMapView`, which draws while the lenses are off, shows no state.
 
 **Fences.** `tests/unit/test_machine_state.py` holds the pure rule. `tests/unit/test_machine_state_r8.py` holds the replay of 2026-12-28, the visibility, the write and the flag, on a real database.
 

@@ -124,6 +124,7 @@ import {
   STATION_WORDS,
   type Topology,
 } from "../lib/agentMap";
+import { downMachines, downOf, downSessionIds, panelRows } from "../lib/machineStates";
 import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
 import {
   type LensSession,
@@ -161,6 +162,7 @@ import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOut
 import { AgentsPhone } from "./AgentsPhone";
 import { MachineRecords } from "./AgentSessionCard";
 import { AgentProgramStrip } from "./AgentProgramStrip";
+import { MachineDownLine } from "./MachineDown";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
 import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
 import { FOLDS_INLINE, SWITCH_INLINE, TIGHT_PAD, ToolbarMore } from "./AgentToolbarMore";
@@ -483,6 +485,10 @@ export function AgentLenses({
     () => (shown ? buildLensModel(shown, questions.byRun, { email: me, labels: personLabels }) : null),
     [shown, questions.byRun, me, personLabels],
   );
+  /** MCAP-6b: the machines that went down with work on them, and the sessions on each. None while the flag is off. */
+  const machineStates = map?.machines;
+  const down = useMemo(() => downMachines(machineStates), [machineStates]);
+  const downIds = useMemo(() => downSessionIds(machineStates, model?.sessions ?? []), [machineStates, model]);
   /**
    * AMR-7: the sub-agent rows of the tree read, by session. A session with no
    * entry got no row from the caps. `null` when the answer is not a tree.
@@ -602,8 +608,13 @@ export function AgentLenses({
   const only = useMemo(() => (board ? heldBy(board, station) : null), [board, station]);
   // AMR-10: the sessions in scope that ended, or that have been quiet for 24 hours.
   const endedSet = useMemo(
-    () => (model ? endedIds(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : new Set<string>()),
-    [model, scope, nowMs],
+    () => {
+      if (!model) return new Set<string>();
+      const all = endedIds(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs);
+      // MCAP-6b: the agents of a machine that is down stopped, and they did not end.
+      return downIds.size === 0 ? all : new Set([...all].filter((id) => !downIds.has(id)));
+    },
+    [model, scope, nowMs, downIds],
   );
   // AMR-7: past `WHOLE_NODES_MAX` nodes with every ended session open, the done
   // sessions stay folded, and the strip says so.
@@ -630,10 +641,10 @@ export function AgentLenses({
     // A topology with no team left filters nothing.
     const inTeam = teams && teams.size > 0 ? teams : null;
     const kept = model.sessions.filter(
-      (s) => (!live || isActive(s)) && (!workingOnly || s.state === "working") && (!only || only.has(s.id)) && (!inTeam || inTeam.has(s.id)),
+      (s) => (!live || isActive(s) || downIds.has(s.id)) && (!workingOnly || s.state === "working") && (!only || only.has(s.id)) && (!inTeam || inTeam.has(s.id)),
     );
     return new Set(kept.map((s) => s.id));
-  }, [whole, mode, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
+  }, [whole, mode, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine, downIds]);
   // LIMIT-1c: the records, for the limit badge of a machine node. None while dark.
   const records = machines.read.kind === "ready" ? machines.read.data.machines : null;
   const limitsOf = useMemo(
@@ -659,8 +670,9 @@ export function AgentLenses({
       rail: board ? { board, picked: only ? station : null } : null,
       whole: wholeInput,
       limitsOf,
+      ...(down.length > 0 ? { downIds, downOf: (who: string, host: string | null) => downOf(down, who, host) } : {}),
     }),
-    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput, limitsOf],
+    [down, downIds, view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput, limitsOf],
   );
   /** AMR-7: the options of the tree of the whole map as the member scoped it. */
   const shapeOptions = useMemo(
@@ -683,7 +695,9 @@ export function AgentLenses({
   if (contextGone) setSelection(null);
   const stops = useMemo(() => (model ? questionStops(model, questions.order) : []), [model, questions.order]);
   const inScope = !model ? [] : scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
-  const blank = blankCanvas(inScope, { mode, find, selected, nameOf });
+  const emptied = blankCanvas(inScope, { mode, find, selected, nameOf });
+  // MCAP-6b: a machine that is down keeps its place, also when no agent is active.
+  const blank = emptied === "idle" && inScope.some((s) => downIds.has(s.id)) ? null : emptied;
   // AMR-5c: the words of an empty view are no map, so they set no first-map measure.
   const drawn = !phone && model !== null && model.sessions.length > 0 && blank === null;
   useMapTiming(drawn, map);
@@ -957,11 +971,28 @@ export function AgentLenses({
   if (!map || !model) return null;
   if (map.sessions.length === 0) {
     return (
-      <p data-agent-map-empty="" className="p-3 text-sm text-muted-foreground">
-        {emptyCopy}
-      </p>
+      <div>
+        <MachineDownLine down={down} nowMs={nowMs} />
+        <p data-agent-map-empty="" className="p-3 text-sm text-muted-foreground">
+          {emptyCopy}
+        </p>
+      </div>
     );
   }
+  const machineChanged = () => {
+    machines.reload();
+    onRefresh?.();
+  };
+  /** MCAP-6b: "See". One machine opens its card. More than one, or one with no agent on this map, opens the Machines panel. */
+  const seeDown = () => {
+    const on = down.length === 1 ? sessionsOfMachine(shape?.sessions ?? model.sessions, { member_email: down[0].person, host_label: down[0].host }) : [];
+    const next = down.length === 1 ? machineNodeSelection(down[0].person, on) : null;
+    if (next) {
+      setMachinesOpen(false);
+      setSelection(next);
+    } else setMachinesOpen(true);
+  };
+  const downLine = <MachineDownLine down={down} nowMs={nowMs} onSee={seeDown} />;
 
   const details =
     selection && title !== null ? (
@@ -981,6 +1012,10 @@ export function AgentLenses({
         onReleased={onRefresh}
         mapSessions={shape?.sessions}
         tree={shape}
+        machines={machineStates}
+        me={me}
+        admin={map.viewer === "admin"}
+        onMachineChanged={machineChanged}
       />
     ) : null;
   const sheet = (
@@ -1029,7 +1064,9 @@ export function AgentLenses({
   const pickedMachine =
     machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
-  const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
+  // MCAP-6b: a machine that nobody uses is not in the count.
+  const machinesCount =
+    machines.read.kind === "ready" ? panelRows(machines.read.data.machines, machines.read.data.states).shown.length : null;
   const idleWork = machines.read.kind === "ready" ? idleWorkTotal(machines.read.data.machines) : null;
   const pickMachine = (m: AgentMachine) => {
     setMachineId(m.connection_id);
@@ -1068,6 +1105,8 @@ export function AgentLenses({
       nowMs={nowMs}
       nameOf={nameOf}
       me={me}
+      admin={map.viewer === "admin"}
+      onChanged={onRefresh}
       pickedId={machineId}
       onPick={pickMachine}
       onRetry={machines.reload}
@@ -1081,6 +1120,8 @@ export function AgentLenses({
       nowMs={nowMs}
       nameOf={nameOf}
       me={me}
+      admin={map.viewer === "admin"}
+      onChanged={onRefresh}
       pickedId={machineId}
       onPick={pickMachine}
       onRetry={machines.reload}
@@ -1106,8 +1147,12 @@ export function AgentLenses({
         <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
           {modes}
           {notes}
+        {downLine}
           <AgentsOutline
             tree={shape}
+            machines={machineStates}
+            downIds={downIds}
+            nowMs={nowMs}
             folds={treeFolds}
             subs={treeSubs}
             failed={treeFailed}
@@ -1131,6 +1176,7 @@ export function AgentLenses({
       <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
         {modes}
         {notes}
+        {downLine}
         <AgentsPhone
           model={model}
           truncated={sessionsCut(map)}
@@ -1324,6 +1370,7 @@ export function AgentLenses({
           </div>
         </div>
         {notes}
+        {downLine}
         <AgentProgramStrip
           groups={program}
           station={only ? station : null}
@@ -1352,6 +1399,9 @@ export function AgentLenses({
           // Fit, zoom, the legend and the minimap belong to the canvas only.
           <AgentsOutline
             tree={shape}
+            machines={machineStates}
+            downIds={downIds}
+            nowMs={nowMs}
             folds={treeFolds}
             subs={treeSubs}
             failed={treeFailed}
