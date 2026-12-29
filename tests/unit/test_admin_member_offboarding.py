@@ -1016,3 +1016,105 @@ async def test_removing_a_member_forgets_their_assistant_profile(db: _FakeDB) ->
     assert email == "priya@fracktal.in"
     assert f"organization_id = {_BOUND_ORG}" in sql
     assert "DELETE" not in sql
+
+
+# ── A member who comes back reaches the Console (task 7084) ──────────────────
+
+
+@pytest.fixture()
+def told(db: _FakeDB, monkeypatch: pytest.MonkeyPatch):
+    """Each call to the Console, with how many commits were done before it."""
+    from acb_common.settings import get_settings
+    from gateway.routes.admin import members
+
+    calls: list[dict[str, Any]] = []
+
+    async def invite(**kw: str) -> tuple[int, dict[str, Any]]:
+        calls.append(kw | {"committed": db.committed})
+        return 200, {"created": False, "status": "invited"}
+
+    async def forget(email: str) -> None:
+        forgot.append(email)
+
+    forgot: list[str] = []
+    monkeypatch.setattr(members, "invite_member_on_console", invite)
+    monkeypatch.setattr(members, "forget_signin_answer", forget)
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "true")
+    get_settings.cache_clear()
+    yield calls
+    # Each person who was sent, and nobody else, asks the Console at the next sign-in.
+    assert forgot == [c["member_email"] for c in calls]
+    get_settings.cache_clear()
+
+
+async def _patch_status(db: _FakeDB, before: str, **patch: str) -> Any:
+    from gateway.routes.admin.members import MemberPatch, update_member
+
+    db.users["u-priya"]["status"] = before
+    return await update_member("priya@fracktal.in", MemberPatch(**patch), admin=ADMIN)
+
+
+@pytest.mark.parametrize("before", ["removed", "suspended"])
+@pytest.mark.parametrize("after", ["active", "invited"])
+async def test_a_member_who_comes_back_is_sent_after_the_commit(
+    db: _FakeDB, told: list, before: str, after: str
+) -> None:
+    entry = await _patch_status(db, before, status=after)
+    assert entry.status == after
+    [call] = told
+    assert call.pop("committed") == 1
+    # The actor is the signed-in admin, and the app names no organization.
+    assert set(call) == {"actor_email", "member_email", "display_name"}
+    assert (call["actor_email"], call["member_email"]) == (ADMIN.email, "priya@fracktal.in")
+
+
+@pytest.mark.parametrize(("before", "patch"), [
+    ("removed", {"display_name": "Priya"}),
+    ("removed", {"status": "suspended"}),
+    ("active", {"status": "suspended"}),
+    ("active", {"status": "removed"}),
+    ("active", {"status": "active"}),
+    ("invited", {"status": "active"}),
+])
+async def test_no_other_change_is_sent(db: _FakeDB, told: list, before: str, patch: dict) -> None:
+    await _patch_status(db, before, **patch)
+    assert told == []
+
+
+@pytest.mark.parametrize("flag", ["", "false", "1"])
+async def test_the_switch_is_off_unless_it_says_true(
+    db: _FakeDB, told: list, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    from acb_common.settings import get_settings
+
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", flag)
+    get_settings.cache_clear()
+    assert (await _patch_status(db, "removed", status="active")).status == "active"
+    assert told == []
+
+
+@pytest.mark.parametrize(("answer", "line"), [
+    ((409, {}), "member_return_console_refused"),
+    ((200, {"status": "suspended"}), "member_return_console_status_mismatch"),
+    ("down", "member_return_console_unavailable"),
+    (TypeError("changed"), "member_return_console_failed"),
+])
+async def test_the_console_never_stops_the_way_back(
+    db: _FakeDB, told: list, monkeypatch: pytest.MonkeyPatch, answer: Any, line: str
+) -> None:
+    from gateway.routes.admin import members
+
+    async def invite(**kw: str) -> Any:
+        told.append(kw)
+        if answer == "down":
+            raise members.ConsoleMemberWriteUnavailable("no answer")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    said: list[str] = []
+    monkeypatch.setattr(members, "invite_member_on_console", invite)
+    monkeypatch.setattr(members._log, "warning", lambda event, **_: said.append(event))
+    assert (await _patch_status(db, "removed", status="active")).status == "active"
+    assert db.users["u-priya"]["status"] == "active" and db.committed == 1
+    assert said == [line]
