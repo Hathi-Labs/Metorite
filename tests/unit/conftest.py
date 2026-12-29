@@ -107,8 +107,17 @@ def _hold_the_prompt_clock() -> Iterator[None]:
     the real time at which the test starts. A test that passes its own ``now``,
     or that patches the module itself, sees no change. Fence:
     ``test_chat_now_line.py::test_the_clock_stands_still_inside_one_test``.
+
+    The Windows jobs of the Tally bridge install the bridge only. They have no
+    server package, so they have no prompt clock to hold.
     """
-    from acb_common import today
+    try:
+        from acb_common import today
+    except ModuleNotFoundError as exc:
+        if exc.name != "acb_common":
+            raise
+        yield
+        return
 
     start = datetime.now(UTC)
 

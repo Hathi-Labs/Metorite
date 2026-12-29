@@ -122,6 +122,7 @@ _PROBES: dict[tuple[str, str], dict] = {
     ("GET", "/orgs"): {},
     ("GET", "/billing/summary"): {"params": {"org_slug": "nope"}},
     ("GET", "/credits/balance"): {"params": {"org_slug": "nope"}},
+    ("GET", "/credits/check"): {},
     ("GET", "/keys"): {"params": {"org_slug": "nope"}},
     ("POST", "/orgs/lifecycle"): {
         "json": {"org_slug": "nope", "target": "suspended", "reason": "t"}
