@@ -15,7 +15,7 @@ import * as rules from "../lib/runAgents";
 import { MACHINE_SEEN_WORDS } from "../lib/runAgents";
 import { CLOSE_ASK_BODY, ConnectBoxButton } from "./BoxConnect";
 import { BoxSeenStatus } from "./BoxSeen";
-import { CLOSE_ASK_CODE, ProjectChoice, RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
+import { CLOSE_ASK_CODE, MachineCommands, ProjectChoice, RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
 
 const noop = () => undefined;
 const PROJECT = "7f0c1b9e-0000-4000-8000-00000000000a";
@@ -60,15 +60,33 @@ describe("the entry (D1)", () => {
 
   it("draws one button with all on, and no form while closed", () => {
     const html = renderToStaticMarkup(createElement(RunAgentsRow, { quickStart: true, onMade: noop, initialReady: true }));
-    expect(html).toContain("Run agents on this machine");
+    expect(html).toContain("Set up a machine");
     expect(html).not.toContain("run-agents-form");
+    // The member learns what it is and what the machine needs before the press.
+    for (const word of ["Metorite Foreman", "Node 20", "git", "Claude Code"]) expect(words(html)).toContain(word);
+  });
+
+  it("names the commands to open, update and remove, with no token and no name (FORGE-8g)", () => {
+    const all = (initialSystem: rules.SetupSystem) => commandsOf(renderToStaticMarkup(createElement(MachineCommands, { initialSystem })));
+    expect(all("windows")).toEqual(["foreman open", "irm https://app.metorite.com/foreman/install.ps1 | iex", "foreman uninstall"]);
+    // A server has no display, so it gets the state and not the screen.
+    expect(all("server")).toEqual([
+      "foreman watch --status",
+      "bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)",
+      "foreman uninstall",
+    ]);
+    // The page cannot know the PATH of the machine. On a new Mac, the plain name is not found.
+    expect(words(renderToStaticMarkup(createElement(MachineCommands, { initialSystem: "macos" })))).toContain("If the terminal does not find foreman, use its full path.");
   });
 
   it("takes FORGE_ORGS from the list of the member, and stays beside Connect a box", () => {
     // Mutation: pass a literal true.
     const view = src("./AgentsView.tsx");
     expect(view).toContain("quickStart={mine.data?.quickStart === true}");
-    expect(view).toMatch(/<RunAgentsRow quickStart=\{quickStart\} onMade=\{onBoxMade\} \/>\s*<div\s+data-testid="agents-box-connect"/);
+    // Its own section, right after the connect card and before the lists.
+    const at = ["<ConnectCard ", "<RunAgentsRow ", "<DeleteSwitchCard />"].map((t) => view.indexOf(t));
+    expect(Math.min(...at)).toBeGreaterThan(0);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
     const box = renderToStaticMarkup(createElement(ConnectBoxButton, { onMade: noop, initialEnabled: true }));
     expect(box).toContain("Connect a box");
     expect(box).not.toContain("Run agents");
@@ -100,7 +118,7 @@ describe("the form (D2 and D3)", () => {
     // Mutation: "Name of the box", or an error of the gateway with "box token" in it.
     const inside = /\b(token|scope|runner|foreman|box|forge|seat|lane|job|order|personal|expires?)\b/i;
     expect(words(form())).not.toMatch(inside);
-    const said = Object.values(rules).filter((v): v is string => typeof v === "string" && !v.startsWith("/") && v !== rules.REMOVE_COMMAND);
+    const said = Object.values(rules).filter((v): v is string => typeof v === "string" && !v.startsWith("/") && !v.startsWith("foreman "));
     expect(said.length).toBeGreaterThan(8);
     for (const text of [...said, rules.uncleanWords("x"), rules.unsureWords("x"), rules.closedWords([]), rules.maybeWords("x"), ...Object.values(MACHINE_SEEN_WORDS)]) {
       expect(text).not.toMatch(inside);
