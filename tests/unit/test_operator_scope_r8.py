@@ -231,6 +231,7 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("GET", "/admin/usage/calls"): _q(),
     ("GET", "/admin/usage/people"): _q(),
     ("GET", "/admin/usage/active"): _q(),
+    ("GET", "/admin/usage/health"): _q(),
     ("GET", "/orgs/apps"): _q(),
     ("GET", "/orgs/scope"): _q(),
     ("POST", "/registry/seats/overview"): _b(),
