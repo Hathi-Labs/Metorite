@@ -283,6 +283,7 @@ export type AccountMenuItem =
   | ({ kind: "link" } & AccountLink)
   | { kind: "colour-mode" }
   | { kind: "action"; id: "change-layout" | "take-tour" | "get-started"; label: string; icon: string }
+  | { kind: "contact"; mail: string }
   | { kind: "sign-out" }
   | { kind: "sign-out-all" }
   | { kind: "brand" };
@@ -349,8 +350,10 @@ export const GET_STARTED_ITEM: Extract<AccountMenuItem, { kind: "action" }> = {
  *    the colour mode, and "Change my layout" while the
  *    shell nav is on (NS-7 asks the question only then). "Take the tour"
  *    follows it when `opts.tour` is true (the guide's switch, GD-5a).
- * 5. **Help**: "Get started", then "Take the tour", when `opts.getStarted` is
- *    true (HLP-1). Without it no Help group draws, and the tour stays in 4.
+ * 5. **Help**: "Get started" when `opts.getStarted` is true, then "Take the
+ *    tour", then "Contact us" when `opts.contact` holds the address of the
+ *    brand (HLP-1). With neither the first nor the last, no Help group draws,
+ *    and the tour stays in 4.
  * 6. **Sign out**, then "Sign out of all accounts" with another account held.
  * 7. **Our signature**: the comet and the word "Metorite", a quiet row at the
  *    end (owner, 2026-10-14). It is not a control.
@@ -375,11 +378,14 @@ export function accountMenu(
     usage?: boolean;
     tour?: boolean;
     getStarted?: boolean;
+    /** The support address of the brand (`supportMail()`). "" draws no row. */
+    contact?: string;
   },
 ): AccountMenuGroup[] {
   const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents, usage: opts.usage });
   const link = (l: AccountLink): AccountMenuItem => ({ kind: "link", ...l });
   const others = opts.switcher ? opts.others : 0;
+  const help = Boolean(opts.getStarted || opts.contact);
   const groups: AccountMenuGroup[] = [
     { id: "current", label: null, items: [{ kind: "current" }] },
     {
@@ -398,13 +404,17 @@ export function accountMenu(
         ...links.filter((l) => SETTINGS_PAGES.has(l.href)).map(link),
         { kind: "colour-mode" },
         ...(opts.layout ? [CHANGE_LAYOUT_ITEM] : []),
-        ...(opts.tour && !opts.getStarted ? [TAKE_TOUR_ITEM] : []),
+        ...(opts.tour && !help ? [TAKE_TOUR_ITEM] : []),
       ],
     },
     {
       id: "help",
       label: "Help",
-      items: opts.getStarted ? [GET_STARTED_ITEM, ...(opts.tour ? [TAKE_TOUR_ITEM] : [])] : [],
+      items: [
+        ...(opts.getStarted ? [GET_STARTED_ITEM] : []),
+        ...(help && opts.tour ? [TAKE_TOUR_ITEM] : []),
+        ...(opts.contact ? [{ kind: "contact", mail: opts.contact } as const] : []),
+      ],
     },
     {
       id: "sign-out",
