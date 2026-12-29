@@ -222,7 +222,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
-| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 |
+| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 · D281: rung 3 and 4 designs |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · rungs 1 and 2, the slices are in the spec §9 | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
@@ -7580,6 +7580,31 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 **What does not change.** D192.5 stands: no score and no rank of a person. D64.5 stands: no tenant content opens to staff.
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
+
+### D280 — Quotes come before the document editor, and an upload fills the knowledge base after one permission. It amends the order of 2026-12-10 and D-KB-4 (DECIDED, owner, 2026-12-29)
+
+Asked and answered in chat on 2026-12-29. Task 6034. Owning specs: `specs/company_context.md` §16.5, `specs/crm_complete.md` §16 (10g) and `specs/organization_identity.md` §4a.
+
+1. **The CRM keeps its name.** Quotes and proposals live in it. There is no Sales Center, as on 2026-12-10.
+2. **The quote comes first.** It opens on the deal screen, so it does not wait for the library or the editor.
+3. **All companies get it.** No company is a pilot. A new flag still starts dark, and it goes to `*` after its preview.
+4. **An upload fills the knowledge base.** Metorite asks the member on one card. The press publishes when that member may publish in the space.
+5. **Terms and tax settings come from old quotations.** An admin confirms them. An accountant can check the tax rules later, and that check blocks nothing.
+
+**Fence.** Advisory until each slice builds its test. `tests/unit/test_decision_ids.py` fails when two D280 entries merge. **Re-check this number at merge.**
+
+### D281 — The rung 3 and rung 4 designs of the company model come before the demos (DECIDED, owner in chat, 2026-12-29)
+
+**The owner's words (chat, 2026-12-29):** "yes, start building and write the rung 3 and 4 designs".
+
+Owning spec: **`specs/company_model.md`** §9, §11.1 and §11.2. Tasks 5325 (ONT-3a) and 5332 (ONT-4a), under epic 5304.
+
+1. **The two designs move ahead.** ONT-3a no longer waits for the Rung 2 demo. ONT-4a no longer waits for the Rung 3 demo.
+2. **The demos still gate the build.** ONT-3b to ONT-3g wait for the Rung 2 demo (task 5306). ONT-4b to ONT-4f wait for the Rung 3 demo (task 5307).
+
+**What does not change.** The rung order of D257.7 and D276.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D281 entries merge. The order in item 2 is advisory, because the board links hold it. **Re-check this number at merge.**
 
 ### D282 — Company setup: one list by department in Organisation, one card on My Day, a snooze for each item, and the nudge goes to the person who can do it. It amends D196 and D110 (DECIDED, owner, 2026-12-29)
 
