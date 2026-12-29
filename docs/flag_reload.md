@@ -1186,6 +1186,16 @@ Change history still undoes an earlier merge.
 Its one reader is `gateway.routes.crm.flags.merge_allowed`. Each request asks it, so
 a reload applies a change. The flip is `enforcement-flip`.
 
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not

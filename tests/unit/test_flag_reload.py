@@ -328,6 +328,7 @@ _READERS = {
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
     "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
+    "CRM_MERGE_APP_LINKS_ORGS": ("gateway.routes.crm.flags", "app_links_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
@@ -474,6 +475,7 @@ _NEEDS = {
                                  "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
+    "CRM_MERGE_APP_LINKS_ORGS": ("CRM_MERGE_ORGS", "CRM_RECYCLE_BIN_ORGS"),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",

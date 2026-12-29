@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 📋 SPEC'D (2026-12-29, task 6846).** 12b and 12c are 📋 SPEC'D and have no task yet.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b and 12c are 📋 SPEC'D and have no task yet.
 
 Tier: HIGH
 
@@ -17,15 +17,15 @@ Task: 6846
 **The links move inside the merge.** The other choice was to find the kept record each time that a link is read. That fails for two reasons. A list, a count and a filter group on the stored id, in SQL. And the Recycle bin forgets a merge after 30 days, so nothing could answer after that.
 
 - **The store owns the write.** `objects_store.move_core_links` is new, and `merge._move` is its one caller. No CRM module writes a Studio table.
-- **Which links:** each relation field whose target is `crm.lead`, `crm.contact` or `crm.company`, or an alias of one (`CORE_TARGET_ALIASES`). A sensitive field moves too, because the merge shows no value of it. A lines relation holds no value.
-- **Which records:** each record of the organization whose object is not append-only. The trigger of migration 568 refuses an update of the others, and one refusal would stop the merge.
+- **Which links:** each relation field whose target is `crm.lead`, `crm.contact` or `crm.company`, or an alias of one (`CORE_TARGET_ALIASES`). A sensitive field moves too, because the merge shows no value of it. A lines relation holds no value. The match folds an id as `relation_links_sql` does, so capitals and an id with no dashes match.
+- **Which records:** each record of the organization whose object is not append-only. The trigger of migration 568 refuses an update of the others, and one refusal would stop the merge. A record of an object with a `writer` moves too.
 - **What changes:** the id in `data`, the hot row of the field, `updated_at` and `updated_by`. The history gets one row for each record (`op` is `update`, and the actor is the admin). It names the old id and the new one, as each edit does.
 - **What does not run:** the rules, the formulas and the access rules of the app. No event starts a workflow. A merge is silent, as `merge.py` says.
-- **A list field that holds both records** holds the kept one twice after the merge. So an Undo loses nothing, in any order of two merges.
-- **The lock order:** the turn lock of the imports, the two CRM records, the CRM rows, then the org lock of the store. A busy store and a deadlock give 409 `merge_conflict`, and nothing changes.
-- **The bound:** the links count under `MAX_MOVES` (20,000).
+- **A list field that holds both records** holds the kept one twice after the merge. `ids` names a record once for each item that moved, so the Undo gives back that number of items. The order of the items can change.
+- **The lock order:** the turn lock of the imports, the two CRM records, the CRM rows, then the org lock of the store. The org lock stays until the commit. No later step waits for a lock that a Studio writer holds. A busy store, a deadlock and a slow store give 409 in the merge and in the Undo, and nothing changes.
+- **The bound:** the records count under `MAX_MOVES` (20,000). The count and the move each have 5 seconds, over all apps of the organization.
 
-**The Undo.** The bin row holds `{"t": "studio_records", "c": <field key>, "ids": [...]}`. A link goes back only while it still names the kept record. A record that is gone, that changed since, or whose object is append-only now, counts as "stayed". The Undo reads no flag, so it works after the flag is off.
+**The Undo.** The bin row holds `{"t": "studio_records", "o": <object id>, "c": <field key>, "ids": [...]}`. Each reader tests `t` before `c`, so a field with the key `is_primary` works. A link goes back only while it still names the kept record. A record that is gone, that changed since, or whose object is append-only now, counts as "stayed". The Undo reads no flag, so it works after the flag is off.
 
 **The screen.** The compare read counts "3 app records" in the list of what moves. It says when posted records of an app keep the old link. The words come from the server, so no component changes.
 
@@ -33,13 +33,13 @@ Task: 6846
 
 1. A test on a real database shows the fault with the flag off: two companies, one claim for each, one merge.
 2. With the flag on, each link to the other record names the kept record. This holds for a lead, a person and a company, for the alias `crm.account`, for a list field, and for a hot field in a filter.
-3. The Undo gives each link back, in each order of two merges into one record. It overwrites no link that a member changed since.
+3. The Undo gives each link back, in each order of two merges into one record. It overwrites no link that a member changed since. The tests cover a list that holds the record that goes twice, and one that holds both records. They cover a field with the key `is_primary`.
 4. No link of another organization moves.
 5. The history of each record names the change and the admin.
 6. An append-only record keeps its data, the merge passes, and the compare read says it.
 7. With the flag off, the merge runs no statement on a Studio table.
-8. A merge while a Studio write holds the org lock gives 409, and nothing changes.
-9. The read of 200,000 records of one object stays under 5 seconds.
+8. A merge while a Studio write holds the org lock gives 409, and nothing changes. The Undo gives 409 too.
+9. The count and the move over 200,000 records in 5 objects each stay under 5 seconds. Measured: 0.7 and 1.3 seconds.
 
 There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out of scope.
 
@@ -49,7 +49,11 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 ## Known limits
 
-- Two records can hold one value of a unique rule after a merge. The app then refuses the next edit of one of them, and its message names the rule.
+- Two records can hold one value of a unique rule after a merge. The app then refuses the next edit of one of them, and its message names the rule. The same holds for a sum rule with a floor, and for a lookup that matches on the customer.
+- A saved view keeps the old id in its filter.
+- A write that waited for the merge can still save the old id.
+- When a member removed one of two equal items, the Undo changes the item that is left.
+- An Undo that makes a record larger than 64 KiB leaves that link, and counts it as "stayed".
 - A backup of an app holds the ids of its day. A restore brings an old link back.
 
 ## Later slices
@@ -60,3 +64,7 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 ## Files
 
 `gateway/studio/objects_store.py`, `gateway/routes/crm/merge.py`, `gateway/routes/crm/flags.py`, the flag lists. Fence: `tests/unit/test_crm_merge_studio_links_r8.py`.
+
+## Verify with
+
+`eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 900 uv run pytest -q -rs tests/unit/test_crm_merge_studio_links_r8.py tests/unit/test_crm_merge_r8.py tests/unit/test_crm_recycle_r8.py tests/unit/test_studio_append_only_r8.py tests/unit/test_flag_reload.py tests/unit/test_crm_kill_switch_scan.py`.

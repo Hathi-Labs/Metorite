@@ -200,6 +200,13 @@ gateway reads them.
   and the merge answer 404, and ``GET /crm/mode`` leaves out ``merge``. An Undo of an
   earlier merge still works. :func:`merge_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_r8.py``.
+* ``CRM_MERGE_APP_LINKS_ORGS`` — the organization ids where a merge also moves the links
+  of the Studio apps to the record that stays (BRAIN-12a, task 6846,
+  ``ai_studio_rows/BRAIN-12.md``). The grammar is the one of ``CRM_ORGS``. An org needs
+  a place on ``CRM_MERGE_ORGS`` too. An empty list allows no organization: the merge
+  reads and writes no table of an app. An Undo of an earlier merge still gives the links
+  back. :func:`app_links_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_studio_links_r8.py``.
 * ``CRM_LEAD_ASSIGN_ORGS`` — the organization ids whose CRM admins set the rules
   that give a new lead its owner (CRX rung 10b, task 6195, ``crm_complete.md``
   §16). The grammar is the one of ``CRM_ORGS``. An empty list allows no

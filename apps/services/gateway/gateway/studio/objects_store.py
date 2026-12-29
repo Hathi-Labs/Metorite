@@ -358,6 +358,7 @@ import math
 import re
 import time
 import uuid
+from collections import Counter
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -4402,6 +4403,142 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
         return []
     rows = (await db.execute(text(_RECORD_PLACES_SQL), {"rids": rids})).all()
     return [RecordPlace(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+
+# --- the links of a CRM merge (BRAIN-12a) ----------------------------------------
+#
+# A merge of two CRM records moves each relation value that names the record that
+# goes. ``routes/crm/merge.py`` is the one caller, in the transaction of the merge. The
+# spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
+# access rule runs, and no event starts, as for each other row that a merge moves.
+
+#: The time of the statements of one merge, over all apps of the org.
+CORE_LINK_BUDGET_S = 5.0
+_CORE_LINK_TIMEOUT = "The apps hold too many records to follow this merge now."
+
+
+def _core_link_fields(target: str) -> str:
+    """Each relation field of the bound org that names *target*, by any spelling.
+    A lines relation holds no value."""
+    names = ", ".join(f"'{s}'" for s in (
+        target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target)))
+    return (
+        "f AS MATERIALIZED (SELECT f.object_id, f.key, f.hot, o.append_only "
+        "FROM studio_object_fields f JOIN studio_objects o "
+        "ON o.organization_id = f.organization_id AND o.id = f.object_id "
+        f"WHERE f.organization_id = {_BOUND_ORG} AND f.type = 'relation' "
+        f"AND f.spec ->> 'lines' IS NULL AND f.spec ->> 'to' IN ({names}))"
+    )
+
+
+#: The records of the fields ``f`` whose value holds the id ``:hex`` somewhere. It is a
+#: quick first test on the text. The next step reads each item.
+_CORE_LINK_ROWS = (
+    "FROM f JOIN studio_records r "
+    f"ON r.organization_id = {_BOUND_ORG} AND r.object_id = f.object_id "
+    "AND replace(lower((r.data -> f.key)::text), '-', '') LIKE '%' || :hex || '%' "
+)
+#: The items of one value, and whether each one names ``:hex``. The fold of the id is
+#: the one of :func:`relation_links_sql`, so capitals and an id with no dashes match.
+_CORE_LINK_ITEMS = (
+    "(SELECT v.one, v.i, "
+    "COALESCE(replace(lower(v.one ->> 'id'), '-', '') = :hex, false) AS hit "
+    "FROM jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) WHEN 'array' "
+    "THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) "
+    "WITH ORDINALITY AS v(one, i))"
+)
+
+
+def _count_core_links_sql(target: str) -> str:
+    return (
+        f"WITH {_core_link_fields(target)} "
+        "SELECT count(DISTINCT r.id) FILTER (WHERE NOT f.append_only), "
+        f"count(DISTINCT r.id) FILTER (WHERE f.append_only) {_CORE_LINK_ROWS}"
+        f"WHERE EXISTS (SELECT 1 FROM {_CORE_LINK_ITEMS} x WHERE x.hit)"
+    )
+
+
+def _move_core_links_sql(target: str) -> str:
+    """The move, in one statement: the records, their hot rows and their history. With
+    ``:only`` it changes at most ``n`` items of each named value, the last ones first.
+    A value past the size of a record stays as it is."""
+    return (
+        f"WITH {_core_link_fields(target)}, "
+        "w AS (SELECT * FROM jsonb_to_recordset(CAST(:only AS jsonb)) "
+        "AS w(o uuid, c text, r uuid, n int)), "
+        "hit AS (SELECT r.object_id, r.id, f.key, f.hot, r.data -> f.key AS was, x.now, x.n "
+        f"{_CORE_LINK_ROWS}"
+        "LEFT JOIN w ON w.o = r.object_id AND w.c = f.key AND w.r = r.id "
+        "CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(r.data -> f.key) WHEN 'array' "
+        "THEN jsonb_agg(z.now ORDER BY z.i) ELSE jsonb_agg(z.now) -> 0 END AS now, "
+        "count(*) FILTER (WHERE z.moves) AS n FROM (SELECT y.i, y.moves, CASE WHEN y.moves "
+        "THEN jsonb_build_object('id', CAST(:new AS text)) ELSE y.one END AS now FROM ("
+        "SELECT x.one, x.i, x.hit AND (CAST(:only AS jsonb) IS NULL OR "
+        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= w.n) AS moves "
+        f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
+        "WHERE NOT f.append_only AND x.n > 0 "
+        "AND (CAST(:only AS jsonb) IS NULL OR w.r IS NOT NULL)), "
+        "rec AS (UPDATE studio_records r SET data = r.data || h.now, updated_by = :actor, "
+        "updated_at = now() FROM (SELECT object_id, id, jsonb_object_agg(key, now) AS now "
+        f"FROM hit GROUP BY object_id, id) h WHERE r.organization_id = {_BOUND_ORG} "
+        "AND r.object_id = h.object_id AND r.id = h.id "
+        f"AND octet_length((r.data || h.now)::text) <= {MAX_RECORD_BYTES} "
+        "RETURNING r.object_id, r.id), "
+        "warm AS (UPDATE studio_record_hot t SET v_text = :new FROM hit JOIN rec USING (id) "
+        f"WHERE hit.hot AND t.organization_id = {_BOUND_ORG} AND t.record_id = hit.id "
+        "AND t.field_key = hit.key RETURNING 1), "
+        "told AS (INSERT INTO studio_record_changes (object_id, record_id, op, actor, changes) "
+        "SELECT hit.object_id, hit.id, 'update', :actor, jsonb_object_agg(hit.key, "
+        "jsonb_build_object('old', hit.was, 'new', hit.now)) FROM hit JOIN rec USING (id) "
+        "GROUP BY hit.object_id, hit.id RETURNING 1) "
+        "SELECT hit.object_id::text, hit.key, hit.id::text, hit.n FROM hit JOIN rec USING (id) "
+        "ORDER BY 1, 2, 3"
+    )
+
+
+def _crm_target(target: str) -> str:
+    if target not in CORE_CRM_TARGETS:
+        raise ObjectStoreError("target must be a CRM record kind")
+    return target
+
+
+async def count_core_links(db: Any, target: str, ident: str) -> tuple[int, int]:
+    """BRAIN-12a. ``(moves, stays)``: the records of the bound org that link to the CRM
+    record *ident*, and the ones of them that can never change (append-only). Counts
+    only, over all apps, so it is for a CRM admin. Raises ``QueryError`` at
+    :data:`CORE_LINK_BUDGET_S`."""
+    sql, args = _count_core_links_sql(_crm_target(target)), {"hex": uuid.UUID(ident).hex}
+    async with _time_limit(db, _clock() + CORE_LINK_BUDGET_S, _CORE_LINK_TIMEOUT) as timed:
+        row = (await timed.execute(text(sql), args)).one()
+    return int(row[0]), int(row[1])
+
+
+async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, *,
+                          only: Sequence[Mapping[str, Any]] | None = None,
+                          ) -> list[dict[str, Any]]:
+    """BRAIN-12a. Point each link to the CRM record *old* at *new*, in the bound org.
+
+    It answers ``{"o": <object>, "c": <field key>, "ids": [<record>, ...]}`` for each
+    field. A record is in ``ids`` once for each item that moved. *only* is such a list:
+    the Undo gives it, and then no other link moves, and no more items than it names.
+
+    A record of an append-only object stays. The history of each other record gets one
+    row, with *actor*. It takes the org lock, as each write does, and the caller holds
+    its CRM rows already. Raises :class:`StoreBusy`, and ``QueryError`` at
+    :data:`CORE_LINK_BUDGET_S`."""
+    who, sql = _actor(actor), _move_core_links_sql(_crm_target(target))
+    wanted = None if only is None else json.dumps([
+        {"o": m["o"], "c": m["c"], "r": rid, "n": n}
+        for m in only for rid, n in Counter(m["ids"]).items()])
+    await _lock_org(db)
+    async with _time_limit(db, _clock() + CORE_LINK_BUDGET_S, _CORE_LINK_TIMEOUT) as timed:
+        rows = (await timed.execute(text(sql), {
+            "hex": uuid.UUID(old).hex, "new": str(uuid.UUID(new)), "actor": who,
+            "only": wanted})).all()
+    out: dict[tuple[str, str], list[str]] = {}
+    for oid, key, rid, n in rows:
+        out.setdefault((oid, key), []).extend([rid] * int(n))
+    return [{"o": oid, "c": key, "ids": ids} for (oid, key), ids in out.items()]
 
 
 async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
