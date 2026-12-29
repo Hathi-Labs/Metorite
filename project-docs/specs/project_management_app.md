@@ -643,7 +643,7 @@ One new table, in a migration at the next free number. It takes the shape of the
 
 | Column | What it holds |
 |---|---|
-| `seq` | The key: a growing number. It gives the order inside one transaction |
+| `seq` | The key: a growing number. It gives the order inside one transaction. No route sends it. `next` is an opaque cursor, because a gap in the numbers shows how much hidden work exists |
 | `organization_id` | The tenant, with `ON DELETE CASCADE` from `organization`. The trigger copies it from the changed row |
 | `at`, `tx_id` | The clock at the write, and the id of the transaction. One act that changes many rows has one `tx_id` |
 | `entity`, `entity_id`, `entity_key` | `project`, `grant`, `task` or `assignee`, and the kinds of LOG-5. `entity_key` holds the person or group of a grant or an assignee |
@@ -669,24 +669,24 @@ One new table, in a migration at the next free number. It takes the shape of the
 
 **One place sets them.** `tenant_session()` in `packages/acb_common/acb_common/db.py` sets `app.tenant_id` with one `set_config` statement. LOG-2 adds `app.actor`, `app.on_behalf_of`, `app.channel` and `app.stamp` to that statement. So a session costs no more round trips.
 
-1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `_with_resolved_access` in `acb_auth/deps.py` calls it where it binds the tenant, with the signed-in address. No header, body or query names the actor.
+1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `_with_resolved_access` in `acb_auth/deps.py` calls it where it binds the tenant, with the signed-in address. That function does not know the agent, the sandbox or the connection yet. So the final actor, channel and stamp are bound at the end of `get_current_user`, for each of its branches. No header, body or query names the actor.
 2. **One stamp variable.** `ACTOR_VIA` moves from `routes/projects/core.py` to `acb_common/db.py`, and `core.py` imports it. Its writers do not change. The rules of `capture_actor_via` move into the auth dependency, so a write from Email, Tasks or Notes gets a channel too.
 3. **The channel.** The import job and the discard bind `import`. `chat:` reads as `chat`. `mcp:` and `dispatch:` read as `agent`, and a dispatched run has the actor `agent:<name>`. The stamps `github` and `whatsapp` read as `automation`. A member with any other stamp, or none, reads as `app`.
 4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request.
 5. **A session that is already open.** A writer that changes the actor or the stamp inside a session, as `github_issues.py` does, calls `set_session_actor(db)` (new).
 6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`.
-7. **A direct SQL fix.** No session of ours ran, so `app.channel` is not set. The trigger then writes `direct`, and `db_role` names the login. The person may name themselves first with `SELECT set_config('app.actor', 'fix:<name>', true)`.
+7. **A direct SQL fix.** No session of ours ran, so `app.channel` is not set. Not set means NULL or an empty string, because a reused connection gives an empty string after a commit. Read each setting with `nullif(current_setting(..., true), '')`. The trigger then writes `direct`, and `db_role` names the login. The person may name themselves first, inside `BEGIN`, with `SELECT set_config('app.actor', 'fix:<name>', true)`.
 8. **An unknown actor** reads "Unknown person" on a screen, with the channel and the time. The log never guesses a name.
 
 After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes with no other change.
 
 #### 3.8a.5 The triggers
 
-1. **Create and change.** One `AFTER` trigger for each statement reads the old and new rows as a set, and it writes all log rows with one INSERT. So a tag delete over 500 tasks adds one INSERT, and not 500. The bulk door writes task by task, so it gets one small INSERT for each write, and no new round trip.
-2. **Delete.** One `BEFORE DELETE` trigger for each row writes the full row. The task row also carries its assignees, and the project row carries its grants. The database removes those children by itself after that. The trigger of a child looks for its parent row first. A missing parent means a cascade, so the trigger writes nothing. A parent that is still there means a direct unassign or a direct revoke, so it writes a row. Migration 168 measured the same fact for an organization. LOG-5 adds the epic contract and the repeat rule to the task row, and the statuses, fields and tags to the project row. A link still writes its row when one of its two tasks stays.
-3. **Why before.** A project delete removes its tasks. At that moment the project row is gone, so a task trigger cannot read it. The project has its log row already, and the task trigger reads the name and the privacy there.
+1. **Create and change.** Two `AFTER` triggers, one for INSERT and one for UPDATE, run once for each statement. Each reads its rows as a set, and it writes all log rows with one INSERT. Postgres refuses one trigger for both events here. So a tag delete over 500 tasks adds one INSERT, and not 500. The bulk door writes task by task, so it gets one small INSERT for each write, and no new round trip.
+2. **Delete.** One `BEFORE DELETE` trigger for each row writes the full row. The task row also carries its assignees, and the project row carries its grants. The database removes those children by itself after that. The trigger of a child looks for its parent row first. A missing parent means a cascade, so the trigger writes nothing. A parent that is still there means a direct unassign or a direct revoke, so it writes a row. Migration 168 measured the same fact for an organization. The project row also carries its statuses and types from LOG-4, because the database removes them before the tasks. The task trigger reads the two labels there. LOG-5 adds the epic contract and the repeat rule to the task row, and the fields and tags to the project row. A link still writes its row when one of its two tasks stays.
+3. **Why before.** A project delete removes its tasks. At that moment the project row is gone, so a task trigger cannot read it. The project has its `delete` row already, with the same `tx_id`, and the task trigger reads the name and the privacy there. An older row of the project is never the source.
 4. **With the change, or not at all.** The log row is in the transaction of the change. A change that rolls back leaves no log row, and a change that commits always has one.
-5. **It must not stop a normal write.** The function shortens each long value. An actor over 320 characters is cut, and an unknown channel becomes `app`. The table has no size CHECK.
+5. **It must not stop a normal write.** The function shortens each long value. An actor over 320 characters is cut, and a channel that is not empty and not known becomes `app`. An empty channel is `direct`. The table has no size CHECK.
 6. **An organization delete** writes no row. The function stops when the `organization` row is gone, as in migration 168.
 7. **The off switch.** The write has no flag, because the database cannot read our flags and a direct fix must be saved too. If a trigger breaks writes, the operator runs `ALTER TABLE <table> DISABLE TRIGGER <name>`. The migration file names each statement.
 
@@ -707,10 +707,10 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 **Private** means the work sits in a project with a `personal_owner` or a `sealed_at`. A sealed tree is the closed personal tree of a member who left, and no admin reads it (D63). That is the test of `_TENANT_PROJECTS_SQL` in `core.py` (D-OP-15). A project that only its members can open is a shared project here, because an admin reads it today.
 
 1. **The row decides alone.** The trigger reads `personal_owner` and `sealed_at` of the project at the time of the change, and it writes `is_private` and `private_owner`. No later read needs the project or the task.
-2. **When in doubt, private.** If the trigger finds neither the project nor its log row, it writes `is_private = true` with no owner. The log row of a private project can be hidden from it by rule 6, and the answer is then the same.
+2. **When in doubt, private.** This rule applies only when the row names a project. If the trigger then finds neither the project nor the `delete` row of that project with the same `tx_id`, it writes `is_private = true` with no owner. A tag, a type or a field with no `project_id` belongs to the whole organization, and its row is shared.
 3. **A link** is private when one of its two tasks is private. A shared row holds no name of a private thing. It then keeps the id and no label.
-4. **Private to shared** (`move_task`). The trigger writes two rows. One private row holds both sides. One shared row, `became_shared`, holds only the task as it is now. Older rows stay private. A project whose `personal_owner` changes follows the same rule.
-5. **Shared to private.** `assert_move_keeps_privacy` refuses this in the app, so only a direct fix can do it. The trigger writes a private row with both sides. It also writes a shared row, `became_private`, with only the old side. Rows from the shared time stay shared, because the team saw them.
+4. **Private to shared** (`move_task`). The trigger writes two rows. One private row holds both sides. One shared row, `became_shared`, holds only the task as it is now. Older rows stay private. A project whose private answer changes, by `personal_owner` or `sealed_at`, follows the same rule.
+5. **Shared to private.** `assert_move_keeps_privacy` refuses this for a move. Two ways stay: a direct fix, and the seal of a personal tree (`seal_personal_tree` in `seal.py`), which can seal a shared node inside it. The trigger writes a private row with both sides. It also writes a shared row, `became_private`, with only the old side. Rows from the shared time stay shared, because the team saw them.
 6. **The database holds the rule.** The table has FORCE row level security with the normal tenant policy. A second, restrictive policy is `FOR SELECT` only, and it hides each private row from each read of the app. It does not bind an INSERT, so the trigger can save a private row that its own session cannot read. The function uses no `RETURNING`, because that needs the read right. A DELETE that names a column needs the read right too. So the retention job sets `app.change_log_all`, and so does the script with `--private`. No other code sets it.
 7. **Nobody in the app reads a private row,** and that includes its owner. The owner still reads the timeline of a private task while it exists.
 8. **This is not a third visibility mechanism** (D12). It grants nothing and names no person or group. It only removes rows from every app reader. Who may open the lookup stays a permission check in the route.
@@ -724,7 +724,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 | Read | Who | Private work |
 |---|---|---|
 | Project history (step 1) | Each member who can open the project (`load_visible_project`) | The owner sees their own. Nobody else sees it |
-| Lookup of deleted work (step 4) | A member with `admin:access:manage`. Any other member gets 403 in words | Never. A private item answers 404, as an unknown id does |
+| Lookup of deleted work (step 4) | A member with both `admin:access:manage` and `data:org:read`, which an admin holds. Any other member gets 403 in words | Never. A private item answers 404, as an unknown id does |
 | The script (step 2) | A person who has the database login today. Not the Operator Console (D64.5) | Only with `--private` |
 
 **`GET /projects/nodes/{project_id}/history?before=&limit=`** (LOG-1). `limit` is 50 by default and 100 at most. `before` is the `next` value of the last answer.
@@ -734,7 +734,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - It sends no other key of `meta`. A move says "Moved the project" and names no parent, because the reader may not see it.
 - An archived project still answers. With the flag off, the route answers 404.
 
-**`GET /projects/deleted?kind=&q=&by=&since=&until=&before=&limit=`** (LOG-6). `kind` is `project` or `task`. `q` searches the name and the human id. `by` is an address.
+**`GET /projects/deleted?kind=&q=&by=&since=&until=&before=&limit=`** (LOG-6). `kind` is `project` or `task`. `q` searches the name and the human id. `by` is an address. With the flag off, both lookup routes answer 404.
 
 - A row holds `kind`, `id`, `name`, `ref`, `project_name`, `deleted_at`, `deleted_by`, `on_behalf_of` and `channel`.
 - A project row also holds the count of its tasks. A task that went with its project holds `deleted_with`, the name of that project.
@@ -766,11 +766,11 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 
 #### 3.8a.11 One year, and the rules of a delete
 
-- **Retention.** The daily job `jobs.prune` deletes each row older than 365 days. A hook in `worker.prune_hooks`, `gateway/change_log_prune.py` (new), does it, as `member_action_prune.py` does. It deletes 5,000 rows in one statement, and 20 such batches for each organization in a day.
+- **Retention.** The daily job `jobs.prune` deletes each row older than 365 days. A hook in `worker.prune_hooks`, `gateway/change_log_prune.py` (new), does it, as `member_action_prune.py` does. It deletes 5,000 rows in one statement, and 20 such batches for each organization in a day. All prune hooks share one transaction, so this hook sets `app.change_log_all` back to an empty string before it returns.
 - ⚠️ `jobs.prune` runs only where `JOB_QUEUE` is on. LOG-8 is not done until its log line shows on production.
 - **Tombstones.** The same hook does not touch `pm_task_tombstones`. Their retention stays open (§11.27).
 - **An organization delete** removes its log rows with the cascade.
-- **A member purge** keeps the rows. "Purge the person, keep their work" is the rule (`colleague_onboarding.md`), and a purge deletes no `pm_` row (D63). LOG-3 adds the count to `_PURGE_KEEPS`.
+- **A member purge** keeps the rows. "Purge the person, keep their work" is the rule (`colleague_onboarding.md`), and a purge deletes no `pm_` row (D63). LOG-3 adds the count to `_PURGE_KEEPS` and to its twin in `packages/acb_skills/acb_skills/org_admin_more_tools.py`. The count leaves out private rows, and the text says so.
 - **An erasure request.** No rule in the repo erases one person from `pm_` rows today. This section adds none. A row can hold a person's text for a year, and backups keep their own time (`backup_and_restore.md`).
 - **A data export.** No export of one organization exists yet (`saas_multitenancy.md`). When it is built, it must leave out private log rows, because an admin receives the file.
 - **The script.** `scripts/pm_change_log.py` (new, LOG-4) prints the story of one task or project by id, and the newest deletes of one organization. It only reads. It prints no private row unless the person gives `--private`. It asks for `--org` and `--reason`, and it refuses to run without them. Each run writes one line to the journal of the box: the login, the organization, the id, the reason and the `--private` choice. That line holds no task text.
@@ -793,10 +793,10 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 
 - **LOG-1.** A project shows its maker, its lead and its changes. A member who cannot open the project gets 404. A move from a hidden parent names no parent.
 - **LOG-2.** Two requests on one pooled connection never share an actor. A job, a chat write, an agent write and a dispatched run each give the right pair. A task delete fills `deleted_by`. The count of statements for each session does not change.
-- **LOG-3.** A create, a rename, a new lead, a Share, an automatic grant, a move and a delete each write one row. A rollback writes none. A direct SQL change reads `direct`. An UPDATE of the log fails. An organization can still be deleted. The export of `minimise.sql` passes with a token in a logged text.
-- **LOG-4.** Deleting a project with 3 levels keeps each task with its text, its people and its project name. An import discard does too. A comment writes no row. A tag delete over 500 tasks adds one INSERT. A bulk edit of 500 tasks and an import of 2,000 tasks each take at most 20% longer than before.
+- **LOG-3.** A create, a rename, a new lead, a Share, an automatic grant, a move and a delete each write one row. A rollback writes none. A direct SQL change reads `direct`, also on a connection that ran a tenant session before. An UPDATE of the log fails. An organization can still be deleted. The export of `minimise.sql` passes with a token in a logged text.
+- **LOG-4.** Deleting a project with 3 levels keeps each task with its text, its people and its project name. An import discard does too. A comment writes no row. A tag delete over 500 tasks adds one INSERT. A bulk edit of 500 tasks and an import of 2,000 tasks each take at most 20% longer than before, for the whole request. If one takes longer, the builder stops and reports the numbers on the task before the merge.
 - **LOG-4, privacy.** Each case of §3.8a.7 holds after the project is gone: a private delete, a project cascade, both moves and a missing project. The app role creates, changes and deletes a private task with no error, and then it reads no row of that task. A sealed tree counts as private. A direct unassign writes a row, and a cascade writes no second row.
-- **LOG-5.** A tag rename over 40 tasks writes one tag row and 40 task rows with one `tx_id`. A status delete shows where each task went.
+- **LOG-5.** A change of an organization-wide tag is a shared row. A tag rename over 40 tasks writes one tag row and 40 task rows with one `tx_id`. A status delete shows where each task went.
 - **LOG-6.** An admin finds a deleted shared task and its deleter. A member gets 403. A private task, a task of another organization and an unknown id give the same 404. An agent gets 404.
 - **LOG-7.** `visual-review` passes at four widths, in light mode, at compact density and under a changed accent.
 - **LOG-8.** A row of 366 days goes, and a row of 364 days stays, private rows too. Another organization keeps its rows.
@@ -806,8 +806,8 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 | Slice | The tests of the command | OWNER-GATE part |
 |---|---|---|
 | LOG-1 | `tests/unit/test_project_history_r8.py tests/unit/test_chat_parity.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_ui_actions.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_flag_reload.py`. Then `npx tsc --noEmit && npx vitest run projectHistory` in `workbench/control_plane` | The flip of `PROJECTS_HISTORY_ORGS` |
-| LOG-2 | `tests/unit/test_session_actor_r8.py tests/unit/test_tenancy_boundary.py` | None |
-| LOG-3 | `tests/unit/test_pm_change_log_r8.py tests/unit/test_pm_change_log_coverage_r8.py tests/unit/test_tenancy_boundary.py` | None. The release applies the migration |
+| LOG-2 | `tests/unit/test_session_actor_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_actor_via.py tests/unit/test_tenant_request_binding.py` | None |
+| LOG-3 | `tests/unit/test_pm_change_log_r8.py tests/unit/test_pm_change_log_coverage_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_admin_member_purge.py tests/unit/test_org_admin_more_tools.py tests/unit/test_staging_minimise_r8.py` | None. The release applies the migration |
 | LOG-4, LOG-5 | The LOG-3 command and `tests/unit/test_pm_change_log_privacy_r8.py` | A run of the script on production |
 | LOG-6 | The LOG-1 command, with `tests/unit/test_deleted_work_r8.py` in place of the first file | The flip of `PROJECTS_DELETED_LOOKUP_ORGS` |
 | LOG-7 | `npx tsc --noEmit && npx vitest run deletedWork` in `workbench/control_plane` | None |
