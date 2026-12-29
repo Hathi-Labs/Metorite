@@ -6,7 +6,7 @@ The slices are in `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9
 
 ## 1. The answer
 
-**Build the path from quote to invoice in Metorite. Copy the Odoo records in, read-only. Then switch quotes and invoices from Odoo to Metorite. Stock and the accounts stay in Odoo until a later step.**
+**Build the path from quote to invoice in Metorite. Bring the Odoo history in from its export files. Quotes move as soon as they pass the test. Invoices move on 1 April 2027. Stock and the accounts stay in Odoo until a later step.**
 
 - This plan sorts 46 features. It builds 24, holds 4 for later, leaves 10 in Odoo or the Operations apps for now, and leaves 8 out.
 - The first 11 go into the two quote slices that the spec holds today (`crm_complete.md` 10g and 10h). Some of them are additions.
@@ -21,9 +21,10 @@ The slices are in `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9
 | The chat reads Odoo through an MCP server named `odoo-test` | Gateway log, 05:58 to 08:54 UTC |
 | It used five read tools: models, fields, context, search and group | The same log. No write tool shows |
 | Six calls failed with 429 at 08:54 UTC, after several calls at one time | The same log |
-| Fracktal mirrors Zoho CRM, so Metorite refuses a new product or price there | `crm_complete.md` 10f, tasks 806 and 2929 |
+| Fracktal uses the Native CRM of Metorite since 11 October 2026, so it can add products and prices | Task 5884, and the owner on 2026-12-29 |
+| Fracktal has the Odoo Standard plan, which has no external API | The owner on 2026-12-29, and the Odoo API page |
 
-**Not known:** if `odoo-test` is the live database or a test copy, which Odoo plan Fracktal pays for, and which Sales features the team uses.
+**Not known:** if `odoo-test` is the live database or a test copy, and which Sales features the team uses.
 
 ## 3. The feature map
 
@@ -89,33 +90,34 @@ They serve shops that sell to consumers. This plan is for companies that sell to
 
 ## 4. How the Odoo data comes in
 
-**Use the copy engine of the Salesforce mirror, with a third adapter: `crm_sources/odoo/`.** The seam is `CrmSource`, and Zoho and Salesforce use it today.
+**Use the export files of Odoo, not a live copy.** The Standard plan has no external API. The move is one-way, so a file is enough and costs nothing.
 
 | Topic | Rule |
 |---|---|
-| Door | The JSON-2 API of Odoo. Not XML-RPC or JSON-RPC, which leave Odoo Online in version 21.1 |
-| Chat | The MCP server stays for live questions. It is not for a bulk copy |
-| Records, in order | Users and teams, customers, taxes, products, price lists, templates, leads, orders, invoices and payments |
-| Changes | Read the records with a newer `write_date`, with a small overlap |
-| Deletes | An id walk once a day, because `write_date` does not show a delete |
-| Speed | One call at a time, and at most one each second. The use policy of Odoo asks for this |
-| Key | A separate read-only user. A key lives for three months at most, so Metorite must remind the admin before it ends |
-| Plan | Odoo gives the external API on its Custom plan only. One test call shows if Fracktal has it |
-| Safety | The rules of MIR-12: company isolation, read grants and text as untrusted data |
+| Lists | An Odoo admin exports customers, products, price lists, quotes, orders, invoices and payments as Excel files. Each file keeps the External ID of Odoo |
+| PDF files | The database backup of Odoo Online. A test must show that it holds the old PDF files |
+| Import | The one import path of the CRM (6a in `crm_complete.md`), with a preview, a dry run and Undo |
+| A second import | It updates by External ID and never makes a second record |
+| Match | A customer that the CRM holds already is matched, and a person checks the doubtful ones |
+| Big lists | Odoo warns that a large export can stop. Export one year at a time |
+| Chat | The MCP server stays for live questions. It is not a way to copy the data |
+
+**If Fracktal takes the Custom plan later,** the JSON-2 API and the copy engine of the Salesforce mirror (`CrmSource`) are the door. XML-RPC and JSON-RPC leave Odoo Online in version 21.1, so nothing uses them.
 
 ## 5. How a company leaves Odoo
 
 **One system owns quotes and invoices for each company, and never two.** Two systems give two number series and two answers to "what did we bill?".
 
-| Step | Odoo | Metorite |
-|---|---|---|
-| A. Copy | Owns quotes, orders and invoices | Shows a read-only copy on the deal, and answers questions |
-| B. Side by side | Still owns them | Makes the same 20 quotes and 20 invoices as a test. Each total must match to the paisa |
-| C. Switch | Keeps the accounts, the stock and the old records | Owns new quotes, orders and invoices. Each finished invoice goes to the accounts in Odoo, after a person approves the card |
-| D. Close, later | Closed | Holds the old records. The accounts and the stock need their own plan |
+| Step | When | Odoo | Metorite |
+|---|---|---|---|
+| A. History | When the import is ready | Owns quotes, orders and invoices | Shows the old records on the customer and the deal |
+| B. Quotes | As soon as 20 test quotes match to the paisa | Owns orders and invoices | Owns new quotes |
+| C. Invoices | 1 April 2027 | Keeps the accounts, the stock and the old records | Owns new orders and invoices |
+| D. Close | Later | Closed | Holds the old records. The accounts and the stock need their own plan |
 
-The switch works as the one from Zoho does: a final copy, a count check, and an admin who types the switch.
-Fracktal must also leave the Zoho mirror before step C, because a mirror refuses new products and prices.
+- **Before step C,** 20 test invoices match to the paisa, and a last import runs after the last Odoo invoice of March.
+- **From step C,** each finished invoice must reach the accounts in Odoo. With no API, Metorite makes one import file, and the accountant loads it. The Odoo pages do not say that an invoice can come in by file, so a test comes first.
+- **1 April 2027** is the start of a financial year, so the invoice numbers start a new series. The owner chose it on 2026-12-29. The accountant confirms the series.
 
 **What does not move yet.** The accounts, the bank matching, the GST returns and the stock.
 `specs/operations_apps.md` says that Metorite does no statutory accounting. An owner decision must open that before step D.
@@ -126,12 +128,12 @@ Fracktal must also leave the Zoho mirror before step C, because a mirror refuses
 |---|---|---|---|
 | 1 | OI-6a, task 7092 (in build) | Save the company details once | Nothing |
 | 2 | 10g, task 7089 | Make a quote with sections, two addresses, GST and an expiry date | 1 |
-| 3 | ODO-1, task 7205 | See the Odoo quotes, orders and invoices of a customer in Metorite | The Custom plan |
+| 3 | ODO-1, task 7205 | See the old Odoo quotes, orders and invoices of a customer in Metorite | The export files |
 | 4 | 10m, task 7203 | Turn a won quote into an order, and print a pro-forma | 2 |
 | 5 | 10n, task 7204 | Make a GST invoice, with an advance | 4 |
 | 6 | 10h, task 7090 | Send a quote and get a signature | 2, and the owner |
-| 7 | ODO-2, task 7206 | Send a finished invoice to the accounts in Odoo | 3 and 5 |
-| 8 | ODO-3, task 7207, the switch | Stop making quotes and invoices in Odoo | 7, the side-by-side test, and the owner |
+| 7 | ODO-2, task 7206 | Give the accountant one file of new invoices for Odoo | 5 |
+| 8 | ODO-3, task 7207, the switch | Stop making quotes in Odoo, then invoices on 1 April 2027 | 2 for quotes. 7 and the owner for invoices |
 | 9 | 10j, 10k and 10l, tasks 7200 to 7202 | Use templates, price lists and variants | 2 |
 
 Slices 2 and 3 share no file, so they can run at the same time.
@@ -140,8 +142,8 @@ A slice of row 9 moves in front of the switch if Fracktal uses that feature in O
 ## 7. Open questions
 
 1. Is the yearly turnover above INR 5 crore? Then each B2B invoice needs an e-invoice number (IRN) from the government portal. `operations_apps.md` §9.5 keeps that off, and the switch waits for it.
-2. Does Fracktal have the Odoo Custom plan, and is `odoo-test` the live database?
-3. Which number series do the first Metorite invoices use? A clean day for the switch is the start of a financial year, 1 April 2027. The accountant confirms the series.
+2. Which Odoo Sales features does the team use each week?
+3. Which number series do the first Metorite invoices use? The accountant confirms it.
 
 ## 8. Sources and limits
 
@@ -152,5 +154,6 @@ A slice of row 9 moves in front of the switch if Fracktal uses that feature in O
 - **MCP:** `https://www.odoo.com/documentation/20.0/applications/productivity/ai/mcp_server.html`.
 - **Plan and speed:** `https://www.odoo.com/pricing-plan` and `https://www.odoo.com/acceptable-use`.
 - **Read in less detail:** Subscriptions, Rental, the marketplace connectors, returns and e-wallet.
-- **Not tested:** the JSON-2 API against a real Odoo, and the download of an Odoo quote PDF.
+- **Export and backup:** `https://www.odoo.com/documentation/20.0/applications/essentials/export_import_data.html` and `https://www.odoo.com/documentation/20.0/administration/odoo_online.html`.
+- **Not tested:** an export of Fracktal, the content of the backup, and an import of invoices into Odoo.
 - **Not found:** a page that states a hard number for the call limit.
