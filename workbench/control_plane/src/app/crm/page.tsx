@@ -1293,7 +1293,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             : view.tab === "products"
             ? "The prices of your products"
             : view.tab === "sales-map"
-            ? "From an enquiry to an order won · last 12 months"
+            ? `Last 12 months · ${view.stretch?.mine ? "the enquiries you own" : "every enquiry"}`
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four

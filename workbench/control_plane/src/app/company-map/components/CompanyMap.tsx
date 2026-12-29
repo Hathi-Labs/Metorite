@@ -19,7 +19,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -35,6 +35,7 @@ import { useNumberSystem } from "@/lib/numberSystem";
 import { openAssistant } from "@/lib/shell/assistant";
 import { useMode } from "@/lib/theme/surfaces";
 import { type CachedResource, useCachedResource } from "@/lib/useCachedResource";
+import { pushOnPlainClick } from "@/app/crm/lib/history";
 import { getCompanyMap, getLeakRecords, mapKey, type MapRead } from "../lib/api";
 import {
   allLeaks,
@@ -177,6 +178,7 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
   stagesLeave: boolean;
   onPick: (pick: MapPick | null) => void;
 }) {
+  const panel = usePanelInView(pick, report !== null);
   if (read.loading && !read.data) {
     return <div className="p-4"><SkeletonRows count={6} label="Reading the map" /></div>;
   }
@@ -224,7 +226,7 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
     <>
       {strip}
       {/* The space decides, not the screen: the CRM rail takes a part of it. Under
-          48rem the panel goes below the map, and above it while something is open. */}
+          48rem the panel goes below the map, and `usePanelInView` brings it into view. */}
       <div className="@container min-h-0 flex-1">
       <div className="flex h-full flex-col overflow-y-auto @[48rem]:flex-row @[48rem]:overflow-hidden">
         <section className="min-w-0 shrink-0 p-4 @[48rem]:flex-1 @[48rem]:shrink @[48rem]:overflow-y-auto" aria-label="The flow of the sales stretch">
@@ -232,7 +234,9 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
           <Notes report={report} />
         </section>
         <aside
-          className={`shrink-0 border-y border-border bg-card p-4 @[48rem]:order-none @[48rem]:w-80 @[48rem]:overflow-y-auto @[48rem]:border-y-0 @[48rem]:border-l ${pick ? "order-first" : ""}`}
+          ref={panel}
+          tabIndex={-1}
+          className="shrink-0 border-y border-border bg-card p-4 focus:outline-none @[48rem]:w-80 @[48rem]:overflow-y-auto @[48rem]:border-y-0 @[48rem]:border-l"
           aria-label="Where to look first"
         >
           <Panel report={report} pick={pick} system={system} mine={mine} onPick={onPick} />
@@ -241,6 +245,43 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
       </div>
     </>
   );
+}
+
+const HANDS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/**
+ * Where the panel is below the map, a press opens it out of view. So the
+ * page scrolls to the panel, and the focus goes there with it: Tab then goes on
+ * in the panel. An address that opens with a pick scrolls too, and moves no
+ * focus. Beside the map, the panel is in view and nothing moves.
+ */
+function usePanelInView(pick: MapPick | null, drawn: boolean) {
+  const ref = useRef<HTMLElement>(null);
+  const seen = useRef(false);
+  const key = pick ? `${pick.kind}:${pick.key}` : "";
+  useEffect(() => {
+    const panel = ref.current;
+    if (!drawn || !panel) return;
+    const first = !seen.current;
+    seen.current = true;
+    if (!key || !panel.parentElement || getComputedStyle(panel.parentElement).flexDirection !== "column") return;
+    const show = () => panel.scrollIntoView({ block: "start" });
+    show();
+    if (!first) panel.focus({ preventScroll: true });
+    // The chart and the records arrive a moment later and move the panel. Follow
+    // them for 2 seconds, and stop at once when the member scrolls or types.
+    const grow = new ResizeObserver(show);
+    for (const part of panel.parentElement.children) grow.observe(part);
+    const stop = () => {
+      grow.disconnect();
+      clearTimeout(timer);
+      for (const e of HANDS) window.removeEventListener(e, stop);
+    };
+    const timer = setTimeout(stop, 2000);
+    for (const e of HANDS) window.addEventListener(e, stop, { passive: true });
+    return stop;
+  }, [key, drawn]);
+  return ref;
 }
 
 // ── The canvas ─────────────────────────────────────────────────────────────
@@ -416,7 +457,8 @@ function LeakRecords({ report, row, mine, system, onClose }: {
       // The last page stays in the state, so a retry reads over it and not over a skeleton.
       .catch(() => { if (!ctl.signal.aborted) setState((s) => ({ key: want, data: s.data, failed: true })); });
     return () => ctl.abort();
-  }, [row.key, report.split, mine, page, want]);
+    // `report` is a new object after a Refresh, so the list reads again with the figure above it.
+  }, [row.key, report, mine, page, want]);
   return (
     <div className="space-y-3">
       <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={onClose}>Where to look first</Button>
@@ -476,6 +518,8 @@ export function RecordsBody({ view, page, report, label, mine, system, onPage, o
 export function RecordList({ data, report, label, mine, system }: {
   data: MapRecords; report: CompanyMapReport; label: string; mine: boolean; system?: "indian" | "international";
 }) {
+  // In the CRM a record is a view change of the open page, as each CRM link is (`crm/lib/history.ts`).
+  const inCrm = usePathname() === "/crm";
   if (data.rows.length === 0) {
     return <p className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground" data-records-empty="">{recordsEmpty(mine)}</p>;
   }
@@ -483,7 +527,7 @@ export function RecordList({ data, report, label, mine, system }: {
     <ul className="divide-y divide-border rounded-lg border border-border" aria-label={`The records of ${label}`}>
       {data.rows.map((r) => (
         <li key={`${r.kind}:${r.id}`} className="px-3 py-2">
-          <Link prefetch={false} href={recordHref(r)} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Link prefetch={false} href={recordHref(r)} onClick={(e) => { if (inCrm) pushOnPlainClick(e, recordHref(r)); }} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {r.name || "Unnamed record"}
           </Link>
           <p className="truncate text-xs text-muted-foreground">
@@ -561,7 +605,10 @@ export function PhoneList({ report, system, pick, onPick, mine, stagesLeave = fa
                 <button type="button" className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-expanded={stagesLeave ? undefined : open} onClick={() => onPick(open ? null : { kind: "stage", key: s.key as "enquiries" | "quotes" | "won" })}>
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-semibold text-foreground">{s.label}</span>
+                    <span className="flex items-center gap-1 text-sm font-semibold text-foreground">
+                      {s.label}
+                      {stagesLeave ? <><Icon name="ArrowUpRight" className="h-3.5 w-3.5 text-muted-foreground" /><span className="sr-only">, open in the CRM</span></> : null}
+                    </span>
                     <span className="text-sm font-semibold tabular-nums text-foreground">{s.figure}</span>
                   </span>
                   <span className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-muted">

@@ -341,7 +341,7 @@ describe("the words", () => {
   });
   it("Ask Mira names the leak, its figure and its period", () => {
     expect(askText(copy(), "lost")).toBe(nb(
-      'On the Company map, "Quotes lost" is ₹7.4 Cr a year over the last 12 months (2025-12-13 to 2026-12-12). '
+      'In our sales flow, "Quotes lost" is ₹7.4 Cr a year over the last 12 months (2025-12-13 to 2026-12-12). '
       + "Auto parts loses 37% of its quotes by value. Look at these records in the CRM and tell me why they leak, and what to do first."));
     expect(askText(copy(), "nothing")).toBe("");
   });
@@ -396,6 +396,14 @@ describe("one section, two places (MAP-10, D283)", () => {
     expect(page).toContain('view.tab === "sales-map" && salesMapRead.on ? (');
     expect(page.match(/salesMap=\{salesMapRead\.on\}/g)).toHaveLength(2);
     expect(page).toContain('useSalesMapRead(ctx.mode !== "mirror")');
+    expect(page).toContain('view.tab === "sales-map" ? (');
+    // A panel below the map comes into view, in the order of the DOM, and its list reads again with the map.
+    const map = readFileSync(join(SRC, "app/company-map/components/CompanyMap.tsx"), "utf8");
+    expect(map).not.toContain("order-first");
+    expect(map).toContain('panel.scrollIntoView({ block: "start" })');
+    expect(map).toContain("ref={panel}");
+    expect(map).toContain("[row.key, report, mine, page, want]");
+    expect(map).toContain("if (inCrm) pushOnPlainClick(e, recordHref(r));");
     // A Refresh, and a write of the assistant, read the open map again.
     expect(page).toContain('else if (view.tab === "sales-map") invalidate(MAP_KEYS);');
     expect(mapKey("team", true).startsWith(MAP_KEYS)).toBe(true);
