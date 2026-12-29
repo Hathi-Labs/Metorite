@@ -1396,11 +1396,11 @@ async def promote_invited_member(*, email: str) -> None:
     before this existed, which is the fail-closed direction.
 
     Idempotent by construction: a second sign-in finds no ``invited`` shadow row
-    and does nothing. Multi-org note: a person invited to MORE than one org is
-    refused upstream by the Console's multi-org arm (``WorkspaceChooserRequired``)
-    before this runs, so the loop below promotes at most the single admitted
-    org in practice; promoting every ``invited`` row for an ADMITTED sign-in
-    would also be correct, which is why no count guard is needed.
+    and does nothing. Multi-org note: ``app_user`` holds one row for an address,
+    and ``provision_member`` refuses an address of another org. So the loop below
+    promotes at most one org. ⚠️ The Console's multi-org arm is no guard here:
+    since task 7052 it admits a person who is active in one org and only invited
+    to another.
 
     R11: the email is the AUTHENTICATED session's (the route's ``UserContext``),
     never a body field; the org comes from the exempt shadow the invite itself
@@ -2391,6 +2391,35 @@ _MEMBERSHIP_IDENTITY_SQL = """
      ORDER BY o.slug
      LIMIT 1
 """
+
+
+#: Two rows, so that a person of two organizations gives no answer.
+_SESSION_ORG_SQL = """
+    SELECT o.id::text AS id, o.slug AS slug
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+      JOIN organization o   ON o.id = m.organization_id
+     WHERE lower(ui.email) = :email
+       AND m.status = 'active'
+     LIMIT 2
+"""
+
+
+async def active_org_of(email: str) -> tuple[str, str] | None:
+    """``(org_id, slug)`` of the ONE organization where *email* works on this box.
+
+    ``None`` for nobody, and for more than one. It reads the RLS-exempt identity
+    tables, so it needs no tenant. A failed read raises: the caller says what a
+    missing answer means. Unlike :func:`membership_of` it never picks one of two.
+    """
+    from sqlalchemy import text
+
+    factory = _get_session_factory()
+    async with factory() as session:
+        rows = (await session.execute(
+            text(_SESSION_ORG_SQL), {"email": email.lower().strip()},
+        )).mappings().all()
+    return (rows[0]["id"], rows[0]["slug"]) if len(rows) == 1 else None
 
 
 async def membership_of(email: str | None) -> tuple[str, str] | None:

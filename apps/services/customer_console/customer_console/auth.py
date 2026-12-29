@@ -80,7 +80,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -763,6 +763,9 @@ def organization_from_key_or_deployment(
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
     #: STU-J3b-2a. Both arms parse it with :func:`_build_id_of`.
     x_cc_build: Annotated[str | None, Header()] = None,
+    #: A check and never a choice: :func:`check_session_org`. The deployment
+    #: arm only, because an org key fixes its organization.
+    x_cc_session_org: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """The Router's door, opened by an ORG key or a DEPLOYMENT key (H-152).
 
@@ -858,6 +861,7 @@ def organization_from_key_or_deployment(
         x_cc_run=x_cc_run,
         x_cc_run_ceiling=x_cc_run_ceiling,
         x_cc_build=x_cc_build,
+        x_cc_session_org=x_cc_session_org,
     )
 
 
@@ -902,6 +906,73 @@ def _proven_member(
     return member
 
 
+#: Refuse each call whose box names another organization (task 7058). Off by
+#: default. The Console reads it on each request.
+SESSION_ORG_FLAG = "CUSTOMER_CONSOLE_SESSION_ORG_REFUSES"
+
+
+def session_org_refuses(env: Mapping[str, str] | None = None) -> bool:
+    """Does EVERY mismatch of the organization stop the call? **Off** unless set."""
+    source = os.environ if env is None else env
+    return (source.get(SESSION_ORG_FLAG) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def names_another_org(org: Mapping[str, Any], said: str | None) -> str | None:
+    """The slug that the box sent, when it is not *org*. Else None."""
+    named = (said or "").strip().lower()
+    return None if named in ("", str(org["slug"]).lower()) else named
+
+
+def check_session_org(
+    conn: Any,
+    org: Mapping[str, Any],
+    said: str | None,
+    *,
+    email: str,
+    deployment_id: str,
+    key_prefix: str,
+    door: str,
+) -> None:
+    """Compare OUR answer with the organization that the box signed the person in to.
+
+    The two planes keep their own membership rows, so they can differ (task 7058).
+
+    🔴 **``X-CC-Session-Org`` never selects** (R11). *org* is the answer of
+    placement ∩ membership, made before this runs. The header can only stop a
+    call. So a false header gains nothing: it refuses the call of its own sender.
+
+    Two mismatches, and only one waits for the flag:
+
+    * The person HAS a row in the named organization. This is always **409**.
+    * The person has none. One organization can have two slugs, so the flag decides.
+
+    A box that sends no header is an old box or an app box, and it passes.
+    """
+    named = names_another_org(org, said)
+    if named is None:
+        return
+    known = store.has_membership_row(
+        conn, deployment_id=deployment_id, email=email, slug=named
+    )
+    refuses = known or session_org_refuses()
+    # The line names OUR organization by id, and no person. It never repeats the
+    # header, which is text from outside. 🔴 The values are in the MESSAGE: this
+    # service has no formatter, so the journal does not show an `extra`.
+    _log.warning(
+        "deployment_key.session_org_mismatch door=%s known=%s refused=%s "
+        "organization_id=%s key_prefix=%s",
+        door, str(known).lower(), str(refuses).lower(), org["organization_id"], key_prefix,
+    )
+    if refuses:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "this person works in another organization on this deployment "
+                "than the Console has on record; ask an operator to correct it"
+            ),
+        )
+
+
 def _drop_closed_orgs(visible: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*visible* without each organization that nobody can sign in to (task 6641).
 
@@ -928,6 +999,7 @@ def _caller_for_member(
     x_cc_run: str | None = None,
     x_cc_run_ceiling: str | None = None,
     x_cc_build: str | None = None,
+    x_cc_session_org: str | None = None,
 ) -> Caller:
     """The organization of a PROVEN member on this box, as a :class:`Caller`.
 
@@ -953,10 +1025,11 @@ def _caller_for_member(
                 conn, deployment_id=deployment_id, email=member
             )
             visible = _drop_closed_orgs(placed)
-            # 🔴 This read does not check the membership status, unlike the
-            # app read below. So when the drop leaves one organization, check
-            # it here. If not, a person who was removed from that live
-            # organization would spend its credits, where they got 409 before.
+            # 🔴 This read still returns a removed person, unlike the app read
+            # below. It hides an unaccepted invitation only. So when the drop
+            # leaves one organization, check it here. If not, a person who was
+            # removed from that live organization would spend its credits, where
+            # they got 409 before.
             if (
                 len(placed) > len(visible) == 1
                 and store.membership_status(
@@ -1002,6 +1075,13 @@ def _caller_for_member(
         )
 
     org = visible[0]
+    # The compare is first, so a healthy call opens no second transaction.
+    if names_another_org(org, x_cc_session_org):
+        with get_engine().begin() as conn:
+            check_session_org(
+                conn, org, x_cc_session_org, email=member,
+                deployment_id=deployment_id, key_prefix=prefix, door="ai",
+            )
     org_status = str(org.get("status") or "trial")
     # ⚠️ **The SAME lifecycle gate the organization arm applies.** Without this
     # the deployment arm would serve a `suspended` or `cancelled` tenant that
@@ -1157,6 +1237,9 @@ class DeploymentCaller:
     #: Checked in the dependency below, before the route body runs — never by an
     #: ``if`` inside an endpoint.
     capabilities: frozenset[str] = frozenset({RESOLVE_CAPABILITY})
+    #: ``X-CC-Session-Org`` as sent. A claim for :func:`check_session_org` to
+    #: compare, and nothing may select a row with it.
+    session_org: str | None = None
 
 
 def deployment_or_operator(capability: str):
@@ -1246,6 +1329,7 @@ def deployment_or_operator(capability: str):
             deployment_id=deployment_id,
             key_prefix=prefix,
             capabilities=frozenset(capabilities),
+            session_org=request.headers.get("x-cc-session-org"),
         )
 
     return _dependency
@@ -1395,6 +1479,7 @@ def sandbox_meter_caller(
     ],
     x_cc_member: Annotated[str | None, Header()] = None,
     x_cc_member_proven: Annotated[str | None, Header()] = None,
+    x_cc_session_org: Annotated[str | None, Header()] = None,
 ) -> SandboxAdmitCaller:
     """The organization a sandbox step bills, derived and never claimed (SBX-7a).
 
@@ -1415,6 +1500,7 @@ def sandbox_meter_caller(
             prefix=deployment.key_prefix,
             x_cc_member=x_cc_member,
             x_cc_member_proven=x_cc_member_proven,
+            x_cc_session_org=x_cc_session_org,
         ),
         deployment_id=deployment.deployment_id,
     )
