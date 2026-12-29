@@ -193,8 +193,8 @@ export default async function CustomerPage({
           sight={sight}
         />
       )}
-      {tab === "usage" && peopleUse && <Usage slug={org.slug} use={peopleUse} range={range} now={now} />}
-      {tab === "calls" && customer.calls && <CallsTab slug={org.slug} got={customer.calls} range={range} filter={filter} now={now} />}
+      {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} range={range} now={now} />}
+      {tab === "calls" && customer.calls && <CallsTab countsFrom={org.counts_from} slug={org.slug} got={customer.calls} range={range} filter={filter} now={now} />}
     </Page>
   );
 }

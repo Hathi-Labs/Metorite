@@ -52,6 +52,8 @@ describe("the list", () => {
       "/customers/kite?tab=calls&range=custom&from=2026-12-01&to=2026-12-09&tier=tier-fast",
     );
     expect(callsHref("kite", rangeFrom({}, NOW), { model: "a/b" })).toBe("/customers/kite?tab=calls&model=a%2Fb");
+    // "Show older" stays on when a filter changes.
+    expect(callsHref("kite", rangeFrom({ older: "1" }, NOW), { model: "a" })).toBe("/customers/kite?tab=calls&older=1&model=a");
     expect(callsQuery(custom, filterFrom({ model: ["a/b", "c"], cursor: " x " }))).toBe("from=2026-12-01&to=2026-12-09&model=a%2Fb&cursor=x");
   });
   it("refuses an answer of another shape", () => {

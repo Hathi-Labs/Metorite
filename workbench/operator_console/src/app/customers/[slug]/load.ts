@@ -121,7 +121,7 @@ export async function loadCustomer(
   const today = todayIst(now);
   const earlier = async () => {
     const prior = rangeBefore(range, now);
-    const res = await usagePeople(slug, d, `from=${prior.from}&to=${prior.to}`);
+    const res = await usagePeople(slug, d, consoleQuery({ ...range, from: prior.from, to: prior.to }));
     return totalsBefore(got(res, readPeopleUse).value, prior.from, today);
   };
   const before = onUsage && (range.to ?? today) <= today ? earlier().catch(() => null) : Promise.resolve(null);

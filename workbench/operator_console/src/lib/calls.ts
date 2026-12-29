@@ -8,7 +8,7 @@
 import { KIND_LABEL, type ModelKind } from "./contract";
 import { formatCredits, formatUsd } from "./format";
 import { moduleWords } from "./peopleUse";
-import { consoleQuery, type UsageRange } from "./range";
+import { consoleQuery, rangeKeep, type UsageRange } from "./range";
 import { tierName } from "./tierTable";
 import { appWords } from "./usage";
 
@@ -63,7 +63,7 @@ export const callsQuery = (range: UsageRange, f: CallFilter): string =>
 /** The address of the tab with a filter. A new filter starts at the newest call. */
 export function callsHref(slug: string, range: UsageRange, f: Partial<CallFilter>): string {
   const period: Record<string, string> =
-    range.key === "30d" ? {} : { range: range.key, ...(range.key === "custom" ? { from: range.from ?? "", to: range.to ?? "" } : {}) };
+    { ...(range.key === "30d" ? {} : { range: range.key }), ...rangeKeep(range) };
   return `/customers/${encodeURIComponent(slug)}?${new URLSearchParams(filled({ tab: "calls", ...period, ...f }))}`;
 }
 

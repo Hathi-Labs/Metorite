@@ -230,6 +230,23 @@ def test_the_period_cuts_the_list_and_the_totals(client, op, db):
     assert len(_read(client, op, slug, days=30)["calls"]) == 1
 
 
+def test_the_start_date_of_the_customer_cuts_the_list_and_the_totals(client, op, db):
+    """After a clean start (OPC-8), Usage and Money count from that day. So does this."""
+    slug = _org(client, op)
+    _call(db, slug, ago="10 days")
+    _call(db, slug)
+    with db.begin() as c:
+        c.execute(text(
+            "UPDATE organization SET counts_from = date_trunc('day', now() - interval '5 days', "
+            "'Asia/Kolkata') WHERE slug = :s"), {"s": slug})
+    for window in ({}, {"days": 90}):
+        got = _read(client, op, slug, **window)
+        assert len(got["calls"]) == 1 == got["tiers"][0]["calls"] == got["models"][0]["calls"]
+        got = _read(client, op, slug, older="true", **window)
+        assert len(got["calls"]) == 2 == got["tiers"][0]["calls"]
+    assert len(_read(client, op, slug, days=3)["calls"]) == 1
+
+
 def test_no_cost_on_record_is_not_a_cost_of_zero(client, op, db):
     slug = _org(client, op)
     _call(db, slug, cost=None)

@@ -4,6 +4,7 @@
 // send them.
 
 import { Button } from "../../ui/Button";
+import { CountsFrom } from "../../ui/CountsFrom";
 import { Bar, Card, Notice, Stack } from "../../ui/Layout";
 import { Period } from "../../ui/Period";
 import { Cell, Name, Row, Table } from "../../ui/Table";
@@ -19,20 +20,25 @@ export default function CallsTab({
   range,
   filter,
   now,
+  countsFrom = null,
 }: {
   slug: string;
   got: Got<Calls>;
   range: UsageRange;
   filter: CallFilter;
   now: Date;
+  /** The start date of this customer (OPC-8), so a cut count says so. */
+  countsFrom?: string | null;
 }) {
   const { tier, model, cursor } = filter;
   const keep: Record<string, string> = { tab: "calls", ...(tier && { tier }), ...(model && { model }) };
+  const path = `/customers/${encodeURIComponent(slug)}`;
   const shown = got.value;
   return (
     <>
       <Bar>
-        <Period path={`/customers/${encodeURIComponent(slug)}`} range={range} keep={keep} />
+        <Period path={path} range={range} keep={keep} />
+        <CountsFrom orgs={[{ counts_from: countsFrom }]} path={path} range={range} now={now} keep={keep} />
         {tier && (
           <Button icon="close" href={callsHref(slug, range, { model })}>
             {tierWords(tier)}

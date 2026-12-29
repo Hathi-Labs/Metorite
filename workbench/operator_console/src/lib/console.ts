@@ -269,6 +269,12 @@ export const grantCredits = (body: unknown, d?: Deps) =>
 export const setLifecycle = (body: unknown, d?: Deps) =>
   callConsole("/orgs/lifecycle", { method: "POST", body }, d ?? {});
 
+// OPC-8 (task 7048) — put a list of customers on a free trial with a given
+// balance. `dry_run` is true unless the body says false. The Console answers 404
+// `clean_start_off` while `OPERATOR_CLEAN_START` is off.
+export const cleanStart = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/clean-start", { method: "POST", body }, d ?? {});
+
 // CP-2g — the registry half of destroying an organization. The Console refuses
 // unless the org is already `deleted` (terminal on the lifecycle graph), strips
 // personal data + live secrets, tombstone-renames the slug, and keeps the
