@@ -93,7 +93,7 @@ slide('''<h2>Each role gets answers that used to need three phone calls</h2>
 <tr><td>Purchasing</td><td>Which late deliveries hold up customer orders?</td><td>Chases the ones that matter first</td></tr>
 <tr><td>Stores</td><td>What runs out before the next delivery?</td><td>Orders before the shelf is empty</td></tr>
 <tr><td>Service</td><td>Which product version gets the most complaints?</td><td>Fixes the cause, not only the ticket</td></tr>
-<tr><td>Finance</td><td>Who owes us money and is about to buy again?</td><td>Collects at the right moment</td></tr>
+<tr><td>Finance</td><td>Who owes us money and is about to buy again?</td><td>Collects at the right moment. Starts with the admin who connected the books</td></tr>
 </tbody></table>''',
 "Pick the row that fits the person in the room. The common thread: each question crosses at least two departments, so no single system can answer it today.")
 
