@@ -2230,9 +2230,9 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 - A person runs `infra.sh secrets` once, to make the secret `agent-edge-signing-key`. Until then, each pairing refuses.
 
 **CONN-11g as built (2026-12-29).** `tests/unit/test_tally_bridge_link_host.py` is the fence.
-- A wrong server refused each code, and no screen showed which server gave it. The code screen, the `pair` command and the diagnostics now name the host.
+- A code works only on the server that gave it. The code screen, the `pair` command and the diagnostics name that host.
 - The program holds no domain of ours (brief test 17). A host of a brand has the brand key as one label. A build also packs its exact host, and that host wins.
-- **Limit of the warning.** A build with no packed default checks the label only. So it does NOT warn for a host such as `aroh.attacker.com`. A release build from the installer workflow packs a default, and it warns there. The person must read the host on the screen.
+- **Limit of the warning.** A build with no packed default checks the label only. So it does NOT warn for a host such as `aroh.attacker.com`. A release build from the installer workflow packs a default, and it warns there when the shown brand is the build brand. When the `BRAND` setting differs from the build brand, the program checks the label only. The person must read the host on the screen.
 - A long host wraps on the code card, so its end stays visible. A dot at the end of a host changes nothing.
 - The warning never blocks. A test box uses another host.
 - The version has one source, `tally_bridge/__init__.py`. It is now 0.1.1.

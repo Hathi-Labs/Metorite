@@ -21,7 +21,8 @@
 # release connector-<version>-<brand> and never overwrites an asset. Both
 # brands share one version number.
 # A new release build needs a new __version__. dist-json and pin refuse a
-# version that a pin file holds as published with another SHA-256.
+# version that a pin file holds as published with another SHA-256. A test build
+# (publish=false) takes the same check, so it also needs a new __version__.
 #
 # It runs on GitHub-hosted runners only. It never runs on the box
 # (test_box_runner_routing.py). Fence: tests/unit/test_tally_bridge_installer.py.

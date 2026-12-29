@@ -139,7 +139,7 @@ function shared(status: number, code: string | null, retryAfter: number | null):
   if (status === 422 && code === "wrong_code") {
     return {
       kind: "wrong",
-      text: `Check the code. It is wrong, used or expired. Ask for a new code in the ${programName()} on that computer. Check that the ${programName()} shows the address of ${productName()}.`,
+      text: `Check the code. It is wrong, used or expired. Ask for a new code in the ${programName()} on that computer. If the ${programName()} shows an address, check that it is the address of ${productName()}.`,
     };
   }
   if (status === 422 && code === "malformed_code") {
