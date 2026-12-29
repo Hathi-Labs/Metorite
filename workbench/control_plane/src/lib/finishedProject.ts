@@ -113,6 +113,9 @@ export interface TaskLists {
   selectedView: string;
   reloadItems: () => Promise<void>;
   loadDone: () => Promise<void>;
+  /** The two sidebar counts of the same work: my Areas, and projects I lead. */
+  loadAreas: () => Promise<void>;
+  loadLedProjects: () => Promise<void>;
 }
 
 const stateListeners = new Set<() => void>();
@@ -137,7 +140,7 @@ export async function runStateChanged(
 ): Promise<void> {
   for (const tell of stateListeners) tell();
   const lists = await store();
-  await lists.reloadItems();
+  await Promise.all([lists.reloadItems(), lists.loadAreas(), lists.loadLedProjects()]);
   if (lists.selectedView === "done") await lists.loadDone();
 }
 

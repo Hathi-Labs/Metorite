@@ -461,8 +461,8 @@ async def my_led_projects() -> str:
     for row in rows:
         mine = row.get("my_tasks") or []
         out.append(
-            f"- {data(row.get('name'))} · finished, so its open tasks are on no list"
-            if row.get("finished") else
+            f"- {data(row.get('name'))} · its open tasks show only on its board"
+            if row.get("off_lists") else
             f"- {data(row.get('name'))} · {row.get('open_tasks', 0)} open"
             f" · {len(mine)} assigned to you",
         )

@@ -436,7 +436,7 @@ async def test_a_project_i_lead_counts_no_work_when_it_is_finished(armed, state)
 
     async def led() -> dict[str, tuple[int, bool, int]]:
         rows = (await _call(armed, A, "GET", "/projects/my/led"))["rows"]
-        return {r["id"]: (r["open_tasks"], r["finished"], len(r["my_tasks"])) for r in rows}
+        return {r["id"]: (r["open_tasks"], r["off_lists"], len(r["my_tasks"])) for r in rows}
 
     def lead(who: str | None) -> None:
         with armed.admin.begin() as c:
@@ -458,16 +458,30 @@ async def test_a_project_i_lead_counts_no_work_when_it_is_finished(armed, state)
 
 
 async def test_the_home_counts_no_late_work_of_a_finished_project(armed):
-    async def late() -> tuple[int, int, int]:
+    async def late() -> tuple[tuple[int, ...], tuple[int, ...], int]:
         body = await _call(armed, B, "GET", "/projects/summary")
         row = next(r for r in body["project_rows"] if r["id"] == armed.n.web.id)
-        return body["home_totals"]["overdue"], row["overdue"], body["overdue"]
+        tile = next(c for c in body["children"] if c["id"] == armed.n.space.id)
+        totals = body["home_totals"]
+        return ((totals["overdue"], tile["overdue_live"], totals["due_next_7d"]),
+                (row["overdue"], row["overdue"], row["due_next_7d"]), tile["overdue"])
 
-    total, row, report = await late()
-    assert row >= 1
-    await _state(armed, armed.n.web, "done")
-    # The report of the spaces keeps the work, as the summary of the node does.
-    assert await late() == (total - row, 0, report)
+    def due_soon(when: datetime | None) -> None:
+        with armed.admin.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
+            c.execute(text("UPDATE pm_tasks SET due_at = :d WHERE id = CAST(:i AS uuid)"),
+                      {"d": when, "i": armed.t["quotes"]})
+
+    due_soon(datetime.now(UTC) + timedelta(days=3))
+    try:
+        total, row, report = await late()
+        assert min(row) >= 1
+        await _state(armed, armed.n.web, "done")
+        # The report of the space keeps the work, as the summary of the node does.
+        assert await late() == (
+            tuple(a - b for a, b in zip(total, row, strict=True)), (0, 0, 0), report)
+    finally:
+        due_soon(None)
 
 
 async def test_a_reopen_brings_each_task_back_with_its_overlay(armed):

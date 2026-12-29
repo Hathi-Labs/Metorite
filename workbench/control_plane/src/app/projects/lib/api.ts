@@ -363,6 +363,9 @@ export interface SummaryChild {
   /** Tasks in this child's WHOLE subtree, visible to the caller. */
   tasks: number;
   overdue: number;
+  /** `overdue` without the work of a finished project (§9.8.5a). The portfolio
+   * summary only. Absent on an older gateway. */
+  overdue_live?: number;
   by_category: Record<string, number>;
 }
 

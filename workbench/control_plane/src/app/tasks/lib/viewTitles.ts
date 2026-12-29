@@ -61,6 +61,10 @@ export const FINISHED_WORDS = {
   seeThem: "See them",
   undo: "Undo",
   reopen: "Reopen project",
+  // The view of a project that the member leads. True also when a hidden
+  // project above it is the finished one, so it names no reason.
+  ledCount: "Open tasks of this project show only on its board.",
+  ledRest: "The board holds any open work.",
 } as const;
 
 /**

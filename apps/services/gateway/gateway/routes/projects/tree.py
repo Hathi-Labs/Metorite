@@ -1270,10 +1270,12 @@ async def get_portfolio_summary(
         totals[category] = totals.get(category, 0) + int(row.n)
         overdue_total += int(row.overdue or 0)
         entry = per_space.setdefault(
-            space_id, {"tasks": 0, "overdue": 0, "by_category": {}},
+            space_id, {"tasks": 0, "overdue": 0, "overdue_live": 0, "by_category": {}},
         )
         entry["tasks"] += int(row.n)
         entry["overdue"] += int(row.overdue or 0)
+        # The tile of the Home (task 7122). ``overdue`` is the report.
+        entry["overdue_live"] += int(getattr(row, "overdue_live", row.overdue) or 0)
         entry["by_category"][category] = (
             entry["by_category"].get(category, 0) + int(row.n)
         )
@@ -1305,7 +1307,8 @@ async def get_portfolio_summary(
                 **{
                     k: per_space.get(str(root.id), {}).get(k, v)
                     for k, v in (
-                        ("tasks", 0), ("overdue", 0), ("by_category", {}),
+                        ("tasks", 0), ("overdue", 0), ("overdue_live", 0),
+                        ("by_category", {}),
                     )
                 },
             }

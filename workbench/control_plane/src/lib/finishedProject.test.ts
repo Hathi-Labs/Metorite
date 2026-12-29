@@ -136,6 +136,8 @@ describe("the refresh of the lists", () => {
     selectedView,
     reloadItems: vi.fn(async () => {}),
     loadDone: vi.fn(async () => {}),
+    loadAreas: vi.fn(async () => {}),
+    loadLedProjects: vi.fn(async () => {}),
   });
 
   it("tells the page, and reads the task store again", async () => {
@@ -145,6 +147,8 @@ describe("the refresh of the lists", () => {
     await runStateChanged(async () => lists);
     expect(page).toHaveBeenCalledTimes(1);
     expect(lists.reloadItems).toHaveBeenCalledTimes(1);
+    expect(lists.loadAreas).toHaveBeenCalledTimes(1);
+    expect(lists.loadLedProjects).toHaveBeenCalledTimes(1);
     expect(lists.loadDone).not.toHaveBeenCalled();
     stop();
     await runStateChanged(async () => lists);

@@ -4298,7 +4298,7 @@ reopened project gives each task back, with its star, its lane and its plan.
 > * The load of a person holds no such task: the person panel, People search, the assignee picker
 >   and the roster of the clarify prompt. The contexts of a member follow the same rule.
 > * The open count of each Area in the sidebar of My tasks follows the same rule. A project that
->   the member leads counts 0 there, and its view says that it is finished.
+>   the member leads counts 0 there, and its view says that its open tasks show only on its board.
 > * The Projects Home leaves this work out of "Overdue tasks", "Due in 7 days" and "Need attention".
 > * A finished task stays in the Done view. The archive view and the read of one task do not change.
 > * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
