@@ -229,6 +229,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
+from customer_console.prompt_size import estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -412,6 +413,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Always on, also with the Usage flag off. A named row lives 13 months.
     named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
+    # Always on, also with the flag off: a row is the address of a stranger.
+    unrouted = asyncio.create_task(_unrouted_sweeper())
     try:
         yield
     finally:
@@ -421,6 +424,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         tiers.cancel()
         named_use.cancel()
         watch.cancel()
+        unrouted.cancel()
 
 
 app = FastAPI(
@@ -8260,6 +8264,17 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             )
         usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
+        # Task 711. No organization id there, so it goes by the address of each
+        # member, and before `org_membership` goes.
+        deleted["unrouted_signin"] = conn.execute(
+            text(
+                "DELETE FROM unrouted_signin WHERE email IN ("
+                "SELECT ui.email FROM user_identity ui "
+                "JOIN org_membership m ON m.user_identity_id = ui.id "
+                "WHERE m.organization_id = :i)"
+            ),
+            {"i": org_id},
+        ).rowcount
         # The tickets last, at any place in the list. The lock below says why.
         for table in sorted(_ORG_PURGE_DELETES, key=lambda t: t == "operator_ticket"):
             if table == "operator_ticket":
@@ -8517,14 +8532,16 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
 
     with get_engine().begin() as conn:
         # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`
-        # and never takes a Core seat. It writes nothing, except the invitee
-        # promotion behind a flag (task 6395, `_resolve_for_app`).
+        # and never takes a Core seat. It writes nothing, except behind two
+        # flags: the invitee promotion (task 6395) and the note of a sign-in
+        # that found no customer (task 711).
         served = store.deployment_app(conn, deployment_id=caller.deployment_id)
         if served is not None:
             return _resolve_for_app(conn, req, caller, served)
 
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=caller.deployment_id, email=req.email
+            conn, deployment_id=caller.deployment_id, email=req.email,
+            works_in=caller.session_org,
         )
 
         # Partitioned by the ONE state machine, never by a local frozenset of
@@ -8550,6 +8567,7 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # existence oracle (clause 5, CP-3's `recorded:false` lesson).
             # In particular: no `identity_id`, which would otherwise say
             # whether this email is known to the Console at all.
+            _note_unrouted(conn, req, caller)
             return {"organizations": []}
 
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
@@ -8726,6 +8744,84 @@ def _app_resolve_activates_invited() -> bool:
     return os.environ.get(_APP_RESOLVE_ACTIVATES_INVITED_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 711, H-176. Off by default: a row holds the address of a person who is
+#: no customer (work_plan §6 D4, `enforcement-flip`).
+_RECORD_UNROUTED_SIGNINS_ENV = "CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS"
+UNROUTED_SWEEP_EVERY_SECONDS = 3600
+_UNROUTED_LIST_MAX = 200
+
+
+def _records_unrouted_signins() -> bool:
+    return os.environ.get(_RECORD_UNROUTED_SIGNINS_ENV, "").strip().lower() in _TRUTHY
+
+
+def _note_unrouted(conn, req: ResolveRequest, caller: DeploymentCaller) -> None:
+    """Record a sign-in that found no customer, for the operator.
+
+    🔴 **It never changes the answer.** The write has its own savepoint and a
+    short lock timeout, and each failure ends here. The box must not tell the
+    cases apart (clause 5), so nothing of this reaches the answer. One case is
+    outside: a database connection that dies here fails the request.
+
+    ⚠️ The log line names the kind of the fault only. The text of a database
+    error can hold the address.
+    """
+    if not _records_unrouted_signins():
+        return
+    email = req.email.strip()
+    if "@" not in email or len(email) > 320:
+        return
+    try:
+        with conn.begin_nested():
+            store.unrouted_signin_note(conn, deployment_id=caller.deployment_id, email=email)
+    except Exception as exc:
+        _log.warning("signin.unrouted_not_recorded error=%s", type(exc).__name__)
+
+
+def _sweep_unrouted_once() -> int:
+    with get_engine().begin() as conn:
+        return store.unrouted_signin_sweep(conn)
+
+
+async def _unrouted_sweeper() -> None:
+    """Delete the addresses that we may not keep. Runs for the process life."""
+    while True:
+        try:
+            await asyncio.to_thread(_sweep_unrouted_once)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("signin.unrouted_sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(UNROUTED_SWEEP_EVERY_SECONDS)
+
+
+@app.get("/signins/unrouted")
+def list_unrouted_signins(staff: Operator) -> dict[str, Any]:
+    """The sign-ins of the last 14 days that found no customer, newest first.
+
+    ⚠️ The address is what the box sent. Not each box proves it, so no reader
+    may call it verified. ``recording`` is false while the flag is off, so an
+    empty list is not read as "nobody tried". ``truncated`` says that more rows
+    exist, so nobody reads "not in the list" as "did not try".
+    """
+    with get_engine().begin() as conn:
+        rows = store.unrouted_signin_list(conn, limit=_UNROUTED_LIST_MAX + 1)
+    truncated = len(rows) > _UNROUTED_LIST_MAX
+    rows = rows[:_UNROUTED_LIST_MAX]
+    return {
+        "recording": _records_unrouted_signins(),
+        "truncated": truncated,
+        "signins": [
+            {
+                "email": r["email"],
+                "box": r["box"],
+                "first_seen_at": _iso(r["first_seen_at"]),
+                "last_seen_at": _iso(r["last_seen_at"]),
+                "attempts": r["attempts"],
+            }
+            for r in rows
+        ],
+    }
+
+
 def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: str) -> dict[str, Any]:
     """An APP box (Aroh) asks about a person it has just authenticated (CP-APP).
 
@@ -8743,7 +8839,8 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
       refusals live. One exception, behind a flag that is off by default
       (task 6395): with ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`` on
       and ONE admissible organization, it promotes an ``invited`` member
-      (D50.3). It still takes no seat.
+      (D50.3). It still takes no seat. A sign-in that finds no customer is
+      noted too, behind its own flag (:func:`_note_unrouted`).
     * **``seat`` is the APP seat**, and ``app_seats`` carries its three counts,
       so the box can tell a person that every seat is in use before it asks.
 
@@ -8762,6 +8859,7 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
                 status_code=403,
                 detail=f"organization is {refused[0]['status']}",
             )
+        _note_unrouted(conn, req, caller)
         return {"organizations": [], "app": app}
 
     if len(admissible) == 1 and _app_resolve_activates_invited():
@@ -10125,7 +10223,8 @@ def _admin_scheme_for_deployment(
         )
 
     visible = store.deployment_visible_orgs(
-        conn, deployment_id=caller.deployment_id, email=req.actor_email
+        conn, deployment_id=caller.deployment_id, email=req.actor_email,
+        works_in=caller.session_org,
     )
     admissible = [o for o in visible if capabilities_of(o["status"]).can_sign_in]
     if not admissible:
@@ -12216,6 +12315,10 @@ def _place_call_hold(
     task: str,
     messages: list[Any],
     max_tokens: int | None,
+    tools: list[Any] | None = None,
+    response_format: Any = None,
+    completions: int = 1,
+    is_trial: bool = True,
 ) -> HTTPException | None:
     """Reserve the worst case for one completion. Returns a refusal or None.
 
@@ -12226,10 +12329,16 @@ def _place_call_hold(
     the same posture the meter takes.
 
     ⚠️ **The prompt estimate is TOKENS, and we do not have a tokenizer here.**
-    Four characters per token is the usual rough figure, and it is an ESTIMATE
-    used only to size a reservation that is released minutes later — never to
-    bill. `credit_pricing.md` §10.1 records that tokenizers differ by vendor,
-    which is exactly why this number may not reach a charge.
+    `prompt_size` holds the estimate. It sizes a reservation that is released
+    minutes later, and it never bills.
+
+    🔴 **The floor is the grace of `decide_spend`** (task 7139). The gate lets a
+    paying organization go to -100. The hold stopped it at 0, so the grace
+    never worked on a chat call. A trial has no grace at either of them.
+
+    🔴 **The refusal is the 402 body of `decide_spend`.** It was a sentence, so
+    no refusal row was written, and the app could not see that the credits
+    are the reason.
     """
     try:
         card = router_mod.resolve_tier_rate(conn, tier, task)
@@ -12237,16 +12346,9 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
-    # ⚠️ A rough character count, deliberately generous. Under-reserving is
-    # the failure that matters: it lets a call through that the settle cannot
-    # cover. Over-reserving costs a customer headroom for the length of one
-    # request, and the release gives it straight back.
-    chars = sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
-    prompt_estimate = chars // 4 + 1
-
     estimate = estimate_hold(
         card,
-        prompt_tokens=prompt_estimate,
+        prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
         # ⚠️ No `max_tokens` means the provider's own ceiling, which we cannot
         # see from here. `MAX_OUTPUT_FOR_HOLD` stands in for it — a number
         # chosen to be larger than any real completion rather than accurate.
@@ -12255,20 +12357,31 @@ def _place_call_hold(
         # `_kwargs_for` sends the provider. Unclamped, `max_tokens=10_000_000`
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
-        max_output_tokens=min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS),
+        max_output_tokens=(
+            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
+        ),
     )
     if estimate.credits <= 0:
         return None
 
     try:
-        store.place_hold(conn, org_id=org_id, request_id=request_id, credits=estimate.credits)
+        store.place_hold(
+            conn,
+            org_id=org_id,
+            request_id=request_id,
+            credits=estimate.credits,
+            floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+        )
     except store.HoldRefused as refused:
+        # The same policy and the same floor, so it refuses here too.
+        decision = decide_spend(refused.balance, refused.needed, is_trial=is_trial)
         return HTTPException(
             status_code=402,
-            detail=(
-                f"insufficient credits: this call reserves {refused.needed} "
-                f"credits and the balance is {refused.balance}"
-            ),
+            detail={
+                "reason": "insufficient_credits",
+                "hold_credits": str(refused.needed),
+                "top_up": decision.top_up,
+            },
         )
     except Exception:
         # See the docstring. A broken reserve must not break a completion.
@@ -13367,10 +13480,16 @@ def _preflight_gates(
             conn,
             org_id=org_id,
             request_id=request_id,
-            tier=req.model,
-            task=req.task,
+            # The pair that the call BILLS. A picture question can bill the chat
+            # price of its tier, and (tier, vision) then has no price at all.
+            tier=chain[0].tier if chain else req.model,
+            task=chain[0].task if chain else req.task,
             messages=req.messages,
             max_tokens=req.max_tokens,
+            tools=req.tools,
+            response_format=req.response_format,
+            completions=req.n or 1,
+            is_trial=(caller.organization_status == "trial"),
         )
 
     return credentials, refusal, hold_refusal

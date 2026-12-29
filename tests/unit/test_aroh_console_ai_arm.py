@@ -870,3 +870,41 @@ def test_a_second_run_changes_nothing(engines):
     assert second[0].endswith("added=0 resolved=1 raised=0 deleted=0")
     assert second[1] == (f"AROH-CC-AI tenant={kaveri} console_org={kaveri_cc} placement=present "
                          "members=2 added=0 resolved=2 raised=0 deleted=0")
+
+
+@pytest.mark.parametrize(("script", "tool"), [
+    ("cc_key.sh", "scripts/aroh_console_ai_arm.py"),
+    ("ops_report.sh", "scripts/signin_landing_report.py"),
+])
+def test_a_tool_that_reads_the_companies_of_a_person_has_the_flag_of_the_console(script, tool):
+    """Task 7084. Without the flag the tool answers another thing than the Console."""
+    sh = _read(GCP / script).replace("\\\n", " ")
+    before = sh[:sh.index("python " + tool)]
+    names = before[before.rindex("customer_console/.env\""):].split("\n", 1)[0]
+    assert "CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS" in names.split()
+
+
+@r8
+@pytest.mark.parametrize("flag", ["", "1"])
+def test_the_proof_asks_with_the_company_of_the_member(engines, monkeypatch, flag):
+    """Task 7084. The member left another company, and works in this one."""
+    from customer_console import store
+    from sqlalchemy import text
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, flag)
+    tool, (cc, _) = _tool(), engines
+    _, dep = _box(cc)
+    left, _ = _console_org_with_key(cc, deployment_id=dep)
+    home, _ = _console_org_with_key(cc, deployment_id=dep)
+    (who,) = _emails(1)
+    with cc.begin() as c:
+        person = store.ensure_identity(c, email=who)
+        for org, status in ((left, "removed"), (home, "active")):
+            c.execute(text(
+                "INSERT INTO org_membership (organization_id, user_identity_id, status, joined_at)"
+                " VALUES (CAST(:o AS uuid), CAST(:i AS uuid), :s, now())"),
+                {"o": org, "i": person, "s": status})
+        members = [tool.TenantMember(email=who, status="active", role="member")]
+        proven = [tool.resolved_count(c, deployment_id=dep, org_id=o, members=members)
+                  for o in (left, home)]
+    assert proven == [0, 1 if flag else 0]

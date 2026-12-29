@@ -53,6 +53,10 @@ export const TASK_WORDS = {
   bringBack: "Bring back now",
   looksRight: "Looks right",
   change: "Change",
+  doneAlready: "Done already",
+  notATask: "Not a task",
+  oneAtATime: "One at a time",
+  asList: "List",
 } as const;
 
 /**
