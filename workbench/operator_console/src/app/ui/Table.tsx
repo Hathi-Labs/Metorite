@@ -106,6 +106,7 @@ export function Row({
   const opens = Boolean(href || onOpen);
   return (
     <tr
+      data-opens={opens || undefined}
       className={[opens && s.opens, child && s.child].filter(Boolean).join(" ") || undefined}
       onClick={
         opens

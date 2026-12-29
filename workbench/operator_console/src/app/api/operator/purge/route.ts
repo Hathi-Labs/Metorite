@@ -32,6 +32,7 @@ import { purgeTenantOrg, TenantDoorUnconfigured } from "@/lib/tenantDoor";
 import { OWN_REFUSAL, type ElevationRead } from "@/lib/memberRemove";
 import { mayPurgeOrg } from "@/lib/orgPurge";
 import { REASON_MAX, typedReason } from "@/lib/reason";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 import { ConsoleUnconfigured } from "@/lib/console";
@@ -122,7 +123,10 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // 2 — the tenant plane.
-    const tenant = await purgeTenantOrg(slug);
+    // The ticket closes before step 3, because the registry purge deletes it.
+    const asked = await askTicket({ org_slug: slug, act: "purge" }, d);
+    if (!asked.ok) return own(asked.status, { error: asked.error });
+    const tenant = await withTicket(asked.ticket, (...door) => purgeTenantOrg(slug, ...door));
     if (tenant.status !== 200) {
       return json(502, {
         error:

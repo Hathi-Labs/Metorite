@@ -65,6 +65,7 @@ from customer_console.audit import Actor, changes, write_audit
 from customer_console.auth import (
     BILLING_PURCHASE_CAPABILITY,
     BILLING_READ_CAPABILITY,
+    DOOR_REDEEM_CAPABILITY,
     MEMBER_ADMIN_CAPABILITY,
     PROVISION_CAPABILITY,
     RESOLVE_CAPABILITY,
@@ -100,6 +101,7 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset({
     BILLING_PURCHASE_CAPABILITY,
     # SBX-7a. The gateway's own sandbox meter key carries this one only (O-b).
     SANDBOX_METER_CAPABILITY,
+    DOOR_REDEEM_CAPABILITY,
 })
 
 #: The set the Aroh box needs, and no more (CP-APP): ``resolve`` at sign-in,

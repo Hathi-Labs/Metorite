@@ -81,7 +81,7 @@ def _scratch_db():
 def eng(_scratch_db):
     e = create_engine(_scratch_db, future=True)
     with e.begin() as conn:
-        for table in ("control_audit", "operator_customer", "operator_session", "operator_elevation"):
+        for table in ("control_audit", "operator_ticket", "operator_customer", "operator_session", "operator_elevation"):
             conn.execute(text(f"DELETE FROM {table}"))
         conn.execute(text("UPDATE operator SET added_by = NULL"))
         conn.execute(text("DELETE FROM operator"))
@@ -248,6 +248,7 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("POST", "/billing/seats/count"): _b(seats=5, reason="a probe of the scope"),
     ("POST", "/orgs/apps"): _b(app="aroh", enabled=False, seats=0, reason="a probe of the scope"),
     ("POST", "/orgs/forms/takedown"): _b(form_id="f1", reason="a probe", step="asked"),
+    ("POST", "/orgs/tickets"): _b(act="rename", value="A new name"),
     ("POST", "/orgs/lifecycle"): _b(target="suspended", reason="a probe"),
     ("POST", "/orgs/purge"): lambda s: {"json": {"org_slug": s, "confirm": s}},
     ("POST", "/credits/grant"): _b(credits="5", reason="manual", ref="probe"),
@@ -258,6 +259,9 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("POST", "/providers/credentials/revoke"): _b(provider="openai"),
     ("POST", "/catalog/providers/{provider_id}/connect"): _b(secret="made-up-" + "x" * 24),
 }
+#: It refuses each operator, so a probe of a person says nothing. It checks the
+#: person of the ticket: ``test_operator_ticket.py::TestTheCustomersOfAPerson``.
+FOR_A_BOX_ONLY = {("POST", "/registry/tickets/redeem")}
 _IDS = [f"{m} {p}" for m, p in PROBES]
 
 
@@ -288,7 +292,14 @@ def _tables(eng) -> dict[str, int]:
 def test_each_customer_row_has_a_probe():
     from customer_console.operator_roles import MATRIX
 
-    assert set(PROBES) == {k for k, r in MATRIX.items() if r.scope == "customer"}
+    assert set(PROBES) | FOR_A_BOX_ONLY == {k for k, r in MATRIX.items() if r.scope == "customer"}
+
+
+def test_a_route_for_a_box_only_refuses_a_person(client, person):
+    for method, path in FOR_A_BOX_ONLY:
+        r = client.request(method, path, headers=person("admin").auth, json={
+            "ticket": "no-ticket", "org_slug": "nobody", "act": "purge"})
+        assert r.status_code == 400, r.text
 
 
 @pytest.mark.parametrize("key", PROBES, ids=_IDS)

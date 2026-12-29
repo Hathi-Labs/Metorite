@@ -2,12 +2,14 @@
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { PeopleUse } from "@/lib/peopleUse";
 import { rangeFrom } from "@/lib/range";
 import type { Got } from "./load";
 import Usage from "./Usage";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 
 const NOW = new Date("2026-12-28T06:00:00Z");
 const USE: PeopleUse = {
@@ -65,8 +67,28 @@ describe("the Usage tab", () => {
     expect(empty).toContain("None");
     expect(empty).not.toMatch(/did not load|%|Not known/);
     const failed = words(draw({ value: null, error: "The Console answered 500." }));
-    expect(failed).toContain("The use did not load. The Console answered 500.");
+    expect(failed).toContain("AI use did not load. Try again");
     expect(failed).not.toContain("None");
+  });
+  it("🔴 the AI use stays under the real use, with its own mark, and it says which read failed", () => {
+    const both = words(renderToStaticMarkup(createElement(Usage, {
+      slug: "kite", use: { value: null, error: "Late." }, active: { value: null, error: "Lost." }, range: rangeFrom({}, NOW), now: NOW,
+    })));
+    expect(both).toContain("Real use Real use did not load. Try again AI use Estimate AI use did not load. Try again");
+    expect(words(ok())).not.toMatch(/Real use|AI use Estimate/);
+  });
+  it("says it when more people used AI than were active, and when a call has no person", () => {
+    const real = (people: number) => ({
+      windowDays: 30, tracking: "on" as const, since: "2026-10-01", lastDay: "2026-12-28", unmeasuredDays: 0, minutes: 0,
+      active: [1, 7, 30].map((days) => ({ days, people, before: people, unmeasured: 0 })), days: [], modules: [], acts: [],
+    });
+    const with_ = (people: number) => words(renderToStaticMarkup(createElement(Usage, {
+      slug: "kite", use: { value: USE, error: null }, active: { value: real(people), error: null }, range: rangeFrom({}, NOW), now: NOW,
+    })));
+    expect(with_(0)).toContain("people used AI and 0 were active. AI use is an estimate, and real use can be an hour late.");
+    expect(with_(9)).not.toContain("were active");
+    expect(words(ok())).toContain("Some AI calls run with no person, or the person is not known.");
+    expect(words(ok({ modules: [USE.modules[0]] }))).not.toContain("Some AI calls");
   });
   it("keeps the tab when the period changes", () => {
     expect(ok()).toContain("/customers/kite?tab=usage&amp;range=7d");
