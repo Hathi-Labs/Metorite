@@ -25,6 +25,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from customer_console import router as router_mod
+from customer_console import store
 from sqlalchemy import create_engine, text
 
 from tests.unit._customer_console_ladder import (  # noqa: E402
@@ -3997,3 +3998,51 @@ class TestTheHoldRefusalIsTheSameWall:
             c.execute(text("UPDATE organization SET status = 'past_due' "
                            "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
         assert _complete(client, key).status_code == 200
+
+
+class TestTheLastCredit:
+    """Task 7139, ``CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT``. Off elsewhere here."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT", "1")
+
+    def test_a_trial_uses_its_last_credit_and_then_stops(
+            self, client, org_key, gate_on, priced_card, calls):
+        # One call costs 1.29 here, and its worst price is about 72.
+        slug, key = org_key
+        _grant(client, slug, "2")
+        assert _complete(client, key).status_code == 200  # 0.71 left
+        assert _complete(client, key).status_code == 200  # -0.58
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert len(calls) == 2
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_second_call_at_the_same_moment_is_refused(self, db, client, org_key, org_id):
+        import threading
+
+        slug, _ = org_key
+        _grant(client, slug, "5")
+        gate, done = threading.Barrier(2), []
+
+        def _go(name):
+            gate.wait(10)
+            try:
+                with db.begin() as c:
+                    store.place_hold(c, org_id=org_id, request_id=name,
+                                     credits=Decimal(72), to_last_credit=True)
+                done.append("held")
+            except store.HoldRefused:
+                done.append("refused")
+
+        threads = [threading.Thread(target=_go, args=(n,)) for n in ("one", "two")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        assert sorted(done) == ["held", "refused"]
+        with db.begin() as c:
+            assert store.open_holds_by_org(c, org_id=org_id) == {org_id: Decimal(5)}

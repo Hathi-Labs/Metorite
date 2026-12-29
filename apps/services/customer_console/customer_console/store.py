@@ -1065,6 +1065,7 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
+    to_last_credit: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1088,6 +1089,11 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
+    *to_last_credit* (task 7139): a call may start while any credit is left. The
+    hold is then at most what is left, so a second call at the same moment finds
+    nothing and is refused. The charge is still the real price, so the last
+    answer can end below the floor.
+
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
@@ -1095,6 +1101,8 @@ def place_hold(
         return True
 
     balance = locked_balance(conn, org_id=org_id)
+    if to_last_credit and balance + floor > 0:
+        credits = min(credits, balance + floor)
     if balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
@@ -3007,6 +3015,24 @@ def recent_burn_by_org(
         {"d": days, "o": org_id},
     )
     return {str(r.organization_id): Decimal(r.burn) for r in rows}
+
+
+def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[str, Decimal]:
+    """The credits that calls reserve now, by organization.
+
+    The balance includes them. The low warning must not: during a long answer it
+    would say "no credits" to a customer who has some.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, -SUM(delta) AS held FROM credit_ledger "
+            "WHERE reason IN ('hold', 'release') "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "GROUP BY organization_id HAVING SUM(delta) <> 0"
+        ),
+        {"o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.held) for r in rows}
 
 
 def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:

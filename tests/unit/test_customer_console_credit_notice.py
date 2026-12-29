@@ -97,6 +97,10 @@ def test_with_the_limit_on_both_sides_read_the_same_word(client, monkeypatch):
     with client.eng.begin() as conn:  # 1,000 left at 428 a day
         store.record_usage(conn, org_id=org_id, request_id="b", billed_credits=Decimal(1800))
     assert words() == ("low", "low")
+    with client.eng.begin() as conn:  # a call reserves all of it, for a moment
+        store.place_hold(conn, org_id=org_id, request_id="h", credits=Decimal(1000))
+    assert words() == ("low", "low")
     with client.eng.begin() as conn:
+        store.release_hold(conn, org_id=org_id, request_id="h")
         store.record_usage(conn, org_id=org_id, request_id="c", billed_credits=Decimal(1000))
     assert words() == ("out", "out")

@@ -1976,8 +1976,9 @@ def _credit_notice_fields(conn, org_id: str, balance: Decimal) -> dict[str, Any]
     if not _spend_gate_enabled():
         return {}
     burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    held = store.open_holds_by_org(conn, org_id=org_id).get(org_id, Decimal(0))
     return {
-        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
+        "creditNotice": credit_notice(balance + held, burn.get(org_id, Decimal(0))),
         "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
     }
 
@@ -9054,6 +9055,7 @@ def list_organizations(_: Operator) -> OrgListView:
         live_keys = store.live_key_count_by_org(conn)
         gate_on = _spend_gate_enabled()
         burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
+        held = store.open_holds_by_org(conn) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
@@ -9087,7 +9089,7 @@ def list_organizations(_: Operator) -> OrgListView:
                 credit_balance=str(r["credit_balance"]),
                 credit_notice=(
                     credit_notice(
-                        Decimal(r["credit_balance"]),
+                        Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0)),
                         burn.get(str(r["id"]), Decimal(0)),
                     )
                     if gate_on
@@ -12182,6 +12184,19 @@ def _vendor_per_unit(conn, model: str, *, unit: str | None) -> Decimal | None:
 #: cap, which is NOT in this slice.
 MAX_OUTPUT_FOR_HOLD = 4096
 
+#: The same, with :data:`_LAST_CREDIT_ENV` on. A real answer of 10,940 tokens is
+#: on record (`v1_compat.py`), and a hold that is too large refuses nobody then.
+MAX_OUTPUT_FOR_LAST_CREDIT_HOLD = 12_000
+
+#: Task 7139. A call may start while any credit is left. Off, a call needs its
+#: worst price in the balance, and a chat stops with 25 to 55 credits left.
+_LAST_CREDIT_ENV = "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT"
+
+
+def _to_last_credit() -> bool:
+    return os.environ.get(_LAST_CREDIT_ENV, "").strip().lower() in _TRUTHY
+
+
 #: How far back the per-tier margin monitor looks (`credit_pricing.md` §4.3).
 #:
 #: ⚠️ Seven days, matching the design document's own query. Long enough that a
@@ -12293,6 +12308,8 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
+    last_credit = _to_last_credit()
+    uncapped = MAX_OUTPUT_FOR_LAST_CREDIT_HOLD if last_credit else MAX_OUTPUT_FOR_HOLD
     estimate = estimate_hold(
         card,
         prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
@@ -12305,7 +12322,7 @@ def _place_call_hold(
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
         max_output_tokens=(
-            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
+            min(max_tokens or uncapped, _MAX_OUTPUT_TOKENS) * completions
         ),
     )
     if estimate.credits <= 0:
@@ -12318,6 +12335,7 @@ def _place_call_hold(
             request_id=request_id,
             credits=estimate.credits,
             floor=OverdraftPolicy().grace_for(is_trial=is_trial),
+            to_last_credit=last_credit,
         )
     except store.HoldRefused as refused:
         # The same policy and the same floor, so it refuses here too.

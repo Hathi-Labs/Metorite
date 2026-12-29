@@ -179,6 +179,10 @@ Ishaan, 2026-12-29: "AI stops after 5,000 credits." and "If someone goes out of
 credit, we should be able to give them more credits." This is for Aroh.
 
 - `CUSTOMER_CONSOLE_SPEND_GATE` turns the limit on. Off, nothing in this section shows.
+- **The last credit.** With `CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT` on, a call may
+  start while any credit is left. It reserves at most what is left. The last answer
+  pays its real price, so it can end a little below zero. Ishaan decides this on
+  task 7139.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. A balance under 500 credits, or under 3 days of recent use, is
   `low`. The customer's admin sees a line above each page, and staff see "No
