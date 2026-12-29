@@ -51,6 +51,11 @@ describe("the read", () => {
     const all = [s("a", "home", "idle", "ana@x.test", at(9, 31)), s("b", "home", "idle", "ana@x.test", at(9, 29)), s("c", "home", "you"), s("d", "home", "waiting"), s("f", "home", "failed"), s("e", "home", "idle", "ana@x.test", null)];
     expect([...downSessionIds([DOWN], all)]).toEqual(["a", "d"]);
   });
+  it("reads a question to another member as a question, for each viewer", () => {
+    const asked = { id: "q", host: "home", state: "waiting", person: "ana@x.test", lastAt: at(11, 29), askedOf: "ana@x.test" } as never;
+    expect(downSessionIds([DOWN], [asked]).size).toBe(0);
+    expect(asideSessionIds([st("home", { state: "not_in_use" })], [asked]).size).toBe(0);
+  });
   it("sets aside the agents of a machine that nobody uses, and keeps a question", () => {
     const aside = [st("home", { state: "not_in_use" })];
     expect([...asideSessionIds(aside, [s("a", "home", "working"), s("b", "home", "you"), s("c", "pc", "working")])]).toEqual(["a"]);

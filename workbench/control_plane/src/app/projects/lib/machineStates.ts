@@ -44,7 +44,10 @@ export const downMachines = (states: readonly MachineState[] | null | undefined)
 /** The server counts an agent as stopped when its last event is in this time before the silence (`machine_state.LIVE_WINDOW`). */
 export const STOPPED_WINDOW_MS = 2 * 3_600_000;
 
-type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt" | "pausedLimit">;
+type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt" | "pausedLimit" | "askedOf">;
+
+/** An open question to a person: to the viewer (`you`), or to another member (`askedOf`). */
+const asksPerson = (s: OnMachine): boolean => s.state === "you" || (s.askedOf ?? null) !== null;
 
 /**
  * True for an agent that stopped with the machine *down*. An agent that went
@@ -53,7 +56,7 @@ type OnMachine = Pick<LensSession, "id" | "person" | "host" | "state" | "lastAt"
  * CI, still counts as work, as on the server (`machine_state._stopped`).
  */
 export function stoppedWith(down: MachineState, s: OnMachine): boolean {
-  if (s.state === "done" || s.state === "failed" || s.state === "you" || s.pausedLimit) return false;
+  if (s.state === "done" || s.state === "failed" || asksPerson(s) || s.pausedLimit) return false;
   const since = Date.parse(down.down_since ?? "");
   if (Number.isNaN(since)) return true;
   const last = Date.parse(s.lastAt ?? "");
@@ -76,7 +79,7 @@ export function downSessionIds(states: readonly MachineState[] | null | undefine
 export function asideSessionIds(states: readonly MachineState[] | null | undefined, sessions: readonly OnMachine[]): ReadonlySet<string> {
   const aside = (states ?? []).filter((m) => m.state === "not_in_use");
   if (aside.length === 0) return NONE;
-  return new Set(sessions.filter((s) => s.state !== "you" && stateOf(aside, s.person, s.host)).map((s) => s.id));
+  return new Set(sessions.filter((s) => !asksPerson(s) && stateOf(aside, s.person, s.host)).map((s) => s.id));
 }
 const NONE: ReadonlySet<string> = new Set();
 
