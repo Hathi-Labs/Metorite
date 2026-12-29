@@ -1,0 +1,266 @@
+"""Each route of the role matrix says how it meets the scope — OPC-ID-9b, task 7018.
+
+Spec: ``project-docs/specs/operator_signin_and_record.md`` §11.4 and §11.7.
+
+Hermetic: it reads the route table and the source, so it runs with no database.
+The behaviour is in ``test_operator_scope_r8.py``.
+
+⚠️ It proves the shape. It cannot prove that a handler which calls ``_org_id``
+reads nothing of another customer beside it. The review and the R8 file do that.
+"""
+from __future__ import annotations
+
+import ast
+import dataclasses
+import pathlib
+import re
+import typing
+from typing import get_args
+
+import pytest
+
+pytest.importorskip("fastapi")
+from customer_console import main, operator_roles
+from customer_console.auth import require_operator
+from customer_console.operator_roles import MATRIX, SCOPE_CLASSES, RouteRule
+from pydantic import BaseModel
+
+_TREE = ast.parse(pathlib.Path(main.__file__).read_text(encoding="utf-8"))
+_FUNCTIONS = {n.name: n for n in _TREE.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+_ROUTES = {(m, r.path): r for r in main.app.routes for m in getattr(r, "methods", None) or ()}
+
+#: A slug-like name: ``org_slug``, ``org_slugs``, ``slug``, ``organization_id``.
+#: ``plan_slug`` names a plan, and ``org_name`` of a new customer is no lookup.
+_NAMES_A_CUSTOMER = re.compile(
+    r"^slugs?$|(^|_)(org|orgs|organization|organizations|customer|customers|tenant|tenants)"
+    r"(_(id|ids|slug|slugs|key|keys))?$", re.I)
+
+#: A slug-like input with no class ``customer``. Each one is ``global``, so a
+#: person with assigned customers gets 403 before the slug means anything.
+GLOBAL_WITH_A_SLUG = {
+    ("POST", "/orgs/provision"): "it makes the customer, so no customer exists yet",
+    ("PATCH", "/operators/{operator_id}/scope"): "only a super admin, who holds all customers",
+    ("POST", "/orgs/clean-start"): "an act for the whole fleet, with a list of customers",
+}
+
+#: Limited routes that two credentials open, so ``_scoped_operator`` is not their
+#: door. The handler refuses the operator arm itself.
+OWN_REFUSAL = {
+    ("POST", "/orgs/provision"): "403 through _require_all_customers",
+    ("POST", "/registry/orgs"): "400: only a box asks",
+    ("POST", "/registry/providers/health"): "400: only a box asks",
+}
+
+_LIMITED = {"list", "total", "global"}
+
+
+def _calls(fn: ast.AST) -> list[ast.Call]:
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+
+
+def _reaches(name: str, wanted: set[str], seen: set[str] | None = None) -> bool:
+    """Does the function *name* of ``main`` call one of *wanted*, at any depth?"""
+    seen = seen if seen is not None else set()
+    if name in seen or name not in _FUNCTIONS:
+        return False
+    seen.add(name)
+    called = {c.func.id for c in _calls(_FUNCTIONS[name])}
+    return bool(called & wanted) or any(_reaches(c, wanted, seen) for c in called)
+
+
+def _models(annotation) -> list[type[BaseModel]]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    return [m for a in get_args(annotation) for m in _models(a)]
+
+
+def _fields(model: type[BaseModel], seen: frozenset = frozenset()) -> set[str]:
+    out: set[str] = set()
+    if model in seen:
+        return out
+    for name, field in model.model_fields.items():
+        out |= {name, field.alias or name}
+        for inner in _models(field.annotation):
+            out |= _fields(inner, seen | {model})
+    return out
+
+
+def _inputs(route) -> set[str]:
+    """The name of each input: the path, the query, and each field of the body."""
+    dep = route.dependant
+    names = {p.name for p in (*dep.path_params, *dep.query_params, *dep.header_params, *dep.body_params)}
+    # The annotation is a string in `main`, so read the resolved type.
+    for name, hint in typing.get_type_hints(route.endpoint, include_extras=True).items():
+        for model in _models(hint) if name != "return" else []:
+            names |= _fields(model)
+    return names
+
+
+def _names_a_customer(route) -> set[str]:
+    return {n for n in _inputs(route) if _NAMES_A_CUSTOMER.search(n)}
+
+
+def _depends_on(dependant, call) -> bool:
+    return any(d.call is call or _depends_on(d, call) for d in dependant.dependencies)
+
+
+def test_a_row_without_a_class_does_not_build():
+    scope = next(f for f in dataclasses.fields(RouteRule) if f.name == "scope")
+    assert scope.default is dataclasses.MISSING and scope.default_factory is dataclasses.MISSING
+    with pytest.raises(TypeError):
+        RouteRule("viewer")
+
+
+def test_each_row_names_a_known_class():
+    assert {"customer", "list", "total", "global", "self", "open"} == SCOPE_CLASSES
+    wrong = {k: r.scope for k, r in MATRIX.items() if r.scope not in SCOPE_CLASSES}
+    assert not wrong
+
+
+def test_the_classes_that_let_an_assigned_person_in_are_these():
+    """⚠️ A row here meets no scope check at all. Add one only when its answer holds
+    no word of a customer, and say why in ``MATRIX``."""
+    let_in = {k for k, r in MATRIX.items() if r.scope in {"self", "open"}}
+    assert let_in == {
+        ("GET", "/operators/session"), ("DELETE", "/operators/session"),
+        ("GET", "/operators/elevate"), ("POST", "/operators/elevate"), ("DELETE", "/operators/elevate"),
+        ("GET", "/admin/usage/status"), ("GET", "/billing/catalog"), ("GET", "/catalog/providers"),
+    }
+
+
+def test_the_scan_of_the_inputs_sees_the_routes_that_name_a_customer():
+    """A scan that finds nothing passes for the wrong reason."""
+    named = {k for k in MATRIX if _names_a_customer(_ROUTES[k])}
+    for key in (("GET", "/billing/summary"), ("GET", "/activity"), ("POST", "/registry/seats"),
+                ("POST", "/catalog/providers/{provider_id}/connect"), ("POST", "/orgs/provision"),
+                ("PATCH", "/operators/{operator_id}/scope")):
+        assert key in named, key
+    assert ("POST", "/catalog/rates") not in named
+    assert _NAMES_A_CUSTOMER.search("org_slugs") and _NAMES_A_CUSTOMER.search("slugs")
+    assert not _NAMES_A_CUSTOMER.search("plan_slug")
+
+
+def test_a_route_that_names_a_customer_is_of_the_class_customer():
+    wrong = []
+    for key, rule in MATRIX.items():
+        if not (names := _names_a_customer(_ROUTES[key])):
+            continue
+        want = "global" if key in GLOBAL_WITH_A_SLUG else "customer"
+        if rule.scope != want:
+            wrong.append((key, sorted(names), rule.scope))
+    assert not wrong, f"these take the name of a customer and skip the scope: {wrong}"
+
+
+def test_each_customer_row_takes_a_name_and_reaches_the_scope():
+    for key, rule in MATRIX.items():
+        if rule.scope != "customer":
+            continue
+        route = _ROUTES[key]
+        assert _names_a_customer(route), f"{key} names no customer, so its class is wrong"
+        assert _reaches(route.endpoint.__name__, {"_org_id", "_find_org"}), f"{key} never reads the scope"
+
+
+#: A second handle: it can name a row of ANOTHER customer beside the own slug.
+_HANDLE = re.compile(r"(^|_)(id|ids|prefix|ref|refs|reference|token)$", re.I)
+
+#: Each second handle of a ``customer`` row, and why it opens no other customer.
+#: ⚠️ Add one only after you read the statement that uses it.
+SECOND_HANDLES = {
+    ("GET", "/activity", "target_id"): "store.activity_page matches the customer too, and with no customer the route refuses",
+    ("POST", "/keys/revoke", "prefix"): "store.revoke_org_key matches the customer and the prefix",
+    ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
+    ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
+    ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
+    ("POST", "/catalog/providers/{provider_id}/connect", "provider_id"): "a vendor, the same for each customer",
+}
+
+
+def _second_handles(route) -> set[str]:
+    named = _names_a_customer(route)
+    return {n for n in _inputs(route) if _HANDLE.search(n) and n not in named}
+
+
+def test_each_second_handle_of_a_customer_route_has_a_reason():
+    """The own slug with the lot of another customer passes ``_org_id``. So a person
+    reads the statement behind each handle, and says why it is safe."""
+    found = {(*key, n) for key, rule in MATRIX.items() if rule.scope == "customer"
+             for n in _second_handles(_ROUTES[key])}
+    assert found == set(SECOND_HANDLES), (
+        "bind the statement to the customer, then name it here: "
+        f"{sorted(found ^ set(SECOND_HANDLES))}")
+
+
+def test_the_scan_sees_the_lot_of_another_customer():
+    """A made-up route: the own slug, and the id of a lot that can be of anybody."""
+    from fastapi import FastAPI
+
+    class Refund(BaseModel):
+        org_slug: str
+        lot_id: str
+        reason: str
+
+    app = FastAPI()
+
+    def refund(req: Refund, batch_ref: str | None = None) -> None: ...
+
+    refund.__annotations__ = {"req": Refund, "batch_ref": str | None, "return": None}
+    app.post("/credits/refund")(refund)
+    [route] = [r for r in app.routes if r.path == "/credits/refund"]
+    assert _second_handles(route) == {"lot_id", "batch_ref"}
+    assert _names_a_customer(route) == {"org_slug"}
+
+
+def test_an_optional_customer_never_skips_the_check_when_it_is_missing():
+    """``_org_id(...) if slug else None`` gives the act for ALL customers."""
+    lookups = {"_org_id", "_find_org", "_optional_org_id"}
+    for fn in _FUNCTIONS.values():
+        for node in ast.walk(fn):
+            if isinstance(node, ast.IfExp):
+                inside = {c.func.id for c in _calls(node)} & lookups
+                assert not inside, f"{fn.name}: use _optional_org_id, line {node.lineno}"
+
+
+def test_each_lookup_of_a_customer_takes_the_staff_identity():
+    seen = 0
+    for fn in _FUNCTIONS.values():
+        for call in _calls(fn):
+            if call.func.id not in {"_org_id", "_find_org", "_optional_org_id", "_require_all_customers"}:
+                continue
+            seen += 1
+            at = 1 if call.func.id == "_require_all_customers" else 2
+            assert len(call.args) > at, f"{fn.name}:{call.lineno} gives no staff"
+            assert ast.unparse(call.args[at]) in {"staff", "request.state.staff"}, f"{fn.name}:{call.lineno}"
+    assert seen > 33
+
+
+def test_only_one_statement_of_main_finds_a_customer_by_its_slug():
+    """A handler with its own SQL, or a direct call of the store, skips the scope."""
+    source = ast.unparse(_TREE)
+    assert not re.search(r"FROM organization\s+WHERE\s+slug", source)
+    callers = {fn.name for fn in _FUNCTIONS.values() for n in ast.walk(fn)
+               if isinstance(n, ast.Attribute) and n.attr == "organization_in_scope"}
+    assert callers == {"_find_org"}
+
+
+def test_each_limited_route_has_the_central_refusal():
+    missing = []
+    for key, rule in MATRIX.items():
+        if rule.scope not in _LIMITED or key in OWN_REFUSAL:
+            continue
+        if not _depends_on(_ROUTES[key].dependant, main._scoped_operator):
+            missing.append(key)
+    assert not missing, f"an assigned person reaches these: {missing}"
+    for key in OWN_REFUSAL:
+        assert MATRIX[key].scope == "global" and not _depends_on(_ROUTES[key].dependant, main._scoped_operator)
+    assert _reaches("provision", {"_require_all_customers"})
+
+
+def test_no_route_takes_the_operator_door_without_the_scope():
+    """``auth.Operator`` alone skips it. ``main`` gives the name to the scoped door."""
+    bare = [r.path for r in main.app.routes if hasattr(r, "dependant")
+            and any(d.call is require_operator for d in r.dependant.dependencies)]
+    assert not bare
+
+
+def test_a_route_with_no_class_is_refused_and_not_let_in():
+    assert operator_roles.scope_class("GET", "/no/such/route") == "global"

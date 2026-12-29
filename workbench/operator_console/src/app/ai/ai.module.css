@@ -7,6 +7,11 @@
 .setup a { display: inline-flex; align-items: center; min-height: 28px; font-weight: 500; }
 .setup a:hover { text-decoration: underline; }
 
+/* The credit price beside the tabs. A price never breaks inside, and on a phone
+   the stamp takes a line of its own. */
+.credit { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+.credit > * { white-space: nowrap; }
+
 /* ── The drawer of a tier or a model ───────────────────────────────────── */
 .form { display: contents; }
 .part { display: grid; gap: 12px; }
@@ -59,6 +64,10 @@
 .pick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .pick small { grid-column: 2 / -1; color: var(--muted); font-size: 13px; }
 
+/* The price row wraps under the tabs, and it needs air below their line. */
+@media (max-width: 600px) {
+  .credit { padding-top: 16px; }
+}
 @media (max-width: 900px) {
   .setup a, .check, .links a { min-height: 44px; }
   .more summary { padding: 12px 0; }

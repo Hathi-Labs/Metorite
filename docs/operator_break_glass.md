@@ -59,6 +59,8 @@ with 2 when it is not.
 
 One case is between the two. "The write was accepted, and the read-back failed"
 means that the change is probably there, and the script exits with 3.
+An answer that is not from the Console, for example a page of a proxy, does the
+same.
 
 1. Copy the line for the task. The script prints it in this case too.
 2. Read the state in **Team**, **Staff**, or run the command again.
@@ -185,6 +187,7 @@ who gave the role the first time. If you did not expect that line, do this case.
    | It names a setting that starts with `OPERATOR_` | The Console answered 503. A setting is empty, unknown or against another one | The setting in the text |
    | "The customer console is not configured" | The console app has no address of the Console | `CUSTOMER_CONSOLE_URL` of the console app |
    | "You are not on the operator registry" | The Console answered 403 | The next paragraph |
+   | "not a platform operator" | The Console answered 401. It did not trust the sign-in token | The table after the next paragraph |
 
    A 403 names no setting, and the text is the same for each cause. If a person
    who is active in **Team**, **Staff** gets it, check these settings of the Console:
@@ -194,6 +197,24 @@ who gave the role the first time. If you did not expect that line, do this case.
      Microsoft directory, check `OPERATOR_ENTRA_TENANT_ID`.
    - `OPERATOR_ADMISSION_MODE`: only the mode `directory`, the default, reads
      the settings above.
+
+   A 401 names no setting too. The Console and the console app each hold a copy
+   of these settings, and the two copies must be equal:
+
+   | `OPERATOR_TOKEN_SOURCE` | Compare |
+   |---|---|
+   | `google` | `OPERATOR_TOKEN_SOURCE` and `OPERATOR_GOOGLE_CLIENT_ID` |
+   | `supabase`, or no value | `OPERATOR_TOKEN_SOURCE`, `OPERATOR_SIGNIN_PROVIDER` and `OPERATOR_SUPABASE_URL` |
+
+   If they are equal, check these in this order:
+
+   - With `supabase`: `OPERATOR_SUPABASE_ANON_KEY` of the Console. It must be the
+     key of the project in `OPERATOR_SUPABASE_URL`.
+   - With `google`: the clock of the box. A clock that is some minutes off
+     refuses each token.
+   - The network of the box to Google or Supabase. With `supabase`, the Console
+     writes the log line `operator.signin_unreachable`. With `google`, it writes
+     only `operator.signin_refused`, and that line does not name the cause.
 
 2. Unset `OPERATOR_IDENTITY_ENABLED` where §3 step 1 says. Then release, or
    restart `acb-operator-console`.
@@ -271,8 +292,22 @@ the date and the task here. Until then, done-when 13 of the spec is open.
 limit is one for the whole box, not one for each person. The Console listens on
 127.0.0.1 only, so each call has the same address.
 
+**A wrong staff secret** has the same limit in the console app: the sixth in a
+minute answers 429. The app has no database, so it writes a log line only. Read
+the log of `acb-operator-console`:
+
+- `operator.staff_secret_refused`: one for each wrong secret.
+- `operator.staff_secret_limited`: one for each wrong secret over the limit.
+- `operator.staff_cookie_refused count=<n>`: wrong secrets in the cookie. It
+  comes for the 1st, the 10th, the 100th and so on in a minute. A small number is
+  an old cookie after a change of the secret. A large number is a guess.
+
+A correct staff secret always passes. So the limit is an alarm and not a wall,
+and the secret must be long and random.
+
 A key of another class, such as `cc_live_` or `cc_depl_`, does not count. It
-answers 401. So a box with a wrong setting does not raise this alarm.
+answers 401. So a box with a wrong setting does not raise this alarm. If the
+shared key itself starts that way, a wrong key with the same start counts.
 
 **A correct key always passes.** The Console compares the key before it looks at
 the limit. So a person who guesses cannot stop you.

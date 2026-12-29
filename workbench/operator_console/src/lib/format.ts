@@ -17,6 +17,8 @@ export type SeatRow = {
 };
 
 export type OrgRow = {
+  /** Absent from a Console before the "Changed by" stamp. */
+  id?: string;
   slug: string;
   name: string;
   status: string;
@@ -24,6 +26,9 @@ export type OrgRow = {
   provider: string | null;
   trial_ends_at: string | null;
   current_period_end: string | null;
+  /** The money and usage pages count from here (OPC-8). Null or absent: from
+   *  the beginning. */
+  counts_from?: string | null;
   export_until: string | null;
   credit_balance: string;
   mrr_paise: number;
@@ -39,7 +44,11 @@ export type OrgRow = {
   seats: SeatRow[];
 };
 
-export type OrgList = { organizations: OrgRow[] };
+export type OrgList = {
+  organizations: OrgRow[];
+  /** This Console serves the clean start (OPC-8). */
+  clean_start?: boolean;
+};
 /**
  * One member of a customer's organization, from `GET /billing/summary`
  * (D49 · `launch_surface.md` §7 / LS-9).
@@ -342,6 +351,7 @@ export function subscriptionWords(status: string | null): string {
       return "No plan";
     case "active":
       return "Paid";
+    case "trial":
     case "trialing":
       return "Trial";
     case "past_due":
