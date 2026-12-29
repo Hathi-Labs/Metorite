@@ -22,7 +22,9 @@
 
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
-**FILES-5a is built on branch `wa-files-5` (2026-12-28, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`. FILES-5b is not built.
+**FILES-5a is merged (2026-12-29, PR 5284, `f71d016024`, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`.
+
+**FILES-5b is audited (2026-12-28, GO-NARROWED, task 6804)**: a voice note to Mira becomes text (§20.3). It is not built.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -652,9 +654,10 @@ before the first part of its reply goes out, and nothing runs it again.
 ### 5.7 Voice notes
 
 Meta sends an audio message as a media id. Download it with the bot's token,
-transcribe it through `acb_stt`, and treat the text as the member's message.
+transcribe it through `transcribe_on_console` (§20.3), and treat the text as the
+member's message.
 Echo the transcript in the reply ("Heard: …") so the member can catch a wrong
-transcription. Delete the audio file after transcription.
+transcription. No audio stays.
 
 ### 5.8 Messages that Metorite starts
 
@@ -3665,6 +3668,113 @@ It comes after FILES-5a and uses its column and its fetch. §5.7 holds: the note
 5. The words of a voice note never confirm an act, because a wrong word could. A Confirm needs a tap or a typed word.
 6. A note with no words, an org with no credits and a failed fetch each get one plain line.
 7. No table, no file and no log holds the audio.
+
+**Three rules of this section are defaults of the audit.** The owner did not decide them, and can change each one:
+
+- The line "Heard:" shows 1,000 characters at most.
+- An audio file that is no voice note gets a plain line.
+- The org pays to read a forwarded voice note, under the guard of a forwarded text.
+
+**The marker of a voice note** is `audio.voice` with the JSON value `true` in the message of Meta. The parser gives it the kind `voice` (`webhook.py`). An audio file has no such value, and it keeps a plain line.
+
+**How the build does it** (audit of 2026-12-28, GO-NARROWED). The short names are those of §20.2. `voice` is a new file, `routes/whatsapp_channel/voice.py`. It holds the steps, the lines and the states of a note.
+
+| Part | The rule |
+|---|---|
+| Before the 200 | The bot takes a message of the kind `voice` from an org with the flag. The turn holds "Voice note". The row gets `media` with the media id, the hash, the type and the kind `voice`. It holds no name and no caption |
+| Other sound | A video, and an audio file that is no voice note, get a new line in an org with the flag: "I cannot open a video or an audio file yet. Send a voice note, a photo or a document, or type your question." The line of §5.4 is false there. At most one a minute for each phone |
+| Order in `_answer` | Stored reply, shared check, settle, CRM ask, the state of the note, turn, count, fetch, decode, claim, the paid call, the write of the words. Then the model. `voice` shows "typing…" before the fetch |
+| A pending act | A voice note voids it, as each media turn does. `acts.settle` gets `typed=False`, before the words exist. So "Confirm", "Cancel" and "YES 7K3Q" in speech reach no check |
+| Other short answers | No quick view, no thanks reaction and no CRM pick. The model answers "today" and "2". Words that hold a link code (`link_code_attempt`) count as no words, so no live code reaches the thread or the model |
+| The fetch | `_fetch_tries` of `files`, with the cap of 16 MB and the lines of a note. The size of Meta ends it before a byte comes. The hash must match |
+| The decode | `voice_note.to_wav`, in a thread. It takes Ogg Opus only, 16 MB and 600 s at most. A note of 10 minutes gives a WAV of 18.3 MB. `NoteUnavailable` raises, and the row waits |
+| Turns and memory | A semaphore lets two notes at a time come in, over all members. The note takes it first, and it holds it to the end of the paid call. Then it takes `_ONE_FILE` for the fetch and the decode only. The two waits share one limit of 120 s, and then `FileBusy`. The gateway drops the Ogg bytes after the decode and the WAV after the call |
+| The state | `media.heard`: absent, `working` or `done`. The claim sets `working`, takes the media id and the hash away, and sets `updated_at`. It works only on a `running` row that has a chat and no `heard`. No row back means that nothing is paid |
+| One note, one charge | A try that finds `done` reads the words from the turn and pays nothing. A try that finds `working` never calls again, because nobody can know if the Console billed the call. It sends the line "not read" and ends `failed` |
+| The time | Three parts, and each one sets `updated_at` at its start. The wait, the fetch and the decode take 120 + 90 + 45 = 255 s. The paid call takes 180 s. The model takes 240 s. Each one is under the stale time of 300 s. In this process `_LIVE_ROWS` also keeps the sweep away |
+| The paid call | One shared function, `gateway/voice_words.py`, from `_transcribe` of `team_chats/voice.py`. Both callers use it. It gives `done`, `empty`, `no_credits`, `no_model` or `failed`, and the words. A group reads `no_model` as `failed`, as today. There is no retry |
+| Who pays | The organization of the link row. The member of the link row goes out as proven, in `job_member_scope`. The name of the call is `whatsapp.voice`. The language is the member's own `voice_language`, through the function of `chat_transcribe.py`, made public |
+| Credits | No check before the call. The door of the Console refuses with a 402 before it calls a speech service, so an org with no credits pays nothing. `router_is_wired` is asked before the fetch |
+| The cap | 30 notes in one hour for each member. The counter is the one of `chat_transcribe.py` (`_take_a_slot`), split into a function with its own key and no HTTP error. The mic and WhatsApp count apart. It counts each try, after the turn and before the fetch. With no answer from Redis, it raises, and the row waits |
+| The words | A new helper in `chat.py` replaces the text of the member's turn. It adds the custom event `voice`. It never inserts a row. It runs in the session of the caller, so the words and `heard: done` are one transaction. A fault of it gets one more try |
+| An open tab | A page holds "Voice note" and saves it back. So `_MESSAGE_UPSERT_SQL` keeps the stored text and the event of a turn with the event `voice`, as it keeps `forwarded` today. No code decides about money or about a right from this event. Only `media` does |
+| The web page | `voiceTurnOf` in a new `lib/voiceTurn.ts` reads the event. The bubble shows "Voice note" in small text above the words. `growRow` takes the server's text for such a turn, also when it is shorter |
+| The model | The words are the message, for this turn and for the history. A new `VOICE_RULE` says that a machine wrote the words, so a name or a number can be wrong. It says to ask before a change that rests on one, and never to write "Heard:" |
+| Member's words | `member_typed("", sent=words)`. So a spoken word grounds no profile write, and such a write asks first. `_memory_preread` gets the words |
+| "Heard:" | `_deliver` puts `Heard: "<words>"` and an empty line before the answer, so each resend has it too. The reply in the thread has no such line, because the turn above it holds the words. The line shows 1,000 characters at most, then "…". A plain line has no "Heard:" |
+| A forward | A forwarded note runs as a forwarded text does. With the guard on, its words are in the frame, and the run holds no write. `mark_untrusted_answer` marks the chat before the claim, because another person spoke. A mark that fails raises, so nothing is paid. The member's own note marks nothing. A forward binds no word as sent |
+| Chat deleted or shared | Read it again before the claim and after the call. Then nothing is written, and the words go. A deleted chat ends the row with no line. The charge stands |
+| The model is away | The hold of §16 applies. The next try finds `done` |
+| The flag goes off | The line of §5.4, with no fetch |
+| Privacy | `media` never holds a word, because §5.4 keeps text out of that table. The words live in the turn only, so the delete of the chat, the purge of the member and the staging copy treat them as a typed text. The gateway writes no audio to a disk. The door of the Console can hold the WAV in a temporary file with no name for the time of the request, as for each clip. The speech service of the org gets the audio |
+| Logs | Codes, seconds and sizes. No word, no media id and no phone |
+| Migration | None. `media` is JSONB, and its CHECK asks only for an object |
+
+**The lines:**
+
+| Case | The answer |
+|---|---|
+| Over 10 minutes or 16 MB | "That voice note is too long for me. I can take 10 minutes." |
+| The fetch failed | "I could not get that voice note from WhatsApp. Please send it again." |
+| A bad file, a failed call, or `working` on a retry | "I could not turn that voice note into text. Please send it again, or type your question." |
+| No words | "I heard no words in that voice note. Please send it again, or type your question." |
+| No credits | `OUT_OF_CREDITS` |
+| No speech service or no model | "I cannot listen to voice notes yet. Type your question here." |
+| Over the cap | "You sent 30 voice notes in the last hour, and that is the limit. Type your question here." At most one a minute for each phone |
+
+Each other line always goes out, because a voice note is a question.
+
+**Known limits.** A restart during the paid call loses that note, and the member sends it again. Nobody has checked if a forwarded note keeps `voice`. When it does not, the note gets the line of an audio file. Three stores that hang stop all files and notes until a restart.
+
+**The repair of FILES-5a.** A late store keeps its bytes after its run let go of the lock, and nothing counts such stores today.
+
+1. After the lock and before the fetch, `len(_KEEPS) >= 3` raises `FileBusy`. The lock goes free. The log line holds a code only. A message with a late store of its own still waits for that store.
+2. So the gateway holds the bytes of three files at most: one that comes in, and the late ones.
+3. Correct the texts that say "one file at a time is in memory". In `files.py` they are the module text, `_ONE_FILE` and `bring`. In §20.2 they are point 4 of "After the 200" and the row "The turn".
+
+**Files:**
+
+- New: `voice`, `gateway/voice_words.py` and `lib/voiceTurn.ts`.
+- The channel: `files`, `inbound`, `bot_run` and `flags`.
+- The seams: `team_chats/voice.py`, `chat_transcribe.py` and `chat.py`.
+- The page: `lib/chatOrder.ts` and `MessageBubble.tsx`.
+- The flag: `flag_registry.py`, `env_guard.py`, `docs/flag_reload.md` and `work_plan.md` §6 D4.
+- The text: `gateway/AGENTS.md`, and §5.4, §5.7, §7, §9, §17.2 and §20.2 of this spec.
+- Two lists: `test_console_dependency_boundary.py` and `test_member_paths_send_proof.py`.
+
+**Done when** (each with a test):
+
+1. A voice note gives one run. Its message is the words, and the WhatsApp answer starts with "Heard:" and the words.
+2. The turn holds the words and the event `voice`. The next text sees the words in the history.
+3. The spoken words "Confirm", "Cancel", "YES 7K3Q" and "2" settle nothing, and the act that waits is void. "Today" opens no view.
+4. A redelivery, a failed send and an outage of the model each give one paid call and one answer. So does a crash after the words.
+5. A crash or a fault after the claim gives the line "not read" and no second paid call.
+6. A large note, a long note, a wrong hash, a bad file and a failed fetch each give their line. None gives a paid call.
+7. A 402 gives the credits line. A 503 with no model, a 500, a time-out and an answer with no words each give their line. No model runs.
+8. Note 31 of one hour gives the cap line, with no fetch. Another member and another org have their own count. With Redis away, no call goes out, and the row waits.
+9. The call names the member and the org of the link row, `whatsapp.voice` and the member's language.
+10. With the flag off, the line of §5.4 stays, no row holds `media` and nothing is fetched. An audio file and a video get their new line with the flag on.
+11. Another org reads neither the row nor the words (R8, as the app role).
+12. An open tab saves "Voice note" over the turn, and the words and the event stay (R8). The page shows the words when they are shorter than "Voice note".
+13. A forwarded note with the guard on runs in the frame, with no write. With the guard on or off, it marks the chat.
+14. A spoken word grounds no profile write. A typed text still does.
+15. A chat that a member deletes or shares during the call gets no words and no answer of the model.
+16. No log line, no table and no file of the gateway holds audio. Only the turn holds the words. The test reads its disk, `agent_blob` and each log line.
+17. Three members send a note at one time: two run and one waits. The WAV of a note is gone after its call.
+18. Each of the three time parts, added from its constants, is under `STALE_S`.
+19. With three late stores, the next file and the next note raise `FileBusy`. No byte comes, and the lock is free. When one store ends, a file comes in again.
+20. The notes of a group (`test_team_chats_voice_r8.py`) and the mic (`test_chat_transcribe.py`) behave as before.
+
+**Verify with.** The two new test files are `tests/unit/test_wac_voice.py` and `tests/unit/test_wac_voice_r8.py`.
+
+The two new test files are `tests/unit/test_wac_voice.py` and `tests/unit/test_wac_voice_r8.py`.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_wac_*.py tests/unit/test_wa_forward_path.py tests/unit/test_voice_note.py tests/unit/test_team_chats_voice_r8.py tests/unit/test_chat_transcribe.py tests/unit/test_console_dependency_boundary.py tests/unit/test_member_paths_send_proof.py tests/unit/test_chat_write_under_rls.py tests/unit/test_chat_upsert_no_shrink.py tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py -q -rs
+uv run ruff check apps/services/gateway/gateway/routes/whatsapp_channel apps/services/gateway/gateway/voice_words.py apps/services/gateway/gateway/routes/team_chats/voice.py
+(cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/voiceTurn.test.ts src/lib/chatOrder.test.ts)
+```
 
 ### 20.4 Single owner
 
