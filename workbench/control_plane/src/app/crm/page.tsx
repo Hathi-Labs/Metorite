@@ -81,6 +81,8 @@ import StageTime from "./components/StageTime";
 import FunnelScreen from "./components/FunnelScreen";
 import ExploreScreen from "./components/ExploreScreen";
 import ProductsScreen from "./components/ProductsScreen";
+import { SalesStretch } from "../company-map/components/CompanyMap";
+import { STRETCH_START } from "../company-map/lib/stretchUrl";
 import { productsTabGone } from "./lib/prices";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
@@ -114,7 +116,7 @@ import ModuleHelpLine from "./components/ModuleHelpLine";
 import InfoTip from "@/components/ui/InfoTip";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
-import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
+import { useCoreStates, useModules, useOverlays, useSalesMapRead, useSourceLabels } from "./lib/useCrmMode";
 import { SlotSuggestionArea, useSuggestions } from "./components/Suggestions";
 import OpenQuestionsCard, { useQuestions } from "./components/OpenQuestions";
 import BusinessRulesCard, { useRules } from "./components/BusinessRules";
@@ -428,6 +430,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   useEffect(() => {
     if (productsGone) replaceView(viewHref(parseView("")));
   }, [productsGone]);
+  // MAP-10 (task 7112): the Sales stretch of the Company map. With the flag off the tab goes, as above.
+  const salesMapRead = useSalesMapRead(ctx.mode !== "mirror");
+  const salesMapGone = view.tab === "sales-map" && salesMapRead.settled && !salesMapRead.on;
+  useEffect(() => {
+    if (salesMapGone) replaceView(viewHref(parseView("")));
+  }, [salesMapGone]);
   const [formsReload, setFormsReload] = useState(0);
   // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
   const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
@@ -1281,6 +1289,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             ? "Lead capture forms for your website"
             : view.tab === "products"
             ? "The prices of your products"
+            : view.tab === "sales-map"
+            ? "From an enquiry to an order won · last 12 months"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -1376,6 +1386,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           states={coreStates}
           forms={formsRow}
           products={productsRow}
+              salesMap={salesMapRead.on}
           home={homeEntry}
         />
       </nav>
@@ -1441,7 +1452,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   ) :
     !showHome &&
     view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" &&
-    view.tab !== "products" ? (
+    view.tab !== "products" && view.tab !== "sales-map" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -1565,6 +1576,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               states={coreStates}
               forms={formsRow}
               products={productsRow}
+              salesMap={salesMapRead.on}
               home={homeEntry}
             />
           </nav>
@@ -1864,6 +1876,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "products" && productsRow ? (
             // CRX 10f-1 (task 6199): its own loads and writes, through `lib/prices.ts`.
             <ProductsScreen />
+          ) : view.tab === "sales-map" && salesMapRead.on ? (
+            // MAP-10 (task 7112): the same read and the same drawing as the Company map.
+            <SalesStretch view={view.stretch ?? STRETCH_START} onView={(stretch) => replaceView(viewHref({ ...view, stretch }))} />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection

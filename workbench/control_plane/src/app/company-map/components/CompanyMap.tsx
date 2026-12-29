@@ -5,8 +5,10 @@
  * stretch, from an enquiry to an order won, with the leaks below each stage.
  *
  * Interaction: a member opens the map, sees the money flow from Enquiries to
- * Orders won, and reads "Where to look first" beside it. A press on a stage or
- * a leak (on the canvas, or on its button below it) opens that stage's panel.
+ * Orders won, and reads "Where to look first" beside it. A press on a leak (on
+ * the canvas, or on its button below it) opens its panel. A press on a stage
+ * opens the CRM view "Sales map" at that stage, with the same split and owner
+ * filter (MAP-10). There the stage opens in the panel.
  * A row's act opens the records behind the leak, and "Ask Mira about this"
  * puts the leak in the chat. The canvas has no act of its own. On a phone the
  * stages are a list, and "Where to look first" follows it with the same acts.
@@ -16,7 +18,7 @@
  */
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -58,51 +60,68 @@ import {
   type PanelRow,
   type RecordsState,
   type RecordsView,
-  type Split,
 } from "../lib/companyMap";
+import { parseStretch, salesMapHref, writeStretch, type StretchView } from "../lib/stretchUrl";
 
 /** 12 px at each width (UX_RUBRIC.md U15), as the CRM's flow chart. */
 const CHART_SCALE = 0.5;
 
-function readPick(params: URLSearchParams): MapPick | null {
-  const stage = params.get("stage");
-  if (stage === "enquiries" || stage === "quotes" || stage === "won") return { kind: "stage", key: stage };
-  const leak = params.get("leak");
-  return leak ? { kind: "leak", key: leak } : null;
-}
-
+/** The Company map: the Sales stretch today. A stage opens it in the CRM (D283, point 5). */
 export default function CompanyMap() {
   const params = useSearchParams();
   const router = useRouter();
   const path = usePathname();
   const { isMobile } = useViewMode();
-  const system = useNumberSystem();
-  const split: Split = (SPLITS.find((s) => s.value === params.get("split"))?.value ?? "segment");
-  const mine = params.get("mine") === "1";
-  const pick = readPick(new URLSearchParams(params.toString()));
 
   // The URL follows what is open (M13): the split, the scope and the pick.
-  const go = (change: Record<string, string | null>) => {
+  const go = (view: StretchView) => {
+    if (view.pick?.kind === "stage") return router.push(salesMapHref(view));
     const next = new URLSearchParams(params.toString());
-    for (const [k, v] of Object.entries(change)) {
-      if (v === null) next.delete(k);
-      else next.set(k, v);
-    }
+    writeStretch(next, view);
     const q = next.toString();
     router.replace(q ? `${path}?${q}` : path, { scroll: false });
   };
 
-  const key = mapKey(split, mine);
-  const read = useCachedResource<MapRead>(key, () => getCompanyMap(split, mine));
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-company-map="">
+      <SalesStretch
+        view={parseStretch(new URLSearchParams(params.toString()))}
+        onView={go}
+        stagesLeave
+        head={(report) => (
+          <AppTopBar
+            title="Company map"
+            subtitle={report ? `Sales · last 12 months · ${report.scope === "owner" ? "the enquiries you own" : "every enquiry"}` : "Sales · last 12 months"}
+            compact={isMobile}
+          />
+        )}
+      />
+    </div>
+  );
+}
+
+/**
+ * The Sales stretch: the ONE read and the ONE drawing (MAP-10, D283). The
+ * Company map and the "Sales map" of the CRM both use it. Never copy it
+ * (fence: `companyMap.test.ts`). The page owns the address and the top bar.
+ */
+export function SalesStretch({ view, onView, head, stagesLeave = false }: {
+  view: StretchView;
+  onView: (view: StretchView) => void;
+  /** The top bar of the page, when the stretch is a page of its own. */
+  head?: (report: CompanyMapReport | null) => ReactNode;
+  /** True when a press on a stage opens another page, so no stage opens in place. */
+  stagesLeave?: boolean;
+}) {
+  const { isMobile } = useViewMode();
+  const system = useNumberSystem();
+  const { split, mine, pick } = view;
+  const read = useCachedResource<MapRead>(mapKey(split, mine), () => getCompanyMap(split, mine));
   const report = read.data?.on ? read.data.report : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-company-map="">
-      <AppTopBar
-        title="Company map"
-        subtitle={report ? `Sales · last 12 months · ${report.scope === "owner" ? "the enquiries you own" : "every enquiry"}` : "Sales · last 12 months"}
-        compact={isMobile}
-      />
+    <>
+      {head?.(report)}
       {read.data && !read.data.on ? null : (
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         <SelectButton
@@ -112,14 +131,14 @@ export default function CompanyMap() {
           defaultValue="segment"
           widthClass="w-[11rem]"
           options={SPLITS.map((s) => ({ value: s.value, label: s.label }))}
-          onChange={(v) => go({ split: v === "segment" ? null : v })}
+          onChange={(v) => onView({ ...view, split: SPLITS.find((s) => s.value === v)?.value ?? "segment" })}
         />
         <Button
           variant="secondary"
           size="sm"
           selected={mine}
           aria-pressed={mine}
-          onClick={() => go({ mine: mine ? null : "1" })}
+          onClick={() => onView({ ...view, mine: !mine })}
         >
           Only mine
         </Button>
@@ -133,21 +152,23 @@ export default function CompanyMap() {
         phone={isMobile}
         system={system}
         mine={mine}
-        onPick={(p) => go(p === null ? { stage: null, leak: null } : p.kind === "stage" ? { stage: p.key, leak: null } : { leak: p.key, stage: null })}
+        stagesLeave={stagesLeave}
+        onPick={(p) => onView({ ...view, pick: p })}
       />
-    </div>
+    </>
   );
 }
 
 // ── The body: the off states, the canvas and the panel ─────────────────────
 
-function Body({ read, report, pick, phone, system, mine, onPick }: {
+function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: {
   read: CachedResource<MapRead>;
   report: CompanyMapReport | null;
   pick: MapPick | null;
   phone: boolean;
   system: "indian" | "international" | undefined;
   mine: boolean;
+  stagesLeave: boolean;
   onPick: (pick: MapPick | null) => void;
 }) {
   if (read.loading && !read.data) {
@@ -189,7 +210,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
     return (
       <div className="min-h-0 flex-1 overflow-y-auto">
         {strip}
-        <PhoneList report={report} system={system} pick={pick} onPick={onPick} mine={mine} />
+        <PhoneList report={report} system={system} pick={pick} onPick={onPick} mine={mine} stagesLeave={stagesLeave} />
       </div>
     );
   }
@@ -198,7 +219,7 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
       {strip}
       <div className="flex min-h-0 flex-1">
         <section className="min-w-0 flex-1 overflow-y-auto p-4" aria-label="The flow of the sales stretch">
-          <Canvas report={report} pick={pick} system={system} onPick={onPick} />
+          <Canvas report={report} pick={pick} system={system} stagesLeave={stagesLeave} onPick={onPick} />
           <Notes report={report} />
         </section>
         <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-card p-4" aria-label="Where to look first">
@@ -211,8 +232,8 @@ function Body({ read, report, pick, phone, system, mine, onPick }: {
 
 // ── The canvas ─────────────────────────────────────────────────────────────
 
-function Canvas({ report, pick, system, onPick }: {
-  report: CompanyMapReport; pick: MapPick | null; system?: "indian" | "international"; onPick: (p: MapPick | null) => void;
+function Canvas({ report, pick, system, stagesLeave, onPick }: {
+  report: CompanyMapReport; pick: MapPick | null; system?: "indian" | "international"; stagesLeave: boolean; onPick: (p: MapPick | null) => void;
 }) {
   const spec = useMemo(() => mapSpec(report, pick, system), [report, pick, system]);
   const leaks = allLeaks(report).filter((l) => l.records > 0);
@@ -230,7 +251,9 @@ function Canvas({ report, pick, system, onPick }: {
         <span className="text-xs text-muted-foreground">Open:</span>
         {report.stages.map((s) => (
           <Button key={s.key} variant="secondary" size="sm" selected={pick?.kind === "stage" && pick.key === s.key}
-            aria-pressed={pick?.kind === "stage" && pick.key === s.key} onClick={() => onPick({ kind: "stage", key: s.key })}>
+            aria-pressed={stagesLeave ? undefined : pick?.kind === "stage" && pick.key === s.key}
+            icon={stagesLeave ? "ArrowUpRight" : undefined} title={stagesLeave ? `Open ${s.label} in the CRM` : undefined}
+            onClick={() => onPick({ kind: "stage", key: s.key })}>
             {s.label}
           </Button>
         ))}
@@ -504,9 +527,9 @@ function StagePanel({ report, stage, system, onClose, closeLabel = "Where to loo
 
 // ── The phone: the stages as a list ────────────────────────────────────────
 
-export function PhoneList({ report, system, pick, onPick, mine }: {
+export function PhoneList({ report, system, pick, onPick, mine, stagesLeave = false }: {
   report: CompanyMapReport; system?: "indian" | "international"; pick: MapPick | null;
-  onPick: (p: MapPick | null) => void; mine: boolean;
+  onPick: (p: MapPick | null) => void; mine: boolean; stagesLeave?: boolean;
 }) {
   const stages = phoneStages(report, system);
   return (
@@ -523,7 +546,7 @@ export function PhoneList({ report, system, pick, onPick, mine }: {
                 </div>
               ) : (
                 <button type="button" className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  aria-expanded={open} onClick={() => onPick(open ? null : { kind: "stage", key: s.key as "enquiries" | "quotes" | "won" })}>
+                  aria-expanded={stagesLeave ? undefined : open} onClick={() => onPick(open ? null : { kind: "stage", key: s.key as "enquiries" | "quotes" | "won" })}>
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="text-sm font-semibold text-foreground">{s.label}</span>
                     <span className="text-sm font-semibold tabular-nums text-foreground">{s.figure}</span>

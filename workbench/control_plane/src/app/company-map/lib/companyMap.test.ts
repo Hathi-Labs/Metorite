@@ -9,8 +9,13 @@
  *   • on a phone the stages are a list;
  *   • the canvas spec draws through the one chart renderer;
  *   • the fixture is a state that the route can give: each stage adds up;
- *   • a new leak, scope or split opens a new list of records.
+ *   • a new leak, scope or split opens a new list of records;
+ *   • one read and one drawing of the Sales stretch, in two places (MAP-10, D283).
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import { pickedIndex } from "@/components/LiveChart";
@@ -40,6 +45,8 @@ import {
   type CompanyMapReport,
 } from "./companyMap";
 import { FIXTURE } from "./fixture";
+import { parseStretch, salesMapHref, STRETCH_START, writeStretch } from "./stretchUrl";
+import { parseView, selectTab, serializeView } from "../../crm/lib/urlState";
 
 const copy = (): CompanyMapReport => structuredClone(FIXTURE);
 
@@ -344,5 +351,50 @@ describe("the words", () => {
     // The product name comes from the brand seam, never a literal word.
     expect(mapError(409)).toContain(`a CRM that ${productName()} runs`);
     expect(mapError(500)).toBe("The map did not load. Try again.");
+  });
+});
+
+describe("one section, two places (MAP-10, D283)", () => {
+  const SRC = fileURLToPath(new URL("../../../", import.meta.url));
+  const files = (readdirSync(SRC, { recursive: true }) as string[])
+    .map((f) => f.replace(/\\/g, "/"))
+    .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+  const holding = (re: RegExp) => files.filter((f) => re.test(readFileSync(join(SRC, f), "utf8"))).sort();
+
+  it("one file reads the stretch, and one file calls that read", () => {
+    expect(holding(/["'`](\/api\/crm)?\/reports\/company-map\b/)).toEqual(["app/company-map/lib/api.ts"]);
+    expect(holding(/\bgetCompanyMap\(/)).toEqual(["app/company-map/components/CompanyMap.tsx", "app/company-map/lib/api.ts"]);
+  });
+  it("one file draws the stretch, and both places use its component", () => {
+    expect(holding(/\bmapSpec\(/)).toEqual(["app/company-map/components/CompanyMap.tsx", "app/company-map/lib/companyMap.ts"]);
+    expect(holding(/<SalesStretch\b/)).toEqual(["app/company-map/components/CompanyMap.tsx", "app/crm/page.tsx"]);
+  });
+  it("a stage of the map opens the CRM with the same split and owner filter", () => {
+    const split = "channel" as const;
+    const href = salesMapHref({ split, mine: true, pick: { kind: "stage", key: "quotes" } });
+    const view = parseView(new URLSearchParams(href.split("?")[1]));
+    expect(view.tab).toBe("sales-map");
+    expect(view.stretch).toEqual({ split, mine: true, pick: { kind: "stage", key: "quotes" } });
+    expect(`/crm?${serializeView(view)}`).toBe(href);
+    const map = readFileSync(join(SRC, "app/company-map/components/CompanyMap.tsx"), "utf8");
+    expect(map).toContain('if (view.pick?.kind === "stage") return router.push(salesMapHref(view));');
+  });
+  it("the address holds no default, keeps other parameters and drops a wrong value", () => {
+    const params = new URLSearchParams("tab=sales-map&split=rubbish&stage=nope&x=1");
+    expect(parseStretch(params)).toEqual(STRETCH_START);
+    writeStretch(params, STRETCH_START);
+    expect(params.toString()).toBe("tab=sales-map&x=1");
+  });
+  it("another tab drops what the map showed", () => {
+    const view = parseView(new URLSearchParams("tab=sales-map&mine=1"));
+    expect(serializeView(selectTab(view, "leads"))).not.toContain("mine");
+    expect(serializeView(selectTab(view, "leads"))).toBe("tab=leads");
+  });
+  it("the tab and its row show only while the gateway gives the map", () => {
+    const page = readFileSync(join(SRC, "app/crm/page.tsx"), "utf8");
+    expect(page).toContain('view.tab === "sales-map" && salesMapRead.on ? (');
+    expect(page.match(/salesMap=\{salesMapRead\.on\}/g)).toHaveLength(2);
+    expect(page).toContain('useSalesMapRead(ctx.mode !== "mirror")');
+    expect(page).toContain('const salesMapGone = view.tab === "sales-map" && salesMapRead.settled && !salesMapRead.on;');
   });
 });
