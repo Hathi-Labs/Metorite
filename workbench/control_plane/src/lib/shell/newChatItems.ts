@@ -4,7 +4,9 @@
  *
  * It reads My Day's one feed (`feed.ts`) and keeps no store of its own. A row
  * is a card of the "Needs you" group. A chat question opens its chat, at the
- * question. Each other item opens its source, until NDG-4.
+ * question. Each other item opens its source, until NDG-4. In this list a chat
+ * question comes before each other card, because a run waits on it. My Day
+ * keeps its own order.
  *
  * Fence: `newChatItems.test.tsx`.
  */
@@ -45,9 +47,11 @@ export function newChatItemsWanted(chat: {
   return chat.flagOn && chat.isOrchestrator && !chat.isRoom && !chat.loadingHistory && chat.messageCount === 0;
 }
 
+const isQuestion = (card: Pick<FeedCard, "kind">): boolean => card.kind === "agent_asks";
+
 /** The chat of a chat question, read from the card's own link. */
 function chatOf(card: FeedCard, href: string): string | null {
-  if (card.kind !== "agent_asks" || !href) return null;
+  if (!isQuestion(card) || !href) return null;
   return new URL(href, "http://app.invalid").searchParams.get("fill.session");
 }
 
@@ -74,5 +78,7 @@ export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId">, one
 export function newChatItems(answer: Pick<FeedAnswer, "cards"> | undefined): NewChatItems | null {
   const open = answer?.cards.filter((c) => c.group === "needs_you") ?? [];
   if (open.length === 0) return null;
-  return { count: open.length, rows: open.slice(0, NEW_CHAT_ITEMS_SHOWN).map(itemOf) };
+  // A stable split: inside each part, the order of the feed stays.
+  const ordered = [...open.filter(isQuestion), ...open.filter((c) => !isQuestion(c))];
+  return { count: open.length, rows: ordered.slice(0, NEW_CHAT_ITEMS_SHOWN).map(itemOf) };
 }

@@ -13,6 +13,7 @@ import { readFeedAnswer } from "./feed";
 import NewChatItemsList from "./NewChatItemsList";
 import { newChatItems, newChatItemsWanted, newChatRowAct } from "./newChatItems";
 import { newChatItemsOn } from "./shellPrefs";
+import { offerState } from "@/components/profile/InterviewOffer";
 
 const card = (id: string, over: Record<string, unknown> = {}) => ({
   signal_id: `tasks:${id}`,
@@ -52,6 +53,45 @@ describe("rule 1: the count and at most 3 rows of Needs you", () => {
     expect(html.match(/<li/g)).toHaveLength(3);
     expect(html).not.toContain("Task 4");
     expect(html).not.toContain("Task now");
+  });
+});
+
+describe("the order of the list", () => {
+  it("a chat question at position 24 is row 1, and the count does not change", () => {
+    const tasks = Array.from({ length: 23 }, (_, i) => card(String(i + 1)));
+    const items = newChatItems(answer(...tasks, question))!;
+    expect(items.count).toBe(24);
+    expect(items.rows.map((r) => r.signalId)).toEqual(["chat:t-9", "tasks:1", "tasks:2"]);
+  });
+
+  it("keeps the order of the feed inside each part", () => {
+    const second = card("q2", { ...question, signal_id: "chat:t-2" });
+    const items = newChatItems(answer(card("1"), question, card("2"), second))!;
+    expect(items.rows.map((r) => r.signalId)).toEqual(["chat:t-9", "chat:t-2", "tasks:1"]);
+  });
+});
+
+describe("the offer, the list and the pills", () => {
+  const read = (data: unknown, error: string | null = null) => ({ data: data as never, error });
+  const ask = { hidden: false, profileOn: "on" as const, messageCount: 0, isOrchestrator: true, isRoom: false };
+  const chat = () => readFileSync(path.join(__dirname, "../../components/AgentChat.tsx"), "utf8");
+
+  it("the offer draws, so the list waits", () => {
+    expect(offerState({ ...ask, read: read({ learning: true }) })).toBe("shows");
+    expect(chat()).toContain('interviewOffer.state === "none"');
+  });
+
+  it("the list waits while a read is out, and draws once the offer is answered", () => {
+    expect(offerState({ ...ask, profileOn: "pending", read: read(undefined) })).toBe("pending");
+    expect(offerState({ ...ask, read: read(undefined) })).toBe("pending");
+    expect(offerState({ ...ask, hidden: true, read: read({ learning: true }) })).toBe("none");
+    expect(offerState({ ...ask, read: read({ learning: true, interview: { started_at: "x" } }) })).toBe("none");
+    expect(offerState({ ...ask, profileOn: "off", read: read(undefined) })).toBe("none");
+    expect(offerState({ ...ask, read: read(undefined, "down") })).toBe("none");
+  });
+
+  it("the pills draw only with no list", () => {
+    expect(chat()).toMatch(/\{!openItems && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
   });
 });
 

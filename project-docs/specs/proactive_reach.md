@@ -1061,6 +1061,12 @@ chat are two doors to it. One store holds the state: the My Day feed and
   the day's brief, so it draws none. The rows are the cards of the group
   `needs_you`, so a card of "Now" is not in the list. A chat question carries
   the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
+- **The order (2026-12-29).** In this list, a chat question comes before each
+  other card. Inside each part, the order of the feed stays. My Day and
+  `feed_rank` do not change.
+- **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
+  offer draws, the list does not draw. While the list draws, the "Try asking"
+  pills do not draw, because they repeat its items.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
