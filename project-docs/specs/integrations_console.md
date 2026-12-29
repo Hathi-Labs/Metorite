@@ -50,6 +50,8 @@
 > 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
 > shapes: a Tally tile in Browse, and an On-prem rail entry. Ishaan kept both on 2026-12-14 (§3.8.17).
 > 📋 **CONN-11 is SPECIFIED** (2026-12-17, task 6371). The download answers 404 on both products. §3.8.16.10 holds the six slices.
+> 🔨 **CONN-11g is BUILT** (2026-12-29, task 6758), not released: the connector names the server of its
+> pairing code, and the version 0.1.1 has one source.
 > 🔨 **CONN-11d and CONN-11e are BUILT** (2026-12-17, tasks 6375 and 6376), in files only. The Aroh edge
 > template turns agent access on and opens the door for every org. The deploy starts the edge after the
 > gateway and stops on an edge failure. It places the installer, and it skips an unpublished pin. The
@@ -2211,6 +2213,7 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 | CONN-11d | 6375 | HIGH | PRODUCTION ACT (deploy, secrets) | The Aroh edge starts with the deploy and its template holds the keys of the door. A fence test reads the template | Answers of Ishaan |
 | CONN-11e | 6376 | STANDARD | PRODUCTION ACT (deploy) | The Aroh box places the file. `curl -sI` on `mcp.aroh.si` answers 200 | CONN-11b, CONN-11d |
 | CONN-11f | 6377 | STANDARD | AGENT-SAFE (owner preview) | The door serves the pkg on `/connectors/download/installer-macos`. The button "Download for macOS" shows. A second flag, `LINK_DOWNLOAD_MACOS_ON`, gates the door route and the button, so the button never shows before the pkg is placed. **BUILT 2026-12-17, branch `conn11f-macos`, awaits owner preview** | CONN-11b |
+| CONN-11g | 6758 | STANDARD | AGENT-SAFE | The code screen names the host of `LINK_URL`, and warns when it is not the host of the brand. The diagnostics hold the host only. A version that a pin publishes with another SHA-256 is refused. **BUILT 2026-12-29, branch `conn-6758`, not released** | CONN-11b |
 
 **Fence (R7).** `tests/unit/test_connector_dist_brand.py`. It checks four things:
 - the pin file of each box names the brand of that box,
@@ -2225,6 +2228,16 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 - Deploy step 4c places the file in `/opt/aroh/shared/connector-dist`. An unpublished pin is a skip. Each other refusal stops the deploy.
 - The edge restarts right after the gateway, and its failure stops the deploy. The metadata key `aroh-edge-required=off` turns the stop off.
 - A person runs `infra.sh secrets` once, to make the secret `agent-edge-signing-key`. Until then, each pairing refuses.
+
+**CONN-11g as built (2026-12-29).** `tests/unit/test_tally_bridge_link_host.py` is the fence.
+- A code works only on the server that gave it. The code screen, the `pair` command and the diagnostics name that host.
+- The program holds no domain of ours (brief test 17). A host of a brand has the brand key as one label. A build also packs its exact host, and that host wins.
+- **Limit of the warning.** A build with no packed default checks the label only. So it does NOT warn for a host such as `aroh.attacker.com`. A release build from the installer workflow packs a default, and it warns there when the shown brand is the build brand. When the `BRAND` setting differs from the build brand, the program checks the label only. The person must read the host on the screen.
+- A long host wraps on the code card, so its end stays visible. A dot at the end of a host changes nothing.
+- The warning never blocks. A test box uses another host.
+- The version has one source, `tally_bridge/__init__.py`. It is now 0.1.1.
+- A pin names the published asset of one version. `dist-json` and `pin` refuse that version with another SHA-256. They compare one kind of file only. The pins hold the Windows `.exe`, so a macOS `.pkg` of that version still builds.
+- The pins stay at 0.1.0. A later publish run makes the 0.1.1 asset and the new pin.
 
 **Owner steps that stay with a person.**
 - The code-signing certificate and the Apple identity (LNK-Q3). Until then the installer has no signature. Windows shows "Unknown publisher" and macOS asks for Open Anyway.

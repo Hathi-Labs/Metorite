@@ -458,6 +458,9 @@
       paintTally(s);
       if (!keepTicks) { paintCompanies(s); }
       text("link-code", s.link.code || "");
+      text("link-host", s.link.host || "");
+      $("link-host-line").hidden = !s.link.host;
+      $("link-host-warning").hidden = !s.link.other_host;
       text("link-company", s.link.company || "");
       checkConfirm();
       showMachine(s.machine);
