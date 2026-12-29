@@ -2988,6 +2988,27 @@ def usage_daily(
     ]
 
 
+def recent_burn_by_org(
+    conn: Connection, *, days: int, org_id: str | None = None
+) -> dict[str, Decimal]:
+    """Credits billed in the last *days*, by organization. For the low warning.
+
+    With *org_id* it reads that organization only. An organization with no use
+    in the window has no entry.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, SUM(billed_credits) AS burn "
+            "FROM usage_event "
+            "WHERE created_at >= now() - make_interval(days => :d) "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "GROUP BY organization_id"
+        ),
+        {"d": days, "o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.burn) for r in rows}
+
+
 def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 

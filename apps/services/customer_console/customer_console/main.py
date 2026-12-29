@@ -168,6 +168,7 @@ from customer_console.credits import (
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
+    NOTICE_BURN_DAYS,
     SANDBOX_RECORD_SLACK_S,
     SANDBOX_TASK,
     SANDBOX_TIER,
@@ -178,6 +179,7 @@ from customer_console.credits import (
     UnpricedModel,
     UsagePartitionError,
     balance_of,
+    credit_notice,
     decide_build_cap,
     decide_run_ceiling,
     decide_spend,
@@ -1309,6 +1311,8 @@ class OrgSummaryView(BaseModel):
     live_keys: int = 0
     export_until: str | None
     credit_balance: str
+    #: ``out``, ``low`` or None. None while the spend gate is off (task 7139).
+    credit_notice: str | None = None
     #: The usage pages count from here (migration 052). None: from the beginning.
     counts_from: str | None = None
     mrr_paise: int
@@ -1957,6 +1961,24 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 def _spend_gate_enabled() -> bool:
     return os.environ.get(_SPEND_GATE_ENV, "").strip().lower() in _TRUTHY
+
+
+#: Who a customer writes to for more credits, until they can pay by themselves.
+_CREDIT_CONTACT_ENV = "CUSTOMER_CONSOLE_CREDIT_CONTACT"
+
+
+def _credit_notice_fields(conn, org_id: str, balance: Decimal) -> dict[str, Any]:
+    """The warning on the customer's page (task 7139). Empty with the gate off.
+
+    With no limit nothing stops at zero, so a warning would not be true.
+    """
+    if not _spend_gate_enabled():
+        return {}
+    burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, org_id=org_id)
+    return {
+        "creditNotice": credit_notice(balance, burn.get(org_id, Decimal(0))),
+        "creditContact": os.environ.get(_CREDIT_CONTACT_ENV, "").strip() or None,
+    }
 
 
 def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
@@ -9029,6 +9051,8 @@ def list_organizations(_: Operator) -> OrgListView:
         # the seat-and-money shape several callers share, and widening it for
         # one page's question is how a shared read grows a tail nobody needs.
         live_keys = store.live_key_count_by_org(conn)
+        gate_on = _spend_gate_enabled()
+        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
@@ -9060,6 +9084,14 @@ def list_organizations(_: Operator) -> OrgListView:
                 current_period_end=_iso(r["current_period_end"]),
                 export_until=_iso(r["export_until"]),
                 credit_balance=str(r["credit_balance"]),
+                credit_notice=(
+                    credit_notice(
+                        Decimal(r["credit_balance"]),
+                        burn.get(str(r["id"]), Decimal(0)),
+                    )
+                    if gate_on
+                    else None
+                ),
                 counts_from=_iso(r["counts_from"]),
                 mrr_paise=payments.paise(mrr_inr) if active else 0,
                 # `.get`, because an organization with no key must read 0
@@ -16106,8 +16138,10 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
+        notice = _credit_notice_fields(conn, org_id, balance)
 
     return {
+        **notice,
         "credits": {
             # ⚠️ floats — the one outlier from the strings-for-money rule.
             # Exact for NUMERIC(14,4) magnitudes (≤14 significant digits

@@ -136,6 +136,7 @@ export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): N
   for (const f of attentionFlags(org, now)) {
     // The use of the customer says it with one more fact, below.
     if (f.kind === "owing" && use && isOwing(use)) continue;
+    if (f.kind === "credits" && use && isWalled(use) && Number(use.balance) <= 0) continue;
     out.push({ tone: f.tone, text: f.label });
   }
   if (use) {
