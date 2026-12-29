@@ -7608,7 +7608,7 @@ Asked and approved in chat on 2026-12-29. Task 7162. Owning spec: `specs/project
 3. **Admins look up deleted shared work.** An admin of the organization finds a deleted project or task of a shared project, and who deleted it.
 4. **Private work stays hidden from admins.** The log saves private tasks too. No admin and no other member ever sees them. Only a person who runs the database can.
 
-**What does not change.** `pm_activities` stays the one feed that members read. D63 and D-OP-15 stand. The log restores nothing.
+**What does not change.** `pm_activities` stays the one feed that members read. D63 and D-OP-15 stand. The log restores nothing. D64.5 stands: no staff role and no page of the Operator Console reads the log. Point 4 covers a person with the database login only.
 
 **Fence.** §3.8a.12 names the test of each slice, and each one is advisory until its slice builds. `tests/unit/test_decision_ids.py` fails when two D288 entries merge. **Re-check this number at merge.** On 2026-12-29 the open pull requests held D281 to D287 (5358, 5345, 5385, 5391 and 5388).
 
