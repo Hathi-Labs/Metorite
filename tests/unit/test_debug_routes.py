@@ -14,9 +14,11 @@ gate. One case reads the pages as a person of another organization.
 Until task 7280 this file had the mark ``integration``. The default run leaves
 that mark out, so no job ran the file, and its setup was out of date unseen.
 
-Mutations, each red here (R7): drop one filter from ``list_runs``; select
-``trace`` into the list; drop the status check; keep the trace of each run in
-``build_run_trace_row``, or of none; open ``_ADMIN`` to an employee.
+Mutations, each red here (R7): drop one filter, or the order, from
+``list_runs``; return ``trace`` from ``_row_summary``; drop the status check;
+keep the trace of each run in ``build_run_trace_row``, or of none; open
+``_ADMIN`` to an employee, or close it to an agent; do not mount the router in
+``gateway/main.py``.
 
 Run::
 
@@ -87,12 +89,14 @@ def world(graph_as_app):  # noqa: F811
             model="tier3", events=[event], folded=folded, started_ms=started,
             ended_ms=started + 400, organization_id=w.org_a))
 
-    _record(w.err, w.agent, _ALICE, {"type": "RUN_ERROR", "message": "kaboom"},
-            {"content": "partial", "tool_events": [{"name": "search", "status": "error"}],
-             "reasoning": None, "custom_events": []}, now - 1000)
+    # The older run goes in first. The rows on disk then have the wrong order for
+    # the list, so a list with no ORDER BY goes red.
     _record(w.ok, w.other_agent, _BOB, {"type": "RUN_FINISHED"},
             {"content": "done", "tool_events": [], "reasoning": None,
              "custom_events": []}, now - 5 * _HOUR_MS)
+    _record(w.err, w.agent, _ALICE, {"type": "RUN_ERROR", "message": "kaboom"},
+            {"content": "partial", "tool_events": [{"name": "search", "status": "error"}],
+             "reasoning": None, "custom_events": []}, now - 1000)
     # record_run_trace never raises, so a write that failed shows here.
     from sqlalchemy import text
 
@@ -175,3 +179,21 @@ def test_an_employee_is_refused_on_each_page(world):
     assert bob.get(f"/debug/runs/{world.err}").status_code == 403
     assert bob.post(f"/debug/runs/{world.ok}/flag").status_code == 403
     assert world.staff.get(f"/debug/runs/{world.ok}").json()["flagged"] is False
+
+
+def test_an_agent_of_the_organization_reads_the_pages(world):
+    agent = _client("agent@dbg.test", world.org_a, role="AGENT")
+    assert _ids(agent, thread_id=world.thread) == [world.err, world.ok]
+
+
+def test_the_main_app_serves_the_three_pages():
+    """``main.py`` mounts the router in a ``try`` that hides an import fault. The
+    cases above build their own app, so they stay green when that happens."""
+    from gateway import main
+
+    from tests.unit._routes import served_routes
+
+    served = {(m, getattr(r, "path", "")) for r in served_routes(main.app.routes)
+              for m in getattr(r, "methods", None) or ()}
+    assert {("GET", "/debug/runs"), ("GET", "/debug/runs/{run_id}"),
+            ("POST", "/debug/runs/{run_id}/flag")} <= served
