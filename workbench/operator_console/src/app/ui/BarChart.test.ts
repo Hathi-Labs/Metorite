@@ -22,14 +22,15 @@ describe("the bar of today", () => {
     const full = [...css.matchAll(/([^{}]+)\{[^{}]*background:\s*(?:var\(--accent\)|Highlight)[^{}]*\}/g)]
       .flatMap((m) => m[1].split(","))
       .map((x) => x.trim())
-      .filter((x) => x.includes(".slot"));
+      .filter((x) => /\.(slot|bars|now)\b/.test(x))
+      .map((x) => x.replace("i.now", ".now"));
     expect([...new Set(full)].sort()).toEqual([".slot .now", ".slot:hover i"]);
   });
   it("🔴 each chart takes today from the India clock of the page", () => {
     for (const path of CALLERS) {
       const code = read(path);
       const given = code.match(/<BarChart[\s\S]*?today=\{([^}]+)\}/)?.[1];
-      const value = given === "today" ? code.match(/const today = ([^;]+);/)?.[1] : given;
+      const value = given === "today" ? code.match(/const today(?:: string)? = ([^;]+);/)?.[1] : given;
       expect(value, path).toBe("todayIst(now)");
       expect(code.match(/<BarChart/g), path).toHaveLength(1);
     }

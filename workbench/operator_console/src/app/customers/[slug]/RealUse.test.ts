@@ -119,7 +119,9 @@ describe("the real-use cards", () => {
     const end = { ...night, days: [{ day: "2026-11-29", people: 3 }, { day: "2026-11-30", people: null }] };
     expect(words(ok(end, null, { range: "last-month" }))).toMatch(/^Real use 1 day not measured Active/);
     // A count that stopped gets no report later, so its one lost day shows.
-    expect(words(ok({ ...night, tracking: "stopped", lastDay: "2026-12-27" }))).toContain("Active in 7 days 9 1 day not measured");
+    const stopped = words(ok({ ...night, tracking: "stopped", lastDay: "2026-12-27" }));
+    expect(stopped).toContain("Active in 7 days 9 1 day not measured");
+    expect(stopped).toMatch(/Active people per day 1 day not measured/);
     // One lost day before today, and today too.
     expect(words(ok({ ...night, active: night.active.map((a) => ({ ...a, unmeasured: a.days === 1 ? 1 : 2 })) }))).toContain("Active in 7 days 9 2 days not measured");
     // One lost day, and today has its report.
