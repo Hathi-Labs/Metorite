@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 
 import pytest
@@ -147,8 +148,17 @@ def test_a_request_that_staff_leave_ends_after_7_days(box):
     assert box.staff()["credits"] == 5000
 
 
-def test_two_presses_at_the_same_moment_are_one_request(box):
+def test_two_presses_at_the_same_moment_are_one_request(box, monkeypatch):
+    """A slow read makes the presses overlap, so only the lock keeps one record."""
     gate, codes = threading.Barrier(4), []
+    read = store.open_credit_asks
+
+    def slow(*a, **k):
+        asks = read(*a, **k)
+        time.sleep(0.3)
+        return asks
+
+    monkeypatch.setattr(store, "open_credit_asks", slow)
 
     def go():
         gate.wait(10)

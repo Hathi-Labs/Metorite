@@ -26,13 +26,17 @@ const AGAIN_MS = 5 * 60_000;
 export type CreditNoticeContent = { tone: "info" | "warn"; text: string };
 
 /** What to say, or null for nothing. Pure, so the words have a test. */
-export function creditNoticeFor(state: CreditState | null): CreditNoticeContent | null {
+export function creditNoticeFor(state: CreditState | null, canBuy = true): CreditNoticeContent | null {
   const word = state?.creditNotice;
   const asked = asksText(state?.creditAsks);
   if (word === "out") {
     return {
       tone: "warn",
-      text: ["Your AI credits are used up. Add credits to use AI again.", asked].filter(Boolean).join(" "),
+      text: [
+        "Your AI credits are used up.",
+        canBuy ? "Add credits to use AI again." : "Ask an admin to add credits.",
+        asked,
+      ].filter(Boolean).join(" "),
     };
   }
   if (word !== "low") return null;
@@ -82,11 +86,12 @@ export default function CreditNotice() {
     };
   }, [admin]);
 
-  const content = admin ? creditNoticeFor(body) : null;
+  const canBuy = hasCapability(access, "billing:purchase");
+  const content = admin ? creditNoticeFor(body, canBuy) : null;
   if (!content || !body) return null;
   return (
     <NoticeBar {...content} cta={null}>
-      {hasCapability(access, "billing:purchase") ? <AddCredits state={body} variant="secondary" /> : null}
+      <AddCredits state={body} canBuy={canBuy} variant="secondary" />
     </NoticeBar>
   );
 }

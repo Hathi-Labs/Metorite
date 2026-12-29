@@ -21,7 +21,7 @@ export function NeedHelp({ contact }: { contact?: string | null }) {
   const address = contact?.trim();
   if (!address) return null;
   return (
-    <p className="text-[11px] text-muted-foreground">
+    <p className="text-xs text-muted-foreground">
       Need help?{" "}
       <a className="underline underline-offset-2" href={`mailto:${address}`}>
         {address}
@@ -32,9 +32,12 @@ export function NeedHelp({ contact }: { contact?: string | null }) {
 
 export default function AddCredits({
   state,
+  canBuy,
   variant = "primary",
 }: {
   state: CreditState;
+  /** The right to spend, `billing:purchase`. Without it, only an open request shows. */
+  canBuy: boolean;
   /** `secondary` in the line above a page, which can hold this button too. */
   variant?: "primary" | "secondary";
 }) {
@@ -45,6 +48,7 @@ export default function AddCredits({
   if (state.creditRequest) {
     return <span className="text-xs text-muted-foreground">{requestText(state.creditRequest)}</span>;
   }
+  if (!canBuy) return null;
   const blocked = amountBlocked(amount);
   const rate = shownRate(state.inrPerCredit);
   const send = async () => {

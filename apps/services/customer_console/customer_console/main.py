@@ -11809,8 +11809,8 @@ def _ask_for_credits(
 def request_credits(req: CreditRequestBody, caller: BillingReadCaller) -> dict[str, Any]:
     """An admin asks us for credits, until they can pay by themselves (task 7139).
 
-    ⚠️ The gateway decides who is an admin, as for each billing read. The door
-    needs only the read capability, because it moves no credit and no money.
+    ⚠️ The gateway decides who may spend (`billing:purchase`), as for the
+    checkout. The door needs only the read capability, because it moves no credit and no money.
     """
     return _ask_for_credits(req, caller, credits=req.credits)
 

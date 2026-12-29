@@ -26,6 +26,9 @@ describe("the credit notice of an admin (task 7139)", () => {
       tone: "warn",
       text: "Your AI credits are used up. Add credits to use AI again. 2 people asked for more AI credits.",
     });
+    expect(creditNoticeFor({ creditNotice: "out" }, false)?.text).toBe(
+      "Your AI credits are used up. Ask an admin to add credits.",
+    );
   });
 });
 

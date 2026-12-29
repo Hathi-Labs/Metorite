@@ -254,14 +254,14 @@ function CreditPanel({ data, canBuy }: { data: BillingPayload; canBuy: boolean }
               ? `About ${left.days} ${left.days === 1 ? "day" : "days"} left at your recent rate`
               : left.kind === "empty"
                 ? limited
-                  ? "Add credits to use AI again"
+                  ? canBuy ? "Add credits to use AI again" : "Ask an admin to add credits"
                   : "Out of credits — top up to resume AI features"
                 : left.reason === "no usage yet"
                   ? "No usage yet — we cannot estimate how long this will last"
                   : "More than 90 days at your recent rate"}
           </p>
           {owed > 0 ? (
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               You used {formatCredits(owed)} credits more than you had. Your next top-up pays them back.
             </p>
           ) : null}
@@ -299,7 +299,7 @@ function CreditPanel({ data, canBuy }: { data: BillingPayload; canBuy: boolean }
           <Checkout />
         ) : limited ? (
           <>
-            {canBuy ? <AddCredits state={data} /> : null}
+            <AddCredits state={data} canBuy={canBuy} />
             <NeedHelp contact={data.creditContact} />
           </>
         ) : (

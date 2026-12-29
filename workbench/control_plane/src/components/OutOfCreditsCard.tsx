@@ -61,7 +61,7 @@ export function OutOfCreditsView({
       {on && state?.creditNotice && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {admin ? (
-            <AddCredits state={state} />
+            <AddCredits state={state} canBuy />
           ) : step === "sent" ? (
             <span className="text-xs text-muted-foreground">Your admins see that you asked.</span>
           ) : (
