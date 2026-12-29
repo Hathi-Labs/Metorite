@@ -27,7 +27,7 @@ function RowBody({ item }: { item: NewChatItem }) {
       <Icon name={feedAppIcon(item.app)} size={14} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span data-ux="member" className="block truncate text-xs font-medium text-foreground">{item.title}</span>
-        {item.why ? <span className="block truncate text-[11px] text-muted-foreground sm:hidden">{item.why}</span> : null}
+        {item.why ? <span className="block truncate text-xs text-muted-foreground sm:hidden">{item.why}</span> : null}
       </span>
     </>
   );
@@ -68,7 +68,7 @@ export default function NewChatItemsList({ items }: { items: NewChatItems | null
       data-new-chat-items=""
       className="w-full max-w-sm shrink-0 rounded-xl border border-border bg-card p-1 text-left animate-fade-in"
     >
-      <h3 className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+      <h3 className="flex items-center justify-between px-2 py-1 text-xs font-semibold text-muted-foreground">
         <span>{GROUP_LABELS.needs_you}</span>
         <span data-new-chat-count="">{items.count}</span>
       </h3>

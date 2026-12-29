@@ -1,7 +1,9 @@
 /**
  * NDG-1, live: a tap on a chat question opens THAT chat in place, and the
- * switch of the server reaches a chat that is already on the screen. Both run
- * on the small DOM, so the real button and the real store run.
+ * switch of the server reaches a chat that is already on the screen. A tap on a
+ * source link folds the phone dock first, and only an empty chat of the one
+ * assistant asks the profile. All run on the small DOM, so the real button and
+ * the real store run.
  */
 import { miniDocument, type MiniElement } from "@/lib/testing/miniDom";
 
@@ -12,10 +14,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({ openAssistant: vi.fn(), one: true }));
 vi.mock("./assistant", () => ({ openAssistant: h.openAssistant }));
 vi.mock("./chatFlag", () => ({ shellChatOn: () => h.one }));
-vi.mock("next/link", () => ({ default: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("next/link", async () => {
+  const { createElement: el } = await import("react");
+  return { default: ({ children, href, onClick }: { children: React.ReactNode; href: string; onClick?: () => void }) => el("a", { href, onClick }, children) };
+});
 vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
 
 import { clearAll } from "@/lib/dataCache";
+
+import { useInterviewOffer } from "@/components/profile/InterviewOffer";
+import { PillNavigateContext } from "@/components/ui/EntityPill";
+import { PROFILE_URL } from "@/lib/useAssistantProfileEnabled";
 
 import NewChatItemsList from "./NewChatItemsList";
 import type { NewChatItems } from "./newChatItems";
@@ -58,4 +67,29 @@ it("the switch of the server reaches a chat that is on the screen, and a new mem
   expect(box.textContent).toBe("on");
   act(() => clearAll());
   expect(box.textContent).toBe("off");
+});
+
+it("a tap on a source link tells the phone dock to fold first", () => {
+  const before = vi.fn();
+  const one: NewChatItems = { count: 1, rows: [{ ...row(7, null), app: "tasks" }] };
+  act(() => root.render(createElement(PillNavigateContext.Provider, { value: before }, createElement(NewChatItemsList, { items: one }))));
+  const links = miniDocument.querySelectorAll("a");
+  expect(links).toHaveLength(1);
+  act(() => links[0].press());
+  expect(before.mock.calls).toEqual([["/x/7"]]);
+  expect(h.openAssistant).not.toHaveBeenCalled();
+});
+
+it("only an empty chat of the one assistant asks the profile", async () => {
+  const asked = vi.fn(async (url: string) => new Response(JSON.stringify({ enabled: false, url })));
+  vi.stubGlobal("fetch", asked);
+  const empty = { isOrchestrator: true, messageCount: 0, isRoom: false, loadingHistory: false };
+  const Probe = (chat: typeof empty) => createElement("p", null, useInterviewOffer(chat).state);
+  const others = [{ isOrchestrator: false }, { messageCount: 3 }, { isRoom: true }, { loadingHistory: true }];
+  for (const other of others) {
+    await act(async () => root.render(createElement(Probe, { ...empty, ...other })));
+    expect(asked, JSON.stringify(other)).not.toHaveBeenCalled();
+  }
+  await act(async () => root.render(createElement(Probe, empty)));
+  expect(asked.mock.calls.map((c) => c[0])).toEqual([PROFILE_URL]);
 });

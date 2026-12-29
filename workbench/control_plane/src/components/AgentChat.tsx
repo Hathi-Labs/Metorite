@@ -3489,7 +3489,7 @@ export default function AgentChat({
   // changes its layout only while this is not null.
   // With the flag on, a tall empty state also keeps its top (`justify-end-safe`).
   // While the "Get to know me" card draws, or may still draw, the list waits.
-  const interviewOffer = useInterviewOffer({ isOrchestrator, messageCount: messages.length, isRoom });
+  const interviewOffer = useInterviewOffer({ isOrchestrator, messageCount: messages.length, isRoom, loadingHistory });
   const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
     ? newChatItems(starterFeed.data)
     : null;

@@ -17,7 +17,7 @@
  *
  * The profile is read once through the data cache. `useInterviewOffer` holds
  * the one state, so the chat can ask whether the card draws (NDG-1).
- * Fence: `InterviewOffer.test.ts`.
+ * Fences: `InterviewOffer.test.ts`, and `NewChatItemsList.live.test.tsx` for the reads.
  */
 import Link from "next/link";
 import { useCallback, useState } from "react";
@@ -95,15 +95,18 @@ export function useInterviewOffer({
   isOrchestrator,
   messageCount,
   isRoom = false,
+  loadingHistory = false,
 }: {
   isOrchestrator: boolean;
   messageCount: number;
   /** True in a shared room. */
   isRoom?: boolean;
+  /** True while the messages of an old chat still load: nobody knows yet that it is empty. */
+  loadingHistory?: boolean;
 }) {
   // The chat calls this hook in each state. Only an empty chat of the one
   // assistant asks the profile, so a chat with a message sends no read.
-  const mayDraw = isOrchestrator && !isRoom && messageCount === 0;
+  const mayDraw = isOrchestrator && !isRoom && !loadingHistory && messageCount === 0;
   const profileOn = useAssistantProfileState(mayDraw);
   const wanted = mayDraw && profileOn === "on";
   const read = useCachedResource<Profile>(wanted ? OFFER_PROFILE_KEY : null, () => fetchProfile());
