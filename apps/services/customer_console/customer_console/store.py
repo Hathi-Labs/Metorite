@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -3364,8 +3365,19 @@ def place_organization(conn: Connection, *, org_id: str, deployment_id: str) -> 
     )
 
 
+#: A person who left one organization can start in another (task 7079). Off by
+#: default. The Console reads it on each request.
+REMOVED_ROW_YIELDS_FLAG = "CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS"
+
+
+def removed_row_yields() -> bool:
+    """Can a ``removed`` row go beside the row that the box names? **Off** unless set."""
+    said = os.environ.get(REMOVED_ROW_YIELDS_FLAG, "")
+    return said.strip().lower() in ("1", "true", "yes", "on")
+
+
 def deployment_visible_orgs(
-    conn: Connection, *, deployment_id: str, email: str
+    conn: Connection, *, deployment_id: str, email: str, works_in: str | None = None
 ) -> list[dict[str, Any]]:
     """Every organization this deployment may see for this email.
 
@@ -3389,7 +3401,10 @@ def deployment_visible_orgs(
     * ``org_membership.status`` hides ONE thing: an invitation that the person
       never accepted, beside a better row of theirs (task 7052,
       :func:`lifecycle.drop_unaccepted`). Every other status stays visible,
-      ``removed`` included. Clause 4 states the criterion as *holds a
+      ``removed`` included. With :data:`REMOVED_ROW_YIELDS_FLAG` on, a
+      ``removed`` row goes too, but only beside a better row that *works_in*
+      names (task 7079). A caller passes ``X-CC-Session-Org`` as sent. With
+      no name, the ``removed`` row stays and the doors answer 409. Clause 4 states the criterion as *holds a
       membership*, and clause 5 names no case "membership was removed".
 
     ``ORDER BY o.slug`` so the answer is stable: a caller comparing two
@@ -3432,7 +3447,7 @@ def deployment_visible_orgs(
             ),
             {"email": email, "dep": deployment_id},
         )
-    ])
+    ], works_in=works_in if removed_row_yields() else None)
 
 
 def has_membership_row(
