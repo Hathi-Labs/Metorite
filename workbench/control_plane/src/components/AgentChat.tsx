@@ -2253,6 +2253,8 @@ export default function AgentChat({
   // This effect stays above the two that stick to the bottom.
   const keepTopRef = useRef(false);
   useEffect(() => {
+    // Leaving that state, the thread lands at its end again.
+    if (keepTopRef.current && !newItemsFeedWanted) isNearBottomRef.current = true;
     keepTopRef.current = newItemsFeedWanted;
     if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;
   }, [newItemsFeedWanted]);
@@ -3553,7 +3555,7 @@ export default function AgentChat({
       {/* CF-8: a 16 px gutter on the phone sheet, the full width between. */}
       <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${newItemsFeedWanted ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
         {/* Scroll-to-bottom floating button */}
-        {showScrollBtn && (
+        {showScrollBtn && !newItemsFeedWanted && (
           <button onClick={scrollToBottom}
             className="sticky bottom-3 left-1/2 -translate-x-1/2 z-10 w-8 h-8 rounded-full bg-card border border-border text-foreground shadow-lg flex items-center justify-center hover:bg-secondary hover:text-foreground tech-transition glass:glass-chrome glass:glass-press glass:border-transparent"
             aria-label="Scroll to bottom">

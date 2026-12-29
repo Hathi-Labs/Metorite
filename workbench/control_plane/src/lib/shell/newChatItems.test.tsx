@@ -94,6 +94,8 @@ describe("the offer, the list and the pills", () => {
     expect(chat()).toContain('newItemsFeedWanted ? "justify-end-safe" : "justify-end"');
     expect(chat()).toContain("getNearBottom: () => !keepTopRef.current && isNearBottomRef.current");
     expect(chat()).toContain("if (!keepTopRef.current && isNearBottomRef.current)");
+    expect(chat()).toContain("if (keepTopRef.current && !newItemsFeedWanted) isNearBottomRef.current = true;");
+    expect(chat()).toContain("showScrollBtn && !newItemsFeedWanted");
   });
 
   it("the pills draw only with no list", () => {
