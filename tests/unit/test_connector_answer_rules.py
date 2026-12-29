@@ -161,13 +161,24 @@ def test_each_rule_of_the_task_is_in_the_text(said: str) -> None:
 # ── Rule 2: the guide of a kind ──────────────────────────────────────────────
 
 
+#: The fields of an answer that a guide names. They are not tools.
+FIELDS = {"account_type", "balance_debit", "balance_credit", "next_cursor", "range_note"}
+
+
+def test_each_field_that_a_guide_names_is_in_the_program() -> None:
+    import tally_bridge
+
+    source = "".join(p.read_text(encoding="utf-8")
+                     for p in Path(tally_bridge.__file__).parent.rglob("*.py"))
+    assert [f for f in sorted(FIELDS) if f'"{f}"' not in source] == []
+
+
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_a_guide_names_only_tools_that_the_program_has(kind: str) -> None:
     have = set(KINDS[kind]())
     for needs, sentence in sb.KIND_GUIDES[kind]:
         assert set(needs) <= have, needs
-        named = {w for w in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", sentence)
-                 if w not in {"balance_debit", "balance_credit", "next_cursor"}}
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", sentence)) - FIELDS
         assert named <= set(needs), (named, needs)
 
 
