@@ -152,6 +152,7 @@ from customer_console.auth import (
     Caller,
     CatalogCaller,
     DeploymentCaller,
+    DomainJoinCaller,
     DoorRedeemCaller,
     Internal,
     KeyCaller,
@@ -833,6 +834,34 @@ class MemberAdminRequest(AdminSchemeRequest):
     #: and it is why they take different capabilities.
     member_email: str
     display_name: str | None = None
+
+
+#: White space, the "other" class (control, format and unassigned) and each
+#: character that Unicode says to ignore on the screen (a zero-width joiner).
+_UNSEEN = r"\s\p{C}\p{Default_Ignorable_Code_Point}"
+_VISIBLE_SLUG = rf"^[^{_UNSEEN}]+$"
+_VISIBLE_ADDRESS = rf"^[^@{_UNSEEN}]+@[^@{_UNSEEN}]+$"
+
+
+class DomainJoinRequest(BaseModel):
+    """The body of ``POST /registry/members/domain-join`` (SGN-4b).
+
+    It is NOT an :class:`AdminSchemeRequest`. A join has no acting admin, and
+    this is the one door where a deployment key names the org (R11 exception,
+    owner, 2026-12-27).
+
+    ⚠️ **Extra fields are refused (422).** A ``role``, a ``status`` or an
+    ``actor_email`` here would be a caller who believes it chose them.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    #: The Console slug of the company that the person picked.
+    org_slug: str = Field(max_length=200, pattern=_VISIBLE_SLUG)
+    #: The address that the box proved at this sign-in. One ``@`` and no
+    #: character that a person cannot see, because such a character would be a
+    #: second identity beside a removed one.
+    member_email: str = Field(max_length=320, pattern=_VISIBLE_ADDRESS)
 
 
 class MemberRemoveRequest(AdminSchemeRequest):
@@ -11603,6 +11632,96 @@ def add_member_admin(
         )
 
     return {"created": created, "status": status_now}
+
+
+# ── The join-by-domain door (SGN-4b, `signin_and_joining.md` §4.4) ──────────
+#
+# A person with the domain of a company presses Join. Nobody invited them, so
+# the add door above cannot serve: it derives the org from an acting member.
+
+
+@app.post("/registry/members/domain-join")
+def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str, Any]:
+    """Add the person who joins a company by its domain, as ``invited``.
+
+    🔴 **The one R11 exception: a deployment key names the org here** (owner,
+    2026-12-27, ``customer_console.md`` "The join by domain"). The bound is the
+    placement. The org must be placed NOW on the box of the key. An unknown org
+    and an org on another box get one 404, from one read, so the answer
+    is no oracle for the customers of another box.
+
+    **The box decides that the person may join.** The proof of the address, the
+    claim of the domain and the limits live on the tenant plane, and the Console
+    holds none of them.
+
+    It writes through ``store.add_invited_member`` with ``reinstate=False``:
+    ``invited``, the default role, and no seat. The first resolve takes the seat
+    (D19.3). The answers:
+
+    * 200 ``{"outcome": "added", "status": "invited"}``, and one audit row in
+      the same transaction. The actor is the joiner, because no admin acted.
+    * 200 ``{"outcome": "already", "status": "invited" | "active"}``. It writes
+      nothing, and no audit row.
+    * 409 ``{"reason": "member_removed" | "member_suspended"}``. An admin took
+      the person out, so only an admin takes them back. A plus tag does not
+      help (``store.barred_status_by_base_address``).
+    * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
+    * 404 ``{"reason": "unknown_org"}``.
+    """
+    with get_engine().begin() as conn:
+        org_id = store.organization_placed_here(
+            conn, slug=req.org_slug, deployment_id=caller.deployment_id
+        )
+        if org_id is None:
+            raise HTTPException(status_code=404, detail={"reason": "unknown_org"})
+        state = conn.execute(
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one()
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(status_code=403, detail={"reason": "org_locked"})
+
+        # Read first, so a repeat writes nothing at all. The write below answers
+        # the status again, because a second press can win between the two.
+        identity_id = store.identity_id_for_email(conn, email=req.member_email)
+        status_now = (
+            None
+            if identity_id is None
+            else store.membership_status(conn, org_id=org_id, identity_id=identity_id)
+        )
+        if status_now is None:
+            # Only for a person with no row of their own: an exact row wins.
+            status_now = store.barred_status_by_base_address(
+                conn, org_id=org_id, email=req.member_email
+            )
+        created = False
+        if status_now is None:
+            identity_id = store.ensure_identity(conn, email=req.member_email)
+            created, status_now = store.add_invited_member(
+                conn, org_id=org_id, identity_id=identity_id, reinstate=False
+            )
+        if status_now not in ("invited", "active"):
+            _log.warning(
+                "registry.domain_join_refused",
+                extra={"organization_id": org_id, "reason": status_now},
+            )
+            raise HTTPException(status_code=409, detail={"reason": f"member_{status_now}"})
+        if created:
+            _audit(
+                conn,
+                org_id,
+                "member.domain_join",
+                {
+                    "kind": "domain_join",
+                    "email": req.member_email,
+                    "status": status_now,
+                    "deployment_id": caller.deployment_id,
+                },
+                # The box vouched for this person, as for each acting member.
+                actor=Actor(req.member_email, "member"),
+                target_kind="member",
+                target_id=req.member_email,
+            )
+    return {"outcome": "added" if created else "already", "status": status_now}
 
 
 # ── The member-REMOVE door (owner request, 2026-10-15) ──────────────────────

@@ -46,7 +46,7 @@ from gateway.routes.workflows.engine.graph import (
     GraphValidationError,
     compile_graph,
 )
-from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
+from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE, SAMPLE_KEY
 from gateway.routes.workflows.service import (
     _MEMBER_BLIND_REASON,
     ChannelPostRefused,
@@ -605,6 +605,8 @@ async def stream_run(
                         "status": result.get("status", "ok"),
                         "output": result.get("output"),
                         "error": result.get("error"),
+                        # FO-61b: the step gave its sample data and did not run.
+                        **({SAMPLE_KEY: True} if result.get(SAMPLE_KEY) is True else {}),
                     }
                 )
             yield _sse({"event": "run", "status": row.status, "error": row.error})

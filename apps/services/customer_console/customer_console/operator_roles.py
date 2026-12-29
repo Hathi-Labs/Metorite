@@ -263,6 +263,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # other member doors. It adds one owner and demotes nobody. The operator
     # BFF checks EDITOR before it calls this door and the tenant door.
     ("POST", "/registry/members/make-owner"): _R(EDITOR, CUSTOMER),
+    # The join by domain (SGN-4b). For the key of a box only: its door 403s
+    # every operator. It needs a row for the reason the `/registry/orgs` row
+    # gives. VIEWER opens nothing here, because no operator gets past the 403.
+    # GLOBAL for the same reason: no person has a customer to be in scope of.
+    ("POST", "/registry/members/domain-join"): _R(VIEWER, GLOBAL),
     # The org-RENAME door (CP-8, 2026-10-27). EDITOR, with no window: it
     # changes a label, grows nothing and moves no money. The operator BFF
     # checks EDITOR before the tenant rename, so a higher rank here would let

@@ -980,6 +980,8 @@ html[data-refresh][data-brand="aroh"] {
   --rf-ink-3: var(--muted-foreground);
   --rf-divider: var(--border);
   --rf-band: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --rf-track: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --rf-mail-line: var(--row-line);
   --rf-field-line: var(--aroh-border-strong);
 }
 /* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
@@ -3966,7 +3968,7 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"]:hove
 /* The head of the record card: the warm card, a sage rule, and the record
    name 18 px bold in the ink. */
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] {
-  border-bottom-color: var(--rf-divider);
+  border-bottom-color: var(--border);
   background: var(--rf-card);
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
@@ -4025,53 +4027,68 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
      keeps its surface.
    · A choice button that is not chosen, a raw field and an empty tick circle.
    · A plain card (`border border-border bg-card`) takes the surface edge. A
-     card that lifts its line on hover still does. */
-html[data-look="glass"] .sidebar-rail:not([data-peek]) {
+     card that lifts its line on hover still does.
+   · A spinner names one side of its ring, so it keeps its own colours.
+   Aroh only (Vijay, 29 Dec 2026: Metorite keeps its look). Each selector names
+   the brand inside `:where`, which adds no weight. A rule with no brand here
+   changed two Metorite parts, although each token held the value of today. */
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail:not([data-peek]) {
   background-color: var(--side-panel);
   box-shadow: var(--side-panel-shadow);
 }
-html[data-look="glass"] .sidebar-rail .border-sidebar-border {
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail .border-sidebar-border {
   border-color: var(--side-line);
 }
-html[data-look="glass"] [data-app-bar],
-html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
+html[data-look="glass"]:where([data-brand="aroh"]) [data-app-bar],
+html[data-look="glass"]:where([data-brand="aroh"]) main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
   border-color: var(--frame-line);
 }
-html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
   border-color: var(--frame-line);
   background-color: var(--page-rail);
 }
 /* Each rule below leaves alone an element that names its own glass edge, and
    an element in a hover or a focus state that names a colour for it. */
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-top-color: var(--surface-edge);
   border-right-color: var(--surface-edge);
   border-bottom-color: var(--surface-edge);
 }
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-left-color: var(--surface-edge);
 }
-html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
   border-color: var(--choice-line);
 }
-html[data-look="glass"] main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
-html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
+html[data-look="glass"]:where([data-brand="aroh"]) main .rounded-full.border-2.border-border:not([class*="border-t-"], .group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--control-line);
 }
 @layer components {
-  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
+  html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
     box-shadow: var(--surface-lift);
   }
-  html[data-look="glass"] main button.border.border-border[aria-pressed="false"] {
+  html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"] {
     background-color: var(--choice-fill);
   }
 }
 /* A forced-colours page drops each tone and each shadow. A clear border comes
    back there by itself. A surface with a shadow and no border takes a line. */
 @media (forced-colors: active) {
-  html[data-look="glass"] :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
+  html[data-look="glass"]:where([data-brand="aroh"]) :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
     outline: var(--forced-edge) solid CanvasText;
     outline-offset: calc(-1 * var(--forced-edge));
+  }
+}
+/* My Day, with a mouse: at rest the acts of a row take no room, so a title uses
+   the full row. On hover and on focus they come back into the row, so they
+   never lie over a title, a time or a draft. */
+@media (hover: hover) and (min-width: 640px) {
+  html[data-look="glass"]:where([data-brand="aroh"]) .rf-home [data-feed-row]:not(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]) {
+    width: 0;
+    margin-left: -0.75rem;
+    overflow: hidden;
+    pointer-events: none;
   }
 }
 
@@ -4356,6 +4373,8 @@ html[data-refresh] {
   --rf-card-line: var(--surface-edge, var(--border));
   --rf-divider: color-mix(in srgb, var(--border) 70%, transparent);
   --rf-band: color-mix(in srgb, var(--border) 30%, transparent);
+  --rf-track: color-mix(in srgb, var(--border) 45%, transparent);
+  --rf-mail-line: var(--rf-divider);
   --rf-field-line: var(--border);
   --rf-card-shadow: var(--card-shadow);
   --rf-ink: var(--foreground);
@@ -4705,22 +4724,14 @@ div[data-design-refresh] #my-day-capture-hint {
   font-weight: 600;
 }
 /* A row's acts show on hover and on keyboard focus, so a list of rows is not
-   a wall of buttons. At rest the acts take no room, so a title uses the full
-   row (task 7095). On hover and on focus they come back into the row, so they
-   never lie over a title, a time or a draft.
-   A touch screen and a phone always show them: the media query needs a mouse,
+   a wall of buttons. On Aroh the acts take no room at rest ("The edges of the
+   page"). A touch screen and a phone always show them: the media query needs a mouse,
    and the phone acts are a separate set. */
 @media (hover: hover) and (min-width: 640px) {
   .rf-home [data-feed-row] > div:has(> [data-feed-act]),
   .rf-home [data-feed-row] > span:has(> [data-feed-menu]) {
     opacity: 0;
     transition: opacity var(--motion-duration) var(--motion-easing);
-  }
-  .rf-home [data-feed-row]:not(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]) {
-    width: 0;
-    margin-left: -0.75rem;
-    overflow: hidden;
-    pointer-events: none;
   }
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]),
   .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > span:has(> [data-feed-menu]) {
@@ -4975,7 +4986,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent="closed"
   background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent] > div {
-  border-color: var(--rf-divider);
+  border-color: var(--border);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent-bar] [data-rf-art-name] {
   font-size: 0.9375rem;
@@ -5105,7 +5116,7 @@ html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"] {
    under it. An unread row is bold ink. A read row is the body ink, so the
    weight still carries the state, with the accent bar. */
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] {
-  border-bottom-color: var(--row-line, var(--rf-divider));
+  border-bottom-color: var(--rf-mail-line);
 }
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-sender],
 html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-subject] {
@@ -5225,7 +5236,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-date][data-rf-c
 
 /* The view switch: a calm sage track. The picked view is a warm card. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-modes] {
-  background: var(--rf-band);
+  background: var(--rf-track);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode] {
   font-size: max(12px, 0.8125rem);
@@ -5239,7 +5250,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode="on"] {
 /* The week head: the day name is 12 px in the quiet ink. The date is 16 px bold ink.
    Today keeps the accent. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] {
-  border-left-color: var(--rf-divider);
+  border-left-color: var(--border);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] > div:first-child {
   font-size: max(12px, 0.75rem);
