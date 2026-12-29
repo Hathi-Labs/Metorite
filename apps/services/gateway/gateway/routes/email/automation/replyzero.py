@@ -92,6 +92,23 @@ _NO_NEWER_MAIL_SQL = """NOT EXISTS (
                   AND LOWER(COALESCE(m.folder, '')) NOT IN ('sent', 'drafts'))"""
 
 
+def _draft_sql(alias: str) -> str:
+    """The SQL test "this row is a draft" (task 7164).
+
+    A draft is no message of the thread. A save gives it the time of the save,
+    so it reads as the newest row, and as a reply of the owner that nobody got.
+    The backfill and the status question leave it out.
+
+    A discard on Outlook and IMAP moves the row to the trash, and it keeps that
+    time. ``draft_kind`` is set on each draft that Metorite writes, so such a
+    row still counts as a draft. A draft that the member wrote and discarded in
+    the mail app has no ``draft_kind``, and it reads as a trashed mail. So does
+    a trashed copy that the sync stores as a new row."""
+    folder = f"LOWER(COALESCE({alias}.folder, ''))"
+    return (f"({folder} = 'drafts' OR ({folder} = 'trash' "
+            f"AND {alias}.draft_kind IS NOT NULL))")
+
+
 async def _upsert_thread_status(
     db: Any, account_id: str, thread_id: str, status: str,
     msg_id: Any, msg_at: Any, reason: str, *, preserve_done: bool = False,
@@ -2209,16 +2226,18 @@ async def build_thread_context(
     ``pending_reply`` is ``(body, subject)`` of a reply the owner JUST sent that
     isn't mirrored into ``email_messages`` yet — it's appended as the final
     ``(you sent)`` message so the determination is accurate immediately (and
-    ``our_side_last`` becomes True). Returns None when the thread has no rows."""
+    ``our_side_last`` becomes True). A saved draft is no message
+    (:func:`_draft_sql`). Returns None when the thread has no rows."""
     if extra_domains is None:
         extra_domains = await resolve_org_domains(db, account_id)
     if self_addresses is None:
         self_addresses = await resolve_self_addresses(db, account_id)
     rows = (await db.execute(text(
-        """SELECT id, from_address, to_addresses, cc_addresses, subject,
+        f"""SELECT id, from_address, to_addresses, cc_addresses, subject,
                   body_text, snippet, folder, received_at
-           FROM email_messages
+           FROM email_messages m
            WHERE account_id = :aid AND thread_id = :tid
+             AND NOT {_draft_sql("m")}
            ORDER BY received_at ASC NULLS FIRST"""
     ), {"aid": account_id, "tid": thread_id})).fetchall()
     if not rows:
@@ -3080,8 +3099,20 @@ _PROVISIONAL_RECHECK_HOURS = 6
 #: of :func:`_maybe_classify_threads` and the count of
 #: :func:`_count_reply_zero_backlog` share it, so the drain stops when the
 #: backfill has nothing left to select. Fence: ``test_email_ai_cost.py``.
+#:
+#: Task 7164: ``latest`` leaves out the drafts (:func:`_draft_sql`). A
+#: stored row can still name a draft, because Mark done and Fix take the newest
+#: row. Such a row is up to date until a mail comes that is newer than its
+#: ``last_message_at``. So a draft in the thread is no reason to ask again over
+#: a choice of the member. When the provider deletes the draft row, the row
+#: names nothing, and the backfill asks once.
 _NEEDS_STATUS_SQL = f"""(s.thread_id IS NULL
-       OR s.last_message_id::text <> l.id::text
+       OR (s.last_message_id::text <> l.id::text
+           AND NOT (COALESCE(s.last_message_at >= l.received_at, false)
+                    AND EXISTS (SELECT 1 FROM email_messages d
+                                 WHERE d.id = s.last_message_id
+                                   AND d.account_id = :aid
+                                   AND {_draft_sql("d")})))
        OR (COALESCE(s.reason, '') LIKE '%· auto'
            AND (s.classified_at IS NULL
                 OR s.classified_at < now() - interval '{_PROVISIONAL_RECHECK_HOURS} hours')))"""
@@ -3255,8 +3286,9 @@ def _backfill_candidates_sql() -> str:
                      SELECT DISTINCT ON (thread_id) thread_id, id, subject,
                             from_address, to_addresses, cc_addresses, body_text,
                             snippet, folder, received_at, account_id, created_at
-                     FROM email_messages
+                     FROM email_messages m
                      WHERE account_id = :aid AND thread_id IS NOT NULL
+                       AND NOT {_draft_sql("m")}
                      ORDER BY thread_id, received_at DESC
                    )
                    SELECT l.* FROM latest l
@@ -3579,9 +3611,10 @@ async def _count_reply_zero_backlog(db: Any, account_id: str) -> int:
     Drives both the progress total and the drain's stop test."""
     return (await db.execute(text(
         f"""WITH latest AS (
-             SELECT DISTINCT ON (thread_id) thread_id, id
-             FROM email_messages
+             SELECT DISTINCT ON (thread_id) thread_id, id, received_at
+             FROM email_messages m
              WHERE account_id = :aid AND thread_id IS NOT NULL
+               AND NOT {_draft_sql("m")}
              ORDER BY thread_id, received_at DESC
            )
            SELECT COUNT(*) FROM latest l
