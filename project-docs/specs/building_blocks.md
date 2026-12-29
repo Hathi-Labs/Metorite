@@ -73,7 +73,7 @@ Each block has one seam and one owner spec. A second implementation of a block i
 | **AI calls and credits** | Every model call and its cost | The Router and `acb_llm.decide` (V `acb_llm/decide.py`). `customer_console.md` CP-11, `ai_tier_routing.md` (D90) | Every AI feature | No direct vendor call. One budget key for each usage name |
 | **Payments** | Money from a company's customer to the company | STU-O10 (P 1515), D174.3 | Booking (P 4442), CRM invoices (P 2738), Studio apps | The org's own account. Metorite holds no money |
 | **The public door** | A page or form that a guest uses with no sign-in | STU-O1 (P 1506), D174.1. Signed record links STU-O4 (P 1509) | Booking (P 4439), CRM forms (P 1438), Studio surfaces (P 1507) | No app builds its own public seam |
-| **Change record** | Who changed what, through what, and how to undo it | CRM change history (V `routes/crm/change_log.py`, D164.5). `crm_conversational.md` §4 | CRM, Knowledge provenance (P 2720), bots (P 2695), imports | One shape for every app. Each app may keep its own table |
+| **Change record** | Who changed what, through what, and how to undo it | CRM change history (V `routes/crm/change_log.py`, D164.5). `crm_conversational.md` §4. Projects: `pm_change_log`, written by triggers (P, LOG-3, D288, `project_management_app.md` §3.8a) | CRM, Projects, Knowledge provenance (P 2720), bots (P 2695), imports | One shape for every app. Each app may keep its own table |
 | **Number checks** | Whether a figure of an answer matches its source, and whether it makes sense | The one number check (V `acb_common/number_check.py`, CRM-Q29). The plausibility checks (P 3134 `acb_common/number_sense.py`, `number_sense.md`). The answer check that holds each answer (V `acb_skills/answer_check.py`) | Chat, CRM digests, every totals tool, outside apps through MCP (P 3141) | One check of each kind. A tool gives evidence, and the harness makes sure the answer says it |
 | **Setup items** | What "set up well" means for each app | `setup_status` and the manifest `setup` field (P 1341, D196). `personalization.md` §18 | Every live app, wizards, the setup coach | One registry and one budget (D-PZ-13) |
 | **The manifest** | What an app declares to the core | One envelope, one schema, one validator (V `acb_common/studio_manifest.py`). `package_host.md` §3 (D147) | Every app | A new need is a contribution point, never a new manifest |
@@ -244,6 +244,7 @@ Before you add a table, a registry, a manifest, a queue, an engine or a spec, do
 | Waiting seam | `tests/unit/test_waiting_seam_r8.py` | V |
 | Retrieval | `tests/unit/test_company_search_sources.py` | V |
 | CRM change history | `tests/unit/test_crm_change_history.py` | V |
+| Projects change log | `tests/unit/test_pm_change_log_coverage_r8.py` (LOG-3) | P |
 | Credentials out of the environment | `tests/unit/test_integration_env_scoping.py` | V |
 | One sound player | `src/lib/shell/soundSeam.test.ts` (SND-1, task 2865) | P |
 | The cohesion map (§10) names a fence for each row, or says advisory | `tests/unit/test_cohesion_map.py` | V |
