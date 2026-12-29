@@ -185,7 +185,8 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
   - `--input` is the edge of a control. It keeps 3:1.
 - **One ground:** the sidebar, the title bar, the rails and the page have no
   panel. Text on the bare ground is for heads, tabs and filters. The content
-  of a page sits on a card.
+  of a page sits on a card: `SectionCard` for a settings section, and the class
+  `page-card` for a list or a table.
 - **Shadows:** a card stands out by its tone and a soft shadow. Light mode uses
   `0 1px 3px rgb(23 33 28 / .06), 0 12px 30px -12px rgb(23 33 28 / .18)`. Dark
   mode uses a lighter surface step and a faint light on the top edge.

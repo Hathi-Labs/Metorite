@@ -515,6 +515,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
     "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--tick-line",
+    "--page-card", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",

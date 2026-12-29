@@ -461,6 +461,14 @@ html[data-look="glass"] {
      · --tick-line: an empty tick circle. */
   --choice-line: var(--border);
   --choice-fill: transparent;
+  /* The card under the content of a page that has no card of its own: a
+     settings section, a list, a table. Here the page is the panel, so the
+     class `page-card` draws nothing. */
+  --page-card: transparent;
+  --page-card-shadow: 0 0 0 0 transparent;
+  --page-card-radius: 0px;
+  --page-card-pad: 0px;
+  --page-card-gap: 0px;
   --tick-line: var(--border);
   --surface-edge: var(--border);
   --surface-lift: 0 0 0 0 transparent;
@@ -723,6 +731,12 @@ html[data-look="glass"][data-brand="aroh"] {
      empty tick has no text, so it takes the control edge. */
   --choice-line: transparent;
   --choice-fill: var(--secondary);
+  /* The page has no panel, so its content sits on a card. */
+  --page-card: var(--card);
+  --page-card-shadow: var(--card-shadow);
+  --page-card-radius: var(--aroh-radius-card);
+  --page-card-pad: 1.25rem;
+  --page-card-gap: 1rem;
   --tick-line: var(--input);
   /* A menu or a sheet: the raised surface and one tight shadow. The
      wide glass shadows are too heavy for this dark look. */
@@ -1321,6 +1335,20 @@ body {
    edge and the shadow with no filter. */
 
 /* Floating chrome: translucent, blurred, a lit top edge and a hairline. */
+/* The card under the content of a page (task 7095). The look sets the tokens,
+   and a look that sets none draws nothing. See "The edges of the page". */
+@utility page-card {
+  border-radius: var(--page-card-radius, 0px);
+  background-color: var(--page-card, transparent);
+  box-shadow: var(--page-card-shadow, 0 0 0 0 transparent);
+}
+@utility page-card-pad {
+  padding: var(--page-card-pad, 0px);
+}
+@utility page-card-gap {
+  margin: var(--page-card-gap, 0px);
+}
+
 @utility glass-chrome {
   background-color: var(--glass-bg);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
@@ -4010,7 +4038,11 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
    · A title bar and the foot of the sidebar take the frame line.
    · A rail in the page takes the page's ground. A panel that floats or that
      names its own glass fill keeps its surface.
-   · A choice button that is not chosen, and an empty tick circle.
+   · A small button with a line, a choice that is not chosen, and an empty tick.
+   · `page-card` puts the content of a page on a card, `page-card-pad` gives it
+     its padding, and `page-card-gap` parts a full-width one from the page.
+   · A box with a line and no fill (`rounded-xl border border-border`) takes the
+     card fill, when it is not inside a card.
    · A plain card (`border border-border bg-card`) takes the surface edge. A
      card that lifts its line on hover still does. */
 html[data-look="glass"] .sidebar-rail:not([data-peek]) {
@@ -4027,7 +4059,12 @@ html[data-look="glass"] main :is(nav, aside).bg-card:is(.border-r, .border-l):no
 html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, [class*="border-l-"], [class*="border-t-"], [class*="glass:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--surface-edge);
 }
-html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, .bg-card) {
+html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-border:not([class*="bg-"], .page-card *, .bg-card *) {
+  border-color: var(--surface-edge);
+  background-color: var(--page-card);
+  box-shadow: var(--page-card-shadow);
+}
+html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not(:hover, .bg-card, [class*="glass:border-"], [aria-pressed="true"], [aria-checked="true"]) {
   border-color: var(--choice-line);
 }
 html[data-look="glass"] main .rounded-full.border-2.border-border {
@@ -4037,7 +4074,7 @@ html[data-look="glass"] main .rounded-full.border-2.border-border {
   html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea) {
     box-shadow: var(--surface-lift);
   }
-  html[data-look="glass"] main button.border.border-border[aria-pressed="false"] {
+  html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not([aria-pressed="true"], [aria-checked="true"]) {
     background-color: var(--choice-fill);
   }
 }
