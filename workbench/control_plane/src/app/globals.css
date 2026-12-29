@@ -4025,51 +4025,55 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
      keeps its surface.
    · A choice button that is not chosen, a raw field and an empty tick circle.
    · A plain card (`border border-border bg-card`) takes the surface edge. A
-     card that lifts its line on hover still does. */
-html[data-look="glass"] .sidebar-rail:not([data-peek]) {
+     card that lifts its line on hover still does.
+   · A spinner names one side of its ring, so it keeps its own colours.
+   Aroh only (Vijay, 29 Dec 2026: Metorite keeps its look). Each selector names
+   the brand inside `:where`, which adds no weight. A rule with no brand here
+   changed two Metorite parts, although each token held the value of today. */
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail:not([data-peek]) {
   background-color: var(--side-panel);
   box-shadow: var(--side-panel-shadow);
 }
-html[data-look="glass"] .sidebar-rail .border-sidebar-border {
+html[data-look="glass"]:where([data-brand="aroh"]) .sidebar-rail .border-sidebar-border {
   border-color: var(--side-line);
 }
-html[data-look="glass"] [data-app-bar],
-html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
+html[data-look="glass"]:where([data-brand="aroh"]) [data-app-bar],
+html[data-look="glass"]:where([data-brand="aroh"]) main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
   border-color: var(--frame-line);
 }
-html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .sticky, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
   border-color: var(--frame-line);
   background-color: var(--page-rail);
 }
 /* Each rule below leaves alone an element that names its own glass edge, and
    an element in a hover or a focus state that names a colour for it. */
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-top-color: var(--surface-edge);
   border-right-color: var(--surface-edge);
   border-bottom-color: var(--surface-edge);
 }
-html[data-look="glass"] main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border:is(.bg-card, [class*="bg-card/"]):not(button, input, select, textarea, .border-dashed, [class*="border-t-"], [class*="border-l-"], [class*="glass:border-"], [class*="tech-glass"], [class*="hover:border-"]:hover, [class*="focus-within:border-"]:focus-within, .group:hover [class*="group-hover:border-"]) {
   border-left-color: var(--surface-edge);
 }
-html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
+html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"]:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"]) {
   border-color: var(--choice-line);
 }
-html[data-look="glass"] main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
-html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
+html[data-look="glass"]:where([data-brand="aroh"]) main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
+html[data-look="glass"]:where([data-brand="aroh"]) main .rounded-full.border-2.border-border:not([class*="border-t-"], .group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--control-line);
 }
 @layer components {
-  html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
+  html[data-look="glass"]:where([data-brand="aroh"]) main .border.border-border.bg-card:not(button, input, select, textarea, .border-dashed) {
     box-shadow: var(--surface-lift);
   }
-  html[data-look="glass"] main button.border.border-border[aria-pressed="false"] {
+  html[data-look="glass"]:where([data-brand="aroh"]) main button.border.border-border[aria-pressed="false"] {
     background-color: var(--choice-fill);
   }
 }
 /* A forced-colours page drops each tone and each shadow. A clear border comes
    back there by itself. A surface with a shadow and no border takes a line. */
 @media (forced-colors: active) {
-  html[data-look="glass"] :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
+  html[data-look="glass"]:where([data-brand="aroh"]) :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
     outline: var(--forced-edge) solid CanvasText;
     outline-offset: calc(-1 * var(--forced-edge));
   }

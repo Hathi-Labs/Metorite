@@ -77,6 +77,17 @@ function split(css: string): { layer: string; rest: string } {
   return { layer: css.slice(a, b), rest: css.slice(0, a) + css.slice(b) };
 }
 
+/** The edges of a page: Aroh rules that stand after the shared rules they must beat (task 7095). */
+const EDGES_START = "/* ── The edges of the page (task 7095)";
+const EDGES_END = "/* ── GL-6, controls slice: the toolbar size";
+function edgesBlock(css: string): string {
+  const a = css.indexOf(EDGES_START);
+  const b = css.indexOf(EDGES_END, a);
+  if (a === -1 || b === -1) throw new Error("no edges block");
+  expect(css.indexOf(EDGES_START, a + 1), "one edges block").toBe(-1);
+  return css.slice(a, b);
+}
+
 /** The declarations of the block whose head is exactly `head`. */
 function block(css: string, head: string): Record<string, string> {
   const start = css.indexOf(`${head} {`);
@@ -382,11 +393,14 @@ describe("the brand layer holds the brand colours", () => {
     expect(hits).toEqual([]);
   });
 
-  it("2. no data-brand selector appears outside the two brand blocks", () => {
+  it("2. no data-brand selector appears outside the two brand blocks and the edges block", () => {
+    // The edges block (task 7095) is the one more place. "keeps the edge rules
+    // off Metorite" below holds each of its selectors to the brand.
+    const edges = edgesBlock(read(CP_CSS));
     // `(?![\w-])`: `[data-brand-mark]` is another attribute (the sidebar).
     const selector = new RegExp(`\\[${BRAND_ATTRIBUTE}(?![\\w-])`);
     const hits = scanned()
-      .filter(({ text }) => selector.test(text))
+      .filter(({ text }) => selector.test(text.replace(edges, "")))
       .map(({ path }) => path);
     expect(hits).toEqual([]);
     expect(CP.layer).toMatch(selector);
@@ -704,6 +718,31 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const rule of part.match(/^html[^{]*\.border\.border-border[^{]*\{/gm) ?? []) {
       expect(rule).toContain('[class*="glass:border-"]');
     }
+    // A spinner names one side of its ring, and the tick circle rule took that side.
+    expect(part).toMatch(/\.rounded-full\.border-2\.border-border:not\(\[class\*="border-t-"\]/);
+  });
+
+  it("keeps the edge rules off Metorite (task 7095, Vijay 29 Dec: Metorite keeps its look)", () => {
+    const css = read(join(CP_SRC, "app/globals.css"));
+    const part = edgesBlock(css).replace(/\/\*[\s\S]*?\*\//g, "");
+    // `:where` adds no weight, so Aroh draws the same with and without it.
+    const rules = part.match(/^\s*html\b.*$/gm) ?? [];
+    expect(rules.length).toBeGreaterThan(10);
+    for (const rule of rules) expect(rule.trim()).toMatch(/^html\[data-look="glass"\]:where\(\[data-brand="aroh"\]\) /);
+    // No other rule in the block: each selector starts at `html`.
+    for (const [, head] of part.matchAll(/(?:^|[}{;])\s*([^{};]+)\{/g)) expect(head.trim()).toMatch(/^(html\[|@layer components|@media )/);
+    // A class of a page reads a token of the glass block. There each token is the value that Metorite had before.
+    const glass = css.slice(css.indexOf("The jobs of a line (task 7095)"));
+    const metorite: Record<string, string> = {
+      "--surface-edge": "var(--border)",
+      "--frame-line": "var(--border)",
+      "--row-line": "color-mix(in oklab, var(--border) 60%, transparent)",
+      "--page-panel": "var(--card)",
+      "--page-panel-shadow": "var(--card-shadow)",
+      "--page-solid": "var(--card)",
+      "--peek-edge": "0 0 0 0 transparent",
+    };
+    for (const [t, v] of Object.entries(metorite)) expect(glass.match(new RegExp(`\\n\\s*${t}: ([^;]+);`))?.[1], t).toBe(v);
   });
 
   it("sets the depth of §6: a tone and a soft shadow, and no line round a card (decision 25)", () => {
