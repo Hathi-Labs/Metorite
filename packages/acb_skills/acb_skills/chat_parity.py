@@ -246,7 +246,7 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-11 part b (task 4013): who is in a chat, in the same pack.
     # PAR-11 part c (task 4014): the files of this chat, in the pack chat-files.
     # STU-MAPS MAPS-2 (task 6250): task 6297 builds the chat tool `map_route`, which pays the route of a screen.
-    "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014, 6297)),
+    "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014, 6297, 2227)),
     # Task 4662: the read of the member's own access and of the AI tiers, in the
     # pack settings. PAR-14 (task 5117): the five deletes of the assistant profile.
     "P-8": ("Settings, Admin and Integrations", ("settings", "admin", "integrations"),
