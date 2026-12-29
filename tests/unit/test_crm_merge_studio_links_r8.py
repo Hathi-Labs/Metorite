@@ -314,6 +314,10 @@ async def test_r8_a_busy_or_slow_store_gives_409_and_nothing_changes(apps, monke
             r = await act()
         assert r.status_code == 409, r.text
 
+    with monkeypatch.context() as m:
+        m.setattr(objects_store, "CORE_LINK_BUDGET_S", 0.0)
+        shown = await _compare(apps, o, "organizations", kept, gone)
+    assert "too many records" in shown["refusal"] and shown["seen"] == seen
     await refused(merge_)
     assert _data(apps, rid)["customer"] == _one(gone) and _bin(apps, o) == 0
     done = (await merge_()).json()

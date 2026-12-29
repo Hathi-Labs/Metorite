@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b (task 7256) and 12c (task 7257) are 📋 SPEC'D.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b (task 7256), 12c (task 7257) and 12d (task 7258) are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -33,7 +33,7 @@ Task: 6846
 
 1. A test on a real database shows the fault with the flag off: two companies, one claim for each, one merge.
 2. With the flag on, each link to the other record names the kept record. This holds for a lead, a person and a company, for the alias `crm.account`, for a list field, and for a hot field in a filter.
-3. The Undo gives each link back, in each order of two merges into one record. It overwrites no link that a member changed since. The tests cover a list that holds the record that goes twice, and one that holds both records. They cover a field with the key `is_primary`.
+3. The Undo gives each link back, in each order of two merges into one record. It leaves a link that names another record now. The tests cover a list that holds the record that goes twice, and one that holds both records. They cover a field with the key `is_primary`.
 4. No link of another organization moves.
 5. The history of each record names the change and the admin.
 6. An append-only record keeps its data, the merge passes, and the compare read says it.
@@ -51,7 +51,10 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 - Two records can hold one value of a unique rule after a merge. The app then refuses the next edit of one of them, and its message names the rule. The same holds for a sum rule with a floor, and for a lookup that matches on the customer.
 - A saved view keeps the old id in its filter.
-- A write that waited for the merge can still save the old id.
+- A screen, or an approval card, that was open before the merge still holds the old id. A later save of it writes that id again, with no message (12d).
+- A member changes a link after a merge, and the new record then merges into the same kept record. The Undo of the first merge gives that link its first record (12d). The columns of the CRM have the same limit.
+- The count on the compare screen covers each app of the organization, also a private one and a sensitive field. It names no app and no field.
+- Past the time limit, two records cannot merge. The compare screen still shows them, and it says why. 100,000 records of 2 KB took 2.3 seconds on a busy box, so the limit is near 200,000 such records.
 - When a member removed one of two equal items, the Undo changes the item that is left.
 - An Undo that makes a record larger than 64 KiB leaves that link, and counts it as "stayed".
 - A backup of an app holds the ids of its day. A restore brings an old link back.
@@ -60,6 +63,8 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 - **12b (task 7256).** The name of the kept record shows on an append-only record that still names the other one.
 - **12c (task 7257).** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
+
+- **12d (task 7258).** A save from a screen that was open before the merge, and the Undo of a link that a member changed between two merges. Decide it before the flip.
 
 ## Files
 

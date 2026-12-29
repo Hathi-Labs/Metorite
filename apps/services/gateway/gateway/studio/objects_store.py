@@ -4415,7 +4415,7 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 #: The time of the count, and of the move, over all apps of the org. The Undo has twice
 #: this time, so a merge that fits can go back on a slower box too.
 CORE_LINK_BUDGET_S = 5.0
-_CORE_LINK_TIMEOUT = "The apps hold too many records to follow this merge now."
+_CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
 
 
 def _core_link_fields(target: str) -> str:
@@ -4478,11 +4478,11 @@ def _move_core_links_sql(target: str) -> str:
         "THEN jsonb_agg(z.now ORDER BY z.i) ELSE jsonb_agg(z.now) -> 0 END AS now, "
         "count(*) FILTER (WHERE z.moves) AS n FROM (SELECT y.i, y.moves, CASE WHEN y.moves "
         "THEN jsonb_build_object('id', CAST(:new AS text)) ELSE y.one END AS now FROM ("
-        "SELECT x.one, x.i, x.hit AND (CAST(:only AS jsonb) IS NULL OR "
+        "SELECT x.one, x.i, x.hit AND (:every OR "
         "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= w.n) AS moves "
         f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
         "WHERE NOT f.append_only AND x.n > 0 "
-        "AND (CAST(:only AS jsonb) IS NULL OR w.r IS NOT NULL)), "
+        "AND (:every OR w.r IS NOT NULL)), "
         "one AS (SELECT object_id, id, jsonb_object_agg(key, now) AS now, "
         "jsonb_object_agg(key, n) AS moved, array_agg(key) FILTER (WHERE hot) AS hot, "
         "jsonb_object_agg(key, jsonb_build_object('old', was, 'new', now)) AS changes "
@@ -4543,7 +4543,7 @@ async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, 
     async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
         rows = (await timed.execute(text(sql), {
             "hex": uuid.UUID(old).hex, "new": str(uuid.UUID(new)), "actor": who,
-            "only": wanted})).all()
+            "only": wanted, "every": only is None})).all()
     out: dict[tuple[str, str], list[str]] = {}
     for oid, key, rid, n in rows:
         out.setdefault((oid, key), []).extend([rid] * int(n))

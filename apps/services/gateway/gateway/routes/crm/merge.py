@@ -420,7 +420,7 @@ async def _store() -> AsyncIterator[None]:
     except objects_store.StoreBusy:
         raise _conflict() from None
     except QueryError as exc:
-        raise _refuse(409, "merge_conflict", f"{exc} Nothing changed. Try again later.") from None
+        raise _refuse(409, "merge_conflict", f"{exc} Nothing changed.") from None
 
 
 async def _app_links(db: Any, entity: Entity, record_id: str) -> tuple[int, int]:
@@ -485,7 +485,12 @@ async def compare_records(
     async with _tenant_session() as db:
         await _gate(db)
         kept, gone = await _two(db, kind, keep, other, lock=False)
-        links, fixed = await _app_links(db, kind, str(gone.id))
+        slow = None
+        try:
+            links, fixed = await _app_links(db, kind, str(gone.id))
+        except HTTPException as exc:
+            # The admin still sees the two records, and why they cannot merge.
+            links, fixed, slow = 0, 0, str(exc.detail["message"])
         counts = [*await _counts(db, kind, str(gone.id)), (_APPS, links)]
         names: dict[str, str] = {}
         if entity == "contacts":
@@ -505,7 +510,7 @@ async def compare_records(
             moves=_moved_words([*counts, ("crm_record_tags", await tags.to_copy(
                 db, kind.slug, str(gone.id), str(kept.id)))]), notes=await _notes(
                 db, kind, kept, gone, fixed),
-            refusal=_refusal(kept, gone, counts), seen=_seen(kept, gone))
+            refusal=_refusal(kept, gone, counts) or slow, seen=_seen(kept, gone))
 
 
 # ── The merge ───────────────────────────────────────────────────────────────
