@@ -3974,6 +3974,8 @@ class TestTheHoldRefusalIsTheSameWall:
         tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
         with db.begin() as c:
             c.execute(text(
+                "INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": tier})
+            c.execute(text(
                 "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
                 " output_credits_per_1m, cached_input_credits_per_1m, "
                 " pricing_mode, effective_from) "
@@ -3983,6 +3985,7 @@ class TestTheHoldRefusalIsTheSameWall:
         finally:
             with db.begin() as c:
                 c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+                c.execute(text("DELETE FROM tier_catalog WHERE slug = :t"), {"t": tier})
         assert r.status_code == 402
         assert r.json()["detail"]["reason"] == "insufficient_credits"
         assert calls == []
