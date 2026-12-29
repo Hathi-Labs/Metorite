@@ -41,7 +41,7 @@ class SoftKey:
     def create(
         self, options: dict[str, Any], *, origin: str = ORIGIN, rp_id: str | None = None,
         verified: bool = True, challenge: str | None = None, kind: str = "webauthn.create",
-        cose: dict[int, Any] | None = None,
+        cose: dict[int, Any] | None = None, count: int = 0, present: bool = True,
     ) -> dict[str, Any]:
         """The answer to creation options. *cose* changes parts of the public key.
         A part with the value ``None`` goes away."""
@@ -50,7 +50,8 @@ class SoftKey:
         parts = cbor2.loads(self.public_key()) | (cose or {})
         key = cbor2.dumps({k: v for k, v in parts.items() if v is not None})
         attested = bytes(16) + struct.pack(">H", len(self.id)) + self.id + key
-        data = self._data(rp_id or options["rp"]["id"], verified, _AT) + attested
+        self.count = count
+        data = self._data(rp_id or options["rp"]["id"], verified, _AT, count, present) + attested
         whole = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": data})
         return self._whole({
             "clientDataJSON": bytes_to_base64url(client),
@@ -66,6 +67,7 @@ class SoftKey:
         self, options: dict[str, Any], *, origin: str = ORIGIN, rp_id: str | None = None,
         verified: bool = True, challenge: str | None = None, kind: str = "webauthn.get",
         handle: bytes | None = None, count: int | None = None, signed_by: SoftKey | None = None,
+        present: bool = True,
     ) -> dict[str, Any]:
         """The answer to the options of a sign-in. Each one moves the counter, but a
         synced passkey always says 0."""
@@ -73,7 +75,7 @@ class SoftKey:
             self.count += 0 if self.synced else 1
             count = self.count
         client = self._client(kind, challenge or options["challenge"], origin)
-        data = self._data(rp_id or options["rpId"], verified, 0, count)
+        data = self._data(rp_id or options["rpId"], verified, 0, count, present)
         signature = (signed_by or self)._sign(data + hashlib.sha256(client).digest())
         said = self.handle if handle is None else handle
         return self._whole({
@@ -88,8 +90,9 @@ class SoftKey:
             "type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False,
         }).encode()
 
-    def _data(self, rp_id: str, verified: bool, more: int, count: int = 0) -> bytes:
-        flags = _UP | more | (_UV if verified else 0) | ((_BE | _BS) if self.synced else 0)
+    def _data(self, rp_id: str, verified: bool, more: int, count: int = 0,
+              present: bool = True) -> bytes:
+        flags = (_UP if present else 0) | more | (_UV if verified else 0) | ((_BE | _BS) if self.synced else 0)
         return hashlib.sha256(rp_id.encode()).digest() + struct.pack(">BI", flags, count)
 
     def public_key(self) -> bytes:

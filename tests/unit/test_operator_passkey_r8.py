@@ -1153,6 +1153,17 @@ def test_the_passkey_module_calls_the_library(monkeypatch) -> None:
     modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     modules |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert "webauthn" in modules
+    # No other module of the package reads the library.
+    root = os.path.dirname(operator_passkey.__file__)
+    others = []
+    for name in sorted(os.listdir(root)):
+        if name.endswith(".py") and name != "operator_passkey.py":
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                others += [name for n in ast.walk(ast.parse(f.read()))
+                           if (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "webauthn")
+                           or (isinstance(n, ast.Import)
+                               and any(a.name.split(".")[0] == "webauthn" for a in n.names))]
+    assert others == []
     assert not [m for m in modules
                 if m.split(".")[0] in ("cryptography", "hashlib", "hmac", "jwt", "OpenSSL")]
     for name in ("verify_registration_response", "verify_authentication_response"):
@@ -1249,6 +1260,27 @@ def test_a_label_stays_short_after_the_mask_and_a_blank_one_gets_a_name(client, 
     said = _enrol(client, person.header, SoftKey(), label="   ")
     assert said.status_code == 200
     assert _passkeys(eng)[-1]["label"] == said.json()["passkey"]["label"] == "Passkey"
+
+
+def test_a_device_that_enrolled_at_a_high_count_cannot_go_back(client, eng, mail) -> None:
+    """The set-up keeps the counter of the device. A copy that says a lower number
+    signs nobody in."""
+    person = _add(eng)
+    device = SoftKey()
+    assert _enrol(client, _ticket(client, mail, person), device, count=40).status_code == 200
+    assert _passkeys(eng)[-1]["sign_count"] == 40
+    assert _said(_sign_in(client, device, count=3)) == NOT_ACCEPTED
+    assert _sign_in(client, device, count=41).status_code == 200
+
+
+def test_an_answer_with_no_user_present_or_of_the_other_kind_is_refused(client, eng, mail) -> None:
+    person = _set_up(client, eng, mail)
+    before = len(_passkeys(eng))
+    assert _said(_sign_in(client, person.device, present=False)) == NOT_ACCEPTED
+    assert _said(_sign_in(client, person.device, kind="webauthn.create")) == NOT_ACCEPTED
+    assert _said(_enrol(client, person.header, SoftKey(), present=False)) == NOT_ACCEPTED
+    assert _said(_enrol(client, person.header, SoftKey(), kind="webauthn.get")) == NOT_ACCEPTED
+    assert len(_passkeys(eng)) == before
 
 
 def test_the_largest_answer_fits_the_limit(client, eng, mail) -> None:

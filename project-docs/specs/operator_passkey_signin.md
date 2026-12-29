@@ -714,6 +714,16 @@ The target kind is `operator`, and the target is the address.
 **The fixed list of `why`:** `code`, `window`, `state`, `inactive`, `passkey`,
 `counter`, `challenge`, `handle`.
 
+**Which act is a stamp of the staff row (task 6973).** Staff shows "Changed
+by" from the newest stamped act of a row. A person adds and removes their own
+passkey, so `operator.passkey_added` and `operator.passkey_removed` are not
+stamped. A stamp there would hide the admin who last changed the role.
+`operator.passkey_reset` is the act of an admin on another person, so it is
+stamped.
+
+Activity shows all three acts. Fence:
+`tests/unit/test_operator_record_source.py`.
+
 **The staff-only records come after the answer (M3 of the audit).**
 `operator.code_sent`, `operator.code_send_failed`, `operator.code_limited`
 and a refused try of routes 1 and 2 exist only for a staff address. A write

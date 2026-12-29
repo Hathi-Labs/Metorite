@@ -5711,7 +5711,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row and has ended the sessions. Slice
+    The caller holds the ``operator`` row. A deactivation has ended the sessions
+    before this call, and a first passkey ends none. Slice
     OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
     """
     conn.execute(
