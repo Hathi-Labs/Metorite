@@ -23,7 +23,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp,
 - **One door in.** Each source gives its messages to one function, `ingest_messages` (§5).
 - **The first source is a file.** A person exports a group from the phone. No SIM and no Meta step is needed.
 - **The chat reads it in the member's own run** (§6). Memory, Knowledge, the graph and a profile keep no group message.
-- **Nothing here posts to a group.** `whatsapp_assistant_channel.md` §19 owns each post.
+- **Nothing here posts to a group.** `whatsapp_assistant_channel.md` §19 owns each post. The company number can also send to its own team (D285, §7.12.8), and `gateway/reach/` decides each nudge.
 
 ---
 
@@ -38,7 +38,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp,
 
 ### 1.2 Non-goals
 
-- **No private chat.** Only a group that an admin adds (D241.14).
+- **No private chat.** Only a group that an admin adds (D241.14). D285 makes one narrow exception: what a linked member writes to the assistant on the company number (§7.12.8). It enters the chat of that member, and never the store of §3.
 - **No inbox.** A person reads in Metorite and writes in WhatsApp (D205.3).
 - **No post to a group, and no tag.** CH-TEAM and the FO rows own those.
 - **No score of a person,** and no reading of a mood.
@@ -761,7 +761,7 @@ TC-WA-1 and TC-WA-2 build side by side, each against the vectors.
 8. The log lines of the library show their numbers, such as a count, and no text, name, phone, JID or QR.
 9. `wa_group_trial.sh adopt <org id>` moves the device of the old layout into `devices/<org id>/`, and it keeps the pairing. A test runs it on a copy of a state folder.
 10. The unit starts at boot and stays up with no device. On Metorite production, the release builds the binary and restarts the unit only when the unit is enabled. The README says exactly what each release does. The owner's first `enable --now` is the last TR10 act. After it the unit follows each release. On Aroh the TR10 act is `AROH_WA_LINK=on` in `deploy/gcp/gcp.prod.conf`, then `infra.sh configure` (Ishaan, 2026-12-17, task 6398). On Aroh the flag act is the `*` of the parity overlay (task 6346). `deploy/gcp/wa_link.sh` is the one Aroh script that enables or starts the unit, and only after the switch reads `on`. Fence: `tests/unit/test_wa_trial_isolation.py`.
-11. The fences change with the design, and each new assertion is named (R7). `tests/unit/test_wa_trial_isolation.py` drops `WA_GROUP_TRIAL_ORG` and `door_open`. Its test `test_no_script_starts_the_trial` becomes "the release starts the unit only when it is enabled". The service still sends no message, no receipt and no presence, and it joins no group. The pairing and the logout are its only acts at WhatsApp.
+11. The fences change with the design, and each new assertion is named (R7). `tests/unit/test_wa_trial_isolation.py` drops `WA_GROUP_TRIAL_ORG` and `door_open`. Its test `test_no_script_starts_the_trial` becomes "the release starts the unit only when it is enabled". The service sends no receipt and no presence, and it joins no group. Its only acts at WhatsApp are the pairing, the logout, the answer to a tag (FO-71b) and the direct message of §7.12.8.
 
 #### 7.12.6 TC-WA-3, the routes and done when
 
@@ -814,6 +814,90 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
 
 **The flip.** Add `whatsapp-groups` to `TOOL_PACKS`. The owner approves it first (D218).
+
+#### 7.12.8 WN-10: the company number also writes to its own team (D285)
+
+**Status: part 1 is in build (task 7171). Parts 2 and 3 are SPEC.** Epic 7150. One task holds the three parts, and each part is one pull request.
+
+A member links the phone to the company number. Then Reach sends the nudges of that member through the linked device, and the member can write to the assistant there. Everything here is dark.
+
+**The path of a link.** The number that got the link message decides the path. A link that a member made with the company number sends through the linked device only. A link that a member made with the bot of Metorite sends through Meta only. No message moves from one path to the other.
+
+**The three switches.** A direct message goes only when all three are on. Each one is off by default.
+
+| Switch | Who | Where |
+|---|---|---|
+| `WHATSAPP_TEAM_NUMBER_ORGS` | The owner | The gateway. Empty allows no org, and `*` allows each org. It also needs `TEAM_CHATS_CONNECT_ORGS` to hold the org |
+| "Send to the team" | An admin of the org | The device row of the gateway. It belongs to one device JID, so a new number starts with it off |
+| The mark `direct_on` | The gateway sets it with `/v2/direct-mode` | The encrypted store of the device. A logout deletes it with the store |
+
+**With no mark, the service is the service of before.** It drops each direct message, asks the gateway nothing and refuses `/v2/direct`. A release restarts the service on production, so a test proves this.
+
+**What comes in.** The service reads one direct message in this order. Each "no" drops it, acknowledges it and adds one to the count `direct`.
+
+1. The mark `direct_on` is set.
+2. The chat is with one person, and that person sent the message. A message that somebody types on the phone of the company number never passes.
+3. It is a new plain text, and it has no timer. An edit, a delete, a file and a voice note do not pass.
+4. It is a link message, or the sender is on the list of the linked people of this device.
+
+A link message is the whole text "Link me:" with a code of the right shape. A link message that somebody forwarded does not pass. One person gets 5 tries in an hour, and one device gets 60.
+
+The message then goes to the new door `/internal/team-chats/direct`. The gateway answers `linked` or `none`. On `linked`, the service keeps the address and the phone of that person in its store. On `none`, it takes the person off the list. So a link that ended in the app also ends in the service, at the next message.
+
+**The gateway does not answer.** The service tries that message again in memory for one hour, and it acknowledges nothing. The line of the groups goes on. A fault of this door never disconnects the device.
+
+**What goes out.** `/v2/direct` takes a phone, an id, a kind and a plain text. The service holds these rules, so a fault of the gateway cannot make the number write to a stranger.
+
+| Rule | Value | Refusal, with nothing sent |
+|---|---|---|
+| The mark `direct_on` is set | | 409 `off` |
+| The device is connected | | 409 `not_connected` |
+| One send at a time for one device | | 409 `busy` |
+| The phone is on the list of the linked people of this device | | 409 `not_linked` |
+| One id sends once. The mark of the id goes in the store before the send | Kept for 30 days | 409 `sent` |
+| An `answer` needs a message of that person in the last 24 hours | 24 hours | 409 `no_message` |
+| The gap after the send before it | 20 seconds for a `nudge`, 3 seconds for an `answer` | 409 `too_soon` |
+| Sends of one device in 24 hours | 300, and 60 of them nudges | 409 `day_limit` |
+| Sends to one person in 24 hours | 60, and 8 of them nudges | 409 `day_limit` |
+
+A fault after the mark is a 502 `unsure`: WhatsApp may have the message. The gateway never sends it again. The limits count each marked id, also an unsure one.
+
+**The address.** whatsmeow sends to a LID through the session that it has. For a phone with no known LID, it first asks WhatsApp who that phone is. So the service sends to the address that the person wrote from, and it takes the LID when WhatsApp gave one. It never makes an address from the phone of a request.
+
+**The wire.** Rules 1 to 10 of §7.12.2 bind both new control paths and the new door. The schemas are `direct`, `direct_answer`, `direct_send`, `direct_sent` and `direct_mode`.
+
+| Path | Who calls | Body | Answer |
+|---|---|---|---|
+| `/internal/team-chats/direct` | The service | `{"device","id","kind","sent_at","sender_id","phone","text","forwarded"}`. The kind is `link` or `text` | 200 `{"person":"linked"}` or `{"person":"none"}`. A signed 404 when a switch of the gateway is off: the service drops the message |
+| `/v2/direct` | The gateway | `{"to","id","kind","text"}`. The kind is `nudge` or `answer` | 200 `{"sent_at"}`. 409 and 502 as above |
+| `/v2/direct-mode` | The gateway | `{"on"}` | 200 `{"on"}`. 409 `not_connected` for an org with no paired device |
+
+**The gateway half (part 2).** It starts after the consent of WN-1 (task 7152) is on `main`.
+
+- **The link.** The org is the org of the signed header. A code of another org links nobody. The link row records that it came through this device.
+- **The recipient.** Before each send, the gateway reads again in the bound org: the active member, the current link through this device, and for a nudge the yes. The body of `/v2/direct` holds the phone of that row, and never a phone of a request.
+- **STOP and START** change the yes as WN-1 does. The fixed reply is an `answer`.
+- **The answers.** A linked member gets the assistant as text only: no buttons, no pictures and no writes. A message that is no text gets no answer in this version.
+- **No healthy number.** Reach then skips WhatsApp with the reason `number_not_ready`. The item stays in the app channels.
+
+**The page (part 3).** Connect WhatsApp says that the number can also send to the team, and that WhatsApp can block it. An admin turns "Send to the team" on, after a tick that they read it. A number that an admin linked for listening stays off until then.
+
+**Done when.**
+
+| # | What must be true | Fence |
+|---|---|---|
+| 1 | With no mark, no direct message leaves the service and no send happens | `direct_test.go` (part 1) |
+| 2 | A person who never sent a link message that the gateway took gets nothing | `direct_test.go` (part 1) |
+| 3 | The text of a dropped message is in no log, no state file and no table of ours | `direct_test.go` (part 1) |
+| 4 | Each limit of the table holds, also after a restart. The same id sends once | `direct_test.go` (part 1) |
+| 5 | A door that fails does not stop the groups and loses no message | `direct_test.go` (part 1) |
+| 6 | Two orgs: no code, phone or device of org A reaches a member of org B | `direct_test.go` (part 1), `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 7 | A member with no yes, with a later stop, not active or with no link gets no nudge | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 8 | STOP, START and a basic answer work | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 9 | With no healthy number, nothing goes to WhatsApp and nothing goes through Meta | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 10 | The page shows the words, and the switch is off for a number that was linked before | The tests in `src/app/team-chats/lib/` (planned, part 3). The owner approves the captures on task 7171 |
+
+**What only a live number can prove.** That WhatsApp gives the phone of a sender who shows as a LID. That a direct message reaches the phone. That WhatsApp does not block the number at this volume. The first live send is an owner act.
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 
@@ -1329,6 +1413,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
+- The flip of `WHATSAPP_TEAM_NUMBER_ORGS` (D285, §7.12.8), and the first live direct message of a company number.
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
 - The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device, one file of 16 MB and one answer of Mira (FO-71b) at the same time. Nobody measured a connected device yet.
@@ -1347,3 +1432,8 @@ Done on 2026-12-12, for D272 (task 6218):
 
 - `front_office_apps.md` §2.7: TR1, TR5 and TR10 now name every org, the flag `TEAM_CHATS_CONNECT_ORGS` and the pairing in the app. TR2 asks for a company number in the words of the page. The rows FO-70a and FO-71a point to §7.12.
 - `whatsapp_assistant_channel.md` §19: the listen-only link is for every org. The tag and the answer stay for Hathi Labs only.
+
+Done on 2026-12-29, for D285 (task 7171):
+
+- `front_office_apps.md` §2.7: TR5 and TR8 name the direct message to a linked member.
+- `whatsapp_assistant_channel.md` §19 and `proactive_reach.md` §2.2: the company number also writes to its own team.
