@@ -68,6 +68,13 @@ describe("the Usage tab", () => {
     expect(failed).toContain("The use did not load. The Console answered 500.");
     expect(failed).not.toContain("None");
   });
+  it("🔴 the AI use stays under the real use, with its own mark, and it says which read failed", () => {
+    const both = words(renderToStaticMarkup(createElement(Usage, {
+      slug: "kite", use: { value: null, error: "Late." }, active: { value: null, error: "Lost." }, range: rangeFrom({}, NOW), now: NOW,
+    })));
+    expect(both).toContain("Real use The real use did not load. Lost. AI use Estimate The AI use did not load. Late.");
+    expect(words(ok())).not.toMatch(/Real use|AI use Estimate/);
+  });
   it("keeps the tab when the period changes", () => {
     expect(ok()).toContain("/customers/kite?tab=usage&amp;range=7d");
   });

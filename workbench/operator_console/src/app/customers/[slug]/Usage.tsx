@@ -1,7 +1,7 @@
-// The Usage tab: how many people of this customer used AI, by day and by module.
+// The Usage tab: the real use of this customer, then how many people used AI.
 //
 // 🔴 Counts only. A name needs the right of USG-4, and it goes in Activity. The
-// words are "used AI" and never "active": other use is not in these numbers.
+// words of the AI cards are "used AI" and never "active": other use is not in them.
 
 import { BarChart } from "../../ui/BarChart";
 import { CountsFrom } from "../../ui/CountsFrom";
@@ -14,7 +14,9 @@ import { formatDay } from "@/lib/format";
 import { formatPct } from "@/lib/money";
 import { figures, knownSince, moduleIcon, moduleWords, peopleWords, type PeopleUse } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
+import type { ActiveUse } from "@/lib/activeUse";
 import type { Got } from "./load";
+import RealUse from "./RealUse";
 import u from "./usage.module.css";
 
 const count = (n: number): string => n.toLocaleString("en-IN");
@@ -22,12 +24,15 @@ const count = (n: number): string => n.toLocaleString("en-IN");
 export default function Usage({
   slug,
   use,
+  active = null,
   range,
   now,
   countsFrom = null,
 }: {
   slug: string;
   use: Got<PeopleUse>;
+  /** Null: this Console has no read for it. The tab then holds the AI cards only. */
+  active?: Got<ActiveUse> | null;
   range: UsageRange;
   now: Date;
   /** The start date of this customer (OPC-8), so a cut count says so. */
@@ -35,17 +40,29 @@ export default function Usage({
 }) {
   const path = `/customers/${encodeURIComponent(slug)}`;
   const keep = { tab: "usage" };
+  const estimate = (
+    <span className={u.mark} data-tip="Some automatic work and some AI buttons can count wrongly">
+      Estimate
+    </span>
+  );
   return (
     <>
       <div className={u.bar}>
         <Period path={path} range={range} keep={keep} />
         <CountsFrom orgs={[{ counts_from: countsFrom }]} path={path} range={range} now={now} keep={keep} />
-        <span className={u.mark} data-tip="Some automatic work and some AI buttons can count wrongly">
-          Estimate
-        </span>
+        {!active && estimate}
       </div>
+      {active && (
+        <>
+          <RealUse use={active} range={range} now={now} countsFrom={countsFrom} />
+          <div className={`${u.bar} ${u.next}`}>
+            <h2 className={u.section}>AI use</h2>
+            {estimate}
+          </div>
+        </>
+      )}
       {use.value === null ? (
-        <Notice tone="warn">The use did not load. {use.error}</Notice>
+        <Notice tone="warn">{active ? "The AI use" : "The use"} did not load. {use.error}</Notice>
       ) : (
         <Counts use={use.value} range={range} now={now} />
       )}

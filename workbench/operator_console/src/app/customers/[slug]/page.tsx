@@ -63,7 +63,7 @@ export default async function CustomerPage({
     );
   }
 
-  const { org, usage, plans, plansError, picture, members, peopleUse } = customer;
+  const { org, usage, plans, plansError, picture, members, peopleUse, activeUse } = customer;
   // Off, or a Console from before it: no Usage tab, and its address opens the overview.
   const tabs = TABS.filter((t) => t.key !== "usage" || customer.hasUsage);
   const tab = tabs.some((t) => t.key === asked) ? asked : "overview";
@@ -190,7 +190,7 @@ export default async function CustomerPage({
           sight={sight}
         />
       )}
-      {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} range={range} now={now} />}
+      {tab === "usage" && peopleUse && <Usage countsFrom={org.counts_from} slug={org.slug} use={peopleUse} active={activeUse} range={range} now={now} />}
     </Page>
   );
 }

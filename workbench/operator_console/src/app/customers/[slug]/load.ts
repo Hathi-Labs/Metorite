@@ -16,11 +16,13 @@ import {
   orgUsage,
   readActivity,
   readOperatorSession,
+  usageActive,
   usageBreakdown,
   usageDaily,
   usagePeople,
   usageStatus,
 } from "@/lib/console";
+import { activeUsePath, readActiveUse, type ActiveUse } from "@/lib/activeUse";
 import { staffActs, staffEmails, type StaffAct } from "@/lib/customerActs";
 import {
   plansNotice,
@@ -77,6 +79,8 @@ export type Customer = {
   hasUsage: boolean;
   /** Null: the Usage tab is not open, or there is none. */
   peopleUse: Got<PeopleUse> | null;
+  /** The real use, for the Usage tab only. Null: this Console does not serve it. */
+  activeUse: Got<ActiveUse> | null;
 };
 
 type Res = { status: number; body: string };
@@ -109,6 +113,7 @@ export async function loadCustomer(
   const q = consoleQuery(range);
   // Its own catch: a new read that breaks must not take the page down.
   const people = (onUsage ? usagePeople(slug, d, q) : usageStatus(d)).catch(() => null);
+  const active = onUsage ? usageActive(activeUsePath(slug, range), d).catch(() => null) : null;
   // The same read for the window before. With no answer there is no change to
   // show. A period that ends in the future has no equal window to compare with.
   const today = todayIst(now);
@@ -158,7 +163,7 @@ export async function loadCustomer(
     return raw && (raw.length === 0 || rows.length > 0) ? rows : null;
   });
   const staff = got(staffRes, staffEmails);
-  const [peopleRes, past] = await Promise.all([people, before]);
+  const [peopleRes, past, activeRes] = await Promise.all([people, before, active]);
   const meRes = await me;
   // A read that failed is not "off": the tab stays, and it says so.
   const hasUsage = peopleRes === null || !notServed(peopleRes);
@@ -204,6 +209,13 @@ export async function loadCustomer(
                 const use = readPeopleUse(b);
                 return use && { ...use, before: past };
               }),
+      // Each of the two reads fails alone.
+      activeUse:
+        !onUsage || !hasUsage || (activeRes && notServed(activeRes))
+          ? null
+          : activeRes === null
+            ? { value: null, error: "The Console did not answer." }
+            : got(activeRes, readActiveUse),
     },
     error: null,
   };

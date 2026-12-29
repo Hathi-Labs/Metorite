@@ -231,6 +231,10 @@ export const usageStatus = (d: Deps) => callConsole("/admin/usage/status", { met
 export const usagePeople = (orgSlug: string, d: Deps, rangeQ: string) =>
   callConsole(`/admin/usage/people?${rangeQ}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
 
+// How the people of one customer used the platform, in counts only (USG-3).
+// `activeUsePath` of activeUse.ts makes the path. The same 404 as above.
+export const usageActive = (path: string, d: Deps) => callConsole(path, { method: "GET" }, d);
+
 export const catalog = (d?: Deps) =>
   callConsole("/billing/catalog", { method: "GET" }, d ?? {});
 

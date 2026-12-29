@@ -29,12 +29,64 @@ const USAGE_ORGS = [
   ["wren-since", "Wren Studio"],
   ["robin-unknown", "Robin Press"],
   ["finch-failed", "Finch Motors"],
+  // The states of the real use (USG-3).
+  ["swan-quiet", "Swan Books"],
+  ["heron-stopped", "Heron Travel"],
+  ["crane-starts", "Crane Design"],
+  ["ibis-half", "Ibis Foods"],
 ].map(([slug, name]) => ({
   slug, name, status: "active", subscription_status: "active", provider: "manual",
   trial_ends_at: null, current_period_end: "2027-01-15T00:00:00Z", export_until: null,
   credit_balance: "4000", mrr_paise: 1_250_000, live_keys: 1,
   seats: [{ plan_slug: "core", purchased: 25, assigned: 14, available: 11, oversubscribed: false }],
+  ...(slug === "crane-starts" && { counts_from: new Date(Date.now() + 5 * 86_400_000).toISOString() }),
 }));
+
+/** The real use of a customer (GET /admin/usage/active). All made up. */
+function activeOf(query) {
+  if (flag("usage") === "off") return USAGE_OFF;
+  const slug = query.get("org_slug");
+  if (slug === "finch-failed" || slug === "ibis-half") return [500, { detail: "Internal Server Error" }];
+  const DAY = 86_400_000;
+  // The Console counts in days of India.
+  const iso = (ms) => new Date(ms + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  const ago = (n) => iso(Date.now() - n * DAY);
+  const none = { windowDays: 30, tracking: "on", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
+    active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [] };
+  if (["robin-unknown", "lark-empty"].includes(slug)) return [200, { ...none, tracking: "never" }];
+  if (slug === "crane-starts") return [200, none];
+  // Days ago: the first report, the last one, and the days with none between.
+  const [begin, end, gaps] = { "wren-since": [12, 0, [5, 6]], "heron-stopped": [90, 9, []] }[slug] ?? [200, 0, []];
+  const last = query.get("to") ? Math.max(0, Math.round((Date.parse(ago(0)) - Date.parse(query.get("to"))) / DAY)) : 0;
+  const span = query.get("from") ? (Date.parse(query.get("to")) - Date.parse(query.get("from"))) / DAY + 1 : Number(query.get("days") ?? 30);
+  const on = (n) => {
+    if (n < end || gaps.includes(n)) return null;
+    if (slug === "swan-quiet" && n < 7) return 0;
+    return [0, 6].includes(new Date(ago(n)).getUTCDay()) ? 3 : 11 + ((n * 7) % 8);
+  };
+  const days = [];
+  for (let n = Math.min(begin, last + span - 1); n >= last; n--) days.push({ day: ago(n), people: on(n) });
+  const measured = days.filter((d) => d.people !== null).length;
+  const figures = { "wren-since": [[17, null], [19, null]], "heron-stopped": [[null, null], [18, null]],
+    "swan-quiet": [[0, 16], [18, 19]] }[slug] ?? [[19, 18], [21, 17]];
+  figures.unshift([on(0), on(0) === null ? null : on(1)]);
+  const part = measured / 30;
+  const uses = [["chat", 18, 5210, 1320], ["projects", 15, 4380, 890], ["email", 9, 2140, 610], ["crm", 6, 1260, 240],
+    ["custom-app", 5, 610, 88], ["calendar", 4, 190, 71], ["notes", 2, 35, 9]]
+    .map(([module, people, m, v]) => ({ module, people, minutes: Math.round(m * part), visits: Math.round(v * part) }));
+  const minutes = uses.reduce((a, m) => a + m.minutes, 0);
+  return [200, {
+    windowDays: span, tracking: slug === "heron-stopped" ? "stopped" : "on", since: ago(begin), lastDay: ago(end),
+    unmeasuredDays: days.length - measured, minutes: measured ? minutes : null, days,
+    active: [1, 7, 30].map((n, i) => ({ days: n, people: figures[i][0], before: figures[i][1] })),
+    modules: measured ? uses.map((m) => ({ ...m, share: minutes ? m.minutes / minutes : null })) : [],
+    acts: measured ? [
+      { act: "workflow_run", people: 5, count: 64 }, { act: "app_made", people: 4, count: 12 },
+      { act: "app_published", people: 3, count: 7 }, { act: "person_invited", people: 2, count: 5 },
+      { act: "tool_connected", people: 2, count: 3 },
+    ] : [],
+  }];
+}
 
 /** 200 with the counts, or the failure of this customer. */
 function usageOf(query) {
@@ -48,7 +100,7 @@ function usageOf(query) {
   const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
   const empty = slug === "lark-empty";
   // The proof is on record for the last 3 days only, or not on record yet.
-  const back = { "wren-since": 2, "robin-unknown": -1 }[slug];
+  const back = { "wren-since": 2, "robin-unknown": -1, "crane-starts": -5 }[slug];
   const knownFrom = back === undefined ? null : iso(Date.now() - back * 86_400_000);
   const days = Array.from({ length: span }, (_, i) => {
     const at = last - (span - 1 - i) * 86_400_000;
@@ -216,6 +268,9 @@ createServer((req, res) => {
   }
   if (path === "/admin/usage/people") {
     [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
+  }
+  if (path === "/admin/usage/active") {
+    [res.statusCode, body] = activeOf(new URL(req.url, "http://rig").searchParams);
   }
   if (body === undefined) {
     res.statusCode = 404;

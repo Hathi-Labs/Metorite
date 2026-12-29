@@ -38,14 +38,21 @@ let orgSeats: object[];
 let asked: string[];
 /** Another answer for the window before, when a test sets one. */
 let useBefore: (() => Response) | null = null;
+/** What the Console says to the read of the real use. */
+let useActive: () => Response;
 const USE = {
   windowDays: 30, people: 2, people7: 1, people30: 2, knownFrom: null,
   days: [{ day: "2026-12-28", people: 2 }], modules: [{ module: "crm", people: 2, calls: 9 }],
+};
+const ACTIVE = {
+  windowDays: 30, tracking: "never", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
+  active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [],
 };
 /** What the Console says to the Usage read. A throw is a lost answer. */
 let usePeople: () => Response;
 beforeEach(() => {
   usePeople = () => new Response(JSON.stringify(USE));
+  useActive = () => new Response(JSON.stringify(ACTIVE));
   orgSeats = SUMMARY.seats;
   paidBy = "manual";
   asked = [];
@@ -66,6 +73,7 @@ beforeEach(() => {
         costedShare: "1", lastSeen: null }] });
     }
     if (path === "/admin/usage/people" && useBefore && asked.at(-1)!.includes("?from=")) return useBefore();
+    if (path === "/admin/usage/active") return useActive();
     if (path === "/admin/usage/people" || path === "/admin/usage/status") return usePeople();
     return say({}, 404);
   });
@@ -145,6 +153,22 @@ describe("the Usage tab", () => {
     const els = await page("usage");
     useBefore = null;
     expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: { ...USE, before: null }, error: null });
+  });
+  it("🔴 the real use and the AI use fail alone, and an older Console shows the AI use only", async () => {
+    const tab = async (more = {}) => (await page("usage", more)).find((e) => e.type === Usage)!.props as { use: { error: unknown }; active: unknown };
+    expect((await tab()).active).toEqual({ value: ACTIVE, error: null });
+    expect(asked).toContain("/admin/usage/active?days=30&org_slug=kite");
+    await tab({ older: "1" });
+    expect(asked).toContain("/admin/usage/active?days=30&older=true&org_slug=kite");
+    useActive = saying(500, "{}");
+    expect(await tab()).toMatchObject({ use: { error: null }, active: { value: null, error: "The Console answered 500." } });
+    useActive = () => { throw new Error("reset"); };
+    expect(await tab()).toMatchObject({ use: { error: null }, active: { value: null, error: "The Console did not answer." } });
+    useActive = saying(404, '{"detail":"Not Found"}');
+    expect((await tab()).active).toBeNull();
+    useActive = () => new Response(JSON.stringify(ACTIVE));
+    usePeople = saying(500, "{}");
+    expect(await tab()).toMatchObject({ use: { value: null }, active: { error: null } });
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
     for (const tab of ["overview", "billing", "people"]) {
