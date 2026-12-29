@@ -633,7 +633,7 @@ def active_use(
     A day is measured when the box reported on it. A measured day with no use is 0,
     and each other day is None. ``since`` and ``last_day`` are the first and the last
     measured day. A figure is None only when its window has no measured day, and
-    ``unmeasured`` says how many days of the period are missing.
+    ``unmeasured`` says how many days are missing: of the period, and of each window.
 
     ⚠️ The window before is there only when each day of both windows is measured. If
     not, the page would show a growth or a fall that did not happen.
@@ -656,7 +656,8 @@ def active_use(
     out: dict[str, Any] = {
         "tracking": {None: "never", True: "on", False: "stopped"}[report.on_time],
         "since": report.first, "last_day": report.last, "unmeasured": None, "minutes": None,
-        "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
+        "active": [{"days": n, "people": None, "before": None, "unmeasured": None}
+                   for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": [],
     }
     if report.first is None:
@@ -682,6 +683,8 @@ def active_use(
 
     for figure in out["active"]:
         n = figure["days"]
+        # Today counts here until its first report.
+        figure["unmeasured"] = sum(d >= report.first for d in window(n) - measured)
         if not window(n) & measured:
             continue
         cut = begins is not None and begins > now - timedelta(days=n - 1)

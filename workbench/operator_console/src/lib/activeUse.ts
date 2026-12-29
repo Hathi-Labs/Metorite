@@ -27,8 +27,9 @@ export type ActiveUse = {
   unmeasuredDays: Known;
   /** The windows of 1, 7 and 30 days, in this order. Each ends today, for each
    *  period. `before` is the window before it, or null when a day of one of
-   *  the two windows has no report. */
-  active: { days: number; people: Known; before: Known }[];
+   *  the two windows has no report. `unmeasured` is the days of the window from
+   *  `since` to today with no report, also today before its first one. */
+  active: { days: number; people: Known; before: Known; unmeasured: Known }[];
   /** Each day of the period from `since`. 0 is a day with nobody, and null is a day
    *  with no report. 🔴 Never draw null as 0. */
   days: { day: string; people: Known }[];
@@ -54,7 +55,7 @@ export function readActiveUse(body: unknown): ActiveUse | null {
   if (![b.active, b.days, b.modules, b.acts].every(Array.isArray)) return null;
   const { active, days, modules, acts } = b as ActiveUse;
   if (active.map((a) => a?.days).join() !== "1,7,30") return null;
-  if (!active.every((a) => isKnown(a.people) && isKnown(a.before))) return null;
+  if (!active.every((a) => isKnown(a.people) && isKnown(a.before) && isKnown(a.unmeasured))) return null;
   if (!days.every((d) => isDay(d?.day) && isKnown(d.people))) return null;
   if (!modules.every((m) => typeof m?.module === "string" && isKnown(m.people) && isCount(m.minutes)
     && isCount(m.visits) && isShare(m.share))) return null;

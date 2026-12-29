@@ -469,6 +469,9 @@ its busiest day, because a forgotten person is in the totals only.
 The read counts from the start date of the customer (`organization.counts_from`), and
 `older=true` counts the days before it too.
 
+Each entry of `active` has `unmeasured`: the days of that window from `since` to today
+with no report. Today counts as one until its first report.
+
 **The 13 months do not depend on a push.** The Console deletes the older rows of
 `usage_person_day` for all organizations, on its own schedule, once a day. A push
 that stopped or a flag that is off changes nothing. It is one more sweeper
