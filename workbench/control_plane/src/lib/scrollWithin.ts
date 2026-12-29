@@ -60,15 +60,19 @@ function portOf(scroller: ScrollBox): Span {
 
 /**
  * Scroll `scroller` so that `target` shows, with the least movement. No other
- * box moves. Nothing happens when either one is missing.
+ * box moves. Nothing happens when either one is missing. `foot` is the height
+ * at the bottom of the scroller that something floats over, so it does not show.
  */
 export function revealWithin(
   scroller: ScrollBox | null | undefined,
   target: { getBoundingClientRect(): Span } | null | undefined,
   behavior: ScrollBehavior = "auto",
+  foot = 0,
 ): void {
   if (!scroller || !target) return;
-  const top = nearestScrollTop(scroller.scrollTop, portOf(scroller), target.getBoundingClientRect());
+  const port = portOf(scroller);
+  const seen = { top: port.top, bottom: port.bottom - foot };
+  const top = nearestScrollTop(scroller.scrollTop, seen, target.getBoundingClientRect());
   if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior });
 }
 

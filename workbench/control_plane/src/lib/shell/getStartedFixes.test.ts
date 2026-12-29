@@ -62,6 +62,7 @@ describe("where each act lands (task 7135)", () => {
 let root: Root;
 let scroller: MiniElement;
 let reduced = false;
+let padding = "0px";
 const scrolls: ScrollToOptions[] = [];
 const rectOf = MiniElement.prototype.getBoundingClientRect;
 
@@ -74,6 +75,7 @@ const press = async (id: string) => {
 
 beforeEach(async () => {
   reduced = false;
+  padding = "0px";
   invite.clean = true;
   scrolls.length = 0;
   toast.show.mockClear();
@@ -83,7 +85,10 @@ beforeEach(async () => {
       : { steps: ["connect_surfaces", "invite_team"].map((id) => ({ id, app: "x", status: "open", done_at: null })) },
   )));
   vi.stubGlobal("self", globalThis); // next/link asks for it.
-  vi.stubGlobal("getComputedStyle", (el: unknown) => ({ overflowY: el === scroller ? "auto" : "visible" }));
+  vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+    overflowY: el === scroller ? "auto" : "visible",
+    paddingBottom: el === scroller ? padding : "0px",
+  }));
   (window as unknown as { matchMedia: unknown }).matchMedia = () => ({
     matches: reduced, addEventListener() {}, removeEventListener() {},
   });
@@ -116,6 +121,11 @@ describe("Choose (task 7135)", () => {
     await press("get-started-act-connect_surfaces");
     expect(scrolls[0]).toEqual({ top: 300, behavior: "smooth" });
     expect((miniDocument.activeElement as MiniElement).textContent).toBe("Connect your work");
+  });
+  it("keeps the panel clear of the bar that floats over the foot", async () => {
+    padding = "80px";
+    await press("get-started-act-connect_surfaces");
+    expect(scrolls[0]).toEqual({ top: 380, behavior: "smooth" });
   });
   it("does not animate for a member who asked for less motion", async () => {
     reduced = true;

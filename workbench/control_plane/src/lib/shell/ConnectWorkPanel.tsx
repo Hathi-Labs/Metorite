@@ -77,7 +77,11 @@ export default function ConnectWorkPanel({
       headingRef.current?.focus({ preventScroll: true });
     }
     if (root.current) {
-      revealWithin(scrollerOf(root.current), root.current, scrollBehaviorFor(prefersReducedMotion(window)));
+      const scroller = scrollerOf(root.current);
+      // The floating Ask bar lies over the foot of the page, and the shell pads
+      // the scroller by its height (`askBarClearance.ts`).
+      const foot = scroller ? parseFloat(getComputedStyle(scroller).paddingBottom) || 0 : 0;
+      revealWithin(scroller, root.current, scrollBehaviorFor(prefersReducedMotion(window)), foot);
     }
     if (drawn) scrolled.current = asked;
   }, [asked, drawn, scrolled, takeFocus]);

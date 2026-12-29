@@ -83,9 +83,10 @@ _MY_SETTINGS = (
 #: typed, in a chat that the member owns or joined. "A question" has the rule of
 #: the Usage tab (``routes/admin/usage.py`` ``QUESTIONS_SQL``): a ``user`` row of
 #: the member, and ``member_typed`` is not FALSE, so a tapped chip or a card act
-#: does not count. It reads a count and a time, never the text. The close of the
-#: chat hint writes ``chat_first_message_at``, so that stamp is NOT this fact.
-#: The chats of the member bound the read.
+#: does not count. A tapped example ask is a tap too. It reads a count and a
+#: time, never the text. The close of the chat hint writes
+#: ``chat_first_message_at``, so that stamp is NOT this fact. The bound tenant
+#: bounds the read, as in the Usage tab.
 _ASKED_SQL = (
     "SELECT count(*) AS n, min(m.created_at) AS done_at FROM chat_message m "
     f"WHERE m.organization_id = {_BOUND_ORG} "
