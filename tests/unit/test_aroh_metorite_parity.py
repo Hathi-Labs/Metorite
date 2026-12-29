@@ -333,7 +333,6 @@ NOT_ON_AROH: dict[str, str] = {
     "CONSOLE_BOOTSTRAP_ENABLED": "it makes orgs for the registry: with sign-up, task 6336",
     "AGENT_RUNS_ENABLED": "the agent edge of Aroh is off, and agent access is its own owner act",
     "AGENT_ACCESS_WRITES_ENABLED": "the agent edge of Aroh is off, and agent access is its own owner act",
-    "WEB_PUSH_ENABLED": "Aroh has no VAPID keys yet",
     "CUSTOMER_CONSOLE_RESOLVE_ENABLED": "sign-in resolve through the Console: with sign-up, task 6336",
     "MEMBER_INVITE_EMAIL_ENABLED": "outbound mail to a real person, off as on staging",
     "AGENT_ACCESS_ENABLED": "agent access on Aroh is its own owner act (agent_edge.env.template)",
