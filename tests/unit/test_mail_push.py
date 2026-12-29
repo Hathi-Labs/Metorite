@@ -134,7 +134,7 @@ def _user() -> Any:
 
 
 def _channels(monkeypatch: Any, whatsapp: tuple[bool, bool], push: tuple[bool, bool],
-              actions: list[dict[str, Any]], own: bool = True) -> list[dict[str, Any]]:
+              actions: list[dict[str, Any]], own: bool = True, says_yes: bool = True) -> list[dict[str, Any]]:
     """The channels of the member, and a generator that answers *actions*."""
     asked: list[dict[str, Any]] = []
 
@@ -149,7 +149,11 @@ def _channels(monkeypatch: Any, whatsapp: tuple[bool, bool], push: tuple[bool, b
         asked.append(kw)
         return [{"name": "Bank", "actions": actions}]
 
+    async def yes(org: str, member: str) -> bool:
+        return says_yes
+
     monkeypatch.setattr(requests, "reach_status", wa)
+    monkeypatch.setattr(requests, "may_nudge", yes)
     monkeypatch.setattr(mail_push, "status", web)
     monkeypatch.setattr(mail_push, "own_mailbox", _own(own))
     monkeypatch.setattr(rules, "_llm_generate_rules", llm)
@@ -179,6 +183,29 @@ async def test_a_notify_rule_that_cannot_ring_is_not_saved_in_silence(
     assert specs == [] and "Nothing was saved" in error and word in error
 
 
+async def test_a_linked_phone_with_no_yes_saves_no_whatsapp_rule(monkeypatch):
+    """WN-1: the loop never sends a rule message with no yes, so no rule is saved
+    that never rings. The error names the step. A push still carries the rule."""
+    _channels(monkeypatch, (True, True), (False, False), [{"type": "NOTIFY_ME"}],
+              says_yes=False)
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
+    assert specs == [] and "Nothing was saved" in error and "Send START" in error
+    asked = _channels(monkeypatch, (True, True), (True, True), [{"type": "NOTIFY_ME"}],
+                      says_yes=False)
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
+    assert asked == [{"notify_me": False, "push": True}] and len(specs) == 1
+
+
+@pytest.mark.parametrize("says_yes", [True, False])
+async def test_the_rules_ui_reads_the_yes(monkeypatch, says_yes):
+    from types import SimpleNamespace
+
+    _channels(monkeypatch, (True, True), (False, False), [], says_yes=says_yes)
+    me = SimpleNamespace(organization_id=ORG, email="me@org.test")
+    got = await rules.notify_channels(None, me)  # type: ignore[arg-type]
+    assert (got["linked"], got["whatsapp_needs_yes"]) == (says_yes, not says_yes)
+
+
 async def test_a_rule_with_no_notify_still_saves_with_no_channel(monkeypatch):
     _channels(monkeypatch, (False, False), (True, False), [{"type": "STAR"}])
     specs, error = await rules._generate_for(_user(), "star it", ACC)
@@ -203,7 +230,8 @@ async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatc
         monkeypatch.setattr(rules, "_tenant_session", contextlib.nullcontext)
         monkeypatch.setattr(rules, "auto_run_on", AsyncMock(return_value=False))
         got = await rules.notify_channels(ACC, me)  # type: ignore[arg-type]
-        assert got == {"available": True, "linked": False, "own_mailbox": mine, "auto_run": not mine,
+        assert got == {"available": True, "linked": False, "whatsapp_needs_yes": False,
+                       "own_mailbox": mine, "auto_run": not mine,
                        "push_available": mine, "push_device": mine}
 
 

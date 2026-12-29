@@ -5,6 +5,7 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.2 ("The routes
 
     GET  /me/whatsapp-link       → the channel state and MY links in this org
     POST /me/whatsapp-link/code  → a new single-use code and its wa.me link
+    PUT  /me/whatsapp-link/nudges → yes or no to nudges, for MY link (WN-1)
 
 **A router of its own, never the ``/whatsapp`` router.** That router is gated
 on ``feature:whatsapp`` for the inbox app (WS-20). This channel is a Chat
@@ -13,9 +14,9 @@ on ``feature:chat`` (``require_feature_router("chat")``).
 
 **What the routes never take from the request.** The member is the session's
 ``UserContext.email``. The organization is ``current_tenant()``, which
-``acb_auth.deps`` binds from the authenticated identity. Neither route reads a
-body, a query or a path parameter, so there is nothing a caller can claim
-(R5, R11).
+``acb_auth.deps`` binds from the authenticated identity. The first two routes
+read no body, no query and no path parameter. ``PUT /nudges`` reads one boolean
+and refuses any other field, so there is nothing a caller can claim (R5, R11).
 
 **The refusals come before any write.** With ``WHATSAPP_ASSISTANT_ENABLED``
 off, or the bound organization absent from ``WHATSAPP_ASSISTANT_ORGS``, both
@@ -56,8 +57,9 @@ from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Response
 from gateway.db import current_tenant, tenant_session
+from gateway.reach import consent
 from gateway.routes.whatsapp_channel import flags
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import text
 
 _log = get_logger(__name__)
@@ -76,6 +78,7 @@ ISSUE_LIMIT_PER_HOUR = 10
 
 CLOSED_DETAIL = "Chat on WhatsApp is not available for your organization."
 NOT_SET_UP_DETAIL = "Chat on WhatsApp is not set up on this deployment yet."
+NO_LINK_DETAIL = "Link your phone first. Then turn on the messages."
 NO_MEMBER_DETAIL = "Sign in as a member of an organization to link a phone."
 TOO_MANY_DETAIL = (
     "You asked for too many link codes in the last hour. Wait, then try again."
@@ -113,11 +116,12 @@ RETURNING id::text AS id, code_expires_at
 #: The member's own rows in the bound org. A revoked row and an expired code
 #: are history, so the page does not show them. RLS binds the org, and the
 #: explicit predicate serves the index.
-_MY_LINKS_SQL = """
+_MY_LINKS_SQL = f"""
 SELECT l.id::text              AS id,
        l.organization_id::text AS organization_id,
        o.display_name          AS organization_name,
-       l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id
+       l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id,
+       {consent.yes_sql("l")} AS nudges
   FROM whatsapp_member_links l
   JOIN organization o ON o.id = l.organization_id
  WHERE l.organization_id = CAST(:org AS uuid)
@@ -169,6 +173,8 @@ class LinkView(BaseModel):
     is_current: bool
     expires_at: str | None
     phone_hint: str | None
+    #: True when the member said yes to nudges on this phone (WN-1).
+    nudges: bool
 
 
 class LinkState(BaseModel):
@@ -206,6 +212,7 @@ def _link_view(row: Any) -> LinkView:
         expires_at=_iso(row["code_expires_at"])
         if row["status"] == "pending" else None,
         phone_hint=wa_id[-4:] if wa_id else None,
+        nudges=row["nudges"] is True,
     )
 
 
@@ -295,3 +302,34 @@ async def issue_whatsapp_link_code(
         display_number=number,
         code_ttl_minutes=CODE_TTL_MINUTES,
     )
+
+
+class NudgesBody(BaseModel):
+    """The one choice. It names no member, no phone and no organization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nudges: StrictBool
+
+
+class NudgesState(BaseModel):
+    """The state after the write, as the row holds it."""
+
+    nudges: bool
+
+
+@router.put("/nudges")
+async def set_whatsapp_nudges(
+    req: NudgesBody, user: UserContext = Depends(get_current_user),
+) -> NudgesState:
+    """Say yes or no to the messages that Metorite starts (WN-1,
+    ``proactive_reach.md`` §20.3), for the caller's own link in the bound org.
+
+    A yes needs a current link. A no always works, and it covers each active
+    link of the caller in this org."""
+    email = _member(user)
+    org = _open_org()
+    changed = await consent.member_says(org, email, req.nudges)
+    if req.nudges and not changed.links:
+        raise HTTPException(status_code=409, detail=NO_LINK_DETAIL)
+    return NudgesState(nudges=changed.yes)

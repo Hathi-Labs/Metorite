@@ -268,8 +268,16 @@ def told(monkeypatch):
         return got_status[0]
 
     monkeypatch.setattr(requests, "reach_status", reach_status)
+    #: What may_nudge answers: the yes of the member (WN-1).
+    got_yes = [True]
+
+    async def may_nudge(org, member):
+        return got_yes[0]
+
+    monkeypatch.setattr(requests, "may_nudge", may_nudge)
     token = bind_tenant(ORG)
     got.status = got_status  # type: ignore[attr-defined]
+    got.yes = got_yes  # type: ignore[attr-defined]
     yield got
     release_tenant(token)
 
@@ -295,6 +303,13 @@ class TestTheEmailAction:
             "href": "/email?email=msg-1&account=acc-1",
             "entity": {"type": "email", "id": "msg-1"}, "urgency": "normal",
             "requested_by": "owner@org.test", "key": "email:acc-1:msg-1:rule-1"}]
+
+    async def test_with_no_yes_it_records_nothing_and_history_says_why(self, told):
+        # WN-1: a rule message is a nudge.
+        told.yes[0] = False
+        done, errors = await self._run({"type": "NOTIFY_ME", "label": None})
+        assert done == [] and told == []
+        assert "Send START" in str(errors)
 
     async def test_urgent_is_its_one_option(self, told):
         await self._run({"type": "NOTIFY_ME", "label": "urgent"})

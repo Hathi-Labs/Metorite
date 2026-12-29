@@ -782,3 +782,133 @@ async def test_a_failed_send_logs_no_exception_text(monkeypatch) -> None:
     assert line["status"] == 401 and line["meta_code"] == 190
     assert TOKEN not in repr(logs)
     assert PHONE not in repr(logs), "a log line carries the whole phone number"
+
+
+# ── WN-1: STOP and START, in code and with no model ─────────────────────────
+
+START_TEXT = ("Yes, saved. You agree that Metorite sends you messages here about work "
+              "that needs you, a few a day at most. Send STOP at any time to end them.")
+STOP_TEXT = ("Stopped. Metorite does not start messages to you here now. You can still "
+             "ask me questions. Send START to turn the messages on again.")
+
+
+class _Said:
+    def __init__(self) -> None:
+        self.stops: list[tuple[str, str]] = []
+        self.starts: list[tuple[str, str]] = []
+        self.rows: list[dict[str, Any]] = []
+        self.turns: list[str] = []
+        self.broken: set[str] = set()
+        self.start_yes = True
+
+
+@pytest.fixture()
+def said(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Said:
+    from gateway.reach import consent
+    from gateway.routes.whatsapp_channel import bot_run
+
+    s = _Said()
+    monkeypatch.setattr(inbound, "_CONSENT_SENT", OrderedDict())
+    world.phone_links = [
+        {"organization_id": ORG_A, "member_email": MEMBER, "is_current": False},
+        {"organization_id": ORG_B, "member_email": MEMBER, "is_current": True}]
+
+    async def stop(org: str, wa_id: str, at: Any) -> consent.Changed:
+        assert at is not None
+        if org in s.broken:
+            raise RuntimeError("db")
+        s.stops.append((org, wa_id))
+        return consent.Changed(1, False)
+
+    async def start(org: str, wa_id: str, at: Any) -> consent.Changed:
+        s.starts.append((org, wa_id))
+        return consent.Changed(1, s.start_yes)
+
+    async def insert(**kw: Any) -> str:
+        from gateway.db import current_tenant
+
+        s.rows.append({**kw, "bound": current_tenant()})
+        return "row"
+
+    async def turn(links: Any, wa_id: str, wamid: str, body: str, **kw: Any) -> None:
+        s.turns.append(body)
+
+    monkeypatch.setattr(consent, "stop_phone", stop)
+    monkeypatch.setattr(consent, "start_phone", start)
+    monkeypatch.setattr(bot_run, "_insert", insert)
+    monkeypatch.setattr(bot_run, "record_inbound", turn)
+    return s
+
+
+@pytest.mark.parametrize("body", ["STOP", "stop", "  Stop \n"])
+def test_a_stop_reaches_each_org_of_the_phone(world, said, body) -> None:
+    assert _post(_message(body)).status_code == 200
+    assert said.stops == [(ORG_A, PHONE), (ORG_B, PHONE)] and said.starts == []
+    assert world.sent == [(PHONE, STOP_TEXT)] and said.turns == []
+
+
+@pytest.mark.parametrize("body", ["START", "start", " Start "])
+def test_a_start_reaches_the_current_link_only(world, said, body) -> None:
+    """"start" opened the menu of the bot before WN-1. The yes wins now."""
+    _post(_message(body, wamid="wamid.s1"))
+    assert said.starts == [(ORG_B, PHONE)] and said.stops == []
+    assert world.sent == [(PHONE, START_TEXT)] and said.turns == []
+    (row,) = said.rows
+    assert (row["org"], row["bound"], row["direction"], row["state"]) == (
+        ORG_B, ORG_B, "in", "replied")
+
+
+@pytest.mark.parametrize("body", ["STOP.", "please stop", "stop all", "start my day",
+                                  "unstop", "STOP START"])
+def test_a_longer_text_is_a_normal_message(world, said, body) -> None:
+    _post(_message(body))
+    assert said.stops == said.starts == [] and said.turns == [body] and world.sent == []
+
+
+@pytest.mark.parametrize("body", ["STOP", "START"])
+def test_a_tap_and_a_forward_say_nothing(world, said, body) -> None:
+    _post(_message(body, mtype="interactive"))
+    assert said.stops == said.starts == [] and world.sent == []
+    said.turns.clear()
+    forward = _message(body)
+    forward["value"]["messages"][0]["context"] = {"forwarded": True}
+    _post(forward)
+    assert said.stops == said.starts == [] and said.turns == [body]
+
+
+def test_one_message_gets_one_answer(world, said) -> None:
+    _post(_message("STOP", wamid="wamid.twice"))
+    inbound._HANDLED.clear()
+    _post(_message("STOP", wamid="wamid.twice"))
+    assert len(world.sent) == 1
+    _post(_message("STOP", wamid="wamid.other"))
+    assert len(world.sent) == 2
+
+
+def test_one_broken_org_holds_no_other_org_back_and_meta_sends_again(world, said) -> None:
+    said.broken = {ORG_A}
+    assert _post(_message("STOP", wamid="wamid.retry")).status_code >= 500
+    assert said.stops == [(ORG_B, PHONE)] and world.sent == []
+    said.broken = set()
+    assert _post(_message("STOP", wamid="wamid.retry")).status_code == 200
+    assert (ORG_A, PHONE) in said.stops and world.sent == [(PHONE, STOP_TEXT)]
+
+
+def test_a_start_that_changed_nothing_gets_no_yes_answer(world, said) -> None:
+    said.start_yes = False
+    _post(_message("START"))
+    assert world.sent == []
+
+
+def test_a_closed_org_takes_a_stop_and_no_start(world, said, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "whatsapp_assistant_orgs", ORG_A)
+    _post(_message("START"))
+    assert said.starts == [] and world.sent == []
+    _post(_message("STOP"))
+    assert said.stops == [(ORG_A, PHONE), (ORG_B, PHONE)]
+
+
+def test_an_unlinked_phone_gets_the_fixed_reply(world, said) -> None:
+    world.phone_links = []
+    _post(_message("STOP"))
+    assert said.stops == [] and world.sent == [(PHONE, UNKNOWN_TEXT)]

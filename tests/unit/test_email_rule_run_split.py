@@ -374,6 +374,7 @@ def world(monkeypatch, decide_env) -> SimpleNamespace:  # noqa: F811
     monkeypatch.setattr(llm_context, "acompletion_with_fallback", _completion)
     monkeypatch.setattr(actions_mod.outbound_guard, "request", _post)
     monkeypatch.setattr(reach_requests, "reach_status", _reach)
+    monkeypatch.setattr(reach_requests, "may_nudge", AsyncMock(return_value=True))
     monkeypatch.setattr(reach_requests, "tell_me", AsyncMock())
     return env
 

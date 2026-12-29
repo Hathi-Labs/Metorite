@@ -25,6 +25,10 @@ What this module does with the bot's group:
   the 200. The org comes from the phone's CURRENT link. A link message from
   an UNLINKED phone keeps the in-process redelivery record below, because
   that message has no org, so a tenant table cannot hold it.
+* **STOP or START as a whole message** of a linked phone (WN-1,
+  ``proactive_reach.md`` §20.3) sets the member's no or yes to nudges, in code
+  and with no model (:func:`_consent_word`). A longer text, a forward or a tap
+  that holds the word is a normal message.
 * **A tap on a reply button or a list row** (WAC-10a) is recorded like a
   text, with the tapped title as the text (:func:`tap_text`).
 * **A photo, a file or a voice note** of a linked phone gets
@@ -58,6 +62,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
+from gateway.reach import consent
 from gateway.routes.whatsapp_channel import bot_run, flags
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
 from sqlalchemy import text
@@ -96,6 +101,17 @@ REPLY_OTHER_PERSON = (
 REPLY_UNREAD = (
     branded("I cannot read photos, files or voice notes on WhatsApp yet. Type "
     "your question here, or add the photo or file to a chat in Metorite.")
+)
+#: WN-1: the member said yes. Meta asks that the text names the business and
+#: says that the person agrees to its messages.
+REPLY_START = (
+    branded("Yes, saved. You agree that Metorite sends you messages here about work that "
+    "needs you, a few a day at most. Send STOP at any time to end them.")
+)
+#: WN-1: the member said no.
+REPLY_STOP = (
+    branded("Stopped. Metorite does not start messages to you here now. You can still ask me "
+    "questions. Send START to turn the messages on again.")
 )
 _REPLY_LINKED = (
     "Linked to {org} as {member}. Ask me about your tasks, projects or calendar."
@@ -263,6 +279,29 @@ def _unread_due(wa_id: str) -> bool:
     return True
 
 
+# ── One answer for each STOP or START (WN-1) ────────────────────────────────
+#
+# Meta can deliver one message twice. The SEND records the answer, as
+# `_unread_due` does and for the same reason: a batch that answered 500 sent
+# nothing, so its redelivery must still answer. In-process, like the rest.
+
+_CONSENT_SENT: OrderedDict[str, float] = OrderedDict()
+
+
+def _consent_due(wamid: str) -> bool:
+    """True when this STOP or START has no answer yet. It records the send."""
+    now = time.monotonic()
+    while _CONSENT_SENT:
+        oldest, at = next(iter(_CONSENT_SENT.items()))
+        if len(_CONSENT_SENT) <= _HANDLED_CAP and now - at <= _HANDLED_TTL_S:
+            break
+        del _CONSENT_SENT[oldest]
+    if wamid in _CONSENT_SENT:
+        return False
+    _CONSENT_SENT[wamid] = now
+    return True
+
+
 # ── The reply ───────────────────────────────────────────────────────────────
 
 
@@ -274,6 +313,8 @@ class Reply:
     to: str
     text: str
     kind: str
+    #: The message that this answers, when it gets one answer only (WN-1).
+    wamid: str | None = None
 
 
 def normalise_code(rest: str) -> str | None:
@@ -503,6 +544,63 @@ async def _redeem_once(wa_id: str, rest: str) -> Reply:
     return Reply(wa_id, text_, outcome)
 
 
+# ── STOP and START (WN-1) ───────────────────────────────────────────────────
+
+_CONSENT_WORDS = {"stop": "stop", "start": "start"}
+
+
+def _consent_word(mtype: str, msg: Any) -> str | None:
+    """``stop`` or ``start`` when the WHOLE typed text is that word, in any
+    case. None for a longer text, a tap, a caption and a forward: another person
+    wrote a forward, so it is not the member's own yes or no."""
+    if mtype != "text" or is_forwarded(msg.raw):
+        return None
+    return _CONSENT_WORDS.get(str(msg.body_text or "").strip().casefold())
+
+
+async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> Reply | None:
+    """Set the yes or the no of a linked phone, and answer with what is true now.
+
+    A STOP covers each active link of the phone, in every org, and it asks no
+    allowlist: a member may always stop. One org that fails does not hold the
+    others back. The raise then makes Meta send the message again, and a repeat
+    is safe (``consent``). A START covers the CURRENT link only, because that
+    link is the one that Reach sends to."""
+    wamid = str(msg.wa_message_id or "").strip() or None
+    current = bot_run.current_link(links)
+    if word == "stop":
+        failed: Exception | None = None
+        yes = False
+        for org in sorted({str(lk["organization_id"]) for lk in links}):
+            try:
+                yes = (await consent.stop_phone(org, wa_id, msg.sent_at)).yes or yes
+            except Exception as exc:
+                failed = exc
+                _log.warning("whatsapp_channel.stop_failed", organization_id=org,
+                             error_class=type(exc).__name__)
+        if failed is not None:
+            raise failed
+        reply = None if yes else Reply(wa_id, REPLY_STOP, "stop", wamid)
+    else:
+        if current is None or not flags.org_allowed(str(current["organization_id"])):
+            _log.info("whatsapp_channel.start_closed", phone_hint=wa_id[-4:])
+            return None
+        got = await consent.start_phone(str(current["organization_id"]), wa_id, msg.sent_at)
+        reply = Reply(wa_id, REPLY_START, "start", wamid) if got.yes else None
+    if current is not None and wamid and flags.org_allowed(str(current["organization_id"])):
+        # The message opens Meta's 24-hour window, and Reach reads the window
+        # from this table. No thread turn and no run: ``replied`` is its end.
+        org = str(current["organization_id"])
+        token = bind_tenant(org)
+        try:
+            await bot_run._insert(
+                org=org, email=str(current["member_email"]).strip().lower(), wa_id=wa_id,
+                wamid=wamid, direction="in", state="replied", session_id=None)
+        finally:
+            release_tenant(token)
+    return reply
+
+
 # ── One message, and the whole group ────────────────────────────────────────
 
 
@@ -551,6 +649,9 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     links = await _active_links_for_phone(wa_id)
     if not links:
         return Reply(wa_id, REPLY_UNKNOWN, "unknown")
+    word = _consent_word(mtype, msg)
+    if word is not None:
+        return await _handle_consent(word, links, wa_id, msg)
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
     # so is a tap on a button or a list row (WAC-10a), as its title. A photo, a
     # file or a voice note gets one plain answer (FILES-5), also with a
@@ -688,6 +789,8 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
     for reply in replies:
         if reply.kind == "unread" and not _unread_due(reply.to):
             continue
+        if reply.wamid and not _consent_due(reply.wamid):
+            continue
         try:
             await provider.send_text(reply.to, reply.text)
             _log.info("whatsapp_channel.bot.reply_sent", kind=reply.kind,
@@ -695,5 +798,7 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
         except Exception as exc:
             if reply.kind == "unread":
                 _UNREAD_SENT.pop(reply.to, None)
+            if reply.wamid:
+                _CONSENT_SENT.pop(reply.wamid, None)
             _log.warning("whatsapp_channel.bot.reply_failed", kind=reply.kind,
                          phone_hint=reply.to[-4:], **meta_error_fields(exc))
