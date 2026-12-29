@@ -151,6 +151,11 @@ AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
 # before OPC-ID-9c is live: six routes of the console app reach the tenant first.
 # Ishaan approves each flip.
 AROH_OPERATOR_CUSTOMER_SCOPE="${AROH_OPERATOR_CUSTOMER_SCOPE:-}"
+# The ticket of the gateway operator door (OPC-ID-6, task 6975): off, report or
+# require. One value goes to the gateway and to the operator console. A value
+# other than off also gives the box key the capability door_redeem (cc_key.sh).
+# Ishaan approves each flip (task 6976). Set report first.
+AROH_OPERATOR_TICKET="${AROH_OPERATOR_TICKET:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -218,6 +223,12 @@ case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on
 [ "$AROH_SIGNIN_LANDING" != on ] || [ "$AROH_SEAT_WAITING" = on ] \
   || fail "AROH_SIGNIN_LANDING=on needs AROH_SEAT_WAITING=on: a member with no free seat must see the waiting card"
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
+case "$AROH_OPERATOR_TICKET" in
+  ""|off) ;;
+  report|require) [ "$AROH_CC_DEPLOYMENT_KEY" = on ] \
+    || fail "AROH_OPERATOR_TICKET=$AROH_OPERATOR_TICKET needs AROH_CC_DEPLOYMENT_KEY=on: the gateway checks a ticket with that key" ;;
+  *) fail "AROH_OPERATOR_TICKET must be off, report or require" ;;
+esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
   || fail "AROH_CC_ARM_ORG is not an org id"
@@ -467,6 +478,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The role super_admin (task 7017). Always written: `off` clears an old `on`.
   m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
   m="$m,aroh-operator-customer-scope=${AROH_OPERATOR_CUSTOMER_SCOPE:-off}"
+  # The ticket of the operator door (task 6975). Always written: `off` clears
+  # an old value, and the next release then mints a box key with no door_redeem.
+  m="$m,aroh-operator-ticket=${AROH_OPERATOR_TICKET:-off}"
   # The named sign-in of the operator console (task 6968). Always written:
   # `off` and `none` clear an old value, and the render then writes a blank.
   m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"

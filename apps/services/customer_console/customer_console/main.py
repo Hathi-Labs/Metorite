@@ -114,10 +114,12 @@ from customer_console import (
     operator_breakglass,
     operator_code,
     operator_elevation,
+    operator_passkey,
     operator_passkey_config,
     operator_roles,
     operator_sessions,
     operator_signin,
+    operator_tickets,
     operators,
     payments,
     pricing_window,
@@ -133,11 +135,13 @@ from customer_console import router as router_mod
 from customer_console.audit import Actor, changes, without_addresses
 from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
+    SHARED_TOKEN_ACTOR,
     BillingPurchaseCaller,
     BillingReadCaller,
     Caller,
     CatalogCaller,
     DeploymentCaller,
+    DoorRedeemCaller,
     Internal,
     KeyCaller,
     MemberAdminCaller,
@@ -208,9 +212,12 @@ from customer_console.handlers import (
 from customer_console.image_sniff import sniff_image
 from customer_console.keys import (
     ENV_DISCOUNT,
+    ENV_TICKET,
     MintedKey,
     is_discount_code,
+    is_operator_session,
     is_org_key_prefix,
+    is_setup_ticket,
     mint_key,
     split_key,
     verify_secret,
@@ -2299,21 +2306,29 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     except operators.OperatorForbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    return {
-        "token": issued.token,
-        "expires_at": _iso(issued.expires_at),
-        "operator": {
-            "id": operator.id,
-            "email": operator.email,
-            "role": operator.role,
-        },
-    }
+    return _session_body(
+        issued.token, issued.expires_at, id=operator.id, email=operator.email, role=operator.role
+    )
 
 
-# ── The sign-in with a code by mail (OPC-PK-1b, task 7028) ──────────────────
+def _session_body(token: str, expires_at: datetime, **person: str) -> dict[str, Any]:
+    """The body of each route that makes a session. The token is here one time."""
+    return {"token": token, "expires_at": _iso(expires_at), "operator": person}
+
+
+# ── The sign-in with a code by mail and a passkey (OPC-PK-1b, OPC-PK-2a-i) ──
 #
-# Spec: operator_passkey_signin.md §4. The two steps are in `operator_code`,
-# and the settings are in `operator_passkey_config`.
+# Spec: operator_passkey_signin.md §4. The steps are in `operator_code` and
+# `operator_passkey`, and the settings are in `operator_passkey_config`.
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+#: The same for a body with an answer of an authenticator. The largest correct one
+#: is under 12 KiB: a credential id of 1,023 bytes stands in it four times, and the
+#: public key stands in it three times. `test_the_largest_answer_fits_the_limit`
+#: measures it.
+PASSKEY_BODY_BYTES = 16_384
 
 
 class _PasskeySigninRoute(APIRoute):
@@ -2326,9 +2341,11 @@ class _PasskeySigninRoute(APIRoute):
     FastAPI repeats the input, and the error line of SQLAlchemy holds each
     parameter. Here that is an address, a code or a flow id.
 
-    A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
-    longer body, and a body that no parser takes, get the same 422.
+    A stranger can call it, so it reads at most :attr:`body_bytes`. A longer
+    body, and a body that no parser takes, get the same 422.
     """
+
+    body_bytes = SIGNIN_BODY_BYTES
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if operator_passkey_config.signin_word() == "off":
@@ -2340,7 +2357,7 @@ class _PasskeySigninRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
-            body = await _small_body(request)
+            body = await _small_body(request, self.body_bytes)
             if body is None:
                 # The server then stops reading the rest of it.
                 refusal.headers["Connection"] = "close"
@@ -2370,22 +2387,23 @@ class _PasskeySigninRoute(APIRoute):
         return handler
 
 
-#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
-#: code are far under it, also when JSON escapes each character.
-SIGNIN_BODY_BYTES = 4096
+class _PasskeyAnswerRoute(_PasskeySigninRoute):
+    """The same route, for a body with an answer of an authenticator."""
+
+    body_bytes = PASSKEY_BODY_BYTES
 
 
-async def _small_body(request: Request) -> bytes | None:
+async def _small_body(request: Request, limit: int) -> bytes | None:
     """The body, or ``None`` when it is too long or the caller went away. It stops
     at the limit, so a long body never fills the memory."""
     said = request.headers.get("content-length", "")
-    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
+    if said.isdecimal() and (len(said) > 9 or int(said) > limit):
         return None
     body = bytearray()
     try:
         async for part in request.stream():
             body += part
-            if len(body) > SIGNIN_BODY_BYTES:
+            if len(body) > limit:
                 return None
     except ClientDisconnect:
         return None
@@ -2434,6 +2452,8 @@ _SIGNIN_WAIT = "Too many requests. Wait, then try again."
 _SIGNIN_NOT_VALID = "the request is not valid"
 #: The one text of a database fault, for each address.
 _SIGNIN_BROKEN = "the sign-in does not work now"
+#: The one text of each 401 of these routes. The log and the record say why.
+_SIGNIN_REFUSED = "not accepted"
 
 
 class _SigninAddress(BaseModel):
@@ -2500,7 +2520,7 @@ def verify_signin_code(
         )
     if checked.limited == "try":
         return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
-    return JSONResponse({"detail": "not accepted"}, status_code=401, background=after)
+    return JSONResponse({"detail": _SIGNIN_REFUSED}, status_code=401, background=after)
 
 
 def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
@@ -2512,16 +2532,146 @@ def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
     )
 
 
-for _path, _endpoint in (
-    ("/operators/signin/code", request_signin_code),
-    ("/operators/signin/code/verify", verify_signin_code),
+@dataclass(frozen=True)
+class _EnrolCall(_SigninCall):
+    """A call of route 3 or 4, with the ticket or the session that it brought."""
+
+    token: str
+
+
+def _enrol_door(request: Request) -> _EnrolCall:
+    """The settings, and a credential of a class that these two routes know.
+
+    ⚠️ It proves NOBODY. :func:`operator_passkey.enrol` checks the credential, under
+    the lock of the staff row. The shared key is no person, so it gets the 401.
+    """
+    config = _signin_config()
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    if scheme != "Bearer" or not (is_setup_ticket(token) or is_operator_session(token)):
+        raise HTTPException(status_code=401, detail=_SIGNIN_REFUSED)
+    return _EnrolCall(config, operator_code.client_group(request), token)
+
+
+EnrolCall = Annotated[_EnrolCall, Depends(_enrol_door)]
+
+
+class PasskeyNew(BaseModel):
+    credential: dict[str, Any]
+    #: The name that the person gives the device. Team and Account show it.
+    label: str = Field(default="Passkey", max_length=60)
+
+    @field_validator("label")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        value = value.strip()
+        if not value.isprintable():
+            raise ValueError("this is not a name")
+        # The table and the record keep these words, and no purge reaches the two.
+        # A mark can be longer than the words it replaces, so cut again after it.
+        return without_keys(without_addresses(value))[:60].strip() or "Passkey"
+
+
+class PasskeyAnswer(BaseModel):
+    flow: str = Field(min_length=1, max_length=200)
+    credential: dict[str, Any]
+
+
+def _from_where(request: Request) -> dict[str, str | None]:
+    """What a session row keeps of the call, as :func:`operator_sign_in` does."""
+    return {
+        "ip": operator_signin.safe_ip(request.client.host if request.client else None),
+        "user_agent": request.headers.get("user-agent"),
+    }
+
+
+def _passkey_answer(
+    said: operator_passkey.SignedIn | operator_passkey.Added | operator_passkey.Refused,
+    step: str,
+    client: str,
+) -> JSONResponse:
+    """The answer of routes 4 and 6. Each refusal has one body, but the limit."""
+    if isinstance(said, operator_passkey.SignedIn):
+        return JSONResponse(
+            _session_body(
+                said.token, said.expires_at, id=said.operator_id, email=said.email, role=said.role
+            )
+        )
+    if isinstance(said, operator_passkey.Added):
+        made = said.passkey
+        return JSONResponse({"passkey": {
+            "id": str(made["id"]), "label": made["label"],
+            "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
+        }})
+    return JSONResponse(
+        {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
+        status_code=409 if said.full else 401,
+        background=BackgroundTask(operator_passkey.after_refusal, said, step, client),
+    )
+
+
+_PASSKEYS_FULL = (
+    f"you have {operator_passkey.MAX_PASSKEYS} passkeys, and that is the limit. Remove one first"
+)
+
+
+def passkey_register_options(call: EnrolCall) -> JSONResponse:
+    """Route 3. The creation options, for a set-up ticket or a fresh session."""
+    said = operator_passkey.enrol_options(call.config, call.token)
+    if isinstance(said, operator_passkey.Refused):
+        return _passkey_answer(said, "register-options", call.client)
+    return JSONResponse(said)
+
+
+def passkey_register_verify(
+    req: PasskeyNew, call: EnrolCall, request: Request
+) -> JSONResponse:
+    """Route 4. With a ticket it makes the FIRST passkey and the session. With a
+    session it makes one more passkey, and no session."""
+    said = operator_passkey.enrol(
+        call.config, call.token, credential=req.credential, label=req.label, **_from_where(request)
+    )
+    return _passkey_answer(said, "register", call.client)
+
+
+def passkey_signin_options(
+    call: Annotated[_SigninCall, Depends(_signin_door("options"))],
+) -> JSONResponse:
+    """Route 5. ⚠️ **Deliberately UNAUTHENTICATED.** It takes no address, so its
+    answer has the same form for each caller."""
+    return JSONResponse(
+        operator_passkey.signin_options(call.config),
+        background=BackgroundTask(operator_code.sweep_challenges),
+    )
+
+
+def passkey_signin_verify(
+    req: PasskeyAnswer,
+    call: Annotated[_SigninCall, Depends(_signin_door("passkey"))],
+    request: Request,
+) -> JSONResponse:
+    """Route 6. ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the signature
+    of the authenticator over a challenge that works one time."""
+    said = operator_passkey.sign_in(
+        call.config, flow=req.flow, credential=req.credential, **_from_where(request)
+    )
+    return _passkey_answer(said, "passkey", call.client)
+
+
+for _path, _endpoint, _route in (
+    ("/operators/signin/code", request_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/code/verify", verify_signin_code, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/options", passkey_register_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/register/verify", passkey_register_verify, _PasskeyAnswerRoute),
+    ("/operators/signin/passkey/options", passkey_signin_options, _PasskeySigninRoute),
+    ("/operators/signin/passkey/verify", passkey_signin_verify, _PasskeyAnswerRoute),
 ):
     app.router.add_api_route(
         _path,
         _endpoint,
         methods=["POST"],
         response_model=None,
-        route_class_override=_PasskeySigninRoute,
+        route_class_override=_route,
         include_in_schema=False,  # the schema of a box does not change either
     )
 
@@ -7431,6 +7581,239 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
     return {"slug": req.org_slug, "recorded": True}
 
 
+#: What came of an act at the gateway door, and the record of it. ``unconfirmed``
+#: is a lost answer: nobody knows if the act ran.
+_TICKET_ACTIONS = {
+    "asked": "org.act_asked",
+    "done": "org.act_done",
+    "failed": "org.act_failed",
+    "unconfirmed": "org.act_unconfirmed",
+}
+#: The takedown of a form had its own steps before the tickets. It keeps them,
+#: so one takedown never writes two ``asked`` rows.
+_FORM_TICKET_ACTIONS = {
+    "asked": _FORM_TAKEDOWN_ACTIONS["asked"],
+    "done": _FORM_TAKEDOWN_ACTIONS["closed"],
+    "failed": _FORM_TAKEDOWN_ACTIONS["not_closed"],
+    "unconfirmed": _FORM_TAKEDOWN_ACTIONS["unconfirmed"],
+}
+
+
+#: A slug, or the tombstone of one. It keeps an address and a line break out of
+#: the log line of a refusal.
+_TICKET_ORG = r"^[A-Za-z0-9._-]{1,100}$"
+
+
+class TicketAsk(BaseModel):
+    """The body of ``POST /orgs/tickets`` (OPC-ID-6). ``operator_tickets`` says
+    which acts take a target and a value."""
+
+    model_config = {"extra": "forbid"}
+
+    org_slug: str = Field(pattern=_TICKET_ORG)
+    act: str = Field(max_length=64)
+    target: str = Field(default="", max_length=320)
+    value: str = Field(default="", max_length=1000)
+    label: str = Field(default="", max_length=200, pattern=r"^[^\x00]*$")
+
+
+class TicketClose(BaseModel):
+    """The body of ``POST /orgs/tickets/close``. It names the ticket by its id."""
+
+    model_config = {"extra": "forbid"}
+
+    record: uuid.UUID
+    result: Literal["done", "failed", "unconfirmed"]
+
+
+class TicketRedeem(BaseModel):
+    """The body of ``POST /registry/tickets/redeem``: the ticket, and the act
+    that the box is about to do. It has no field for a name."""
+
+    model_config = {"extra": "forbid"}
+
+    ticket: str = Field(max_length=200, pattern=r"^[^\x00]*$")
+    org_slug: str = Field(pattern=_TICKET_ORG)
+    act: str = Field(max_length=64)
+    target: str = Field(default="", max_length=320)
+    value: str = Field(default="", max_length=1000)
+
+
+def _window_is_open(conn, operator_id: str) -> bool:
+    """True when this person may do a sharp act now, or the box asks no window."""
+    if not operator_elevation.elevation_required():
+        return True
+    try:
+        operator_elevation.check_window(
+            store.operator_elevation_live(conn, operator_id), now=datetime.now(UTC))
+    except operator_elevation.NotElevated:
+        return False
+    return True
+
+
+def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, staff: Operator) -> None:
+    """One record of a ticket. ``ticket_id`` opens nothing.
+
+    ⚠️ The field is not ``ticket``: `audit.SECRET_FIELDS` refuses that name, because
+    a set-up ticket is a secret (OPC-PK-1b)."""
+    act, target_kind = ticket["act"], operator_tickets.ACTS[ticket["act"]].target_kind
+    org_id = str(ticket["organization_id"])
+    detail: dict[str, Any] = {"act": act, "ticket_id": str(ticket["id"])}
+    if act == "form_close":
+        detail |= {"form_id": ticket["target"], "form": ticket["label"],
+                   "reason": _typed_reason(ticket["value"])}
+    elif act == "rename":
+        detail["new"] = {"name": ticket["value"]}
+    elif act == "member_remove":
+        detail["mode"] = ticket["value"]
+    if step != "asked":
+        # False with a `done` says that the box did the act with no ticket.
+        detail["ticket_used"] = ticket["redeemed_at"] is not None
+    _audit(
+        conn,
+        org_id,
+        (_FORM_TICKET_ACTIONS if act == "form_close" else _TICKET_ACTIONS)[step],
+        detail,
+        actor=staff.audit_actor,
+        target_kind=target_kind,
+        target_id=ticket["target"] or org_id,
+    )
+
+
+@app.post("/orgs/tickets")
+def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
+    """Make the ticket of ONE act at the gateway door, for the person who asks.
+
+    ``operator_signin_and_record.md`` §4.3. It checks the role of the act and
+    writes the ``asked`` record in the same transaction, so a ticket never
+    exists without a name. The answer holds the only copy of the secret. The
+    shared key gets a ticket of the kind ``breakglass``, which names nobody.
+    """
+    try:
+        target, value = operator_tickets.bound(req.act, req.target, req.value)
+    except operator_tickets.TicketInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    rule = operator_tickets.act_for(req.act, value)
+    if staff.is_session and operator_roles.rank(staff.role) < operator_roles.rank(rule.min_role):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    minted = mint_key(env=ENV_TICKET)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, req.org_slug, staff)
+        if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        if not store.hold_organization(conn, org_id, slug=req.org_slug):
+            raise _no_such_org(req.org_slug)
+        row = {
+            "prefix": minted.prefix,
+            "key_hash": minted.key_hash,
+            "kind": staff.actor_kind,
+            "operator_id": staff.operator_id,
+            "organization_id": org_id,
+            "act": req.act,
+            "target": target,
+            "value": value,
+            "label": req.label,
+        }
+        store.act_ticket_sweep(conn)
+        ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
+        _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    return {
+        "record": ticket_id,
+        "ticket": minted.token,
+        "expires_in": int(operator_tickets.TTL.total_seconds()),
+    }
+
+
+@app.post("/orgs/tickets/close")
+def close_operator_ticket(req: TicketClose, staff: Operator) -> dict[str, Any]:
+    """Record what came of the act. Only the person who asked can say it.
+
+    The first word stays. The same word again changes nothing, so a retry is
+    safe, and another word is a 409.
+    """
+    with get_engine().begin() as conn:
+        row = store.act_ticket_for_close(
+            conn, str(req.record), operator_id=staff.operator_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such ticket of yours")
+        if row["result"] is not None and row["result"] != req.result:
+            raise HTTPException(status_code=409, detail=f"this act is already {row['result']}")
+        if row["result"] is None:
+            store.act_ticket_close(conn, str(row["id"]), result=req.result)
+            _audit_ticket(conn, row, req.result, staff=staff)
+    return {"record": str(req.record), "result": req.result}
+
+
+def _ticket_refused(caller: Any, req: TicketRedeem, why: str) -> HTTPException:
+    """One 403 with its reason. The line holds no secret and no address."""
+    _log.warning(
+        f"operator_ticket.refused reason={why} act={req.act} "
+        f"org={req.org_slug} key={caller.key_prefix}")
+    return HTTPException(status_code=403, detail={"reason": f"ticket_{why}"})
+
+
+@app.post("/registry/tickets/redeem")
+def redeem_operator_ticket(req: TicketRedeem, caller: DoorRedeemCaller) -> dict[str, Any]:
+    """Use a ticket ONE time, for the box that is about to do the act.
+
+    The box says what it is about to do, and the Console compares each part
+    with the row. It reads the person again: one who was switched off, or who
+    lost the role, opens nothing. The answer names the person, for the box's
+    own log. A refusal does not use the ticket.
+    """
+    if caller is None:
+        raise HTTPException(
+            status_code=400,
+            detail="this door is for the key of a deployment; an operator redeems no ticket",
+        )
+    # First, so that a refusal below logs an act that we know.
+    try:
+        target, value = operator_tickets.bound(req.act, req.target, req.value)
+    except operator_tickets.TicketInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    presented = split_key(req.ticket)
+    if presented is None:
+        raise _ticket_refused(caller, req, "unknown")
+    prefix, secret = presented
+    with get_engine().begin() as conn:
+        row = store.act_ticket_by_prefix(conn, prefix)
+        if not verify_secret(secret, row["key_hash"] if row else "0" * 64) or row is None:
+            raise _ticket_refused(caller, req, "unknown")
+        why = operator_tickets.refusal(
+            row,
+            organization_id=store.organization_placed_here(
+                conn, slug=req.org_slug, deployment_id=caller.deployment_id),
+            act=req.act, target=target, value=value, now=datetime.now(UTC),
+        )
+        # The person of the TICKET, because a box asks here. The customer can have
+        # left their scope since the ask.
+        staff = StaffIdentity(
+            actor=row["operator_email"] or SHARED_TOKEN_ACTOR,
+            operator_id=None if row["operator_id"] is None else str(row["operator_id"]),
+            role=row["operator_role"],
+        )
+        if why is None and _find_org(conn, req.org_slug, staff) is None:
+            why = "scope"
+        if (
+            why is None
+            and row["kind"] == "staff"
+            and operator_tickets.act_for(req.act, value).elevated
+            and not _window_is_open(conn, str(row["operator_id"]))
+        ):
+            why = "window"
+        if why is None and not store.act_ticket_use(
+            conn, str(row["id"]), deployment_id=caller.deployment_id
+        ):
+            why = "used"
+        if why is not None:
+            raise _ticket_refused(caller, req, why)
+    return {
+        "record": str(row["id"]),
+        "actor": row["operator_email"] or SHARED_TOKEN_ACTOR,
+        "actor_kind": row["kind"],
+    }
+
+
 @app.post("/orgs/lifecycle")
 def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     """Move an organization through the lifecycle. Transitions only, never sets.
@@ -7652,6 +8035,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     "member_ai_cap",
     # Migration 049 (OPC-ID-9b). Which staff person holds this customer.
     "operator_customer",
+    # Migration 055 (OPC-ID-6). A ticket can hold the address of a member. The
+    # record of the act is in the kept `control_audit`. The purge takes it last.
+    "operator_ticket",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -7772,7 +8158,7 @@ _AUDIT_TARGET_PURGE_SQL = (
 #: The top-level keys of ``detail`` whose value is free: the value before and
 #: after a change, and the words that a person typed.
 _AUDIT_FREE_KEYS: tuple[str, ...] = (
-    "old", "new", "reason", "note", "why", "label", "reference",
+    "old", "new", "reason", "note", "why", "label", "reference", "form",
 )
 
 
@@ -7888,7 +8274,17 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             ),
             {"i": org_id},
         ).rowcount
-        for table in _ORG_PURGE_DELETES:
+        # The tickets last, at any place in the list. The lock below says why.
+        for table in sorted(_ORG_PURGE_DELETES, key=lambda t: t == "operator_ticket"):
+            if table == "operator_ticket":
+                # Wait for each open ask and close, so that this delete sees its
+                # ticket. ⚠️ Not before the deletes above: another writer locks
+                # a row of those tables first, and then its record needs this
+                # row. That order would deadlock.
+                conn.execute(
+                    text("SELECT 1 FROM organization WHERE id = :i FOR UPDATE"),
+                    {"i": org_id},
+                )
             deleted[table] = conn.execute(
                 text(f"DELETE FROM {table} WHERE organization_id = :i"),
                 {"i": org_id},

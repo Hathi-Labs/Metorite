@@ -46,6 +46,7 @@ from customer_console.keys import (
     ENV_DEPLOYMENT,
     ENV_DISCOUNT,
     ENV_SESSION,
+    ENV_TICKET,
     hash_secret,
     mint_key,
     split_key,
@@ -1583,7 +1584,7 @@ def test_a_revoke_takes_an_exact_prefix_and_records_nothing_else(client, eng, ca
     assert _post(client, "/keys/revoke", {"org_slug": slug, "prefix": prefix}) == {"revoked": True}
 
 
-@pytest.mark.parametrize("env", ["live", ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION])
+@pytest.mark.parametrize("env", ["live", ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_TICKET])
 def test_a_reason_loses_each_key_of_ours(env):
     for _ in range(50):  # a secret is random, and it can start or end with a sign
         key = mint_key(env=env)

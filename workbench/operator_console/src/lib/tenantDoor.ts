@@ -52,6 +52,17 @@ export type TenantDoorEnv = {
   operatorToken?: string;
 };
 
+export type DoorDeps = {
+  env?: TenantDoorEnv;
+  fetchImpl?: FetchLike;
+  /** The ticket of this one try, from `operatorTicket.ts`. Each write of the
+   *  door takes one, and it goes in its own header. */
+  ticket?: string;
+};
+
+const ticketOf = (deps: DoorDeps): Record<string, string> =>
+  deps.ticket ? { "X-Operator-Ticket": deps.ticket } : {};
+
 export class TenantDoorUnconfigured extends Error {}
 
 /** Are all three values set? The member route asks this BEFORE any upstream
@@ -89,7 +100,7 @@ export function readTenantDoorEnv(
 // registry would report success while the customer's data survived).
 export async function purgeTenantOrg(
   slug: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -107,6 +118,7 @@ export async function purgeTenantOrg(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
       },
     },
   );
@@ -123,7 +135,7 @@ export async function removeTenantMember(
   slug: string,
   email: string,
   mode: MemberRemoveMode,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -142,6 +154,7 @@ export async function removeTenantMember(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
       },
     },
   );
@@ -159,7 +172,7 @@ export async function removeTenantMember(
 export async function addTenantMember(
   slug: string,
   email: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -176,6 +189,7 @@ export async function addTenantMember(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ email }),
@@ -195,7 +209,7 @@ export async function addTenantMember(
 export const makeTenantOwner = (
   slug: string,
   email: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> => callMakeOwner(slug, email, false, deps);
 
 // The same door in its check mode (`?check=true`, review P1). It runs the
@@ -204,14 +218,14 @@ export const makeTenantOwner = (
 export const checkTenantOwner = (
   slug: string,
   email: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> => callMakeOwner(slug, email, true, deps);
 
 async function callMakeOwner(
   slug: string,
   email: string,
   check: boolean,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+  deps: DoorDeps,
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -230,6 +244,7 @@ async function callMakeOwner(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
       },
     },
   );
@@ -245,7 +260,7 @@ async function callMakeOwner(
 // Fails CLOSED when unconfigured, before any request.
 export const provisionTenantOrg = (
   slug: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> => callProvision(slug, undefined, deps);
 
 // The same door in its check mode (`?check=true`). The Console org does not
@@ -254,14 +269,14 @@ export const provisionTenantOrg = (
 export const checkTenantProvision = (
   slug: string,
   form: { name: string; owner_email: string },
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> =>
   callProvision(slug, { name: form.name, owner_email: form.owner_email }, deps);
 
 async function callProvision(
   slug: string,
   check: { name: string; owner_email: string } | undefined,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+  deps: DoorDeps,
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -279,6 +294,7 @@ async function callProvision(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
         ...(check ? { "Content-Type": "application/json" } : {}),
       },
       ...(check ? { body: JSON.stringify(check) } : {}),
@@ -298,7 +314,7 @@ async function callProvision(
 export async function renameTenantOrg(
   slug: string,
   name: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -315,6 +331,7 @@ export async function renameTenantOrg(
       headers: {
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
+        ...ticketOf(deps),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ name }),
@@ -329,7 +346,7 @@ async function formDoor(
   method: "GET" | "POST",
   path: string,
   body: unknown,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+  deps: DoorDeps,
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -344,6 +361,7 @@ async function formDoor(
     headers: {
       Authorization: `Bearer ${env.internalToken}`,
       "X-Operator-Token": env.operatorToken,
+      ...ticketOf(deps),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -357,14 +375,14 @@ const formPath = (slug: string, formId: string) =>
 /** Whose form a public link opens (task 5900). It changes nothing. */
 export const findTenantForm = (
   link: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> => formDoor("POST", "/forms/find", { link }, deps);
 
 /** One form as it is now, with `up`: its link opens it (task 5900). */
 export const readTenantForm = (
   slug: string,
   formId: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> => formDoor("GET", formPath(slug, formId), undefined, deps);
 
 /** Take one form off the public host for good (task 5900). `staff` is the
@@ -375,6 +393,6 @@ export const closeTenantForm = (
   formId: string,
   reason: string,
   staff: string,
-  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+  deps: DoorDeps = {},
 ): Promise<ConsoleResult> =>
   formDoor("POST", `${formPath(slug, formId)}/close`, { reason, staff }, deps);

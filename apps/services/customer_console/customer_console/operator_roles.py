@@ -261,6 +261,15 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # one bad page harms every customer on the shared host and each minute
     # counts. The operator BFF checks ADMIN before the tenant act.
     ("POST", "/orgs/forms/takedown"): _R(ADMIN, CUSTOMER),
+    # The ticket of an act at the gateway door (OPC-ID-6). EDITOR here is the
+    # floor: `operator_tickets.ACTS` holds the role of each act, and the ask
+    # checks it. The redeem is for a box, and its route refuses each operator.
+    ("POST", "/orgs/tickets"): _R(EDITOR, CUSTOMER),
+    # SELF: it finds only a ticket that the caller asked for, and it answers with
+    # no word of the customer. One who lost the customer still says what came of
+    # the act.
+    ("POST", "/orgs/tickets/close"): _R(EDITOR, SELF),
+    ("POST", "/registry/tickets/redeem"): _R(VIEWER, CUSTOMER),
     # ⚠️ Editor covers a grant AT OR BELOW the threshold only. The amount is in
     # the BODY, which a dependency cannot see, so the route body raises the bar
     # to `admin` above `credit_elevation()`. Both halves are tested.

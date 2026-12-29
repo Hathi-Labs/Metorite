@@ -547,8 +547,10 @@
   background: color-mix(in srgb, var(--accent) 72%, var(--panel));
 }
 .slot:hover i,
-.slot:last-child i { background: var(--accent); }
+.slot .now { background: var(--accent); }
 .slot .odd { background: var(--warn); }
+/* A day with no record. A 0 is a short bar, so the two never look alike. */
+.gap { border-radius: 0; background: var(--fill); }
 .slot span {
   position: absolute;
   top: calc(100% + 8px);
@@ -762,8 +764,9 @@
 @media (forced-colors: active) {
   .bar > :is(select, input[type="date"]) { border: 1px solid; }
   .slot i { forced-color-adjust: none; background: CanvasText; }
+  .gap { border-inline: 1px dotted; }
   .slot:hover i,
-  .slot:last-child i { background: Highlight; }
+  .slot .now { background: Highlight; }
   .seg a[aria-current],
   .seg summary[data-on],
   .tabs nav a[aria-current],

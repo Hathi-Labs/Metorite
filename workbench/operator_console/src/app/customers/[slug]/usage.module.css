@@ -3,6 +3,16 @@
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 16px; }
 .mark { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
 
+.section { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 16px; font-size: 20px; line-height: 28px; font-weight: 700; letter-spacing: -0.02em; }
+.next { margin-top: 32px; }
+.next .section { margin: 0; }
+.section > span { font-size: 14px; line-height: 20px; font-weight: 500; letter-spacing: 0; }
+
+.line { margin: -8px 0 16px; color: var(--muted); font-size: 14px; line-height: 20px; }
+.foot { margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 20px; }
+.lost { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.end { margin-right: 4px; color: var(--muted); font-size: 13px; font-weight: 500; }
+
 .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; }
 .figures > div {
@@ -36,6 +46,9 @@
 }
 .figures .change[data-way="up"] { color: var(--ok); }
 
+/* The modules, and beside them the acts. */
+.pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+
 .module { display: inline-flex; align-items: center; gap: 12px; }
 .module > i {
   display: grid;
@@ -50,15 +63,23 @@
 .share { display: flex; align-items: center; gap: 12px; font-weight: 600; }
 .track { flex: 1; min-width: 120px; height: 8px; border-radius: 4px; background: var(--fill); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
-.share > span:last-child { width: 44px; text-align: right; }
+.share > span:last-child { width: 44px; text-align: right; white-space: nowrap; }
+
+/* Beside the menu, two tables need a wide window. */
+@media (max-width: 1320px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 900px) {
   .figures { grid-template-columns: 1fr 1fr; gap: 12px; }
   .figures > div { padding: 16px; }
   .figures > div:first-child { grid-column: 1 / -1; }
   .modules th:nth-child(3) { text-align: right; }
+  .modules table th { white-space: normal; }
+  .modules :is(th, td):not(:first-child, :last-child) { padding-inline: 6px; }
   .track { display: none; }
   .share { justify-content: flex-end; }
+  .share > span:last-child { width: auto; }
   .module { gap: 8px; }
 }
 
