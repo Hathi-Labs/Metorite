@@ -85,6 +85,13 @@ export const setupTicket = (jar: Jar): string | null => {
 };
 export const setupFor = (jar: Jar): string => jar.get(SETUP_FOR_COOKIE)?.value ?? "";
 
+/** The session of before ends on the Console too, as on a sign-out. A failure
+ *  stops nobody: its cookie goes, and the session ends on its own. */
+async function endOldSession(jar: Jar): Promise<void> {
+  const old = jar.get(SESSION_COOKIE)?.value ?? "";
+  if (old.startsWith("cc_sess_")) await revokeSession({ authToken: old }).catch(() => null);
+}
+
 /** The code was correct. The ticket goes in its cookie, and each older way in
  *  goes away: an old cookie would open a page past the passkey step. */
 export async function keepTicket(jar: Jar, ticket: string, expiresAt: string, email: string): Promise<void> {
@@ -92,10 +99,7 @@ export async function keepTicket(jar: Jar, ticket: string, expiresAt: string, em
   jar.set(SETUP_COOKIE, ticket, options);
   jar.set(SETUP_FOR_COOKIE, email, options);
   drop(jar, CODE_FLOW_COOKIE);
-  // The old session ends on the Console too, as on a sign-out. A failure stops
-  // nobody: the cookie goes, and the session ends on its own.
-  const old = jar.get(SESSION_COOKIE)?.value ?? "";
-  if (old.startsWith("cc_sess_")) await revokeSession({ authToken: old }).catch(() => null);
+  await endOldSession(jar);
   jar.delete(SESSION_COOKIE);
   jar.delete(STAFF_COOKIE);
 }
@@ -118,8 +122,9 @@ export function dropTicket(jar: Pick<Jar, "set">): void {
   drop(jar, SETUP_FOR_COOKIE);
 }
 
-/** The person is in. */
-export function openSession(jar: Jar, issued: IssuedSession): void {
+/** The person is in, and a session of before in this browser is not. */
+export async function openSession(jar: Jar, issued: IssuedSession): Promise<void> {
+  await endOldSession(jar);
   writeOperatorSession(jar, issued);
   for (const name of [SETUP_COOKIE, SETUP_FOR_COOKIE, CODE_FLOW_COOKIE, PASSKEY_FLOW_COOKIE]) drop(jar, name);
 }

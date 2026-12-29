@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 
-import { NO_ANSWER, post } from "@/lib/signinPost";
-import { type CreateJson, makePasskey, promptWords } from "@/lib/webauthn";
+import { setUpPasskey } from "@/lib/passkeySetup";
+import { NO_ANSWER } from "@/lib/signinPost";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
 import { NoPasskeys, usePasskeySupport } from "./PasskeyIn";
@@ -17,28 +17,14 @@ export default function PasskeySetup({ email }: { email: string }) {
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
 
-  /** The refusal, or null when the person is in. */
-  async function attempt(): Promise<{ error: string; again: boolean } | null> {
-    const asked = await post<{ options: CreateJson }>("/api/operator/signin/passkey/register/options");
-    if (!asked.ok) return asked;
-    let credential: object;
-    try {
-      credential = await makePasskey(asked.body.options);
-    } catch (e) {
-      return { error: promptWords(e, "make"), again: false };
-    }
-    const said = await post("/api/operator/signin/passkey/register/verify", { credential });
-    return said.ok ? null : said;
-  }
-
   async function go() {
     setBusy(true);
     setError(null);
-    const refused = await attempt();
+    const end = await setUpPasskey(email);
     // The button stays off while the next page loads.
-    if (refused === null) return void (window.location.href = "/");
-    setError(refused.error);
-    setEnded(refused.again);
+    if ("next" in end) return void window.location.assign(end.next);
+    setError(end.error);
+    setEnded(end.again);
     setBusy(false);
   }
 
@@ -57,7 +43,7 @@ export default function PasskeySetup({ email }: { email: string }) {
   return (
     <div className={s.form}>
       <p>
-        Your code is correct. {email && <>This passkey is for <strong>{email}</strong>. </>}
+        Your code is correct. This passkey is for <strong>{email}</strong>.{" "}
         From now on, you sign in with your finger, your face or your device PIN.
       </p>
       {has === false && <NoPasskeys />}

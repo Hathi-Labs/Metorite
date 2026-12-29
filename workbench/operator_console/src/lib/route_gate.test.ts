@@ -116,6 +116,25 @@ describe("every operator API route goes through the gate", () => {
   }
 });
 
+describe("🔴 every page asks the gate, and sends a person with no session to the sign-in", () => {
+  // The two pages of the sign-in itself. Nobody has a session there.
+  const DOOR = new Set(["login/page.tsx", "login/callback/page.tsx"]);
+  const APP = join(process.cwd(), "src", "app");
+  const pages = (readdirSync(APP, { recursive: true }) as string[]).map((f) => f.replaceAll("\\", "/")).filter((f) => /(^|\/)page\.tsx$/.test(f));
+
+  it("finds the pages at all, and the two of the door", () => {
+    expect(pages.length).toBeGreaterThanOrEqual(10);
+    for (const f of DOOR) expect(pages).toContain(f);
+  });
+
+  it.each(pages.filter((f) => !DOOR.has(f)))("%s", (f) => {
+    const src = readFileSync(join(APP, f), "utf-8");
+    const name = /const (?:\[.*\b)?(gate|session)\b.*= await\b.*\bstaffSession\(\)/.exec(src)?.[1];
+    expect(name, `${f} never asks the gate`).toBeDefined();
+    expect(src).toContain(`if (!${name}.ok) redirect("/login");`);
+  });
+});
+
 describe("server components carry the caller's session too", () => {
   // ⚠️ **The same bug, one layer up, and the route fence could not see it.**
   // A PAGE that reads the Console without the caller's token reaches it as

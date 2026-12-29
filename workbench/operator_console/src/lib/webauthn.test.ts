@@ -23,14 +23,16 @@ describe("the bytes of a passkey", () => {
     const made = { id: "_w", rawId: bytes(255), type: "public-key", authenticatorAttachment: "platform", response: r };
     const take = async (o: { publicKey: Record<string, never> }) => ((asked = o.publicKey), made);
     vi.stubGlobal("navigator", { credentials: { create: take, get: take } });
-    const o = { challenge: "AQI", rp: { name: "n" }, user: { id: "Aw", name: "a", displayName: "a" }, pubKeyCredParams: [], excludeCredentials: [{ id: "BA", type: "public-key" }] };
+    const o = { challenge: "AQI", rp: { name: "n" }, user: { id: "Aw", name: "a", displayName: "a" }, pubKeyCredParams: [], authenticatorSelection: { userVerification: "required" }, excludeCredentials: [{ id: "BA", type: "public-key" }] };
     const out = await makePasskey(o as CreateJson);
-    expect(asked).toMatchObject({ challenge: new Uint8Array([1, 2]), user: { id: new Uint8Array([3]) }, excludeCredentials: [{ id: new Uint8Array([4]) }] });
+    // The rules of the Console reach the browser, and not only the bytes.
+    expect(asked).toMatchObject({ rp: { name: "n" }, authenticatorSelection: { userVerification: "required" }, challenge: new Uint8Array([1, 2]), user: { id: new Uint8Array([3]) }, excludeCredentials: [{ id: new Uint8Array([4]) }] });
     expect(out).toEqual({
       id: "_w", rawId: "_w", type: "public-key", authenticatorAttachment: "platform", clientExtensionResults: {},
       response: { clientDataJSON: "AQ", attestationObject: "__4", transports: ["internal"] },
     });
-    expect(await usePasskey({ challenge: "AQI" })).toMatchObject({ response: { signature: "BA", userHandle: null } });
+    expect(await usePasskey({ challenge: "AQI", rpId: "x.test", userVerification: "required" })).toMatchObject({ response: { signature: "BA", userHandle: null } });
+    expect(asked).toMatchObject({ rpId: "x.test", userVerification: "required" });
     r.userHandle = bytes(9);
     expect(await usePasskey({ challenge: "AQI" })).toMatchObject({ response: { userHandle: "CQ" } });
     vi.unstubAllGlobals();

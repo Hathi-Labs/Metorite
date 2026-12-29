@@ -89,6 +89,9 @@ async function shot(page, name) {
 
 async function askCode(page, email) {
   await page.goto(`${BASE}/login?use=code`, { waitUntil: "networkidle" });
+  await sendCode(page, email);
+}
+async function sendCode(page, email) {
   await page.getByLabel("Work email").fill(email);
   await press(page, "Email me a code");
   await reads(page, "If this address is on the staff list, a code is on its way.");
@@ -170,6 +173,27 @@ try {
   await press(b.page, "Set up a passkey");
   await home(b.page);
   step(5, "a person that the admin added signs in with a code and sets up a passkey");
+
+  // ── Two people at one browser: the second code replaces the ticket of the first ──
+  const [first, other] = ["third@example.com", "fourth@example.com"];
+  for (const email of [first, other]) {
+    const said = await a.page.evaluate(
+      async (e) => (await fetch("/api/operator/operators", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: e, role: "viewer" }) })).status, email);
+    assert(said === 200 || said === 201, `add answered ${said}`);
+  }
+  const desk = await device();
+  // The second tab shows the form before the first code is used, or it shows the step.
+  const tab = await desk.context.newPage();
+  await tab.goto(`${BASE}/login?use=code`, { waitUntil: "networkidle" });
+  await firstTime(desk, first);
+  await sendCode(tab, other);
+  await typeCode(tab, await codeFor(other, 0));
+  await reads(tab, other);
+  await press(desk.page, "Set up a passkey");
+  await reads(desk.page, other);
+  assert.equal(await desk.page.getByText(first).count(), 0);
+  assert.equal(await desk.keys(), 0);
+  step("5b", "a tab with the address of another person makes no passkey, and it shows the address of now");
 
   // ── The later sign-in, §3.3 ──
   const out = await b.page.evaluate(async () => (await fetch("/api/operator/session", { method: "DELETE" })).status);

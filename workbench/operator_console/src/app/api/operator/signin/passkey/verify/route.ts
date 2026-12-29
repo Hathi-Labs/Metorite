@@ -31,6 +31,6 @@ export async function POST(request: Request): Promise<Response> {
   if (res.status !== 200) return refusal(res, WORDS.signin);
   const issued = readAnswer<IssuedSession>(res, isSession);
   if (!issued) return broken();
-  openSession(jar, issued);
+  await openSession(jar, issued);
   return say(200, { ok: true });
 }

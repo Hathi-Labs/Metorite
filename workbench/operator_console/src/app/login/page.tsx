@@ -60,7 +60,8 @@ function authorizeUrl(origin: string, provider: string): string | null {
 async function PasskeyLogin({ error, code }: { error?: string; code: boolean }) {
   const missing = passkeyMissing();
   const jar = await cookies();
-  const setup = missing.length === 0 && setupTicket(jar) !== null;
+  // A ticket with no address cannot say whose passkey it is, so it opens no step.
+  const setup = missing.length === 0 && setupTicket(jar) !== null && setupFor(jar) !== "";
   // The emergency way in (R-7). On a box with no staff sessions it is the one door.
   const passphrase = !setup && (!usesSessions() || passphraseFallbackEnabled());
   return (

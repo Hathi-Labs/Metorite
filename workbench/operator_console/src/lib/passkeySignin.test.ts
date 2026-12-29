@@ -82,6 +82,7 @@ const ROUTES = {
 };
 const held = () => {
   jar.set(SETUP_COOKIE, TICKET);
+  jar.set(SETUP_FOR_COOKIE, "a@example.com");
   jar.set(PASSKEY_FLOW_COOKIE, FLOW);
   jar.set(CODE_FLOW_COOKIE, FLOW);
 };
@@ -308,6 +309,51 @@ describe("the cookies", () => {
     }
   });
 
+  it("🔴 a sign-in over a live session ends the old one on the Console, with its own token", async () => {
+    const older = `cc_sess_${"o".repeat(20)}`;
+    const real = globalThis.fetch;
+    for (const path of ["/operators/signin/passkey/verify", "/operators/signin/passkey/register/verify"] as const) {
+      for (const works of [true, false]) {
+        vi.stubGlobal("fetch", async (url: string, init: { method?: string }) => {
+          const res = await real(url, init as RequestInit);
+          if (init.method === "DELETE" && !works) throw new TypeError("network");
+          return res;
+        });
+        calls = [];
+        held();
+        jar.set("operator_session", older);
+        say(200, IN);
+        expect((await ROUTES[path]()).status).toBe(200);
+        expect(calls.map((c) => c.path)).toEqual([path, "/operators/session"]);
+        expect(calls[1].headers.Authorization).toBe(`Bearer ${older}`);
+        expect(jar.get("operator_session")).toBe(SESSION);
+      }
+    }
+    // A refused passkey ends nothing: the person stays signed in.
+    calls = [];
+    held();
+    say(401, { detail: "not accepted" });
+    await ROUTES["/operators/signin/passkey/verify"]();
+    expect(calls.map((c) => c.path)).toEqual(["/operators/signin/passkey/verify"]);
+    expect(jar.get("operator_session")).toBe(SESSION);
+  });
+
+  it("🔴 off: a sign-out sets no cookie of the new sign-in", async () => {
+    vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", "");
+    say(200, {});
+    held();
+    await signOut();
+    expect(sets.filter((x) => x.name.startsWith("__Host-"))).toEqual([]);
+  });
+
+  it("the flow of a code lives one hour, and the flow of a passkey 5 minutes", async () => {
+    say(202, { ok: true });
+    await ROUTES["/operators/signin/code"]();
+    say(200, { flow: FLOW, options: { challenge: "abc" } });
+    await ROUTES["/operators/signin/passkey/options"]();
+    expect(sets.filter((x) => x.value).map((x) => [x.name, x.options.maxAge])).toEqual([[CODE_FLOW_COOKIE, 3600], [PASSKEY_FLOW_COOKIE, 300]]);
+  });
+
   it("a flow of a passkey works one time, and a late answer says so", async () => {
     jar.set(PASSKEY_FLOW_COOKIE, FLOW);
     say(401, { detail: "not accepted" });
@@ -319,7 +365,6 @@ describe("the cookies", () => {
 
   it("a sign-out and the passphrase end the set-up", async () => {
     held();
-    jar.set(SETUP_FOR_COOKIE, "a@example.com");
     await signOut();
     expect(jar.has(SETUP_COOKIE)).toBe(false);
     expect(jar.has(SETUP_FOR_COOKIE)).toBe(false);
@@ -361,6 +406,38 @@ describe("the refusals", () => {
       expect(await read(go)).toEqual({ status: 503, kind: "try", error: WORDS.broken });
     }
     expect(jar.has(SETUP_COOKIE)).toBe(false);
+  });
+
+  it("🔴 no cache keeps an answer, good or refused", async () => {
+    const good: Record<string, unknown> = {
+      "/operators/signin/code": { ok: true },
+      "/operators/signin/code/verify": { setup_token: TICKET, expires_at: LATER },
+      "/operators/signin/passkey/register/options": { challenge: "abc" },
+      "/operators/signin/passkey/options": { flow: FLOW, options: { challenge: "abc" } },
+    };
+    for (const [path, go] of Object.entries(ROUTES)) {
+      for (const [status, body] of [[200, good[path] ?? IN], [401, {}], [503, {}]] as const) {
+        held();
+        say(path.endsWith("/code") && status === 200 ? 202 : status, body);
+        const res = await go();
+        expect(res.ok, `${path} ${status}`).toBe(status === 200);
+        expect(res.headers.get("cache-control"), `${path} ${status}`).toBe("no-store");
+      }
+    }
+  });
+
+  it("🔴 the answer to a send does not depend on the address", async () => {
+    for (const [status, body] of [[202, { ok: true }], [429, {}], [503, {}]] as const) {
+      const seen = [];
+      for (const email of ["staff@example.com", "nobody@example.net"]) {
+        say(status, body, { "retry-after": "60" });
+        jar.set(CODE_FLOW_COOKIE, FLOW);
+        sets = [];
+        const res = await sendCode(post({ email }));
+        seen.push({ status: res.status, headers: [...res.headers], body: await res.text(), sets });
+      }
+      expect(seen[0]).toEqual(seen[1]);
+    }
   });
 
   it("a session route takes only a session token", async () => {
@@ -467,6 +544,10 @@ describe("the page", () => {
     expect(await html({ use: "code" })).toContain("Email me a code");
     for (const p of [{}, { use: "code" }]) expect(mains(await html(p))).toBe(1);
     jar.set(SETUP_COOKIE, TICKET);
+    // With no address, the step cannot say whose passkey it is.
+    expect(await html()).toContain("Sign in with a passkey");
+    jar.set(SETUP_FOR_COOKIE, "a@example.com");
+    expect(await html()).toContain("Set up a passkey");
     expect(mains(await html())).toBe(1);
   });
 
@@ -486,9 +567,9 @@ describe("the page", () => {
   });
 
   it("🔴 no page script reads a ticket, a flow id or a token", () => {
-    for (const f of ["PasskeyIn", "CodeIn", "PasskeySetup"]) {
-      const src = readFileSync(new URL(`../app/login/${f}.tsx`, import.meta.url), "utf-8");
-      expect(src).toContain('"use client"');
+    for (const f of ["app/login/PasskeyIn.tsx", "app/login/CodeIn.tsx", "app/login/PasskeySetup.tsx", "lib/passkeySetup.ts"]) {
+      const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf-8");
+      if (f.startsWith("app/")) expect(src).toContain('"use client"');
       expect(src, f).not.toMatch(/document\.cookie|localStorage|sessionStorage|setup_token|\bflow\b|console\.\w+\(|lib\/passkeySignin/);
     }
   });
