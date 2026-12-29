@@ -231,7 +231,7 @@ describe("the surfaces consume these rules", () => {
   it("the section draws nothing while hidden, and uses the primitives", () => {
     const src = read("app/people/components/WhatsAppLinkSection.tsx");
     expect(src).toMatch(/if \(view\.kind === "hidden"\) return null;/);
-    expect(src).toContain("sectionView(await fetchLinkState())");
+    expect(src).toContain("sectionView(useCachedResource(LINK_PATH, fetchLinkState).data ?? null)");
     expect(src).toContain("qrDataUrl(issued.link)");
     expect(src).toMatch(/<img\s+src=\{qr\}/);
     expect(src).toContain('from "@/components/ui/Button"');

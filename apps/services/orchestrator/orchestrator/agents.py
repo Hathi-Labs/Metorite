@@ -728,13 +728,12 @@ def _home_tools_enabled(org: str | None = None) -> bool:
         return False
 
 
-def _reach_pause_enabled(org: str | None = None) -> bool:
-    """True when ``REACH_PAUSE_ORGS`` names this assistant's org (NDG-6, task
-    7008, ``proactive_reach.md`` §19.4). The rule is
-    ``acb_skills.reach_tools.pause_tool_on``. The org is found as
-    :func:`_home_tools_enabled` finds it, and none fails closed. Never raises."""
+def _reach_enabled(rule: str, org: str | None) -> bool:
+    """The answer of *rule*, a gate of ``acb_skills.reach_tools``, for this
+    assistant's org. The org is found as :func:`_home_tools_enabled` finds it, and
+    none fails closed. Never raises."""
     try:
-        from acb_skills.reach_tools import pause_tool_on
+        from acb_skills import reach_tools
 
         if not org:
             from acb_common.db import current_tenant
@@ -744,9 +743,21 @@ def _reach_pause_enabled(org: str | None = None) -> bool:
             from orchestrator.executor import _current_run_org
 
             org = _current_run_org()
-        return pause_tool_on(org)
+        return bool(getattr(reach_tools, rule)(org))
     except Exception:
         return False
+
+
+def _reach_pause_enabled(org: str | None = None) -> bool:
+    """True when ``REACH_PAUSE_ORGS`` names this assistant's org (NDG-6, task
+    7008, ``proactive_reach.md`` §19.4)."""
+    return _reach_enabled("pause_tool_on", org)
+
+
+def _reach_settings_enabled(org: str | None = None) -> bool:
+    """True when ``REACH_SETTINGS_ORGS`` names this assistant's org (WN-3, task
+    7154, ``proactive_reach.md`` §20.4)."""
+    return _reach_enabled("settings_tools_on", org)
 
 
 def _find_enabled(org: str | None = None) -> bool:
@@ -1573,6 +1584,12 @@ def build_orchestrator_agent(
         from acb_skills.reach_tools import REACH_TOOLS as _REACH_TOOLS
 
         reach_tools = list(_REACH_TOOLS)
+    # WS-59 WN-3 (§20.4, task 7154): the settings of the member. Dark until
+    # REACH_SETTINGS_ORGS names the org. Fence: tests/unit/test_reach_settings_tools.py.
+    if _reach_settings_enabled(organization_id):
+        from acb_skills.reach_tools import SETTINGS_TOOLS as _REACH_SETTINGS_TOOLS
+
+        reach_tools += _REACH_SETTINGS_TOOLS
     core_tools: list[Any] = [
         *retrieval_tools,
         *profile_tools,

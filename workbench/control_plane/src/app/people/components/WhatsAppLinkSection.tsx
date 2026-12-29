@@ -16,7 +16,7 @@
  * dark, so a member on a box with the switch off never sees it.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
@@ -24,7 +24,7 @@ import Button from "@/components/ui/Button";
 
 import {
   type IssuedCode,
-  type SectionView,
+  type LinkRow,
   clockTime,
   fetchLinkState,
   issueCode,
@@ -32,28 +32,22 @@ import {
   sectionView,
 } from "../lib/whatsappLink";
 import { productName } from "@/lib/brand";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { LINK_PATH, linkChanged, removeLink } from "@/lib/notificationSettings";
+import { useCachedResource } from "@/lib/useCachedResource";
 
-export function WhatsAppLinkSection() {
-  const [view, setView] = useState<SectionView>({ kind: "hidden" });
+/** `manage` adds Remove to each linked phone (Settings → Notifications, WN-3). */
+export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {}) {
+  const view = sectionView(useCachedResource(LINK_PATH, fetchLinkState).data ?? null);
+  const [leaving, setLeaving] = useState<LinkRow | null>(null);
   const [issued, setIssued] = useState<IssuedCode | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
-    setView(sectionView(await fetchLinkState()));
-  }, []);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
   useEffect(() => {
     let live = true;
-    if (!issued) {
-      setQr(null);
-      return;
-    }
+    if (!issued) return;
     qrDataUrl(issued.link)
       .then((url) => {
         if (live) setQr(url);
@@ -73,12 +67,19 @@ export function WhatsAppLinkSection() {
     setError(null);
     try {
       setIssued(await issueCode());
-      await reload();
+      linkChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function onRemove(row: LinkRow) {
+    setBusy(true);
+    setError(await removeLink(row.key));
+    setLeaving(null);
+    setBusy(false);
   }
 
   return (
@@ -101,6 +102,11 @@ export function WhatsAppLinkSection() {
                 {row.label}
               </Badge>
               <span className="text-muted-foreground">{row.detail}</span>
+              {manage && row.tone === "success" ? (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setLeaving(row)}>
+                  Remove
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -167,6 +173,17 @@ export function WhatsAppLinkSection() {
           </span>
         )}
       </div>
+      <ConfirmDialog
+        open={leaving !== null}
+        title="Remove this phone?"
+        body={`${productName()} sends no message to ${leaving?.detail ?? "it"}, and does not answer it. You can link it again.`}
+        confirmLabel="Remove"
+        busy={busy}
+        onConfirm={() => {
+          if (leaving) void onRemove(leaving);
+        }}
+        onClose={() => setLeaving(null)}
+      />
     </section>
   );
 }

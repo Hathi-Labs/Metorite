@@ -619,6 +619,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # NDG-6 (task 7008): the pause, a core tool of the orchestrator behind REACH_PAUSE_ORGS.
     "GET /api/me/reach/pause": "pause_nudges",
     "PUT /api/me/reach/pause": "pause_nudges",
+    # WN-3 (task 7154): the settings of the member, core tools of the orchestrator
+    # behind REACH_SETTINGS_ORGS. The yes to WhatsApp and the removal of a phone show a card.
+    "GET /api/me/reach/settings": "reach_get_preferences",
+    "PUT /api/me/reach/settings": "reach_set_preferences",
+    "PUT /api/me/whatsapp-link/nudges": "reach_set_preferences",
+    "DELETE /api/me/whatsapp-link/{}": "reach_set_preferences",
     # ACC-3c (task 5235): may I use each integration, and why (My access). The
     # tool sends the gateway route as the member of the run, with no parameter.
     "GET /api/me/integrations": ("people_my_integrations", "GET /auth/me/integrations"),

@@ -37,6 +37,7 @@ import {
 } from "@/lib/shell/shellNav";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useMyUsageEnabled } from "@/lib/useMyUsage";
+import { useNotificationSettingsEnabled } from "@/lib/notificationSettings";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { latestShell, openOnOf, saveShellPrefs, useAppHomeOn, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
 import { readLastRoutes, routeToKeep, writeLastRoute, type LastRoutes } from "@/lib/shell/lastRoute";
@@ -140,6 +141,7 @@ export default function Sidebar() {
   const agents = useAgentGuidanceEnabled();
   // ORG-USAGE-3a: "Your usage", only on a 200 of the own read.
   const usage = useMyUsageEnabled();
+  const notifications = useNotificationSettingsEnabled();
   // "Home", or "My Day" with that flag on (NS-3). Read once, as above.
   // ⚠️ Read in `useState`, as `shellNavOn` is: with the dev-only
   // `localStorage` override the server and the browser can disagree, and
@@ -676,7 +678,7 @@ export default function Sidebar() {
           collapsed={collapsed}
           accounts={accounts}
           reload={reloadAccounts}
-          you={shellNav ? accountLinks(sections, { assistant, agents, usage }) : undefined}
+          you={shellNav ? accountLinks(sections, { assistant, agents, usage, notifications }) : undefined}
         />
       )}
       {!barOn && !shellNav && !accounts.enabled && !collapsed && (

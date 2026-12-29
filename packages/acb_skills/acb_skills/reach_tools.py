@@ -1,4 +1,5 @@
-"""The pause of the nudges, from the chat (NDG-6, task 7008).
+"""The pause of the nudges (NDG-6, task 7008) and the settings of a member for the
+messages that Metorite starts (WN-3, task 7154), from the chat.
 
 Spec: ``project-docs/specs/proactive_reach.md`` §19.4. :func:`pause_nudges` sends
 the SAME routes that the chat header sends through its BFF (``GET`` and ``PUT
@@ -10,13 +11,29 @@ The rules are those of ``home_tools``, and this module uses its helpers: a run w
 no verified member and a shared room change nothing, and a card shows only where
 ``egress.write_must_show_card`` says so.
 
-**Dark.** Only the orchestrator holds the tool, in its ``core_tools``, for an org
-on ``REACH_PAUSE_ORGS`` (:func:`pause_tool_on`). Fence:
-``tests/unit/test_reach_tools.py``.
+**The settings** (§20.4). :func:`reach_get_preferences` reads ``GET /reach/settings``,
+and :func:`reach_set_preferences` sends the routes of the Settings pane: ``PUT
+/reach/settings``, ``PUT /me/whatsapp-link/nudges`` and ``DELETE
+/me/whatsapp-link/{id}``. Two rules are of the consent (§20.3):
+
+* **Off goes at once.** "Stop sending me WhatsApp messages" shows no card, also in a
+  held chat, because a stop can harm nobody.
+* **On needs the member's own yes.** It ALWAYS shows one card, and the card holds the
+  words of the yes. The removal of a phone shows one too.
+
+The chat never makes a link code (owner answer 144a6c64). It names the page.
+
+**Dark.** Only the orchestrator holds the tools, in its ``core_tools``: the pause for
+an org on ``REACH_PAUSE_ORGS`` (:func:`pause_tool_on`), and the settings for an org on
+``REACH_SETTINGS_ORGS`` (:func:`settings_tools_on`). Fences:
+``tests/unit/test_reach_tools.py`` and ``tests/unit/test_reach_settings_tools.py``.
 """
 
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -121,7 +138,342 @@ async def pause_nudges(length: str) -> dict[str, Any]:
     return _state(data)
 
 
+# ── The settings (WN-3) ─────────────────────────────────────────────────────
+
+SETTINGS_PATH = "/reach/settings"
+LINK_PATH = "/me/whatsapp-link"
+NUDGES_PATH = "/me/whatsapp-link/nudges"
+#: Where the member links a phone and where every setting is. ``show_in_app`` opens them.
+LINK_PAGE = "/people/me"
+SETTINGS_PAGE = "/settings/notifications"
+
+#: Each group of kinds, as the pane names it (``notificationSettings.ts``).
+GROUPS: dict[str, str] = {
+    "email": "Email", "tasks": "Tasks", "calendar": "Calendar",
+    "approvals": "Approvals and decisions", "agents": "Assistants", "crm": "CRM",
+    "knowledge": "Knowledge", "connections": "Connections",
+}
+CHANNELS: dict[str, str] = {
+    "whatsapp": "WhatsApp only", "app": "the app only", "both": "WhatsApp and the app",
+    "none": "nowhere",
+}
+MAX_LIMIT = 6
+#: The names that ``use_default`` takes, and the key of the route for each.
+DEFAULTS: dict[str, str] = {
+    "channels": "channels", "daily_limit": "cap", "quiet_hours": "quiet",
+    "brief": "brief", "brief_at": "brief_at", "hide_details": "hide",
+}
+_CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+SETTINGS_OFF = ("The notification settings are not on for your organization yet. "
+                "Nothing changed.")
+NO_LINK = ("Your WhatsApp is not linked yet, so nothing changed. Only you can link a phone, "
+           "in the app. Open My profile and tap Get my link.")
+SETTINGS_MEMBER = (branded("Nothing changed. Metorite could not confirm who asked in this chat. "
+                   "Open Settings, then Notifications, in the Metorite web app."))
+SETTINGS_ROOM = "Nothing changed. A shared room cannot change your settings. Ask in your own chat."
+NO_SETTING = "Name at least one setting to change. Nothing changed."
+#: The words of the yes. Meta asks that they name the business and the messages (§20.3).
+YES_WORDS = (branded("I agree that Metorite sends me WhatsApp messages about things that need "
+             "me. I can send STOP at any time to end them."))
+STOPPED = "WhatsApp messages are off. "
+TURNED_ON = "WhatsApp messages are on. Send STOP at any time to end them. "
+NUDGES_OFF = "WhatsApp messages are off. They start only after you turn them on."
+
+
+def settings_tools_on(org: object) -> bool:
+    """True when the orchestrator holds the two settings tools for *org*. The one
+    reader of ``REACH_SETTINGS_ORGS`` is ``gateway.reach.flags.settings_allowed``."""
+    try:
+        from gateway.reach.flags import settings_allowed
+
+        return settings_allowed(str(org or "").strip() or None)
+    except Exception:
+        return False
+
+
+class _Bad(Exception):
+    """An argument that no route gets. The text goes back to the model."""
+
+
+def _on_off(name: str, value: str, extra: tuple[str, ...] = ()) -> str | None:
+    word = str(value or "").strip().lower()
+    if not word:
+        return None
+    if word not in ("on", "off", *extra):
+        raise _Bad(f"{name} must be one of: {', '.join(('on', 'off', *extra))}. Nothing changed.")
+    return word
+
+
+def _time_of(name: str, value: str) -> str | None:
+    word = str(value or "").strip()
+    if not word:
+        return None
+    if not _CLOCK.fullmatch(word):
+        raise _Bad(f"{name} must be a 24-hour time such as 08:00. Nothing changed.")
+    return word
+
+
+def _names(value: str, allowed: Mapping[str, str], what: str) -> list[str]:
+    found = [w.strip().lower() for w in str(value or "").split(",") if w.strip()]
+    if any(w not in allowed for w in found):
+        raise _Bad(f"{what} takes names from: {', '.join(allowed)}. Nothing changed.")
+    return found
+
+
+def _channels(only: str, channels_json: str, now: Mapping[str, Any]) -> dict[str, str]:
+    """The groups to change. *only* keeps WhatsApp for its groups and takes it from
+    each other group. The app stays as it is for each of them."""
+    out: dict[str, str] = {}
+    keep = _names(only, GROUPS, "only_on_whatsapp")
+    if keep:
+        for group in GROUPS:
+            old = str(now.get(group) or "both")
+            app = old in ("app", "both")
+            new = ("both" if app else "whatsapp") if group in keep else ("app" if app else "none")
+            if new != old:
+                out[group] = new
+    if str(channels_json or "").strip():
+        try:
+            given = json.loads(channels_json)
+        except ValueError:
+            given = None
+        if not isinstance(given, dict) or not given or any(
+                g not in GROUPS or c not in CHANNELS for g, c in given.items()):
+            raise _Bad(f"channels_json must be a JSON object. Its keys are from: "
+                       f"{', '.join(GROUPS)}. Its values are from: {', '.join(CHANNELS)}. "
+                       "Nothing changed.")
+        out.update(given)
+    elif keep and not out:
+        # Each group is that way already. The save of one is a no-op that answers.
+        out[keep[0]] = str(now.get(keep[0]) or "both")
+    return out
+
+
+def _settings_words(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings that bind now, in the names of the tools."""
+    now = data.get("effective") or {}
+    wa = data.get("whatsapp") or {}
+    quiet = now.get("quiet") or {}
+    return {
+        "whatsapp_linked": wa.get("linked") is True,
+        "whatsapp_messages": "on" if wa.get("nudges") is True else "off",
+        "channels": dict(now.get("channels") or {}),
+        "daily_limit": now.get("cap"),
+        "quiet_hours": f"{quiet.get('from')} to {quiet.get('to')}",
+        "brief": "on" if now.get("brief") is True else "off",
+        "brief_at": now.get("brief_at"),
+        "hide_details": "on" if now.get("hide") is True else "off",
+        "chosen_by_member": [name for name, key in DEFAULTS.items()
+                             if (data.get("chosen") or {}).get(key) is not None],
+    }
+
+
+def _card_rows(body: Mapping[str, Any], act: str | None) -> list[tuple[str, str]]:
+    """One line for each change, for the card."""
+    rows = [("yes", YES_WORDS)] if act == "on" else []
+    if act == "remove":
+        rows.append(("remove", "Remove your linked phone. It gets no message after that."))
+    if act == "off":
+        rows.append(("off", "Turn WhatsApp messages off."))
+    for key, value in body.items():
+        if key == "channels" and isinstance(value, dict):
+            rows += [(f"to_{g}", f"{GROUPS[g]}: "
+                      + (CHANNELS[c] if c else "the default")) for g, c in value.items()]
+        elif value is None:
+            name = next(n for n, k in DEFAULTS.items() if k == key)
+            rows.append((key, f"{name.replace('_', ' ').capitalize()}: the default"))
+        elif key == "cap":
+            rows.append((key, f"Daily limit: {value} on each channel"))
+        elif key == "quiet":
+            rows.append((key, f"Quiet hours: {value['from']} to {value['to']}"))
+        elif key == "brief_at":
+            rows.append((key, f"Morning brief at {value}"))
+        else:
+            name = "Morning brief" if key == "brief" else "Hide details on WhatsApp"
+            rows.append((key, f"{name}: {'on' if value else 'off'}"))
+    return rows
+
+
+async def _read_settings(member: str) -> dict[str, Any]:
+    """The answer of the route, or a refusal with ``ok`` false."""
+    status, data = await home_tools._send("GET", SETTINGS_PATH, member)
+    if status != 200 or not isinstance(data, dict):
+        return home_tools._route_fail(status, data, "read")
+    return data if data.get("available") is True else home_tools._fail(SETTINGS_OFF)
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def reach_get_preferences() -> dict[str, Any]:
+    """Read how Metorite may reach the member first: WhatsApp on or off, the channel
+    of each group, the daily limit, quiet hours, the morning brief and hidden
+    details. Use it before a change that depends on the settings of now."""
+    member = home_tools._member()
+    if not member:
+        return home_tools._fail(SETTINGS_MEMBER)
+    if not home_tools._solo_run():
+        return home_tools._fail(SETTINGS_ROOM)
+    data = await _read_settings(member)
+    if data.get("ok") is False:
+        return data
+    words = _settings_words(data)
+    return {"ok": True, "settings": words, "open": SETTINGS_PAGE,
+            **({} if words["whatsapp_linked"] else {"link_page": LINK_PAGE})}
+
+
+async def _change_whatsapp(member: str, act: str) -> dict[str, Any] | None:
+    """Send the one route of *act*. None is a success."""
+    if act == "remove":
+        status, data = await home_tools._send("GET", LINK_PATH, member)
+        links = data.get("links") if status == 200 and isinstance(data, dict) else None
+        if links is None:
+            return home_tools._route_fail(status, data, "read")
+        mine = [r for r in links if isinstance(r, dict) and r.get("status") == "active"]
+        mine.sort(key=lambda r: r.get("is_current") is not True)
+        if not mine:
+            return home_tools._fail(NO_LINK, open=LINK_PAGE)
+        status, data = await home_tools._send("DELETE", f"/me/whatsapp-link/{mine[0]['id']}", member)
+        return None if status == 204 else home_tools._route_fail(status, data, "save")
+    status, data = await home_tools._send("PUT", NUDGES_PATH, member,
+                                          body={"nudges": act == "on"})
+    if status == 409:
+        return home_tools._fail(NO_LINK, open=LINK_PAGE, status=status)
+    if status != 200 or not isinstance(data, dict) or data.get("nudges") is not (act == "on"):
+        return home_tools._route_fail(status, data, "save")
+    return None
+
+
+def _body(daily_limit: int, quiet: tuple[str, str], brief: str, brief_at: str,
+          hide_details: str, use_default: str, groups: bool) -> dict[str, Any]:
+    """The body of ``PUT /reach/settings``, without the channels that *groups* names."""
+    body: dict[str, Any] = {}
+    start, end = _time_of("quiet_from", quiet[0]), _time_of("quiet_to", quiet[1])
+    if (start is None) != (end is None) or (start is not None and start == end):
+        raise _Bad("Quiet hours need two different times. Nothing changed.")
+    if start is not None:
+        body["quiet"] = {"from": start, "to": end}
+    if daily_limit != -1:
+        if isinstance(daily_limit, bool) or not 0 <= daily_limit <= MAX_LIMIT:
+            raise _Bad(f"The daily limit is 0 to {MAX_LIMIT}. Nothing changed.")
+        body["cap"] = daily_limit
+    if (when := _time_of("brief_at", brief_at)) is not None:
+        body["brief_at"] = when
+    for name, value in (("brief", brief), ("hide_details", hide_details)):
+        if (word := _on_off(name, value)) is not None:
+            body[DEFAULTS[name]] = word == "on"
+    for name in _names(use_default, DEFAULTS, "use_default"):
+        key = DEFAULTS[name]
+        if key in body or (key == "channels" and groups):
+            raise _Bad(f"{name} has a value and use_default names it too. Nothing changed.")
+        body[key] = dict.fromkeys(GROUPS) if key == "channels" else None
+    return body
+
+
+async def _card(member: str, body: Mapping[str, Any], act: str | None,
+                done: str) -> dict[str, Any] | None:
+    """Show the ONE card of the change. None is a yes, and else the refusal."""
+    from acb_common.card_body import CardWontFit, card_body
+
+    try:
+        context = str(card_body(
+            branded("Approve to change how Metorite may reach you. Reject to keep it as it is."),
+            _card_rows(body, act)))
+    except CardWontFit:
+        return home_tools._fail(done + home_tools.WONT_FIT)
+    decision = await home_tools._decide(
+        "Turn on WhatsApp messages?" if act == "on" else "Change your notification settings?",
+        context, member)
+    if decision == "approved":
+        return None
+    rest = "The other settings did not change." if done else "Nothing changed."
+    return home_tools._fail(f"{done}{rest} The decision was {decision}.", decision=decision)
+
+
+async def _apply(member: str, body: Mapping[str, Any], act: str | None,
+                 groups: bool) -> dict[str, Any]:
+    """Send a checked change. A stop goes first, and no card holds it."""
+    done = ""
+    if act == "off":
+        failed = await _change_whatsapp(member, "off")
+        if failed is not None:
+            return failed
+        act, done = None, STOPPED
+    if act is not None or (body and await home_tools._must_ask()):
+        refused = await _card(member, body, act, done)
+        if refused is not None:
+            return refused
+    if body:
+        status, data = await home_tools._send("PUT", SETTINGS_PATH, member, body=body)
+        if status != 200 or not isinstance(data, dict):
+            failed = home_tools._route_fail(status, data, "save")
+            return {**failed, "message": done + failed["message"]}
+        done += "The settings are saved. "
+    if act is not None:
+        failed = await _change_whatsapp(member, act)
+        if failed is not None:
+            return {**failed, "message": done + failed["message"]}
+        done += TURNED_ON if act == "on" else "The phone is removed. "
+    _log.info("reach_tools.settings", keys=sorted(body), whatsapp=act or "")
+    after = await _read_settings(member)
+    if after.get("ok") is False:  # a stop works also when the settings are off
+        return {"ok": True, "message": done.strip()}
+    words = _settings_words(after)
+    if groups and act is None and words["whatsapp_messages"] == "off" and STOPPED not in done:
+        done += NUDGES_OFF
+    return {"ok": True, "message": done.strip(), "settings": words, "open": SETTINGS_PAGE}
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def reach_set_preferences(
+    whatsapp: str = "", only_on_whatsapp: str = "", channels_json: str = "",
+    daily_limit: int = -1, quiet_from: str = "", quiet_to: str = "", brief: str = "",
+    brief_at: str = "", hide_details: str = "", use_default: str = "",
+) -> dict[str, Any]:
+    """Change how Metorite may reach the member first. Send only what the member asked.
+
+    whatsapp: off stops the WhatsApp messages at once. on asks the member on a card.
+    remove takes the linked phone away. A phone is linked only by the member, on My
+    profile. only_on_whatsapp: the groups that keep WhatsApp, and each other group
+    loses it, such as "email,approvals". The groups are email, tasks, calendar,
+    approvals, agents, crm, knowledge and connections. channels_json: one channel for
+    each named group, such as {"crm": "none"}, with whatsapp, app, both or none.
+    daily_limit: 0 to 6 interruptions a day. quiet_from and quiet_to: such as 21:00
+    and 08:00. brief: on or off. brief_at: the time of the morning brief, such as
+    08:00. hide_details: on or off, for the text on WhatsApp. use_default: settings to
+    give back to the default, from channels, daily_limit, quiet_hours, brief, brief_at
+    and hide_details. The member's own reminders always come.
+    """
+    member = home_tools._member()
+    if not member:
+        return home_tools._fail(SETTINGS_MEMBER)
+    if not home_tools._solo_run():
+        return home_tools._fail(SETTINGS_ROOM)
+    groups = bool(str(only_on_whatsapp or "").strip() or str(channels_json or "").strip())
+    now: dict[str, Any] = {}
+    try:
+        act = _on_off("whatsapp", whatsapp, ("remove",))
+        body = _body(daily_limit, (quiet_from, quiet_to), brief, brief_at, hide_details,
+                     use_default, groups)
+        if not body and not groups and act is None:
+            raise _Bad(NO_SETTING)
+        if body or groups or act != "off":  # a stop alone needs no read
+            now = await _read_settings(member)
+            if now.get("ok") is False:
+                return now
+        if groups:
+            body["channels"] = _channels(only_on_whatsapp, channels_json,
+                                         (now.get("effective") or {}).get("channels") or {})
+    except _Bad as exc:
+        return home_tools._fail(str(exc))
+    if act in ("on", "remove") and (now.get("whatsapp") or {}).get("linked") is not True:
+        return home_tools._fail(NO_LINK, open=LINK_PAGE)
+
+    return await _apply(member, body, act, groups)
+
+
 #: The tools of Reach in the chat, core tools of the orchestrator.
 REACH_TOOLS = (pause_nudges,)
+SETTINGS_TOOLS = (reach_get_preferences, reach_set_preferences)
 
-__all__ = ["REACH_TOOLS", "pause_nudges"]
+__all__ = ["REACH_TOOLS", "SETTINGS_TOOLS", "pause_nudges", "reach_get_preferences",
+           "reach_set_preferences"]
