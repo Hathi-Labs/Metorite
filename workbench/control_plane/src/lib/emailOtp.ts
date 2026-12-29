@@ -42,6 +42,13 @@ export const EMAIL_OTP_LABEL = "Email me a sign-in code";
 /** How long a code is valid, in seconds. Short by design — a code is a step, not a session. */
 export const DEFAULT_OTP_MAX_AGE_S = 10 * 60;
 
+/**
+ * How many codes one address may get in an hour, for the words on a page. The
+ * gateway holds the limit (`acb_auth.email_otp.SEND_MAX_PER_WINDOW`), and
+ * `tests/unit/test_signin_landing_structure.py` compares the two.
+ */
+export const OTP_SENDS_PER_HOUR = 3;
+
 /** Digits in the numeric code. */
 export const OTP_CODE_LENGTH = 6;
 

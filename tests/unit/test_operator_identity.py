@@ -255,7 +255,7 @@ def test_a_non_active_operator_is_refused(conn, status):
 
 
 def test_an_active_operator_on_every_role_is_admitted(conn):
-    """The positive case — all three roles pass, and the role survives."""
+    """The positive case — all four roles pass, and the role survives."""
     from customer_console import operators, store
 
     for role in operators.ROLES:
@@ -265,7 +265,7 @@ def test_an_active_operator_on_every_role_is_admitted(conn):
         admitted = operators.admit(row, tid=TENANT, email=email, env=ENV)
         assert admitted.email == email.lower()
         assert admitted.role == role
-        assert admitted.is_admin is (role == operators.ADMIN)
+        assert admitted.is_admin is (role in ("admin", "super_admin"))
 
 
 # ── The refusal must not be an oracle ───────────────────────────────────────

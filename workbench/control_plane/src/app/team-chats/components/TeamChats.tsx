@@ -189,6 +189,7 @@ export default function TeamChats() {
   const messageId = query.get("message");
   // A link to a message always opens the messages.
   const happened = messageId === null && query.get("view") === "happened";
+  const inFiles = messageId === null && query.get("view") === "files";
   const router = useRouter();
   const toast = useToast();
   const { isMobile } = useViewMode();
@@ -340,7 +341,7 @@ export default function TeamChats() {
         me={access.email}
         isMobile={isMobile}
         messageId={routeId ? messageId : null}
-        happened={routeId !== null && happened}
+        view={routeId === null ? "messages" : happened ? "happened" : inFiles ? "files" : "messages"}
         onAct={canManage ? (kind) => act(kind, open) : undefined}
         onGone={onGone}
       />

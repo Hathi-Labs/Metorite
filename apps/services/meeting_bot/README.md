@@ -116,7 +116,7 @@ brought the stack up), and the deploy workflow builds and starts it, generates
 MEETING_BOT_ENABLED=1                                  # opt out with 0
 MEETING_BOT_URL=http://127.0.0.1:8095                  # gateway → worker
 NOTES_BOT_PROVIDER=selfhosted
-NOTES_LIVE_CALLBACK_BASE=http://host.docker.internal:8080   # worker → gateway
+NOTES_LIVE_CALLBACK_BASE=https://api.metorite.com      # worker → gateway (GATEWAY_PUBLIC_URL)
 ```
 
 The worker publishes on host **8095** because the gateway itself owns 8080, and

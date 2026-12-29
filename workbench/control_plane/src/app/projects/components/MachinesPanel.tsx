@@ -26,6 +26,11 @@
  * version. The server sends the list only while the flag holds the
  * organization. Display only.
  *
+ * FORGE-10b (task 5963): the row of an own machine shows the agents that
+ * stopped before they finished, with the one press that starts them again
+ * (`StoppedAgents`). It is the only act of the panel, and it sits under the row,
+ * because the row itself is one button.
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -72,6 +77,7 @@ import {
 import { machineTone } from "../lib/agentTree";
 import type { MachinesRead } from "../lib/useAgentMachines";
 import { MachineLimitBadges } from "./MachineLimit";
+import { StoppedAgents } from "./StoppedAgents";
 
 /**
  * One line for one figure: the label, the shared `ProgressBar` (bar only), and
@@ -257,6 +263,8 @@ function MachineRow({
   nowMs,
   ownerName,
   account,
+  mine,
+  onReread,
   onPick,
 }: {
   machine: AgentMachine;
@@ -264,6 +272,10 @@ function MachineRow({
   nowMs: number;
   ownerName: string;
   account: AccountRowView;
+  /** The machine of the reader. Only its person may start an agent there. */
+  mine: boolean;
+  /** Reads the machines again, so the notice knows if this one is on. */
+  onReread: () => void;
   onPick: () => void;
 }) {
   const quota = quotaChip(machine.quota_state);
@@ -338,6 +350,11 @@ function MachineRow({
           />
         ) : null}
       </Button>
+      {mine ? (
+        <div className="px-2 empty:hidden" data-machine-stopped="">
+          <StoppedAgents connectionId={machine.connection_id} machineOff={off} onReread={onReread} />
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -349,6 +366,8 @@ export interface MachinesPanelProps {
   phone: boolean;
   nowMs: number;
   nameOf: (email: string) => string;
+  /** The address of the reader. Absent: no row is the reader's own. */
+  me?: string | null;
   /** The `connection_id` of the picked machine. */
   pickedId: string | null;
   onPick: (machine: AgentMachine) => void;
@@ -360,6 +379,7 @@ export function MachinesBody({
   read,
   nowMs,
   nameOf,
+  me,
   pickedId,
   onPick,
   onRetry,
@@ -367,6 +387,7 @@ export function MachinesBody({
   const rows = read.kind === "ready" ? sortMachines(read.data.machines) : [];
   const shared = doubleUseIds(rows);
   const advice = bestRoomAdvice(rows);
+  const reader = (me ?? "").trim().toLowerCase();
   return (
     <div data-machines-panel="" className="min-h-0 flex-1 overflow-y-auto p-3">
       {read.kind === "loading" ? (
@@ -399,6 +420,8 @@ export function MachinesBody({
                 nowMs={nowMs}
                 ownerName={nameOf(m.member_email)}
                 account={accountRowView(m, nowMs, shared)}
+                mine={reader !== "" && m.member_email.trim().toLowerCase() === reader}
+                onReread={onRetry}
                 onPick={() => onPick(m)}
               />
             ))}

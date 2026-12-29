@@ -33,6 +33,10 @@
  * 6. **A write of Mira reads the card again.** A record write drops the reads
  *    of every live door (`announceAssistantWrite`, `isLiveDoorKey`), and the
  *    card reads its rows again.
+ * 7. **No card after the rules of an app (task 6645).** The tool gives the rules
+ *    of an app before it reads an object that the skill leaves out. Mira then
+ *    calls again with `rules_read`. The table would show each field, also the
+ *    ones that the rules keep out of the chat, so that call draws nothing.
  *
  * Fence: `components/studio/StudioRecordsCard.test.ts`.
  */
@@ -132,6 +136,8 @@ export function recordsCall(e: RecordsEventLike): RecordsCall | null {
   if (e.status !== "done" || bareToolName(e.name) !== RECORDS_CARD_TOOL) return null;
   if (refusedResult(e.result)) return null;
   const args = isObject(e.args) ? e.args : {};
+  // Rule 7: any value but false counts, because the tool takes the text "true" too.
+  if (args.rules_read !== undefined && args.rules_read !== false) return null;
   const packageId = typeof args.package_id === "string" ? args.package_id.trim().toLowerCase() : "";
   const object = typeof args.object === "string" ? args.object.trim() : "";
   if (!UUID.test(packageId) || !IDENT.test(object)) return null;

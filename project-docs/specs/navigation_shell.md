@@ -310,8 +310,8 @@ The one field is the Ask bar at the foot of the page column (`ChatBar.tsx`,
 `AskBar`). The bell is the sidebar's Needs you row, the activity control is
 the bar's "N running" pill and the Chat row's count, and the assistant opens
 from the bar. `glass_look.md` GL-12 has the detail. The paragraph below is
-the GL-11 frame it replaces. The Chat row also marks a message that Reach
-posted and the member has not opened (D177, `proactive_reach.md` §19.2).
+the GL-11 frame it replaces. The Chat row gets no mark for a nudge. The count
+of open items on My Day does that job (D276, `proactive_reach.md` §19.2).
 
 **A region the Ask bar never sits on (owner, 2026-11-06, task 1816).** A page
 marks such a region with the attribute `data-ask-clear`. The Email composers
@@ -758,12 +758,15 @@ sidebar's foot (`MetoriteFoot.tsx`). This change deletes both.
    - **Settings**: Appearance, "Assistant settings" (when the profile is on
      for the organization, WS-63 PZ-28), the colour mode and "Change my
      layout" while the shell nav is on
+   - **Help**: "Get started", "Take the tour" and "Contact us", each by its
+     own rule (`onboarding.md` §6, HLP-1). With no Help group, the tour is in
+     Settings
    - "Sign out". With one account it signs out. With more, it leaves this
      account and lands on the next one (`signOutThis`: the `switch` action,
      then `remove` of the same slot). "Sign out of all accounts" follows.
    - our signature, the last row: the comet and the word "Metorite" (item 7)
    With the switcher flag off, the menu shows the current account, You,
-   Settings and "Sign out". With the shell nav off, the rail itself lists My
+   Settings, Help and "Sign out". With the shell nav off, the rail itself lists My
    Profile and Appearance, so the menu has no You group, and Settings holds
    the colour mode only.
 3. **One list.** `accountMenu` in `src/lib/shell/shellNav.ts` builds every
@@ -869,7 +872,8 @@ accounts.
   control, and "Add another account". Nothing else.
 - **The apps come next,** because opening an app is the frequent act.
 - **The foot holds the rare acts,** under "Account and settings": My Profile,
-  My access, Appearance, Dark mode, Desktop view and sign-out. Organisation is
+  My access, Appearance, "Contact us" (HLP-1), Dark mode, Desktop view and
+  sign-out. Organisation is
   in the drawer's Admin group, with the apps.
 - The sheet is solid. A translucent sheet let the page's words read through.
 
@@ -1826,6 +1830,8 @@ feature, then calls the app's own read:
 | `studio_connections` | `feature:studio` | `open_breaks`, then `break_audience` in `connections/attention.py` (WS-STU I10a-2b, `ai_studio_rows/I10a.md`). Kind `connection_broken`, app `integrations`, right after `connection_ask`. The member who connected the org row gets it, and so does each owner of an app that a live org install names. `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 | `mcp_health` | `feature:integrations` and `integrations:manage` | `open_notes` in `acb_common/mcp_health.py`, then `enabled_meta` in `connections/mcp.py` (CSY-12, `chat_connected_systems.md` §3.6). Kind `server_down`, app `integrations`, right after `connection_broken`. The admin in `connected_by` of the server gets it. A row with no member, or with a member who left or lost the right, goes to each holder of `integrations:manage`. A fault of the access read gives the same result. Each open note of an enabled, connected server starts one background probe. The read does not wait on it. `MCP_SERVER_HEALTH_ORGS` gates it inside, so with the flag off it reads `absent` and reads nothing |
 | `whatsapp_numbers` | `feature:whatsapp` | `marked_numbers` in `routes/whatsapp/reauth.py` (WS-20 WA-C4b, `whatsapp_message_manager.md` §12.4.2). Kind `connection_attention`, app `integrations`, id `whatsapp:reauth:<account id>`, with a null `act`. The owner of a member number gets its row, and an admin does not. Each holder of `integrations:manage` gets the row of a company number. The client leaves these rows out of the count of Integrations. `WHATSAPP_REAUTH_ORGS` gates it inside, so with the flag off it reads `absent` and sends no SQL |
+| `own_mailboxes` | `feature:email` | `dead_mailboxes` in `routes/email/transport/accounts.py` (OB-16a, `onboarding.md` §12.5). Kind `connection_attention`, app `email`, id `own_account:email:<account id>`. Only the owner of a private mailbox gets its row. It also gives a card on My Day. `OWN_RECONNECT_ORGS` gates it inside |
+| `own_calendars` | `feature:tasks` | `dead_calendars` in `gateway/own_reconnect.py` (OB-16a). Kind `connection_attention`, app `calendar`, id `own_account:calendar:<connection id>`. Only the member who connected the account gets its row. It also gives a card on My Day. `OWN_RECONNECT_ORGS` and `CALENDAR_SYNC_READ` gate it inside |
 
 **Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
 `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id

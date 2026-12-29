@@ -50,6 +50,9 @@ export type RunErrorCode =
   | "credit_cap"
   | "forwarded_thread"
   | "answer_cap"
+  | "no_seat"
+  | "org_suspended"
+  | "no_org"
   | "unknown";
 
 export interface RunErrorWords {
@@ -102,8 +105,36 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   permission: {
     title: "Not allowed",
     body:
-      `${productName()} refused this request. You may not have access to it, or your organization ` +
-      "reached a spending limit. Ask an admin of your organization.",
+      `${productName()} refused this request. You may not have access to it. ` +
+      "Ask an admin of your organization.",
+    retry: false,
+  },
+  // Task 6818: three 403s of the AI Router, each with its own cause.
+  no_seat: {
+    title: "You have no seat",
+    body:
+      `You need a seat in ${productName()} to use the AI. ` +
+      "Ask an admin of your organization to give you one.",
+    retry: false,
+  },
+  // The Router says it for a suspended, a cancelled and a deleted organization,
+  // so the words hold for each. A payment alone does not open one again: our
+  // operator does (`customer_console/payments.py`, fulfil). So support is the way.
+  org_suspended: {
+    title: "Your organization is not active",
+    body:
+      "Your organization is suspended or closed, so the AI cannot answer. " +
+      `Ask an owner or an admin of your organization to contact ${productName()} support.`,
+    retry: false,
+  },
+  // ⚠️ The Router does not say why it found none, because the answer would show
+  // who is a member where. So these words say only that it found none, and they
+  // never hint at another organization.
+  no_org: {
+    title: "Your organization was not found",
+    body:
+      "The AI could not find an organization for your account, so it did not answer. " +
+      "Ask an admin of your organization to check your access.",
     retry: false,
   },
   // STU-J3b-2b: a 403 `build_cap_exceeded`, the cap of a Studio build.
@@ -384,6 +415,29 @@ export const CHAT_REFUSAL_WORDS = {
     body: "Sign in with another address, or ask an admin to invite this one.",
     retry: false,
   },
+  /** `assert_can_run_agent_in_session` (task 6875): the member can open the
+   *  chat, and a rule of the shared chat stops the run. A retry changes nothing. */
+  roomSize: {
+    title: "Too many people can read this chat",
+    body:
+      "The assistant does not work in a chat that so many people can read. " +
+      "Start a new chat, or share this one with fewer people.",
+    retry: false,
+  },
+  roomAccess: {
+    title: "Someone in this chat cannot use this assistant",
+    body:
+      "Everyone in a shared chat reads the answer, so each person must have access " +
+      "to the assistant. Ask an admin for the access, or start a new chat.",
+    retry: false,
+  },
+  hiddenReply: {
+    title: "Someone here cannot read a reply",
+    body:
+      "The assistant could repeat that reply here, so it does not work in this chat. " +
+      "Start a new chat to go on.",
+    retry: false,
+  },
   /** The gateway's 410 `chat_deleted` (task 6075): another tab or device
    *  still shows the chat. Nothing failed, so it draws as a slim notice. */
   deleted: {
@@ -424,11 +478,19 @@ export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
   if (status === 410) return CHAT_REFUSAL_WORDS.deleted;
   if (status === 403) {
     if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
+    if (/people can read this chat, so no agent runs/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomSize;
+    if (/not runnable by every participant/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomAccess;
+    if (hiddenReplyOf(view.raw)) return CHAT_REFUSAL_WORDS.hiddenReply;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;
   if (status >= 500 && (view.code === "unknown" || view.code === "connection")) return CHAT_REFUSAL_WORDS.server;
   return null;
+}
+
+/** True for the 403 of a chat with a reply that one person may not read (task 6875). */
+export function hiddenReplyOf(raw: string): boolean {
+  return /holds a reply that a person in it may not read/.test(raw);
 }
 
 /** The longest wait the chat takes from a `Retry-After` header. */

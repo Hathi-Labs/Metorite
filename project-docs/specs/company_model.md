@@ -32,7 +32,9 @@
 6. **It finds and forecasts.** A pack declares patterns that follow links across areas. One late supplier gives ONE finding to the owner of each affected customer order. Forecasts come last, and only with a measured hit rate.
 7. **It keeps up.** A weekly re-read, company events and conflicts between people and data give short questions to the right holder. Each certify makes a new version, with a change log in plain words.
 
-**The order (D257.7, amended 2026-12-06).** CI rungs 1 and 2 go first. MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
+**The order (D257.7, amended 2026-12-28 by D276).** ONT-1a starts now, beside CI rung 2. CI rung 1 is done.
+
+MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
 ---
 
@@ -423,7 +425,9 @@ Code computes each one in `compute_run`, with no model. Each forecast kind runs 
 
 Each rung ends in its demo on production, on the Fracktal pilot (D211). Each slice blocks its demo, and demo N blocks demo N+1. Tags: `ONT Rung N` and `Demo`.
 
-**The order (D257.7, amended 2026-12-06).** CI rungs 1 and 2 (tasks 4164, 4165) block ONT-1a. CI rung 4 (task 4167) does not block it. MEM-12 (task 4194) blocks ONT-2b (task 5320), and PZ-56 (task 4190) blocks no ONT slice. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. That demo needs SEM-20 and SEM-21, so it now waits on ONT-1.
+**The order (D257.7, amended 2026-12-28 by D276).** CI rung 2 (task 4165) no longer blocks ONT-1a, because ONT-1a is pure code. CI rung 1 (task 4164) is done. CI rung 4 (task 4167) does not block it.
+
+MEM-12 (task 4194) blocks ONT-2b (task 5320), and PZ-56 (task 4190) blocks no ONT slice. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. That demo needs SEM-20 and SEM-21, so it now waits on ONT-1.
 
 ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
@@ -434,7 +438,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
 | ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, and ste-lint on the added lines | none |
-| ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0, CI rungs 1, 2, 4 |
+| ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0 |
 | ONT-1b | 5313 | The store `company_models` and its one writer (§3.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
 | ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20b, SEM-20c |

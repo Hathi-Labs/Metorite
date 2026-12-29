@@ -36,8 +36,10 @@ pytestmark = pytest.mark.skipif(
 def _schema():
     if not _URL:
         return
-    with create_engine(_URL, future=True).begin() as conn:
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -50,7 +52,9 @@ def client(monkeypatch):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -132,6 +136,56 @@ def test_a_reason_is_required(client, org):
     r = client.post("/billing/seats/count", headers=OP, json={
         "org_slug": org, "plan_slug": "core", "seats": 7})
     assert r.status_code == 422
+
+
+def _staff(db, role: str) -> tuple[str, dict[str, str]]:
+    from datetime import UTC, datetime, timedelta
+
+    from customer_console import operator_sessions, store
+
+    email = f"{role}-{uuid.uuid4().hex[:8]}@staff.example"
+    now = datetime.now(UTC)
+    issued = operator_sessions.issue(now=now)
+    with db.begin() as c:
+        who = c.execute(text(
+            "INSERT INTO operator (email, role) VALUES (:e, :r) RETURNING id"),
+            {"e": email, "r": role}).scalar_one()
+        store.operator_session_insert(
+            c, operator_id=str(who), prefix=issued.prefix, key_hash=issued.key_hash,
+            expires_at=now + timedelta(hours=1))
+    return email, {"Authorization": f"Bearer {issued.token}"}
+
+
+def test_a_tier_that_is_not_on_sale_takes_a_count_for_a_pilot(client, db, org):
+    """PLN-5b, ``seat_plans.md`` §9.7. The row names the admin, and no money moves."""
+    who, admin = _staff(db, "admin")
+    _, editor = _staff(db, "editor")
+    ask = {"org_slug": org, "plan_slug": "pro", "seats": 2, "reason": "pilot of Pro"}
+    with db.connect() as c:
+        assert c.execute(text(
+            "SELECT active FROM plan_catalog WHERE slug = 'pro'")).scalar_one() is False
+
+    assert client.post("/billing/seats/count", headers=editor, json=ask).status_code == 403
+    r = client.post("/billing/seats/count", headers=admin, json=ask)
+    assert r.status_code == 200, r.text
+    assert (r.json()["previous"], r.json()["seats"], r.json()["changed"]) == (0, 2, True)
+
+    with db.connect() as c:
+        def rows(what: str) -> list:
+            return list(c.execute(text(
+                f"SELECT {what} o ON o.id = x.organization_id WHERE o.slug = :s"), {"s": org}))
+
+        assert [tuple(g) for g in rows(
+            "x.quantity_purchased, x.reason FROM seat_grant x JOIN organization")
+            if g[1].startswith("operator:")] == [(2, "operator: pilot of Pro")]
+        audits = [(a[1], a[2]) for a in rows(
+            "x.action, x.actor, x.detail FROM control_audit x JOIN organization")
+            if a[0] == "seat.count"]
+        assert audits == [
+            (who, {"plan": "pro", "from": 0, "to": 2, "reason": "pilot of Pro"})]
+        assert rows("x.id FROM payment_order x JOIN organization") == []
+    body = client.get("/billing/summary", headers=OP, params={"org_slug": org}).json()
+    assert [t["display_name"] for t in body["tiers"]] == ["Standard", "Pro"]
 
 
 def test_it_needs_admin_with_elevation():

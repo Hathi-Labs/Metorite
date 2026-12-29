@@ -79,6 +79,7 @@ def _schema():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -105,7 +106,9 @@ def client(monkeypatch, calls):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -1396,7 +1399,7 @@ class TestTheRelayItself:
                 yield f
 
         gen = router_mod.relay_stream(
-            _src(), on_finish=lambda u, s: finished.append((u, s)))
+            _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
         got = []
         try:
             async for frame in gen:
@@ -1412,16 +1415,18 @@ class TestTheRelayItself:
             self._drive(PROVIDER_FRAMES, stop_after=1))
 
         assert got == PROVIDER_FRAMES[:1]
-        # EXACTLY once, and it did start, so the provider call is charged.
+        # EXACTLY once, and it did start, so the call writes its row. No usage
+        # frame came, so the row bills zero and says that the caller left
+        # (task 3638, `test_customer_console_stream_left.py`).
         assert len(finished) == 1
-        assert finished[0][1] is True
+        assert finished[0][1:] == (True, True)
 
     def test_a_completed_stream_reports_finish_exactly_once(self):
         got, finished = asyncio.run(self._drive(PROVIDER_FRAMES))
 
         assert got == PROVIDER_FRAMES
         assert len(finished) == 1
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert (usage.prompt_tokens, usage.completion_tokens) == (1200, 40)
 
@@ -1444,7 +1449,7 @@ class TestTheRelayItself:
         )
         _, finished = asyncio.run(self._drive([partial, final]))
 
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert usage.completion_tokens == 40, (
             "the LAST report is the whole call; the first is only a prefix"
@@ -1466,7 +1471,7 @@ class TestTheRelayItself:
 
         async def _run():
             gen = router_mod.relay_stream(
-                _src(), on_finish=lambda u, s: finished.append((u, s)))
+                _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
             got = []
             with pytest.raises(RuntimeError):
                 async for frame in gen:
@@ -1748,7 +1753,7 @@ class TestTheBalanceGate:
         # overdraft ever will.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         assert _complete(client, key).status_code == 200
 
@@ -1757,7 +1762,7 @@ class TestTheBalanceGate:
         # Edge two, over HTTP, against the shipped value of 100 credits.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         # Balance -99.9999: one quantum of grace left.
         _charge(client, org_id, "99.9999")
@@ -2251,6 +2256,62 @@ class TestTheBuildCap:
         _, key = org_key
         r = _complete(client, key, build_id=self.KEY)
         assert r.status_code == 422, r.text
+
+
+# ── PLN-6a: the usage row says if the member was proved (migration 045) ─────
+
+
+class TestTheUsageRowKeepsTheProof:
+    """``seat_plans.md`` §4 rule 9 (task 1285). R8.
+
+    An allowance may draw on a proven member only, so a name with no proof
+    must never read as proved.
+    """
+
+    @staticmethod
+    def _proven(db, org_id):
+        with db.begin() as c:
+            return [r.member_proven for r in c.execute(text(
+                "SELECT member_proven FROM usage_event "
+                "WHERE organization_id = :o ORDER BY created_at"), {"o": org_id})]
+
+    @pytest.mark.parametrize(("headers", "proven"), [
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "1"}, True),
+        ({"X-CC-Member": "a@x.example"}, False),
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "0"}, False),
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "true"}, False),
+        ({"X-CC-Member-Proven": "1"}, False),
+        ({"X-CC-Member": " ", "X-CC-Member-Proven": "1"}, False),
+        ({}, False),
+    ])
+    def test_the_org_key_arm(self, client, org_key, org_id, db, headers, proven):
+        _, key = org_key
+        r = _complete(client, key, headers=headers)
+        assert r.status_code == 200, r.text
+        assert self._proven(db, org_id) == [proven]
+
+    def test_the_deployment_key_arm(self, client, org_key, org_id, db):
+        slug, _ = org_key
+        r = client.post("/v1/chat/completions", headers={
+            "Authorization": f"Bearer {_deployment_key(db)}",
+            "X-CC-Member": f"o@{slug}.com", "X-CC-Member-Proven": "1",
+        }, json={"model": "tier-balanced",
+                 "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 200, r.text
+        assert self._proven(db, org_id) == [True]
+
+    @pytest.mark.parametrize("sent", ["1", "0"])
+    def test_a_refusal_row_keeps_it_too(
+            self, client, org_key, org_id, db, gate_on, sent):
+        _, key = org_key
+        r = _complete(client, key, headers={
+            "X-CC-Member": "a@x.example", "X-CC-Member-Proven": sent})
+        assert r.status_code == 402, r.text
+        assert self._proven(db, org_id) == [sent == "1"]
+
+    def test_a_writer_that_does_not_say_stores_null(self, client, org_key, org_id, db):
+        _charge(client, org_id, "1")
+        assert self._proven(db, org_id) == [None]
 
 
 # ── A5 slice 5: the meter records the WALL (§8.1, migration 020) ────────────
@@ -2902,6 +2963,7 @@ def _binding_watch(_schema):
         "rows escaped this module — route the write through `bound_tier`, or "
         f"delete what the test wrote: {escaped}"
     )
+    engine.dispose()
 
 
 def test_the_binding_watch_over_this_file_is_armed(_binding_watch) -> None:
@@ -3842,3 +3904,103 @@ class TestPromptCachePerStep:
             assert self.BREAK in sent["messages"][0]["content"]
             assert "cache_control" not in str(sent)
 
+
+
+class TestTheHoldRefusalIsTheSameWall:
+    """Task 7139. The hold is a balance refusal, so it speaks as one.
+
+    It answered 402 with a sentence. No refusal row was written, the app could
+    not read the reason, and a paying organization never got its grace.
+    The hold of `_complete` is about 24.6 credits: 4,096 output tokens at 6
+    credits for each 1,000, and one word.
+    """
+
+    def _activate(self, db, org_id):
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+
+    def test_it_names_the_reason_and_writes_one_refusal_row(
+            self, client, org_key, org_id, db, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "10")
+
+        r = _complete(client, key)
+
+        assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert detail["reason"] == "insufficient_credits"
+        assert Decimal(detail["top_up"]["balance_credits"]) == 10
+        assert detail["top_up"]["is_trial"] is True
+        assert Decimal(detail["hold_credits"]) > 10
+        assert _refusal_row(db, org_id)["refusal_reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_paying_organization_uses_its_grace_and_a_trial_does_not(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 402
+
+        self._activate(db, org_id)
+        assert _complete(client, key).status_code == 200
+
+        # 10 - 1.29 - 85 = -76.29. The hold would pass -100, so it stops.
+        _charge(client, org_id, "85")
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert Decimal(r.json()["detail"]["top_up"]["grace_credits"]) == 100
+
+    def test_a_top_up_opens_the_door_at_once(
+            self, client, org_key, gate_on, priced_card):
+        slug, key = org_key
+        assert _complete(client, key).status_code == 402
+        _grant(client, slug, "100")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_picture_does_not_read_as_a_million_words(
+            self, client, org_key, gate_on, priced_card):
+        # 3 MB of base64. As text it is 750,000 tokens, or 1,500 credits.
+        slug, key = org_key
+        _grant(client, slug, "100")
+        picture = "data:image/png;base64," + "A" * 3_000_000
+        r = _complete(client, key, messages=[{"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": picture}}]}])
+        assert r.status_code == 200
+
+    def test_a_picture_question_that_the_chat_model_answers_is_held(
+            self, client, org_key, db, gate_on, calls, bound_tier):
+        # It bills (tier, chat), and (tier, vision) has no price. The hold
+        # looked at the second pair, so it reserved nothing.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
+        with db.begin() as c:
+            c.execute(text(
+                "INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": tier})
+            c.execute(text(
+                "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
+                " output_credits_per_1m, cached_input_credits_per_1m, "
+                " pricing_mode, effective_from) "
+                "VALUES (:t, 'chat', 2000, 6000, 500, 'priced', now())"), {"t": tier})
+        try:
+            r = _complete(client, key, model=tier, task="vision")
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+                c.execute(text("DELETE FROM tier_catalog WHERE slug = :t"), {"t": tier})
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_company_with_a_late_payment_keeps_the_grace(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        # Both gates know two groups only: a trial, and each other company
+        # that may use AI at all.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'past_due' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+        assert _complete(client, key).status_code == 200

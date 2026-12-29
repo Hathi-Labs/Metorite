@@ -275,9 +275,8 @@ describe("the accessibility rules of the Aroh shell (§6a, decisions 21 to 23)",
     expect(SIDEBAR.match(/arohOpen \? AROH_ACTIVE_WEIGHT/g) ?? []).toHaveLength(6);
   });
 
-  it("leaves the weight of each icon to the icon seam (decision 17, Fill everywhere)", () => {
-    // Every Aroh icon is Fill, so the icon does not mark the open row. The
-    // bar, the tint, the active ink and the weight 600 mark it.
+  it("marks the open row by the bar, the tint and the ink, and never by a second icon pack", () => {
+    // Each brand draws the same Lucide glyph (Ishaan, 2026-12-28, task 7015).
     expect(SIDEBAR).not.toMatch(/<Icon\b[^>]*\sweight=/);
     expect(SIDEBAR).not.toMatch(/phosphor/i);
     expect(AROH_ACTIVE_ROW).toContain("before:w-[3px]");

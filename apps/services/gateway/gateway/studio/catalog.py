@@ -24,16 +24,18 @@ class CatalogUnavailable(RuntimeError):
     """The catalog did not load. The line names the error class only."""
 
 
-async def load_catalog(*, may_use: Callable[[str], bool] | None) -> Mapping[str, str]:
+async def load_catalog(*, may_use: Callable[[str], bool] | None,
+                       exports_for: str | None = None) -> Mapping[str, str]:
     """The catalog as ``{id: class}``, for the publish check of
     ``packages_store``. Raises :class:`CatalogUnavailable` on any fault.
 
     STU-I11a-f1: *may_use* is ``actions.member_check`` of the member, and it
-    has no default. None gives no MCP row."""
+    has no default. None gives no MCP row. BRAIN-9a: *exports_for* is the session
+    member who publishes. None gives no export of another app."""
     from gateway.routes.studio import actions
 
     try:
-        rows = await actions.catalog_rows(may_use=may_use)
+        rows = await actions.catalog_rows(may_use=may_use, exports_for=exports_for)
     except Exception as exc:
         _log.warning("studio.packages.catalog_failed", error=type(exc).__name__)
         raise CatalogUnavailable("The catalog did not load.") from None

@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
-from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
+from acb_common.paging import bounds, first_names, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     PROVIDER_DID_NOT_ANSWER,
@@ -55,7 +55,7 @@ from acb_skills.ask_tools import (
     card_outcome_head,
     card_outcome_text,
 )
-from acb_skills.untrusted import UntrustedFrame
+from acb_skills.untrusted import UntrustedFrame, defang_trusted
 
 # H-236: every tool states ``open_world``, and a tool that omits it counts as
 # a send (``acb_skills.egress`` fails closed). A ``no_egress`` run keeps only
@@ -3173,6 +3173,16 @@ SLOW_SEARCH_TEXT = (
     "not repeat the same search."
 )
 
+#: What query_inbox answers when the folder count passes its time limit (task
+#: 4543). A count takes only account_id and folder, so SLOW_SEARCH_TEXT, which
+#: names filters, does not apply to it.
+SLOW_COUNTS_TEXT = (
+    "Nothing read: the count of this folder took too long and was stopped. "
+    "Nothing changed. Next: count one mailbox with account_id, or list the mail "
+    "with counts=false and a narrow filter such as days or unread_only. Do not "
+    "repeat the same call."
+)
+
 
 #: The time budget that query_inbox gives the route for a word search, in ms
 #: (FS-2, task 5829). The route reads the mail in windows of time, newest
@@ -3301,7 +3311,10 @@ async def query_inbox(
             return (f"Nothing read. counts=true cannot apply {', '.join(bad)}: it counts a "
                     "whole folder only. Call query_inbox again with counts=false and "
                     "the same filters, and read the total of that list.")
-        return await _folder_counts(account_id, folder)
+        try:
+            return await _folder_counts(account_id, folder)
+        except _READ_TIMEOUT:
+            return SLOW_COUNTS_TEXT
     start, size = _page_start(offset, max(1, min(int(limit or 25), 100)))
     params: dict[str, Any] = {
         "folder": folder, "sort": sort,
@@ -3498,7 +3511,8 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
 #: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
 #: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
-#: ``insights_screen.FILE_LIMIT``, because no count holds the files above it.
+#: ``insights_screen.FILE_LIMIT``. ``_insight_more_files`` names the mails that gave a
+#: fact and have more files. This sentence stays for the mails that gave none.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
@@ -3557,6 +3571,52 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
             "give no facts."]
 
 
+#: The most mailboxes that the line of :func:`_insight_import_start` names. A member
+#: connects 5 at most, and shared mailboxes come on top.
+_INSIGHT_STARTS_MAX = 10
+
+
+def _insight_import_start(data: dict[str, Any]) -> list[str]:
+    """The mailboxes whose imported mail starts later than the period (MIQ-9s,
+    D-EM-82), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a day and the address
+    of a mailbox, and never its label. The text says "can be missing", because no
+    column says if the provider holds older mail. A None is a check that ran out of
+    time, and it is not "no such mailbox". A gateway from before the key gives no line."""
+    if "import_start" not in data:
+        return []
+    found = data["import_start"]
+    if found is None:
+        return ["Insights could not check how far back the imported mail goes. A total of "
+                "this period can be too low. Say so."]
+    until = _one_line((data.get("period") or {}).get("until"))
+    named, dated = [], False
+    for r in found if isinstance(found, list) else []:
+        address = defang_trusted(_one_line(r.get("address"))) if isinstance(r, dict) else ""
+        day = r.get("complete_from") if address else ""
+        if day is not None and not _INSIGHT_DAY.fullmatch(str(day)):
+            continue
+        parts = ["start not known"]
+        if day is not None:
+            dated = True
+            parts = [f"complete from {day}"]
+            if until and until < day:
+                parts.append("after this whole period")
+        state = {"running": "and the import is not finished",
+                 "limit": "and the import stopped at the storage limit"}.get(str(r.get("state")))
+        named.append(f"{address} ({', '.join([*parts, *([state] if state else [])])})")
+    if not named:
+        return []
+    shown, more = first_names(named, _INSIGHT_STARTS_MAX)
+    which = ", ".join(shown) + (f", and {more} more" if more else "")
+    return [
+        f"The imported mail starts later than this period: {which}. "
+        f"Mail {'before these days' if dated else 'of this period'} can be missing, so a "
+        "total can be too low, and an empty answer does not prove none. A mailbox can also "
+        f"have no older mail. Say so{', with the days' if dated else ''}."]
+
+
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
     """The lines that say which mail the totals cover (MIQ-9c).
 
@@ -3570,7 +3630,8 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
         days = f"mail of {since} to {until}"
     else:
         days = f"mail from {since} on" if since else f"mail up to {until}"
-    lines = [f"Period: {days} ({zone}).", *_insight_unread(data), _INSIGHT_COVER[1]]
+    lines = [f"Period: {days} ({zone}).", *_insight_unread(data),
+             *_insight_import_start(data), _INSIGHT_COVER[1]]
     if data.get("undated"):
         lines.append(
             f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
@@ -3605,6 +3666,44 @@ def _insight_doubtful(data: dict[str, Any]) -> list[str]:
         f"{'a scan' if one else 'scans'}: {named}{more}. "
         f"{'The scan reads' if one else 'Each scan reads'} another amount or number than "
         f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
+
+
+def _insight_more_files(data: dict[str, Any]) -> list[str]:
+    """The mails with more files than Insights reads at one time (MIQ-9q), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a number and the link of
+    a mail, and never a subject, a sender or the name of a file. The route names at most
+    five, with the count of all. It cannot say which files were read, so the text says
+    "can be missing". A count of None is a check that ran out of time, and the line then
+    says so. It is not "no such mail"."""
+    found = data.get("more_files")
+    if not isinstance(found, dict):
+        return []
+    count, rows = found.get("count", 0), found.get("rows")
+    if count is None:
+        return [
+            "Insights could not check in time which mails of these facts have more files than "
+            "it reads at one time. An order or invoice in such a mail can be missing, so a "
+            "total can be too low. Say so."]
+    if type(count) is not int or count < 1:
+        return []
+    named = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict):
+            files = r.get("files")
+            named.append(_md_link(f"mail with {files} files" if type(files) is int else "mail",
+                                  r.get("message_id")))
+    named = [link for link in named if link]  # A bad id gives no link.
+    which = f": {', '.join(named)}" if named else ""
+    if named and count > len(named):
+        which += f", and {count - len(named)} more"
+    one = count == 1
+    return [
+        f"{count} {'mail' if one else 'mails'} of these facts {'has' if one else 'have'} more "
+        f"files than Insights reads at one time{which}. An order or invoice in "
+        f"{'its' if one else 'their'} other files can be missing, so a total can be too low. "
+        f"Open the {'mail' if one else 'mails'} to check. Say so"
+        f"{', with the link' + ('' if one else 's') if named else ''}."]
 
 
 def _insight_doubt_numbers(data: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
@@ -3642,8 +3741,9 @@ def _frame_insights(
         where = ("No mailbox in All inboxes has Insights on" if pooled
                  else "Insights is off for this mailbox")
         lines.append(
-            f"{where}. The member can turn it on in the AI settings of a "
-            "mailbox. For mail that Insights does not cover, search with "
+            f"{where}. A member who can manage a mailbox can turn it on: in "
+            "the Email app, open AI Settings, then Advanced Settings, and use "
+            "the Insights switch. For mail that Insights does not cover, search with "
             "query_inbox, and say that those figures come from a search.")
         if not rows:
             return "\n".join([lines[0], *period])
@@ -3673,7 +3773,7 @@ def _frame_insights(
         lines.append("No total: only a scan gives an amount with a currency here.")
     else:
         lines.append("No total: no fact here has both an amount and a currency.")
-    lines += doubtful
+    lines += doubtful + _insight_more_files(data)
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
         frame.wrap("INSIGHTS", "\n".join([
@@ -5620,8 +5720,8 @@ async def get_sender_categories(account_id: str) -> str:
 _RULE_ENGINE_TYPES = frozenset({
     "ARCHIVE", "LABEL", "MARK_READ", "STAR", "MARK_SPAM", "TRASH",
     "MOVE_FOLDER", "REPLY", "DRAFT_EMAIL", "FORWARD", "CALL_WEBHOOK",
-    # WS-59 RE-5: "Tell me on WhatsApp" tells the mailbox owner only, so it
-    # is not outward.
+    # "Notify me" tells the mailbox owner only, by a web push or on WhatsApp
+    # (WS-59 RE-5, task 6997), so it is not outward.
     "NOTIFY_ME",
 })
 _OUTWARD_RULE_TYPES = frozenset({"FORWARD", "CALL_WEBHOOK"})
@@ -5982,7 +6082,7 @@ async def _target_refusal(
 
 async def _outward_rule_refusal(
     title: str, rules: list[dict[str, Any]], act: str,
-    *, known_urls: frozenset[str] = frozenset(),
+    *, known_urls: frozenset[str] = frozenset(), scope: str = "",
 ) -> str | None:
     """None when the save may go on. Else the text that the tool answers.
 
@@ -6017,6 +6117,8 @@ async def _outward_rule_refusal(
             "card. Ask the user for fewer rules or fewer targets at a time."
         )
     context += "\n\nEach rule, with each action:\n" + _rule_lines(rules)
+    if scope:  # task 7002: "once" or the end date changes, so the card says it
+        context = f"{scope}\n\n{context}"
     if len(context) > _CARD_CONTEXT_LIMIT:
         return (
             "Not saved. These are too many rules to show on one card. Ask "
@@ -6057,6 +6159,8 @@ def _rule_acts(actions: Any) -> str:
             continue
         a_type = a.get("type")
         word = _RULE_ACT_WORDS.get(a_type) or f"does {_card_name(a_type)}"
+        if a_type == "NOTIFY_ME" and str(a.get("label") or "").strip().lower() == "push":
+            word = "sends you a notification"
         if a.get("label") and a_type in ("LABEL", "MOVE_FOLDER"):
             if a.get("label_ai"):
                 word += f' with a label that the AI picks from "{_card_name(a.get("label"))}"'
@@ -6098,6 +6202,56 @@ def _draft_field_lines(actions: Any) -> list[str]:
     return lines
 
 
+def _rule_end_day(rule: dict[str, Any]) -> str:
+    """The last day of a rule: ``expires_on`` of a change, else ``ends_on``, the
+    saved day on the clock of the member. "" when the rule has no end."""
+    if "expires_on" in rule:
+        return str(rule.get("expires_on") or "")
+    if rule.get("ends_on"):
+        return str(rule["ends_on"])
+    try:
+        end = datetime.fromisoformat(str(rule.get("expires_at") or ""))
+    except ValueError:
+        return ""
+    return (end - timedelta(seconds=1)).date().isoformat()
+
+
+def _rule_once_words(rule: dict[str, Any]) -> str:
+    """What a card says of a one-time rule and of an end date (task 7002). ""
+    for a rule that has neither."""
+    words = []
+    if rule.get("one_time") is True:
+        words.append("acts on ONE email, then turns off")
+    day = _rule_end_day(rule)
+    if day:
+        words.append(f"ends after {_card_text(day, 10)}")
+    return ", ".join(words)
+
+
+def _rule_scope(rule: dict[str, Any]) -> str:
+    """The sentence of a card that says which mail a rule acts on."""
+    end = _rule_end_day(rule)
+    if rule.get("one_time") is True:
+        text = "The rule acts on the next email that matches, and then it turns off."
+        if end:
+            return f"{text} It ends after {_card_text(end, 10)}, also with no match."
+        return text if "expires_on" in rule else f"{text} With no match, it ends after 30 days."
+    text = "The rule acts on each new email that matches"
+    return f"{text}, until {_card_text(end, 10)}." if end else f"{text}."
+
+
+def _bad_end_day(value: str | None) -> str | None:
+    """The refusal of an ``expires_on`` that is not a day to come. "" clears it."""
+    if not value:
+        return None
+    try:
+        if date.fromisoformat(value) >= datetime.now(UTC).date() - timedelta(days=1):
+            return None
+    except ValueError:
+        pass
+    return "Not saved. expires_on must be a day to come, as YYYY-MM-DD."
+
+
 def _rule_lines(rules: list[dict[str, Any]]) -> str:
     """The ``context`` of an inward rule card: each rule, what it matches and
     what it does, one line each. Under each rule, each filled field of each
@@ -6112,6 +6266,7 @@ def _rule_lines(rules: list[dict[str, Any]]) -> str:
             f'- rule "{_card_name(rule.get("name") or "?")}": '
             f"{_rule_acts(rule.get('actions'))}"
             + (f" ({'; '.join(conds)})" if conds else "")
+            + (f" [{once}]" if (once := _rule_once_words(rule)) else "")
         )
         lines.extend(_draft_field_lines(rule.get("actions")))
     return "\n".join(lines)
@@ -6129,6 +6284,42 @@ def _rule_card_fits(listing: str) -> bool:
     """True when the card can show *listing* whole. ``request_confirmation``
     cuts ``context`` at :data:`_CARD_CONTEXT_LIMIT` with no marker."""
     return len(listing) <= _CARD_CONTEXT_LIMIT
+
+
+async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> str | None:
+    """Why a new "Notify me" cannot reach the member yet, or None (task 6997).
+
+    A rule that can never ring must not save in silence. A gateway that gives
+    no answer blocks nothing: History then says why a mail did not ring."""
+    wanted = {"push" if str(a.get("label") or "").strip().lower() == "push" else "whatsapp"
+              for a in actions or [] if a.get("type") == "NOTIFY_ME"}
+    if not wanted:
+        return None
+    try:
+        got = await _get("/email/rules/notify-channels", {"account_id": account_id})
+    except GatewayError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    if "push" in wanted and got.get("own_mailbox") is False:
+        return (f"{unchanged} This is a shared mailbox. A notification works only in a "
+                "mailbox of the user's own.")
+    if got.get("auto_run") is False:
+        return (f"{unchanged} The rules of this mailbox do not run on new mail yet. Tell the "
+                "user to turn on \"Run rules automatically on new mail\" first.")
+    if "push" in wanted and got.get("push_device") is False:
+        if got.get("push_available") is False:
+            return f"{unchanged} Notifications are not on for this organization yet."
+        return (f"{unchanged} Tell the user to turn on notifications in My Profile first, on "
+                "the phone or browser that they use. Then create the rule again.")
+    if "whatsapp" in wanted and got.get("linked") is False:
+        first = ("WhatsApp messages are not on for this organization yet."
+                 if got.get("available") is False
+                 else "Tell the user to link WhatsApp in My Profile first.")
+        other = (" Or offer a notification on the phone or browser: label \"push\"."
+                 if got.get("push_available") else "")
+        return f"{unchanged} {first}{other}"
+    return None
 
 
 async def _inward_rule_card(
@@ -6353,6 +6544,10 @@ async def get_rules_and_settings(
         )
         state = "auto" if r.get("automated") else "manual"
         on = "on" if r.get("enabled") else "off"
+        if r.get("one_time") is True:
+            on += "/done" if r.get("used_at") and not r.get("enabled") else "/one-time"
+        if r.get("expires_at"):
+            on += f"/ends {_rule_end_day(r)}"
         lines.append(
             f"• id={r.get('id')} | {r.get('name')} [{state}/{on}] — "
             f"if: {r.get('instructions') or '(static)'} → {actions}"
@@ -6393,6 +6588,8 @@ async def create_rule(
     second_action_type: str | None = None,
     second_action_label: str | None = None,
     actions: list[dict[str, Any]] | None = None,
+    one_time: bool = False,
+    expires_on: str | None = None,
 ) -> str:
     """Create an automation rule (inbox-zero parity — full condition + action set).
 
@@ -6406,8 +6603,10 @@ async def create_rule(
     Actions:
         action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
                      MOVE_FOLDER | REPLY | FORWARD | DRAFT_EMAIL | CALL_WEBHOOK |
-                     NOTIFY_ME ("Tell me on WhatsApp"; label is "normal" or
-                     "urgent").
+                     NOTIFY_ME (tells the user only. label "push" sends a
+                     notification to their phone or browser, and is the
+                     choice for "notify me". label "normal" or "urgent"
+                     sends WhatsApp, only when the user names WhatsApp).
         label: label/folder name for LABEL / MOVE_FOLDER.
         forward_to: recipient for a FORWARD action.
         draft_subject / draft_content: subject + body for REPLY / DRAFT_EMAIL
@@ -6426,11 +6625,21 @@ async def create_rule(
             card that names each address and the whole url. Do not combine it
             with action_type, forward_to or the draft fields.
         automated: true = apply automatically; false = propose for approval.
+        one_time: true when the user waits for ONE email ("tell me when the
+            bank replies", "next time"). The rule acts once, then turns off.
+            false for "always" or "whenever".
+        expires_on: the last day of the rule, YYYY-MM-DD ("until Friday"). A
+            one-time rule with no day ends after 30 days.
 
     Mailbox: leave ``account_id`` out when the user named no mailbox. One
     mailbox then acts. With two or more, the tool asks which one and creates
     nothing (§11.3 rule 4).
     """
+    if bad_day := _bad_end_day(expires_on):
+        return bad_day
+    if one_time and not automated:
+        return ("Not saved. A one-time rule acts on its own, so automated must be "
+                "true. Ask the user which one they want.")
     listed: list[dict[str, Any]] = []
     if actions is not None:
         if forward_to or draft_subject or draft_content or second_action_type:
@@ -6479,7 +6688,14 @@ async def create_rule(
         "body_pattern": body_pattern,
         "actions": actions,
     }
+    if one_time:
+        rule["one_time"] = True
+    if expires_on:
+        rule["expires_on"] = expires_on
     unchanged = f"The rule '{name}' was not created."
+    refusal = await _notify_not_ready(account_id, actions, unchanged)
+    if refusal:
+        return refusal
     refusal = await _outward_rule_refusal(
         "Create a rule that sends mail out of the mailbox?", [rule], unchanged,
     )
@@ -6489,13 +6705,14 @@ async def create_rule(
         box = await _named(account_id)
         refusal = await _inward_rule_card(
             f'Save the rule "{_card_name(name)}" that {_rule_acts(actions)}?',
-            f"Mailbox: {box}. The rule acts on each new email that matches.",
+            f"Mailbox: {box}. {_rule_scope(rule)}",
             unchanged, [rule],
         )
         if refusal:
             return refusal
     res = await _post("/email/rules", rule)
-    return (f"Created rule '{name}' (id={res.get('id')}) in {await _named(account_id)}."
+    once = " It acts on the next email that matches, and then it turns off." if one_time else ""
+    return (f"Created rule '{name}' (id={res.get('id')}) in {await _named(account_id)}.{once}"
             f"\n{await _mailbox_line(account_id)}")
 
 
@@ -6809,6 +7026,8 @@ async def update_rule(
     run_on_threads: bool | None = None,
     remove_action_types: list[str] | None = None,
     actions: list[dict[str, Any]] | None = None,
+    one_time: bool | None = None,
+    expires_on: str | None = None,
 ) -> str:
     """Edit an existing rule: its name, its conditions, its actions, or turn
     it on or off.
@@ -6828,8 +7047,10 @@ async def update_rule(
         automated: true = act automatically; false = propose for approval.
         run_on_threads: also act on replies in a thread, not only new mail.
         add_action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
-                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD.
+                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD | NOTIFY_ME.
         add_action_label: label/folder for an added LABEL / MOVE_FOLDER action.
+            For NOTIFY_ME: "push" for a notification ("notify me"), or
+            "normal" or "urgent" for WhatsApp.
         remove_action_types: remove each action of these types, e.g. ["ARCHIVE"].
         actions: the WHOLE new action list, which replaces every action. Each
             item is {type, label?, delay_minutes?, label_ai?}. Use it to change
@@ -6844,7 +7065,13 @@ async def update_rule(
             action.
         enabled: set true/false to enable or disable the rule (reversible —
             prefer this over delete_rule when the user wants to pause a rule).
+            true on a one-time rule that is done lets it act once more.
+        one_time: true = act on the next match only, then turn off. false =
+            act on each match.
+        expires_on: the last day of the rule, YYYY-MM-DD. "" removes the end.
     """
+    if bad_day := _bad_end_day(expires_on):
+        return bad_day.replace("Not saved.", "Nothing changed.", 1)
     replaced: list[dict[str, Any]] = []
     if actions is not None:
         if add_action_type or remove_action_types:
@@ -6868,6 +7095,7 @@ async def update_rule(
     # added action or a re-enable of a rule that sends mail out sends more
     # mail out, so each one asks too.
     was_outward = _has_outward_action(rule.get("actions"))
+    timing = one_time is not None or expires_on is not None
     first_read = _rule_fingerprint(rule)
     old_actions = [dict(a) for a in rule.get("actions") or [] if isinstance(a, dict)]
     # H-404: the list can hold a forward and a webhook now, so a rule that
@@ -6884,6 +7112,10 @@ async def update_rule(
         or run_on_threads is True
         or (operator == "OR"
             and str(rule.get("conditional_operator") or "").upper() != "OR")
+        # Task 7002: a rule that stops being one-time, or that ends later.
+        or (one_time is False and rule.get("one_time") is True)
+        or (expires_on is not None and bool(old_end := _rule_end_day(rule))
+            and (not expires_on or expires_on > old_end))
     )
     if name is not None:
         rule["name"] = name.strip()
@@ -6900,8 +7132,15 @@ async def update_rule(
         rule["automated"] = automated
     if run_on_threads is not None:
         rule["run_on_threads"] = run_on_threads
+    # The gateway keeps a rule off that ended while the card waited.
     if enabled is not None:
         rule["enabled"] = enabled
+    else:
+        rule["enabled_was"] = rule.get("enabled")
+    if one_time is not None:
+        rule["one_time"] = one_time
+    if expires_on is not None:
+        rule["expires_on"] = expires_on or None
     if remove_action_types:
         gone = {str(t).strip().upper() for t in remove_action_types}
         kept = [a for a in rule.get("actions") or []
@@ -6933,6 +7172,13 @@ async def update_rule(
     # model to pause a rule that warns the member (a NOTIFY_ME alert).
     pause_only = _pause_asks_no_card(enabled, widens)
     unchanged = f"The rule '{rule.get('name')}' was not changed."
+    if add_action_type or actions is not None:
+        had = {str(a.get("label") or "") for a in old_actions if a.get("type") == "NOTIFY_ME"}
+        refusal = await _notify_not_ready(
+            account_id, [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
+            unchanged)
+        if refusal:
+            return refusal
     carded = False
     # A change that removes the last outward action asks the inward card,
     # because the outward card asks nothing for a rule that sends nothing.
@@ -6940,6 +7186,7 @@ async def update_rule(
         refusal = await _outward_rule_refusal(
             "Change a rule that sends mail out of the mailbox?", [rule], unchanged,
             known_urls=_rule_urls(old_actions),
+            scope=_rule_scope(rule) if timing else "",
         )
         if refusal:
             return refusal
@@ -6949,7 +7196,8 @@ async def update_rule(
             f'Change the rule "{_card_name(rule.get("name") or rule_id)}"?',
             f"Mailbox: {await _named(account_id)}. After the change the rule "
             f"{_rule_acts(rule.get('actions'))}"
-            + (", and it is on." if rule.get("enabled") else ", and it is off."),
+            + (", and it is on." if rule.get("enabled") else ", and it is off.")
+            + (f" {_rule_scope(rule)}" if timing else ""),
             unchanged, [rule], widens=widens,
             changes=_action_changes(old_actions, list(rule.get("actions") or [])),
         )
@@ -6978,7 +7226,7 @@ async def update_rule(
     await _patch(f"/email/rules/{rule_id}", rule)
     others = (name, instructions, from_pattern, to_pattern, subject_pattern,
               body_pattern, conditional_operator, automated, run_on_threads,
-              remove_action_types, actions, add_action_type)
+              remove_action_types, actions, add_action_type, one_time, expires_on)
     if enabled is not None and all(v is None or v == [] for v in others):
         return f"Rule '{rule.get('name')}' is now {'enabled' if enabled else 'disabled'}."
     return (f"Updated rule '{rule.get('name')}': it now "
@@ -9138,20 +9386,19 @@ async def send_email(
         files=detail_files if detail_files else None,
         subject=(subject or "(none)")[:120],
     )
-    card_context = _card_context(
-        _card_head(
-            sender, to=to, cc=cc, bcc=bcc,
-            # A workspace path keeps its extension when it is long. A
-            # Metorite file shows its name and its size (H-392).
-            files=card_files if card_files else None,
-        ) + "".join(f"\n{n}" for n in reply_notices),
-        body,
+    targets = _card_head(
+        sender, to=to, cc=cc, bcc=bcc,
+        # A workspace path keeps its extension when it is long. A
+        # Metorite file shows its name and its size (H-392).
+        files=card_files if card_files else None,
     )
+    card_context = _card_context(targets + "".join(f"\n{n}" for n in reply_notices), body)
     # Task 6226 (§18.9.2): the gateway records the exact mail of a new mail's
     # card under the card's id, so a late Approve of a parked card sends it
     # once. With no record, the card is the card of before.
-    plain = await _record_plain_card(payload, card_detail, card_context,
-                                     reply=bool(reply_to_email_id))
+    plain = await _record_plain_card(
+        payload, card_detail, card_context, head=targets,
+        files=[{"filename": f.get("name")} for f in shared], reply=bool(reply_to_email_id))
     approved = await request_confirmation(
         title=f"Send this {verb}?",
         detail=card_detail,
@@ -9197,6 +9444,7 @@ _PLAIN_CARD_TIMEOUT_S = 2.0
 
 
 async def _record_plain_card(payload: dict[str, Any], detail: str, context: str, *,
+                             head: str, files: list[dict[str, Any]],
                              reply: bool) -> tuple[str, str] | None:
     """The card id under which the gateway recorded this new mail, and the
     chat thread of the record, or None.
@@ -9221,8 +9469,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     * the run has no chat thread (``_run_thread``);
     * the mail has a workspace file, which carries no digest, so a late send
       could not prove it unchanged (review P3);
-    * the card does not show the whole mail: each person, the subject and
-      the text (:func:`_card_shows_mail`).
+    * the card does not show the whole mail: each person, each of *files*,
+      the subject and the text (:func:`_card_shows_mail`).
 
     Each fault gives None too, and so does an answer slower than
     :data:`_PLAIN_CARD_TIMEOUT_S`. A record that the gateway writes after
@@ -9237,7 +9485,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     except Exception:
         return None
     thread = _run_thread()
-    if not thread or payload.get("artifacts") or not _card_shows_mail(payload, detail, context):
+    if not thread or payload.get("artifacts") or not _card_shows_mail(
+            payload, detail, context, head=head, files=files):
         return None
     try:
         out = await asyncio.wait_for(_post("/email/new-card/plain", {
@@ -9255,23 +9504,19 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
 
 
-def _card_shows_mail(payload: dict[str, Any], detail: str, context: str) -> bool:
+def _card_shows_mail(payload: dict[str, Any], detail: str, context: str, *,
+                     head: str, files: list[dict[str, Any]]) -> bool:
     """True when the plain card shows the whole mail that a late send would
     send: no field of the card is clipped, ``detail`` holds the whole
-    subject, and ``context`` holds each person and the whole text."""
-    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_MAX:
-        return False
+    subject, and ``context`` holds the whole text. *head* is the top of
+    ``context``, with the targets and the files. It shows each person and
+    each of *files* (:func:`_send_card_shows`), because the text of the mail
+    can name a person that a "+2 more" line hides (task 6941)."""
     subject = str(payload.get("subject") or "")
-    if f"Subject: {subject or '(none)'}" not in detail:
-        return False
-    people = [*(payload.get("to") or []), *(payload.get("cc") or []),
-              *(payload.get("bcc") or [])]
-    text = str(payload.get("body_text") or "").strip()
-    # A person counts only as a whole address: "a@b.test" inside
-    # "xa@b.test" is not shown.
-    shown = all(re.search(rf"(?<![\w.+@-]){re.escape(str(p))}(?![\w.@-])", context)
-                for p in people)
-    return shown and text in context
+    lists = {key: [str(p) for p in payload.get(key) or []] for key, _, _ in _DRAFT_FIELDS}
+    return (_send_card_shows(head, detail, context, lists, files, _CARD_FILE_NAME_LIMIT)
+            and f"Subject: {subject or '(none)'}" in detail
+            and str(payload.get("body_text") or "").strip() in context)
 
 
 async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) -> None:
@@ -9296,6 +9541,105 @@ async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) ->
             _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only
         _log.warning("email.plain_card_unspent", error=type(exc).__name__)
+
+
+# ── The record of a forward card and of a draft card (task 5668, §18.9.2) ────
+
+
+#: A line that hides a person or a file behind a count: "- To: +2 more", "- +4 more".
+_CARD_MORE_LINE_RE = re.compile(r"^- (?:(?:To|Cc|Bcc): )?\+\d+ more$")
+
+
+def _send_card_shows(block: str, detail: str, context: str, lists: dict[str, list[str]],
+                     files: list[dict[str, Any]], name_limit: int) -> bool:
+    """True when the card is not cut, and it shows each person and each file.
+
+    *block* is the recipient lines of the card, with no note and no text of
+    the mail. A person counts only on a line of their own list ("- Cc: a@b"),
+    so the From line and a name in the note prove nothing. A line "+N more"
+    hides a person or a file. A file counts only by its whole name, and a
+    blank name shows no file."""
+    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_LIMIT:
+        return False
+    lines = block.splitlines()
+    if any(_CARD_MORE_LINE_RE.match(line) for line in lines):
+        return False
+    people = all(_card_text(a, _TARGET_LIMIT) == a
+                 and f"- {head}: {_draft_address_line(a)}" in lines
+                 for key, head, _ in _DRAFT_FIELDS for a in lists.get(key) or [])
+    names = [str(f.get("filename") or "file") for f in files]
+    return people and all(n.strip() and _card_file_name(n, name_limit) == " ".join(n.split())
+                          for n in names)
+
+
+def _forward_card_exact(orig: dict[str, Any], carried: list[dict[str, Any]],
+                        lists: dict[str, list[str]], note: str | None, *, head: str,
+                        detail: str, context: str) -> bool:
+    """True when the card of a forward shows all that the forward sends: each
+    person, the whole subject, each file by its whole name, and the whole
+    note. ``detail`` lists the first files only, so *head* counts: the top of
+    ``context``, with the targets and the files, and with no note."""
+    subject = " ".join(str(orig.get("subject") or "(no subject)").split())
+    return (_send_card_shows(head, detail, context, lists, carried, _CARD_FILE_NAME_LIMIT)
+            and f"Subject: {subject} · " in detail
+            and (note or "").strip() in context)
+
+
+async def _record_send_card(kind: str, body: dict[str, Any], *, exact: bool,
+                            warning: str | None, source: dict[str, Any]
+                            ) -> tuple[str, str] | None:
+    """The card id under which the gateway recorded this forward or draft
+    send, and the chat thread, or None (§18.9.2 rules 17 and 18).
+
+    The card takes the id as its ``request_id``, so a late Approve of the
+    parked card sends exactly the record, once. None means the card of before:
+
+    * ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS`` leaves the run's org out. Then the
+      tool makes no call at all.
+    * the run has no chat card channel, it is a WhatsApp run, or it has no
+      chat thread. A held run never comes here (``_held_card_mode``).
+    * the card clips a part (*exact* is False), or it shows a look-alike
+      *warning* (H-393).
+    * the read of the mail (*source*) could not read its files.
+    * the gateway refuses the record, faults, or is slower than
+      :data:`_PLAIN_CARD_TIMEOUT_S`."""
+    try:
+        from acb_skills.ask_tools import rows_card_channel_open
+        from acb_skills.reply_card import late_forward_draft_send_on
+
+        if not late_forward_draft_send_on() or not rows_card_channel_open():
+            return None
+    except Exception:
+        return None
+    thread = _run_thread()
+    if not thread or not exact or warning or source.get("attachments_status") == "failed":
+        return None
+    try:
+        out = await asyncio.wait_for(
+            _post(f"/email/send-card/{kind}", {**body, "card_thread_id": thread}),
+            _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only: the mail stays out of the log
+        _log.info("email.send_card_unrecorded", kind=kind, error=type(exc).__name__)
+        return None
+    card_id = str((out or {}).get("card_id") or "") if isinstance(out, dict) else ""
+    return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
+
+
+async def _spend_send_card(card: tuple[str, str] | None, *, approved: bool) -> None:
+    """Spend the record of a forward or draft card that this run answered: an
+    Approve, a decline or a close (§18.9.2 rule 22). A fault or a slow answer
+    only logs, and the live send goes on. The ask row then waits no more, so
+    no late press can claim the card."""
+    if not card:
+        return
+    card_id, thread = card
+    try:
+        await asyncio.wait_for(_request(
+            "DELETE", f"/email/send-card/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            params={"card_thread_id": thread, "approved": str(approved).lower()}),
+            _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only
+        _log.warning("email.send_card_unspent", error=type(exc).__name__)
 
 
 # ── The one email card of a new mail (§18.10, owner 2026-11-03) ──────────────
@@ -10180,18 +10524,27 @@ async def forward_email(
         return refusal.replace("Not sent", "Not forwarded", 1)
 
     from acb_skills.ask_tools import request_confirmation
+    # Each target and each file in ``context``, which the cut of ``detail``
+    # never reaches. ``detail`` keeps the short form, with the files last
+    # (verifier F1).
+    card_detail = _card_detail(sender, to=to, files=shown_files, subject=subject)
+    head = _card_head(sender, to=to, cc=cc, bcc=bcc, files=_forward_file_pairs(carried))
+    card_context = _card_context(head + (f"\n{warning}" if warning else ""), note)
+    people = {"to": list(to), "cc": list(cc or []), "bcc": list(bcc or [])}
+    # Task 5668 (§18.9.2): the gateway records what this card sends, so a late
+    # Approve of a parked card sends it once. With no record, the card is the
+    # card of before. The record names each file that the card lists.
+    recorded = await _record_send_card("forward", {
+        "account_id": box, "message_id": mid, **people, "note": note or "",
+        "file_ids": [str(a.get("id") or "") for a in carried],
+        "every_file": not files and bool(include_attachments),
+    }, exact=_forward_card_exact(orig, carried, people, note, head=head, detail=card_detail,
+                                 context=card_context), warning=warning, source=orig)
     approved = await request_confirmation(
-        title="Forward this email?",
-        # Each target and each file in ``context``, which the cut of
-        # ``detail`` never reaches. ``detail`` keeps the short form, with the
-        # files last (verifier F1).
-        detail=_card_detail(sender, to=to, files=shown_files, subject=subject),
-        context=_card_context(
-            _card_head(sender, to=to, cc=cc, bcc=bcc, files=_forward_file_pairs(carried))
-            + (f"\n{warning}" if warning else ""),
-            note),
-        close_on_steer=True,
+        title="Forward this email?", detail=card_detail, context=card_context,
+        close_on_steer=True, **({"request_id": recorded[0]} if recorded else {}),
     )
+    await _spend_send_card(recorded, approved=approved is True)
     if not approved:
         if _revised(approved):
             # HRD-8a: the redraft stays a forward of this email (task 2987).
@@ -10803,9 +11156,28 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     detail = await _with_recent_reply(draft_id, detail)
     # Task 3814: with CHAT_CARD_REVISE_ORGS on, a chat message closes this card.
     steer = {"close_on_steer": True} if _card_revise_on() else {}
+    # Task 5668 (§18.9.2): a late Approve of this card sends the draft once,
+    # and only the draft that the card showed. The record always holds the
+    # digest of the files. The live send below keeps its own ``expect``.
+    files = [f for f in draft.get("attachments") or [] if isinstance(f, dict)]
+    # The recipient lines only: the text of the mail comes after them.
+    block = context.partition("\n\nThe text of the draft:\n")[0]
+    # No digest of the text, no record: the record step never stops the live send.
+    recorded = None
+    if isinstance(seal, dict) and seal.get("text_digest"):
+        warned = _lookalike_check({"subject": seal.get("subject"),
+                                   "text": seal.get("body_text")})[1]
+        recorded = await _record_send_card("draft", {
+            "account_id": account_id, "draft_id": draft_id,
+            "expect": {**lists, "text_digest": seal["text_digest"],
+                       "files_digest": _files_digest(draft)},
+        }, exact=_send_card_shows(block, detail, context, lists, files, 1000),
+            warning=warned, source=draft)
     approved = await request_confirmation(
         title="Send this draft?", detail=detail, context=context, **steer,
+        **({"request_id": recorded[0]} if recorded else {}),
     )
+    await _spend_send_card(recorded, approved=approved is True)
     if not approved:
         if _revised(approved):
             return _closed_by_message("send_draft")
@@ -10955,7 +11327,8 @@ _RULE_FIELDS = (
     ("from_pattern", "From"), ("to_pattern", "To"),
     ("subject_pattern", "Subject"), ("body_pattern", "Body"),
     ("conditional_operator", "Operator"), ("automated", "Automatic"),
-    ("run_on_threads", "Threads"),
+    ("run_on_threads", "Threads"), ("one_time", "One-time"),
+    ("expires_at", "Ends"), ("used_at", "Used"),
 )
 
 
@@ -13125,8 +13498,8 @@ async def sync_account(
     load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
     """Sync the account with the provider now, incrementally. ``full=true``
-    re-syncs all. ``purge=true`` (implies full) first deletes local mail,
-    after a card.
+    re-syncs all and deletes nothing first. ``purge=true`` (Hard resync) is
+    off: it changes nothing.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
     "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
@@ -13138,22 +13511,14 @@ async def sync_account(
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."
         return await _load_older_mail(account_id, folder, pages)
     if purge:
-        refusal = await _card_refusal(
-            "Purge and re-download this mailbox?",
-            "Deletes all locally-stored mail for the account first, then "
-            "re-fetches it from the provider. Use only for stale/corrupt "
-            "local data.",
-            "Nothing was purged.",
-        )
-        if refusal:
-            return refusal
-    if full or purge:
+        # Task 6919: the route refuses it too. EM-T6h brings the card back.
+        return ("Hard resync is off while it is repaired. Nothing was deleted. "
+                "Offer full=true. It reads the mail again and deletes nothing "
+                "first.")
+    if full:
         res = await _post(
-            f"/email/accounts/{account_id}/resync?purge="
-            f"{'true' if purge else 'false'}", {},
-        )
-        n = res.get("messages_synced")
-        return f"Re-synced{' (purged)' if purge else ''}: {n} message(s)."
+            f"/email/accounts/{account_id}/resync?purge=false", {})
+        return f"Re-synced: {res.get('messages_synced')} message(s)."
     await _post("/email/sync", {"account_id": account_id})
     return "Sync started — new mail will appear shortly."
 
@@ -13202,7 +13567,15 @@ async def list_patterns(account_id: str, kind: str = "draft", offset: int = 0) -
     lines = ["Learned draft preferences:"]
     for p in page.items:
         scope = p.get("scope_value") or p.get("scope_type") or "global"
-        lines.append(f"• id={p.get('id')} [{scope}] {p.get('pattern')}")
+        line = f"• id={p.get('id')} [{scope}] {p.get('pattern')}"
+        if p.get("applies") is False:
+            # Task 6913: the drafter leaves a DOMAIN memory of a free mail
+            # host out. A preference still feeds the learned writing style.
+            line += f" (Drafts do not use this, because {scope} is a free mail service."
+            if p.get("kind") == "PREFERENCE":
+                line += " It can still shape your learned writing style."
+            line += ")"
+        lines.append(line)
     if page.line:
         lines.append(page.line)
     return "\n".join(lines)
@@ -13480,7 +13853,8 @@ async def create_rules_from_prompt(
         n = len(specs)
         refusal = await _card_refusal(
             f"Save {n} rule{'s' if n != 1 else ''} in {box}?",
-            f"Mailbox: {box}. Each rule acts on each new email that matches. "
+            f"Mailbox: {box}. Each rule acts on each new email that matches, "
+            "unless its line says that it acts on one email or ends. "
             "Each rule is in the list below.",
             unchanged, listing,
         )
@@ -13657,7 +14031,7 @@ _TOOLS = [
 #: (``_card_refusal``, or ``request_confirmation`` in the send tools) before
 #: its first write. A branch that writes nothing asks none: a dry run of the
 #: rules, a preview of ``auto_categorize_inbox``, a draft that only shows in
-#: the chat, a digest preview, a sync without a purge, a pause of a rule, a
+#: the chat, a digest preview, a sync that loads no older mail, a pause of a rule, a
 #: settings change that turns no write on. With no card channel each one
 #: answers ``_NO_CARD_CHANNEL`` and writes nothing.
 #: Fence: ``tests/unit/test_email_agent_write_cards.py``.

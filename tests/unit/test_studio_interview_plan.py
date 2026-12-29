@@ -524,6 +524,15 @@ def test_the_card_names_the_audience_and_the_first_screen() -> None:
     assert "First screen: «My day» (app_home)" in lines
 
 
+def test_the_first_screen_is_the_first_menu_row_that_names_a_page() -> None:
+    """Task 6781. Mutation: return ``pages[0]`` first in ``studio_look.landing_page`` -> red."""
+    pages = [{"id": "add", "title": "Add visit"}, {"id": "visits", "title": "Visits"}]
+    nav = [{"title": "", "rows": [{"page": "gone"}, {"page": "visits"}, {"page": "add"}]}]
+    assert "First screen: «Visits»" in st.design_card_lines({"pages": pages, "nav": nav})
+    for bad in (None, [], [{"rows": [{"page": "gone"}]}], "x", [{"rows": "x"}, 3, {"rows": [{"page": []}]}]):
+        assert "First screen: «Add visit»" in st.design_card_lines({"pages": pages, "nav": bad})
+
+
 def test_the_card_of_an_app_with_no_pages_says_the_default_pages() -> None:
     lines = st.plan_card_text({"name": "A"}).splitlines()
     assert "First screen: the default pages" in lines

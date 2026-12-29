@@ -59,6 +59,7 @@ import Icon, { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { isSecondPress } from "@/lib/repeatPress";
 import { accentForHue, type AccentHue } from "@/lib/statusAccent";
 import { onClear, read } from "@/lib/dataCache";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -147,7 +148,6 @@ import {
   subscribeActs,
 } from "./needsActs";
 import { joinNeedsPoll } from "./ShellBell";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { OVERDUE_GROUP, REFRESH_TOP, type RefreshGroup, topGroups, withOverdueGroup } from "./refreshHome";
 
 /** EA-18e. The question list loads when a card opens it, not with My Day. */
@@ -733,7 +733,7 @@ export function FeedColumn({
           id: t.id,
           label: t.label,
           icon: t.icon || undefined,
-          iconClass: refresh ? undefined : t.ai ? accentForHue("amber").text : t.app ? appHue(t.app).text : t.id === REMINDERS_TAB ? accentForHue("amber").text : undefined,
+          iconClass: t.ai ? accentForHue("amber").text : t.app ? appHue(t.app).text : t.id === REMINDERS_TAB ? accentForHue("amber").text : undefined,
           count: t.count,
         }))}
       />
@@ -988,7 +988,7 @@ export function HandledRow({ entry, nowMs }: { entry: HandledEntry; nowMs: numbe
           <Icon name={feedAppIcon(entry.app)} size={14} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-normal text-foreground">{entry.title}</span>
+          <span data-ux="member" className="block truncate text-sm font-normal text-foreground">{entry.title}</span>
           <span className="block truncate text-xs font-normal text-muted-foreground" data-feed-handled-by="">
             {handledMeta(entry, nowMs)}
           </span>
@@ -1328,11 +1328,11 @@ export function FeedCard({
         data-feed-row=""
         className="flex min-w-0 flex-wrap items-center gap-3 px-3 py-2.5"
       >
-        <span aria-hidden data-feed-icon={DESIGN_REFRESH ? "" : undefined} className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${appHue(card.app).soft} ${appHue(card.app).text}`}>
+        <span aria-hidden className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${appHue(card.app).soft} ${appHue(card.app).text}`}>
           <Icon name={feedAppIcon(card.app)} size={15} />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <h2 data-ux="member" id={headingId} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {card.href ? (
               // ⚠️ A block, not the Button's centred inline-flex: a long title
               // centred in its box spilled out of BOTH ends, so its start was
@@ -1345,7 +1345,7 @@ export function FeedCard({
                 {card.title}
               </Button>
             ) : (
-              <span className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
+              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
             )}
             {card.state === "new" ? (
               <span role="img" aria-label="New" data-feed-new="" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
@@ -1390,7 +1390,7 @@ export function FeedCard({
                 data-feed-quick-act=""
                 data-leaves-card={actLeavesCard(card, quick) ? "" : undefined}
                 aria-label={`${quick.label}: ${card.title}`}
-                onClick={(e) => onAct(quick, e.currentTarget)}
+                onClick={(e) => { if (!isSecondPress(e)) onAct(quick, e.currentTarget); }}
               />
             ) : null}
             {phoneMenu ? (
@@ -1422,7 +1422,7 @@ export function FeedCard({
                   data-row-act=""
                   data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
                   aria-label={`${a.label}: ${card.title}`}
-                  onClick={(e) => onAct(a, e.currentTarget)}
+                  onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
                 >
                   {a.label}
                 </Button>
@@ -1536,7 +1536,7 @@ export function FeedCard({
                 data-row-act=""
                 data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
                 aria-label={`${a.label}: ${card.title}`}
-                onClick={(e) => onAct(a, e.currentTarget)}
+                onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
               >
                 {a.label}
               </Button>

@@ -41,6 +41,8 @@ import tomllib
 from functools import cache
 from pathlib import Path
 
+from tests.unit._word_check import may_hold
+
 _REPO = Path(__file__).resolve().parents[2]
 
 #: The distribution name a tenant-side manifest must never require, and the
@@ -116,6 +118,11 @@ def _tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
 
 
+def _may_name(path: Path, word: str) -> bool:
+    """False when *path* cannot hold *word*, so a scan need not parse it."""
+    return may_hold(path.read_text(encoding="utf-8-sig"), (word,))
+
+
 def _imported_roots(path: Path) -> set[str]:
     """Top-level module names this file IMPORTS.
 
@@ -180,7 +187,7 @@ def test_no_tenant_module_imports_customer_console() -> None:
     offenders = sorted(
         str(p.relative_to(_REPO)).replace("\\", "/")
         for p in files
-        if _CONSOLE_MODULE in _imported_roots(p)
+        if _may_name(p, _CONSOLE_MODULE) and _CONSOLE_MODULE in _imported_roots(p)
     )
     assert offenders == [], (
         f"tenant-side module(s) importing {_CONSOLE_MODULE!r}:\n  "
@@ -331,6 +338,11 @@ _THE_IN_PRODUCT_AI_CALLER = "packages/acb_llm/acb_llm/routed.py"
 #: ``test_the_decide_facade_touches_only_the_decide_client`` below, the same
 #: pairing the lifespan entry has.
 _THE_DECIDE_CALLER = "packages/acb_llm/acb_llm/decide.py"
+#: The speech gate (task 6836, 2026-12-26). It asks one yes-or-no question,
+#: ``ai_allowed_on_console``. That door allocates no seat, writes no row and
+#: spends nothing. It exists so that a closed organization does not spend on a
+#: direct speech call. ``test_the_speech_gate_touches_only_its_question`` narrows it.
+_THE_SPEECH_GATE_CALLER = "packages/acb_stt/acb_stt/gate.py"
 #: ⚠️ **The NINTH entry — the APPROVE door, 2026-09-24 — and the argument,
 #: because this list's own rule is that a new entry states one.**
 #:
@@ -532,6 +544,20 @@ _THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice
 #: 📌 The address is the authenticated context's (R11). The entry is NARROWED by
 #: ``test_the_landing_touches_only_the_resolve``.
 _THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
+#: 🔴 **THE TWENTY-FIRST CALLER, NAMED DELIBERATELY — SGN-8 (task 6621),
+#: 2026-12-27 — and the argument.**
+#:
+#: ``routes/operator.py`` makes the company of ONE Console org, when an operator
+#: makes a customer (``signin_and_joining.md`` §4.6). It reads the roster of
+#: this deployment and calls the create that the sweep runs. It allocates no
+#: seat and resolves no sign-in.
+#:
+#: **Why it had to be added.** Before it, only the sweep made that company, and
+#: the sweep is behind its own flag. An owner could then not get in (task 6592).
+#:
+#: 📌 The name and the owner come from the Console, never from the request. The
+#: entry is NARROWED by ``test_the_operator_door_touches_only_the_placed_org``.
+_THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -551,7 +577,9 @@ _ALLOWED_CALLERS = (
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
     _THE_GROUP_VOICE_CALLER,
+    _THE_SPEECH_GATE_CALLER,
     _THE_LANDING_CALLER,
+    _THE_OPERATOR_DOOR_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -585,6 +613,9 @@ _USAGE_REPORT_ALLOWED_NAMES = frozenset(
 
 #: The ONLY names ``acb_llm/decide.py`` may read from ``console_resolve``.
 _DECIDE_ALLOWED_NAMES = frozenset({"decide_on_console", "ConsoleRouterUnavailable"})
+
+#: The ONLY names ``acb_stt/gate.py`` may read from ``console_resolve``.
+_SPEECH_GATE_ALLOWED_NAMES = frozenset({"ai_allowed_on_console", "router_is_wired"})
 
 #: The ONLY name ``kb_index/embed.py`` may read from ``console_resolve``.
 _EMBED_ALLOWED_NAMES = frozenset({"embeddings_on_console"})
@@ -690,6 +721,13 @@ def test_the_decide_facade_touches_only_the_decide_client() -> None:
     )
 
 
+def test_the_speech_gate_touches_only_its_question() -> None:
+    """The list admits the FILE. This admits only the question and the wiring check."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_SPEECH_GATE_CALLER))
+    assert used, "the gate no longer reaches console_resolve"
+    assert (used | imported) <= _SPEECH_GATE_ALLOWED_NAMES
+
+
 def test_the_embed_door_touches_only_the_embed_client() -> None:
     """``kb_index/embed.py`` is on the list for ONE name, and this pins it.
 
@@ -729,9 +767,24 @@ def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
 
 
 def test_the_landing_touches_only_the_resolve() -> None:
-    """``acb_auth/landing.py`` is on the list for THREE names (SGN-1)."""
+    """``acb_auth/landing.py`` is on the list for FIVE names (SGN-1, SGN-7)."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_LANDING_CALLER))
-    assert (used | imported) == {"CONSOLE_UNAVAILABLE", "is_wired", "resolve_for_signin"}
+    assert (used | imported) == {
+        "CONSOLE_UNAVAILABLE", "SEAT_WAITING", "ResolveDecision", "is_wired",
+        "resolve_for_signin",
+    }
+
+
+def test_the_operator_door_touches_only_the_placed_org() -> None:
+    """``routes/operator.py`` is on the list for FIVE names: the read of one
+    placed org, its create and their outage type (SGN-8), and the redeem of an
+    operator ticket with its outage type (OPC-ID-6). So a later edit cannot
+    reach a seat write, the resolve or the sweep from an operator act."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_OPERATOR_DOOR_CALLER))
+    assert (used | imported) == {
+        "ConsoleProvisionUnavailable", "create_placed_org", "placed_org",
+        "ConsoleTicketUnavailable", "redeem_ticket_on_console",
+    }
 
 
 def test_the_landing_has_one_caller() -> None:
@@ -910,7 +963,7 @@ def test_resolve_is_reachable_only_from_the_signin_path() -> None:
     callers = sorted(
         str(p.relative_to(_REPO)).replace("\\", "/")
         for p in _python_files()
-        if _imports_console_resolve(p)
+        if _may_name(p, "console_resolve") and _imports_console_resolve(p)
     )
     assert callers == sorted(_ALLOWED_CALLERS), (
         f"console_resolve callers drifted: {callers}\n\n"

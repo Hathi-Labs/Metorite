@@ -354,14 +354,14 @@ class TestTheEmailAction:
 
         monkeypatch.setattr(requests, "reach_status", reach_status)
         user = SimpleNamespace(organization_id=ORG, email="me@org.test")
-        assert await rules._notify_me_available(user) is True
+        assert await rules._notify_me_available(user) == (True, False)
         assert calls == [(ORG, "me@org.test")]
 
         async def boom(org, member):
             raise RuntimeError("down")
 
         monkeypatch.setattr(requests, "reach_status", boom)
-        assert await rules._notify_me_available(user) is False
+        assert await rules._notify_me_available(user) == (False, False)
 
     def test_the_rule_generator_knows_it_and_a_retry_skips_it(self):
         from gateway.routes.email.automation.rules import (

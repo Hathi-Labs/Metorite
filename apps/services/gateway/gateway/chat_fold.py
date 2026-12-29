@@ -478,6 +478,18 @@ def build_extraction_conversation(
 
 # ── Persistence entry point (run_detached on_complete hook) ─────────────────
 
+def label_for(folded: Any, members: list[str]) -> dict[str, Any] | None:
+    """The label of a run with this access and these people. None for one person."""
+    from acb_auth import access_label
+
+    if len(members) < 2:
+        return None
+    # Task 6875: ``v`` 2 says that the caps are true. The old label read
+    # ``folded.allowed``, which holds the exceptions of one person and is
+    # empty after a fold, so it named nothing.
+    return {"v": 2, "members": sorted(members), **access_label(folded)}
+
+
 async def _run_authority(
     thread_id: str, actor: str, *, organization_id: str | None,
 ) -> dict[str, Any] | None:
@@ -517,13 +529,7 @@ async def _run_authority(
         # (executor._integration_authorizer): the intersection that produced
         # this output includes the person who asked for it.
         folded, members = await resolve_session_access(thread_id, actor)
-        if len(members) < 2:
-            return None
-        caps = sorted(
-            c for c in folded.allowed
-            if c.startswith(("integrations:use:", "agents:run:"))
-        )
-        return {"members": sorted(members), "caps": caps}
+        return label_for(folded, members)
     except Exception:
         # A clearance we could not compute must not become a clearance of
         # "none" — that would mark the turn as freely readable. NULL means
@@ -575,7 +581,7 @@ async def _same_label_as_row(
     The tests are the tests of the gateway's check at the Approve
     (``routes.agent._same_label_as_park``), read again at the end of the run:
 
-    * *authority*, the label of the fold now, equals the row's label.
+    * *authority*, the label of part two, equals the row's label.
     * No participant joined after the row (``ReplyTurn.late_join``).
     * With no label, the room of *member* is still solo. The read of the
       label fails open to no label, so this room read is the backstop.
@@ -708,8 +714,13 @@ async def persist_final_assistant_message(
     same_reply_fallback_id: str | None = None,
     same_reply_parked_end: str | None = None,
     chat_had_row: bool = False,
+    start_label: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Replay the run's event log and upsert the authoritative message row.
+
+    ``start_label`` (task 6875) is the label that the route read before the run
+    (``routes.chat.refuse_if_a_reply_is_hidden``). Without one, the fold reads
+    the people who are in the chat now.
 
     ``same_reply_fallback_id`` (RESUME-2b, case A, review of 2026-11-17,
     P2-1, round 2, P1 and P2-a, and round 3, P2-1) marks the fold of a run
@@ -788,7 +799,7 @@ async def persist_final_assistant_message(
                     thread_id=thread_id[:12], message_id=message_id[:40],
                 )
                 return None
-        _authority: Any = _NOT_READ
+        _authority: Any = start_label or _NOT_READ
         _skip_trace = False
         #: RESUME-2e: the memory key, set only for a whole case A replay.
         _memory: dict[str, str] = {}
@@ -802,11 +813,12 @@ async def persist_final_assistant_message(
                 _log.info("chat_fold.same_reply_nothing_new", thread_id=thread_id[:12])
                 return None
             if target == message_id:
-                # Review round 2, P1: part two ran at the intersection of
-                # NOW. The row keeps its first label for ever, so part two
+                # Review round 2, P1: part two ran at its own
+                # intersection. The row keeps its first label for ever, so part two
                 # goes into it only when its label is the row's label.
-                _authority = await _run_authority(
-                    thread_id, user_id, organization_id=organization_id)
+                if _authority is _NOT_READ:
+                    _authority = await _run_authority(
+                        thread_id, user_id, organization_id=organization_id)
                 if not await _same_label_as_row(
                         thread_id, message_id, _authority, organization_id, user_id):
                     # Round 3 delta, P2-1: only the events of THIS run.

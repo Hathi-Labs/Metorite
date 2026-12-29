@@ -329,6 +329,20 @@ async function post(url: string, body: unknown, fetchImpl: Fetch): Promise<{ sta
   }
 }
 
+/** The answer of a check route, `POST /studio/folder/check` or `POST .../tree/check`. */
+export function folderCheckOf(j: Record<string, unknown>): FolderCheck {
+  const record = isObject(j.record_actions) ? j.record_actions : {};
+  return {
+    ok: j.ok === true,
+    problems: problemsOf(j.problems),
+    otherPaths: Array.isArray(j.other_paths) ? j.other_paths.filter((p): p is string => typeof p === "string") : [],
+    recordActions: {
+      added: Array.isArray(record.added) ? record.added.filter((a): a is string => typeof a === "string") : [],
+      skipped: Array.isArray(record.skipped) ? record.skipped : [],
+    },
+  };
+}
+
 /**
  * Check the whole folder, and write nothing. A refusal comes back as
  * `{ok: false, refusal}`. A check with problems is still `{ok: true}`: the
@@ -341,20 +355,7 @@ export async function checkFolder(
   const answer = await post("/api/studio/folder/check", { files }, fetchImpl);
   if (answer === null) return { ok: false, refusal: { kind: "network", message: ANSWER_WORDS.network } };
   if (answer.status !== 200 || !isObject(answer.json)) return { ok: false, refusal: uploadRefusal(answer.status, answer.json) };
-  const j = answer.json;
-  const record = isObject(j.record_actions) ? j.record_actions : {};
-  return {
-    ok: true,
-    check: {
-      ok: j.ok === true,
-      problems: problemsOf(j.problems),
-      otherPaths: Array.isArray(j.other_paths) ? j.other_paths.filter((p): p is string => typeof p === "string") : [],
-      recordActions: {
-        added: Array.isArray(record.added) ? record.added.filter((a): a is string => typeof a === "string") : [],
-        skipped: Array.isArray(record.skipped) ? record.skipped : [],
-      },
-    },
-  };
+  return { ok: true, check: folderCheckOf(answer.json) };
 }
 
 /** Make a new private draft from the whole folder. Answers the id of the new draft. */

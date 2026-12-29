@@ -194,7 +194,7 @@ describe("the state of a card (C7)", () => {
 
   it("reads an API row and an app row", () => {
     const sf = card("Salesforce");
-    const api = mcp("x", { id: "r1", kind: "api_key", provider: "api:salesforce", detail: {} });
+    const api = mcp("x", { id: "r1", kind: "api_key", provider: "api:salesforce", detail: {}, attention: "none" });
     expect(cardState(sf, [api])).toBe("connected");
     const mail = mcp("m", { id: "r2", kind: "mailbox", provider: "gmail", detail: {} });
     expect(cardState(card("Email account"), [mail])).toBe("connected");

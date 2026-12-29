@@ -105,7 +105,7 @@
 
 import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -208,9 +208,10 @@ const CALLER_SETS_MAX_HEIGHT = /(?:^|\s)(?:[\w-]+:)*max-h-/;
 
 /**
  * The landmark focus lands on when the opener is gone. First in document
- * order, which on every Metorite page is `AppShell`'s own `<main>`.
+ * order, which on every Metorite page is `AppShell`'s own `<main>`. Under the
+ * full chat view that one is inert and takes no focus, so the view gets it.
  */
-export const LANDMARK = "main, [role='main']";
+export const LANDMARK = "main:not([inert] *), [role='main']:not([inert] *)";
 
 /**
  * Focus a landmark that is not focusable, and leave the DOM as it was found.
@@ -235,6 +236,17 @@ export function focusLandmark(el: HTMLElement): void {
       el.addEventListener("blur", () => el.removeAttribute("tabindex"), { once: true });
     }
   });
+}
+
+/**
+ * Whether a text field outside `popup` has the focus: the member is about to
+ * type there. Only a field counts. A button behind the dialog can hold the
+ * focus by accident, and the opener is the better place then.
+ */
+function focusMovedOn(popup: HTMLElement | null): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || popup?.contains(active)) return false;
+  return active.matches("input, textarea, select, [contenteditable='true']");
 }
 
 export type ModalProps = {
@@ -295,6 +307,12 @@ export type ModalProps = {
    *      fifth thing to focus and this wrapper does not invent one.
    *
    * Pass `false` to leave focus alone entirely.
+   *
+   * **Focus that already left the dialog stays where it is**, unless you pass
+   * `finalFocus` (task 6823). A job of the command bar opens a field on the
+   * page while the bar closes. The return took the cursor out of that field.
+   * The check runs in the close cleanup, so it sees only a focus that moved
+   * before then. A field that takes the focus later keeps it by itself.
    *
    * ⚠️ **Step 3 exists because the substrate has no fallback at all**, contrary
    * to what this file used to claim. `FloatingFocusManager.js:476` drops
@@ -398,11 +416,21 @@ export default function Modal({
    */
   const container = useModalContainer();
 
+  // The last popup, kept after it unmounts: React clears a plain ref before the close cleanup can read it.
+  const popup = useRef<HTMLDivElement | null>(null);
+  const keepPopup = useCallback((el: HTMLDivElement | null) => {
+    if (el) popup.current = el;
+  }, []);
+  // The last focus in the dialog or in a panel that it opened. React sends the focus event of a
+  // portal to its React parent, so a picker outside the popup counts as a part of the dialog.
+  const ownFocus = useRef<Element | null>(null);
+
   /** The order documented on `finalFocus`. Runs in Base UI's close cleanup. */
   const returnFocus = () => {
     if (finalFocus === false) return false;
     const explicit = finalFocus?.current;
     if (explicit?.isConnected) return explicit;
+    if (focusMovedOn(popup.current) && document.activeElement !== ownFocus.current) return false;
     if (opener?.isConnected) return opener;
     const landmark = document.querySelector<HTMLElement>(LANDMARK);
     if (landmark) focusLandmark(landmark);
@@ -440,6 +468,8 @@ export default function Modal({
             pointer events when closed. A raw div does none of that. */}
         <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${PLACEMENT[placement]}`}>
           <Dialog.Popup
+            ref={keepPopup}
+            onFocusCapture={(e) => { ownFocus.current = e.target; }}
             aria-label={title ? undefined : label}
             // Base UI does not set this. It is a hint for assistive tech that
             // predates `inert` — and here it is doing real work, because the

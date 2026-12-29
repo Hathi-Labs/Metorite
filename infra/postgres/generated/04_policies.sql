@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 222
+-- Tables in this phase: 225
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -610,6 +610,13 @@ CREATE POLICY email_newsletters_tenant_isolation ON email_newsletters
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_own_label_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_own_label_changes FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_own_label_changes_tenant_isolation ON email_own_label_changes;
+CREATE POLICY email_own_label_changes_tenant_isolation ON email_own_label_changes
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_rule_guidance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_rule_guidance FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_rule_guidance_tenant_isolation ON email_rule_guidance;
@@ -875,6 +882,17 @@ DROP POLICY IF EXISTS org_settings_tenant_isolation ON org_settings;
 CREATE POLICY org_settings_tenant_isolation ON org_settings
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE organization_domain ENABLE ROW LEVEL SECURITY;
+ALTER TABLE organization_domain FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS organization_domain_tenant_isolation ON organization_domain;
+CREATE POLICY organization_domain_tenant_isolation ON organization_domain
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+-- organization_domain: any session reads it, and only the bound tenant writes it.
+DROP POLICY IF EXISTS organization_domain_open_read ON organization_domain;
+CREATE POLICY organization_domain_open_read ON organization_domain FOR SELECT USING (true);
 
 ALTER TABLE pending_actions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pending_actions FORCE  ROW LEVEL SECURITY;
@@ -1800,6 +1818,34 @@ CREATE POLICY studio_migration_rows_tenant_isolation ON studio_migration_rows
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE studio_record_vectors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_record_vectors FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_record_vectors_tenant_isolation ON studio_record_vectors;
+CREATE POLICY studio_record_vectors_tenant_isolation ON studio_record_vectors
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE seat_waiting ENABLE ROW LEVEL SECURITY;
+ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS seat_waiting_tenant_isolation ON seat_waiting;
+CREATE POLICY seat_waiting_tenant_isolation ON seat_waiting
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE usage_minute ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_minute FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_minute_tenant_isolation ON usage_minute;
+CREATE POLICY usage_minute_tenant_isolation ON usage_minute
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE usage_day ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_day FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS usage_day_tenant_isolation ON usage_day;
+CREATE POLICY usage_day_tenant_isolation ON usage_day
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_skills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_skills FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_skills_tenant_isolation ON studio_skills;
@@ -2294,6 +2340,20 @@ ALTER TABLE team_channel_insight_marks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_channel_insight_marks FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks;
 CREATE POLICY team_channel_insight_marks_tenant_isolation ON team_channel_insight_marks
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_file_drops ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_file_drops FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_file_drops_tenant_isolation ON team_channel_file_drops;
+CREATE POLICY team_channel_file_drops_tenant_isolation ON team_channel_file_drops
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_files FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_files_tenant_isolation ON team_channel_files;
+CREATE POLICY team_channel_files_tenant_isolation ON team_channel_files
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

@@ -925,7 +925,7 @@ async def test_a_marked_run_with_no_person_shows_no_purge_card(gw, monkeypatch) 
 _PURGE_LOSSES: dict[str, str] = {
     "role_grants": "identity", "permission_overrides": "identity",
     "group_memberships": "identity", "sign_in_requests": "identity",
-    "member_record": "identity",
+    "member_record": "identity", "seat_waiting": "identity",
     "email_accounts": "mail", "whatsapp_accounts": "mail", "task_accounts": "mail",
     "scheduled_sends": "mail", "mailbox_member_prefs": "mail",
     "app_grants": "grants", "app_tool_grants": "grants", "mailbox_grants": "grants",
@@ -944,6 +944,7 @@ _PURGE_LOSSES: dict[str, str] = {
     "member_actions": "own",
     "focus_sessions": "own",
     "box_health": "own",
+    "usage_minutes": "own", "usage_days": "own",
     "cloud_places": "own",
 }
 
@@ -1279,7 +1280,7 @@ async def test_a_409_at_the_cap_after_the_card_is_plain_words_and_buys_nothing(s
     (503, {"detail": "Seat management is temporarily unavailable."},
      "Seats need the Customer Console, which is not connected here"),
     (409, {"detail": {"reason": "holds_another_tier", "buy_more": None}},
-     "already holds a seat of another tier"),
+     "An admin does it in Settings, on the Seat assignments tab of Organisation"),
 ], ids=["not-admin", "locked", "no-member", "core", "no-console", "other-tier"])
 async def test_a_console_refusal_after_the_card_is_plain_words(sgw, card, status, body,
                                                               words) -> None:

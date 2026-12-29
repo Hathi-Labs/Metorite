@@ -9,13 +9,17 @@ import { apiAtomize } from "../lib/api";
 import { snoozeOptions, detectDateHint, matchWhere, browserTimeZone } from "../lib/utils";
 import { CAPTURE_TRIGGERS } from "../lib/mockData";
 import { AttachmentComposer } from "./AttachmentComposer";
+import { CaptureLine } from "./CaptureLine";
+import { CaptureRows, type RowsNow } from "./CaptureRows";
+import { useCaptureLine } from "../lib/useCaptureLine";
 import type { TaskAttachment } from "../lib/types";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { captureDestinations, destinations, useCompanyTree } from "../lib/companyTree";
 import { parseProjectToken } from "../lib/quickAdd";
-import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
+import { dueDayOf, dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import { PAST_FIELD_WORDS, gridZone, instantIso } from "@/lib/reminderClock";
 import { createReminder, createdWords } from "@/lib/reminderWrite";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // Ubiquitous capture (C2) + Mind Sweep (C3/C4). A global palette openable from
 // any Tasks view via a hotkey (C) or a button. Single mode = rapid-fire
@@ -95,7 +99,22 @@ function QuickCapturePanel() {
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // PF-3 — the shared line under the box. A reminder makes no task, so it has none.
+  const goes = useCaptureLine({ text: mode === "single" ? value : "", setText: setValue });
+  const reminding = Boolean(dateIso) && dateKind === "remind";
+  /** PF-3b — the lines of a paste, one row for each. */
+  const [pasted, setPasted] = useState<string[] | null>(null);
+  const rowsNow = useRef<RowsNow>({ lines: [], busy: false });
+
   const switchMode = (m: "single" | "sweep") => {
+    goes.dropPaste();
+    // The rows of a paste are saved right now. A switch would show them again.
+    if (rowsNow.current.busy) return;
+    if (pasted && m === "sweep") {
+      // The lines that are not in yet go along, as the member left them.
+      setValue(rowsNow.current.lines.join("\n"));
+      setPasted(null);
+    }
     setMode(m);
     setPhase("write");
     setSplitFromSingle(false);
@@ -157,6 +176,19 @@ function QuickCapturePanel() {
       void setReminderFrom(t);
       return;
     }
+    if (goes.on) {
+      // A due date that was set before the line showed still counts.
+      void goes.file({
+        attachments: pendingAtts.length ? pendingAtts : undefined,
+        day: dateIso ? dueDayOf(dateIso) : undefined,
+      });
+      setValue("");
+      setPendingAtts([]);
+      setDateIso("");
+      setAdded((a) => a + 1);
+      inputRef.current?.focus();
+      return;
+    }
     // A captured "due" date rides along (due_at + hard date). No date → pure
     // capture, unchanged.
     const dates = dateIso ? { dueAt: dateIso, isHardDate: true } : undefined;
@@ -204,12 +236,14 @@ function QuickCapturePanel() {
   };
 
   const submitSingle = () => {
+    goes.dropPaste();
     const t = value.trim();
     if (!t || verifying || remindSaving) return;
     // Multi-task detection only when it's worth it: live backend, no per-item
     // date/attachment already chosen (those signal a single item), and the text
     // reads like several actions. Everything else files instantly.
-    if (backend === "live" && !pendingAtts.length && !dateIso && looksMultiTask(t)) {
+    // A line that already has its project is one task, and Enter files it (PF-3).
+    if (backend === "live" && !pendingAtts.length && !dateIso && !(goes.on && goes.line.project) && looksMultiTask(t)) {
       void verifyAndMaybeSplit(t);
       return;
     }
@@ -294,13 +328,14 @@ function QuickCapturePanel() {
               Quick
             </ModeTab>
             <ModeTab active={mode === "sweep"} onClick={() => switchMode("sweep")} icon={themedIcon("Wind")}>
-              Mind sweep
+              {TASK_WORDS.addMany}
             </ModeTab>
           </div>
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            Capture only — clarify later
+          {/* Under `sm` the two tabs fill the row, so the line stays off. */}
+          <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">
+            {TASK_WORDS.captureLine}
           </span>
-          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="rounded-md">
+          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="ml-auto sm:ml-0 rounded-md">
             <AppIcon name="X" className="h-4 w-4" />
           </Button>
         </div>
@@ -321,21 +356,30 @@ function QuickCapturePanel() {
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
                 onKeyDown={(e) => {
+                  if (!reminding && goes.onTab(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     submitSingle();
                   }
                 }}
+                onPaste={(e) => {
+                  if (reminding) return;
+                  goes.onPaste(e, (lines) => {
+                    setPasted(lines);
+                    setValue("");
+                  });
+                }}
+                readOnly={pasted !== null}
                 autoFocus
-                placeholder="Capture to my task inbox… (# for a project)"
-                aria-label="Capture to my task inbox"
+                placeholder="What's on your mind? (# for a project)"
+                aria-label={`Capture to ${VIEW_TITLES.inbox}`}
                 className="flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
               />
               <button
                 type="button"
                 onClick={submitSingle}
                 disabled={!value.trim() || verifying}
-                aria-label="Add to my task inbox"
+                aria-label={`Add to ${VIEW_TITLES.inbox}`}
                 className={[
                   "tech-transition inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium",
                   value.trim() && !verifying
@@ -355,14 +399,39 @@ function QuickCapturePanel() {
               </button>
             </div>
             {(() => {
-              // S6g — say where a `#` token files it, before Enter.
-              const hit = parseProjectToken(value, targets).match;
-              return hit ? (
-                <p className="mt-1.5 flex items-center gap-1 px-1 text-[11px] text-primary">
-                  <AppIcon name={hit.kind === "area" ? "Lock" : "FolderKanban"} className="h-3 w-3" />
-                  Goes to {hit.name}
+              // S6g — say where the line goes, before Enter: the project of a
+              // `#` token, else To sort. A reminder makes no task, so it gets
+              // no line here. Its own chip says "Remind".
+              if (pasted) {
+                return (
+                  <CaptureRows
+                    lines={pasted}
+                    nowRef={rowsNow}
+                    layer="top"
+                    className="mt-2"
+                    onFiled={(n) => setAdded((a) => a + n)}
+                    onClose={() => {
+                      setPasted(null);
+                      requestAnimationFrame(() => inputRef.current?.focus());
+                    }}
+                  />
+                );
+              }
+              if (reminding) return null;
+              if (goes.on) {
+                return goes.show ? (
+                  <CaptureLine control={goes} layer="top" onDone={() => inputRef.current?.focus()} className="mt-1.5" />
+                ) : null;
+              }
+              // A token with no title is a plain capture (`captureLine`).
+              const parsed = parseProjectToken(value.trim(), targets);
+              const hit = parsed.title ? parsed.match : null;
+              return (
+                <p className={`mt-1.5 flex items-center gap-1 px-1 text-[11px] ${hit ? "text-primary" : "text-muted-foreground"}`}>
+                  <AppIcon name={hit ? (hit.kind === "area" ? "Lock" : "FolderKanban") : "Inbox"} className="h-3 w-3" />
+                  Goes to {hit ? hit.name : VIEW_TITLES.inbox}
                 </p>
-              ) : null;
+              );
             })()}
             <AttachmentComposer attachments={pendingAtts} onChange={setPendingAtts} compact />
             <CaptureWhen
@@ -370,6 +439,7 @@ function QuickCapturePanel() {
               kind={dateKind}
               hint={detectDateHint(value)}
               error={remindError}
+              remindOnly={goes.on}
               onChange={(iso, k) => { setDateIso(iso); setDateKind(k); }}
               onClear={() => setDateIso("")}
             />
@@ -399,7 +469,7 @@ function QuickCapturePanel() {
             />
             <div className="mt-2.5">
               <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Trigger list
+                {TASK_WORDS.memoryIdeas}
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {CAPTURE_TRIGGERS.map((t) => (
@@ -529,7 +599,7 @@ function QuickCapturePanel() {
                   <button
                     type="button"
                     onClick={() => { doCaptureSingle(value.trim()); close(); }}
-                    title="File the original text as a single inbox item instead"
+                    title="Keep the text as one item"
                     className="tech-transition inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
                   >
                     Keep as one
@@ -548,7 +618,7 @@ function QuickCapturePanel() {
                 ].join(" ")}
               >
                 <AppIcon name="ListPlus" className="h-4 w-4" />
-                Add {reviewCount} to my task inbox
+                Add {reviewCount} to {VIEW_TITLES.inbox}
               </button>
             </div>
           </div>
@@ -602,6 +672,7 @@ function CaptureWhen({
   kind,
   hint,
   error,
+  remindOnly = false,
   onChange,
   onClear,
 }: {
@@ -610,6 +681,8 @@ function CaptureWhen({
   hint: string | null;
   /** The words of a refused reminder, under the controls. */
   error: string;
+  /** PF-3 — the capture line holds the due date, so this offers the reminder only. */
+  remindOnly?: boolean;
   onChange: (iso: string, kind: "remind" | "due") => void;
   onClear: () => void;
 }) {
@@ -646,9 +719,9 @@ function CaptureWhen({
           onClick={() => setOpen(true)}
           className="tech-transition inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-foreground"
         >
-          <AppIcon name="Bell" className="h-3 w-3" /> Remind me at a time / due date
+          <AppIcon name="Bell" className="h-3 w-3" /> {remindOnly ? "Remind me at a time" : "Remind me at a time / due date"}
         </button>
-        {hint && (
+        {hint && !remindOnly && (
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -665,7 +738,7 @@ function CaptureWhen({
   return (
     <div className="mt-2 flex flex-col gap-2 rounded-lg border border-border bg-background/50 p-2.5">
       <div className="flex items-center gap-1.5">
-        {(["remind", "due"] as const).map((k) => (
+        {(remindOnly ? (["remind"] as const) : (["remind", "due"] as const)).map((k) => (
           <button
             key={k}
             type="button"

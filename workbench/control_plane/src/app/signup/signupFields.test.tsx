@@ -50,6 +50,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The team size field: it starts at five (SGN-6), with the form's cap of ten (D123.3). */
+const TEAM_SIZE_FIELD = /<input\b[^>]*type="number"[^>]*min="1"[^>]*max="10"[^>]*value="5"/;
+
 describe("the default brand: the form of before, whatever the flag (task 6341)", () => {
   it("asks what it asked on main, and never the one field", () => {
     for (const flag of [undefined, "1"]) {
@@ -63,6 +66,7 @@ describe("the default brand: the form of before, whatever the flag (task 6341)",
       ]);
       expect(html, String(flag)).toContain("Create new organization");
       expect(html, String(flag)).not.toContain("What is your company called?");
+      expect(html, String(flag)).toMatch(TEAM_SIZE_FIELD);
     }
   });
 });
@@ -82,8 +86,7 @@ describe("the Aroh form without the flag", () => {
     expect(html).toMatch(/<select\b[^>]*aria-required="true"/);
     expect(html.match(/<option\b/g)?.length).toBe(37);
     expect(html).toMatch(/<option value="" disabled="" selected="">Select a state…<\/option>/);
-    // The team size starts at one, with the form's cap of ten (D123.3).
-    expect(html).toMatch(/<input\b[^>]*type="number"[^>]*min="1"[^>]*max="10"[^>]*value="1"/);
+    expect(html).toMatch(TEAM_SIZE_FIELD);
   });
 
   it("does the same for a flag value that is not exactly 1", () => {
@@ -147,5 +150,21 @@ describe("the signed-out step of the Aroh form is never empty (task 6341)", () =
     const src = readFileSync(new URL("./SignUpForm.tsx", import.meta.url), "utf-8");
     const aroh = src.split("// ══ The Aroh form (task 6341)")[1] ?? "";
     expect(aroh).toMatch(/needsSignIn \? \(\s*<ArohSignedOutStep\b/);
+  });
+});
+
+describe("a screen reader reads each field right, in both brands (QA-1, task 679)", () => {
+  it("each label names one field, and no field or hint is inside a label", () => {
+    for (const brand of ["", "aroh"] as const) {
+      const html = form(undefined, brand);
+      const names = [...html.matchAll(/<label\b[^>]*for="([^"]+)"[^>]*>([\s\S]*?)<\/label>/g)];
+      expect(names.length, brand).toBe(labels(html).length);
+      for (const [, id, inner] of names) {
+        expect(html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${id}"`, "g")), id).toHaveLength(1);
+        expect(inner).not.toMatch(/<(input|select|div|p)\b|text-destructive/);
+      }
+      // Each hint that a field points at is in the page.
+      for (const [, id] of html.matchAll(/aria-describedby="([^"]+)"/g)) expect(html).toContain(`id="${id}"`);
+    }
   });
 });

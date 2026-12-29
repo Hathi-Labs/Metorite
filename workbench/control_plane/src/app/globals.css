@@ -683,10 +683,6 @@ html[data-look="glass"][data-brand="aroh"] {
   --glass-shadow: var(--aroh-shadow-raised);
   --glass-float-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-raised);
 
-  /* ── The icon tile (decision 20): a neutral tile, never a green tint. In
-     dark mode it is the raised surface. The glyph is the accent. */
-  --aroh-tile: var(--aroh-elevated);
-  --aroh-tile-ink: var(--primary-text);
   /* ── The active row (decision 21): its text and icon, and its weight. A
      state never shows by colour alone, so the row is also heavier. */
   --aroh-active-ink: var(--primary-text);
@@ -745,10 +741,7 @@ html[data-look="glass"][data-brand="aroh"].light {
   --segment: #ffffff;
   /* 3.5 : 1 on white. */
   --aroh-control-edge: #7e8c83;
-  /* The neutral tile is the sidebar grey. Its glyph is the fill green, at
-     4.8 : 1. The active row is a step darker, at 8.1 : 1 on white. */
-  --aroh-tile: #f0f4f1;
-  --aroh-tile-ink: var(--primary-text-on-light, #087a50);
+  /* The active row is a step darker than the accent, at 8.1 : 1 on white. */
   --aroh-active-ink: var(--primary-text-on-light, #065c3c);
 
   /* A slightly tinted sidebar, with a clear divider. */
@@ -799,19 +792,6 @@ html[data-look="glass"][data-brand="aroh"].light {
   /* The soft glow of a Home card. Put it on a card: it adds a picture only. */
   html[data-brand="aroh"] .aroh-card-glow {
     background-image: var(--aroh-card-glow);
-  }
-  /* The icon tile: an accent glyph on a neutral tile. The tile is close to
-     the card under it (and equal to a raised card in dark mode), so a 1 px
-     inner line of the line colour gives it its edge. The line is inside, so
-     the tile keeps its size. */
-  html[data-brand="aroh"] .aroh-icon-tile {
-    display: grid;
-    place-items: center;
-    flex: none;
-    border-radius: var(--aroh-radius-control);
-    background-color: var(--aroh-tile);
-    box-shadow: inset 0 0 0 1px var(--border);
-    color: var(--aroh-tile-ink);
   }
   /* The Home banner: the surface on the left, where the text sits, and the
      waves on the right. The waves are a pseudo-element under the content.
@@ -4253,12 +4233,15 @@ html[data-refresh] {
   --rf-ink: var(--foreground);
   --rf-ink-2: var(--foreground);
   --rf-ink-3: color-mix(in oklab, var(--foreground) 74%, var(--card));
-  --rf-leaf: var(--success);
   --rf-amber: var(--primary);
   --rf-sidebar: var(--sidebar-background);
 }
-div[data-design-refresh]:not(.rf-frame) .text-muted-foreground,
-aside[data-design-refresh] .text-muted-foreground {
+/* A control that is ON holds `text-muted-foreground` AND its active tone, such
+   as the open view tab or a done tick. The tone wins there, as it does with
+   the refresh off (task 7015). A `glass:text-*` colour and the ink of a
+   pointer over a control win too. `:where` adds no specificity. */
+div[data-design-refresh]:not(.rf-frame) .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning, [class*="glass:text-"], [class*="hover:text-"]:hover)),
+aside[data-design-refresh] .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning, [class*="glass:text-"], [class*="hover:text-"]:hover)) {
   color: var(--rf-ink-3);
 }
 
@@ -4473,6 +4456,9 @@ html[data-refresh] [data-drawer-row="active"] {
   background: var(--rf-card);
   box-shadow: var(--rf-card-shadow);
 }
+/* The icon of a tile is neutral, as Metorite draws the icon of a card title
+   (Ishaan, 2026-12-28, task 7015). It never takes the accent. Fence:
+   `lib/iconPack.test.ts`. */
 .rf-tile-icon {
   grid-area: icon;
   display: grid;
@@ -4480,13 +4466,8 @@ html[data-refresh] [data-drawer-row="active"] {
   width: 2.5rem;
   height: 2.5rem;
   border-radius: calc(var(--radius) * 1.25);
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
-  color: var(--primary);
-}
-/* "Today" is the warm card: its icon sits on an amber tint. */
-.rf-tile-card[data-tile="today"] .rf-tile-icon {
-  background: color-mix(in srgb, var(--rf-amber) 24%, transparent);
-  color: var(--rf-ink);
+  background: var(--secondary);
+  color: var(--muted-foreground);
 }
 .rf-tile-label {
   grid-area: label;
@@ -4588,11 +4569,6 @@ div[data-design-refresh] #my-day-capture-hint {
   gap: 0.875rem;
   padding: 1rem 1.25rem;
 }
-/* The app icon of a row is one calm tone, not one colour for each app. */
-.rf-home [data-feed-icon] {
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
-  color: var(--primary);
-}
 .rf-home [data-feed-group] + [data-feed-group] {
   margin-top: 0.5rem;
 }
@@ -4619,7 +4595,7 @@ div[data-design-refresh] #my-day-capture-hint {
   scroll-margin-top: 1rem;
 }
 
-/* An empty card: an icon in a soft circle, and one short line. */
+/* An empty card: a neutral icon in a soft circle, and one short line. */
 .rf-empty {
   display: flex;
   flex-direction: column;
@@ -4634,8 +4610,8 @@ div[data-design-refresh] #my-day-capture-hint {
   width: 3rem;
   height: 3rem;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--rf-leaf) 16%, transparent);
-  color: color-mix(in srgb, var(--rf-leaf) 55%, var(--rf-ink));
+  background: var(--secondary);
+  color: var(--muted-foreground);
 }
 
 /* The sidebar: a calm sage tone, bold 16 px labels in the ink, rows about
@@ -4662,11 +4638,6 @@ aside[data-design-refresh][data-collapsed="false"] nav .text-\[13px\] {
 aside[data-design-refresh] nav a {
   color: var(--sidebar-foreground);
 }
-aside[data-design-refresh] nav a svg {
-  flex: none;
-  width: 1.25rem;
-  height: 1.25rem;
-}
 /* The active row takes the accent, so a member's or an org's accent still
    recolours it. Under Aroh the default accent is Evergreen. The surface is
    `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
@@ -4690,7 +4661,7 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
    The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
    (0,4,1) beat the shorter form and painted the second ink on the fill (task
    5639). Fence: `refreshTextFloor.test.ts`. */
-html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-foreground\/80 {
   color: var(--primary-foreground);
 }
 /* A count pill on the active row is the row's pair, turned around: the ink is
@@ -4933,7 +4904,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-x
 
 /* Task 5618: the date heads of the chat list (11 px at compact density) and
    the "Files" head of the file pane (11.96 px). */
-html[data-refresh] [data-design-refresh="artifacts"] h3.text-\[11px\] {
+html[data-refresh] [data-design-refresh="artifacts"] h2.text-\[11px\] {
   font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane="files"] aside .text-xs.font-semibold {
@@ -5265,7 +5236,8 @@ html[data-refresh] [data-chat-sessions] [data-chat-session] .text-\[10px\] {
 }
 /* The faded meta (relative time, message count) is ink-3 at full strength,
    so it passes AA on the accent tint of the active row too. */
-html[data-refresh] [data-chat-sessions] [data-chat-session] .text-muted-foreground\/70 {
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-muted-foreground,
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-foreground\/80 {
   color: var(--rf-ink-3);
 }
 html[data-refresh] [data-chat-sessions] [data-chat-session="active"] {

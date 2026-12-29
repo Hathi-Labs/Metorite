@@ -486,16 +486,14 @@ def route(monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace:
         r.events.append("head")
         return r.head
 
-    @asynccontextmanager
-    async def provider_session(*_a: Any, **_kw: Any) -> Any:
+    async def load(*_a: Any, **_kw: Any) -> Any:
         r.events.append("provider session")
         raise AssertionError("the test stops at the provider")
-        yield  # pragma: no cover
 
     monkeypatch.setattr(send, "_tenant_session", session)
     monkeypatch.setattr(send, "_reply_target", target)
     monkeypatch.setattr(send, "thread_head", head)
-    monkeypatch.setattr(send, "provider_session", provider_session)
+    monkeypatch.setattr(send, "_provider_for_account", load)
     return r
 
 
@@ -616,6 +614,7 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text  # noqa: E402
 
+from tests.unit._attachment_provider import put_sender  # noqa: E402
 from tests.unit._tenant_ladder import tenant_engine_scope  # noqa: E402
 from tests.unit.test_email_card_precondition import _Routed, _Session  # noqa: E402
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _purge  # noqa: E402
@@ -692,17 +691,12 @@ def box(promoted, app_engine, monkeypatch):  # noqa: F811 - fixtures
              when=now - timedelta(hours=1), tag="second-box")
     sends: list[dict[str, Any]] = []
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_kw: Any) -> Any:
-        yield types.SimpleNamespace(provider=_FakeProvider(sends), owner_email=owner,
-                                    account_id=aid, authed=True)
-
     async def _nothing(*_a: Any, **_kw: Any) -> None:
         return None
 
     from gateway.routes.email import automation
 
-    monkeypatch.setattr(send, "provider_session", _provider_session)
+    put_sender(monkeypatch, send, _FakeProvider(sends))
     # The learn and cleanup jobs after a reply are not under test.
     for name in ("_cleanup_thread_drafts", "_learn_from_sent", "_mark_thread_replied"):
         monkeypatch.setattr(automation, name, _nothing)

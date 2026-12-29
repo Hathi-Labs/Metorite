@@ -56,8 +56,11 @@ function field(body: unknown, key: string): unknown {
   return body && typeof body === "object" ? (body as Record<string, unknown>)[key] : undefined;
 }
 
-/** The words of a refusal body: `error`, then `detail`, then the raw text. */
-function reasonOf(body: unknown): string {
+/**
+ * The words of a refusal body: `error`, then `detail`, then the raw text.
+ * `nameOf` gives the name of a full plan in the words of the caller.
+ */
+function reasonOf(body: unknown, nameOf?: (slug: string, name: string) => string): string {
   const error = field(body, "error");
   if (typeof error === "string" && error) return error;
   const detail = field(body, "detail");
@@ -70,16 +73,28 @@ function reasonOf(body: unknown): string {
       const more = field(detail, "buy_more");
       const purchased = field(more, "purchased");
       const assigned = field(more, "assigned");
-      const name = field(more, "plan_name");
+      const slug = field(more, "plan_slug");
+      const sent = field(more, "plan_name");
+      const name =
+        nameOf && typeof slug === "string" ? nameOf(slug, typeof sent === "string" ? sent : slug) : sent;
       const every = typeof name === "string" && name ? `every ${name} seat` : "every seat";
       return typeof purchased === "number" && typeof assigned === "number"
         ? `${every} is in use (${assigned} of ${purchased}). Raise the seat count first.`
         : `${every} is in use. Raise the seat count first.`;
     }
+    if (reason === "holds_another_tier") return "this person already holds a seat of another tier";
     if (typeof reason === "string" && reason) return reason;
   }
   if (typeof body === "string" && body.trim()) return body.trim();
   return "no reason was given";
+}
+
+/** The reason in the raw text of a refusal. `seatTiers.ts` puts it in a sentence. */
+export function refusalReason(
+  text: string,
+  nameOf?: (slug: string, name: string) => string,
+): string {
+  return reasonOf(parse(text), nameOf);
 }
 
 /**
@@ -99,7 +114,7 @@ export function seatAnswer(email: string, status: number, text: string): SeatAns
       const registryError = field(field(body, "registry"), "error");
       const roster =
         typeof registryError === "string" && registryError
-          ? ` The Console roster was not updated (${registryError}). Press Assign seat again to retry it.`
+          ? ` The Console roster was not updated (${registryError}). Add the person again to retry it.`
           : "";
       return {
         ok: true,
@@ -122,7 +137,7 @@ export function seatAnswer(email: string, status: number, text: string): SeatAns
  * The Core seat IS membership (D19.3), and an Aroh box has sign-in resolve
  * off. So a Core seat with no membership lets nobody in. On Metorite the act
  * stays a seat only: a member there joins by an invite of the company's own
- * admin (`Actions.tsx`, `MembersPanel`).
+ * admin.
  */
 export function seatAddsMember(brandKey: string, planSlug: string): boolean {
   return brandKey === "aroh" && planSlug === CORE_PLAN;

@@ -120,6 +120,7 @@ from typing import Any
 
 from acb_auth import UserContext
 from acb_common import get_logger, get_settings
+from acb_common.db import statement_ms
 from acb_common.edge_vocabulary import (
     APP_KINDS,
     EXTRACTED_CONFIDENCE,
@@ -1304,8 +1305,8 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
                    if studio else "")
             async with db.begin_nested():
                 if studio:
-                    ms = max(1, int(left * 1000 / _FORM_STATEMENTS))
-                    await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
+                    ms = statement_ms(left / _FORM_STATEMENTS)
+                    await db.execute(text(_TIMEOUT_SQL), {"ms": ms})
                 updated = deleted = 0
                 extra = await _calling_params(db, org) if form.calling else None
                 if form.identifier:
@@ -2155,7 +2156,7 @@ async def _arm(db: Any, deadline: float | None) -> bool:
     left = deadline - time.monotonic()
     if left <= 0:
         return False
-    await db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+    await db.execute(text(_TIMEOUT_SQL), {"ms": statement_ms(left)})
     return True
 
 

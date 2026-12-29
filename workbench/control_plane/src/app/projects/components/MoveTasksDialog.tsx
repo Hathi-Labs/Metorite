@@ -95,6 +95,8 @@ interface Props {
     initialAssignees: string[];
     /** The task's due date, to sharpen the picker's availability warning. */
     due?: string | null;
+    /** False for a capture line (PF-3), which already names the person. */
+    showAssignees?: boolean;
     /**
      * The definitions a 422 named (`ProjectsApiError.detail.fields`). Drawn
      * as inputs beside the ones the preview asked for, so the member answers
@@ -231,6 +233,7 @@ export function MoveTasksDialog({
             roots={roots}
             initialAssignees={promote.initialAssignees}
             due={promote.due ?? null}
+            showAssignees={promote.showAssignees ?? true}
             refusedFields={promote.refusedFields}
             busy={busy}
             onChange={setAnswers}

@@ -231,6 +231,103 @@ export function trailingQuoteStart(text: string, fromBlockQuotes = false): numbe
   return start < 0 ? text.length : lines.slice(0, start).reduce((n, l) => n + l.length + 1, 0);
 }
 
+/** A line of a mail header in any language: `Von: Ravi`. */
+const HEADER_LINE = /^\s*\*?\p{L}[^:\uff1a\n]{0,30}(?::(?:\*?\s|\*?$)|\uff1a)/u;
+/** The first header line that a mail client puts above a quote, by its word
+ *  for "From". */
+const FROM_WORD = /^\s*\*?(?:from|von|de|da|van|från|fra|od|lähettäjä|feladó|kimden|gönderen|от|发件人|寄件者|差出人|보낸 사람)\s*[:\uff1a]/iu;
+const HEADER_LINES = 4;
+
+/** Where the new text of `text` ends: the trailing quote, or a mail header of
+ *  four lines in a row, in any language. The copy of `_new_text_end` in the
+ *  gateway (`signature.py`). */
+export function newTextEnd(text: string): number {
+  const end = trailingQuoteStart(text, true);
+  let at = 0;
+  let start = 0;
+  let run = 0;
+  for (const line of text.slice(0, end).split("\n")) {
+    if (line.trim()) {
+      if ((run ? HEADER_LINE : FROM_WORD).test(line)) {
+        if (!run) start = at;
+        run += 1;
+        if (run === HEADER_LINES) return start;
+      } else run = 0;
+    }
+    at += line.length + 1;
+  }
+  return end;
+}
+
+// ── The quote rule of an earlier signature (WS-17 SG-3d) ────────────────────
+// The copy of `_earlier_end` and `_can_hold_a_quote` in `signature.py`. The
+// rows n1 and up of `signatureCases.json` run both.
+
+/** The zero of each script whose digits count: `_ZEROS` of `signature.py`. */
+const ZEROS = "0\u0660\u06f0\u0966\u09e6\u0a66\u0ae6\u0b66\u0be6\u0c66\u0ce6\u0d66\u0e50\u0ed0\u0f20" +
+  "\u1040\u17e0\uff10";
+const DIGITS = new Map([...ZEROS].flatMap((zero) =>
+  Array.from({ length: 10 }, (_, n) => [String.fromCharCode(zero.charCodeAt(0) + n), String(n)] as const)));
+/** The lines of `text` with each digit as `0` to `9`, and with no mark of
+ *  direction or of no width. */
+const plainLines = (text: string) => text
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+  .replace(/[\u0660-\u17e9\uff10-\uff19]/g, (c) => DIGITS.get(c) ?? c)
+  .split("\n");
+
+/** A colon that can end a label: not the one of `10:30` or `https://`. */
+const LABEL_COLON = /(?:^|[^0-9])[:\uff1a](?!\/\/)|[:\uff1a](?![/0-9])/;
+const ENDS_WITH_COLON = /[:\uff1a][\s*]*$/;
+const DIGIT_OR_AT = /[0-9@]/;
+const MAIL_ADDRESS = /[^\s@]@[^\s@]/;
+/** A group of digits: `12/1 10:30` holds four. */
+const DIGIT_GROUP = /[0-9]+/g;
+/** `-----Mensaje original-----`, or a line of dashes. `--` alone is the mark
+ *  above a signature. `*` counts only at both ends. `* * *` is one too. */
+const isDivider = (line: string) => {
+  const t = line.replace(/\s+/g, "");
+  return t.length > 2 && /^(?:[-_=\u2013\u2014]{4}|\*{4})$/.test(t.slice(0, 2) + t.slice(-2));
+};
+
+/** The first line of an attribution that ends at line `i`, or -1. It ends with
+ *  a colon and holds a digit or an `@`. A mail client can wrap it, so these can
+ *  stand in one of the two lines above. A blank line ends the search. */
+function attribution(lines: string[], i: number): number {
+  if (!ENDS_WITH_COLON.test(lines[i])) return -1;
+  let first = -1;
+  for (let at = i; at >= 0 && at > i - 3 && lines[at].trim(); at--) {
+    if (DIGIT_OR_AT.test(lines[at])) first = at;
+  }
+  return first;
+}
+
+/** True when `above` holds a sign of a quote header: two lines in a row with a
+ *  label, three numbers in three lines in a row (both with blank lines aside),
+ *  an attribution, a divider, or a mail address. */
+export function canHoldAQuote(above: string): boolean {
+  let labels = 0;
+  let numbers: number[] = [];
+  return plainLines(above).some((line, i, lines) => {
+    if (!line.trim()) return false;
+    labels = LABEL_COLON.test(line) ? labels + 1 : 0;
+    numbers = [...numbers.slice(-2), line.match(DIGIT_GROUP)?.length ?? 0];
+    return labels === 2 || numbers.reduce((n, m) => n + m, 0) >= 3 || isDivider(line) ||
+      attribution(lines, i) >= 0 || MAIL_ADDRESS.test(line);
+  });
+}
+
+/** `newTextEnd` for an earlier signature. An attribution that
+ *  `attribution` knows, directly above the last `>` block, is a part of that quote. */
+export function earlierEnd(text: string): number {
+  const end = newTextEnd(text);
+  if (text[end] !== ">") return end;
+  const lines = plainLines(text.slice(0, end));
+  let i = lines.length - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  const start = i < 0 ? -1 : attribution(lines, i);
+  return start < 0 ? end : text.split("\n").slice(0, start).reduce((n, l) => n + l.length + 1, 0);
+}
+
 /** `splitQuotedText`, cut where the trailing quote starts. So the words that
  *  the member wrote under a `>` line stay in `main`. */
 export function splitTrailingQuote(text: string): { main: string; quoted: string | null } {

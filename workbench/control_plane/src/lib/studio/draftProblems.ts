@@ -10,6 +10,7 @@
  */
 import { FIELD_TYPE_LIST } from "./blocks";
 import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
+import { MAX_SEARCH_FIELDS } from "./manifest";
 import { packageLevels } from "./packageLevels";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
@@ -133,6 +134,8 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   }));
   checkAccess(manifest, objects, err);
   checkSensitivity(objects, err);
+  checkExports(manifest, objects, err);
+  checkSearch(manifest, objects, err);
   checkRestrictedReads(manifest, objects, err);
   checkNotes(objects, list(manifest.actions), err);
 
@@ -502,6 +505,85 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
       const bad = keys.find((r) => !known.has(r));
       if (bad !== undefined) err(at, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
       else if (new Set(keys).size !== keys.length) err(at, "The reveal of a grant names each field once.");
+    });
+  });
+}
+
+/**
+ * BRAIN-9a and SHARE-2a. No export gives a field with a level, the twin of
+ * `studio_sensitivity.export_problems`. A computed field takes the level of its inputs (`packageLevels`). The
+ * server also checks the stored levels, which a draft can leave out.
+ * BRAIN-9c: `copy` is true or absent, the twin of the validator of `ExportDef`.
+ */
+function checkExports(
+  manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void,
+): void {
+  const levels = packageLevels(objects);
+  list(manifest.exports).forEach((e, i) => {
+    if (Object.hasOwn(e, "copy") && e.copy !== true) err(`$.exports[${i}].copy`, "The copy key of an export takes the value true only. For no copy, leave the key out.");
+    (Array.isArray(e.fields) ? e.fields : []).forEach((raw, j) => {
+      const level = levels[text(e.object)]?.[text(raw)];
+      if (level !== "personal" && level !== "restricted") return;
+      err(`$.exports[${i}].fields[${j}]`, `The ${text(raw)} field of ${text(e.object)} is ${level}, so no export gives it. Remove it from exports.`);
+    });
+  });
+}
+
+/** BRAIN-10a. The field types that hold a text to embed, the twin of `SEARCH_FIELD_TYPES`. */
+const SEARCH_FIELD_TYPES = ["text", "longText", "richText"];
+const SEARCH_KEY_RE = /^[a-z][a-z0-9_]{0,47}$/;
+
+/**
+ * BRAIN-10a. The opt-in of an object to the search by meaning, the twin of `SearchDef`, `_check_search` and
+ * `studio_sensitivity.search_problems`. The server also checks the stored levels, which a draft can leave out,
+ * and the flag of the organization. The cases of both twins are in `tests/fixtures/studio_search_meaning_cases.json`.
+ */
+function checkSearch(manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  const shell = isObject(manifest.shell) ? manifest.shell : {};
+  const listed: unknown[] = Array.isArray(shell.search) ? shell.search : [];
+  const levels = packageLevels(objects);
+  // The server reads the rules below only when the shape of the whole manifest is right. A level that it does
+  // not know is a wrong shape too, and `checkSensitivity` names it.
+  let shape = objects.every((o) => list(o.fields).every((f) => f.sensitivity == null || SENSITIVITIES.includes(f.sensitivity as string)));
+  objects.forEach((o, i) => {
+    if (o.search == null) return;
+    const at = `$.objects[${i}].search`;
+    const no = (path: string, message: string) => {
+      shape = false;
+      err(path, message);
+    };
+    if (!isObject(o.search)) return no(at, "The search of an object holds fields and semantic.");
+    for (const key of Object.keys(o.search)) {
+      if (key !== "fields" && key !== "semantic") no(`${at}.${key}`, `The search of an object takes no ${key}. Remove it.`);
+    }
+    if (o.search.semantic !== true) no(`${at}.semantic`, "The semantic key takes the value true only. For no search by meaning, remove search.");
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
+    if (keys.length < 1 || keys.length > MAX_SEARCH_FIELDS) return no(`${at}.fields`, `The search of ${text(o.name)} names 1 to ${MAX_SEARCH_FIELDS} fields.`);
+    keys.forEach((key, j) => {
+      if (typeof key !== "string" || !SEARCH_KEY_RE.test(key)) no(`${at}.fields[${j}]`, "A field of search is the key of a field, such as notes.");
+    });
+  });
+  if (!shape) return;
+  objects.forEach((o, i) => {
+    if (!isObject(o.search)) return;
+    const at = `$.objects[${i}].search`;
+    const name = text(o.name);
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
+    if (!listed.includes(name)) err(at, `The ${name} object is not in shell.search. Add it there, or remove search.`);
+    const fields = list(o.fields);
+    keys.forEach((raw, j) => {
+      const fat = `${at}.fields[${j}]`;
+      const key = text(raw);
+      const field = fields.find((f) => text(f.key) === key);
+      const level = levels[name]?.[key];
+      if (keys.indexOf(raw) !== j) err(fat, `The search names the ${key} field twice.`);
+      if (!key || !field) return err(fat, `The field ${key || "(none)"} of search is not a field of ${name}.`);
+      if (!SEARCH_FIELD_TYPES.includes(text(field.type)) || field.many === true) {
+        err(fat, `The ${key} field is not one text. Name a text, longText or richText field without many.`);
+      }
+      if (level === "personal" || level === "restricted") {
+        err(fat, `The ${key} field of ${name} is ${level}, so no search by meaning reads it. Remove it from search.`);
+      }
     });
   });
 }

@@ -90,6 +90,7 @@ from email_ingestion.providers.app_credentials import MICROSOFT_OAUTH_BASE, OAut
 from email_ingestion.providers.base import RefreshingBearer, _refresh_refused
 from email_ingestion.providers.gmail import GmailProvider
 from email_ingestion.providers.outlook import GRAPH_API_BASE, OutlookProvider
+from gateway.routes.email import core as core_mod
 from gateway.routes.email.automation import actions as actions_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.transport import messages as messages_mod
@@ -279,6 +280,67 @@ async def test_a_401_refreshes_once_and_sends_again_with_the_new_token(kind, wir
     assert p.credentials_dirty() is True
     assert p.export_credentials()["refresh_token"] == "r-2"
     assert p.export_credentials()["access_token"] == "at-2"
+
+
+@KINDS
+async def test_a_refresh_in_a_call_that_then_fails_is_stored(kind, wire, monkeypatch):
+    """EM-T4a-4 slice 2. ``signed_in_provider`` opens one session after the
+    call, and it stores the refreshed token when the call fails too."""
+    path = f"{kind.prefix}/x"
+    service = wire(_service(kind, {path: lambda _r: httpx.Response(500, json={})}))
+    service.expire_on = lambda r: r.url.path == path
+    stored: list[dict[str, Any]] = []
+
+    class _Db:
+        async def execute(self, _sql: Any, params: dict[str, Any]) -> None:
+            stored.append(params)
+
+    session = bind_db(_Db())
+    monkeypatch.setattr(core_mod, "_tenant_session", session)
+    p = _provider(kind)
+    with pytest.raises(httpx.HTTPStatusError):
+        async with core_mod.signed_in_provider(
+                p, SimpleNamespace(encrypt=lambda v: v), "acc-1"):
+            assert session.calls == []
+            (await (await p._get_client()).get("/x")).raise_for_status()
+
+    assert session.calls == [1]
+    [row] = stored
+    assert row["id"] == "acc-1"
+    assert json.loads(row["creds"])["refresh_token"] == "r-2"
+
+
+async def test_a_token_store_that_hangs_ends_and_changes_no_answer(monkeypatch):
+    """EM-T4a-4 slice 4a. The limit is longer than the wait for a pool
+    connection, or a busy pool drops a rotated token. Mutation: drop the
+    ``asyncio.timeout`` of ``signed_in_provider``."""
+    from acb_common import get_settings
+
+    assert get_settings().db_pool_timeout * 3 < core_mod.TOKEN_STORE_LIMIT_S
+
+    class _Db:
+        async def execute(self, _sql: Any, _params: dict[str, Any]) -> None:
+            await asyncio.sleep(60)
+
+    async def _yes() -> bool:
+        return True
+
+    p = SimpleNamespace(authenticate=_yes, credentials_dirty=lambda: True,
+                        export_credentials=lambda: {"refresh_token": "r-2"})
+    logged: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(core_mod, "_log", SimpleNamespace(
+        warning=lambda event, **kw: logged.append((event, kw))))
+    monkeypatch.setattr(core_mod, "_tenant_session", bind_db(_Db()))
+    monkeypatch.setattr(core_mod, "TOKEN_STORE_LIMIT_S", 0.05)
+
+    async def _call() -> str:
+        async with core_mod.signed_in_provider(
+                p, SimpleNamespace(encrypt=lambda v: v), "acc-1"):
+            return "sent-1"
+
+    assert await asyncio.wait_for(_call(), timeout=5) == "sent-1"
+    assert logged == [("email.creds_persist_failed",
+                       {"account_id": "acc-1", "error": "TimeoutError"})]
 
 
 @KINDS

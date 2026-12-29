@@ -108,6 +108,8 @@ def test_typed_union_fields_name_their_union_in_ts():
         "ViewDef.block": "BlockName",
         "RuntimeDef.kind": "RuntimeKind",
         "AssetRef.kind": "AssetKind",
+        "ExportDef.copy": "true",
+        "SearchDef.semantic": "true",
     }
     found = 0
     for name, defn in schema["$defs"].items():
@@ -272,3 +274,19 @@ def test_the_bulk_cap_equals_the_ts_twin():
     m = re.search(r"export const MAX_BULK_ACTIONS = (\d+);", _ts())
     assert m and int(m.group(1)) == MAX_BULK_ACTIONS
     assert _interface_types("PageDef")["bulk"] == "string[]"
+
+
+def test_the_search_opt_in_equals_the_ts_twin():
+    """BRAIN-10a. The keys, the most fields and the field types of `objects[].search`. The refusals of the
+    two twins share `tests/fixtures/studio_search_meaning_cases.json`."""
+    from acb_common.studio_manifest import MAX_SEARCH_FIELDS, SEARCH_FIELD_TYPES
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    fields = schema["$defs"]["SearchDef"]["properties"]["fields"]
+    assert (fields["minItems"], fields["maxItems"]) == (1, MAX_SEARCH_FIELDS)
+    m = re.search(r"export const MAX_SEARCH_FIELDS = (\d+);", _ts())
+    assert m and int(m.group(1)) == MAX_SEARCH_FIELDS
+    assert _interface_types("ObjectDef")["search"] == "SearchDef | null"
+    twin = (TS.parent / "draftProblems.ts").read_text(encoding="utf-8")
+    m = re.search(r"const SEARCH_FIELD_TYPES = \[(.*?)\]", twin)
+    assert m and set(re.findall(r'"(\w+)"', m.group(1))) == SEARCH_FIELD_TYPES

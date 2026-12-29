@@ -2,8 +2,8 @@
  * My Tasks · what an empty list says (continuity P3, item 5).
  *
  * The box is the shared `@/components/EmptyState`, the one Projects draws.
- * This file keeps what is My Tasks' own: the copy. "Inbox zero. Mind like
- * water." is this app's voice, and the shared box was promoted FROM it.
+ * This file keeps what is My Tasks' own: the copy. The shared
+ * box was promoted FROM this app.
  *
  * Two states, never one, the rule `app/projects/lib/emptyState.ts` states:
  * "your filters hid everything" offers the way out, and "there is nothing
@@ -11,6 +11,7 @@
  */
 
 import type { ViewKey } from "./types";
+import { VIEW_TITLES } from "./viewTitles";
 
 export interface TasksEmptyCopy {
   /** A Lucide name that the icon registry maps in every pack. */
@@ -35,11 +36,11 @@ export function tasksEmptyCopy(view: ViewKey, filtered: boolean): TasksEmptyCopy
   }
   const message =
     view === "inbox"
-      ? "Task inbox zero. Mind like water."
+      ? "All sorted."
       : view === "today"
         ? "Nothing is due today."
         : view === "waiting"
-        ? "Nothing on your Waiting-For list."
+        ? "You are not waiting on anyone."
         : view === "next"
           ? "No tasks assigned to you."
           : "Nothing here yet.";
@@ -56,18 +57,18 @@ export function inboxEmptyCopy(input: {
   if (!input.empty) {
     return {
       icon: "SearchX",
-      message: "Nothing in my task inbox matches this filter.",
+      message: `Nothing in ${VIEW_TITLES.inbox} matches this filter.`,
       tone: "muted",
       filtered: true,
     };
   }
   return {
     icon: "CheckCircle2",
-    message: "Task inbox zero. Mind like water.",
+    message: "All sorted.",
     hint:
       input.processed > 0
-        ? `You processed ${input.processed} item${input.processed === 1 ? "" : "s"} this session. 🎉`
-        : "Nothing left to process. Capture the next thing above.",
+        ? `You sorted ${input.processed} item${input.processed === 1 ? "" : "s"} this session. 🎉`
+        : "Nothing left to sort. Write down the next thing above.",
     tone: "success",
     filtered: false,
   };

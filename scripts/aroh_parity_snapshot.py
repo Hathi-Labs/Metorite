@@ -77,6 +77,10 @@ EXCLUDED: dict[str, str] = {
         "one yes for each org: the metadata key aroh-bc-connector-orgs holds the "
         "list of Aroh, and an overlay line would replace that list (task 6632)"
     ),
+    "GITHUB_APP_ORGS": (
+        "the metadata key aroh-github-app-orgs holds the list of Aroh, and an "
+        "overlay line would replace that list (task 6868)"
+    ),
     "EMAIL_INSIGHTS_ORGS": (
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"
@@ -118,6 +122,12 @@ BOX_SWITCHES: dict[str, str] = {
     "EMAIL_HELD_CARD_SEND": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
+    # The box switch of the MCP OAuth routes (IN-8c, D98). Without it, each
+    # route answers 404, and MCP_OAUTH_OWN_CLIENT_ORGS=* does nothing: an
+    # admin cannot connect Salesforce hosted MCP (docs/salesforce_connect.md).
+    # Metorite production has it on: its gateway log shows
+    # `mcp.oauth_refreshed`. Ishaan, 2026-12-26, task 6873.
+    "MCP_OAUTH_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
     # The chat switches of Metorite production (task 6410). The values are
     # those of evals/one_assistant_measure/prod_flags.json, which the nightly
@@ -176,6 +186,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_CALENDAR_EVENTS": ("on", "task 6223: one of the 13 switches metorite.com has on"),
     "NEXT_PUBLIC_CHAT_FIRST": ("on", "JS: chatFirstOn is t()&&true"),
     "NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_CONSENT_PANEL": ("off", "task 1357: new and dark, no build sets it"),
     "NEXT_PUBLIC_DESIGN_REFRESH": ("off", "JS: the name stays in process.env"),
     "NEXT_PUBLIC_EMAIL_DEMO": ("unknown", "signed-in chunk; a demo switch"),
     "NEXT_PUBLIC_GET_STARTED_CARD": ("unknown", "signed-in chunk; onboarding.md says built dark"),
@@ -203,6 +214,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_STUDIO_INSTALL_WORDS": ("unknown", "signed-in chunk; no flip record"),
     "NEXT_PUBLIC_STUDIO_ONE_IDE": ("unknown", "signed-in chunk; ai_studio.md says dark"),
     "NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_STUDIO_SHARE": ("off", "SHARE-3a-2a, task 6861: a new switch, dark until the owner approves"),
     "NEXT_PUBLIC_STUDIO_STORE": ("on", "JS: appStoreOn returns !0"),
     "NEXT_PUBLIC_TEAM_CHATS_SHARE": ("off", "task 6170: new and dark, no build sets it"),
     "NEXT_PUBLIC_TODAY_BAND": ("unknown", "signed-in chunk; no flip record"),

@@ -12,6 +12,7 @@ step of the routine from either file, or drops the pointer between them.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -210,6 +211,10 @@ def test_stop_hook_fence_runs_in_pr_check():
     runs = [s.get("run", "") for job in wf["jobs"].values() for s in job.get("steps", [])]
     assert "node .claude/hooks/stop-children.test.mjs" in runs
     assert "node .claude/hooks/stop-disposition.test.mjs" in runs
+    # Task 465: a hook whose test no job runs can break with no signal.
+    tested = set(re.findall(r"^\s*node (?:--test )?(\.claude/hooks/\S+\.test\.mjs)\s*$", "\n".join(runs), re.M))
+    present = {p.relative_to(ROOT).as_posix() for p in (ROOT / ".claude" / "hooks").glob("*.test.mjs")}
+    assert present and present == tested, sorted(present ^ tested)
 
 
 def test_next_ticket_step_1_names_get_task_context_and_the_20_comment_limit():

@@ -21,8 +21,10 @@ import {
 } from "./elevation";
 
 const SRC = join(__dirname, "..");
-const COMPONENT = readFileSync(join(SRC, "app", "Elevation.tsx"), "utf8");
-const HEADER = readFileSync(join(SRC, "app", "Header.tsx"), "utf8");
+const COMPONENT = readFileSync(join(SRC, "app", "ui", "Elevation.tsx"), "utf8");
+const ACCOUNT = readFileSync(join(SRC, "app", "ui", "Account.tsx"), "utf8");
+const SIDEBAR = readFileSync(join(SRC, "app", "ui", "Sidebar.tsx"), "utf8");
+const PAGE = readFileSync(join(SRC, "app", "ui", "Page.tsx"), "utf8");
 
 describe("the countdown", () => {
   const NOW = Date.parse("2026-08-27T12:00:00Z");
@@ -75,21 +77,27 @@ describe("the surface exists and is reachable", () => {
   it("uses all three verbs the route already shipped", () => {
     // GET to read, POST to open, DELETE to close early. A control that could
     // only OPEN would train operators to wait the clock out.
-    expect(COMPONENT).toContain('method: "POST"');
-    expect(COMPONENT).toContain('method: "DELETE"');
+    expect(COMPONENT).toContain('fetch("/api/operator/elevate")');
+    expect(COMPONENT).toContain('send("/api/operator/elevate", "POST"');
+    expect(COMPONENT).toContain('send("/api/operator/elevate", "DELETE")');
   });
 
-  it("is mounted in the top bar, not on a page nobody visits", () => {
+  it("is mounted in the menu of every page, not on a page nobody visits", () => {
     // ⚠️ A standing destructive privilege must be visible wherever you are.
     // Unmounting this is how the surface silently stops existing again.
-    expect(HEADER).toContain("<Elevation />");
-    expect(HEADER).toContain('from "./Elevation"');
+    expect(ACCOUNT).toContain("<Elevation />");
+    expect(ACCOUNT).toContain('from "./Elevation"');
+    expect(SIDEBAR).toContain("<Account />");
+    expect(PAGE).toContain("<Sidebar");
   });
 
   it("relays the Console's refusal VERBATIM", () => {
     // The Console is the authority on a refusal. Paraphrasing it here would
     // invent a second vocabulary for the same 400.
-    expect(COMPONENT).toContain("setError(await res.text())");
+    // `send` gives the sentence of the Console (`send.test.ts`). The dialog
+    // shows what `run` returns, and the close button has its own line.
+    expect(COMPONENT).toContain("if (!got.ok) return got.error;");
+    expect(COMPONENT).toContain("setError(got.status ? got.error :");
   });
 
   it("never sends an operator id — elevation is always for the caller", () => {

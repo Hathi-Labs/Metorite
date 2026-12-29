@@ -72,6 +72,14 @@ _FILES_SQL = (
     f"SELECT id::text FROM studio_backup_files WHERE organization_id = {_BOUND_ORG} "
     "AND backup_id = CAST(:bid AS uuid) AND id = ANY(CAST(:ids AS uuid[]))"
 )
+#: It ends the claim of a job too. A job that prepares lets the rows go between its two
+#: transactions, and it must not store the counts of the rows before this import.
+_WITHDRAW_SQL = (
+    "UPDATE studio_data_backups SET prepared = NULL, migrate_job = NULL, migrate_state = "
+    "CASE WHEN migrate_state IN ('prepared', 'running') THEN NULL ELSE migrate_state END "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) "
+    "AND (prepared IS NOT NULL OR migrate_state = 'running')"
+)
 _CLEAR_SQL = (
     f"DELETE FROM studio_migration_rows WHERE organization_id = {_BOUND_ORG} "
     "AND backup_id = CAST(:bid AS uuid)"
@@ -99,6 +107,21 @@ _TOTAL_SQL = (
     "coalesce(sum(size_bytes), 0) FROM studio_migration_rows "
     f"WHERE organization_id = {_BOUND_ORG}"
 )
+
+_STAGED_OF_SQL = (
+    "SELECT backup_id::text, count(*), count(*) FILTER (WHERE data IS NULL) FROM studio_migration_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = ANY(CAST(:bids AS uuid[])) GROUP BY 1"
+)
+
+
+async def staged_counts(db: Any, backup_ids: Sequence[str]) -> dict[str, tuple[int, int]]:
+    """How many records an agent staged for each backup of *backup_ids*, and how many of them it
+    asks to remove (STU-MCP S2b). A backup with none has no entry."""
+    if not backup_ids:
+        return {}
+    return {str(r[0]): (int(r[1]), int(r[2])) for r in (await db.execute(
+        text(_STAGED_OF_SQL), {"bids": list(backup_ids)})).all()}
+
 
 NOT_IN_BACKUP = ("The backup holds no record of this id. Leave id out for a new record, or send "
                  "an id that an import gave.")
@@ -250,7 +273,7 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     try:
         started = objects_store.start_states(
             draft.rules, values, old if stays else None, secret | pinned)
-        whole = validate_record(fields, started)
+        whole = objects_store.one_of_each_file(fields, validate_record(fields, started), old)
         objects_store.check_file_counts(fields, whole, old)
         record_json(whole)
         if stays:
@@ -325,6 +348,8 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
     locked = (await db.execute(text(_LOCK_SQL), {"bid": backup.id})).first()
     if locked is None or locked[0] is not None:
         raise BackupUsed
+    # S3d: the owner read the counts of the old records, so the version waits no more.
+    await db.execute(text(_WITHDRAW_SQL), {"bid": backup.id})
     live = await objects_store.list_objects(db, backup.package_id)
     draft = _draft(objects, name, live)
     if start_over:
