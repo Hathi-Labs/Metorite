@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import usage_keys
+from customer_console import lifecycle, usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -3412,16 +3412,16 @@ def deployment_visible_orgs(
       and therefore without defeating the unique index. (The *tenant* plane's
       projection is plain ``TEXT`` with a ``lower(email)`` index and needs the
       opposite care; that half is CP-2b's deployment side, not this one.)
-    * ``org_membership.status`` is **not** consulted. Clause 4 states the
-      criterion as *holds a membership*, and clause 5 enumerates exactly three
-      invisible cases, none of which is "membership was removed". Filtering
-      here would answer a question no clause asks — and would do it in the
-      restrictive direction, silently. Recorded as a finding, not decided here.
+    * ``org_membership.status`` hides ONE thing: an invitation that the person
+      never accepted, beside a better row of theirs (task 7052,
+      :func:`lifecycle.drop_unaccepted`). Every other status stays visible,
+      ``removed`` included. Clause 4 states the criterion as *holds a
+      membership*, and clause 5 names no case "membership was removed".
 
     ``ORDER BY o.slug`` so the answer is stable: a caller comparing two
     responses, and a fence asserting a list, must not depend on the planner.
     """
-    return [
+    return lifecycle.drop_unaccepted([
         {
             "organization_id": str(r[0]),
             "slug": r[1],
@@ -3439,12 +3439,14 @@ def deployment_visible_orgs(
             #: days left" without a second round trip to a billing door it is
             #: not entitled to reach (CP-2j).
             "trial_ends_at": r[5],
+            "membership_status": r[6],
+            "joined_at": r[7],
         }
         for r in conn.execute(
             text(
                 """
                 SELECT o.id, o.slug, o.status, p.database_target, ui.id,
-                       s.trial_ends_at
+                       s.trial_ends_at, m.status, m.joined_at
                 FROM user_identity ui
                 JOIN org_membership m ON m.user_identity_id = ui.id
                 JOIN organization o ON o.id = m.organization_id
@@ -3456,7 +3458,36 @@ def deployment_visible_orgs(
             ),
             {"email": email, "dep": deployment_id},
         )
-    ]
+    ])
+
+
+def has_membership_row(
+    conn: Connection, *, deployment_id: str, email: str, slug: str
+) -> bool:
+    """Has this person ANY membership row in the org *slug* that this box serves?
+
+    A Metorite box serves an org by its placement, and an app box by ``org_app``.
+
+    Only :func:`auth.check_session_org` asks, after a mismatch. It reads the rows
+    that :func:`lifecycle.drop_unaccepted` hides, the open invitation above all.
+    """
+    return conn.execute(
+        text(
+            """
+            SELECT 1
+              FROM user_identity ui
+              JOIN org_membership m ON m.user_identity_id = ui.id
+              JOIN organization o ON o.id = m.organization_id
+             WHERE ui.email = :email AND o.slug = :slug
+               AND (EXISTS (SELECT 1 FROM org_placement p
+                            WHERE p.organization_id = o.id AND p.deployment_id = :dep)
+                    OR EXISTS (SELECT 1 FROM org_app a
+                               WHERE a.organization_id = o.id AND a.deployment_id = :dep))
+             LIMIT 1
+            """
+        ),
+        {"email": email, "dep": deployment_id, "slug": slug},
+    ).first() is not None
 
 
 def deployment_placed_orgs(conn: Connection, *, deployment_id: str) -> list[dict[str, Any]]:
@@ -3861,8 +3892,10 @@ def app_visible_orgs(
     Metorite box has its own gate for a removed member: the tenant plane
     refuses them. The app box has no tenant plane, so the Console is its only
     gate. A ``removed`` or ``suspended`` membership is invisible to the app.
+    An unaccepted invitation beside an active membership is invisible too, by
+    the rule of both reads (task 7052, :func:`lifecycle.drop_unaccepted`).
     """
-    return [
+    return lifecycle.drop_unaccepted([
         {
             "organization_id": str(r[0]),
             "slug": r[1],
@@ -3874,12 +3907,13 @@ def app_visible_orgs(
             "trial_ends_at": r[4],
             "membership_role": r[5],
             "membership_status": r[6],
+            "joined_at": r[7],
         }
         for r in conn.execute(
             text(
                 """
                 SELECT o.id, o.slug, o.status, ui.id, s.trial_ends_at,
-                       m.role, m.status
+                       m.role, m.status, m.joined_at
                 FROM user_identity ui
                 JOIN org_membership m ON m.user_identity_id = ui.id
                 JOIN organization o ON o.id = m.organization_id
@@ -3895,7 +3929,7 @@ def app_visible_orgs(
             ),
             {"email": email, "dep": deployment_id, "app": app},
         )
-    ]
+    ])
 
 
 def app_seat_holders(conn: Connection, *, org_id: str, app: str) -> list[dict[str, Any]]:

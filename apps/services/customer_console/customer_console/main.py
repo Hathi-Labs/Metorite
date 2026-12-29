@@ -163,6 +163,7 @@ from customer_console.auth import (
     ServingCaller,
     SignedWebhook,
     StaffIdentity,
+    check_session_org,
     require_operator,
 )
 from customer_console.credits import (
@@ -8324,12 +8325,12 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             )
 
             # ── A removed or suspended member burns no seat (2026-10-15) ────
-            # `deployment_visible_orgs` does not read the membership status
-            # (its recorded finding), so a removed person still reaches this
-            # branch. Without this read their next sign-in took a NEW Core
-            # seat, right after the remove door released their old one. The
-            # status is read AFTER the promotion above, so a just-activated
-            # invitee reads `active` and is seated as before.
+            # `deployment_visible_orgs` hides an unaccepted invitation only
+            # (task 7052), so a removed person still reaches this branch.
+            # Without this read their next sign-in took a NEW Core seat, right
+            # after the remove door released their old one. The status is read
+            # AFTER the promotion above, so a just-activated invitee reads
+            # `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
@@ -9892,10 +9893,9 @@ def _admin_scheme_for_deployment(
     actor_identity_id = org["identity_id"]
 
     # Clause 3 — the acting member's registry role, on the RESOLVED (org,
-    # identity). `deployment_visible_orgs` returns NEITHER role nor status
-    # (its join does not consult them), so this is an added read — the
-    # precedent is the resolve path's own `SELECT role, status FROM
-    # org_membership`. `org_membership.role` is registry/billing vocabulary
+    # identity). `deployment_visible_orgs` returns no role, so this is an
+    # added read — the precedent is the resolve path's own `SELECT role,
+    # status FROM org_membership`. `org_membership.role` is registry/billing vocabulary
     # (D12), and gating a BILLING write on it is using it for its stated
     # purpose, not inventing a second grant vocabulary.
     #
@@ -9914,6 +9914,11 @@ def _admin_scheme_for_deployment(
             status_code=403,
             detail="the acting member is not an active admin of this organization",
         )
+    # Last, so a person with no right here learns nothing from it (task 7058).
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="member",
+    )
     return org_id, req.actor_email
 
 
@@ -10594,6 +10599,10 @@ def _app_seat_context(
         )
 
     org = admissible[0]
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="app_seat",
+    )
     org_id = org["organization_id"]
     target_id = _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
     if store.membership_status(conn, org_id=org_id, identity_id=target_id) in (

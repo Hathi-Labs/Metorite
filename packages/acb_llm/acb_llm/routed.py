@@ -42,7 +42,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -602,18 +604,61 @@ async def _embed_once(batch: list[str], timeout: float) -> tuple[int, dict[str, 
         "/v1/embeddings", {"model": EMBED_MODEL, "input": batch}, timeout)
 
 
+#: The event loop of the async code that started this thread.
+_HOME_LOOP: ContextVar[asyncio.AbstractEventLoop | None] = ContextVar(
+    "acb_llm_home_loop", default=None)
+
+
+#: Each of these threads waits on the loop, and the loop looks up a host name on
+#: the default pool. In one pool, enough waiting threads would stop the lookup.
+_BLOCKING = ThreadPoolExecutor(max_workers=32, thread_name_prefix="embed-sync")
+
+
+async def in_thread[T](work: Callable[[], T]) -> T:
+    """``asyncio.to_thread`` for sync code that calls :func:`embed_on_router_sync`."""
+    home = asyncio.get_running_loop()
+    context = copy_context()
+    context.run(_HOME_LOOP.set, home)
+    return await home.run_in_executor(_BLOCKING, context.run, work)
+
+
 def embed_on_router_sync(
     texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
 ) -> list[list[float]]:
     """:func:`embed_on_router` for sync code. A BLOCKING call, for a thread.
 
-    Mem0 is sync code, and ``MemoryClient`` runs it with ``asyncio.to_thread``.
-    That thread holds a copy of the run context and no event loop, so
-    ``asyncio.run`` starts one for the call. The Console client is built for
-    each call, so no connection crosses two loops. On an event loop
-    ``asyncio.run`` raises, so a wrong caller fails and does not block it.
+    Mem0 is sync code, and ``MemoryClient`` runs it with :func:`in_thread`.
+
+    🔴 **The call runs on the loop of the async caller, and never on a loop of
+    its own** (task 7058). It reads our directory through the one database pool
+    of the process. A pooled connection belongs to the loop that opened it. So a
+    second loop would break the next request that takes the connection. The run
+    context goes with the call: the member and the proof are the same.
+
+    A thread that :func:`in_thread` did not start is refused, and so is a call on
+    the loop itself, which would wait for itself.
     """
-    return asyncio.run(embed_on_router(texts, timeout=timeout))
+    home = _HOME_LOOP.get()
+    if home is None or not home.is_running():
+        raise RuntimeError("embed_on_router_sync needs a thread of routed.in_thread")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("embed_on_router_sync blocks, so it cannot run on an event loop")
+    answer = asyncio.run_coroutine_threadsafe(embed_on_router(texts, timeout=timeout), home)
+    while True:
+        try:
+            return answer.result(1.0)
+        except TimeoutError:
+            # The call has a time limit of its own. A loop that ended never
+            # answers, and Python waits for this thread before it exits.
+            if answer.done():  # It came at the end of this step, or it timed out itself.
+                return answer.result()
+            if not home.is_running():
+                answer.cancel()
+                raise RuntimeError("the event loop ended before the embedding") from None
 
 
 def _vectors_of(body: Any, count: int) -> list[list[float]]:
