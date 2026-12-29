@@ -1122,7 +1122,8 @@ def _read_rider(rider: Rider, asked: _Asked, ids: Mapping[str, Any]) -> None:
     result, and the host answer stands."""
     try:
         fields = dict(rider.read(asked.decision))
-        line = {**fields, **ids, "rider": rider.feature, "request_id": asked.request_ids[0]}
+        line = {**fields, **ids, "rider": rider.feature,
+                "request_ids": list(asked.request_ids)}
     except Exception as exc:
         _log.warning("decide.rider_failed", **ids, rider=rider.feature,
                      error_type=type(exc).__name__)
@@ -1285,7 +1286,8 @@ async def ask[R](
         if asked is None:
             return None
         try:
-            return (asked, *read(asked.decision))
+            result, fields = read(asked.decision)
+            return asked, result, fields
         except Exception as exc:  # an answer we cannot read is no decision
             _no_answer(ids, on=True, shadow_event="",
                        reason=f"unreadable:{type(exc).__name__}")
