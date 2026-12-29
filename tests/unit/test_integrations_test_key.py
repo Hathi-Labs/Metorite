@@ -19,6 +19,8 @@ import httpx
 import pytest
 from acb_auth import UserContext, UserRole, build_access
 from acb_common.db import bind_tenant, clear_tenant, release_tenant
+from acb_llm.key_store import ProviderKeyStore, StoredKeyUnreadableError
+from cryptography.fernet import Fernet
 from gateway.routes import integrations
 
 ORG = "11111111-1111-1111-1111-111111111111"
@@ -38,7 +40,9 @@ class _Store:
         self.key = key
         self.asked: list[tuple[str, Any]] = []
 
-    async def get(self, provider: str, organization_id: str | None = None) -> str:
+    async def get(
+        self, provider: str, organization_id: str | None = None, *, strict: bool = False,
+    ) -> str:
         self.asked.append((provider, organization_id))
         return self.key
 
@@ -237,3 +241,39 @@ def test_the_route_asks_for_the_manage_right() -> None:
                 if getattr(r, "path", "") == "/integrations/test"]
     assert integrations._REQUIRE_MANAGE.dependency in {
         d.dependency for d in route.dependencies}
+
+
+@pytest.mark.parametrize("service", KEYED)
+@pytest.mark.parametrize(("error", "words"), [
+    (StoredKeyUnreadableError("p"), "Save the key again"),
+    (RuntimeError(f"no master key, row {KEY}"), "The saved key could not be read."),
+])
+async def test_an_unreadable_key_is_never_a_missing_key(
+    provider: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    service: str, error: Exception, words: str,
+) -> None:
+    """Task 6805. Only a broken row asks for a new save. A fault of the server does not."""
+    async def _get(*_a: Any, **kwargs: Any) -> str:
+        assert kwargs["strict"] is True
+        raise error
+
+    monkeypatch.setattr(provider.store, "get", _get)
+    out = await integrations.test_integration(service=service, user=USER)
+    assert out["ok"] is False and words in out["detail"]
+    assert "key is saved for your organization" not in out["detail"]
+    assert provider.requests == []
+    assert KEY not in str(out) + "".join(capsys.readouterr())
+
+
+async def test_only_a_strict_read_raises_for_a_broken_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each other caller of ``get`` still gets an empty text."""
+    store = ProviderKeyStore()
+    store._fernet = Fernet(Fernet.generate_key())
+
+    async def _rows(sql: str, **_p: Any) -> list[dict[str, Any]]:
+        return [{"encrypted": "bm90LWEta2V5"}]
+
+    monkeypatch.setattr(store, "_execute", _rows)
+    assert await store.get("apollo:api_key", organization_id=ORG) == ""
+    with pytest.raises(StoredKeyUnreadableError):
+        await store.get("apollo:api_key", organization_id=ORG, strict=True)
