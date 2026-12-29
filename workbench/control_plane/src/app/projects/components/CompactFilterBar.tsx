@@ -117,7 +117,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
   };
 
   return (
-    <div className="@container border-b border-border px-3 py-2" data-compact-chrome="">
+    <div className="@container border-b border-border glass:border-(color:--frame-line) px-3 py-2" data-compact-chrome="">
       <div className={`flex items-center gap-2${viewOnly ? " justify-end" : ""}`} data-tool-row="">
         {viewOnly ? null : (
           <>

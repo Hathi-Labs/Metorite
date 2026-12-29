@@ -446,7 +446,7 @@ function Node({
       if (!safe) return <span className="text-muted-foreground">{s(props.text, href)}</span>;
       return (
         <a href={href} target="_blank" rel="noopener noreferrer"
-          className="text-primary underline underline-offset-2 hover:opacity-80 break-all text-[13px]">
+          className="text-primary underline underline-offset-2 hover:opacity-80 min-w-0 break-words text-[13px]">
           {s(props.text, href)}
         </a>
       );

@@ -32,6 +32,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-3b** | **True SSR branding.** The server-rendered HTML itself carries the mark. | 🟢 AGENT-SAFE | 🔴 |
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
+| **OI-6** | **Company details for documents** (task 7092, D280). The details that a quote or a proposal prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
 
 ### Non-goals
 
@@ -213,6 +214,31 @@ logo contains that logo and not the fallback caption.
 > client components. The theme engine's answer (`STORAGE_KEYS.orgTheme` plus a
 > pre-paint `boot.ts`) works for CSS variables and does not transfer to an
 > `<img>` that React owns.
+
+---
+
+## 4a. OI-6 — the company details for documents
+
+**Objective.** One form in Settings, Organization holds each detail that a quote or a proposal prints. The store is `org_settings`, under a key of its own, and there is no new table.
+
+| Group | Fields |
+|---|---|
+| Company | Legal name, trade name, GSTIN, PAN, registered address, phone, email, website |
+| Premises | One row for each: name, address, state, GSTIN |
+| Payment | Bank name, account, IFSC, UPI, payment terms |
+| Defaults | Number series, validity, currency, warranty, delivery terms, tax settings, name of the signatory |
+| Format | One of three fixed layouts, and the columns: HSN, unit, discount, picture |
+
+**Mira drafts it.** A member uploads an old quotation in the chat. Mira shows each value that she found, with its file and page. An admin confirms it. The customer of that quotation, and its prices, never enter the form.
+
+**Done when:**
+1. A company with two premises prints the right address and GSTIN for each one.
+2. Nothing saves before an admin confirms.
+3. Two organizations never read each other's details (R8, live Postgres).
+4. Only an admin reads or changes the bank details on the form.
+5. A wrong GSTIN, PAN or IFSC gives a message that names the field.
+
+**Flag:** `ORG_DOCUMENT_DETAILS_ORGS`, default empty. **Fence:** `test_org_document_details_r8.py` (new).
 
 ---
 
