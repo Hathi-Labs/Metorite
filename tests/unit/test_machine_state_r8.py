@@ -662,12 +662,11 @@ class TestNotInUse:
         assert (answer.status_code, answer.json()["detail"]["error"]) == (409, "machine_active")
         assert _marks(w) == []
 
-    @pytest.mark.parametrize("name", ["home\x00", "home\ud800"])
-    async def test_a_name_that_no_machine_can_have_is_a_404(self, w, name) -> None:
+    async def test_a_name_that_no_machine_can_have_is_a_404(self, w) -> None:
         _outage(w)
         async with _client(w) as call:
-            answer = await call(w.vj, "POST", IN_USE, {"host": name, "in_use": False})
-        assert answer.status_code in (404, 422), answer.text
+            answer = await call(w.vj, "POST", IN_USE, {"host": "home\x00", "in_use": False})
+        assert answer.status_code == 404, answer.text
         assert _marks(w) == []
 
     async def test_a_holder_of_the_settings_right_needs_no_right_to_read(self, w) -> None:

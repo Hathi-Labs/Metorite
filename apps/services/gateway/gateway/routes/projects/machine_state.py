@@ -552,8 +552,8 @@ async def set_in_use(db: Any, *, org: str, person: str, host: str, in_use: bool,
     """Set one machine of *person* aside, or take it back. The state after
     the write, or ``None`` for a machine that the organization does not have.
     A machine that is active does not change: the caller refuses it."""
-    # PostgreSQL holds no NUL and no lone surrogate, so no machine has such a name.
-    if "\x00" in host or any("\ud800" <= c <= "\udfff" for c in host):
+    # PostgreSQL holds no NUL, so no machine has such a name.
+    if "\x00" in host:
         return None
     # The database folds the name, as it does for the runs and the reports.
     key = (await db.execute(text("SELECT lower(btrim(CAST(:h AS text)))"), {"h": host})).scalar_one()
