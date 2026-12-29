@@ -73,7 +73,7 @@ export default function NeedsTabBar({
   };
 
   return (
-    <div ref={wrap} data-feed-filter="" className="relative -mx-4 border-b border-border px-4 sm:mx-0 sm:px-0">
+    <div ref={wrap} data-feed-filter="" className="relative -mx-4 border-b border-border glass:border-(color:--frame-line) px-4 sm:mx-0 sm:px-0">
       <Tabs
         variant="underline"
         chrome="inline"
@@ -87,7 +87,7 @@ export default function NeedsTabBar({
         // An opaque cap holds the chevron, and the fade runs beyond it, so no
         // cut-off tab fragment shows beside the chevron.
         <div className="pointer-events-none absolute inset-y-0 left-0 hidden items-stretch sm:flex">
-          <div className="pointer-events-auto flex w-9 items-center justify-center bg-card glass:bg-(--page-solid)">
+          <div className="pointer-events-auto flex w-9 items-center justify-center bg-card glass:bg-(color:--page-solid)">
             <Button
               variant="ghost"
               size="icon-xs"
@@ -98,13 +98,13 @@ export default function NeedsTabBar({
               onClick={() => page(-1)}
             />
           </div>
-          <div className="w-5 bg-gradient-to-r from-card from-30% glass:from-(--page-solid) to-transparent" />
+          <div className="w-5 bg-gradient-to-r from-card from-30% glass:from-(color:--page-solid) to-transparent" />
         </div>
       ) : null}
       {edge.right ? (
         <div className="pointer-events-none absolute inset-y-0 right-0 hidden items-stretch sm:flex">
-          <div className="w-5 bg-gradient-to-l from-card from-30% glass:from-(--page-solid) to-transparent" />
-          <div className="pointer-events-auto flex w-9 items-center justify-center bg-card glass:bg-(--page-solid)">
+          <div className="w-5 bg-gradient-to-l from-card from-30% glass:from-(color:--page-solid) to-transparent" />
+          <div className="pointer-events-auto flex w-9 items-center justify-center bg-card glass:bg-(color:--page-solid)">
             <Button
               variant="ghost"
               size="icon-xs"

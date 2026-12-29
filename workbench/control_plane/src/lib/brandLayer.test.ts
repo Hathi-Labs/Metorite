@@ -514,7 +514,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--elevation", "--glass-shadow", "--glass-float-shadow",
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
-    "--page-rail", "--side-panel", "--side-panel-shadow",
+    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--tick-line",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
@@ -768,7 +768,7 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
   it("gives the edge of a control 3 : 1 on its ground (WCAG 1.4.11, §3.1), and reads it from one token", () => {
     const NON_TEXT = 3;
     for (const [m, grounds, measured] of [
-      [L, [L.surface, L.background], [3.5, 3.1]],
+      [L, [L.surface, L.background], [3.5, 3.2]],
       [D, [D.surface, D.elevated], [3.5, 3.3]],
     ] as const) {
       grounds.forEach((ground, i) => {

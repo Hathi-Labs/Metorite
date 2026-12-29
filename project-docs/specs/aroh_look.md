@@ -94,7 +94,7 @@ copy the word from the pictures.
 | Primary text | `#F1F5F2` | `#17211C` |
 | Secondary text | `#A3B3AA` | `#47544D` (was `#59665F`, decision 18) |
 | Divider (inside a surface only, decision 25) | `#27352E` | `#DFE6E1` |
-| Control edge (input, select, checkbox, toggle) | `#647A6F` (3.5 on `#16231D`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white, 3.1 on `#F0F4F1`), for WCAG 1.4.11 |
+| Control edge (input, select, checkbox, toggle) | `#647A6F` (3.5 on `#16231D`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white, 3.2 on `#F0F4F1`), for WCAG 1.4.11 |
 | Active row text and icon | `#35D68A` | `#065C3C`, weight 600 (decision 21) |
 | Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
 | Text on primary | `#080E0C` | `#FFFFFF` |
@@ -112,7 +112,7 @@ copy the word from the pictures.
 | `#080E0C` on `#35D68A` (dark button) | 10.3 |
 | `#17211C` on `#F0F4F1` | 14.9 |
 | `#47544D` on `#FFFFFF` / `#F0F4F1` | 7.9 / 7.2 |
-| `#7E8C83` (control edge) on `#FFFFFF` / `#F0F4F1` | 3.5 / 3.1 |
+| `#7E8C83` (control edge) on `#FFFFFF` / `#F0F4F1` | 3.5 / 3.2 |
 | `#065C3C` on `#FFFFFF` (active row) | 8.1 |
 | `#087A50` on `#FFFFFF` / `#F0F4F1` | 5.4 / 4.8 |
 | `#FFFFFF` on `#087A50` (light button) | 5.4 |

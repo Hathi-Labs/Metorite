@@ -456,7 +456,12 @@ html[data-look="glass"] {
      · --page-panel, --page-panel-shadow, --page-solid: the page panel, its
        shadow, and the solid colour under its content (for a fade).
      · --page-rail: the ground of a rail inside the page.
-     · --side-panel, --side-panel-shadow: the main sidebar at rest. */
+     · --side-panel, --side-panel-shadow: the main sidebar at rest.
+     · --choice-line, --choice-fill: a choice button that is not chosen.
+     · --tick-line: an empty tick circle. */
+  --choice-line: var(--border);
+  --choice-fill: transparent;
+  --tick-line: var(--border);
   --surface-edge: var(--border);
   --surface-lift: 0 0 0 0 transparent;
   --frame-line: var(--border);
@@ -714,6 +719,11 @@ html[data-look="glass"][data-brand="aroh"] {
   --page-rail: transparent;
   --side-panel: transparent;
   --side-panel-shadow: none;
+  /* A choice is a soft fill, and the chosen one keeps its accent line. An
+     empty tick has no text, so it takes the control edge. */
+  --choice-line: transparent;
+  --choice-fill: var(--secondary);
+  --tick-line: var(--input);
   /* A menu or a sheet: the raised surface and one tight shadow. The
      wide glass shadows are too heavy for this dark look. */
   --elevation: var(--aroh-shadow-raised);
@@ -778,7 +788,7 @@ html[data-look="glass"][data-brand="aroh"].light {
   --muted: rgb(71 84 77 / 0.13);
   --field: #ffffff;
   --segment: #ffffff;
-  /* 3.5 : 1 on white, and 3.1 : 1 on the page. */
+  /* 3.5 : 1 on white, and 3.2 : 1 on the page. */
   --aroh-control-edge: #7e8c83;
   /* The active row is a step darker than the accent, at 8.1 : 1 on white. */
   --aroh-active-ink: var(--primary-text-on-light, #065c3c);
@@ -4000,6 +4010,7 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
    · A title bar and the foot of the sidebar take the frame line.
    · A rail in the page takes the page's ground. A panel that floats or that
      names its own glass fill keeps its surface.
+   · A choice button that is not chosen, and an empty tick circle.
    · A plain card (`border border-border bg-card`) takes the surface edge. A
      card that lifts its line on hover still does. */
 html[data-look="glass"] .sidebar-rail:not([data-peek]) {
@@ -4016,9 +4027,26 @@ html[data-look="glass"] main :is(nav, aside).bg-card:is(.border-r, .border-l):no
 html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea, [class*="border-l-"], [class*="border-t-"], [class*="glass:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--surface-edge);
 }
+html[data-look="glass"] main button.border.border-border[aria-pressed="false"]:not(:hover, .bg-card) {
+  border-color: var(--choice-line);
+}
+html[data-look="glass"] main .rounded-full.border-2.border-border {
+  border-color: var(--tick-line);
+}
 @layer components {
   html[data-look="glass"] main .border.border-border.bg-card:not(button, input, select, textarea) {
     box-shadow: var(--surface-lift);
+  }
+  html[data-look="glass"] main button.border.border-border[aria-pressed="false"] {
+    background-color: var(--choice-fill);
+  }
+}
+/* A forced-colours page drops each tone and each shadow. A clear border comes
+   back there by itself. A surface with a shadow and no border takes a line. */
+@media (forced-colors: active) {
+  html[data-look="glass"] :is(.sidebar-rail, [data-assistant], [class*="shadow-card"]):not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
   }
 }
 
