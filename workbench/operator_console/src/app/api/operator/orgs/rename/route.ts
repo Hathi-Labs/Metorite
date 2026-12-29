@@ -10,6 +10,7 @@
 //   1. Console `GET /operators/session`: the caller's rank. Rename needs
 //      EDITOR. The gateway door trusts this console's token, so the rank
 //      check must happen here, BEFORE the tenant act.
+//      Then the ticket of the act (`lib/operatorTicket.ts`), when the flag is on.
 //   2. Gateway `PATCH /internal/operator/organizations/{slug}`: the tenant
 //      plane. It goes FIRST of the two writes, as in member removal. Its
 //      `clean_display_name` is the one name check, so an empty, long or
@@ -39,6 +40,7 @@ import {
   registryRenameFailure,
   storedName,
 } from "@/lib/orgRename";
+import { askTicket, withTicket } from "@/lib/operatorTicket";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 
@@ -91,7 +93,11 @@ export async function POST(request: Request): Promise<Response> {
     if (refusal !== null) return own(403, { error: refusal });
 
     // 2 — the tenant plane.
-    const tenant = await renameTenantOrg(slug, name);
+    const asked = await askTicket({ org_slug: slug, act: "rename", value: name }, d);
+    if (!asked.ok) return own(asked.status, { error: asked.error });
+    const tenant = await withTicket(asked.ticket, (...door) =>
+      renameTenantOrg(slug, name, ...door),
+    );
     const tenantBody = readBody(tenant.body);
     if (tenant.status !== 200) {
       return json(tenant.status, {

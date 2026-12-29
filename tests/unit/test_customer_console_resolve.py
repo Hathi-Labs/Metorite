@@ -109,9 +109,16 @@ INT = {"Authorization": f"Bearer {INTERNAL}"}
 #: too. The limits and the code guard them. A correct code gives a set-up ticket,
 #: which opens no route. They do not exist while `OPERATOR_PASSKEY_SIGNIN` is
 #: off, which is the default.
+#: ⚠️ **Four more, 2026-12-28, by OPC-PK-2a-i**, dark behind the same setting. The
+#: two of `register` check a set-up ticket or a fresh staff session themselves,
+#: under the lock of the staff row. They open to no other credential. The other
+#: two are doors: the signature of the authenticator guards the sign-in, and the
+#: options say nothing about a person.
 _UNAUTHENTICATED_ROUTES = frozenset({
     "/health", "/operators/session",
     "/operators/signin/code", "/operators/signin/code/verify",
+    "/operators/signin/passkey/register/options", "/operators/signin/passkey/register/verify",
+    "/operators/signin/passkey/options", "/operators/signin/passkey/verify",
 })
 
 #: Routes that authenticate by SIGNATURE rather than by a bearer token (WS-31
@@ -171,6 +178,7 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # lets the key CREATE, so a key that may create an organization here cannot
     # sensibly be refused the list of the ones it created.
     "/registry/orgs": "provision",
+    "/registry/tickets/redeem": "door_redeem",
     # AO-2 (2026-11-18) — the vendor alert read of a box, on `serve`. Not an
     # eighth capability: a box that sends its chat through the Router may ask
     # whether the Router's vendors can serve.

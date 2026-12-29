@@ -113,6 +113,7 @@ __all__ = [
     "AUTHENTICATING_DEPENDENCIES",
     "BILLING_PURCHASE_CAPABILITY",
     "BILLING_READ_CAPABILITY",
+    "DOOR_REDEEM_CAPABILITY",
     "MEMBER_ADMIN_CAPABILITY",
     "ORGANIZATION_KEY_DEPENDENCIES",
     "PROVISION_CAPABILITY",
@@ -126,6 +127,7 @@ __all__ = [
     "Caller",
     "CatalogCaller",
     "DeploymentCaller",
+    "DoorRedeemCaller",
     "Internal",
     "KeyCaller",
     "MemberAdminCaller",
@@ -296,6 +298,15 @@ BILLING_PURCHASE_CAPABILITY = "billing_purchase"
 #: production key is minted by hand (O-b, §8 gate 7), and the doors ship
 #: dark until then.
 SANDBOX_METER_CAPABILITY = "sandbox_meter"
+
+#: **The NINTH capability: a box redeems the ticket of an operator act**
+#: (OPC-ID-6, ``operator_signin_and_record.md`` §4.3). It opens
+#: ``POST /registry/tickets/redeem`` and no door that makes a ticket.
+#:
+#: ⚠️ The same three rules as the capabilities above. The door is dark until a
+#: key holds it. On Aroh, ``deploy/gcp/cc_key.sh`` gives it to the box key only
+#: while the owner has ``AROH_OPERATOR_TICKET`` on (task 6976).
+DOOR_REDEEM_CAPABILITY = "door_redeem"
 
 
 @dataclass(frozen=True)
@@ -1454,6 +1465,9 @@ _serve_read_dependency = deployment_or_operator(SERVE_CAPABILITY)
 #: that creates it. :func:`sandbox_meter_caller` refuses its operator arm.
 _sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
 
+#: The redeem of an operator ticket (OPC-ID-6). Its route refuses the operator arm.
+_door_redeem_dependency = deployment_or_operator(DOOR_REDEEM_CAPABILITY)
+
 #: The refusal for an operator token at the sandbox meter. Written once.
 _SANDBOX_OPERATOR_REFUSAL = (
     "this door serves the sandbox meter key of a box on behalf of a member; "
@@ -1599,6 +1613,12 @@ ProvisionCaller = Annotated[
     DeploymentCaller | None, Depends(_provision_dependency)
 ]
 
+#: The box that redeems an operator ticket (OPC-ID-6). ``None`` is an operator,
+#: and the route refuses it.
+DoorRedeemCaller = Annotated[
+    DeploymentCaller | None, Depends(_door_redeem_dependency)
+]
+
 #: The same two-arm shape for item (h)'s seat WRITE. ``None`` is the operator,
 #: who NAMES the org (a cross-org staff act, as at ``POST /billing/seats``); a
 #: :class:`DeploymentCaller` **is** the deployment, from which the org and the
@@ -1674,6 +1694,7 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _billing_purchase_dependency,
     _serve_read_dependency,
     _sandbox_meter_dependency,
+    _door_redeem_dependency,
     router_reader,
 })
 

@@ -130,6 +130,8 @@ def test_the_classes_that_let_an_assigned_person_in_are_these():
     assert let_in == {
         ("GET", "/operators/session"), ("DELETE", "/operators/session"),
         ("GET", "/operators/elevate"), ("POST", "/operators/elevate"), ("DELETE", "/operators/elevate"),
+        # The caller's own ticket. It answers with an id and a word.
+        ("POST", "/orgs/tickets/close"),
         ("GET", "/admin/usage/status"), ("GET", "/billing/catalog"), ("GET", "/catalog/providers"),
     }
 
@@ -194,6 +196,11 @@ SECOND_HANDLES = {
     ("POST", "/credits/grant", "ref"): "a word of the ledger, unique inside one customer. It finds no row",
     ("POST", "/billing/subscriptions/activate", "reference"): "a word of the ledger and of the record. It finds no row",
     ("POST", "/orgs/forms/takedown", "form_id"): "a word of the record. The Console holds no form",
+    ("POST", "/orgs/tickets", "act"): "a word of a closed list. The ticket is for the customer of _org_id",
+    ("POST", "/orgs/tickets", "value"): "a word of the act, held in the ticket of that customer",
+    ("POST", "/registry/tickets/redeem", "act"): "operator_tickets.refusal compares it with the ticket",
+    ("POST", "/registry/tickets/redeem", "value"): "operator_tickets.refusal compares it with the ticket",
+    ("POST", "/registry/tickets/redeem", "ticket"): "operator_tickets.refusal asks that its customer is the one of the body",
     ("POST", "/catalog/providers/{provider_id}/connect", "provider_id"): "a vendor, the same for each customer",
 }
 

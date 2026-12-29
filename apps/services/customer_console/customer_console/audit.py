@@ -77,7 +77,7 @@ TARGET_KINDS: frozenset[str] = frozenset({
 #: The field names that no record may hold, at any depth (done-when 24).
 #: ``key_prefix`` and ``token_changed`` are other names, and they stay legal.
 SECRET_FIELDS: frozenset[str] = frozenset({
-    "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
+    "challenge", "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
 })
 
 #: The field names that hold words a person typed. There the secret half of a key

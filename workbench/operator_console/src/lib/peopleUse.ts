@@ -64,7 +64,7 @@ export function readPeopleUse(body: unknown): PeopleUse | null {
 }
 
 /** The day before `today` by `n` days, both as YYYY-MM-DD. */
-const daysBefore = (today: string, n: number): string =>
+export const daysBefore = (today: string, n: number): string =>
   new Date(Date.parse(today) - n * 86_400_000).toISOString().slice(0, 10);
 
 /** The day a count starts at, or null when it holds its whole window or none. */

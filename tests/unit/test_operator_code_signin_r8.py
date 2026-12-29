@@ -121,7 +121,8 @@ def eng(_scratch_db):
     e = create_engine(_scratch_db, future=True)
     with e.begin() as conn:
         for table in ("control_audit", "operator_signin_code", "operator_setup_ticket",
-                      "operator_session", "operator_elevation"):
+                      "operator_webauthn_challenge", "operator_session", "operator_passkey",
+                      "operator_elevation"):
             conn.execute(text(f"DELETE FROM {table}"))
         conn.execute(text("UPDATE operator SET added_by = NULL"))
         conn.execute(text("DELETE FROM operator"))
@@ -186,9 +187,19 @@ def _admin(eng):
     with eng.begin() as conn:
         store.operator_session_insert(
             conn, operator_id=person.id, prefix=issued.prefix, key_hash=issued.key_hash,
-            expires_at=datetime.now(UTC) + timedelta(hours=1))
+            expires_at=datetime.now(UTC) + timedelta(hours=1), auth_method="passkey")
     person.header = {"Authorization": f"Bearer {issued.token}"}
     return person
+
+
+def _give_passkey(eng, person) -> str:
+    """A live passkey of *person*, with no device behind it."""
+    with eng.begin() as conn:
+        made = store.operator_passkey_insert(
+            conn, operator_id=person.id, credential_id=uuid.uuid4().bytes, public_key=b"k",
+            sign_count=0, transports=[], aaguid=str(uuid.UUID(int=0)), backup_eligible=False,
+            backup_state=False, label="a device")
+    return str(made["id"])
 
 
 def _stranger() -> str:
@@ -276,12 +287,16 @@ def _one(eng, sql: str, **params):
 
 def _all_kinds(eng) -> dict[str, str]:
     """One address of each kind that a person can be."""
-    closed = _add(eng)
+    closed, has_passkey, both = _add(eng), _add(eng), _add(eng)
     with eng.begin() as conn:
         store.operator_window_close(conn, closed.id)
+        store.operator_window_close(conn, has_passkey.id)
+    _give_passkey(eng, has_passkey), _give_passkey(eng, both)
     return {
         "staff": _add(eng).email,
-        "closed window": closed.email,  # also each person with a passkey, from OPC-PK-2a
+        "closed window": closed.email,
+        "a passkey": has_passkey.email,
+        "a passkey and an open window": both.email,  # a reactivation makes this one
         "suspended": _add(eng, status="suspended").email,
         "deactivated": _add(eng, status="deactivated").email,
         "stranger": _stranger(),
@@ -514,13 +529,13 @@ def test_the_two_paths_run_the_same_statements(client, eng, recorder) -> None:
     people = _all_kinds(eng)
     passed = {kind: recorder.of(lambda e=e: _ask(client, e)) for kind, e in people.items()}
     [once] = set(passed.values())
-    assert len(once) == 7, once  # the lock, 2 reads, the count, 2 writes, the commit
+    assert len(once) == 8, once  # the lock, 3 reads, the count, 2 writes, the commit
     assert once[0].startswith("SELECT pg_advisory_xact_lock") and once[-1] == "COMMIT"
     for email in people.values():
         operator_code.reset()
         assert [_ask(client, email).status_code for _ in range(3)] == [202, 202, 429]
     [refused] = {recorder.of(lambda e=e: _ask(client, e)) for e in people.values()}
-    assert refused == (*once[:4], "COMMIT")
+    assert refused == (*once[:5], "COMMIT")
 
 
 def test_the_first_admin_gets_the_same_statements(client, eng, recorder, mail) -> None:
@@ -547,13 +562,13 @@ def test_the_two_check_paths_run_the_same_statements(client, eng, recorder) -> N
         _ask(client, email)
     live = each(0)
     dead = each(11)
-    assert len(live) == len(dead) == 9 and live != dead
+    assert len(live) == len(dead) == 10 and live != dead
     for email in people.values():
         operator_code.reset()
         for _ in range(4):
             _try(client, email, "no-code")
     sixth = each(0)
-    assert sixth != dead and sixth[:5] == dead[:5]
+    assert sixth != dead and sixth[:6] == dead[:6]
     for group in range(3):
         _age(eng, minutes=11)
         for email in people.values():
@@ -983,7 +998,7 @@ def _broken(eng, table: str):
             conn.execute(text(f"ALTER TABLE {table}_away RENAME TO {table}"))
 
 
-@pytest.mark.parametrize("table", ["operator", "operator_signin_code"])
+@pytest.mark.parametrize("table", ["operator", "operator_signin_code", "operator_passkey"])
 def test_a_database_fault_logs_no_address(client, eng, caplog, table) -> None:
     """A line of SQLAlchemy holds each parameter. Ours holds the class only. On a
     true server, because the server writes the line of an error."""
@@ -993,9 +1008,9 @@ def test_a_database_fault_logs_no_address(client, eng, caplog, table) -> None:
         answers = [
             _said(call) for email in kinds.values()
             for call in (_ask(http, email), _try(http, email, "no-code"))]
-    assert answers == [BROKEN] * 10
+    assert answers == [BROKEN] * 14
     ours = [r.getMessage() for r in caplog.records if r.name == "platform.operator_signin"]
-    assert ours == [f"operator.signin_fault UndefinedTable sqlstate=42P01 table={table}"] * 10
+    assert ours == [f"operator.signin_fault UndefinedTable sqlstate=42P01 table={table}"] * 14
     assert not [e for e in kinds.values() if e in caplog.text]
     assert "parameters" not in caplog.text and "SELECT" not in caplog.text
 
@@ -1038,6 +1053,7 @@ def test_the_word_of_each_refused_try(client, eng) -> None:
     said = {r["target_id"]: r["detail"] for r in _records(eng, "operator.signin_refused")}
     assert {kind: said[email]["why"] for kind, email in people.items()} == {
         "staff": "code", "closed window": "window",
+        "a passkey": "state", "a passkey and an open window": "state",
         "suspended": "inactive", "deactivated": "inactive"}
 
 
@@ -1332,8 +1348,7 @@ def test_19_wrong_tries_leave_the_window_open(client, eng, mail) -> None:
 def test_the_total_limit_answers_the_same_for_a_stranger_a_staff_row_and_a_passkey_person(
     client, eng, mail,
 ) -> None:
-    """A person with a passkey is a staff row with a CLOSED window here. The
-    table of the passkeys comes with OPC-PK-2a, and its suite adds that row."""
+    """Each kind of ``_all_kinds``. A person with a passkey is two of them."""
     people = _all_kinds(eng)
     after: dict[str, list] = {}
     for kind, email in people.items():
@@ -1754,9 +1769,11 @@ def test_route_2_has_a_client_limit(client, eng, clock) -> None:
 
 def test_the_box_limit_is_a_backstop(client, eng, clock, monkeypatch) -> None:
     """One address that floods spends its own limit, and never the box limit."""
-    assert operator_code.BOX_CALLS == {"code": 300, "verify": 600}
-    assert operator_code.CLIENT_CALLS == {"code": 10, "verify": 20}
-    for step, limit in (("code", 300), ("verify", 600)):
+    assert operator_code.BOX_CALLS == {
+        "code": 300, "verify": 600, "options": 1200, "passkey": 1200}
+    assert operator_code.CLIENT_CALLS == {
+        "code": 10, "verify": 20, "options": 20, "passkey": 20}
+    for step, limit in operator_code.BOX_CALLS.items():
         for _ in range(limit * 2):
             operator_code.call_allowed(step, "one flood")
         assert operator_code.call_allowed(step, "a person")
@@ -1863,7 +1880,10 @@ def test_one_removal_has_a_bound(client, eng, clock, monkeypatch) -> None:
     _ask(client, _stranger())
     assert _tickets(eng) == []
     monkeypatch.undo()
-    assert sum(operator_code.BOX_CALLS.values()) * 10 <= operator_code._SWEEP_ROWS
+    box, minutes = operator_code.BOX_CALLS, operator_code._SWEEP_EVERY_S / 60
+    assert (box["code"] + box["verify"]) * minutes <= operator_code._SWEEP_ROWS
+    minutes = operator_code._CHALLENGE_SWEEP_EVERY_S / 60
+    assert box["options"] * minutes <= operator_code._SWEEP_ROWS
 
 
 def test_the_bound_holds_in_a_plan_that_repeats_a_subquery(eng) -> None:

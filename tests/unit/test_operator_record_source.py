@@ -42,13 +42,15 @@ ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
 KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
 
 #: Where a staff or a shared-key actor gets its NAME, as (function, expression).
-#: A sign-in proved the first two and `_first_admin`. The others come from `StaffIdentity`.
+#: A sign-in proved the first two, `_first_admin` and `_staff_record`. The others come from `StaffIdentity`.
 PROVED_NAMES = frozenset({
     ("main.py:operator_sign_in", "identity.email"),
     ("main.py:operator_sign_in", "operator.email"),
     ("main.py:_admin_scheme_context", "name"),
     # OPC-PK-1b: the address of the bootstrap setting, after a correct code.
     ("operator_code.py:_first_admin", "address"),
+    # OPC-PK-2a-i: the locked staff row, after a correct answer of an authenticator.
+    ("operator_passkey.py:_staff_record", "email"),
     ("operator_breakglass.py:announce_use", "actor"),
     ("auth.py:audit_actor", "self.actor"),
 })
@@ -322,7 +324,11 @@ def test_each_call_names_a_target():
 
 #: A helper that takes the act from its caller, and the one kind that it writes.
 #: The fence reads each call of the helper, and not the call inside it.
-_PASS_THE_ACT = {"operator_code.py:_note": "operator"}
+_PASS_THE_ACT = {
+    "operator_code.py:_note": "operator",
+    "operator_passkey.py:_note": "operator",
+    "operator_passkey.py:_staff_record": "operator",
+}
 
 
 def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:
@@ -443,10 +449,11 @@ def test_the_fence_refuses(judge, source):
     assert len(judge([_Module("main.py", source)])) == 1
 
 
-def test_the_word_staff_has_four_homes():
+def test_the_word_staff_has_five_homes():
     """The session property, the two rows of the sign-in that MAKES the session,
-    and the first admin, whom a correct code proved (OPC-PK-1b). One more home
-    is a place that could forge a staff record."""
+    the first admin, whom a correct code proved (OPC-PK-1b), and the person whom
+    an authenticator proved (OPC-PK-2a-i). One more home is a place that could
+    forge a staff record."""
     homes = []
     for m in _modules():
         made = {
@@ -461,7 +468,7 @@ def test_the_word_staff_has_four_homes():
                                 and node.value == "staff"):
                 homes.append(f"{m.name}:{name}")
     assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in",
-                     "operator_code.py:_first_admin"]
+                     "operator_code.py:_first_admin", "operator_passkey.py:_staff_record"]
 
 
 def test_one_insert_of_control_audit_in_the_service():
@@ -472,3 +479,32 @@ def test_one_insert_of_control_audit_in_the_service():
                              path.read_text(encoding="utf-8"), re.IGNORECASE)
     ]
     assert homes == ["audit.py"]
+
+
+# The two scans of OPC-PK-2a-i (task 7029). They live here, and not in the R8
+# file of the passkeys, because a scan in an R8 file makes each Python change
+# select that whole file (the limit in test_affected_tests.py).
+def test_two_places_make_a_session() -> None:
+    """The source half of T11 of the passkey spec: the old route, and
+    ``operator_passkey._open_session``."""
+    homes = [
+        f"{path.name}:{fn.name}"
+        for path in sorted(_CC.glob("*.py"))
+        for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(fn, ast.FunctionDef)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "operator_session_insert"
+    ]
+    assert homes == ["main.py:operator_sign_in", "operator_passkey.py:_open_session"]
+
+
+def test_one_module_reads_the_webauthn_library() -> None:
+    """``operator_passkey.py`` is the only importer of ``webauthn`` (apps/AGENTS.md)."""
+    readers = set()
+    for path in sorted(_CC.glob("**/*.py")):
+        for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = ([n.module or ""] if isinstance(n, ast.ImportFrom)
+                     else [a.name for a in n.names] if isinstance(n, ast.Import) else [])
+            if any(name.split(".")[0] == "webauthn" for name in names):
+                readers.add(path.name)
+    assert readers == {"operator_passkey.py"}

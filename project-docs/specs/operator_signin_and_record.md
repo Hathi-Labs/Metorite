@@ -16,6 +16,9 @@ OPC-ID-5 (task 6973), the stamp and the filters of §6, is built in PR 5318.
 
 OPC-ID-9b (task 7018), the customers of a staff person, is built in two parts on its
 branches and ships dark behind `OPERATOR_CUSTOMER_SCOPE` (§11.4).
+
+OPC-ID-6 (task 6975) is built in three parts, and it ships dark behind
+`GATEWAY_OPERATOR_TICKET` (§4.3).
 The board holds the state of each slice, so read the task and not this line.
 
 ⛔ **Do not build the Google flip. D278, 2026-12-28 (task 7027).** The mail of
@@ -490,6 +493,36 @@ rank. Task 6630 keeps the decision to turn the purge on.
 `require`. It starts at `off`. In `report`, the gateway logs a write with no
 ticket and does it. In `require`, the gateway refuses it with 403.
 
+**The rulings of the build (audit of 2026-12-29).** They fill gaps, and they
+change no decision.
+
+| Point | The ruling |
+|---|---|
+| The parts | A is the Console, B is the gateway, C is the console app and the deploy. They merge in this order |
+| The flag in the console app | It reads the same `GATEWAY_OPERATOR_TICKET`. `off` means no ask, no header and no record. One deploy setting renders both files |
+| A bad ticket in `report` | A bad ticket, a key with no capability and a silent Console are each logged with their own reason, and the act goes on |
+| A silent Console in `require` | The gateway answers 503 and does nothing |
+| A retry | The console app asks for a new ticket for each try. The 7 acts are safe to repeat |
+| `organization_provision` | It has no customer before the Console create. So the ask comes after that create and before the gateway write. A failed ask is a "pending" answer and never an error, because the body holds the only copy of the organization key |
+| The other acts | The ask comes before the first write on each side |
+| The role of each act | `operator_tickets.ACTS` holds it. An admin for `purge`, `form_close` and `member_remove` with the mode `purge`. An editor for the others. The two purges also need the elevation window, on a box that asks for one |
+| The id in the logs | It is the id of the ticket row. The `asked` record holds it as `ticket_id`. It opens nothing |
+| The box | A deployment key redeems only for a customer that `org_placement` puts on its box |
+| The words of a form | A takedown keeps its own 4 actions, so it never writes two `asked` rows |
+| A lost answer | The result `unconfirmed` stays a third result beside `done` and `failed` |
+| A close before the redeem | A closed ticket opens nothing (`ticket_closed`). So a slow box cannot do an act that the record calls failed |
+| The words in the table | A close takes the address and the typed words out of the row. For a ticket that nobody closed, the next ask does it one day after the expiry. A close after that answers 404 |
+| A slow Console | The console app waits 5 seconds for an ask and for a close. A late ask counts as a failed one |
+| A lost ask in `report` | A takedown can then have two `asked` rows, one from the ticket and one from the old route. `require` has no such case |
+| Before `require` | The box key must be proven. The log must show `operator_ticket_used` for a real act in `report`, and no `ticket_no_capability` |
+| A purge and an ask at the same time | The purge locks the row of the customer, and the ask holds it. So no ticket stays behind |
+| The purge of a customer | It deletes the tickets, because a target can be the address of a member. The console app closes the ticket of a purge before the registry purge |
+| The capability | `door_redeem`. No live key holds it. Do not add it to `cc_key.sh` with no condition: a release would then mint a wider key |
+
+**The three routes.** `POST /orgs/tickets` makes a ticket. `POST
+/orgs/tickets/close` records the result, and only the person who asked can call
+it. `POST /registry/tickets/redeem` is for a box, and it refuses an operator.
+
 **What the customer sees.** The customer's log names the product support
 team, and the id of the record. It does not name our employee. §9 decision 4.
 
@@ -738,6 +771,21 @@ own rows (§4.2).
     with `require`.
 40. The form takedown ignores a `staff` field of the body.
 41. The Console holds `asked` and `done` records with the person's address.
+41a. With `off`, the gateway and the console app make no new call.
+41b. With `report`, each bad ticket writes one log line with its reason, and
+    the act goes on.
+41c. A retry after a lost answer never takes back the seat of a member.
+41d. A box cannot redeem a ticket for a customer of another box.
+41e. The purge of a customer deletes its tickets.
+41f. A person with assigned customers cannot ask for another customer, and the
+    redeem checks the scope again.
+
+Part A holds 33, 36, 38, 41d and 41e, and the Console half of 32, 34, 35, 37,
+39, 41 and 41f. Its fence is `tests/unit/test_operator_ticket.py`. Part B holds
+31, 40, 41b and the gateway half of 41a, in
+`tests/unit/test_operator_door_ticket.py`. Part C holds 41c and the
+rest, in `ticket.routes.test.ts` of the console app and
+`tests/unit/test_aroh_operator_ticket_setting.py`.
 
 **OPC-ID-7**
 
