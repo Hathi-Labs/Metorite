@@ -1299,11 +1299,11 @@ async def attention_rows(org: str) -> list[AttentionRow]:
         template = templates.get(name)
         found = connect.attention(row.status, row.last_error, template,
                                   row.provider_meta, row.scopes)
-        if found.state not in (connect.ATTENTION_RECONNECT, connect.ATTENTION_MORE_ACCESS):
+        if found.attention not in (connect.ATTENTION_RECONNECT, connect.ATTENTION_MORE_ACCESS):
             continue
         ours = template is not None and api_templates.is_first_party(template)
         out.append(AttentionRow(name, template.label if ours and template else name,
-                                found.state, found.reasons))
+                                found.attention, found.reasons))
     return sorted(out, key=lambda r: r.name)
 
 

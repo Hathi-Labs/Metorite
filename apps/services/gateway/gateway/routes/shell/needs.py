@@ -1699,7 +1699,8 @@ async def _link_attention(user: UserContext) -> list[Item] | None:
 # Fence: `TestTheApiConnectionBell` in `tests/unit/test_shell_needs.py`, and
 # `test_flow6_*` in `tests/unit/test_api_connect_r8.py` (R8).
 
-#: What each reason code needs, in words. The first code of the row wins.
+#: What each reason code needs, in words. The reasons come in the order of the
+#: states, so the first one belongs to the state of the title.
 _API_NEED = {
     "token_refused": "It needs a new sign-in.",
     "operations_changed": "Its actions changed, so an admin must approve them again.",
@@ -1719,8 +1720,7 @@ def _api_row(found: Any) -> Item:
                  kind="connection_attention",
                  title=(f"Give {found.label} more access" if more
                         else f"Connect {found.label} again"),
-                 detail=next((_API_NEED[r] for r in found.reasons if r in _API_NEED),
-                             _API_NEED_ELSE),
+                 detail=_API_NEED.get(next(iter(found.reasons), ""), _API_NEED_ELSE),
                  href=connect.connect_href(found.name) or CONNECTIONS_HREF, at=None)
 
 

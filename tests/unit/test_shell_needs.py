@@ -1565,6 +1565,15 @@ class TestTheApiConnectionBell:
         answer = run(self._holder())
         assert answer["sources"]["integrations"] == "absent" and calls == []
 
+    def test_the_words_are_of_the_state_of_the_title(self, fakes, monkeypatch):
+        """A failed row that also lacks a scope reads "does not work", and not
+        "need more access" under the title "Connect again"."""
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect",
+                                         "connection_error", "missing_scope")])
+        [item] = self._mine(run(self._holder()))
+        assert (item["title"], item["detail"]) == (
+            "Connect Zoho Books again", "It does not work now.")
+
     def test_every_reason_of_the_two_states_has_words(self):
         """A new reason code needs a sentence, or it reads "does not work"."""
         from gateway.connections.api import connect
