@@ -3339,6 +3339,25 @@ change. The job also needs `JOB_QUEUE`, and the model mode comes from
 `projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
 job spends credits.
 
+`USAGE_PRESENCE_ORGS` records which modules each member uses
+(`operator_usage_analytics.md` §5.1 and §5.2, USG-2). For a listed org, the app
+shell sends the module on the screen once a minute. One job for each hour
+writes the daily totals. The rows hold ids, counts and keys of a closed list.
+They hold no URL, no title and no name.
+
+`*` lists every org for this flag, and the default is empty. Empty means that no
+statement runs, and that `POST /usage/presence` answers `{"on": false}`. Write
+the id of the tenant org, never a slug. The retention does not read the flag, so
+old rows go when it is off too.
+
+The capture itself needs `JOB_QUEUE`, and so do the totals and the retention.
+With the queue off, the route answers `{"on": false}` for each org, because no
+job would delete the old rows.
+
+The one reader is `gateway.usage_presence.presence_allowed`. A reload applies a
+change. A tab that read "off" records again after its next page load. The flip is
+OWNER-ONLY, because the rows name people. The privacy notice of §9 comes first.
+
 `USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
 sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it
 opens nothing. The `tools` target still needs `tools:<org>` in

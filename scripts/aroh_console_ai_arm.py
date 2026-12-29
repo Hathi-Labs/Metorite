@@ -198,7 +198,8 @@ def check_key(conn: Connection, *, token: str, deployment_label: str,
     # Task 6336: the Aroh box asks for provision only while the key
     # aroh-self-signup is on, because then the signup mirrors each new org onto
     # the Console, as on Metorite. With sign-up off it keeps a narrow key.
-    return need <= have and not ({"provision"} & (have - need))
+    # Task 6975: door_redeem has the same rule, by the key aroh-operator-ticket.
+    return need <= have and not ({"provision", "door_redeem"} & (have - need))
 
 
 def retire_key(conn: Connection, *, token: str, deployment_label: str) -> bool:
@@ -400,10 +401,14 @@ def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
 
+    # The box sends the slug of the org of the person with each call.
+    slug = conn.execute(
+        text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": org_id}
+    ).scalar_one_or_none()
     ok = 0
     for m in members:
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=deployment_id, email=m.email
+            conn, deployment_id=deployment_id, email=m.email, works_in=slug
         )
         if (
             len(visible) == 1

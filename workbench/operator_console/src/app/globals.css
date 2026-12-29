@@ -18,11 +18,11 @@
 /* ── 1. Tokens ─────────────────────────────────────────────────────────── */
 :root {
   /* Ground: the page, the sidebar, a panel, and two raised steps. */
-  --bg: #0f1115;
-  --bg-subtle: #12151b;
-  --panel: #171a21;
-  --panel-2: #1d212a;
-  --panel-3: #232833;
+  --bg: #0a0c11;
+  --bg-subtle: #0f1218;
+  --panel: #181c25;
+  --panel-2: #212631;
+  --panel-3: #2b313e;
 
   /* Line and text. `--faint` passes 4.5 : 1 on each ground. */
   --border: #2a2f3a;
@@ -47,10 +47,10 @@
   --warn-soft: rgba(221, 164, 55, 0.13);
   --warn-line: rgba(221, 164, 55, 0.38);
 
-  /* Shape: a control, a card. */
-  --r-sm: 6px;
-  --r: 10px;
-  --r-lg: 12px;
+  /* Shape: a control, a small panel, a card. */
+  --r-sm: 10px;
+  --r: 14px;
+  --r-lg: 20px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -59,10 +59,36 @@
   /* These read a brand token when the brand has one. The ink on the accent,
      the edge of a control (3 : 1 on its ground), and the hover ground. */
   --on: var(--on-accent, #0f1115);
-  --edge: var(--aroh-control-edge, #5d6675);
+  --edge: var(--aroh-control-edge, #6b7585);
   --hover: color-mix(in srgb, var(--text) 6%, transparent);
   /* The ground behind an open dialog, in both themes. */
   --scrim: rgb(0 0 0 / 0.45);
+
+  /* A quiet control is a fill and not a line. */
+  --fill: color-mix(in srgb, var(--muted) 16%, transparent);
+  --fill-2: color-mix(in srgb, var(--muted) 26%, transparent);
+  /* The one line that stays: between two rows of one list. */
+  --line: color-mix(in srgb, var(--text) 8%, transparent);
+  /* The chosen part of a segmented control. */
+  --thumb: #3a4252;
+  --thumb-depth: 0 1px 3px rgb(0 0 0 / 0.4);
+
+  /* Depth. A card is opaque: in dark it is a lighter step with a lit top edge,
+     and in light it has a soft shadow. */
+  --depth: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.3);
+  /* The colour behind the glass. Glass over a plain ground shows nothing. It
+     sits at the edge with the menu, and the titles and
+     tabs at the left draw on its soft end. Text there keeps 4.5 : 1. */
+  --wash: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* Glass is for the chrome only: the menu, the top bar, a dialog, a drawer.
+     The values are those of the app (`glass_look.md` §4), written again. */
+  --glass-blur: 28px;
+  --glass-bar: color-mix(in srgb, var(--bg) 72%, transparent);
+  --glass: rgb(30 34 44 / 0.66);
+  --glass-thick: rgb(33 38 49 / 0.92);
+  --glass-solid: #181c25;
+  --glass-depth: inset 0 0.5px 0 rgb(255 255 255 / 0.14), 0 0 0 0.5px rgb(255 255 255 / 0.1),
+    0 10px 34px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
 
   /* Only the old styles read these. OPC-5 deletes them. */
   --r-pill: 999px;
@@ -77,35 +103,46 @@
 /* The light theme. Each hue is chosen again for a light ground. Write it once:
    two copies of a token set drift apart. */
 :root[data-theme="light"] {
-  --bg: #f6f7f9;
-  --bg-subtle: #eef0f4;
+  --bg: #f0f1f6;
+  --bg-subtle: #e9ebf1;
   --panel: #ffffff;
-  --panel-2: #f2f4f7;
-  --panel-3: #e6e9ee;
+  --panel-2: #f2f4f8;
+  --panel-3: #e6e9ef;
 
   --border: #dde1e8;
   --border-strong: #bcc3ce;
   --text: #161a21;
-  --muted: #4f5865;
+  --muted: #474f5c;
   --faint: #626b78;
 
   --accent: #2158d0;
   --accent-soft: rgba(33, 88, 208, 0.09);
   --accent-line: rgba(33, 88, 208, 0.3);
-  --danger: #b42a26;
+  --danger: #a82420;
   --danger-soft: rgba(180, 42, 38, 0.09);
   --danger-line: rgba(180, 42, 38, 0.32);
   --ok: #157f3a;
   --ok-soft: rgba(21, 127, 58, 0.1);
   --ok-line: rgba(21, 127, 58, 0.3);
-  --warn: #8a5a00;
+  --warn: #7a4f00;
   --warn-soft: rgba(138, 90, 0, 0.1);
   --warn-line: rgba(138, 90, 0, 0.32);
 
   --on: var(--on-accent, #ffffff);
-  --edge: var(--aroh-control-edge, #7f8896);
+  --edge: var(--aroh-control-edge, #6f7887);
   --accent-2: #2158d0;
   color-scheme: light;
+
+  --fill: color-mix(in srgb, var(--muted) 11%, transparent);
+  --fill-2: color-mix(in srgb, var(--muted) 19%, transparent);
+  --thumb: #ffffff;
+  --thumb-depth: 0 1px 3px rgb(20 26 40 / 0.16), 0 0 0 0.5px rgb(20 26 40 / 0.05);
+  --depth: 0 1px 2px rgb(20 26 40 / 0.05), 0 8px 24px -8px rgb(20 26 40 / 0.1);
+  --glass: rgb(250 250 252 / 0.72);
+  --glass-thick: rgb(250 250 252 / 0.92);
+  --glass-solid: #ffffff;
+  --glass-depth: inset 0 0.5px 0 rgb(255 255 255 / 0.9), 0 0 0 0.5px rgb(20 26 40 / 0.07),
+    0 10px 34px rgb(20 26 40 / 0.09), 0 1px 3px rgb(20 26 40 / 0.05);
 }
 
 /* Geist, for both brands. The console hosts the file itself (SIL Open Font
@@ -129,7 +166,7 @@
 
    The Aroh look (project-docs/specs/aroh_look.md §3, §4, §6), with the
    values of the control plane's brand block. The console is a utility, so
-   it is flat: no wash under the page and no second hue in the gradient.
+   it has one hue: the wash under the page takes the accent, and no second one.
    `--accent-2` takes the accent, and each soft and line value is the accent
    at the alpha of the Metorite block above. `--on-accent` is the ink on the
    accent. Outside the layer each rule reads it with a white fallback, so a
@@ -173,6 +210,13 @@
   /* Depth (§6): dark mode uses the surface steps and almost no shadow. */
   --shadow-1: 0 0 0 0 transparent;
   --shadow-2: 0 12px 28px -14px rgba(0, 0, 0, 0.7);
+  --thumb: #33483d;
+  --depth: inset 0 1px 0 rgba(241, 245, 242, 0.05);
+  --glass: rgba(17, 27, 23, 0.8);
+  --glass-thick: rgba(27, 42, 34, 0.95);
+  --glass-solid: #111b17;
+  --glass-depth: inset 0 0.5px 0 rgba(241, 245, 242, 0.1), 0 0 0 0.5px rgba(241, 245, 242, 0.08),
+    0 12px 28px -14px rgba(0, 0, 0, 0.7);
   --lift: 0 12px 28px -14px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--border-strong);
 }
 :root[data-brand="aroh"][data-theme="light"] {
@@ -194,6 +238,14 @@
   --aroh-fresh: #20b879;
   --aroh-control-edge: #7e8c83;
 
+  --thumb: #ffffff;
+  --depth: 0 1px 2px rgba(23, 33, 28, 0.05), 0 8px 24px -10px rgba(23, 33, 28, 0.12);
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-thick: rgba(255, 255, 255, 0.94);
+  --glass-solid: #ffffff;
+  --glass-depth: inset 0 0.5px 0 rgba(255, 255, 255, 0.9), 0 0 0 0.5px rgba(23, 33, 28, 0.08),
+    0 2px 6px rgba(23, 33, 28, 0.06), 0 14px 34px -10px rgba(23, 33, 28, 0.16);
+
   /* Very soft shadows (§6). */
   --shadow-1: 0 1px 2px rgba(23, 33, 28, 0.04);
   --shadow-2: 0 8px 24px -12px rgba(23, 33, 28, 0.1);
@@ -210,13 +262,25 @@
 * {
   box-sizing: border-box;
 }
+html {
+  background: var(--bg);
+}
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
   font: 14px/20px var(--sans);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(520px 560px at 0 0, var(--wash), transparent 100%),
+    radial-gradient(480px 560px at 0 100%, var(--wash), transparent 100%);
+  pointer-events: none;
 }
 h1,
 h2,
@@ -225,15 +289,17 @@ p {
   margin: 0;
 }
 h1 {
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 600;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 h2,
 h3 {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 button,
 input,
@@ -276,6 +342,25 @@ a {
 .mark.figure svg {
   width: 20px;
   height: 20px;
+}
+
+/* No glass for a person who asks for none, or in a browser that has no blur. */
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root:root:root {
+    --glass: var(--glass-solid);
+    --glass-thick: var(--glass-solid);
+    --glass-bar: var(--bg);
+    --wash: transparent;
+    --glass-blur: 0px;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root:root:root {
+    --glass: var(--glass-solid);
+    --glass-thick: var(--glass-solid);
+    --glass-bar: var(--bg);
+    --wash: transparent;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

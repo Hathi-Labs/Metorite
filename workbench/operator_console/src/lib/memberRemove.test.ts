@@ -66,6 +66,7 @@ describe("mayRemove", () => {
     expect(mayRemove(as("editor"), "remove", null)).toBeNull();
     expect(mayRemove(as("editor"), "purge", null)).not.toBeNull();
     expect(mayRemove(as("admin"), "purge", null)).toBeNull();
+    expect(mayRemove(as("super_admin"), "purge", null)).toBeNull();
   });
 
   it("an unknown or missing role ranks below viewer", () => {

@@ -81,7 +81,20 @@ describe("the facts", () => {
   it("shows what they pay, and the state beside it when it is not healthy", () => {
     expect(planFact(ORG())).toEqual({ value: "₹12,500 / month", small: null, tone: null });
     expect(planFact(ORG({ subscription_status: "past_due" }))).toMatchObject({ small: "Overdue", tone: "danger" });
-    expect(planFact(ORG({ status: "trial", subscription_status: null, mrr_paise: 0 })).value).toBe("Trial");
+    // The Console stores `trial`. The page once showed that code as it was.
+    for (const subscription_status of [null, "trial"]) {
+      expect(planFact(ORG({ status: "trial", subscription_status, mrr_paise: 0 })).value).toBe("Trial");
+    }
+  });
+  it("🔴 an active plan with no payment on record says so beside its price", () => {
+    expect(planFact(ORG({ provider: null, current_period_end: null }))).toEqual({
+      value: "₹12,500 / month", small: "Not paid", tone: null,
+    });
+  });
+  it("says credits below zero one time, with or without the usage read", () => {
+    const words = (use: OrgUsageRow | null) => needs(ORG({ credit_balance: "-20" }), NOW, use).map((n) => n.text);
+    expect(words(null)).toEqual(["Credits below zero"]);
+    expect(words(USE({ balance: "-20" }))).toEqual(["Below zero, still served"]);
   });
   it("names the day that matters next", () => {
     expect(dateFact(ORG(), NOW)).toEqual({ label: "Renews", value: "15 Jan", small: null });

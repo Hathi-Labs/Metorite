@@ -2677,6 +2677,8 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "stop_agent": _pin("run_id"),
     # FORGE-10b (§14.2). It sends no text: only the ids of the runs on its card.
     "restart_agents": _pin("place"),
+    # FORGE-4c-2 (§14.2 K12). It sends no text: a run id and the machine on its card.
+    "restart_silent_agent": _pin("run_id place"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),
@@ -2969,7 +2971,8 @@ def is_held_card_write(item: Any) -> bool:
 #: (``acb_skills.late_approve``) and no stored call (``acb_skills.stored_call``)
 #: stands for the press. A held chat still keeps them. Fence:
 #: ``tests/unit/test_start_agent_tool.py``.
-PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent", "restart_agents"})
+PRESS_ONLY_TOOLS: frozenset[str] = frozenset({
+    "start_agent", "stop_agent", "restart_agents", "restart_silent_agent"})
 
 
 def is_card_write_tool(item: Any) -> bool:

@@ -88,7 +88,7 @@ def test_no_env_template_turns_the_seat_card_on() -> None:
     """The flip is an owner act (``work_plan.md`` §6 D4).
 
     The Aroh template holds a placeholder, which is empty until the setting is
-    on. ``test_aroh_seat_waiting_setting.py`` proves that no box has it on.
+    on. ``test_aroh_seat_waiting_setting.py`` proves which box has it on.
     """
     on = re.compile(r"^SEAT_WAITING_ORGS=(?!\{\{var:SEAT_WAITING_ORGS\}\}$)\S", re.M)
     assert on.search("SEAT_WAITING_ORGS=*")

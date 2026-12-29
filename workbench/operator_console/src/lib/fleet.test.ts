@@ -32,15 +32,37 @@ function org(slug: string, mrrPaise: number, seats = 2): OrgRow {
     name: slug.toUpperCase(),
     status: "active",
     subscription_status: "active",
-    provider: null,
+    provider: "manual",
     trial_ends_at: null,
-    current_period_end: null,
+    current_period_end: "2030-01-15",
     export_until: null,
     credit_balance: "100",
     mrr_paise: mrrPaise,
     seats: [{ plan_slug: "core", purchased: seats, assigned: seats, available: 0, oversubscribed: false }],
   } as OrgRow;
 }
+
+describe("seat money needs a payment on record", () => {
+  const charged = (over: Partial<OrgRow>, days = 30) =>
+    fleetMoney([{ ...org("a", 250_000), ...over }], view([usage("a", { credits: "0" })], { windowDays: days }), NOW).rows[0].money!;
+  it("🔴 an active customer with no payment earns nothing, and Profit follows", () => {
+    // The lifecycle act sets a customer active and saves neither field.
+    const free = charged({ provider: null, current_period_end: null });
+    expect(free.seats.value).toBe(0);
+    expect(free.profit.value).toBe(free.charged.value! - free.aiCost.value!);
+    expect(charged({}).seats.value).toBe(2500);
+    expect(charged({}).profit.value! - free.profit.value!).toBe(2500);
+  });
+  it("needs both the provider and a paid period", () => {
+    expect(charged({ provider: null }).seats.value).toBe(0);
+    expect(charged({ current_period_end: null }).seats.value).toBe(0);
+  });
+  it("🔴 keeps the money of a customer who pays by bank after the first month", () => {
+    // The Console refuses a second activation, so the end date stays in the past.
+    expect(charged({ current_period_end: "2026-02-01" }).seats.value).toBe(2500);
+    expect(charged({ current_period_end: "2026-02-01" }, 7).seats.value).toBeCloseTo(583.33, 2);
+  });
+});
 
 function usage(slug: string, over: Partial<OrgUsageRow> = {}): OrgUsageRow {
   return {

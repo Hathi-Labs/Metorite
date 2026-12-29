@@ -1,7 +1,8 @@
 "use client";
 
 // The People tab: one row for each person, with the seat acts in the Seat cell,
-// the owner act in the Role cell, and remove and delete at the end.
+// the owner act in the Role cell. The address opens the person, and remove and
+// delete are at the bottom there (task 7049).
 //
 // After each write the seats are read again, from the same read that drew them.
 // So the rows, the counts and the waiting changes always come from ONE answer.
@@ -12,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { post, refusalOf, succeeded, type Answer } from "@/lib/answer";
 import { brand, productName } from "@/lib/brand";
+import type { DangerSight } from "@/lib/dangerActs";
 import { isSeated, seatControl, type CatalogPlan, type MemberRow, type SeatRow } from "@/lib/format";
 import { isSplitAnswer, makeOwnerLine, makeOwnerSummary, rowOffersMakeOwner } from "@/lib/makeOwner";
 import {
@@ -50,10 +52,12 @@ import {
   type TierChange,
 } from "@/lib/seatTiers";
 import styles from "../../customers.module.css";
-import { Acts, Button, IconButton } from "../../ui/Button";
+import { Button, IconButton } from "../../ui/Button";
+import { Danger } from "../../ui/Danger";
 import { Dialog } from "../../ui/Dialog";
+import { Drawer } from "../../ui/Drawer";
 import { Field, Filter, SelectField } from "../../ui/Form";
-import { Bar, Notice } from "../../ui/Layout";
+import { Bar, Notice, Pairs } from "../../ui/Layout";
 import { Status, Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 
@@ -76,7 +80,7 @@ async function readSeats(slug: string): Promise<SeatPicture | null> {
 /** The dialog that is open, and the person it is for. */
 type Open =
   | { kind: "give" | "release" | "tier" | "cancel" | "owner"; m: MemberRow }
-  | { kind: MemberRemoveMode; m: MemberRow }
+  | { kind: "person" | MemberRemoveMode; m: MemberRow }
   | { kind: "add" }
   | { kind: "free" };
 
@@ -90,9 +94,11 @@ type Props = {
   seats?: SeatRow[];
   /** The seats, the roster and the tiers of one read, or null. */
   picture?: SeatPicture | null;
+  /** The acts that this staff role may see. */
+  sight: DangerSight;
 };
 
-export default function People({ slug, plans, members, membersError, seats = [], picture = null }: Props) {
+export default function People({ slug, plans, members, membersError, seats = [], picture = null, sight }: Props) {
   const router = useRouter();
   const [read, setRead] = useState<SeatPlane | null>(null);
   const [query, setQuery] = useState("");
@@ -113,6 +119,8 @@ export default function People({ slug, plans, members, membersError, seats = [],
   const grid = plane?.picture.seats ?? seats;
   // With one tier the page names no tier.
   const tiers = isTiered(plane?.picture.tiers ?? []) ? namedTiers(plane?.picture ?? null) : [];
+  /** The person as the page shows them: a new owner shows before the next read. */
+  const shown = (m: MemberRow) => (made.includes(m.email) ? { ...m, role: "owner" } : m);
   const rows = findPeople(all, query);
   // Both halves come from one read, or nothing is said.
   const lost = plane ? lostSeats(plane.picture.seats, plane.picture.members) : [];
@@ -251,7 +259,6 @@ export default function People({ slug, plans, members, membersError, seats = [],
           { label: "Role" },
           { label: "State", tip: STATE_TIP },
           { label: "Seat" },
-          { label: "Acts", quiet: true, num: true },
         ]}
         empty={membersError && all.length === 0 ? `Not known. ${membersError}` : rows.length === 0 ? (query ? "No match" : "None") : null}
         foot={rows.length > 0 && peopleFoot(rows.length, all.map((m) => tierMember(m, tiers))).map((t) => <span key={t}>{t}</span>)}
@@ -259,7 +266,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
         {rows.map((m) => (
           <Person
             key={m.email}
-            m={made.includes(m.email) ? { ...m, role: "owner" } : m}
+            m={shown(m)}
             tiers={tiers}
             change={plane && tiers.length ? changeFor(m, plane.picture.changes) : null}
             seats={grid}
@@ -269,6 +276,9 @@ export default function People({ slug, plans, members, membersError, seats = [],
           />
         ))}
       </Table>
+      {open?.kind === "person" && (
+        <PersonDrawer m={shown(open.m)} tiers={tiers} sight={sight} ask={(kind) => ask({ kind, m: open.m })} onClose={close} />
+      )}
       {open?.kind === "give" && (
         <Dialog
           title="Give a seat?"
@@ -282,7 +292,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
         <Dialog
           title="Release the seat?"
           target={open.m.email}
-          line="No app access until a new seat."
+          line="They stay a member. To end access, open the person."
           act={{ label: "Release", icon: "releaseSeat", danger: true, run: () => seatAct(open.m, { kind: "release" }) }}
           onClose={close}
         />
@@ -360,20 +370,19 @@ function Person({
   seats: SeatRow[];
   readAt: number;
   canOwn: boolean;
-  ask: (kind: "give" | "release" | "tier" | "cancel" | "owner" | MemberRemoveMode) => void;
+  ask: (kind: "give" | "release" | "tier" | "cancel" | "owner" | "person") => void;
 }) {
   const holds = tierMember(m, tiers);
   const seat = seatControl(holds);
   const text = seatText(m, tiers);
   const state = personState(m.status);
-  const label = removeLabel(m.status);
-  const act = (icon: Parameters<typeof IconButton>[0]["icon"], words: string, kind: Parameters<typeof ask>[0], danger = false) => (
-    <IconButton icon={icon} label={`${words}, ${m.email}`} danger={danger} onClick={() => ask(kind)} />
+  const act = (icon: Parameters<typeof IconButton>[0]["icon"], words: string, kind: Parameters<typeof ask>[0]) => (
+    <IconButton icon={icon} label={`${words}, ${m.email}`} onClick={() => ask(kind)} />
   );
   return (
     <Row>
       <Cell>
-        <Name>{m.email}</Name>
+        <Name onClick={() => ask("person")}>{m.email}</Name>
       </Cell>
       <Cell>
         <span className={styles.seat}>
@@ -399,15 +408,52 @@ function Person({
           </span>
         )}
       </Cell>
-      <Cell num>
-        <Acts end>
-          {label !== null && act("removePerson", label, "remove")}
-          {act("delete", "Delete for good", "purge", true)}
-        </Acts>
-      </Cell>
     </Row>
   );
 }
+
+/** One person: the facts, then the acts that end their access. */
+function PersonDrawer({
+  m,
+  tiers,
+  sight,
+  ask,
+  onClose,
+}: {
+  m: MemberRow;
+  tiers: SeatTier[];
+  sight: DangerSight;
+  ask: (kind: MemberRemoveMode) => void;
+  onClose: () => void;
+}) {
+  const state = personState(m.status);
+  const text = seatText(m, tiers);
+  const label = removeLabel(m.status);
+  return (
+    <Drawer title={m.email} onClose={onClose}>
+      <Pairs
+        items={[
+          ["Role", roleWords(m.role)],
+          ["State", <Status key="state" tone={state.tone}>{state.text}</Status>],
+          ["Seat", isSeated(tierMember(m, tiers)) ? [text.main, text.more].filter(Boolean).join(" ") : "None"],
+        ]}
+      />
+      <Danger
+        rows={[
+          ...(sight.remove && label !== null
+            ? [{ name: `${label}, ${m.email}`, label, line: `${removeLine(m.status)} To come back, they need a new invite.`, run: () => ask("remove") }]
+            : []),
+          ...(sight.purge
+            ? [{ name: `Delete for good, ${m.email}`, label: "Delete for good", line: PURGE_LINE, run: () => ask("purge") }]
+            : []),
+        ]}
+      />
+    </Drawer>
+  );
+}
+
+/** What a delete does, in the drawer and in its dialog. */
+const PURGE_LINE = "Permanent. Their own data goes too.";
 
 /** Move one person to another tier. Each choice says when it applies, so the
  *  operator reads it before the write. */
@@ -482,7 +528,7 @@ function RemoveDialog({
     <Dialog
       title={mode === "purge" ? "Delete for good?" : `${label}?`}
       target={m.email}
-      line={mode === "purge" ? "Permanent. Their own data goes too." : removeLine(m.status)}
+      line={mode === "purge" ? PURGE_LINE : removeLine(m.status)}
       typed={mode === "purge" ? m.email : undefined}
       act={{
         label,

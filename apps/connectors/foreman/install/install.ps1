@@ -5,7 +5,7 @@
 # line, so a download that stops early runs nothing. This file does not run by itself.
 #
 # It runs on Windows PowerShell 5.1. It uses no `exit`, because that closes the window of the person.
-# No token comes here: `foreman connect` asks for each one at its own hidden prompt.
+# No token comes here: `foreman connect --code` asks for the setup code at its own hidden prompt.
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { Write-Host 'This command is for Windows. On Linux and macOS, use the other command.'; return }
 $who = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()

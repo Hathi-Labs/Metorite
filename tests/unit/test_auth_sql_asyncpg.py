@@ -166,6 +166,8 @@ def _cases() -> list[tuple[str, str, dict]]:
         ("access._ACCESS_PARTS_SQL", A._ACCESS_PARTS_SQL, {}),
         ("access._ROLES_HELD_SQL", A._ROLES_HELD_SQL, {}),
         ("access._IDENTITY_LEG_SQL", A._IDENTITY_LEG_SQL, {"email": WHO}),
+        # Task 7058: `active_org_of`, before a call to the Console.
+        ("access._SESSION_ORG_SQL", A._SESSION_ORG_SQL, {"email": WHO}),
         (
             "access._ACCESS_REQUEST_UPSERT_SQL",
             A._ACCESS_REQUEST_UPSERT_SQL,

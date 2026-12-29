@@ -15,9 +15,16 @@ import {
   listOrganizations,
   orgUsage,
   readActivity,
+  readOperatorSession,
+  usageActive,
   usageBreakdown,
+  usageCalls,
   usageDaily,
+  usagePeople,
+  usageStatus,
 } from "@/lib/console";
+import { activeUsePath, readActiveUse, type ActiveUse } from "@/lib/activeUse";
+import { readCalls, type Calls } from "@/lib/calls";
 import { staffActs, staffEmails, type StaffAct } from "@/lib/customerActs";
 import {
   plansNotice,
@@ -35,7 +42,9 @@ import {
   type OrgRow,
 } from "@/lib/format";
 import { priceFrom, type Price } from "@/lib/money";
-import { consoleQuery, type UsageRange } from "@/lib/range";
+import { notServed, readPeopleUse, totalsBefore, type PeopleUse } from "@/lib/peopleUse";
+import { consoleQuery, rangeBefore, todayIst, type UsageRange } from "@/lib/range";
+import { readWhoami, type Whoami } from "@/lib/whoami";
 import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { readBreakdown, type OrgUsageRow, type OrgUsageView, type UsageBreakdown, type UsageDay } from "@/lib/usage";
 
@@ -66,6 +75,16 @@ export type Customer = {
   days: Got<UsageDay[]>;
   breakdown: Got<UsageBreakdown>;
   acts: Got<StaffAct[]>;
+  /** Who reads the page, or null. It decides which acts show, and no more. */
+  who: Whoami | null;
+  /** False: this Console does not serve the use, so there is no Usage tab. */
+  hasUsage: boolean;
+  /** Null: the Usage tab is not open, or there is none. */
+  peopleUse: Got<PeopleUse> | null;
+  /** The real use, for the Usage tab only. Null: this Console does not serve it. */
+  activeUse: Got<ActiveUse> | null;
+  /** Null: the Calls tab is not open. */
+  calls: Got<Calls> | null;
 };
 
 type Res = { status: number; body: string };
@@ -84,16 +103,41 @@ function got<T>(res: Res, read: (body: unknown) => T | null, missing = "This Con
   }
 }
 
+/** The page says only "did not load", so the reason goes in the log. It is one
+ *  of the fixed sentences above, with no customer in it. */
+function noted<T>(read: string, answer: Got<T>): Got<T> {
+  if (answer.error !== null) console.warn(`operator.usage_read_failed read=${read} why="${answer.error}"`);
+  return answer;
+}
+
 export async function loadCustomer(
   slug: string,
   authToken: string | undefined,
   range: UsageRange,
   now: Date,
+  /** The Usage tab is open. Only then the page reads the counts. */
+  onUsage = false,
+  /** The query of the Calls tab, or null while another tab is open. */
+  callsAsked: string | null = null,
 ): Promise<{ customer: Customer | null; error: string | null }> {
   // ⚠️ Every read carries the CALLER's session. One without it reaches the
   // Console as `breakglass`: past the role matrix, and logged on each view.
   const d = { authToken };
   const q = consoleQuery(range);
+  // Its own catch: a new read that breaks must not take the page down.
+  const people = (onUsage ? usagePeople(slug, d, q) : usageStatus(d)).catch(() => null);
+  const active = onUsage ? usageActive(activeUsePath(slug, range), d).catch(() => null) : null;
+  const calls = callsAsked === null ? null : usageCalls(slug, d, callsAsked).catch(() => null);
+  // The same read for the window before. With no answer there is no change to
+  // show. A period that ends in the future has no equal window to compare with.
+  const today = todayIst(now);
+  const earlier = async () => {
+    const prior = rangeBefore(range, now);
+    const res = await usagePeople(slug, d, consoleQuery({ ...range, from: prior.from, to: prior.to }));
+    return totalsBefore(got(res, readPeopleUse).value, prior.from, today);
+  };
+  const before = onUsage && (range.to ?? today) <= today ? earlier().catch(() => null) : Promise.resolve(null);
+  const me = readOperatorSession(d).catch(() => null);
   let res: Res[];
   try {
     res = await Promise.all([
@@ -133,6 +177,11 @@ export async function loadCustomer(
     return raw && (raw.length === 0 || rows.length > 0) ? rows : null;
   });
   const staff = got(staffRes, staffEmails);
+  const [peopleRes, past, activeRes] = await Promise.all([people, before, active]);
+  const meRes = await me;
+  const callsRes = await calls;
+  // A read that failed is not "off": the tab stays, and it says so.
+  const hasUsage = peopleRes === null || !notServed(peopleRes);
   const usage = got(usageRes, (b) => {
     const view = b as Partial<OrgUsageView>;
     return {
@@ -164,6 +213,30 @@ export async function loadCustomer(
           : staff.value === null
             ? { value: null, error: staff.error }
             : got(actRes, (b) => staffActs(b, staff.value, members.value.map((m) => m.email), now)),
+      who: meRes === null ? null : got(meRes, readWhoami).value,
+      hasUsage,
+      peopleUse:
+        !onUsage || !hasUsage
+          ? null
+          : noted("people", peopleRes === null
+            ? { value: null, error: "The Console did not answer." }
+            : got(peopleRes, (b) => {
+                const use = readPeopleUse(b);
+                return use && { ...use, before: past };
+              })),
+      // Each of the two reads fails alone.
+      activeUse:
+        !onUsage || !hasUsage || (activeRes && notServed(activeRes))
+          ? null
+          : noted("active", activeRes === null
+            ? { value: null, error: "The Console did not answer." }
+            : got(activeRes, readActiveUse)),
+      calls:
+        calls === null
+          ? null
+          : !callsRes
+            ? { value: null, error: "The Console did not answer." }
+            : got(callsRes, readCalls),
     },
     error: null,
   };

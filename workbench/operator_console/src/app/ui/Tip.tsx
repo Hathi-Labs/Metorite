@@ -8,6 +8,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { tapKeeps } from "@/lib/tip";
 import s from "./ui.module.css";
 
 export default function Tip() {
@@ -29,7 +30,15 @@ export default function Tip() {
       if (e.type === "focusin" && !at.matches(":focus-visible")) return;
       hide();
       on = at;
-      tip.textContent = words;
+      // A bar of a chart: "28 Dec: 10 people" draws the value, then its day.
+      const of = at.getAttribute("data-tip-of");
+      if (of && words.startsWith(`${of}: `)) {
+        const value = document.createElement("b");
+        value.textContent = words.slice(of.length + 2);
+        tip.replaceChildren(value, of);
+      } else {
+        tip.textContent = words;
+      }
       tip.showPopover();
       const r = at.getBoundingClientRect();
       const left = r.left + r.width / 2 - tip.offsetWidth / 2;
@@ -37,11 +46,20 @@ export default function Tip() {
       const above = r.top - tip.offsetHeight - 6;
       tip.style.top = `${above < 4 ? r.bottom + 6 : above}px`;
     };
+    // A tap points and clicks at once.
+    let pointer = "";
+    const point = (e: PointerEvent) => {
+      pointer = e.pointerType;
+    };
+    const click = () => {
+      if (!tapKeeps(pointer, on)) hide();
+    };
     const key = (e: KeyboardEvent) => e.key === "Escape" && hide();
     document.addEventListener("mouseover", show);
     document.addEventListener("focusin", show);
     document.addEventListener("focusout", hide);
-    document.addEventListener("click", hide);
+    document.addEventListener("pointerdown", point, true);
+    document.addEventListener("click", click);
     // On the way down: an open dialog keeps its Escape to itself.
     document.addEventListener("keydown", key, true);
     window.addEventListener("scroll", hide, true);
@@ -49,7 +67,8 @@ export default function Tip() {
       document.removeEventListener("mouseover", show);
       document.removeEventListener("focusin", show);
       document.removeEventListener("focusout", hide);
-      document.removeEventListener("click", hide);
+      document.removeEventListener("pointerdown", point, true);
+      document.removeEventListener("click", click);
       document.removeEventListener("keydown", key, true);
       window.removeEventListener("scroll", hide, true);
     };

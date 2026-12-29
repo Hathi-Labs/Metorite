@@ -16,12 +16,14 @@ import { fillPrices } from "@/lib/modelForm";
 import { type SortKey, formatTokens } from "@/lib/modelSearch";
 import { type ModelRow, type VendorRow, alertsIn, dayText, filterVendors, jobText, priceAge, vendorRows } from "@/lib/modelTable";
 import { identityLabel } from "@/lib/providers";
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send } from "@/lib/send";
 import { shortModel } from "@/lib/tierTable";
 import { Acts, Button, IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
-import { Chip, Filter } from "../../ui/Form";
+import { Chip, Field, Filter } from "../../ui/Form";
 import { Bar, Notice } from "../../ui/Layout";
+import { Stamp } from "../../ui/Stamp";
 import { Status, Toned } from "../../ui/Status";
 import { Cell, GroupRow, Name, Row, Table } from "../../ui/Table";
 import { MoneyCell } from "../TierTable";
@@ -112,6 +114,7 @@ export default function ModelTable({
     { label: "Context", num: true, tip: "How much it reads at once, in tokens", sort: by("context") },
     { label: "We pay", num: true, sort: by("cheapest") },
     { label: "Used by" },
+    { label: "Changed by" },
     { label: "Acts", quiet: true },
   ];
 
@@ -165,6 +168,7 @@ export default function ModelTable({
                 <Cell />
                 <Cell />
                 <Cell muted>{k.createdAt && `Since ${dayText(k.createdAt)}`}</Cell>
+                <Cell />
                 <Cell num>
                   <IconButton icon="delete" danger label={`Remove key ${k.orgSlug}`} onClick={() => setOpen({ what: "drop", key: k })} />
                 </Cell>
@@ -218,6 +222,8 @@ function VendorLine({
           {f.tone ? <Toned tone={f.tone}>{f.text}</Toned> : f.text}
         </span>
       ))}
+      {/* A vendor with no key and no record of one has nobody to name. */}
+      <Stamp kind="provider_key" id={v.provider} quiet={!key} />
       <Acts>
         {(key || v.identity) && <IconButton icon="refresh" label="Check balances" busy={busy} onClick={onCheck} />}
         <IconButton icon="add" label={`Add models ${v.name}`} onClick={onAdd} />
@@ -264,6 +270,9 @@ function ModelLine({ r, onOpen, onRemove }: { r: ModelRow; onOpen: () => void; o
           )}
         </span>
       </Cell>
+      <Cell>
+        <Stamp kind="model" id={m.id} short />
+      </Cell>
       <Cell num>
         <Acts>
           <IconButton icon="edit" label={`Edit ${name}`} onClick={onOpen} />
@@ -306,6 +315,7 @@ function RemoveModel({ m, onClose }: { m: CatalogModel; onClose: () => void }) {
 
 /** 🔴 The shared key serves each customer that has none of its own. */
 function RemoveKey({ k, onClose }: { k: ProviderAccount; onClose: () => void }) {
+  const [reason, setReason] = useState("");
   const router = useRouter();
   return (
     <Dialog
@@ -317,13 +327,15 @@ function RemoveKey({ k, onClose }: { k: ProviderAccount; onClose: () => void }) 
         icon: "delete",
         danger: true,
         run: async () => {
-          const r = await send("/api/operator/providers/revoke", "POST", { provider: k.provider, org_slug: k.orgSlug });
+          const r = await send("/api/operator/providers/revoke", "POST", { provider: k.provider, org_slug: k.orgSlug, ...typedReason(reason) });
           if (!r.ok) return r.error;
           router.refresh();
           return null;
         },
       }}
       onClose={onClose}
-    />
+    >
+      <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
+    </Dialog>
   );
 }
