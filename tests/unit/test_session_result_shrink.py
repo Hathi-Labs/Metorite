@@ -13,6 +13,12 @@ lines and a handle. ``read_tool_result`` reads the rest.
 | S5 | Off, or with no read tool, the session stays whole | ``test_no_shrink_without_the_flag_or_the_reader`` |
 | S6 | A short, failed, exempt or rich answer stays, and the run's messages do not change | ``test_the_answers_that_stay``, ``test_the_messages_of_the_run_do_not_change`` |
 | S7 | An answer that the store holds keeps its ref | ``test_a_held_answer_keeps_its_ref`` |
+| S8 | The answer of a stranger stays marked in the store, so its page gets a frame | ``test_the_text_of_a_stranger_stays_marked`` |
+| S9 | The head ends after a whole value | ``test_the_head_never_cuts_a_value`` |
+| S10 | The proposal of the newest tool call stays whole, up to 8,000 characters | ``test_the_newest_proposal_stays_whole`` |
+| S11 | The orchestrator holds the reader where the flag is on | ``test_the_orchestrator_holds_the_reader`` |
+| S12 | The real run saves the handle, and the next run reads it | ``test_the_real_run_saves_and_reads_the_handle`` |
+| S13 | The default is empty, and only the operator writes the flag | ``test_the_default_is_empty`` |
 """
 from __future__ import annotations
 
@@ -31,6 +37,13 @@ from acb_skills import tool_result_spill as spill
 from acb_skills.untrusted import UntrustedFrame
 from agent_framework import AgentSession, Content, Message
 from orchestrator import native_session_store as nss
+
+from tests.unit import test_native_session_persistence as nsp
+from tests.unit.test_native_session_persistence import (  # noqa: F401 - fixtures
+    _a_tenant,
+    _flag_on,
+    fake_db,
+)
 
 #: The package gives the function of the same name, so take the module by its path.
 wa = importlib.import_module("acb_skills.write_artifact")
@@ -68,7 +81,13 @@ def _ask(at: int, text: Any, tool: str = "erp_list_invoices", **kw: Any) -> list
 
 
 @pytest.fixture(autouse=True)
-def run(monkeypatch) -> dict[str, Any]:
+def run(request, monkeypatch, fake_db) -> dict[str, Any]:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "chat_result_shrink_orgs", "*", raising=False)
+    if "real_run" in request.node.name:
+        spill.clear_store()  # the real binding, the real store calls of the harness
+        yield {}
+        spill.clear_store()
+        return
     state: dict[str, Any] = {"owner": OWNER, "saved": []}
 
     async def _clear(*_a: Any, **_k: Any) -> bool:
@@ -80,7 +99,6 @@ def run(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(spill, "mark_untrusted_answer", _clear)
     monkeypatch.setattr(egress, "session_is_marked", _clear)
     monkeypatch.setattr(wa, "run_holds_tool", lambda name: name == spill.READ_TOOL)
-    monkeypatch.setattr(get_settings(), "chat_result_shrink_orgs", "*", raising=False)
     monkeypatch.setattr(
         nss, "write_row", lambda _o, _t, _a, body, *_r: state["saved"].append(body) or True)
     yield state
@@ -189,3 +207,122 @@ async def test_a_held_answer_keeps_its_ref():
         assert short is not None
         assert REF.findall(short) == [ref]
         assert len(spill._STORE) == 1
+
+
+async def _stored(text: str, tool: str) -> bool:
+    """Shrink *text* and give the untrusted mark of its one entry."""
+    spill.clear_store()
+    assert await spill.shrink_stored(text, tool) is not None
+    [entry] = spill._STORE.values()
+    return entry.untrusted
+
+
+async def test_the_text_of_a_stranger_stays_marked(monkeypatch):
+    plain = "row of my own board\n" * 400
+    assert await _stored(plain, "crm_list") is False
+    assert await _stored(_rows(), "erp_list_invoices") is True
+    assert await _stored(plain, "read_email") is True
+
+    async def _marked(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _fault(*_a: Any, **_k: Any) -> bool:
+        raise ConnectionError
+
+    for read in (_marked, _fault):
+        monkeypatch.setattr(spill, "session_is_marked", read)
+        assert await _stored(plain, "crm_list") is True
+
+
+@pytest.mark.parametrize("sep", ["\n", ", ", ',"'])
+async def test_the_head_never_cuts_a_value(sep):
+    text = sep.join(f"INV-{i:05d}; amount 1234567.51" for i in range(400))
+    head = (await spill.shrink_stored(text, "t")).split("\n[Stored result")[0]
+    assert 1_000 < len(head) <= spill.SHRINK_HEAD_CHARS + 1
+    assert head.rstrip(' ,"\n').endswith(("1234567.51", ";"))
+
+
+async def test_the_newest_proposal_stays_whole():
+    proposal = "line of the plan\n" * 400
+    assert spill.SHRINK_CHARS < len(proposal) <= nss.NEWEST_WHOLE_CHARS
+    after, changed = await nss.shrink_results(_ask(1, proposal) + _ask(2, proposal))
+    assert changed == 1
+    assert after[6].contents[0].result == proposal
+    assert REF.search(after[2].contents[0].result)
+    _after, changed = await nss.shrink_results(_ask(1, _rows()))
+    assert changed == 1  # a large answer shrinks, also the newest one
+
+
+def test_the_orchestrator_holds_the_reader(monkeypatch):
+    import orchestrator.agents as package
+
+    mod = getattr(package, "_mod", package)
+
+    class _Agent:
+        def __init__(self, **kw: Any) -> None:
+            self.kwargs = kw
+
+    monkeypatch.setattr(get_settings(), "tool_result_spill", "off")
+    monkeypatch.setattr(mod, "Agent", _Agent)
+    monkeypatch.setattr(mod, "_make_openai_client", lambda *_a, **_k: object())
+    monkeypatch.setattr(mod, "_load_specialist_agents_as_tools", list)
+    for flag, holds in (("", False), ("another-org", False), ("*", True), ("org-1", True)):
+        monkeypatch.setattr(get_settings(), "chat_result_shrink_orgs", flag, raising=False)
+        agent = mod.build_orchestrator_agent(with_history=False, organization_id="org-1")
+        names = [getattr(t, "__name__", getattr(t, "name", "")) for t in agent.kwargs["tools"]]
+        assert (spill.READ_TOOL in names) is holds
+
+
+def test_the_default_is_empty():
+    from acb_common.env_guard import PLATFORM_ENV_NAMES
+    from acb_common.flag_registry import FlagRegistry
+
+    assert FlagRegistry.model_fields["chat_result_shrink_orgs"].default == ""
+    assert "CHAT_RESULT_SHRINK_ORGS" in PLATFORM_ENV_NAMES
+
+
+@pytest.mark.usefixtures("_a_tenant", "_flag_on")
+@pytest.mark.parametrize("flag", ["*", ""])
+def test_the_real_run_saves_and_reads_the_handle(monkeypatch, fake_db, flag):  # noqa: F811
+    """Two turns of the REAL ``run_agent_stream``: the owner key and the tools of
+    the run are bound at the save, and the second turn pages the handle."""
+    async def _clear(*_a: Any, **_k: Any) -> str:
+        return egress.MARK_CLEAR
+
+    monkeypatch.setattr(egress, "session_mark_state", _clear)
+    monkeypatch.setattr(get_settings(), "chat_result_shrink_orgs", flag, raising=False)
+    rows = "\n".join(f"row {i} value {i * 3}" for i in range(1200))
+
+    def propose_items() -> str:
+        """Propose the inbox items to apply. Returns their ids."""
+        return rows
+
+    tools, tid = [propose_items, spill.read_tool_result], "chat-shrink"
+
+    def _go(model: Any, message: str, history: list[dict[str, str]], run_id: str) -> None:
+        nsp._drive_probe(
+            monkeypatch, model, {"mode": "chat", "message": message, "messages": history},
+            thread_id=tid, organization_id=nsp._ORG, run_id=run_id, tools=tools)
+
+    fake_db.chat(tid, rows=[("user", "List them.")])
+    first = nsp.ScriptedModel([nsp.tool_turn("propose_items"), nsp.text_turn("Done.")])
+    _go(first, "List them.", [], "run-1")
+    assert "row 1199 value 3597" in json.dumps(first.bodies[1])  # the asking turn reads it whole
+    [stored] = fake_db.stored.values()
+    body = json.dumps(dict(stored.session_json))
+    refs = set(REF.findall(body))
+    if not flag:
+        assert not refs
+        assert "row 1199 value 3597" in body
+        return
+    [ref] = refs
+    assert "row 1199 value 3597" not in body
+
+    fake_db.chats[tid]["rows"] = [("user", "List them."), ("assistant", "Done."), ("user", "The last?")]
+    then = nsp.ScriptedModel([
+        nsp.tool_turn(spill.READ_TOOL, json.dumps({"ref": ref})), nsp.text_turn("3597.")])
+    _go(then, "The last?", [{"role": "user", "content": "List them."},
+                            {"role": "assistant", "content": "Done."}], "run-2")
+    assert ref in json.dumps(then.bodies[0])
+    assert "row 1199 value 3597" not in json.dumps(then.bodies[0])
+    assert "row 1199 value 3597" in json.dumps(then.bodies[1])

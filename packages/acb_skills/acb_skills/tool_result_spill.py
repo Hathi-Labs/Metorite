@@ -619,8 +619,10 @@ def spill_result(text: str, tool: str, limit: int, *,
 #: A tool answer of a stored chat above this many characters keeps its head
 #: and a handle, after its turn ends.
 SHRINK_CHARS = 4_000
-#: The head that stays of such an answer.
+#: The most characters of the head that stays of such an answer.
 SHRINK_HEAD_CHARS = 1_500
+#: The head ends after one of these, so it never shows a part of a number.
+_VALUE_END = re.compile(r"\n|\},|[,;] |,(?=\")")
 #: The answers that stay whole: the member's own answers, and the text that no
 #: store may keep.
 _SHRINK_EXEMPT = EXEMPT_TOOLS - {READ_TOOL, "narrow_and_read"}
@@ -638,6 +640,21 @@ def shrink_org_allowed(organization_id: str | None) -> bool:
     return bool(org) and ("*" in orgs or org in orgs)
 
 
+def _of_mail_pack(tool: str) -> bool:
+    """True when *tool* is a tool of an agent that reads stranger text. The
+    spill reads the owner from the function. A stored chat has the name only."""
+    from acb_skills.tool_packs import PACK_OUTSIDE_TEXT
+
+    return any(name == tool and owner in UNTRUSTED_INPUT_AGENTS for owner, name in PACK_OUTSIDE_TEXT)
+
+
+def _shrink_head(text: str) -> int:
+    """Where the head of a stored answer ends: after the last whole value of its
+    first :data:`SHRINK_HEAD_CHARS` characters, or there when it has none."""
+    ends = [m.end() for m in _VALUE_END.finditer(text, 0, SHRINK_HEAD_CHARS)]
+    return ends[-1] if ends else SHRINK_HEAD_CHARS
+
+
 async def shrink_stored(text: str, tool: str) -> str | None:
     """The head of *text* and a handle, for the stored chat, or None to keep it.
 
@@ -648,9 +665,9 @@ async def shrink_stored(text: str, tool: str) -> str | None:
     twice. None when the text is short, the tool is exempt, the run has no
     key, or the text is larger than the store keeps whole.
 
-    The text counts as untrusted by the rule of the spill: a marker shape in
-    it, or a marked session. An MCP answer has its frame, which is that
-    shape. A check that fails counts as untrusted."""
+    The text counts as untrusted when it holds a marker shape, when *tool* is of
+    a mail pack, or when the session is marked. An answer of an MCP server has
+    its frame, which is that shape. A check that fails counts as untrusted."""
     if (len(text) <= SHRINK_CHARS or len(text) > MAX_STORED_CHARS
             or tool in _SHRINK_EXEMPT):
         return None
@@ -662,13 +679,14 @@ async def shrink_stored(text: str, tool: str) -> str | None:
         entry = _STORE.get((*owner, held.group(1)))
         if (entry is not None and entry.total == len(entry.text)
                 and tool in (entry.tool, READ_TOOL)):
-            return preview(entry.text, held.group(1), SHRINK_HEAD_CHARS)
+            return preview(entry.text, held.group(1), _shrink_head(entry.text))
     try:
-        untrusted = has_marker_shape(text) or await session_is_marked()
+        untrusted = (has_marker_shape(text) or _of_mail_pack(tool)
+                     or await session_is_marked())
     except Exception:
         untrusted = True
     ref = _keep(owner, text, untrusted, tool)
-    return None if ref is None else preview(text, ref, SHRINK_HEAD_CHARS)
+    return None if ref is None else preview(text, ref, _shrink_head(text))
 
 
 # ── The middleware ───────────────────────────────────────────────────────────

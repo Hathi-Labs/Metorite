@@ -16,13 +16,16 @@ the program. With ``MCP_LINK_LAZY_ORGS`` on, for the org of the run:
 **A kept list never lets a call through that the live list refuses.** The wake
 runs BEFORE ``McpPermissionGate``. The gate then decides on the live hints. A
 tool that the live list does not hold, or holds in another form, does not run.
-The gate, the breaker and the read-only key do not change.
+The gate reads the hints of the LIVE tool, and each call compares the newest
+live list. So a list that changes in the middle of a run counts at once. The
+description and the title may differ, because no rule reads them. The gate, the
+breaker and the read-only key do not change.
 
 **The breaker** (CSY-12) counts a real connect only. An attach from memory
 writes no health. A wake writes the outcome that an attach would write. A
 server whose breaker is in ``probe`` attaches live, because that connect is the
-one try of the window. A wake that fails drops the kept answers, so the next
-turn attaches live.
+one try of the window. A wake that fails, or a tool that changed, drops the kept
+answers, so the next turn attaches live.
 
 The log lines hold names, counts and times. They hold no text of the program.
 Fence (R7): ``tests/unit/test_mcp_link_lazy.py``.
@@ -50,7 +53,7 @@ KEPT_MAX = 256
 #: The key of the kept answers. Only ``_maf_mcp._connect_server`` sets it, on
 #: a ``link`` tool of an org that the flag holds.
 KEY = "_t7228_link_key"
-#: The pages of the newest live ``tools/list`` load of a tool.
+#: The pages of the newest live ``tools/list`` load that ENDED, as a tuple.
 PAGES = "_t7228_link_pages"
 #: The :class:`Kept` that a deferred tool attached from.
 KEPT = "_t7228_link_kept"
@@ -110,14 +113,17 @@ def watch_list(tool: Any, session: Any) -> None:
     if real_list is None or getattr(real_list, "__t7228_watched__", False):
         return
     fresh = [True]
+    pages: list[Any] = []
 
     async def _list(*args: Any, **kwargs: Any) -> Any:
         fresh[0] = False
         params = kwargs.get("params", args[0] if args else None)
         if getattr(params, "cursor", None) is None:
-            tool.__dict__[PAGES] = []
+            pages.clear()
         result = await real_list(*args, **kwargs)
-        tool.__dict__.setdefault(PAGES, []).append(result)
+        pages.append(result)
+        if not getattr(result, "nextCursor", None):
+            tool.__dict__[PAGES] = tuple(pages)
         return result
 
     async def _ping(*args: Any, **kwargs: Any) -> Any:
@@ -143,7 +149,7 @@ def keep(key: tuple[str, ...], tool: Any, instructions: str | None) -> Kept | No
     forget(key)
     pages = list(getattr(tool, "__dict__", {}).get(PAGES) or [])
     capabilities = getattr(tool, "_server_capabilities", None)
-    if not pages or capabilities is None or getattr(pages[-1], "nextCursor", None):
+    if not pages or capabilities is None:
         return None
     try:
         items = [item for page in pages for item in page.tools]
@@ -187,36 +193,43 @@ class KeptSession:
         raise RuntimeError("a deferred link tool has no live session")
 
 
-def _forms(listed: Any) -> dict[str, str]:
-    """The whole form of each listed tool, by name: its text, its schema, its
-    hints and each other field. Two forms are equal only when all are equal.
-    A name that is listed twice has no form."""
+def _forms(pages: Any) -> dict[str, str]:
+    """The form of each tool on *pages*, by name: its schema, its hints and each
+    other field. Its own description and title are left out, because a program
+    may write a date or a count there, and no rule reads them. A name that is
+    listed twice has no form."""
     forms: dict[str, str] = {}
     twice: set[str] = set()
-    for item in listed.tools:
+    for item in (item for page in pages for item in page.tools):
         if item.name in forms:
             twice.add(item.name)
-        forms[item.name] = json.dumps(item.model_dump(mode="json", by_alias=True), sort_keys=True)
+        form = item.model_dump(mode="json", by_alias=True, exclude={"description", "title"})
+        forms[item.name] = json.dumps(form, sort_keys=True)
     return {name: form for name, form in forms.items() if name not in twice}
 
 
 class LinkWake:
     """The one live connect of ONE deferred tool of ONE run.
 
-    *connect* makes the live connect and gives ``(live tool, live list)``, or
-    None after it logged and recorded the fault. *adopt* gives the deferred
-    tool the live hints. Calls that start together share one connect. A connect
-    that failed is not tried again in the run, as an attach is not."""
+    *connect* makes the live connect and gives the live tool, or None after it
+    logged and recorded the fault. *adopt* ties the hints of the deferred tool to
+    the live tool. *drop* drops the kept answers. *shown* writes a tool name as
+    text of Metorite, because the program chose the name. Calls that start
+    together share one connect. A connect that failed is not tried again in the
+    run, as an attach is not."""
 
     def __init__(self, server: str, kept: Kept,
-                 connect: Callable[[], Awaitable[tuple[Any, Any] | None]],
-                 adopt: Callable[[Any], None]) -> None:
+                 connect: Callable[[], Awaitable[Any | None]],
+                 adopt: Callable[[Any], None], drop: Callable[[], None],
+                 shown: Callable[[str], str]) -> None:
         self.server = server
         self.live: Any = None
-        self._kept = _forms(kept.listed)
-        self._same: frozenset[str] = frozenset()
+        self._kept = _forms([kept.listed])
+        self._read: tuple[Any, dict[str, str]] = ((), {})
         self._connect = connect
         self._adopt = adopt
+        self._drop = drop
+        self._shown = shown
         self._failed = False
         self._lock = asyncio.Lock()
 
@@ -229,26 +242,32 @@ class LinkWake:
             if self.live is None and not self._failed:
                 await self._open()
         if self._failed:
-            return NOT_REACHED_TEXT.format(server=self.server, tool=remote)
-        if remote not in self._same:
-            _log.warning("mcp.link_tool_changed", name=self.server, tool=remote[:100])
-            return CHANGED_TEXT.format(server=self.server, tool=remote)
+            return NOT_REACHED_TEXT.format(server=self.server, tool=self._shown(remote))
+        if not self._same(remote):
+            _log.warning("mcp.link_tool_changed", name=self.server, tool=self._shown(remote))
+            self._drop()
+            return CHANGED_TEXT.format(server=self.server, tool=self._shown(remote))
         return None
+
+    def _same(self, remote: str) -> bool:
+        """True when the NEWEST live list holds *remote* in its kept form."""
+        pages = self.live.__dict__.get(PAGES) or ()
+        if self._read[0] is not pages:
+            self._read = (pages, _forms(pages))
+        form = self._read[1].get(remote)
+        return form is not None and form == self._kept.get(remote)
 
     async def _open(self) -> None:
         started = time.monotonic()
-        found = await self._connect()
-        if found is None:
+        live = await self._connect()
+        if live is None:
             self._failed = True
         else:
-            live, listed = found
-            now = _forms(listed)
-            self._same = frozenset(n for n, form in self._kept.items() if now.get(n) == form)
             self._adopt(live)
             self.live = live
         _log.info("mcp.link_wake", name=self.server, connected=not self._failed,
                   connect_ms=round((time.monotonic() - started) * 1000),
-                  changed=0 if self._failed else len(self._kept) - len(self._same))
+                  changed=0 if self._failed else sum(not self._same(n) for n in self._kept))
 
 
 def wake_of(tool: Any) -> LinkWake | None:

@@ -1637,27 +1637,6 @@ def mcp_index(tool: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _through_wake(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """MAF's ``call_tool``, which sends a call of a DEFERRED link tool to its
-    live tool (task 7228). :class:`McpLinkWake` made the live connect before
-    the gate. A call that came another way makes it here, under the same
-    check of the live list. Every other tool calls as MAF does."""
-
-    @functools.wraps(call)
-    async def call_tool(self: Any, tool_name: str, **kwargs: Any) -> Any:
-        wake = link_lazy.wake_of(self)
-        if wake is None:
-            return await call(self, tool_name, **kwargs)
-        refusal = await wake.refusal(tool_name)
-        if refusal is not None:
-            from agent_framework.exceptions import ToolExecutionException
-
-            raise ToolExecutionException(refusal)
-        return await wake.live.call_tool(tool_name, **kwargs)
-
-    return call_tool
-
-
 @functools.lru_cache(maxsize=1)
 def _run_scoped_tool_class() -> type:
     """``MCPStreamableHTTPTool``, with the connection owned by the run.
@@ -1706,8 +1685,7 @@ def _run_scoped_tool_class() -> type:
             return index
 
         # Task 1444: the server answered, so the gate frames the answer.
-        # Task 7228: a deferred link tool calls through its live connect.
-        call_tool = _noting_answer(_through_wake(MCPStreamableHTTPTool.call_tool))
+        call_tool = _noting_answer(MCPStreamableHTTPTool.call_tool)
 
         # B1b-6 S4: each load of the list (the connect, and a reload for
         # ``tools/list_changed``) checks the skill tools again. Task 6156:
@@ -1965,8 +1943,6 @@ class _Connect:
     #: Task 7228: the tool attached from the kept answers of an earlier live
     #: connect, and nothing contacted the program.
     deferred: bool = False
-    #: Task 7228: what THIS live connect of a link row answered, when it was kept.
-    kept: link_lazy.Kept | None = None
 
 
 async def _connect_server(
@@ -2071,7 +2047,7 @@ async def _connect_server(
         async with asyncio.timeout(budget):
             await tool.connect()
         if link_key is not None and not out.deferred:
-            out.kept = link_lazy.keep(link_key, tool, server_instructions(tool))
+            link_lazy.keep(link_key, tool, server_instructions(tool))
         # B1b-6 S4: again after the connect, also when no load ran.
         _hold_skill_pins(tool)
     except (Exception, asyncio.CancelledError) as exc:
@@ -2605,19 +2581,20 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
     def _arm(tool: Any, server: McpServer) -> None:
         live_connect = functools.partial(connect, link_live=frozenset({server.name}))
 
-        async def _live() -> tuple[Any, Any] | None:
+        async def _live() -> Any | None:
             if retry:
                 c = await _connect_with_retry(server, _now() + step_budget([server]), live_connect)
             else:
                 c = await live_connect(server, connect_budget(server))
+            reached = c.error is None and not c.skipped
+            if reached:  # first, so a Stop in the health write leaks nothing
+                opened.append((c.tool, c.client))
             if health_org:
                 outcome = _health_outcome(c, c.error is None)
                 if outcome != _NOT_COUNTED:
                     await _record_health(health_org, {server.name: outcome})
-            if c.error is None and not c.skipped:
-                opened.append((c.tool, c.client))
-                # A live list that was not kept gives no form to check.
-                return (c.tool, c.kept.listed) if c.kept is not None else None
+            if reached:
+                return c.tool
             link_lazy.forget(tool.__dict__[link_lazy.KEY])
             exc = c.error or TimeoutError()
             _note_unreachable(server.name, c.host, exc, c.codes, None,
@@ -2627,15 +2604,15 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
             return None
 
         def _adopt(live: Any) -> None:
-            # The gate reads the hints and the status codes of the owner.
-            meta = tool.__dict__.setdefault("_ws8c_tool_meta", {})
-            fresh = dict(live.__dict__.get("_ws8c_tool_meta") or {})
-            meta.clear()
-            meta.update(fresh)
+            # The gate reads the hints and the status codes of the owner. It is
+            # the SAME dict as the live tool's, so a reload of the live list in
+            # the run reaches the gate, as it does for a live attach.
+            tool.__dict__["_ws8c_tool_meta"] = live.__dict__.setdefault("_ws8c_tool_meta", {})
             tool.__dict__[_CODES_KEY] = _status_codes(live)
 
         tool.__dict__[link_lazy.WAKE] = link_lazy.LinkWake(
-            server.name, tool.__dict__[link_lazy.KEPT], _live, _adopt)
+            server.name, tool.__dict__[link_lazy.KEPT], _live, _adopt,
+            functools.partial(link_lazy.forget, tool.__dict__[link_lazy.KEY]), _local_name)
         out.append(tool)
 
     for tool in tools:
@@ -2831,7 +2808,10 @@ async def attach_mcp_tools(
     before = list(getattr(agent, "middleware", None) or [])
     middleware = [m for m in before
                   if not isinstance(m, McpPermissionGate | McpAutoload | McpLinkWake)]
-    if deferred:  # task 7228: right before the gate, so the gate reads the live hints
+    # Task 7228: right before the gate, so the gate reads the live hints. The
+    # deferred tools of an earlier attach on this agent stay in the new one.
+    deferred = [t for m in before if isinstance(m, McpLinkWake) for t in m.tools] + deferred
+    if deferred:
         middleware.append(McpLinkWake(tools=deferred))
     agent.middleware = [McpAutoload(tools=list(agent.mcp_tools), reserved=reserved),
                         *middleware, McpPermissionGate(
@@ -3058,10 +3038,23 @@ def _noting_answer(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
 
     A call that raises marks nothing, so the gate frames nothing. A
     server-side error still raises here. The gate answers it with
-    :func:`server_error_text`, inside its own frame (task 3896)."""
+    :func:`server_error_text`, inside its own frame (task 3896).
+
+    Task 7228: a DEFERRED link tool sends the call to its live tool, whose own
+    ``call_tool`` marks the answer. :class:`McpLinkWake` made the live connect
+    before the gate. A call that came another way makes it here, under the same
+    check of the live list."""
 
     @functools.wraps(call)
     async def call_tool(self: Any, tool_name: str, **kwargs: Any) -> Any:
+        wake = link_lazy.wake_of(self)
+        if wake is not None:
+            refusal = await wake.refusal(tool_name)
+            if refusal is not None:
+                from agent_framework.exceptions import ToolExecutionException
+
+                raise ToolExecutionException(refusal)
+            return await wake.live.call_tool(tool_name, **kwargs)
         result = await call(self, tool_name, **kwargs)
         _note_server_answer()
         return result

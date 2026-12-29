@@ -5735,6 +5735,14 @@ also sends each cut fold of the stored session through the same close
 (`repair_stored_folds`, task 4423). So a fold that a save before task 3849
 stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
 
+**A large tool answer becomes a handle** (task 7228, behind
+`CHAT_RESULT_SHRINK_ORGS`, default empty). Before the compaction, the save
+keeps the start of each tool answer above 4,000 characters, and a handle. The
+answer of the newest tool call stays whole up to 8,000 characters.
+`read_tool_result` reads the rest for 4 hours in the same process. A run
+without that tool keeps each answer whole. Fence:
+`test_session_result_shrink.py`.
+
 **A byte backstop.** If `session_json` is still larger than
 `maf_session_max_bytes` (default 8 MiB) after the compaction, the store
 compacts it again with half the token budget (task 5883). It tries at most

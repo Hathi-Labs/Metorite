@@ -72,6 +72,8 @@ and takes no ambient tenant, so a worker thread could not resolve it.
     of ``CHAT_RESULT_SHRINK_ORGS``. The save shrinks it (:func:`shrink_results`),
     so the turn that asked reads it whole and a later turn does not send it
     again. ``read_tool_result`` reads the rest while the process keeps it.
+    An answer of the newest tool call stays whole up to
+    :data:`NEWEST_WHOLE_CHARS`, so a confirm turn keeps the proposal it confirms.
     Fence: ``tests/unit/test_session_result_shrink.py``.
 """
 from __future__ import annotations
@@ -1139,6 +1141,11 @@ def keep_stopped_run(turn: SessionTurn, updates: Sequence[Any], line: str) -> bo
     return True
 
 
+#: Task 7228: an answer of the NEWEST tool call of a stored chat stays whole up
+#: to this many characters. The next turn may confirm the proposal in it.
+NEWEST_WHOLE_CHARS = 8_000
+
+
 async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], int]:
     """*messages* with each large tool answer as its head and a handle, and the
     count of the answers that changed (task 7228).
@@ -1154,6 +1161,9 @@ async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], in
 
     tools = {str(c.call_id): str(c.name or "") for m in messages for c in m.contents
              if c.type == "function_call"}
+    newest: set[str] = set()
+    for message in messages:
+        newest = {str(c.call_id) for c in message.contents if c.type == "function_call"} or newest
     out: list[Message] = []
     changed = 0
     for message in messages:
@@ -1163,12 +1173,14 @@ async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], in
                 continue
             try:
                 text = _plain_text(list(part.items)) if part.items else _plain_text(part.result)
-                short = (await shrink_stored(text, tools.get(str(part.call_id), ""))
-                         if text is not None else None)
+                if text is None or (
+                        len(text) <= NEWEST_WHOLE_CHARS and str(part.call_id) in newest):
+                    continue
+                short = await shrink_stored(text, tools.get(str(part.call_id), ""))
             except Exception as exc:  # the class only: no text of a result
                 _log.warning("native_session.shrink_failed", error=type(exc).__name__)
                 continue
-            if short is None or len(short) >= len(text or ""):
+            if short is None or len(short) >= len(text):
                 continue
             contents[at] = Content.from_function_result(
                 part.call_id, result=short, annotations=part.annotations,
