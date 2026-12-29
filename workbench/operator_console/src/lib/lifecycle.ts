@@ -13,17 +13,20 @@ import {
   type OrgRow,
 } from "./format";
 import type { IconName } from "./icons";
-import { formatCr, formatInr, type DaysLeft } from "./money";
+import { formatCr, formatInr, hasSeatPayment, type DaysLeft } from "./money";
 import { attentionFlags, nextDate } from "./roster";
 import type { StatusTone } from "./tone";
 import { isOwing, isWalled, type OrgUsageRow } from "./usage";
 
-export type TabKey = "overview" | "billing" | "people";
+export type TabKey = "overview" | "billing" | "people" | "usage" | "calls";
 
 export const TABS: { key: TabKey; label: string }[] = [
   { key: "overview", label: "Overview" },
   { key: "billing", label: "Billing" },
   { key: "people", label: "People" },
+  // The page leaves it out while the Console does not serve it.
+  { key: "usage", label: "Usage" },
+  { key: "calls", label: "Calls" },
 ];
 
 /** A `?tab=` value from the URL. An old address (`?tab=access`) and a word that
@@ -39,7 +42,7 @@ type Params = Record<string, string | string[] | undefined>;
  *  and comes back still reads the month that they chose. */
 export function tabHref(slug: string, tab: TabKey, params: Params = {}): string {
   const q = new URLSearchParams(tab === "overview" ? {} : { tab });
-  for (const k of ["range", "from", "to"]) {
+  for (const k of ["range", "from", "to", "older"]) {
     const v = params[k];
     if (typeof v === "string" && v) q.set(k, v);
   }
@@ -55,24 +58,27 @@ export type HeadAct = {
   icon: IconName;
   /** What happens, in at most ten words. */
   line: string;
+  /** It takes something away, so it lives in the Danger zone. */
   danger: boolean;
+  /** How to go back, for an act of the Danger zone. */
+  undo?: string;
   /** The person types the short ID first. */
   typed: boolean;
 };
 
 /** The words and the icon of one move, by its target and the state it leaves. */
-function detail(from: string, target: string): Pick<HeadAct, "icon" | "line" | "danger" | "typed"> {
+function detail(from: string, target: string): Pick<HeadAct, "icon" | "line" | "danger" | "typed" | "undo"> {
   if (target === "suspended") {
     // 🔴 Sign-in stays, so they can pay. "Blocks sign-in" was the misread that
     // three surfaces once had. `lifecycle.py` holds the truth.
-    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", danger: true, typed: false };
+    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", undo: "Resume makes the account active.", danger: true, typed: false };
   }
   if (target === "cancelled") {
     // A cancel opens the export window. It deletes nothing.
-    return { icon: "cancel", line: "They can still export. No data is deleted.", danger: true, typed: false };
+    return { icon: "cancel", line: "They can still export. No data is deleted.", undo: "Reinstate makes the account active.", danger: true, typed: false };
   }
   if (target === "deleted") {
-    return { icon: "delete", line: "Sign-in stops. Data stays until the purge.", danger: true, typed: true };
+    return { icon: "delete", line: "Sign-in stops. Data stays until the purge.", undo: "You cannot undo it.", danger: true, typed: true };
   }
   if (from === "trial" || from === "past_due") {
     return { icon: "confirm", line: "The account is active. It records no payment.", danger: false, typed: false };
@@ -127,7 +133,11 @@ export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): N
   if (org.status === "past_due" && org.subscription_status !== "past_due") {
     out.push({ tone: "danger", text: "Payment failed" });
   }
-  for (const f of attentionFlags(org, now)) out.push({ tone: f.tone, text: f.label });
+  for (const f of attentionFlags(org, now)) {
+    // The use of the customer says it with one more fact, below.
+    if (f.kind === "owing" && use && isOwing(use)) continue;
+    out.push({ tone: f.tone, text: f.label });
+  }
   if (use) {
     // The balance reads the same with the gate on and off. This says that we
     // still serve them, so each call adds to what they owe.
@@ -164,7 +174,8 @@ export function planFact(org: OrgRow): { value: string; small: string | null; to
   const words = org.status === "trial" && !sub ? "Trial" : subscriptionWords(sub);
   if (!org.mrr_paise) return { value: words, small: null, tone: null };
   const value = `${formatInr(org.mrr_paise / 100)} / month`;
-  if (sub === "active") return { value, small: null, tone: null };
+  // The price of the plan is not money that we got. Say so, or Profit reads wrong.
+  if (sub === "active") return { value, small: hasSeatPayment(org) ? null : "Not paid", tone: null };
   return { value, small: words, tone: sub === "past_due" || sub === "unpaid" ? "danger" : "warn" };
 }
 

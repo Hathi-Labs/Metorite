@@ -1038,6 +1038,13 @@ def test_only_the_feed_read_multiplies_a_PRICE_by_sixty():
         "operator_sessions.py": [
             "DEFAULT_ABSOLUTE_TTL_MINUTES = 12 * 60",
         ],
+        # Minutes to seconds, two times: the life of a sign-in code and the
+        # life of a set-up ticket (OPC-PK-1b, task 7028). The rule values are
+        # in minutes, and the row functions take seconds. No money is near.
+        "operator_code.py": [
+            "life_s=_CODE_LIFE_MINUTES * 60,",
+            "life_s=_TICKET_LIFE_MINUTES * 60,",
+        ],
     }
 
     pkg = pathlib.Path(customer_console.__file__).parent

@@ -185,6 +185,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a (task 6249)
     # serves `/maps` through `src/app/api/maps/[[...path]]/route.ts`.
     ("/api/maps", "shell"),
+    # USG-2 (task 7035): the app shell records which module is on the screen.
+    ("/api/usage", "shell"),
 )
 
 
@@ -608,7 +610,6 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/people/me": "people_me",
     "GET /api/people/me/work": "people_work",
     "GET /api/people/{}/work": "people_work",
-    "GET /api/me/reach/status": "reach_preview",
     "GET /api/me/reach/preview": "reach_preview",
     # P-5b-5 (task 3946, OD7 A): send my brief now, on one card each time. The
     # tool sends the route as the verified member of the run, with no body.
@@ -1185,6 +1186,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "The Discard button of the chat's own reply card, which compose_reply raised. The member "
         "answers that card. The gateway route says that the model never calls it.",
     ),
+    "GET /api/email/rules/notify-channels": (
+        "stream",
+        "The rule editor reads which channels of Notify me can deliver, to draw its choices "
+        "(task 6997). No member click sends it. In chat, create_rule makes the rule.",
+    ),
     "GET /api/email/reply-card/draft-state": (
         "stream",
         "A chat reply card polls whether its own draft is still in Drafts, to refresh its view "
@@ -1586,6 +1592,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "GET /api/health": (
         "health",
         "The gateway health ping that the chat recovery and the service banner read.",
+    ),
+    # USG-2 (task 7035, operator_usage_analytics.md section 5.1).
+    "POST /api/usage/presence": (
+        "stream",
+        "The heartbeat of the app shell: which module is on the screen, once a minute. It is no act "
+        "of the member, and the gateway writes nothing for an agent.",
     ),
     # ── Settings and the assistant profile ──
     "GET /api/accounts": (

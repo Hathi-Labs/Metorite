@@ -10,13 +10,14 @@ import { Fragment, type ReactNode } from "react";
 import type { Bar as ChartBar } from "../../ui/BarChart";
 import { BarChart } from "../../ui/BarChart";
 import { Bar, Card, Notice, Pairs, Stack, Two } from "../../ui/Layout";
+import { CountsFrom } from "../../ui/CountsFrom";
 import { Period } from "../../ui/Period";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay, type MemberRow } from "@/lib/format";
 import { estimateWhy, paysBy } from "@/lib/lifecycle";
 import { formatCr, formatInr, formatPct, formatUsdPlain, rowMoney, type CustomerMoney, type Price } from "@/lib/money";
-import type { UsageRange } from "@/lib/range";
+import { todayIst, type UsageRange } from "@/lib/range";
 import { appWords, breakdownCut, customerUsageState, hasUnbilled, type UsageDay } from "@/lib/usage";
 import styles from "../../customers.module.css";
 import Keys from "./Keys";
@@ -39,6 +40,7 @@ export default function Overview({
     <>
       <Bar>
         <Period path={`/customers/${encodeURIComponent(org.slug)}`} range={range} />
+        <CountsFrom orgs={[org]} path={`/customers/${encodeURIComponent(org.slug)}`} range={range} now={now} />
       </Bar>
       {usage.error ? (
         <Notice tone="warn">The money did not load. {usage.error}</Notice>
@@ -84,7 +86,7 @@ export default function Overview({
           {days.value === null ? (
             <Toned tone="warn">Not known. {days.error}</Toned>
           ) : (
-            <BarChart name="Credits per day" bars={bars(days.value, now)} format={formatCr} />
+            <BarChart name="Credits per day" today={todayIst(now)} bars={bars(days.value, now)} format={formatCr} />
           )}
         </Card>
         {breakdown.value === null ? (
@@ -107,14 +109,20 @@ export default function Overview({
                   : []),
               ])}
             />
-            <Split
-              title="AI by person"
-              first="Person"
-              cut={breakdownCut(breakdown.value.members.length, breakdown.value.membersTotal)}
-              money={money}
-              price={price}
-              rows={breakdown.value.members.map((m) => ({ key: m.member, name: m.member === "unattributed" ? UNKNOWN : m.member, part: m, child: false }))}
-            />
+            {breakdown.value.members === null ? (
+              <Card title="AI by person">
+                <Toned tone="muted">The names are not shown here.</Toned>
+              </Card>
+            ) : (
+              <Split
+                title="AI by person"
+                first="Person"
+                cut={breakdownCut(breakdown.value.members.length, breakdown.value.membersTotal)}
+                money={money}
+                price={price}
+                rows={breakdown.value.members.map((m) => ({ key: m.member, name: m.member === "unattributed" ? UNKNOWN : m.member, part: m, child: false }))}
+              />
+            )}
           </Stack>
         )}
       </Two>

@@ -13,6 +13,7 @@ import { IconButton } from "../ui/Button";
 import { Chain } from "../ui/Chain";
 import { Chip } from "../ui/Form";
 import { Bar } from "../ui/Layout";
+import { Stamp } from "../ui/Stamp";
 import { Status, Toned } from "../ui/Status";
 import { Cell, GroupRow, Name, Row, Table } from "../ui/Table";
 import TierDrawer from "./TierDrawer";
@@ -25,6 +26,7 @@ const COLS = [
   { label: "We charge", num: true },
   { label: "Margin", num: true, tip: "Our share of the price, if all goes to the first model" },
   { label: "State" },
+  { label: "Changed by", tip: "The models and the profit goal. The price has its own" },
 ];
 
 /** More than this many unknown tiers stay behind one button. A test box had
@@ -99,6 +101,9 @@ export default function TierTable({
                 <MoneyCell m={r.margin} />
                 <Cell tip={r.states.map((x) => (r.states.length > 1 ? `${x.word}: ${x.tip}` : x.tip)).join(" ")}>
                   <Status tone={r.states[0].tone}>{r.states[0].word}</Status>
+                </Cell>
+                <Cell>
+                  <Stamp kind="tier" id={r.tier.slug} short />
                 </Cell>
               </Row>
             )),

@@ -146,8 +146,8 @@ class FlagRegistry(BaseSettings):
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
-    # `agent_sessions`, `stop_agent`, `stopped_agents` and `restart_agents` work in
-    # the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
+    # `agent_sessions`, `stop_agent`, `stopped_agents`, `restart_agents` and
+    # `restart_silent_agent` work in the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
     # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
@@ -4074,6 +4074,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── Aroh Usage: which modules a member uses (USG-2, task 7035,
+    #    operator_usage_analytics.md §5.1 and §8) ────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, the app shell records the module
+    # on the screen once a minute (`usage_minute`), and one job for each hour
+    # writes the daily totals (`usage_day`). The capture and the job both need
+    # JOB_QUEUE, because no prune runs without it. The rows hold ids, counts and keys of a closed list, and no tenant text. Off,
+    # no statement runs, and `POST /usage/presence` answers `{"on": false}`.
+    # The retention runs with the flag on and off. The one reader is
+    # `gateway.usage_presence.presence_allowed`, and only the gateway reads it.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). 🔴 OWNER-ONLY on a
+    # box: it records named people, so the notice of §9 comes first. Task 7039
+    # is the dated flip task.
+    # Fences: tests/unit/test_usage_presence.py, tests/unit/test_usage_totals_r8.py.
+    usage_presence_orgs: str = ""
+
     # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
     #
     # A DENY list: the organization ids whose `tools` target is off, or `*`
@@ -4405,6 +4422,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    usage_presence_orgs
     user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs

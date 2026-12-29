@@ -74,15 +74,12 @@ describe("/ in an Aroh build", () => {
     expect(html).not.toContain("ah-banner");
   });
 
-  // The icon pack is skin: an Aroh build draws Phosphor glyphs, and a Metorite
-  // build draws Lucide ones (`icons.tsx`). Every other byte is the same.
-  const noGlyphs = (html: string) => html.replace(/<svg[\s\S]*?<\/svg>/g, "<svg/>");
-
-  it.each(["", "1"] as const)("draws the same markup as a Metorite build, glyphs aside, with My Day %j", async (flag) => {
+  // Each brand draws the same Lucide glyphs (task 7015), so no byte differs.
+  it.each(["", "1"] as const)("draws the same markup as a Metorite build, glyphs too, with My Day %j", async (flag) => {
     const metorite = await renderHome(undefined, flag);
     const aroh = await renderHome("aroh", flag);
     expect(metorite.length).toBeGreaterThan(500);
-    expect(noGlyphs(aroh)).toBe(noGlyphs(metorite));
+    expect(aroh).toBe(metorite);
   });
 });
 

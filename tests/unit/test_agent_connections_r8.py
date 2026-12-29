@@ -750,6 +750,51 @@ class TestAMachineWithAForeman:
                 release_tenant(scope)
         assert set(await _in_scope(live, go)) == {machines.seat}
 
+    async def test_the_own_machine_names_the_projects_with_a_folder(self, live, machines) -> None:
+        """FORGE-8f. The ids only, each one time, and only on the own machine.
+        A folder of another member's machine never shows."""
+        one, two = str(uuid.uuid4()), str(uuid.uuid4())
+
+        def report(seeder: _Seeder, cid: str, folders: Any) -> None:
+            with seeder.engine.begin() as c:
+                c.execute(text("UPDATE agent_box_health SET folders = CAST(:f AS jsonb)"
+                               " WHERE connection_id = CAST(:c AS uuid)"),
+                          {"f": json.dumps(folders), "c": cid})
+
+        async def shown() -> dict[str, Any]:
+            rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
+            return {r["id"]: r["place"]["projects"] for r in rows if "projects" in r["place"]}
+
+        assert await shown() == {machines.seat: []}
+        report(live.a, machines.seat, [
+            {"label": "site", "project_id": one}, {"label": "api", "project_id": two},
+            {"label": "docs", "project_id": one}, {"label": "odd"}, "odd"])
+        report(live.a, machines.stolen, [{"label": "x", "project_id": two}])
+        report(live.a, machines.other, [{"label": "x", "project_id": two}])
+        assert await shown() == {machines.seat: [one, two]}
+
+    async def test_the_own_machine_says_why_no_agent_can_start(self, live, machines) -> None:
+        """FORGE-8f. The sign-ins of the stored report, by the rule of a start
+        order. A report of another member's machine never shows."""
+        def report(cid: str, agents: Any) -> None:
+            with live.a.engine.begin() as c:
+                c.execute(text("UPDATE agent_box_health SET agents = CAST(:a AS jsonb)"
+                               " WHERE connection_id = CAST(:c AS uuid)"),
+                          {"a": json.dumps(agents), "c": cid})
+
+        async def shown() -> dict[str, Any]:
+            rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
+            return {r["id"]: r["place"]["agent_left"] for r in rows if "agent_left" in r["place"]}
+
+        for cid in (machines.stolen, machines.other):
+            report(cid, [{"agent": "claude", "signed_in": "no"}])
+        report(machines.seat, [{"agent": "claude", "signed_in": "no"}])
+        assert await shown() == {machines.seat: "signed_out"}
+        report(machines.seat, [])
+        assert await shown() == {machines.seat: "agent_missing"}
+        report(machines.seat, [{"agent": "claude", "signed_in": "yes"}])
+        assert await shown() == {}
+
     async def test_with_the_flag_off_the_answer_is_as_before(
             self, live, machines, monkeypatch) -> None:
         """Off, no read of a machine runs, and the agent token is the offered row."""

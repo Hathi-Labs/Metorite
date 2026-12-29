@@ -1750,7 +1750,7 @@ class TestTheBalanceGate:
         # overdraft ever will.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         assert _complete(client, key).status_code == 200
 
@@ -1759,7 +1759,7 @@ class TestTheBalanceGate:
         # Edge two, over HTTP, against the shipped value of 100 credits.
         slug, key = org_key
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": "active"})
+                    json={"org_slug": slug, "target": "active", "reason": "test"})
 
         # Balance -99.9999: one quantum of grace left.
         _charge(client, org_id, "99.9999")
@@ -3900,3 +3900,103 @@ class TestPromptCachePerStep:
             assert self.BREAK in sent["messages"][0]["content"]
             assert "cache_control" not in str(sent)
 
+
+
+class TestTheHoldRefusalIsTheSameWall:
+    """Task 7139. The hold is a balance refusal, so it speaks as one.
+
+    It answered 402 with a sentence. No refusal row was written, the app could
+    not read the reason, and a paying organization never got its grace.
+    The hold of `_complete` is about 24.6 credits: 4,096 output tokens at 6
+    credits for each 1,000, and one word.
+    """
+
+    def _activate(self, db, org_id):
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+
+    def test_it_names_the_reason_and_writes_one_refusal_row(
+            self, client, org_key, org_id, db, gate_on, priced_card, calls):
+        slug, key = org_key
+        _grant(client, slug, "10")
+
+        r = _complete(client, key)
+
+        assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert detail["reason"] == "insufficient_credits"
+        assert Decimal(detail["top_up"]["balance_credits"]) == 10
+        assert detail["top_up"]["is_trial"] is True
+        assert Decimal(detail["hold_credits"]) > 10
+        assert _refusal_row(db, org_id)["refusal_reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_paying_organization_uses_its_grace_and_a_trial_does_not(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        slug, key = org_key
+        _grant(client, slug, "10")
+        assert _complete(client, key).status_code == 402
+
+        self._activate(db, org_id)
+        assert _complete(client, key).status_code == 200
+
+        # 10 - 1.29 - 85 = -76.29. The hold would pass -100, so it stops.
+        _charge(client, org_id, "85")
+        r = _complete(client, key)
+        assert r.status_code == 402
+        assert Decimal(r.json()["detail"]["top_up"]["grace_credits"]) == 100
+
+    def test_a_top_up_opens_the_door_at_once(
+            self, client, org_key, gate_on, priced_card):
+        slug, key = org_key
+        assert _complete(client, key).status_code == 402
+        _grant(client, slug, "100")
+        assert _complete(client, key).status_code == 200
+
+    def test_a_picture_does_not_read_as_a_million_words(
+            self, client, org_key, gate_on, priced_card):
+        # 3 MB of base64. As text it is 750,000 tokens, or 1,500 credits.
+        slug, key = org_key
+        _grant(client, slug, "100")
+        picture = "data:image/png;base64," + "A" * 3_000_000
+        r = _complete(client, key, messages=[{"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": picture}}]}])
+        assert r.status_code == 200
+
+    def test_a_picture_question_that_the_chat_model_answers_is_held(
+            self, client, org_key, db, gate_on, calls, bound_tier):
+        # It bills (tier, chat), and (tier, vision) has no price. The hold
+        # looked at the second pair, so it reserved nothing.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        tier = bound_tier(f"deepseek/{uuid.uuid4().hex[:8]}", reads_images=True)
+        with db.begin() as c:
+            c.execute(text(
+                "INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": tier})
+            c.execute(text(
+                "INSERT INTO tier_rate_card (tier, task, input_credits_per_1m, "
+                " output_credits_per_1m, cached_input_credits_per_1m, "
+                " pricing_mode, effective_from) "
+                "VALUES (:t, 'chat', 2000, 6000, 500, 'priced', now())"), {"t": tier})
+        try:
+            r = _complete(client, key, model=tier, task="vision")
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM tier_rate_card WHERE tier = :t"), {"t": tier})
+                c.execute(text("DELETE FROM tier_catalog WHERE slug = :t"), {"t": tier})
+        assert r.status_code == 402
+        assert r.json()["detail"]["reason"] == "insufficient_credits"
+        assert calls == []
+
+    def test_a_company_with_a_late_payment_keeps_the_grace(
+            self, client, org_key, org_id, db, gate_on, priced_card):
+        # Both gates know two groups only: a trial, and each other company
+        # that may use AI at all.
+        slug, key = org_key
+        _grant(client, slug, "10")
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'past_due' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org_id})
+        assert _complete(client, key).status_code == 200

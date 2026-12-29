@@ -27,7 +27,7 @@
 #   bash deploy/gcp/infra.sh report NAME   one fixed read-only report, counts and org ids
 #                                          only (signin_landing, task 6733)
 #   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
-#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
+#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env and the fixed Console settings, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
@@ -112,6 +112,50 @@ AROH_SIGNIN_LANDING="${AROH_SIGNIN_LANDING:-}"
 # The waiting card for a member with no free seat (task 6956): `on` renders
 # SEAT_WAITING_ORGS=*, for every org, because the landing covers the whole box.
 AROH_SEAT_WAITING="${AROH_SEAT_WAITING:-}"
+# The Usage pages of the operator console (USG-1, task 7034): on or off. `on`
+# renders OPERATOR_USAGE=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_USAGE="${AROH_OPERATOR_USAGE:-}"
+# The clean start of customers (OPC-8, task 7048): on or off. `on` renders
+# OPERATOR_CLEAN_START=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_CLEAN_START="${AROH_OPERATOR_CLEAN_START:-}"
+# How a new company starts (OPC-9, task 7055): the free credits, and the last
+# day of the trial such as 2027-03-31. Blank or `none` keeps the normal start.
+# This is a money setting. Ishaan approves each value.
+AROH_START_CREDITS="${AROH_START_CREDITS:-}"
+AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
+# renders into the env of the Customer Console, of the console app, or of both,
+# so a release keeps it. Unset is the behaviour of today: the staff secret.
+#   IDENTITY             on = OPERATOR_IDENTITY_ENABLED=1. The LAST step of the flip.
+#   PASSPHRASE_FALLBACK  on = the staff secret stays a second door. `on` comes first.
+#   TOKEN_SOURCE         google or supabase. One key feeds both env files.
+#   SIGNIN_PROVIDER      google or azure. One key feeds both env files.
+#   ADMISSION_MODE       directory (the default of the Console) or registry.
+#   GOOGLE_HD            the Workspace domain, one domain.
+#   STAFF_DOMAINS        the email domains, separated by ";".
+#   BOOTSTRAP_EMAIL      the first admin, while the staff list is empty.
+AROH_OPERATOR_IDENTITY="${AROH_OPERATOR_IDENTITY:-}"
+AROH_OPERATOR_PASSPHRASE_FALLBACK="${AROH_OPERATOR_PASSPHRASE_FALLBACK:-}"
+AROH_OPERATOR_TOKEN_SOURCE="${AROH_OPERATOR_TOKEN_SOURCE:-}"
+AROH_OPERATOR_SIGNIN_PROVIDER="${AROH_OPERATOR_SIGNIN_PROVIDER:-}"
+AROH_OPERATOR_ADMISSION_MODE="${AROH_OPERATOR_ADMISSION_MODE:-}"
+AROH_OPERATOR_GOOGLE_HD="${AROH_OPERATOR_GOOGLE_HD:-}"
+AROH_OPERATOR_STAFF_DOMAINS="${AROH_OPERATOR_STAFF_DOMAINS:-}"
+AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
+# The role super_admin of the operator console (OPC-ID-9a, task 7017): on or
+# off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
+# super admin changes the staff list. Ishaan approves each flip.
+AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
+# Which staff person sees which customer (OPC-ID-9b, task 7018): off, report or
+# enforce. `report` changes no answer, and the Console logs ids. ⚠️ No `enforce`
+# before OPC-ID-9c is live: six routes of the console app reach the tenant first.
+# Ishaan approves each flip.
+AROH_OPERATOR_CUSTOMER_SCOPE="${AROH_OPERATOR_CUSTOMER_SCOPE:-}"
+# The ticket of the gateway operator door (OPC-ID-6, task 6975): off, report or
+# require. One value goes to the gateway and to the operator console. A value
+# other than off also gives the box key the capability door_redeem (cc_key.sh).
+# Ishaan approves each flip (task 6976). Set report first.
+AROH_OPERATOR_TICKET="${AROH_OPERATOR_TICKET:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -162,12 +206,29 @@ case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must
 case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
+case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
+case "$AROH_OPERATOR_CLEAN_START" in ""|on|off) ;; *) fail "AROH_OPERATOR_CLEAN_START must be on or off" ;; esac
+[[ "$AROH_START_CREDITS" =~ ^(none|[1-9][0-9]{0,4})?$ ]] || fail "AROH_START_CREDITS must be a whole number from 1 to 99999, or none"
+[[ "$AROH_TRIAL_ENDS_ON" =~ ^(none|20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "AROH_TRIAL_ENDS_ON must be a date such as 2027-03-31, or none"
+# The customers of a person. The staff secret names nobody and has all customers.
+case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
+if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_CUSTOMER_SCOPE=enforce needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
 [ "$AROH_SIGNIN_LANDING" != on ] || [ "$AROH_SEAT_WAITING" = on ] \
   || fail "AROH_SIGNIN_LANDING=on needs AROH_SEAT_WAITING=on: a member with no free seat must see the waiting card"
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
+case "$AROH_OPERATOR_TICKET" in
+  ""|off) ;;
+  report|require) [ "$AROH_CC_DEPLOYMENT_KEY" = on ] \
+    || fail "AROH_OPERATOR_TICKET=$AROH_OPERATOR_TICKET needs AROH_CC_DEPLOYMENT_KEY=on: the gateway checks a ticket with that key" ;;
+  *) fail "AROH_OPERATOR_TICKET must be off, report or require" ;;
+esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
   || fail "AROH_CC_ARM_ORG is not an org id"
@@ -185,7 +246,8 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
-         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_GITHUB_APP_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
+         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_GITHUB_APP_ORGS" \
+         "$AROH_OPERATOR_GOOGLE_HD" "$AROH_OPERATOR_STAFF_DOMAINS" "$AROH_OPERATOR_BOOTSTRAP_EMAIL" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -220,6 +282,52 @@ for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
     || fail "AROH_OPERATOR_ORG_ALIASES holds '$e', which is not slug=orgid"
 done
 set +f
+# The named sign-in of the operator console (OPC-ID-1, task 6968). Every value
+# is checked here first, because a bad one stops the boot of the VM later.
+case "$AROH_OPERATOR_IDENTITY" in ""|on|off) ;; *) fail "AROH_OPERATOR_IDENTITY must be on or off" ;; esac
+case "$AROH_OPERATOR_PASSPHRASE_FALLBACK" in ""|on|off) ;; *) fail "AROH_OPERATOR_PASSPHRASE_FALLBACK must be on or off" ;; esac
+case "$AROH_OPERATOR_TOKEN_SOURCE" in ""|google|supabase) ;; *) fail "AROH_OPERATOR_TOKEN_SOURCE must be google or supabase" ;; esac
+case "$AROH_OPERATOR_SIGNIN_PROVIDER" in ""|google|azure) ;; *) fail "AROH_OPERATOR_SIGNIN_PROVIDER must be google or azure" ;; esac
+case "$AROH_OPERATOR_ADMISSION_MODE" in ""|directory|registry) ;; *) fail "AROH_OPERATOR_ADMISSION_MODE must be directory or registry" ;; esac
+# The same patterns as operator_setting in render_env.sh, so a value that passes
+# here never stops the boot.
+operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+[ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [[ "$AROH_OPERATOR_GOOGLE_HD" =~ ^$operator_domain$ ]] \
+  || fail "AROH_OPERATOR_GOOGLE_HD is not one domain"
+[ -z "$AROH_OPERATOR_STAFF_DOMAINS" ] || [[ "$AROH_OPERATOR_STAFF_DOMAINS" =~ ^$operator_domain(;$operator_domain)*$ ]] \
+  || fail "AROH_OPERATOR_STAFF_DOMAINS is not a list of domains separated by ';'"
+# The Console ignores a first admin outside the staff domains, with only a log
+# line. So refuse that pair here.
+if [ -n "$AROH_OPERATOR_BOOTSTRAP_EMAIL" ]; then
+  [[ "$AROH_OPERATOR_BOOTSTRAP_EMAIL" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] \
+    || fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not a lower-case address"
+  case ";$AROH_OPERATOR_STAFF_DOMAINS;" in
+    *";${AROH_OPERATOR_BOOTSTRAP_EMAIL##*@};"*) ;;
+    *) fail "AROH_OPERATOR_BOOTSTRAP_EMAIL is not on a domain of AROH_OPERATOR_STAFF_DOMAINS" ;;
+  esac
+fi
+# The lock-out fence: the named sign-in with a part missing admits nobody. Aroh
+# has no Supabase, so only Google works. The fallback stays on until OPC-ID-8
+# (task 6978) removes the staff secret, and that slice changes this check.
+if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
+  if [ "$AROH_OPERATOR_TOKEN_SOURCE" != google ] || [ "$AROH_OPERATOR_SIGNIN_PROVIDER" != google ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google"
+  fi
+  if [ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [ -z "$AROH_OPERATOR_STAFF_DOMAINS" ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS"
+  fi
+  [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
+    || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
+fi
+# The role super_admin needs people with names, and no shared door beside them
+# (operator_signin_and_record.md §11.3). ⚠️ The check above refuses the fallback
+# off, so no Aroh box can turn this on before OPC-ID-8 (task 6978).
+case "$AROH_OPERATOR_SUPER_ADMIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_SUPER_ADMIN must be on or off" ;; esac
+if [ "$AROH_OPERATOR_SUPER_ADMIN" = on ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_SUPER_ADMIN=on needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 
 cmd="${1:-plan}"
 shift || true
@@ -343,6 +451,10 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The waiting card (task 6956). Always written: `off` clears an old `on`.
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
+  m="$m,aroh-operator-usage=${AROH_OPERATOR_USAGE:-off}"
+  m="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"
+  m="$m,aroh-start-credits=${AROH_START_CREDITS:-none}"
+  m="$m,aroh-trial-ends-on=${AROH_TRIAL_ENDS_ON:-none}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -363,6 +475,22 @@ vm_metadata() {  # SQL_IP [REF]
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
+  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
+  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
+  m="$m,aroh-operator-customer-scope=${AROH_OPERATOR_CUSTOMER_SCOPE:-off}"
+  # The ticket of the operator door (task 6975). Always written: `off` clears
+  # an old value, and the next release then mints a box key with no door_redeem.
+  m="$m,aroh-operator-ticket=${AROH_OPERATOR_TICKET:-off}"
+  # The named sign-in of the operator console (task 6968). Always written:
+  # `off` and `none` clear an old value, and the render then writes a blank.
+  m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"
+  m="$m,aroh-operator-passphrase-fallback=${AROH_OPERATOR_PASSPHRASE_FALLBACK:-off}"
+  m="$m,aroh-operator-token-source=${AROH_OPERATOR_TOKEN_SOURCE:-none}"
+  m="$m,aroh-operator-signin-provider=${AROH_OPERATOR_SIGNIN_PROVIDER:-none}"
+  m="$m,aroh-operator-admission-mode=${AROH_OPERATOR_ADMISSION_MODE:-none}"
+  m="$m,aroh-operator-google-hd=${AROH_OPERATOR_GOOGLE_HD:-none}"
+  m="$m,aroh-operator-staff-domains=${AROH_OPERATOR_STAFF_DOMAINS:-none}"
+  m="$m,aroh-operator-bootstrap-email=${AROH_OPERATOR_BOOTSTRAP_EMAIL:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"

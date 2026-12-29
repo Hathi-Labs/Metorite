@@ -27,7 +27,16 @@ all.
 | Line and text | `--border` `--border-strong` `--text` `--muted` `--faint` |
 | Semantic hue | `--accent` `--ok` `--warn` `--danger` |
 | Control | `--on` (ink on the accent) `--edge` (a border at 3 : 1) `--hover` `--scrim` |
-| Shape and type | `--r-sm` (a control) `--r` (a card) `--sans` `--mono` |
+| Fill | `--fill` `--fill-2` (a quiet control, a track) `--thumb` (the chosen part of a switch) `--line` (between two rows) |
+| Depth | `--depth` (a card) `--thumb-depth` `--glass-depth` (what floats) |
+| Glass | `--glass` `--glass-thick` `--glass-bar` `--glass-solid` `--glass-blur` `--wash` |
+| Shape and type | `--r-sm` (a control) `--r` (an inner part) `--r-lg` (a card) `--sans` `--mono` |
+
+**Depth, not lines (task 7053).** A card is opaque, with `--depth` and no
+border. Glass is only on the menu, the top bar, a dialog, a drawer, the palette
+and an open menu. `--wash` is the one gradient, on the ground behind the menu.
+Reduced transparency and forced colours turn the glass and the wash off.
+`ui.test.ts` and `theme.test.ts` are the fences.
 
 **Each semantic hue carries two partners.** `--accent-soft` fills a background.
 `--accent-line` draws a border. Use them instead of `rgba()`.
@@ -91,9 +100,10 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Status`, `Toned`, `Notice` | A state in one or two words, a coloured figure, a message |
 | `Button`, `IconButton`, `Acts` | An act. An icon alone needs a `label` |
 | `Dialog` | A form, or the confirm step of a hard act |
+| `Danger` | The acts that take something away: closed, last, one line each |
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
-| `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
+| `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range. Only the bar of today has the full colour. A day with no record is a gap, and never a 0 |
 
 **Rules:**
 
@@ -115,9 +125,11 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 
 | Size | Use |
 |---|---|
-| 24px | A money figure |
-| 20px | The page title |
-| 16px | The title of a dialog, and a fact |
+| 40px | A figure of the Usage tab |
+| 32px | A money figure |
+| 24px | The page title |
+| 20px | A fact, and the title of a dialog |
+| 16px | The title of a card, and a tab |
 | 14px | Body |
 | 13px | A label, a heading of a table, a note |
 
@@ -137,7 +149,10 @@ copies.
    suite. Logic inside JSX has no test.
 6. **The acts of a row are QUIET and equal.** They are icon buttons of one size
    in `Acts`. A destructive one is red on hover, never a filled red block. The
-   confirm dialog holds the filled red button.
+   confirm dialog holds the filled red button. The acts that end the access of a
+   customer, or of its people, are not in a row at all. They are in `Danger`, at
+   the bottom of what a person opened (task 7049). The staff list keeps its
+   Deactivate icon.
 7. **One filled button per page.** A filled `button` is the page-level act.
    The Models page once drew eight of them. Every card offered a filled
    accent slab beside a 28px quiet one. Measured 2026-09-21. *Advisory

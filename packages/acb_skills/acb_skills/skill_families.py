@@ -916,6 +916,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "stop_agent",
             "stopped_agents",
             "restart_agents",
+            "restart_silent_agent",
         ),
         "owner": "projects-assistant",
         "core": False,
