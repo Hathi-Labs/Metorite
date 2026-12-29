@@ -1,6 +1,6 @@
 # The Aroh look — the design bible for the Aroh app
 
-**Status: ACTIVE, 2026-12-11.** Ishaan set it in chat on 2026-12-11, and he
+**Status: ACTIVE, 2026-12-11. Decision 25 (lines) added 2026-12-29.** Ishaan set it in chat on 2026-12-11, and he
 answered 16 design questions the same day (§2). Board: **AROH-10**, Metorite
 task **6045**, under AROH-9 (task 5938).
 

@@ -4066,7 +4066,8 @@ html[data-look="glass"] .sidebar-rail .border-sidebar-border {
   border-color: var(--side-line);
 }
 html[data-look="glass"] [data-app-bar],
-html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *) {
+html[data-look="glass"] main .border-b.border-border.overflow-x-auto.scrollbar-hide.shrink-0:not(.bg-card *),
+html[data-look="glass"] main .border-b.border-border.shrink-0:has(> [role="tablist"]):not(.bg-card *) {
   border-color: var(--frame-line);
 }
 html[data-look="glass"] main :is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l):not(.absolute, .fixed, .shadow-lg, .shadow-2xl, [role="dialog"], [class*="glass:bg-"], [class*="glass:border-"]) {
@@ -4089,7 +4090,7 @@ html[data-look="glass"] main :is(section, div, p).rounded-xl.border.border-borde
 html[data-look="glass"] main :is(button, a):is(.rounded-md, .rounded-lg, .rounded-full).border.border-border:not(:hover, :focus-visible, .bg-card, .border-dashed, [class*="glass:border-"], [aria-pressed="true"], [aria-checked="true"]) {
   border-color: var(--choice-line);
 }
-html[data-look="glass"] main :is(input, select, textarea).border.border-border:not(:hover, :focus, [class*="glass:border-"]),
+html[data-look="glass"] main :is(input, select, textarea).border.border-border:not([class*="hover:border-"]:hover, [class*="focus:border-"]:focus, [class*="focus-visible:border-"]:focus-visible, [class*="glass:border-"], [data-refused]),
 html[data-look="glass"] main .rounded-full.border-2.border-border:not(.group:hover [class*="group-hover:border-"], [class*="hover:border-"]:hover) {
   border-color: var(--control-line);
 }
@@ -5323,12 +5324,12 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-event="rest"]:n
   --tw-shadow: var(--rf-card-shadow);
 }
 
-/* The rail: the warm card with a sage line. The title is 15 px bold ink,
+/* The rail: the ground of a rail (task 7095). The title is 15 px bold ink,
    and the lines under it are 13 px. A line in a status colour keeps it. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail] {
   border-color: var(--rf-card-line);
-  background: var(--rf-card);
-  box-shadow: var(--rf-card-shadow);
+  background: var(--page-rail, var(--rf-card));
+  box-shadow: var(--page-panel-shadow, var(--rf-card-shadow));
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-title][data-rf-cal-title] {
   font-size: 0.9375rem;

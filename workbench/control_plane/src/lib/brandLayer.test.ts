@@ -695,9 +695,16 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const t of ["--side-panel", "--side-line", "--frame-line", "--page-rail", "--surface-edge", "--surface-lift", "--choice-line", "--choice-fill", "--control-line", "--forced-edge", "--page-card", "--page-card-shadow"]) {
       expect(part, t).toContain(`var(${t})`);
     }
+    // Each selector that carries a job. Another rule can hold the same token, so a token alone is no proof.
+    for (const s of [
+      ".sidebar-rail:not([data-peek]) {", ".sidebar-rail .border-sidebar-border {", "[data-app-bar],", ".border-b.border-border.overflow-x-auto",
+      ':has(> [role="tablist"])', ":is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l)", ":is(section, div, p).rounded-xl.border.border-border",
+      "border-top-color: var(--surface-edge)", "border-left-color: var(--surface-edge)", ":is(input, select, textarea).border.border-border",
+      ".rounded-full.border-2.border-border", "outline: var(--forced-edge) solid CanvasText",
+    ]) expect(part, s).toContain(s);
     // A colour here would skip the brand layer, and Metorite would change with it.
-    for (const [, prop, value] of part.matchAll(/^\s+(border[\w-]*|background[\w-]*|box-shadow):\s*([^;]+);/gm)) {
-      expect(value, prop).toMatch(/^var\(--[\w-]+\)$/);
+    for (const [, prop, value] of part.matchAll(/[{;]\s*(border[\w-]*|background[\w-]*|box-shadow|outline):\s*([^;}]+)/g)) {
+      expect(value.trim(), prop).toMatch(/^var\(--[\w-]+\)( solid CanvasText)?$/);
     }
     // An element that names its own glass edge keeps it.
     for (const rule of part.match(/^html[^{]*\.border\.border-border[^{]*\{/gm) ?? []) {
