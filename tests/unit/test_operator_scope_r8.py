@@ -362,6 +362,19 @@ def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, e
     assert ask(who, org_slug=mine.slug).json()["activity"] == []
 
 
+def test_the_lots_of_a_customer_count_from_1(client, eng, person, org, enforce):
+    """The number of a lot is one count over all customers, so the answer holds the
+    place in the list."""
+    theirs, outside = org(), org()
+    who, boss = person("admin", theirs), person("admin")
+    for one in (outside, theirs, outside, theirs):
+        r = client.post("/credits/grant", headers=_auth(boss), json={
+            "org_slug": one.slug, "credits": "5", "reason": "manual", "ref": uuid.uuid4().hex})
+        assert r.status_code < 300, r.text
+    r = client.get("/billing/summary", headers=_auth(who), params={"org_slug": theirs.slug})
+    assert [lot["id"] for lot in r.json()["credit_lots"]] == [1, 2]
+
+
 def test_a_scope_change_is_live_at_once(client, eng, person, org, enforce):
     a = org()
     who = person("viewer", a)

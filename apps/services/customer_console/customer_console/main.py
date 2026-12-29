@@ -8709,7 +8709,9 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
         # differently.
         "credit_lots": [
             {
-                "id": lot.id,
+                # The place in this list, and not the number of the lot. That
+                # number counts the lots of all customers (task 7018).
+                "id": place,
                 "source": lot.source,
                 "credits": str(lot.credits),
                 "credits_used": str(lot.credits_used),
@@ -8719,7 +8721,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
             }
             # The order they will BURN in, not an arbitrary one. An operator
             # reading this list is reading the next thing to be spent.
-            for lot in lots
+            for place, lot in enumerate(lots, start=1)
         ],
         "members": [{**row, "seats": held.get(row["email"], [])} for row in roster],
         "tiers": tiers,
