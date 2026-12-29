@@ -138,6 +138,10 @@ class TestOutboundStaysOff:
         allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL",
                    "FORMS_PUBLIC_BASE_URL", "GATEWAY_SESSION_SECRET"}
         for section, values in env.items():
+            if section in {"console", "operator"}:
+                # The two processes of --operator. test_dev_operator_stack.py
+                # checks the VALUE of each such name.
+                continue
             for name in values:
                 if name in allowed:
                     continue
