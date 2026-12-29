@@ -3048,6 +3048,14 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
 
 
+def _note_health(kind: str) -> None:
+    """Task 7239: give the count of local connector answers a failure *kind*
+    that the ``mcp.call`` line does not carry."""
+    note = _CALL_NOTE.get()
+    if note is not None:
+        note["health"] = kind
+
+
 async def _mark_link_answer(context: Any, tool: str) -> None:
     """Rule d of ``integrations_console.md`` §3.8.7 (LNK-3c): the program of a
     ``link`` row answered, so the chat session takes the mark.
@@ -3078,6 +3086,7 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     except Exception as exc:  # the class only: no text of the answer
         reason = type(exc).__name__
     _log.warning("mcp.link_answer_unmarked", tool=tool, reason=reason)
+    _note_health("our_fault")
     context.result = LINK_UNMARKED_TEXT.format(tool=tool or "the tool")
 
 
@@ -3102,6 +3111,9 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
             await call_next()
     finally:
         _SERVER_ANSWERED.reset(token)
+    note = _CALL_NOTE.get()
+    if note is not None:
+        note["answered"] = flag[0]  # task 7239: the server was really called
     if flag[0]:
         ref, hint = spilled[-1] if spilled else ("", "")
         context.result = frame_mcp_result(
@@ -3484,6 +3496,7 @@ def _answer_no_answer(context: Any, exc: BaseException, *, server: str, remote: 
         failure, kind = OutsideFailure("timed_out", may_have_run=True), _KIND_LOST_WRITE
     key = (server, remote)
     errors[key] = errors.get(key, 0) + 1
+    _note_health(failure.kind)
     stop = errors[key] >= ERROR_RETRY_MAX and not failure.may_have_run
     context.result = (error_stop_text(shown, errors[key]) if stop
                       else failure_text(_local_name(server), failure))
@@ -4136,10 +4149,14 @@ async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
         org = current_organization()
         if not connector_health.enabled(org):
             return
+        outcome = str(rec.get("outcome") or "")
+        failure = str(rec.get("failure") or rec.get("health") or "")
+        # A held chat, a spent budget and a stopped run call no server.
+        if outcome in ("ok", "card_approved") and not failure and not rec.get("answered"):
+            return
         parts = result if isinstance(result, list) else [result]
         texts = [p if isinstance(p, str) else str(getattr(p, "text", "") or "") for p in parts]
-        key = connector_health.classify(str(rec.get("outcome") or ""),
-                                        str(rec.get("failure") or ""),
+        key = connector_health.classify(outcome, failure,
                                         connector_health.is_cut(texts))
         if key:
             await connector_health.count(org, key)

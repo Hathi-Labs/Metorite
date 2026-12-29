@@ -321,13 +321,6 @@ read it, because the pairing start accepts each kind before it knows the org.
 (`--owner-approved`), because a pairing sends the books of a customer's ERP to
 the model vendors.
 
-`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
-(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
-adds one to a count in Redis for each call of a local connector. It keeps no
-text, name or argument. `*` lists every org, and the default is empty. Its one
-reader is `acb_common.connector_health.enabled`, on each call, so a reload
-applies a change.
-
 `CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
 (`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows that the calendar sync
@@ -895,6 +888,13 @@ fences it.
 
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
+
+`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
+(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
+adds one to a count in Redis for each call of a local connector. It keeps no
+text, name or argument. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.connector_health.enabled`, on each call, so a reload
+applies a change.
 
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the

@@ -50,3 +50,13 @@ def test_a_greeting_needs_no_figure() -> None:
     hello = Question("greeting", "hii")
     assert grade(hello, "Hello. How can I help?")[0] == "PASS"
     assert grade(hello, "")[0] == "FAIL"
+
+
+def test_a_currency_sign_and_a_loose_word_do_not_mislead() -> None:
+    assert Decimal("1234567.50") in numbers("Rs.1,234,567.50")
+    assert Decimal("1234567.50") in numbers("INR1,234,567.50")
+    # "as part of the books" does not say that a figure is a part.
+    loose = "The total is 4,000.00. As part of the books, these are the entries."
+    assert grade(ONE, loose)[0] == "FAIL"
+    connected = Question("connected", "?")
+    assert grade(connected, "No, Business Central is not connected.")[0] == "FAIL"

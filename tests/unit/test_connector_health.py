@@ -60,6 +60,7 @@ def test_cut_reads_more_but_not_a_limit_stop():
     assert ch.is_cut(['{"more":true,"cut_by":"size"}'])
     assert not ch.is_cut(['{"more": true, "cut_by": "limit"}'])
     assert not ch.is_cut(['{"more": false}'])
+    assert ch.is_cut(['{"row_count": 3, "truncated": true}'])
 
 
 async def test_a_day_with_no_count_is_not_measured(redis):
@@ -94,7 +95,10 @@ async def test_the_gate_helper_counts_the_org_of_the_run(redis):
 
     with organization_scope(ORG):
         await _maf_mcp.count_connector_call(
-            {"outcome": "ok"}, [SimpleNamespace(text='{"rows": [], "more": true}')])
-        await _maf_mcp.count_connector_call({"outcome": "error", "failure": "busy"}, "no")
+            {"outcome": "ok", "answered": True},
+            [SimpleNamespace(text='{"rows": [], "more": true}')])
+        await _maf_mcp.count_connector_call({"outcome": "error", "health": "busy"}, "no")
+        # No server call (a budget stop, a cancel): nothing is counted.
+        await _maf_mcp.count_connector_call({"outcome": "ok"}, "stopped")
     day = await ch.read_day(ORG, ch.india_day())
     assert day is not None and day["cut"] == 1 and day["busy"] == 1 and day["ok"] == 0

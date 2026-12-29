@@ -1,6 +1,6 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 10 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 11 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
@@ -33,6 +33,7 @@ GAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "invoice_net": (("bc_vendor_documents", "number"),),
     "domestic_orders": (("bc_totals", "type"),),
     "sales_total": (("bc_totals", "type"),),
+    "order_count": (("bc_totals", "type"),),
     "summary": (("bc_totals", "type"),),
 }
 
@@ -62,8 +63,8 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
     assert -(day.net(d.SALES_DOMESTIC) + day.net(d.SALES_EXPORT)) == day.total(day.sales_invoices)
 
 
-def test_the_eval_has_the_ten_questions(day: d.Day) -> None:
-    assert len(questions(day)) == 10
+def test_the_eval_has_each_question(day: d.Day) -> None:
+    assert len(questions(day)) == 11
 
 
 async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
@@ -77,7 +78,7 @@ async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
 
 
 async def test_a_wrong_figure_fails(day: d.Day) -> None:
-    wrong = questions(day)[6]  # one G/L account
+    wrong = next(q for q in questions(day) if q.id == "gl_one")  # one G/L account
     name = next(iter(wrong.figures))
     bad = type(wrong)(wrong.id, wrong.words, {name: (Decimal("1.00"),)})
     with bc_server(day) as server:

@@ -1,6 +1,6 @@
 # The Business Central finance eval (task 7229)
 
-This folder asks the chat 10 finance questions. The questions are about one
+This folder asks the chat 11 finance questions. The questions are about one
 invented day of a Business Central company. The day has 500 sales orders and
 230 sales invoices. It has 120 vendor invoices and more than 400 G/L entries.
 No name, number or amount comes from a customer (`day.py`).
@@ -39,8 +39,10 @@ owner's yes.
 | File | What it holds |
 |---|---|
 | `day.py` | The invented day, and the rows of the fake server |
-| `questions.py` | The 10 questions and the right figures |
+| `questions.py` | The 11 questions and the right figures |
 | `reader.py` | The reader with no model |
 | `judge.py` | The grading of a model answer |
 | `server.py`, `live.py` | The real BC server over the fake BC, and the live run |
 | `run.py` | The command line |
+
+**Limit of the judge.** It looks for each figure anywhere in the answer. It does not find two figures that changed places, or a wrong sign.

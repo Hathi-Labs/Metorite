@@ -595,15 +595,6 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connector_link_transport.py.
     bc_connector_orgs: str = ""
 
-    # CONNECTOR_HEALTH_ORGS (task 7239, integrations_console.md §3.8.15.9): a
-    # comma list of organization ids, or `*`. Empty means off, the default. On,
-    # the box counts each answer of a local connector by one closed word, for
-    # each India day, in Redis. It keeps no text, name or argument. The one
-    # reader is `acb_common.connector_health.enabled`, on each call, so a
-    # SIGHUP reload applies a change. Fence:
-    # tests/unit/test_connector_health.py.
-    connector_health_orgs: str = ""
-
     brief_orgs: str = ""
 
     # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
@@ -1238,6 +1229,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connection_semantic_model_r8.py,
     # tests/unit/test_flag_reload.py.
     connection_model_orgs: str = ""
+
+    # CONNECTOR_HEALTH_ORGS (task 7239, integrations_console.md §3.8.15.9): a
+    # comma list of organization ids, or `*`. Empty means off, the default. On,
+    # the box counts each answer of a local connector by one closed word, for
+    # each India day, in Redis. It keeps no text, name or argument. The one
+    # reader is `acb_common.connector_health.enabled`, on each call, so a
+    # SIGHUP reload applies a change. Fence:
+    # tests/unit/test_connector_health.py.
+    connector_health_orgs: str = ""
 
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens

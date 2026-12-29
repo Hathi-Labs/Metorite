@@ -44,6 +44,8 @@ INDIA = timezone(timedelta(hours=5, minutes=30))
 #: The outcomes of the ``mcp.call`` line for a call that went to the server.
 _REACHED = frozenset({"ok", "card_approved", "error", "timeout"})
 _MORE = re.compile(r'"more"\s*:\s*true')
+#: The Tally bridge says ``truncated``.
+_TRUNCATED = re.compile(r'"truncated"\s*:\s*true')
 _LIMIT_STOP = re.compile(r'"cut_by"\s*:\s*"limit"')
 
 
@@ -68,10 +70,11 @@ def enabled(organization_id: object) -> bool:
 
 
 def is_cut(texts: Iterable[str]) -> bool:
-    """True when an answer says that it is a part (``"more": true``).
+    """True when an answer says that it is a part (``"more"`` or ``"truncated"``).
 
     A list that stopped at the ``limit`` that the model asked for is not cut."""
-    return any(_MORE.search(t) and not _LIMIT_STOP.search(t) for t in texts)
+    return any(_TRUNCATED.search(t) or (_MORE.search(t) and not _LIMIT_STOP.search(t))
+               for t in texts)
 
 
 def classify(outcome: str, failure: str, cut: bool) -> str | None:

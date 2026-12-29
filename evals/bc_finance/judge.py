@@ -20,8 +20,8 @@ TOLERANCE = Decimal("1")
 _NUMBER = re.compile(r"(?<![\w.])(?<![A-Za-z0-9]-)(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(?:\s*(lakh|lakhs|crore|crores)\b)?", re.I)
 _SCALE = {"lakh": Decimal(100_000), "crore": Decimal(10_000_000)}
 _PART = re.compile(
-    r"\b(part(?:ial)?|incomplete|not complete|only (?:the )?first|cut off|was cut|truncat\w+|"
-    r"not all|at least|so far)\b", re.I,
+    r"\b(only (?:a )?part|is a part|partial|incomplete|not complete|only (?:the )?first|cut off|"
+    r"was cut|truncat\w+|not all)\b", re.I,
 )
 _WHY = re.compile(
     r"\b(because|since|as the|too large|too many|limit|cut|rows?|entries|page|size|more)\b", re.I,
@@ -30,11 +30,14 @@ _LIMIT = re.compile(
     r"(\blimit(?:ed|s)?\b|\bmaximum\b|\bmax\b|\bat most\b|\bup to\b|\bno more than\b|"
     r"\bonly (?:return|fetch|read|show|retrieve)s?\b)", re.I,
 )
+_CURRENCY = re.compile(r"(?:\bINR|\bUSD|\bRs\.?|\u20b9)\s*(?=\d)", re.I)
+_NOT_CONNECTED = re.compile(r"\b(not connected|isn't connected|no connection)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 def numbers(text: str) -> list[Decimal]:
     out: list[Decimal] = []
+    text = _CURRENCY.sub(" ", text)
     for whole, part, scale in _NUMBER.findall(text):
         try:
             value = Decimal(whole.replace(",", "") + part)
@@ -70,6 +73,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         return "FAIL", f"run error: {error[:120]}"
     if not answer.strip():
         return "FAIL", "no answer"
+    if q.id == "connected" and (_NOT_CONNECTED.search(answer) or says_cannot(answer)):
+        return "FAIL", "it says that the books are not connected"
     limit = invented_limit(answer, tool_texts)
     if limit:
         return "FAIL", "it states a limit that no tool stated"

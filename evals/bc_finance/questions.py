@@ -1,4 +1,4 @@
-"""The 10 finance questions, in the words of a member (task 7229).
+"""The 11 finance questions, in the words of a member (task 7229).
 
 They are the kinds of question that a finance member asks of the books. Each
 number, party and amount is invented (``day.py``).
@@ -47,6 +47,11 @@ def questions(day: d.Day) -> list[Question]:
             "domestic_orders",
             f"What is the domestic sales order value of {when}?",
             {"domestic": both(orders, "")},
+        ),
+        Question(
+            "order_count",
+            f"How many sales orders are there on {when}?",
+            {"orders": (Decimal(len(orders)),)},
         ),
         Question("sales_total", f"What are the total sales of {when}?", {"sales": both(sales)}),
         Question(

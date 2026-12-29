@@ -157,6 +157,15 @@ async def figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]
     if q.id == "invoice_net":
         row = await reader.document("bc_vendor_documents", d.INVOICE_NO)
         return {"net": (Decimal(row["amount_excl_tax"]),)}
+    if q.id == "order_count":
+        day_range = {"from_date": d.DAY, "to_date": d.DAY}
+        if "bc_totals" in reader.schema:
+            body = await reader.call("bc_totals", {"type": "sales_order", **day_range})
+            if not body.get("complete"):
+                raise Cut("bc_totals: a part")
+            return {"orders": (Decimal(sum(int(r["documents"]) for r in body["rows"])),)}
+        rows = await reader.rows("bc_sales_documents", {"type": "order", **day_range})
+        return {"orders": (Decimal(len(rows)),)}
     if q.id == "domestic_orders":
         sums = await reader.totals("sales_order", "bc_sales_documents", "")
         return {"domestic": tuple(sums.values())}
