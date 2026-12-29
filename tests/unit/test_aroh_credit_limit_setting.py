@@ -4,7 +4,8 @@ The rules (R7):
 
 1. ``aroh-credit-limit`` renders ``1`` or an empty value into three settings of the
    Customer Console, so nobody can turn on one of them alone. A missing key is off.
-2. ``infra.sh`` refuses another word, and it refuses ``on`` with no contact address.
+2. ``infra.sh`` refuses another word, and it refuses ``on`` until the VM holds a
+   contact address. No file holds the address, because the repository is public.
 3. No configuration file has it on before the yes of Ishaan on task 7139.
 """
 from __future__ import annotations
@@ -55,15 +56,42 @@ def test_uvicorn_reads_the_stop_limit_from_the_env() -> None:
     assert "timeout_graceful_shutdown" in {p.name for p in main.params}
 
 
+def _infra(vm: str, call: str) -> str:
+    """Run the two functions of ``infra.sh`` with a ``gcloud`` that answers *vm*."""
+    text = _read(GCP / "infra.sh")
+    start = text.index("credit_contact_on_vm() {")
+    block = text[start:text.index("\n# ── configure:", start)]
+    head = (
+        "conf=x AROH_VM=vm AROH_ZONE=z P=()\nnote() { echo \"$*\"; }\n"
+        f"gcloud() {{ case \"$*\" in *describe*) printf '%s' '{vm}' ;; "
+        "*) f=\"${*##*aroh-credit-contact=}\"; echo \"stored $(wc -c < \"$f\")\" >&2 ;; esac; }\n")
+    return _run(f"{head}{block}\n{call}\n")
+
+
 @needs_bash
-@pytest.mark.parametrize(("limit", "contact", "want"), [
-    ("", "", "ok"), ("off", "none", "ok"), ("on", "credits@example.com", "ok"),
-    ("on", "", "FAIL"), ("on", "none", "FAIL"), ("1", "credits@example.com", "FAIL"),
-    ("off", "a@b.com,x=1", "FAIL")])
-def test_infra_refuses_a_limit_with_nobody_to_ask(limit: str, contact: str, want: str) -> None:
-    block = _block(_read(GCP / "infra.sh"), 'case "$AROH_CREDIT_LIMIT" in', "\nfi")
-    end = block + "\nfi" if not block.endswith("fi") else block
-    assert _run(f"AROH_CREDIT_LIMIT='{limit}'\nAROH_CREDIT_CONTACT='{contact}'\n{end}\necho ok\n") == want
+@pytest.mark.parametrize(("limit", "vm", "want"), [
+    ("", "{}", "ok"), ("off", "{}", "ok"), ("on", "{}", "FAIL"),
+    ("on", '{"metadata": {"items": [{"key": "aroh-credit-contact", "value": "none"}]}}', "FAIL"),
+    ("on", '{"metadata": {"items": [{"key": "aroh-credit-contact", "value": "a@example.com"}]}}', "ok"),
+])
+def test_configure_refuses_a_limit_with_nobody_to_ask(limit: str, vm: str, want: str) -> None:
+    assert _infra(vm, f"AROH_CREDIT_LIMIT='{limit}'\nrequire_credit_contact\necho ok") == want
+
+
+@needs_bash
+@pytest.mark.parametrize(("typed", "good"), [
+    ("credits@example.com", True), ("", False), ("two@example.com,x=1", False), ("no address", False)])
+def test_the_address_comes_from_stdin_and_shows_nowhere(typed: str, good: bool) -> None:
+    seen = _infra("{}", f"credit_contact <<< '{typed}'")
+    assert ("is on vm" in seen) == good
+    assert "example.com" not in seen
+
+
+def test_no_file_of_the_repository_names_the_address() -> None:
+    """The repository is public. The address lives on the VM only."""
+    for conf in GCP.glob("*.conf"):
+        assert "CREDIT_CONTACT" not in _read(conf), conf.name
+    assert "aroh-credit-contact=${" not in _read(GCP / "infra.sh")
 
 
 def test_one_switch_moves_the_three_settings() -> None:
@@ -80,9 +108,8 @@ def test_one_switch_moves_the_three_settings() -> None:
     assert '  [CREDIT_CONTACT]="${credit_contact:-}"' in render
 
 
-def test_infra_always_writes_both_keys_and_no_file_has_the_limit_on() -> None:
+def test_infra_always_writes_the_key_and_no_file_has_the_limit_on() -> None:
     infra = _read(GCP / "infra.sh")
     assert 'm="$m,aroh-credit-limit=${AROH_CREDIT_LIMIT:-off}"' in infra
-    assert 'm="$m,aroh-credit-contact=${AROH_CREDIT_CONTACT:-none}"' in infra
     for conf in GCP.glob("*.conf"):
         assert _env_of(conf).get("AROH_CREDIT_LIMIT", "off") == "off", conf.name
