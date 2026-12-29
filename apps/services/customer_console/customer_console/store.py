@@ -5542,7 +5542,8 @@ def operator_by_id(
 
 
 def operator_list(conn: Connection) -> list[dict[str, Any]]:
-    """Every operator, active first, then by email.
+    """Every operator, active first, then by email. ``passkeys`` counts the live
+    ones, and ``setup_open_until`` has a value only while the window is open.
 
     No pagination. This table holds a handful of people by design — the
     moment it does not, DEF-3's directory sync is the answer rather than a
@@ -5556,7 +5557,11 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
                        AND s.revoked_at IS NULL
-                       AND s.expires_at > now()) AS live_sessions
+                       AND s.expires_at > now()) AS live_sessions,
+                   (SELECT count(*) FROM operator_passkey k
+                     WHERE k.operator_id = o.id AND k.removed_at IS NULL) AS passkeys,
+                   CASE WHEN o.setup_open_until > now() THEN o.setup_open_until
+                   END AS setup_open_until
               FROM operator o
              ORDER BY (o.status = 'active') DESC, o.email
             """
@@ -5580,8 +5585,8 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
     """Change one operator's status.
 
     ⚠️ The caller stops the person (:func:`operator_passkey_stop_all`). Doing it
-    here would hide a security step inside a setter, and a future caller that wanted only the status
-    change would silently get both — or, worse, would write its own status
+    here would hide a security step inside a setter, and a future caller that
+    wanted only the status change would silently get both — or, worse, would write its own status
     update and get neither.
     """
     conn.execute(

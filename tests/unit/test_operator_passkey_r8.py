@@ -26,6 +26,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -316,7 +317,7 @@ def test_a_ticket_that_waits_for_a_deactivation_sees_it(client, eng, mail) -> No
     person = _add(eng)
     header = _ticket(client, mail, person)
     said = SoftKey().create(_new_options(client, header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, NEW, headers=header, json={"credential": said})
@@ -334,7 +335,7 @@ def test_a_ticket_row_that_goes_during_the_wait_is_refused(client, eng, mail, pa
     person = _add(eng)
     header = _ticket(client, mail, person)
     said = SoftKey().create(_new_options(client, header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, path, headers=header, json={"credential": said})
@@ -358,7 +359,7 @@ def test_a_session_that_ends_during_the_wait_adds_no_passkey(
 ) -> None:
     person = _set_up(client, eng, mail)
     said = SoftKey().create(_new_options(client, person.header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, path, headers=person.header, json={"credential": said})
@@ -735,7 +736,7 @@ def test_an_inactive_person_does_not_sign_in(client, eng, mail, status) -> None:
 def test_a_sign_in_that_waits_for_a_deactivation_gets_no_session(client, eng, mail) -> None:
     person = _set_up(client, eng, mail)
     before = _sessions(eng)
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(_sign_in, client, person.device)
@@ -1338,6 +1339,52 @@ def test_a_person_with_a_passkey_shows_as_signed_in(client, eng, mail) -> None:
         admin.email: True, never.email: False, gone.email: False}
 
 
+def test_the_staff_list_shows_the_passkeys_and_the_open_window(
+    client, eng, mail, monkeypatch, statements,
+) -> None:
+    """§12 and done-when 117: a count and a time, and never an id or a label. It is
+    one statement for each number of people. With the setting off, no key is new."""
+    admin, viewer = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    old = {"id", "email", "role", "status", "has_signed_in", "live_sessions"}
+
+    def row(email: str, header=viewer.header) -> tuple:
+        got = client.get("/operators", headers=header)
+        rows = {r["email"]: r for r in got.json()["operators"]}
+        assert all(r.keys() == old | {"passkeys", "setup_open_until"} for r in rows.values())
+        until = rows[email]["setup_open_until"]
+        assert until is None or datetime.fromisoformat(until) == _row(eng, email)["setup_open_until"]
+        return rows[email]["passkeys"], until is not None
+
+    assert row(admin.email) == row(viewer.email) == (1, False)
+    made = client.post("/operators", headers=admin.header,
+                       json={"email": "new@staff.example", "role": "viewer"}).json()["id"]
+    person = SimpleNamespace(id=made, email="new@staff.example", device=SoftKey())
+    assert row(person.email) == (0, True)
+    _set(eng, "UPDATE operator SET setup_open_until = now() - interval '1 second' "
+              "WHERE id = CAST(:i AS UUID)", i=made)
+    assert row(person.email) == (0, False), "a window of the past is not open"
+    _set(eng, "UPDATE operator SET setup_open_until = now() + interval '1 hour' "
+              "WHERE id = CAST(:i AS UUID)", i=made)
+    said = _enrol(client, _ticket(client, mail, person), person.device)
+    assert said.status_code == 200 and row(person.email) == (1, False)
+    mine = _bearer(_sign_in(client, person.device).json()["token"])
+    more = _enrol(client, mine, SoftKey()).json()["passkey"]["id"]
+    assert row(person.email) == (2, False)
+    assert _remove(client, mine, more)[0] == 200 and row(person.email) == (1, False)
+    assert _reset(client, admin, person).status_code == 200 and row(person.email) == (0, True)
+    for status, open_ in (("deactivated", False), ("active", True)):
+        assert client.patch(f"/operators/{made}", headers=admin.header,
+                            json={"status": status}).status_code == 200
+        assert row(person.email) == (0, open_)
+
+    statements.said = []
+    row(viewer.email)
+    [_] = [s for s in statements.said if "FROM operator o" in s and "live_sessions" in s]
+    _turn(monkeypatch, "off")
+    off = client.get("/operators", headers=viewer.header).json()["operators"]
+    assert len(off) == 3 and all(r.keys() == old for r in off)
+
+
 def test_the_first_super_admin_can_be_a_person_with_a_passkey(client, eng, mail, monkeypatch) -> None:
     """No directory of Google wrote a `directory_subject` on such a box. A person
     with neither stays refused, and so does one whose passkey is gone."""
@@ -1458,7 +1505,7 @@ def test_the_last_passkey_stays(client, eng, mail) -> None:
 
     person = _two_passkeys(client, eng, mail)
     other = _bearer(_sign_in(client, person.second).json()["token"])
-    with eng.connect() as conn, ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         # Each session removes the passkey of the OTHER one, so both are good at first.
@@ -1479,7 +1526,7 @@ def test_two_removals_by_one_session_leave_one_passkey(client, eng, mail) -> Non
     _give_passkey(eng, person)
     first, second = (p["id"] for p in _mine(client, person.header))
     _set(eng, "UPDATE operator_session SET passkey_id = NULL")
-    with eng.connect() as conn, ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = [pool.submit(_remove, client, person.header, i) for i in (first, second)]
@@ -1521,7 +1568,7 @@ def test_an_old_session_removes_no_passkey(client, eng, mail) -> None:
 def test_a_session_that_ends_during_the_wait_removes_no_passkey(client, eng, mail) -> None:
     """The door let the call in, and a sign-out came before the staff row was free."""
     person = _two_passkeys(client, eng, mail)
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(_remove, client, person.header, person.second_id)
@@ -1786,7 +1833,7 @@ def test_a_reset_that_fails_at_the_end_changes_nothing(client, eng, mail, caplog
 def test_a_sign_in_that_races_a_reset_gets_no_session(client, eng, mail) -> None:
     """T19 and done-when 35, with 2 connections. The reset holds the staff row."""
     person = _set_up(client, eng, mail)
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(_sign_in, client, person.device)
@@ -1803,7 +1850,7 @@ def test_a_sign_in_that_races_a_reset_gets_no_session(client, eng, mail) -> None
 def test_a_reset_that_waits_for_a_sign_in_ends_its_session(client, eng, mail) -> None:
     """The other order. The session is new to the reset."""
     admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_lock_by_id(conn, person.id)
         waiting = pool.submit(_reset, client, admin, person)
@@ -1820,7 +1867,7 @@ def test_a_reset_that_waits_for_a_sign_in_ends_its_session(client, eng, mail) ->
 def test_two_admins_who_reset_each_other_leave_one_with_a_passkey(client, eng, mail) -> None:
     """Both calls pass the door. The first one ends the session of the second one."""
     one, two = (_set_up(client, eng, mail, role="admin") for _ in range(2))
-    with eng.connect() as conn, ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
         act = conn.begin()
         store.lock_staff_list(conn)
         racing = [pool.submit(_reset, client, one, two), pool.submit(_reset, client, two, one)]

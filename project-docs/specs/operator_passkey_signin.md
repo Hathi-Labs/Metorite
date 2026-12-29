@@ -1220,7 +1220,7 @@ each page. OPC-PK-2b uses the shared parts of `OC/app/ui` and adds no colour.
 | The code step | One field for the address. Then one field for 6 digits. One line: "If this address is on the staff list, a code is on its way." |
 | The passkey step | One main button: **Set up a passkey**. One line that says why |
 | Account | The list of the person's passkeys: label, made, last used. Add, and Remove |
-| Team, Staff | On each row: the count of passkeys, or "Set-up open until ...". One act: Reset, with a reason. `has_signed_in` is also true for a person with a live passkey: `operator_list` reads it |
+| Team, Staff | On each row: the count of passkeys, or "Set-up open until ...". One act: Reset, with a reason. The words come from `passkeys` and `setup_open_until` of `GET /operators` (line 117). `has_signed_in` is also true for a person with a live passkey |
 
 **Check each page** in light and dark, in both brands, and at a phone width
 of 390. The skill `visual-review` holds the steps. Post the captures on the
@@ -1546,6 +1546,7 @@ More, from the second audit:
 41. Routes 7, 8 and 9 have rows in `MATRIX`, and `tests/unit/test_operator_matrix_coverage.py` passes.
 42. The rescue script resets the passkeys of one person, and writes a `breakglass` record.
 43. The Staff list shows a person with a live passkey as signed in.
+117. With the setting on, each row of `GET /operators` has `passkeys`, a count, and `setup_open_until`, the end of an open window. With it off, the row has neither. PK: `test_the_staff_list_shows_the_passkeys_and_the_open_window`.
 
 More, from the second audit:
 
