@@ -15,7 +15,7 @@ each one reads the messages that the program got.
 | Z1 | Flag off: each attach is live, with the four messages of main | ``test_flag_off_keeps_the_live_attach`` |
 | Z2 | Flag on: a second attach sends nothing, with the same tools and instructions | ``test_a_second_attach_sends_nothing`` |
 | Z3 | The first call connects once, reads the live list, then runs | ``test_the_first_call_connects_then_runs``, ``test_calls_that_start_together_share_one_connect`` |
-| Z4 | A tool that the live list lost, changed or holds twice never reaches the program, and its next turn attaches live. A new text of the tool changes nothing | ``test_a_changed_tool_never_reaches_the_program``, ``test_a_new_text_of_the_tool_changes_nothing`` |
+| Z4 | A tool that the live list lost, changed or holds twice never reaches the program, and its next turns attach live. A new text of the tool changes nothing | ``test_a_changed_tool_never_reaches_the_program``, ``test_a_list_that_changes_often_fails_once``, ``test_a_new_text_of_the_tool_changes_nothing`` |
 | Z4b | A list that changes in the middle of the run counts for the next call, as with the flag off | ``test_a_change_in_the_middle_of_the_run_counts``, ``test_the_gate_reads_the_hints_of_the_live_tool`` |
 | Z4c | A refusal repeats no text of the program | ``test_a_refusal_cleans_the_tool_name`` |
 | Z5 | The wake runs before the gate, and the gate still refuses | ``test_the_wake_sits_right_before_the_gate``, ``test_the_gate_still_refuses_after_the_wake`` |
@@ -115,6 +115,7 @@ def _quiet(monkeypatch, lnk):  # noqa: F811
     monkeypatch.setattr(egress, "mark_untrusted_answer", _yes)
     monkeypatch.setattr(egress, "session_is_marked", _no)
     monkeypatch.setattr(lazy, "_KEPT", {})
+    monkeypatch.setattr(lazy, "_CHANGED", {})
     monkeypatch.setattr(get_settings(), "mcp_link_lazy_orgs", "*", raising=False)
 
 
@@ -260,6 +261,33 @@ async def test_a_changed_tool_never_reaches_the_program(now):
         async with Turn() as after:
             assert after.of(_maf_mcp.McpLinkWake) is None
             assert {f.name for f in after.tool._functions} == {f"tally_{t['name']}" for t in now}
+
+
+async def test_a_list_that_changes_often_fails_once(monkeypatch):
+    shop = Shop()
+    async with Program(answer=shop).running() as program:
+        await _warm(program)
+        ran = []
+        for day in range(4):
+            shop.tools = [_listed(inputSchema={"type": "object", "description": f"Day {day}"})]
+            async with Turn() as turn:
+                ran.append(ANSWER_TEXT in await turn.call())
+        assert ran == [False, True, True, True]
+        monkeypatch.setattr(lazy, "KEPT_TTL_S", 0.0)
+        [key] = lazy._CHANGED
+        lazy.recall(key)
+        assert lazy._CHANGED == {}  # after the time, the memory serves it again
+
+
+async def test_a_reload_in_the_run_drops_the_kept_list():
+    async with Program().running() as program:
+        async with Turn() as turn:
+            assert len(lazy._KEPT) == 1
+            await turn.tool.load_tools()
+        assert lazy._KEPT == {}
+        program.seen.clear()
+        async with Turn():
+            assert _methods(program) == WAKE
 
 
 async def test_a_new_text_of_the_tool_changes_nothing():

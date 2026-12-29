@@ -94,6 +94,7 @@ from acb_common.pg_text import storable  # type: ignore[import-untyped, unused-i
 from acb_common.setup_markers import redact_tree  # type: ignore[import-untyped, unused-ignore]
 from agent_framework import (
     GROUP_ANNOTATION_KEY,
+    GROUP_TOKEN_COUNT_KEY,
     SUMMARY_OF_GROUP_IDS_KEY,
     AgentResponse,
     AgentSession,
@@ -1146,6 +1147,17 @@ def keep_stopped_run(turn: SessionTurn, updates: Sequence[Any], line: str) -> bo
 NEWEST_WHOLE_CHARS = 8_000
 
 
+def _uncounted(props: Mapping[str, Any] | None) -> dict[str, Any]:
+    """*props* without the token count that MAF kept for the old text. MAF never
+    counts a message again, so the compaction would fold a chat too early."""
+    out = dict(props or {})
+    group = out.get(GROUP_ANNOTATION_KEY)
+    if isinstance(group, Mapping):
+        out[GROUP_ANNOTATION_KEY] = {
+            k: v for k, v in group.items() if k != GROUP_TOKEN_COUNT_KEY}
+    return out
+
+
 async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], int]:
     """*messages* with each large tool answer as its head and a handle, and the
     count of the answers that changed (task 7228).
@@ -1189,6 +1201,7 @@ async def shrink_results(messages: Sequence[Message]) -> tuple[list[Message], in
         if any(new is not old for new, old in zip(contents, message.contents, strict=True)):
             message = copy.copy(message)
             message.contents = contents
+            message.additional_properties = _uncounted(message.additional_properties)
         out.append(message)
     return out, changed
 

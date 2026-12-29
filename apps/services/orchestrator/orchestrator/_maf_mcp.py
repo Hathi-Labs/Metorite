@@ -2612,7 +2612,7 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
 
         tool.__dict__[link_lazy.WAKE] = link_lazy.LinkWake(
             server.name, tool.__dict__[link_lazy.KEPT], _live, _adopt,
-            functools.partial(link_lazy.forget, tool.__dict__[link_lazy.KEY]), _local_name)
+            functools.partial(link_lazy.found_changed, tool.__dict__[link_lazy.KEY]), _local_name)
         out.append(tool)
 
     for tool in tools:

@@ -24,8 +24,11 @@ breaker and the read-only key do not change.
 **The breaker** (CSY-12) counts a real connect only. An attach from memory
 writes no health. A wake writes the outcome that an attach would write. A
 server whose breaker is in ``probe`` attaches live, because that connect is the
-one try of the window. A wake that fails, or a tool that changed, drops the kept
-answers, so the next turn attaches live.
+one try of the window. A wake that fails drops the kept answers, so the next
+turn attaches live. A tool that changed keeps the program on the live attach for
+:data:`KEPT_TTL_S`, so a program whose list changes often fails once in that
+time, and not on each second turn. A list that a live tool loads again in its
+run drops the kept answers too.
 
 The log lines hold names, counts and times. They hold no text of the program.
 Fence (R7): ``tests/unit/test_mcp_link_lazy.py``.
@@ -82,12 +85,20 @@ class Kept:
     listed: Any  # one ``ListToolsResult`` with every tool
 
 
+#: key -> when a tool of the program was found changed. It attaches live since.
+_CHANGED: dict[tuple[str, ...], float] = {}
 #: key -> the kept answers. The key holds the org, so no org reads another's.
 _KEPT: dict[tuple[str, ...], Kept] = {}
 
 
 def recall(key: tuple[str, ...]) -> Kept | None:
-    """The fresh kept answers of *key*, or None. A stale entry leaves."""
+    """The fresh kept answers of *key*, or None. A stale entry leaves. None too
+    for a program that :func:`found_changed` named in the last KEPT_TTL_S."""
+    changed = _CHANGED.get(key)
+    if changed is not None:
+        if time.monotonic() - changed < KEPT_TTL_S:
+            return None
+        _CHANGED.pop(key, None)
     kept = _KEPT.get(key)
     if kept is not None and time.monotonic() - kept.stored >= KEPT_TTL_S:
         _KEPT.pop(key, None)
@@ -97,6 +108,15 @@ def recall(key: tuple[str, ...]) -> Kept | None:
 
 def forget(key: tuple[str, ...]) -> None:
     _KEPT.pop(key, None)
+
+
+def found_changed(key: tuple[str, ...]) -> None:
+    """The live list does not back a tool that the chat attached from memory."""
+    forget(key)
+    _CHANGED.pop(key, None)
+    while len(_CHANGED) >= KEPT_MAX:
+        _CHANGED.pop(next(iter(_CHANGED)))
+    _CHANGED[key] = time.monotonic()
 
 
 def watch_list(tool: Any, session: Any) -> None:
@@ -123,6 +143,8 @@ def watch_list(tool: Any, session: Any) -> None:
         result = await real_list(*args, **kwargs)
         pages.append(result)
         if not getattr(result, "nextCursor", None):
+            if tool.__dict__.get(PAGES) is not None:  # a reload in the run
+                forget(tool.__dict__[KEY])
             tool.__dict__[PAGES] = tuple(pages)
         return result
 
@@ -213,7 +235,7 @@ class LinkWake:
 
     *connect* makes the live connect and gives the live tool, or None after it
     logged and recorded the fault. *adopt* ties the hints of the deferred tool to
-    the live tool. *drop* drops the kept answers. *shown* writes a tool name as
+    the live tool. *drop* runs when a tool changed (:func:`found_changed`). *shown* writes a tool name as
     text of Metorite, because the program chose the name. Calls that start
     together share one connect. A connect that failed is not tried again in the
     run, as an attach is not."""
@@ -277,5 +299,5 @@ def wake_of(tool: Any) -> LinkWake | None:
 
 
 __all__ = ["CHANGED_TEXT", "KEPT", "KEPT_MAX", "KEPT_TTL_S", "KEY", "NOT_REACHED_TEXT", "PAGES",
-           "WAKE", "Kept", "KeptSession", "LinkWake", "forget", "keep", "recall", "wake_of",
+           "WAKE", "Kept", "KeptSession", "LinkWake", "forget", "found_changed", "keep", "recall", "wake_of",
            "watch_list"]

@@ -130,7 +130,8 @@ _REF = re.compile(r"^tr_[0-9a-f]{8}$")
 NOT_FOUND = (
     "That stored result was not found. It is gone, or it never existed in this "
     "chat. A stored result lives for 4 hours in this chat only. Call the "
-    "tool again."
+    "tool again only when it reads. Never repeat a write or a hand-off to "
+    "read its answer."
 )
 BAD_OFFSET = "read_tool_result: offset must be 0 or more."
 
@@ -624,7 +625,8 @@ SHRINK_HEAD_CHARS = 1_500
 #: The head ends after one of these, so it never shows a part of a number.
 _VALUE_END = re.compile(r"\n|\},|[,;] |,(?=\")")
 #: The answers that stay whole: the member's own answers, and the text that no
-#: store may keep.
+#: store may keep. The answer of a hand-off stays too (rule 5), because a lost
+#: handle must not make the model hand off again.
 _SHRINK_EXEMPT = EXEMPT_TOOLS - {READ_TOOL, "narrow_and_read"}
 _LAST_REF = re.compile(r"\[(?:Stored result )?(tr_[0-9a-f]{8})(?:: | usable as input of )")
 
@@ -655,6 +657,21 @@ def _shrink_head(text: str) -> int:
     return ends[-1] if ends else SHRINK_HEAD_CHARS
 
 
+def _shrunk(text: str, ref: str, untrusted: bool) -> str:
+    """The head of *text* and the footer of *ref*, for the stored chat.
+
+    The store holds the RAW text of an answer that the spill or the compute
+    seam kept, because the gate puts its frame on later. So an untrusted head
+    gets a new frame here, as each page of :func:`read_tool_result` does."""
+    end = _shrink_head(text)
+    if not untrusted:
+        return preview(text, ref, end)
+    frame = UntrustedFrame.new()
+    note = frame.note(branded("This part of a stored tool result comes from outside Metorite."))
+    footer = _footer(ref, len(text), text, end, min(len(text), MAX_STORED_CHARS))
+    return f"{note}\n{frame.wrap(FRAME_LABEL, text[:end])}\n{footer}"
+
+
 async def shrink_stored(text: str, tool: str) -> str | None:
     """The head of *text* and a handle, for the stored chat, or None to keep it.
 
@@ -669,7 +686,7 @@ async def shrink_stored(text: str, tool: str) -> str | None:
     a mail pack, or when the session is marked. An answer of an MCP server has
     its frame, which is that shape. A check that fails counts as untrusted."""
     if (len(text) <= SHRINK_CHARS or len(text) > MAX_STORED_CHARS
-            or tool in _SHRINK_EXEMPT):
+            or tool in _SHRINK_EXEMPT or is_delegation_tool(tool)):
         return None
     owner = _owner_key()
     if owner is None:
@@ -679,14 +696,14 @@ async def shrink_stored(text: str, tool: str) -> str | None:
         entry = _STORE.get((*owner, held.group(1)))
         if (entry is not None and entry.total == len(entry.text)
                 and tool in (entry.tool, READ_TOOL)):
-            return preview(entry.text, held.group(1), _shrink_head(entry.text))
+            return _shrunk(entry.text, held.group(1), entry.untrusted)
     try:
         untrusted = (has_marker_shape(text) or _of_mail_pack(tool)
                      or await session_is_marked())
     except Exception:
         untrusted = True
     ref = _keep(owner, text, untrusted, tool)
-    return None if ref is None else preview(text, ref, _shrink_head(text))
+    return None if ref is None else _shrunk(text, ref, untrusted)
 
 
 # ── The middleware ───────────────────────────────────────────────────────────
