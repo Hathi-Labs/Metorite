@@ -29,7 +29,7 @@ describe("the list", () => {
   });
   it("gives each row and the right to restore", async () => {
     const got = await listBackups("p", answers([200, { backups: [RAW, { nope: 1 }], can_restore: true }]));
-    expect(got).toMatchObject({ kind: "rows", canRestore: true, rows: [{ id: "b1", records: 1200, files: 1, tables: 1 }] });
+    expect(got).toMatchObject({ kind: "rows", canRestore: true, liveVersion: null, rows: [{ id: "b1", records: 1200, files: 1, tables: 1 }] });
   });
   it("says the counts, the version and the expiry", () => {
     expect(countsLine(row())).toBe("1,200 records, 1 file, version 3");
@@ -120,7 +120,7 @@ describe("the sheet", () => {
 });
 
 describe("the prepared version at the press of Publish (S3d)", () => {
-  const rows = (prepared: number | null) => ({ kind: "rows" as const, canRestore: true, rows: [row({ prepared_version: prepared })] });
+  const rows = (prepared: number | null) => ({ kind: "rows" as const, canRestore: true, liveVersion: null, rows: [row({ prepared_version: prepared })] });
   const never = () => new Promise<void>(() => {});
   it("reads the list again, so it finds one that came after the page opened", async () => {
     expect(await freshPrepared(rows(null), async () => rows(5), never)).toBe("b1");
