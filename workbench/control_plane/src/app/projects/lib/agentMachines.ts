@@ -144,6 +144,8 @@ export interface AgentMachine {
   // FLEET-8. `null`: the box sent no list, or the list is older than 30 minutes. An empty list: no login.
   accounts?: MachineAccount[] | null;
   accounts_at?: string | null;
+  // FORGE-W10c. `true`: the server hid a list from this reader. Absent: it hid nothing.
+  accounts_hidden?: boolean;
   // CLI-3a. Absent: the flag is off. `null`: the machine sent no list.
   clis?: MachineCli[] | null;
 }
@@ -343,6 +345,7 @@ function parseMachine(raw: unknown): AgentMachine | null {
     last_switch: parseLastSwitch(r.last_switch),
     accounts: parseAccounts(r.accounts),
     accounts_at: validTime(r.accounts_at),
+    ...(r.accounts_hidden === true ? { accounts_hidden: true } : {}),
     ...("clis" in r ? { clis: parseClis(r.clis) } : {}),
   };
 }

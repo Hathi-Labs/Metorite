@@ -1,19 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import { productName, signInPlace } from "@/lib/brand";
+
+import { Button } from "../ui/Button";
+import { Field } from "../ui/Form";
+import { Notice } from "../ui/Layout";
+import s from "./login.module.css";
 
 // The INTERIM staff sign-in. Posts the shared secret to the server, which
 // validates it and sets an httpOnly cookie.
 //
 // ⚠️ **This is F1, F2, F5 and F6 all at once, and it is still what runs.** One
-// passphrase admits everybody, the cookie holds the passphrase itself, removing
-// one person means changing the secret for the whole team, and nothing slows a
-// guess. It stays only until the owner finishes H-54 and flips
-// `OPERATOR_IDENTITY_ENABLED`. Deleting it before that would lock the team out
-// of a live console — the order is in H-56.
+// passphrase admits everybody, and the cookie holds the passphrase itself. To
+// remove one person, the whole team changes the secret. The limit on a guess
+// (`lib/staffLimit.ts`) raises an alarm and stops nobody. It stays only until
+// the owner finishes H-54 and flips `OPERATOR_IDENTITY_ENABLED`. Deleting it
+// before that would lock the team out of a live console: the order is in H-56.
 
-export default function InterimForm() {
+/** `main`: this is the strongest door that is on, so it holds the one main
+ *  button of the page (D71.4). */
+export default function InterimForm({ main }: { main: boolean }) {
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,39 +44,26 @@ export default function InterimForm() {
       };
       setError(body.error ?? body.detail ?? `Sign-in failed (${res.status})`);
     } catch {
-      setError("No answer from the server — check the network and try again.");
+      setError("No answer from the server. Check the network, then try again.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main className="login-center">
-      <form className="panel login-card" onSubmit={submit}>
-        <h1 style={{ marginBottom: 4 }}>
-          {productName()} <span className="muted">Operator Console</span>
-        </h1>
-        <p className="muted">
-          Customer management for platform staff. Not for customers — they sign
-          in at {signInPlace()}.
-        </p>
-        <label htmlFor="secret">Staff passphrase</label>
-        <input
-          id="secret"
-          type="password"
-          value={secret}
-          autoFocus
-          onChange={(e) => setSecret(e.target.value)}
-          autoComplete="off"
-        />
-        <div className="field-hint">
-          Don&apos;t have it? Ask the platform owner.
-        </div>
-        <button type="submit" disabled={busy || secret.length === 0}>
-          {busy ? "Signing in…" : "Sign in"}
-        </button>
-        {error && <div className="result err">{error}</div>}
-      </form>
-    </main>
+    <form className={s.form} onSubmit={submit}>
+      <Field
+        label="Staff passphrase"
+        type="password"
+        value={secret}
+        autoFocus
+        onChange={(e) => setSecret(e.target.value)}
+        autoComplete="off"
+      />
+      {error && <Notice tone="danger">{error}</Notice>}
+      <Button type="submit" kind={main ? "main" : "plain"} disabled={busy || secret.length === 0}>
+        {busy ? "Signing in…" : "Sign in"}
+      </Button>
+    </form>
   );
 }

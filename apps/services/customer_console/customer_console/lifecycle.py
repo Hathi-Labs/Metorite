@@ -30,6 +30,7 @@ might come back and one who tells people not to buy from you.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "STATES",
@@ -37,6 +38,7 @@ __all__ = [
     "TransitionRefused",
     "can_transition",
     "capabilities_of",
+    "drop_unaccepted",
 ]
 
 
@@ -194,3 +196,35 @@ def assert_transition(current: str, target: str) -> None:
             + ("; deletion is reachable only from 'cancelled', after the export "
                "window" if target == "deleted" else "")
         )
+
+
+def drop_unaccepted(orgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*orgs* without each invitation that the person never accepted (task 7052).
+
+    An invitation is no membership until the person accepts it.
+
+    Two rows go, and each one only beside a better row in an organization that
+    can sign in:
+
+    * An invitation that ENDED: ``removed`` or ``suspended`` with no
+      ``joined_at``, which the first sign-in stamps. It goes beside a row that
+      is ``active`` or ``invited``.
+    * An ``invited`` row. It goes beside an ``active`` row only.
+
+    🔴 **It never picks between two organizations that the person joined**, and
+    never between two open invitations. Those still reach the 409. With no
+    better row, nothing changes, so an invitee still resolves the organization
+    that invited them.
+    """
+    better = {
+        o["membership_status"] for o in orgs if capabilities_of(str(o["status"])).can_sign_in
+    }
+
+    def stays(o: dict[str, Any]) -> bool:
+        if o["membership_status"] == "invited":
+            return "active" not in better
+        if o["membership_status"] in ("removed", "suspended") and o["joined_at"] is None:
+            return not better & {"active", "invited"}
+        return True
+
+    return [o for o in orgs if stays(o)]

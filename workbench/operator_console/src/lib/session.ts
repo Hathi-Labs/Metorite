@@ -8,7 +8,7 @@
 // that is why the answer is never taken from here alone.
 
 import { cookies } from "next/headers";
-import { isStaff, STAFF_COOKIE, StaffUnconfigured } from "./staff";
+import { isStaffCookie, STAFF_COOKIE, StaffUnconfigured } from "./staff";
 import {
   SESSION_COOKIE,
   looksLikeSession,
@@ -46,7 +46,7 @@ export async function staffSession(): Promise<StaffSession> {
     // to a person who did not prove they are one.
     if (passphraseFallbackEnabled()) {
       try {
-        if (isStaff(jar.get(STAFF_COOKIE)?.value ?? null)) {
+        if (isStaffCookie(jar.get(STAFF_COOKIE)?.value ?? null)) {
           return { ok: true, configured: true };
         }
       } catch (e) {
@@ -60,7 +60,7 @@ export async function staffSession(): Promise<StaffSession> {
 
   try {
     return {
-      ok: isStaff(jar.get(STAFF_COOKIE)?.value ?? null),
+      ok: isStaffCookie(jar.get(STAFF_COOKIE)?.value ?? null),
       configured: true,
     };
   } catch (e) {

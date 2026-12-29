@@ -113,7 +113,7 @@ export function mayCloseForm(who: Whoami): string | null {
 
 /** Why the Close button is off, or null when it is on. */
 export function closeBlocked(reason: string): string | null {
-  return reason.trim().length < REASON_MIN ? "Say why first. The company reads it." : null;
+  return reason.trim().length < REASON_MIN ? "Say why" : null;
 }
 
 /** The words of each end that is not "closed". */
