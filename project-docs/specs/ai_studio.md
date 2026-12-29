@@ -2086,7 +2086,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
-| **SHARE-3a-2b** | open (task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
+| **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
@@ -2391,7 +2391,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-3a and 5g-1 to 5g-3 built, dark, 2026-12-27, task 6884) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3b and 5g-1 to 5g-3 built, dark, 2026-12-28, task 6848) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |

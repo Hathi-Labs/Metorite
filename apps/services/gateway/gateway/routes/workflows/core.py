@@ -111,6 +111,30 @@ def studio_write_on(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def _http_allowlist() -> frozenset[str]:
+    return _parse_orgs(str(getattr(get_settings(), "workflow_http_allowlist_orgs", "") or ""))
+
+
+def http_allowlist_on(organization_id: str | None) -> bool:
+    """True when ``WORKFLOW_HTTP_ALLOWLIST_ORGS`` holds the org, or holds ``*``.
+
+    The ONE reader of the flag (FO-62, ``workflows_app.md`` §16.6). Default
+    OFF, and no org answers False. For a listed org, ``http.request`` calls
+    only a host on the list of the org (``http_hosts.check_call``). It reads
+    the settings on each call, so a SIGHUP reload applies a flip. The org is
+    the org of the run, never a step argument or a payload (R5).
+    """
+    if not organization_id:
+        return False
+    listed = _http_allowlist()
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def http_allowlist_any() -> bool:
+    """True when the flag lists any org. A call with no org is then refused."""
+    return bool(_http_allowlist())
+
+
 async def check_author(user: UserContext) -> None:
     """Refuse a workflow write of a caller without ``feature:studio``.
 
