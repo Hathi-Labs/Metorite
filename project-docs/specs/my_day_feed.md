@@ -68,6 +68,7 @@ flip back. The task acceptance of Ishaan sets this order.
 production. So the answer is the same as before, byte for byte.
 
 **MD-3f is BUILT, 2026-10-15** (people and chat, no migration).
+WAIT-1a, 2026-12-29: `MY_DAY_CHAT_ORGS` gates `chat` for each org, dark.
 `MY_DAY_PROVIDERS` gates the sources `people` and `chat`, and the list is
 empty in production. So the answer is the same as before, byte for byte.
 
@@ -1175,7 +1176,10 @@ The carry: none, because the source id is the app id.
 
 `agent_asks`:
 
-- The title is "{agent} asked you a question".
+- The title is "{assistant} asked you a question". Since WAIT-1a the name is the
+  product name of the brand, and never the name of an agent.
+- Since WAIT-1a, `MY_DAY_CHAT_ORGS` must hold the org too
+  (`chat_run_continuity.md` §8). Without it, the source reads `absent`.
 - The card shows no question text. A model wrote that text, and §4.1 allows
   no such text in a signal.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id

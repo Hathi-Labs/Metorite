@@ -20,6 +20,10 @@ The org comes from the session or the run, never from request input (R5).
 items of My Day in the empty state of a new chat, and
 ``new_chat_items_allowed`` is its one reader.
 
+``MY_DAY_CHAT_ORGS`` (``chat_run_continuity.md`` §8, WAIT-1a) opens the chat
+source of My Day for each listed org, and ``my_day_chat_allowed`` is its one
+reader.
+
 A fault reads as off.
 """
 
@@ -76,3 +80,13 @@ def new_chat_items_allowed(organization_id: str | None) -> bool:
     the open items of the "Needs you" group of My Day.
     """
     return _listed(organization_id, "new_chat_items_orgs")
+
+
+def my_day_chat_allowed(organization_id: str | None) -> bool:
+    """True when ``MY_DAY_CHAT_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    WAIT-1a (``chat_run_continuity.md`` §8): a chat question that waits on the
+    member shows as a card of My Day. ``CHAT_DURABLE_ASKS`` must be on too, and
+    ``MY_DAY_PROVIDERS`` must list ``chat``.
+    """
+    return _listed(organization_id, "my_day_chat_orgs")

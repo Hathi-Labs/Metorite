@@ -110,6 +110,20 @@ def _share(f: FeedFakes, *people: str) -> None:
     f.blocks[ME][0]["assignees"] = [ME, *people]
 
 
+def _platform_agents() -> tuple[str, ...]:
+    """Every agent slug of the platform, from its own lists, so a new agent
+    joins the test with no edit here."""
+    from acb_skills.agent_paths import BROKER_AGENT_NAMES
+    from gateway.routes import agent as routes
+
+    listed = {a["name"] for a in (*routes._AGENT_REGISTRY, *routes._INTERNAL_AGENTS,
+                                  *routes._PACK_OWNER_AGENTS)}
+    return tuple(sorted(listed | routes._KNOWN_AGENTS | BROKER_AGENT_NAMES))
+
+
+_PLATFORM_AGENTS = _platform_agents()
+
+
 class Asks:
     """The chat store (``pending_ask.waiting_asks``) and the room check
     (``agent._resolve_room``), each recording its call. ``leaky`` makes the
@@ -160,6 +174,7 @@ def asks(fakes, monkeypatch) -> Asks:  # noqa: F811
 
     a = Asks(fakes)
     monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
+    monkeypatch.setattr(get_settings(), "my_day_chat_orgs", ORG)
     monkeypatch.setattr(pending_ask, "waiting_asks", a.waiting_asks)
     monkeypatch.setattr(agent_routes, "_resolve_room", a.resolve_room)
     return a
@@ -278,7 +293,7 @@ class TestEachKindGivesItsCard:
         c = card(answer, "chat:t-ask")
         assert (c["kind"], c["app"], c["group"], c["why_key"]) == (
             "agent_asks", "chat", "needs_you", "asks")
-        assert c["title"] == "projects-assistant asked you a question"
+        assert c["title"] == "Metorite asked you a question"
         tz = ZoneInfo(fakes.zone)
         at = (fakes.now - timedelta(minutes=30)).astimezone(tz)
         when = "today" if at.date() == _today(fakes) else "yesterday"
@@ -294,7 +309,7 @@ class TestEachKindGivesItsCard:
         assert c["expires_at"] == (fakes.now - timedelta(minutes=30)
                                    + timedelta(hours=168)).isoformat()
         assert c["entity"] == {"type": "chat", "id": "t-ask",
-                               "label": "projects-assistant"}
+                               "label": "Metorite"}
 
     def test_two_questions_in_one_thread_key_on_the_newest(self, fakes, asks, monkeypatch):  # noqa: F811
         """§5.9 item 4: the card takes the NEWEST question of the thread, and
@@ -306,7 +321,6 @@ class TestEachKindGivesItsCard:
         assert c["facts"] == {
             "waiting_since": (fakes.now - timedelta(minutes=10)).isoformat(),
             "request_ids": sorted([q1, q2])}
-        assert c["title"] == "second-agent asked you a question"
         assert asks.rooms == ["t-two"]  # one card, one room check
 
     def test_a_new_question_brings_back_a_dismissed_card(self, fakes, asks, monkeypatch):  # noqa: F811
@@ -345,11 +359,25 @@ class TestEachKindGivesItsCard:
         c = card(run_feed(hr(*EVERY)), "chat:t/a&b")
         assert c["href"] == "/chat?do=open-chat&fill.session=t%2Fa%26b"
 
-    def test_a_question_with_no_agent_name(self, fakes, asks, monkeypatch):  # noqa: F811
+    @pytest.mark.parametrize("slug", [None, "", "unknown", "strategy", *_PLATFORM_AGENTS])
+    def test_no_card_shows_an_internal_agent_name(self, fakes, asks, monkeypatch, slug):  # noqa: F811
+        """WAIT-1a: a member reads the assistant's own name. The row holds the
+        slug of the agent that ran, and no part of the card may carry it."""
         _list(monkeypatch, "chat")
-        asks.add("t-anon", agent=None)
-        assert card(run_feed(hr(*EVERY)), "chat:t-anon")["title"] == \
-            "An agent asked you a question"
+        asks.add("t-who", agent=slug)
+        c = card(run_feed(hr(*EVERY)), "chat:t-who")
+        assert c["title"] == "Metorite asked you a question"
+        assert c["entity"]["label"] == "Metorite"
+        if slug:
+            assert slug not in json.dumps(c)
+
+    def test_the_name_follows_the_brand(self, fakes, asks, monkeypatch):  # noqa: F811
+        from acb_common import get_settings
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(get_settings(), "brand", "aroh")
+        asks.add("t-brand", agent="orchestrator")
+        assert card(run_feed(hr(*EVERY)), "chat:t-brand")["title"] == "Aroh asked you a question"
 
     def test_each_card_has_its_label(self, fakes, away, asks, monkeypatch):  # noqa: F811
         from tests.unit.test_feed_task_kinds import _labels
@@ -512,6 +540,37 @@ class TestTheChatNegatives:
         answer = run_feed(hr(*EVERY))
         assert answer["sources"]["chat"] == "absent"
         assert asks.reads == 0 and asks.rooms == []
+
+    @pytest.mark.parametrize("orgs", ["", "0c0c0c0c-0000-4000-8000-00000000beef"])
+    def test_an_org_off_the_list_gets_absent_and_no_read_runs(
+        self, fakes, asks, monkeypatch, orgs,  # noqa: F811
+    ):
+        """WAIT-1a: ``chat`` is listed for the process, and ``MY_DAY_CHAT_ORGS``
+        does not hold the org. So the store and the rooms are never asked."""
+        from acb_common import get_settings
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(get_settings(), "my_day_chat_orgs", orgs)
+        asks.add("t-dark")
+        answer = run_feed(hr(*EVERY))
+        assert answer["sources"]["chat"] == "absent"
+        assert "chat:t-dark" not in _signal_ids(answer)
+        assert asks.reads == 0 and asks.rooms == []
+
+    def test_a_flip_of_the_org_list_moves_the_cache_key(self, fakes, asks, monkeypatch):  # noqa: F811
+        """Only while ``chat`` is listed, so no other key changes."""
+        from acb_common import get_settings
+        from gateway.routes.shell import cache
+
+        user = hr(*EVERY)
+        keys = {}
+        for listed in ("", "chat"):
+            for orgs in ("", ORG):
+                _list(monkeypatch, listed)
+                monkeypatch.setattr(get_settings(), "my_day_chat_orgs", orgs)
+                keys[listed, orgs] = cache.features_hash(user)
+        assert keys["", ""] == keys["", ORG]
+        assert keys["chat", ""] != keys["chat", ORG]
 
     def test_a_member_without_chat_gets_absent(self, fakes, asks, monkeypatch):  # noqa: F811
         _list(monkeypatch, "chat")

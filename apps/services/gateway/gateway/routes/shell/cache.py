@@ -147,7 +147,8 @@ def features_hash(user: Any) -> str:
     it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
     ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
     While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
-    member's org joins it too (ORG-USAGE-4a)."""
+    member's org joins it too (ORG-USAGE-4a). While ``chat`` is listed, the
+    ``MY_DAY_CHAT_ORGS`` gate of the member's org joins it too (WAIT-1a)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -169,6 +170,13 @@ def features_hash(user: Any) -> str:
 
         allowed = crm_org_allowed(getattr(user, "organization_id", None))
         held.append(f"crm_org={int(allowed)}")
+    if "chat" in listed:
+        # WAIT-1a: the per-org gate of `chat` is read here too, so a flip of
+        # MY_DAY_CHAT_ORGS misses at once. Only while `chat` is listed.
+        from acb_common.chat_continue_flag import my_day_chat_allowed
+
+        allowed = my_day_chat_allowed(getattr(user, "organization_id", None))
+        held.append(f"chat_org={int(allowed)}")
     if "knowledge" in listed:
         # KB-9b: the Knowledge kill switch gates the `knowledge` source per
         # org, as the CRM one does. Only while `knowledge` is listed.

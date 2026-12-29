@@ -203,6 +203,7 @@ def as_app(promoted, monkeypatch):  # noqa: F811
     factory = sessionmaker(bind=eng, expire_on_commit=False, future=True)
     monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
     monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
+    monkeypatch.setattr(get_settings(), "my_day_chat_orgs", promoted.org_b)
     try:
         yield promoted
     finally:
@@ -268,7 +269,7 @@ class TestTheKindsOnARealDatabase:
         assert set(asks) == {f"chat:{seeded['t_mine']}"}
         a = asks[f"chat:{seeded['t_mine']}"]
         assert (a["title"], a["group"], a["why_key"]) == (
-            "projects-assistant asked you a question", "needs_you", "asks")
+            "Metorite asked you a question", "needs_you", "asks")
         assert a["facts"]["request_ids"] == [seeded["r_mine"]]
         assert a["href"] == f"/chat?do=open-chat&fill.session={seeded['t_mine']}"
         # Done-when 11: no question text, anywhere.
@@ -286,6 +287,57 @@ class TestTheKindsOnARealDatabase:
         answer = await _feed(as_app, monkeypatch, _user(ME, as_app.org_b), listed="")
         assert not {"people", "chat"} & set(answer["sources"])
         assert not {c["kind"] for c in answer["cards"]} & {"colleague_out", "agent_asks"}
+
+
+class TestTheParkedCard:
+    """WAIT-1a (``chat_run_continuity.md`` §8): the run ended, the question
+    waits, and its chat is closed. Only the member that it asked gets the card,
+    and only while ``MY_DAY_CHAT_ORGS`` holds the org of that member."""
+
+    @pytest.fixture()
+    def parked(self, as_app, seeded):
+        """``park`` itself moves the row, on the real statement."""
+        org, rid = as_app.org_b, seeded["r_mine"]
+        assert pending_ask.move_ask(org, rid, to="parked", from_states=("open",))
+        try:
+            yield f"chat:{seeded['t_mine']}"
+        finally:
+            with as_app.admin_engine.begin() as c:
+                c.execute(text("UPDATE chat_pending_ask SET state = 'open' "
+                               "WHERE request_id = :r"), {"r": rid})
+
+    async def test_only_the_member_it_asked_gets_the_card(
+        self, as_app, seeded, parked, monkeypatch,
+    ):
+        mine = await _feed(as_app, monkeypatch, _user(ME, as_app.org_b), listed="chat")
+        assert set(_by_kind(mine, "agent_asks")) == {parked}
+        assert _by_kind(mine, "agent_asks")[parked]["title"] == "Metorite asked you a question"
+        # OTHER owns a chat with a question for ME, and is asked in a chat of
+        # ME. TWIN is asked nowhere.
+        for email in (OTHER, TWIN):
+            theirs = await _feed(as_app, monkeypatch, _user(email, as_app.org_b), listed="chat")
+            assert theirs["sources"]["chat"] == "ok"
+            assert parked not in _by_kind(theirs, "agent_asks"), email
+
+    async def test_the_same_address_in_another_org_never_gets_it(
+        self, as_app, seeded, parked, monkeypatch,
+    ):
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "my_day_chat_orgs", "*")
+        async with _as_member(as_app, as_app.org_a):
+            found = await feed._chat(_user(ME, as_app.org_a))
+        ids = [s.signal_id for s in found.signals()]
+        assert parked not in ids
+        assert ids == [f"chat:{seeded['t_a']}"]
+
+    async def test_an_org_off_the_list_gets_absent(self, as_app, seeded, parked, monkeypatch):
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "my_day_chat_orgs", as_app.org_a)
+        answer = await _feed(as_app, monkeypatch, _user(ME, as_app.org_b), listed="chat")
+        assert answer["sources"]["chat"] == "absent"
+        assert not _by_kind(answer, "agent_asks")
 
 
 class TestAwayOn:
@@ -370,6 +422,7 @@ class TestTheChatOrgPredicate:
         factory = sessionmaker(bind=eng, expire_on_commit=False, future=True)
         monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
         monkeypatch.setattr(get_settings(), "chat_durable_asks", True)
+        monkeypatch.setattr(get_settings(), "my_day_chat_orgs", promoted.org_b)
         try:
             yield promoted
         finally:

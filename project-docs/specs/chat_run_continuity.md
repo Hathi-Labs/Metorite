@@ -18,6 +18,7 @@ release keeps the work.
 | S4 — the server saves the prompt at run start | **BUILT** 2026-10-10, branch `ws51-s4-prompt-save` |
 | S5 — unread replies, the toast, the tab title and the phone pill | **BUILT** 2026-10-10, branch `ws51-s5-attention`, no flag |
 | S5 — the amber dot on a waiting chat (task 3600, rung 0, STANDARD, AGENT-SAFE) | **BUILT** 2026-11-17, branch `stu-needs-dot`, no flag. The dot on a chat row in `/chat` and the chat picker says "Needs your answer" in amber when the server marks the thread `needs_input`. It wins over the green and the blue dot. Done when a card opens in chat A, the member opens chat B, and the row of chat A shows the amber dot. The dot goes when the row closes. The side rails keep the old dot. The text of §8 that says `CHAT_DURABLE_ASKS` is off is stale: production has it on |
+| WAIT-1a — a waiting card reaches My Day (§8, task 1550) | **BUILT**, dark behind `MY_DAY_CHAT_ORGS`, 2026-12-29 |
 | S6 — the activity of the other signed-in accounts | Spec only |
 | S7 — browser push for "needs your answer" and "finished" | The transport is BUILT and dark (WS-66 PN-1, 2026-10-25). The two chat events are not built (H-289). D-2 is decided: opt-in per member |
 | The run cap — 5 live runs per member (D-3) | **BUILT** 2026-10-10, branch `ws51-run-cap-and-todos`, no flag |
@@ -3006,13 +3007,13 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 
 ## 8. Waiting cards reach My Day (D171, 2026-11-03)
 
-**Status:** 📋 SPEC. The parts exist, and they are dark. Metorite: task 1523.
+**Status:** WAIT-1a is BUILT and dark, 2026-12-29 (task 1550). WAIT-2 and WAIT-3 are not built. Metorite: task 1523.
 
 **The ask.** A chat card that the member did not answer must not be lost. Today a card waits in memory for one hour (`ASK_USER_TIMEOUT`), and then it closes as TIMEOUT. Outside its chat, nothing shows it.
 
 **What exists, dark.**
 - `chat_pending_ask` (migration 237, `orchestrator/pending_ask.py`) keeps a waiting card. The flag is `CHAT_DURABLE_ASKS`, off. With it on, the run parks after 600 s, and the row stays answerable for 168 h.
-- The My Day feed has an `agent_asks` card (`feed.py:957-1015`). Two gates hide it: `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS`. In production that list holds `reminders,agent_questions` (read 2026-11-16, deployed `1f482db9e`). The card shows only when `chat` is on the list. Its title says only "{agent} asked you a question".
+- The My Day feed has an `agent_asks` card (`feed.py`, `_chat`). Three gates hide it: `CHAT_DURABLE_ASKS`, `MY_DAY_PROVIDERS`, and since WAIT-1a `MY_DAY_CHAT_ORGS`. In production that list holds `reminders,agent_questions` (read 2026-11-16, deployed `1f482db9e`). The card shows only when `chat` is on the list. Its title says only "{assistant} asked you a question".
 - The "AI waiting on you" group of My Day (`lib/shell/AiWaitingCard.tsx`) reads chats in the state `needs_input`. That state exists only with the flag on.
 - A late answer goes to `POST /agent/respond-input`, and it starts a new run. For an approval, that run asks again on a new card. With `CHAT_LATE_APPROVE_ORGS` on (S2 item 8, HRD-22), the late tap is the member's own consent instead. It approves the same card once, in the same thread, within 30 minutes.
 
@@ -3021,8 +3022,19 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 | Slice | Task | What | Done when | Tier |
 |---|---|---|---|---|
 | WAIT-1 | 1550 | Turn on durable asks: `CHAT_DURABLE_ASKS` and the `agent_asks` provider. First on this PC, then in production for one org, then for all | An unanswered approval in a chat that the member closed shows in My Day after the park. A tap opens that chat at the card. The answer reaches the run, or a new run asks again on a new card | MEDIUM. The production flag flip is named in the PR, with the box and the evidence |
+| WAIT-1a | 1550 | The code that WAIT-1 needs before its flip. **BUILT, dark** | The list "WAIT-1a, as built" below | STANDARD |
 | WAIT-2 | 1551 | The My Day card names the ask: the approval title or the question, the chat, and the age | The card shows the text that the chat card showed, fenced as data. It never shows a payload that the member cannot read | LOW |
 | WAIT-3 | — | The proactive agent (WS-AUTO) and decisions (ALN-2a) use the same group | A proposal of the proactive agent shows in "Needs you" beside the chat cards. WS-AUTO and WS-ALN build it on their own boards | — |
 
-**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. A new test shows that the feed lists a parked card for its member only. WAIT-2: a test that the card text is fenced and names the chat. Advisory until each slice builds.
+**WAIT-1a, as built (2026-12-29).** No migration. With `MY_DAY_CHAT_ORGS` empty, production does not change.
+
+- **The switch.** `MY_DAY_CHAT_ORGS` opens the chat source for each listed org. `MY_DAY_PROVIDERS` must list `chat` too, and that list covers the whole process. Either order of the two is safe, because one alone shows nothing. The new-chat list of NDG-1 reads the same feed, so it shows a chat question only after both.
+- **Once, and counted once.** The feed's card wins over the row of "AI waiting on you" (`lib/shell/aiWaiting.ts`). The card is the one item of the chat (`my_day_feed.md` §4.5). It holds the snooze and the dismiss, and the new-chat list reads it.
+- **No lost question.** A row stays while the feed cannot speak for its chat. That is no answer, a failed read, a cap, or a card behind the "N new" pill.
+- **The name.** The title names the assistant, which is the product name of the brand (D-PZ-8 in `personalization.md`). It never shows the name of an agent.
+- **A local proof.** `scripts/dev_up.sh` takes `DEV_UP_DURABLE_ASKS`, `DEV_UP_ASK_PARK_SECONDS` and `DEV_UP_MY_DAY_PROVIDERS`. `DEV_UP_ORGS_ON="MY_DAY_CHAT_ORGS"` sets the switch.
+
+**Fences.** WAIT-1: `tests/unit/test_pending_ask_flow.py` holds the park and the late answer. WAIT-1a: `tests/unit/test_feed_people_chat_kinds.py` holds the switch and the name. `tests/unit/test_feed_people_chat_kinds_r8.py` (R8) shows that the feed lists a parked card for its member only. `lib/shell/aiWaiting.test.ts` holds the one place and the one count.
+
+WAIT-2: a test that the card text is fenced and names the chat. Advisory until each slice builds.
 

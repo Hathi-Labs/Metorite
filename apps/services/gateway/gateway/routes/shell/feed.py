@@ -83,7 +83,8 @@ This file holds the why templates of all eleven MD-3 kinds. Fence:
 
 **People and chat** (MD-3f, §5.9 item 14) come from two gated sources, each
 its own app. ``people`` gives ``colleague_out`` and needs the HR grant.
-``chat`` gives ``agent_asks``, with no question text. Fence:
+``chat`` gives ``agent_asks``, with no question text. ``MY_DAY_CHAT_ORGS``
+gates it for each organization (WAIT-1a). Fence:
 ``tests/unit/test_feed_people_chat_kinds.py`` and its ``_r8`` twin.
 """
 
@@ -105,6 +106,8 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
+from acb_common.chat_continue_flag import my_day_chat_allowed
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
@@ -1057,6 +1060,10 @@ async def _chat(user: UserContext) -> Found:
         # source holds nothing to say. A refusal, not a failure.
         raise needs.SourceAbsent("CHAT_DURABLE_ASKS is off")
     org = str(getattr(user, "organization_id", None) or "").strip()
+    if not my_day_chat_allowed(org):
+        # WAIT-1a: MY_DAY_PROVIDERS opens the source for the process, and this
+        # list opens it for one organization. The org is the session's own.
+        raise needs.SourceAbsent("MY_DAY_CHAT_ORGS does not hold the org")
     email = str(user.email or "").strip()
     if not org or not email:
         raise needs.SourceAbsent("no tenant or no member")
@@ -1070,6 +1077,10 @@ async def _chat(user: UserContext) -> Found:
                if re.fullmatch(state.SIGNAL_ID_PATTERN, f"chat:{tid}")
                and str(row.get("actor_email") or "").strip().lower() == me]
     signals: list[Signal] = []
+    # WAIT-1a: the assistant's own name (D99, D-PZ-8). The row holds the slug
+    # of the agent that ran, such as `orchestrator`. No card shows a slug, and
+    # a list of the known slugs would miss a retired or a new one.
+    asker = product_name()
     # The room check costs one session for each thread, so the provider
     # checks CHAT_THREADS threads at most (§5.9 item 7). `capped` then says
     # that some threads were not checked, so they may hold more cards.
@@ -1078,8 +1089,6 @@ async def _chat(user: UserContext) -> Found:
         room = await asyncio.to_thread(_resolve_room, tid, email, org)
         if room is None or not getattr(room, "can_send", False):
             continue
-        agent = (str(row.get("newest_agent_name") or row.get("agent_name") or "").strip()
-                 or "An agent")
         # The NEWEST question of the thread (§5.9 item 4). So a new question
         # changes the state fingerprint, and a dismissed card comes back.
         asked = _iso(row.get("newest_asked_at") or row.get("asked_at"))
@@ -1087,9 +1096,9 @@ async def _chat(user: UserContext) -> Found:
         href = _chat_href(tid)
         signals.append(Signal(
             signal_id=f"chat:{tid}", app="chat", kind="agent_asks",
-            entity={"type": "chat", "id": tid, "label": agent},
+            entity={"type": "chat", "id": tid, "label": asker},
             # ⚠️ No question text: a model wrote it (§4.1, §5.9 item 14).
-            title=f"{agent} asked you a question",
+            title=f"{asker} asked you a question",
             facts={"waiting_since": asked, "request_ids": sorted(str(i) for i in ids)},
             href=href, acts=(link("open-chat", "Open chat", href),),
             at=asked,
@@ -1102,7 +1111,8 @@ async def _chat(user: UserContext) -> Found:
 # The gates (§5.9 item 14). Each is gated, so it runs only while
 # MY_DAY_PROVIDERS lists it (§5.8 item 1). Each source id is its app id, so
 # the carry needs no `source` field. `people` needs the HR grant: a member
-# without it gets the source `absent`, and the provider never runs.
+# without it gets the source `absent`, and the provider never runs. `chat` also
+# needs the org in MY_DAY_CHAT_ORGS (WAIT-1a), and it reads `absent` without it.
 register(Provider("people", ("people", "tasks", "projects"), _people, PEOPLE_KINDS,
                   needs=False, gated=True, permission="admin:members:read"))
 register(Provider("chat", ("chat",), _chat, CHAT_KINDS, needs=False, gated=True))

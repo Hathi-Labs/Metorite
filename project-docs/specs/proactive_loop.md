@@ -157,7 +157,7 @@ what the member sees. §2.2 shows where the feedback goes today.
 | `affinity` in the order | `my_day_feed.md` §7 | `feed_rank.affinity()` returns 0 "until MD-9" | No effect |
 | Kind mutes | `my_day_feed.md` §6.6 | The key `mutes` of `my_day_prefs` (`routes/shell/prefs.py`) | Stored. No reader until MD-9 |
 | `decide` on My Day | `my_day_feed.md` §10 | `feed_decide.py`, `feed_measure.py`, `decide_features.py`, `my_day_judgments` (migration 262) | `DECIDE_ENABLED` is on. `MY_DAY_DECIDE_ORGS` is empty, so My Day asks nothing |
-| A waiting chat card on My Day | `chat_run_continuity.md` §8 | The `agent_asks` kind of the `chat` source in `feed.py` | `CHAT_DURABLE_ASKS` is on. `MY_DAY_PROVIDERS` does not list `chat`, so the card does not show |
+| A waiting chat card on My Day | `chat_run_continuity.md` §8 | The `agent_asks` kind of the `chat` source in `feed.py` | `CHAT_DURABLE_ASKS` is on. `MY_DAY_PROVIDERS` does not list `chat`, and `MY_DAY_CHAT_ORGS` is empty (WAIT-1a), so the card does not show |
 | Reach | `proactive_reach.md` | `gateway/reach/*`, migrations 266, 271, 318 and 330 | `REACH_ENABLED` is on for 2 orgs and 3 members |
 | The rating of an alert | `core_brief.md` §6 | Three columns on `reach_signal_log` (migration 350), and `outbox.rate_alert` | No route calls `rate_alert` yet (RE-6). So no rating exists |
 | The brief | `core_brief.md` | `gateway/brief/*`, `brief_runs` (migration 315), `BriefCard.tsx` | Off. Each `BRIEF_*` flag is off |

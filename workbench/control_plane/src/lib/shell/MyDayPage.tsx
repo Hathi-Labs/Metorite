@@ -95,6 +95,7 @@ import { MyDayPeekContext } from "./myDayGo";
 import { myDayPeekOn, myDayPeekOnServer } from "./myDayPeekFlag";
 import { homePane } from "./shellNav";
 import AiWaitingCard, { useAiWaiting } from "./AiWaitingCard";
+import { aiRowsBeside } from "./aiWaiting";
 import { publishMyDayCount } from "./myDayCount";
 import { useShellPrefs } from "./shellPrefs";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -173,6 +174,8 @@ export default function MyDay() {
     cards.needs && (fromFeed ? feedAnswer === undefined && feed.loading : needs.count === undefined && needs.loading);
   const needsFailed =
     cards.needs && (fromFeed ? feedAnswer === undefined && !feed.loading : needs.count === undefined && !needs.loading);
+  // WAIT-1a: a chat that has a card in the feed counts once, as that card.
+  const aiCount = fromFeed ? aiRowsBeside(aiWaiting, feed).length : aiWaiting.length;
   const todayPending = cards.today && today.data === undefined && today.loading;
   const todayCount = cards.today && today.data ? today.data.length : null;
   const none = !accessLoading && !cards.needs && !cards.today && !cards.next;
@@ -183,7 +186,7 @@ export default function MyDay() {
         ? null
         : fromFeed && feedAnswer
           ? summaryLine(
-              feedNeedsCount(feedAnswer, feed.marked, feed.hidden) + aiWaiting.length,
+              feedNeedsCount(feedAnswer, feed.marked, feed.hidden) + aiCount,
               todayCount,
               feedFailedLines(feedAnswer.sources, feedAnswer.source_apps).length > 0,
               // A stale answer under a failed refresh keeps its count, and
@@ -194,7 +197,7 @@ export default function MyDay() {
   // The sidebar's My Day row says the same number as the sentence.
   const pageCount =
     fromFeed && feedAnswer
-      ? feedNeedsCount(feedAnswer, feed.marked, feed.hidden) + aiWaiting.length
+      ? feedNeedsCount(feedAnswer, feed.marked, feed.hidden) + aiCount
       : needs.count !== undefined
         ? needs.count + aiWaiting.length
         : null;
