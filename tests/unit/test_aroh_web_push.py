@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_aroh_metorite_parity import _env_of, _render_with, needs_bash4
+from tests.unit.test_aroh_metorite_parity import _env_of, _parity_block, _render_with, needs_bash4
 
 ROOT = Path(__file__).resolve().parents[2]
 GCP = ROOT / "deploy" / "gcp"
@@ -107,21 +107,17 @@ def test_a_failed_openssl_leaves_no_file(tmp_path: Path):
 # ── 2. The render ───────────────────────────────────────────────────────────
 
 
-def _block() -> str:
-    text = _read(GCP / "render_env.sh")
-    start = text.index("# Web push (task 7123).")
-    return text[start:text.index("# The deployment-key arm of the Router (task 5999).", start)]
-
-
 def _render(tmp_path: Path, switch: str, keys: str):
-    """The real block and the real render. *keys* is the shell body that stands for web_push.sh."""
+    """The real block and the real render: ``_parity_block`` of the harness
+    holds the web push block too. *keys* is the shell body that stands for
+    web_push.sh."""
     pre = (
         "_md_key_of_harness=\"$(declare -f md_key)\"; eval \"base_${_md_key_of_harness}\"\n"
         f"md_key() {{ case \"$1\" in instance/attributes/aroh-web-push) printf '%s' '{switch}' ;; "
         "*) base_md_key \"$1\" ;; esac; }\n"
-        f"bash() {{ [ \"$1 $2\" = \"$GCP_DIR/web_push.sh keys\" ] || return 9; {keys}; }}\n"
+        f"bash() {{ [ \"$1 $2\" = \"$GCP_DIR/web_push.sh keys\" ] || {{ command bash \"$@\"; return; }}; {keys}; }}\n"
     )
-    return _render_with(tmp_path, "on", "off", pre=pre + _block() + "unset -f bash\n")
+    return _render_with(tmp_path, "on", "off", pre=pre)
 
 
 def _push_env(out: Path) -> dict[str, str]:
@@ -166,6 +162,11 @@ def test_another_value_stops_the_render(tmp_path: Path):
 
 
 # ── 3. The wiring ───────────────────────────────────────────────────────────
+
+
+def test_the_render_block_sits_where_the_harness_reads_it():
+    """The render tests above read the block through ``_parity_block``."""
+    assert _parity_block().count("instance/attributes/aroh-web-push") == 1
 
 
 def test_infra_always_writes_the_key():
