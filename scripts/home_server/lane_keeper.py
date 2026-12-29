@@ -894,13 +894,15 @@ def plan(
     busy: set[str] = frozenset(),  # type: ignore[assignment]
     causes: dict[str, Stop] | None = None,
     skips: list[tuple[str, str]] | None = None,
+    moved: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> list[tuple[str, str, str]]:
     """The wakes of one pass: (lane, session id, reason). Pure, so a test can call it.
 
     ``causes`` holds the :class:`Stop` of each lane (CIV-LIVE). A lane with no
     entry is ``normal``. Each ended lane that does not wake gets one
     (lane, why) entry in ``skips``. The backoff step of a network lane is
-    ``state["_net"][lane]``."""
+    ``state["_net"][lane]``. ``moved`` names the lanes that this account change
+    already woke. They follow the normal rules again (task 7141)."""
     wakes = []
     causes = causes or {}
     skips = [] if skips is None else skips
@@ -917,15 +919,16 @@ def plan(
         if age is None:
             continue
         stop = causes.get(name, Stop("normal"))
+        force = force_all and name not in moved
         reason = (
             "account change"
-            if force_all
+            if force
             else (a["state"] if a.get("state") in ENDED else "stale-working")
         )
         if stop.cause == "signout":
             skips.append((name, "no wake on a sign-out, a person must sign in"))
             continue
-        if stop.cause == "network" and not force_all:
+        if stop.cause == "network" and not force:
             step = int(net.get(name, 0))
             wait = NETWORK_BACKOFF_S[min(step, len(NETWORK_BACKOFF_S) - 1)]
             if age < wait:
@@ -936,7 +939,7 @@ def plan(
             # The backoff takes the place of the 10-minute age and the 30-minute cap.
             wakes.append((name, a["sessionId"], reason))
             continue
-        if stop.cause in LIMIT_KINDS and not force_all:
+        if stop.cause in LIMIT_KINDS and not force:
             until = usage_until(stop, now, age)
             if now < until:
                 what = "usage limit" if stop.cause == "usage" else "no API credits"
@@ -945,7 +948,7 @@ def plan(
         if age < IDLE_S:
             skips.append((name, f"transcript {int(age // 60)} min old, under 10 min"))
             continue
-        if not force_all and now - state.get(name, 0) < CAP_S:
+        if not force and now - state.get(name, 0) < CAP_S:
             skips.append((name, "woken in the last 30 min"))
             continue
         wakes.append((name, a["sessionId"], reason))
@@ -1680,6 +1683,14 @@ def _no_note(lane: str, sid: str, state: dict, now: float) -> None:
     )
 
 
+def _moved_lanes(state: dict, email: str) -> set[str]:
+    """The lanes that the change to ``email`` already woke."""
+    doc = state.get("_moved")
+    if not isinstance(doc, dict) or doc.get("to") != email or not isinstance(doc["lanes"], list):
+        return set()
+    return {str(n) for n in doc["lanes"]}
+
+
 def _wake_all(
     agents: list[dict],
     wakes: list[tuple[str, str, str]],
@@ -1694,11 +1705,10 @@ def _wake_all(
 
     The state goes to disk after each wake, and a wake starts only with room for it
     in the pass (task 7141). ``_moved`` names the lanes that this account change
-    already woke, so a next pass goes on with the others and wakes none twice."""
+    already woke, so :func:`plan` gives them the normal rules in the next pass."""
     failed_forced = False
-    moved = state.get("_moved")
-    if not isinstance(moved, dict) or moved.get("to") != email:
-        moved = {"to": email, "lanes": []}
+    moved = _moved_lanes(state, email)
+    first = True
     by_sid = {a["sessionId"]: a for a in agents if a.get("sessionId")}
     # LANE-LIFE-4: the wake tries of each dead spell. Only life_plan in mode
     # ``on`` makes this record, so mode off and dry write nothing new here.
@@ -1706,12 +1716,12 @@ def _wake_all(
     spells = spells if isinstance(spells, dict) else {}
     for name, sid, reason in wakes:
         forced = reason == "account change"
-        if forced and name in moved["lanes"]:
-            continue
-        if _left(t0) < WAKE_S:
+        # The first wake always runs, so a slow switch command cannot stop all wakes.
+        if not first and _left(t0) < WAKE_S:
             log(f"wake {name} waits for the next pass: no time is left in this one")
             failed_forced = failed_forced or forced
             continue
+        first = False
         cause = causes.get(name, Stop("normal")).cause
         rc, why = _wake(name, sid, by_sid.get(sid, {}))
         log(f"wake {name} session={sid[:8]} reason={reason} cause={cause} exit={rc}{why}")
@@ -1730,8 +1740,8 @@ def _wake_all(
         elif forced:
             failed_forced = True
         if forced and rc in (0, NO_START_NOTE):
-            moved["lanes"].append(name)
-            state["_moved"] = moved
+            moved.add(name)
+            state["_moved"] = {"to": email, "lanes": sorted(moved)}
         _save_state(state)
     return failed_forced
 
@@ -3333,6 +3343,7 @@ def run_pass(
         busy=busy,
         causes=causes,
         skips=skips,
+        moved=_moved_lanes(state, email) if force_all else set(),
     )
     for name, why in skips:
         log(f"skip {name} cause={causes.get(name, Stop('normal')).cause}: {why}")

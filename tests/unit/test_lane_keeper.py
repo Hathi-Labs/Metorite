@@ -2492,10 +2492,10 @@ def test_task_7141_a_pass_that_ends_early_goes_on_and_wakes_no_lane_twice(keeper
         json.dumps({"oauthAccount": {"emailAddress": "new@x.io"}}), encoding="utf-8"
     )
     calls.clear()
-    left = iter([999.0, 1.0])
-    monkeypatch.setattr(mod, "_left", lambda t0: next(left, 999.0))
+    monkeypatch.setattr(mod, "_left", lambda t0: 1.0)  # the first wake runs all the same
     mod.run_pass(agents, now=NOW + 60)
     assert len(calls) == 1
+    monkeypatch.setattr(mod, "_left", lambda t0: 999.0)
     mod.run_pass(agents, now=NOW + 660)
     assert sorted(c[3] for c in calls) == ["s-a", "s-ci"]
     state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
@@ -2616,3 +2616,26 @@ def test_task_7141_an_unreadable_live_login_is_logged(keeper):
     _owned(home, "s-ci", ("acc-a", "org-1"))
     assert mod.of_another_account("s-ci") is False
     assert "cannot be read" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+def test_task_7141_a_lane_that_cannot_wake_does_not_hold_the_others(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-a")
+    for sid in ("s-ci", "s-a"):
+        _owned(home, sid, ("acc-a", "org-1"))
+    bad = _agent("lane-a", "s-a", "done", short="bad00000", pid=42)
+    agents = json.dumps([bad, _agent("lane-ci", "s-ci", "done")])
+    calls: list = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, int("stop" in argv), "", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    state = home / "lanes" / "keeper-state.json"
+    state.write_text(json.dumps({"_account": "before@x.io"}), encoding="utf-8")
+    for i in range(3):
+        mod.run_pass(agents, now=NOW + 3600 * i)
+        mod.run_pass(agents, now=NOW + 3600 * i + 600)  # the 30-minute cap holds again
+    assert [c[3] for c in calls if "--bg" in c] == ["s-ci"] * 3
+    assert json.loads(state.read_text(encoding="utf-8"))["_account"] == "before@x.io"
