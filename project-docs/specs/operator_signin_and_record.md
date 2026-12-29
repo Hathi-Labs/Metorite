@@ -504,7 +504,7 @@ change no decision.
 | `organization_provision` | It has no customer before the Console create. So the ask comes after that create and before the gateway write. A failed ask is a "pending" answer and never an error, because the body holds the only copy of the organization key |
 | The other acts | The ask comes before the first write on each side |
 | The role of each act | `operator_tickets.ACTS` holds it. An admin for `purge`, `form_close` and `member_remove` with the mode `purge`. An editor for the others. The two purges also need the elevation window, on a box that asks for one |
-| The id in the logs | It is the id of the ticket row. The `asked` record holds it as `ticket`. It opens nothing |
+| The id in the logs | It is the id of the ticket row. The `asked` record holds it as `ticket_id`. It opens nothing |
 | The box | A deployment key redeems only for a customer that `org_placement` puts on its box |
 | The words of a form | A takedown keeps its own 4 actions, so it never writes two `asked` rows |
 | A lost answer | The result `unconfirmed` stays a third result beside `done` and `failed` |

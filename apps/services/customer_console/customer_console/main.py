@@ -7143,10 +7143,13 @@ def _window_is_open(conn, operator_id: str) -> bool:
 
 
 def _audit_ticket(conn, ticket: Mapping[str, Any], step: str, *, actor: Actor) -> None:
-    """One record of a ticket. ``ticket`` in the detail is its id, which opens nothing."""
+    """One record of a ticket. ``ticket_id`` opens nothing.
+
+    ⚠️ The field is not ``ticket``: `audit.SECRET_FIELDS` refuses that name, because
+    a set-up ticket is a secret (OPC-PK-1b)."""
     act, target_kind = ticket["act"], operator_tickets.ACTS[ticket["act"]].target_kind
     org_id = str(ticket["organization_id"])
-    detail: dict[str, Any] = {"act": act, "ticket": str(ticket["id"])}
+    detail: dict[str, Any] = {"act": act, "ticket_id": str(ticket["id"])}
     if act == "form_close":
         detail |= {"form_id": ticket["target"], "form": ticket["label"],
                    "reason": _typed_reason(ticket["value"])}

@@ -482,7 +482,7 @@ class TestTheRecord:
         for row in (asked, done):
             assert (row.actor, row.actor_kind) == (ada["email"], "staff")
             assert (row.target_kind, row.target_id) == ("member", "ada@corp.example")
-            assert row.detail["ticket"] == r["record"] and row.detail["mode"] == "remove"
+            assert row.detail["ticket_id"] == r["record"] and row.detail["mode"] == "remove"
         assert done.detail["ticket_used"] is True
         other = client.post("/orgs/tickets/close", headers=ada["auth"],
                             json={**close, "result": "failed"})
