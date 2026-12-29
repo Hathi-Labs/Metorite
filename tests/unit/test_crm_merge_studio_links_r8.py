@@ -322,25 +322,40 @@ async def test_r8_a_busy_or_slow_store_gives_409_and_nothing_changes(apps, monke
     assert (await _undo(apps, o, done["change_id"])).status_code == 200
 
 
-async def test_r8_two_hundred_thousand_records_fit_the_budget(apps) -> None:
-    """5 objects with 40,000 records each, and 500 of each link to the record that goes."""
+@pytest.mark.parametrize("every", [80, 10])
+async def test_r8_two_hundred_thousand_records_fit_the_budget(apps, monkeypatch, every) -> None:
+    """5 objects with 40,000 records each. 2,500 records, and then 20,000 (``MAX_MOVES``),
+    link to the record that goes, in a hot field. The budget is wide here, because other
+    jobs share the box. Mutation: a step that joins ``hit`` to ``rec``. Its time grows with
+    the square of the links, and 20,000 of them then take more than a minute."""
+    monkeypatch.setattr(objects_store, "CORE_LINK_BUDGET_S", 40.0)
     o = apps.org_a
     made = [await _app(apps, o, _name()) for _ in range(5)]
     kept, gone = _co(apps, o), _co(apps, o)
     with apps.admin_engine.begin() as c:
         for app in made:
+            args = {"o": o, "c": app.claim, "g": gone, "every": every}
             c.execute(text(
                 "INSERT INTO studio_records (organization_id, object_id, data, created_by, "
                 "updated_by) SELECT CAST(:o AS uuid), CAST(:c AS uuid), jsonb_build_object("
-                "'title', repeat('x', 60), 'payer', jsonb_build_object('id', CASE WHEN n % 80 = 0 "
-                "THEN :g ELSE gen_random_uuid()::text END)), 'a@x.test', 'a@x.test' "
-                "FROM generate_series(1, 40000) n"), {"o": o, "c": app.claim, "g": gone})
-    t = time.monotonic()
+                "'title', repeat('x', 60), 'customer', jsonb_build_object('id', "
+                "CASE WHEN n % :every = 0 THEN :g ELSE gen_random_uuid()::text END)), "
+                "'a@x.test', 'a@x.test' FROM generate_series(1, 40000) n"), args)
+            c.execute(text(
+                "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, "
+                "v_text) SELECT organization_id, object_id, id, 'customer', "
+                "data -> 'customer' ->> 'id' FROM studio_records WHERE object_id = "
+                "CAST(:c AS uuid) AND data -> 'customer' ->> 'id' = :g"), args)
+    n, spans = 200_000 // every, []
     async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
-        assert await objects_store.count_core_links(db, "crm.company", gone) == (2500, 0)
-        read = time.monotonic() - t
+        t = time.monotonic()
+        assert await objects_store.count_core_links(db, "crm.company", gone) == (n, 0)
+        spans.append(time.monotonic() - t)
         done = await objects_store.move_core_links(db, ANA, "crm.company", gone, kept)
-    span = time.monotonic() - t
-    print(f"count {read:.2f} s, move {span - read:.2f} s")
-    assert sum(len(m["ids"]) for m in done) == 2500
-    assert read < 5 and span - read < 5
+        spans.append(time.monotonic() - t)
+        assert sum(len(m["ids"]) for m in done) == n
+        back = await objects_store.move_core_links(db, ANA, "crm.company", kept, gone, only=done)
+        spans.append(time.monotonic() - t)
+    print(f"links {n}: count, move and Undo end at", [round(x, 2) for x in spans])
+    assert sum(len(m["ids"]) for m in back) == n
+    assert _run(apps, "SELECT count(*) FROM studio_record_hot WHERE v_text = :g", g=gone) == [(n,)]

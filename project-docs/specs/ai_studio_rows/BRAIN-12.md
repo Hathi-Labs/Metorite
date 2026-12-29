@@ -23,7 +23,7 @@ Task: 6846
 - **What does not run:** the rules, the formulas and the access rules of the app. No event starts a workflow. A merge is silent, as `merge.py` says.
 - **A list field that holds both records** holds the kept one twice after the merge. `ids` names a record once for each item that moved, so the Undo gives back that number of items. The order of the items can change.
 - **The lock order:** the turn lock of the imports, the two CRM records, the CRM rows, then the org lock of the store. The org lock stays until the commit. No later step waits for a lock that a Studio writer holds. A busy store, a deadlock and a slow store give 409 in the merge and in the Undo, and nothing changes.
-- **The bound:** the records count under `MAX_MOVES` (20,000). The count and the move each have 5 seconds, over all apps of the organization.
+- **The bound:** the records count under `MAX_MOVES` (20,000). The count and the move each have 5 seconds, over all apps of the organization. The Undo has 10, so a merge that fits can go back.
 
 **The Undo.** The bin row holds `{"t": "studio_records", "o": <object id>, "c": <field key>, "ids": [...]}`. Each reader tests `t` before `c`, so a field with the key `is_primary` works. A link goes back only while it still names the kept record. A record that is gone, that changed since, or whose object is append-only now, counts as "stayed". The Undo reads no flag, so it works after the flag is off.
 
@@ -39,7 +39,7 @@ Task: 6846
 6. An append-only record keeps its data, the merge passes, and the compare read says it.
 7. With the flag off, the merge runs no statement on a Studio table.
 8. A merge while a Studio write holds the org lock gives 409, and nothing changes. The Undo gives 409 too.
-9. The count and the move over 200,000 records in 5 objects each stay under 5 seconds. Measured: 0.7 and 1.3 seconds.
+9. The count and the move over 200,000 records in 5 objects each stay under 5 seconds. Measured on a busy box with 2,500 links: 0.4 and 0.6 seconds. With 20,000 links: 0.7 and 3.4 seconds, and 4.1 for the Undo.
 
 There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out of scope.
 

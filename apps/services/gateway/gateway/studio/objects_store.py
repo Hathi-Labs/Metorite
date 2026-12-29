@@ -4412,7 +4412,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 # spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
 # access rule runs, and no event starts, as for each other row that a merge moves.
 
-#: The time of the statements of one merge, over all apps of the org.
+#: The time of the count, and of the move, over all apps of the org. The Undo has twice
+#: this time, so a merge that fits can go back on a slower box too.
 CORE_LINK_BUDGET_S = 5.0
 _CORE_LINK_TIMEOUT = "The apps hold too many records to follow this merge now."
 
@@ -4461,7 +4462,11 @@ def _count_core_links_sql(target: str) -> str:
 def _move_core_links_sql(target: str) -> str:
     """The move, in one statement: the records, their hot rows and their history. With
     ``:only`` it changes at most ``n`` items of each named value, the last ones first.
-    A value past the size of a record stays as it is."""
+    A value past the size of a record stays as it is.
+
+    ⚠️ No step joins ``hit`` or ``rec`` to another one of these sets. Postgres has no
+    statistics on them, so it took a nested loop, and the time grew with the square of
+    the links. Each step reads what it needs from the ``RETURNING`` of ``rec``."""
     return (
         f"WITH {_core_link_fields(target)}, "
         "w AS (SELECT * FROM jsonb_to_recordset(CAST(:only AS jsonb)) "
@@ -4478,20 +4483,23 @@ def _move_core_links_sql(target: str) -> str:
         f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
         "WHERE NOT f.append_only AND x.n > 0 "
         "AND (CAST(:only AS jsonb) IS NULL OR w.r IS NOT NULL)), "
-        "rec AS (UPDATE studio_records r SET data = r.data || h.now, updated_by = :actor, "
-        "updated_at = now() FROM (SELECT object_id, id, jsonb_object_agg(key, now) AS now "
-        f"FROM hit GROUP BY object_id, id) h WHERE r.organization_id = {_BOUND_ORG} "
-        "AND r.object_id = h.object_id AND r.id = h.id "
-        f"AND octet_length((r.data || h.now)::text) <= {MAX_RECORD_BYTES} "
-        "RETURNING r.object_id, r.id), "
-        "warm AS (UPDATE studio_record_hot t SET v_text = :new FROM hit JOIN rec USING (id) "
-        f"WHERE hit.hot AND t.organization_id = {_BOUND_ORG} AND t.record_id = hit.id "
-        "AND t.field_key = hit.key RETURNING 1), "
+        "one AS (SELECT object_id, id, jsonb_object_agg(key, now) AS now, "
+        "jsonb_object_agg(key, n) AS moved, array_agg(key) FILTER (WHERE hot) AS hot, "
+        "jsonb_object_agg(key, jsonb_build_object('old', was, 'new', now)) AS changes "
+        "FROM hit GROUP BY object_id, id), "
+        "rec AS (UPDATE studio_records r SET data = r.data || one.now, updated_by = :actor, "
+        f"updated_at = now() FROM one WHERE r.organization_id = {_BOUND_ORG} "
+        "AND r.object_id = one.object_id AND r.id = one.id "
+        f"AND octet_length((r.data || one.now)::text) <= {MAX_RECORD_BYTES} "
+        "RETURNING r.object_id, r.id, one.moved, one.hot, one.changes), "
+        "warm AS (UPDATE studio_record_hot t SET v_text = :new "
+        "FROM rec CROSS JOIN LATERAL unnest(rec.hot) AS k(key) "
+        f"WHERE t.organization_id = {_BOUND_ORG} AND t.record_id = rec.id "
+        "AND t.field_key = k.key RETURNING 1), "
         "told AS (INSERT INTO studio_record_changes (object_id, record_id, op, actor, changes) "
-        "SELECT hit.object_id, hit.id, 'update', :actor, jsonb_object_agg(hit.key, "
-        "jsonb_build_object('old', hit.was, 'new', hit.now)) FROM hit JOIN rec USING (id) "
-        "GROUP BY hit.object_id, hit.id RETURNING 1) "
-        "SELECT hit.object_id::text, hit.key, hit.id::text, hit.n FROM hit JOIN rec USING (id) "
+        "SELECT object_id, id, 'update', :actor, changes FROM rec RETURNING 1) "
+        "SELECT rec.object_id::text, m.key, rec.id::text, CAST(m.value AS int) "
+        "FROM rec CROSS JOIN LATERAL jsonb_each_text(rec.moved) AS m(key, value) "
         "ORDER BY 1, 2, 3"
     )
 
@@ -4525,13 +4533,14 @@ async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, 
     A record of an append-only object stays. The history of each other record gets one
     row, with *actor*. It takes the org lock, as each write does, and the caller holds
     its CRM rows already. Raises :class:`StoreBusy`, and ``QueryError`` at
-    :data:`CORE_LINK_BUDGET_S`."""
+    :data:`CORE_LINK_BUDGET_S`, or at twice that time for an Undo."""
     who, sql = _actor(actor), _move_core_links_sql(_crm_target(target))
     wanted = None if only is None else json.dumps([
         {"o": m["o"], "c": m["c"], "r": rid, "n": n}
         for m in only for rid, n in Counter(m["ids"]).items()])
+    budget = CORE_LINK_BUDGET_S * (1 if only is None else 2)
     await _lock_org(db)
-    async with _time_limit(db, _clock() + CORE_LINK_BUDGET_S, _CORE_LINK_TIMEOUT) as timed:
+    async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
         rows = (await timed.execute(text(sql), {
             "hex": uuid.UUID(old).hex, "new": str(uuid.UUID(new)), "actor": who,
             "only": wanted})).all()
