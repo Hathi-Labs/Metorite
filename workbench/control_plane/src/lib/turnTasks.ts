@@ -52,6 +52,7 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
   "set_project_github_repo",
   // FORGE-10b: the stopped agents, and the press that starts them again.
   "restart_agents",
+  "restart_silent_agent",
   "start_agent",
   "stop_agent",
   "stopped_agents",

@@ -570,6 +570,8 @@ def _ea18d_answers(call: dict) -> Any:
 FREE_TASK_ID = "a7e9fad5-d9cb-469f-a165-70867728950e"
 #: FORGE-W4: one open agent session of the member, on the task UUID.
 SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
+#: FORGE-4c-2: the run that a silent machine holds, with an answer that no agent read.
+SILENT_RUN_ID = "e7f9fad5-d9cb-469f-a165-70867728950e"
 
 
 def _forgew4_answers(call: dict) -> Any:
@@ -592,6 +594,13 @@ def _forgew4_answers(call: dict) -> Any:
         return ({"jobs": [{"run_id": SESSION_RUN_ID, "task_id": UUID, "task_number": 7,
                            "title": "Fix the extruder"}]} if method == "GET"
                 else {"starts": [{"run_id": OTHER}], "left": 0})
+    if path == "/projects/agent-seats/silent-jobs":
+        return {"jobs": [{"run_id": SILENT_RUN_ID, "task_id": UUID, "task_number": 7,
+                          "title": "Fix the extruder", "seat_connection_id": OTHER,
+                          "last_seen_at": "2026-12-28T08:00:00+00:00",
+                          "answered_at": "2026-12-28T08:05:00+00:00"}]}
+    if path == f"/projects/agent-runs/{SILENT_RUN_ID}/restart-silent":
+        return {"id": OTHER, "run_id": SESSION_RUN_ID, "state": "waiting"}
     return None
 
 
@@ -1080,6 +1089,9 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "stop_agent": [{"run_id": SESSION_RUN_ID}],
     # FORGE-10b: the agents of the one machine that stopped.
     "restart_agents": [{}, {"place": "metorite-home"}],
+    # FORGE-4c-2: the one agent of a silent machine.
+    "restart_silent_agent": [
+        {"run_id": SILENT_RUN_ID}, {"run_id": SILENT_RUN_ID, "place": "metorite-home"}],
     # SW-121c: the member names one admin, and ends one record, one card each.
     "add_answer_stand_in": [{"stand_in": "Ravi"}],
     "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
