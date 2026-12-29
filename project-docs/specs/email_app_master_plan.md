@@ -5380,6 +5380,7 @@ The fences are `tests/unit/test_email_decide_questions.py` and the updated `test
    A stored floor for each account, a nullable column, is the later fix.
 8. No member chooses the rules model (D-EM-7). The card is gone from Settings, and `rule_model` is gone from the settings model, the GET answer, the PUT SQL, `_account_models` and the email agent tool. The column stays (R6), and nothing reads or writes it. The old rule call that runs outside `on` uses `tier-fast`.
 9. `decide.decided` logs the keys, the probabilities, the `message_id` and each `request_id`, with no tenant text. `decide.unavailable` logs the feature, the account, the `message_id` and the reason.
+10. **A saved draft is no message of its thread (task 7164, 2026-12-29).** The Reply Zero backfill and the status question leave out each draft. So a saved reply keeps its thread in Needs Reply, and it costs no model call. A draft that Metorite wrote stays a draft after a discard in Metorite, also in the trash. Fence: `tests/unit/test_email_draft_status_r8.py`.
 
 **Fix round 2 (2026-10-02).**
 
