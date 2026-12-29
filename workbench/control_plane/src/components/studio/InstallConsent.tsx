@@ -139,6 +139,7 @@ export function InstallConsentView({ view, scope, onInstall }: {
           </ul>
         </div>
       ) : null}
+      {answer.copy_blocked.map((line) => <p key={line} className="mt-2 text-xs text-muted-foreground" data-copy-blocked>{line}</p>)}
       <div className="mt-3">
         <AskFold startOpen={action.kind !== "done"}>
           <dl className="divide-y divide-border">

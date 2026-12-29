@@ -104,7 +104,22 @@ INT = {"Authorization": f"Bearer {INTERNAL}"}
 #: ⚠️ `DELETE /operators/session` on the SAME path DOES authenticate. That is
 #: why the skip below is per ROUTE and not per path — skipping the path would
 #: quietly drop the gated half out of clause 1.
-_UNAUTHENTICATED_ROUTES = frozenset({"/health", "/operators/session"})
+#: ⚠️ **Two more entries, 2026-12-28, by WS-31 OPC-PK-1b.** They are the sign-in
+#: with a code by mail (`operator_passkey_signin.md` §4), so they are doors
+#: too. The limits and the code guard them. A correct code gives a set-up ticket,
+#: which opens no route. They do not exist while `OPERATOR_PASSKEY_SIGNIN` is
+#: off, which is the default.
+#: ⚠️ **Four more, 2026-12-28, by OPC-PK-2a-i**, dark behind the same setting. The
+#: two of `register` check a set-up ticket or a fresh staff session themselves,
+#: under the lock of the staff row. They open to no other credential. The other
+#: two are doors: the signature of the authenticator guards the sign-in, and the
+#: options say nothing about a person.
+_UNAUTHENTICATED_ROUTES = frozenset({
+    "/health", "/operators/session",
+    "/operators/signin/code", "/operators/signin/code/verify",
+    "/operators/signin/passkey/register/options", "/operators/signin/passkey/register/verify",
+    "/operators/signin/passkey/options", "/operators/signin/passkey/verify",
+})
 
 #: Routes that authenticate by SIGNATURE rather than by a bearer token (WS-31
 #: CP-9 §9.5). They are **not** exempt from authentication — the verifier is
@@ -140,6 +155,8 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     "/orgs/provision": "provision",
     "/registry/seats": "seat_admin",
     "/registry/seats/release": "seat_admin",
+    "/registry/seats/tier": "seat_admin",
+    "/registry/seats/tier/cancel": "seat_admin",
     # WS-31 CP-2h slice 1, 2026-08-24 — the D-SEAT-4 seat READ, on the SAME
     # capability as the two writes above. Deliberately not a fifth capability:
     # the Seats tab is an admin surface, so "may read the grid and the roster"
@@ -161,6 +178,7 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # lets the key CREATE, so a key that may create an organization here cannot
     # sensibly be refused the list of the ones it created.
     "/registry/orgs": "provision",
+    "/registry/tickets/redeem": "door_redeem",
     # AO-2 (2026-11-18) — the vendor alert read of a box, on `serve`. Not an
     # eighth capability: a box that sends its chat through the Router may ask
     # whether the Router's vendors can serve.
@@ -188,6 +206,9 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # 2026-09-23, CP-13a — the fifth serving door (§6A.14). It takes
     # `ServingCaller`, so a `{resolve}` key meets the same 403.
     "/v1/decide": "serve",
+    # 2026-12-26, task 6836 — "may this organization use AI now?". It takes
+    # `ServingCaller`, so a `{resolve}` key meets the same 403.
+    "/v1/ai/allowed": "serve",
     # 2026-10-17, CP-EMB — the sixth serving door (§6A.16). It takes
     # `ServingCaller` too, so a `{resolve}` key meets the same 403.
     "/v1/embeddings": "serve",
@@ -209,6 +230,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # The same capability as the other spend reads: it is a read of the
     # member's own org, and it writes nothing.
     "/registry/usage/run": "billing_read",
+    # USG-3 — the push of the use of each person, and the forget of a person. The
+    # box that serves the customer sends them, on the key that it has.
+    "/registry/usage/days": "serve",
+    "/registry/usage/forget": "serve",
     # The checkout half, on the SEVENTH capability.
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",
@@ -301,6 +326,7 @@ def _schema():
         apply_ladder(conn)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -312,7 +338,9 @@ def client(monkeypatch):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 #: Where an organization is BORN when this suite is about somewhere else.
@@ -867,9 +895,9 @@ class TestNoExistenceOracle:
         nothing it does not have — and it needs the state to refuse correctly.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "cancelled"})
+                    json={"org_slug": box["slug"], "target": "cancelled", "reason": "test"})
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "deleted"})
+                    json={"org_slug": box["slug"], "target": "deleted", "reason": "test"})
 
         r = _resolve(client, box["key"], email=box["email"])
 
@@ -886,7 +914,7 @@ class TestNoExistenceOracle:
         pay you) and the answer carries the state so the box can lock features.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -908,9 +936,9 @@ class TestNoExistenceOracle:
         _place(db, org_id=live_id, deployment_id=box["deployment_id"])
         _member(db, org_id=live_id, email=box["email"])
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "cancelled"})
+                    json={"org_slug": box["slug"], "target": "cancelled", "reason": "test"})
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "deleted"})
+                    json={"org_slug": box["slug"], "target": "deleted", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -1016,7 +1044,7 @@ class TestSeatSemantics:
         suspended precisely because they are not paying.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -1054,7 +1082,7 @@ class TestSeatSemantics:
         assert first["organizations"][0]["seat"] == "allocated"
 
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         after = _resolve(client, box["key"], email=box["email"])
 
@@ -1375,7 +1403,7 @@ class TestResponseShape:
         """
         for target in _LIFECYCLE_PATH[state]:
             r = client.post("/orgs/lifecycle", headers=OP,
-                            json={"org_slug": box["slug"], "target": target})
+                            json={"org_slug": box["slug"], "target": target, "reason": "test"})
             assert r.status_code == 200, r.text
 
         expected = lifecycle.capabilities_of(state)

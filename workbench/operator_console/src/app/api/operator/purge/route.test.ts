@@ -174,6 +174,27 @@ describe("the order", () => {
   });
 });
 
+describe("the reason", () => {
+  it("goes to the Console, and a blank one goes nowhere", async () => {
+    for (const reason of [" asked by mail ", "  ", undefined, 7]) {
+      expect((await POST(req({ org_slug: "acme", confirm: "acme", reason }))).status).toBe(200);
+    }
+    expect(purgeOrgRegistry.mock.calls.map((c) => c[0])).toEqual([
+      { org_slug: "acme", confirm: "acme", reason: "asked by mail" },
+      { org_slug: "acme", confirm: "acme" },
+      { org_slug: "acme", confirm: "acme" },
+      { org_slug: "acme", confirm: "acme" },
+    ]);
+  });
+
+  // The Console refuses it too, but only after the tenant data is gone.
+  it("too long stops before any upstream call", async () => {
+    const res = await POST(req({ org_slug: "acme", confirm: "acme", reason: "x".repeat(501) }));
+    expect(res.status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+});
+
 // H-313: the caller's rank is read BEFORE any other upstream call. The tenant
 // purge is destroyed data, and the Console's own rank check comes after it.
 describe("the caller's rank (H-313)", () => {

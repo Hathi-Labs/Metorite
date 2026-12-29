@@ -23,6 +23,7 @@ import { lensFetchNext } from "@/app/tasks/lib/lens";
 import type { MyTask } from "@/app/tasks/lib/types";
 import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { isSecondPress } from "@/lib/repeatPress";
 import { CardError, FooterLink, HomeCard, keepRemoved, rowMover } from "@/lib/shell/HomeCard";
 import { NEXT_SHOWN, nextActions } from "@/lib/shell/myDay";
 import { markDoneFromHome } from "@/app/tasks/lib/completeFromHome";
@@ -121,7 +122,7 @@ export default function NextActionsCard({
                   aria-label={`Complete ${task.title}`}
                   title="Mark done"
                   data-row-act=""
-                  onClick={(e) => complete(task, e.currentTarget)}
+                  onClick={(e) => { if (!isSecondPress(e)) complete(task, e.currentTarget); }}
                   className="h-9 w-9 shrink-0"
                 />
                 <Link href={taskDeepLink(task)} className="flex min-w-0 flex-1 flex-col py-1.5">

@@ -977,6 +977,31 @@ async def test_an_add_tools_error_adds_and_records_nothing(
     assert finder.found == [] and finder.ruled == {} and finder.rule_tokens == 0
 
 
+async def test_a_pack_that_gets_no_schema_leaves_the_search_alone(
+    store, studio, monkeypatch,
+) -> None:
+    """Task 4412. MAF can fail to make the schema of a tool. Mutation: let that
+    error out of ``_gather`` → the search fails for each other pack → red."""
+    real = tp._sendable
+    seen: list[int] = []
+
+    def boom(tools: Any) -> list[Any]:
+        seen.append(len(tools))
+        if len(seen) == 1:
+            raise TypeError("no schema")
+        return real(tools)
+
+    record = _record()
+    live = _dummies(40)
+    with _in_run(record):
+        finder = _finder(record, await _setup(record, live))
+        query, _ = _query(finder, live, record, STUDIO_ON, every=True)
+        monkeypatch.setattr(tp, "_sendable", boom)
+        answer = await _find(finder, query, live)
+    assert len(seen) == 2, f"non-vacuity: the query ranks tools of two packs: {answer}"
+    assert answer.startswith("Found") and len(live) > 40, answer
+
+
 async def test_a_mail_owner_never_joins_a_run_with_an_mcp_tool(
     store,
     studio,
@@ -1060,7 +1085,9 @@ async def test_the_schema_budget_counts_the_rules_block(store, studio, monkeypat
         assert 0 < base < tp.FIND_SCHEMA_TOKENS
         query, ranked = _query(finder, live, record, ("studio",))  # one block only
         built = await ti._pack_tools("studio", {**_run_ctx(), tp.PACK_RUN_KEY: RUN_KEY})
-        schemas = _maf_mcp.schema_tokens([t for t in built.tools if _name(t) in ranked])
+        # Task 4412: the search prices the schema that MAF sends, not a sketch of it.
+        schemas = _maf_mcp.schema_tokens(
+            tp._sendable([t for t in built.tools if _name(t) in ranked]))
         assert schemas < rules, "non-vacuity: the block outweighs the found schemas"
         budget = base + rules - 1
         monkeypatch.setattr(tp, "FIND_SCHEMA_TOKENS", budget)
@@ -1069,6 +1096,10 @@ async def test_the_schema_budget_counts_the_rules_block(store, studio, monkeypat
         monkeypatch.setattr(tp, "FIND_SCHEMA_TOKENS", base + rules + schemas)
         ok = await _find(finder, query, live)
     assert ok.startswith(f"Found {tp.FIND_LIMIT} tools."), "non-vacuity: with room it adds"
+    # Mutation: ``_gather`` keeps the bare functions -> MAF adds the echo titles -> red.
+    for item in live[40:]:
+        for key, prop in item.parameters()["properties"].items():
+            assert prop.get("title") != key.title().replace("_", " "), (item.name, key)
 
 
 async def test_the_schema_budget_leaves_out_the_mcp_tools(store, studio) -> None:

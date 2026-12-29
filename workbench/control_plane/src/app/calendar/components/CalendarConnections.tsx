@@ -170,8 +170,8 @@ export interface SectionViewProps {
   tickingId?: string | null;
   tickLines?: Record<string, string>;
   now: number;
-  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3). */
-  onConnect: (p: Provider, loginHint?: string) => void;
+  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3), `again` marks one, and `rowId` names its account. */
+  onConnect: (p: Provider, loginHint?: string, again?: boolean, rowId?: string) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
   onDismissNotice: () => void;
@@ -483,7 +483,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               reconnecting={pressedId === row.id && p.connecting === row.provider}
               onReconnect={() => {
                 setPressedId(row.id);
-                p.onConnect(row.provider, reconnectHint(list, row));
+                p.onConnect(row.provider, reconnectHint(list, row), true, row.id);
               }}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
@@ -649,7 +649,7 @@ export function ConnectedCalendarsSection({
         tickingId={tickingId}
         tickLines={tickLines}
         now={now}
-        onConnect={(p, hint) => void connect(p, hint)}
+        onConnect={(p, hint, again, rowId) => void connect(p, hint, again, rowId)}
         onSync={(row) => void sync(row)}
         onAskDisconnect={setAsking}
         onDismissNotice={onDismissNotice}
@@ -670,7 +670,7 @@ export function ConnectedCalendarsSection({
 }
 
 /**
- * Read the return of the consent once: `?calendar_connected=` or `?calendar_error=`, and
+ * Read the return of the consent, once for each link: `?calendar_connected=` or `?calendar_error=`, and
  * `?settings=1` from the Integrations console. Hand the notice to the page, open the settings
  * sheet, refresh the list, and clean the address. Anybody can craft the link, so the notice is
  * only words. It starts no act.
@@ -687,10 +687,14 @@ export function CalendarConnectReturn({
   const router = useRouter();
   const done = useRef(false);
   useEffect(() => {
+    const settings = wantsSettings(params);
+    // The address is clean, so the next link works again on the same open page.
+    if (!settings && !returnNotice(params)) {
+      done.current = false;
+      return;
+    }
     if (done.current) return;
     const notice = returnNotice(params, params.get("calendar_error") !== null ? recallStarted() : null);
-    const settings = wantsSettings(params);
-    if (!notice && !settings) return;
     done.current = true;
     if (notice) onNotice(notice);
     onOpenSettings();

@@ -2056,7 +2056,8 @@ async def _model_answer(req: RunRequest, message: str,
                 AGENT, org=req.organization_id,
                 views=views.runner(req.member_email, req.organization_id),
                 notify=_notifier(req), writes=writes,
-                document=_document_renderer(req) if documents else None)
+                document=_document_renderer(req) if documents else None,
+                own_thread=not shared)
                 if native else contextlib.nullcontext()) as wa_run:
             try:
                 result = await _still_working(req, wa_run, asyncio.wait_for(

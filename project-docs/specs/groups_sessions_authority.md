@@ -118,6 +118,12 @@ viewer" would be the one-click bypass of the whole rule. A room that must not
 be capped by someone shouldn't contain them — share an exported snapshot
 instead (the share flow in `mockup-share.html`).
 
+**A chat with the visibility `org` has each active member as a reader** (task 6173,
+2026-12-26). It needs no participant row for that, so the fold adds the `org` subject itself.
+**Fence:** `test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member`.
+A room of more than 200 people gets no run, because nobody resolved them all. **Fence:**
+`test_acc_e_a_room_of_too_many_people_holds_nothing`.
+
 **The cap must be visible, not silent.** Intersection's failure mode is
 mystery: "the agent could do this yesterday." So the room UI states the cap
 as provenance, the same way the member editor does (`org_access_control.md`
@@ -134,8 +140,20 @@ another's view (§10.2.4 case 1). The room's own compartment
 session reads and writes. Preferences (tone, formatting — the `prefs:` split)
 remain per-typer and are injected as rendering hints, not content.
 
+Task 6173 (2026-12-26): three more paths follow this rule. The save on close and
+`POST /copilot/chat` ask `gateway/rooms.py`. The stored native session has its own rule,
+`solo_thread`. The save on close and the extraction at the run end also skip a private chat
+that holds a message of another member. **Fence:**
+`tests/unit/test_private_memory_in_rooms_r8.py`.
+
+**A store that the whole organization reads** (task 6172, 2026-12-26). An agent
+tool writes into it only from a chat with the visibility `org`. This binds
+`save_episode`, `save_agent_memory` and `save_org_memory`. The run boundary states the audience
+(`org_room` of `run_agent_stream`), and each other run reads False. **Fence:**
+`tests/unit/test_chat_episode_audience_r8.py`.
+
 **Background runs are unchanged.** Cron/webhook/reconciler runs have no
-participants and keep their current behaviour, for the reasons
+participants and keep their current behaviour, but for the three shared stores above. The reasons are the ones that
 `executor._integration_authorizer` already documents: starving them on an
 unfamiliar address fails silently. Who may *start* those runs is enforced
 upstream.
@@ -152,6 +170,29 @@ not after:
   intersected set's hash, not the full set). Replay to any participant
   filters: a message produced under clearance the new participant doesn't
   hold renders as a redaction stub, not content.
+- **BUILT, dark** (task 6875, 2026-12-26), flag `CHAT_REPLY_LABEL_ORGS`. The label of a
+  reply holds what the run held: its grants and its denials for apps and agents
+  (`acb_auth.access_label`). A later reader gets the stub when `acb_auth.label_missing`
+  names something. A label from before this date names nothing, so its reply stays
+  readable. **Fence:** `tests/unit/test_reply_label_r8.py`. A reply
+  from the time when the chat had one person has no label, so a later reader sees it. The
+  task lists the steps before the flip.
+- **Slice 2, dark, the same flag.** A chat with a hidden reply shows that person no preview
+  in the chat list and no file of a run (`outputs/`). The upload of a member stays. A mail
+  takes no such file, and `query_history` gives no such reply. Those two ask only if the
+  person was in the run. **Fence:** `tests/unit/test_reply_label_other_readers_r8.py`.
+- **The web chat reads the label before the run** (dark, the same flag). It comes from the read of the
+  people that slice 3 makes, and the mint, the fold and the restart sweep write it. A label
+  from the end of the run named a person who joined during it. A chat of one has no label at
+  the start. When somebody joins during that run, the fold labels it, and that person sees
+  the reply. That is the rule of a reply from the time when the chat had one person. **Fence:** `tests/unit/test_reply_label_start_r8.py`.
+- **Slice 3, dark, the same flag.** Everybody in the chat reads the answer of a run. So no
+  run starts in a chat with a reply that one person there may not read, whoever asks
+  (`routes/chat.py::refuse_if_a_reply_is_hidden`). The answer is 403, and it tells the
+  member to start a new chat. A run could else repeat the reply from the history, the
+  files, the memory of the room or a parked card. A fault answers 503. A stop and a steer
+  of a live run go on. **Fences:** `tests/unit/test_room_hidden_reply_r8.py` and
+  `tests/unit/test_room_hidden_reply_route.py`.
 - Because the room runs at intersection from the moment it *becomes* shared,
   redaction stubs only ever appear for messages that predate a
   participant's joining — the "declare shared mid-conversation" flow

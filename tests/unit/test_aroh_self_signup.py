@@ -29,6 +29,7 @@ Mutations:
 | M3 | the database fact is not read | ``test_the_database_fact_keeps_the_org_key_closed_after_a_rebuild`` |
 | M4 | a database error reads as "no sign-up" | ``test_signup_db_fact_answers`` |
 | M5 | sign-up changes a "*" | ``test_signup_on_keeps_each_star_as_on_metorite`` |
+| M7 | the template sets the default seats | ``test_a_new_company_starts_with_the_same_five_seats_on_both_products`` |
 | M6 | aroh-prod turns sign-up or resolve on before the Console split | ``test_aroh_prod_keeps_signup_dark_until_the_console_split`` |
 """
 from __future__ import annotations
@@ -83,11 +84,14 @@ def test_both_envs_render_the_signup_flag_from_one_var() -> None:
 
 def test_aroh_sets_its_signup_rules_and_metorite_does_not() -> None:
     """Task 6341 (Ishaan, 2026-12-16): the one-field form and its rules are
-    Aroh's settings. Metorite keeps D123.3 and D33.4a, the gateway defaults."""
+    Aroh's settings. Metorite keeps D123.3 and D33.4a, the gateway defaults.
+    The default seats are not a rule of one product (SGN-6), so no template
+    names them."""
     app = _env_of(GCP / "env" / "app.env.template")
     assert app["SIGNUP_MAX_TEAM_SIZE"] == "250"
-    assert app["SIGNUP_DEFAULT_CORE_SEATS"] == "25"
     assert app["SIGNUP_STATE_OPTIONAL"] == "true"
+    for path in sorted(p for p in GCP.rglob("*") if p.suffix in {".template", ".env", ".conf"}):
+        assert "SIGNUP_DEFAULT_CORE_SEATS" not in _env_of(path), path
     wb = _env_of(GCP / "env" / "workbench.env.local.template")
     assert wb["NEXT_PUBLIC_SIGNUP_ONE_FIELD"] == "1"
     names = ("SIGNUP_MAX_TEAM_SIZE", "SIGNUP_DEFAULT_CORE_SEATS",
@@ -102,6 +106,31 @@ def test_aroh_sets_its_signup_rules_and_metorite_does_not() -> None:
             text = path.read_text(encoding="utf-8", errors="ignore")
             for name in names:
                 assert name not in text, (path, name)
+
+
+def test_a_new_company_starts_with_the_same_five_seats_on_both_products(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SGN-6 (`signin_and_joining.md` §4.5). Aroh set 25 before, and Metorite
+    kept 1. The test resolves the settings from the sign-up lines of the Aroh
+    template and from no line at all, and reads one number."""
+    from acb_common.settings import Settings
+
+    names = [k for k in Settings.model_fields if k.startswith("signup_")]
+    aroh = {k: v for k, v in _env_of(GCP / "env" / "app.env.template").items()
+            if k.lower() in names}
+    assert "SIGNUP_MAX_TEAM_SIZE" in aroh
+    seats = {}
+    for product, env in (("aroh", aroh), ("metorite", {})):
+        for name in names:
+            monkeypatch.delenv(name.upper(), raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        s = Settings(_env_file=None)
+        seats[product] = s.signup_default_core_seats
+        # The bound of each deployment does not move with the start number.
+        assert s.signup_max_team_size == (250 if product == "aroh" else 10)
+    assert seats == {"aroh": 5, "metorite": 5}
 
 
 def test_signup_has_no_hold() -> None:
@@ -190,7 +219,8 @@ def test_signup_on_keeps_each_star_as_on_metorite(tmp_path: Path) -> None:
     assert wb["SELF_SERVE_SIGNUP_ENABLED"] == "true"
     assert (tmp_path / "run" / "signup-was-on").exists()
     # Task 6341: the rendered files carry Aroh's sign-up rules.
-    assert (app["SIGNUP_MAX_TEAM_SIZE"], app["SIGNUP_DEFAULT_CORE_SEATS"]) == ("250", "25")
+    assert app["SIGNUP_MAX_TEAM_SIZE"] == "250"
+    assert "SIGNUP_DEFAULT_CORE_SEATS" not in app
     assert app["SIGNUP_STATE_OPTIONAL"] == "true"
     assert wb["NEXT_PUBLIC_SIGNUP_ONE_FIELD"] == "1"
 

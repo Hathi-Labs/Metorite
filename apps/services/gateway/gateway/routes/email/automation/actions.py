@@ -22,6 +22,7 @@ from typing import Any
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
 from email_ingestion.providers.base import trash_checked
 from gateway import outbound_guard
+from gateway.routes.email.automation import own_labels
 from gateway.routes.email.automation.assistant import EMAIL_TASK_TIERS
 from gateway.routes.email.automation.drafting import (
     _NO_FORMS,
@@ -94,7 +95,8 @@ async def apply_label(
     function is the two of them in order, for every other caller.
     """
     lbl = await push_label(provider, message_id, provider_msg_id, label)
-    await mirror_label(db, message_id, lbl)
+    await mirror_label(db, message_id, lbl,
+                       told=provider is not None and bool(provider_msg_id))
 
 
 def _writable_label(message_id: str, label: str | None) -> str | None:
@@ -134,10 +136,15 @@ async def push_label(
     return lbl
 
 
-async def mirror_label(db: Any, message_id: str, lbl: str | None) -> None:
+async def mirror_label(
+    db: Any, message_id: str, lbl: str | None, *, told: bool = True,
+) -> None:
     """The DB half of ``apply_label``: an atomic append-if-absent on the
     ``categories`` mirror. Pass what ``push_label`` returned: ``None`` (an
-    empty or reserved label) writes nothing."""
+    empty or reserved label) writes nothing.
+
+    It leaves a note for the label learner (``own_labels.note``, task 6680),
+    unless *told* is False: no call went to the mail server."""
     if not lbl:
         return
     await db.execute(text(
@@ -146,6 +153,8 @@ async def mirror_label(db: Any, message_id: str, lbl: str | None) -> None:
         "ELSE array_append(categories, :lbl) END, "
         "updated_at = now() WHERE id = :id"
     ), {"id": message_id, "lbl": lbl})
+    if told:
+        await own_labels.note(db, message_id, added=[lbl])
 
 
 async def remove_label(
@@ -162,25 +171,32 @@ async def remove_label(
     lbl = (label or "").strip()
     if not lbl:
         return
-    if provider is not None and provider_msg_id:
+    told = provider is not None and bool(provider_msg_id)
+    if told:
         await provider.set_labels(provider_msg_id, add=[], remove=[lbl])
-    await mirror_removal(db, message_id, [lbl])
+    await mirror_removal(db, message_id, [lbl], told=told)
 
 
-async def mirror_removal(db: Any, message_id: str, labels: list[str]) -> None:
+async def mirror_removal(
+    db: Any, message_id: str, labels: list[str], *, told: bool = True,
+) -> None:
     """The DB half of ``remove_label``: take *labels* off the ``categories``
     mirror in one race-free statement. Call it after the provider took them.
     A label that stays here looks to the next sync as a removal by the member,
     and the label learner stores an exclude pattern (task 6640).
 
     The case of a name does not count, as in the label learner and in Gmail:
-    a sync writes "Newsletter" over the "newsletter" of a rule."""
+    a sync writes "Newsletter" over the "newsletter" of a rule.
+
+    It leaves a note for the learner, as :func:`mirror_label` does."""
     await db.execute(text(
         "UPDATE email_messages SET categories = ARRAY("
         "  SELECT c FROM unnest(categories) AS c WHERE lower(c) NOT IN ("
         "    SELECT lower(l) FROM unnest(CAST(:rm AS text[])) AS l)"
         "), updated_at = now() WHERE id = :id"
     ), {"id": message_id, "rm": labels})
+    if told:
+        await own_labels.note(db, message_id, removed=labels)
 
 
 async def _rule_label_values(db: Any, rule_id: str) -> list[str]:
@@ -572,12 +588,14 @@ async def _notify_me(
     db: Any, action: dict[str, Any], email: dict[str, str], message_id: str, *,
     user_email: str, account_id: str, rule_id: str,
 ) -> None:
-    """NOTIFY_ME: "Tell me on WhatsApp" (WS-59 RE-5, ``proactive_reach.md``
-    §11.4 item 1). Records one Reach request for the MAILBOX OWNER, never for
-    the sender. The action's ``label`` holds its one option, ``normal`` or
-    ``urgent``. The Reach loop decides when it goes. Raises when the owner,
-    the rule or the tenant is unknown, so History shows the issue."""
+    """NOTIFY_ME: "Notify me" (``proactive_reach.md`` §11.4 item 1 and §11.5).
+    It tells the MAILBOX OWNER, never the sender. The action's ``label`` holds
+    its one option. ``push`` plans a web push (``reach/mail_push.py``, task
+    6997). ``normal`` and ``urgent`` record a WhatsApp request (WS-59 RE-5),
+    and the Reach loop decides when it goes. Raises when the owner, the rule
+    or the tenant is unknown, so History shows the issue."""
     from acb_common.db import current_tenant
+    from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
     from gateway.routes.shell.needs import _email_href
 
@@ -586,7 +604,11 @@ async def _notify_me(
         org = (await db.execute(text(
             "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
     if not org or not user_email or not rule_id or not account_id:
-        raise RuntimeError("tell me on WhatsApp needs the mailbox owner and the rule")
+        raise RuntimeError("Notify me needs the mailbox owner and the rule")
+    if str(action.get("label") or "").strip().lower() == mail_push.LABEL:
+        await mail_push.plan(str(org), user_email, message_id=str(message_id),
+                             rule_id=str(rule_id))
+        return
     # A request that Reach cannot deliver is not a silent success. History
     # shows the reason (review of RE-5, P1-4).
     available, linked = await reach_requests.reach_status(str(org), user_email)

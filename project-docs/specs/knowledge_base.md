@@ -685,6 +685,12 @@ still be active in the org. If the identity read fails, the page waits for
 the next tick. A chunk that the door refused waits one hour. Each tick logs
 one line of counts, and never page text.
 
+**A page with no chunk (task 5717, built 2026-12-25).** A write makes the
+chunks of a page. So a page that was published before the index has none until
+somebody edits it. Before the vectors, each tick chunks at most 16 such pages
+of each org, under the same flag. It locks the page row, and it skips a page
+that a write holds.
+
 **A page with no vector at all.** The door gives no vector for a refusal,
 an outage, a count mismatch or a vector of the wrong size. The sweep cannot
 tell these apart. So a page of two or more chunks with no vector waits two

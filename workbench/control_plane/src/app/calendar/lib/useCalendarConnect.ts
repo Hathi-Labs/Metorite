@@ -9,7 +9,8 @@
 import { useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/Toast";
-import { put } from "@/lib/dataCache";
+import { askConsent, type ConsentSurface } from "@/lib/consent";
+import { peek, put } from "@/lib/dataCache";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -30,6 +31,23 @@ import {
 } from "./calendarConnections";
 import { safeConsentUrl } from "./calendarIds";
 
+const CONSENT_SURFACE: Record<Provider, ConsentSurface> = {
+  google: "google_calendar",
+  outlook: "outlook_calendar",
+};
+
+/**
+ * Did the member already agree to all that this Reconnect asks for? The row of the press answers.
+ * A door with no row reads the rows of the provider that need a Reconnect. With no such row, the
+ * member never connected this provider, so the answer is no.
+ */
+const agreedBefore = (p: Provider, rowId?: string) => {
+  const rows = (peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data?.connections ?? []).filter(
+    (c) => c.provider === p && (rowId ? c.id === rowId : c.status === "needs_reconnect"),
+  );
+  return rows.length > 0 && !rows.some((c) => c.asks_more);
+};
+
 /** The list, read through the cache. `null` data means "not enabled". */
 export function useCalendarConnections() {
   return useCachedResource<ConnectionsList | null>(CONNECTIONS_KEY, () => getConnections());
@@ -38,15 +56,22 @@ export function useCalendarConnections() {
 /**
  * The Connect press: ask for the consent URL, then send the browser there. A `loginHint` is the
  * address of a connected mailbox (CE-10d).
+ *
+ * The plain panel comes first (OB-16c). `again` is a Reconnect: the member agreed before, so it
+ * stays one click. A Reconnect that asks the provider for more than before shows the panel.
  */
 export function useConnect() {
   const [connecting, setConnecting] = useState<Provider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  async function connect(p: Provider, loginHint?: string) {
+  async function connect(p: Provider, loginHint?: string, again = false, rowId?: string) {
     // One press at a time: a double click sends one POST and assigns the location once.
     if (inFlight.current) return;
     inFlight.current = true;
+    if (!(again && agreedBefore(p, rowId)) && !(await askConsent(CONSENT_SURFACE[p]))) {
+      inFlight.current = false;
+      return;
+    }
     setConnecting(p);
     setError(null);
     const r = await startConnect(p, fetch, loginHint);

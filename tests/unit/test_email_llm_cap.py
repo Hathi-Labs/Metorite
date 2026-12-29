@@ -1152,6 +1152,7 @@ MODEL_CALLEES = frozenset(
         "aembedding",
         "embed_on_door",
         "run_agent",
+        "run_consult",  # RSA-3 row A: the batch run of `orchestrator.consult`
     }
 )
 

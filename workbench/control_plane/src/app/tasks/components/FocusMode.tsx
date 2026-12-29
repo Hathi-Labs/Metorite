@@ -33,6 +33,7 @@ import { QuickCapture } from "./QuickCapture";
 import { MyTask } from "../lib/types";
 import { blocksForDay, startOfDay, type Block } from "../lib/scheduling";
 import { fmtClock } from "../lib/utils";
+import { TASK_WORDS } from "../lib/viewTitles";
 import {
   loadFocusPrefs,
   saveFocusPrefs,
@@ -598,7 +599,7 @@ function FocusRoom({ itemId }: { itemId: string }) {
             </h1>
             {item.nextAction && item.nextAction !== item.title && (
               <p className="mt-1 max-w-lg truncate text-xs text-muted-foreground">
-                next action: {item.nextAction}
+                {TASK_WORDS.toDoFirst}: {item.nextAction}
               </p>
             )}
 

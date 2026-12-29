@@ -38,6 +38,7 @@ from gateway.routes.email import core as email_core
 from gateway.routes.email.automation import senders as snd
 from sqlalchemy import text
 
+from tests.unit._cold_gate import cold_gate
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _seed_account
 
@@ -59,7 +60,7 @@ _OLD_SQL = """SELECT 1 FROM email_messages
 
 
 def test_the_gate_reads_prior_contact_through_the_helper() -> None:
-    src = inspect.getsource(snd._maybe_block_cold)
+    src = inspect.getsource(snd.read_cold_check)
     assert "_has_prior_contact(" in src
     assert "@>" not in src, "the case-sensitive containment test is back"
     assert "LOWER(t.addr->>'email') = :e" in snd._PRIOR_CONTACT_SQL
@@ -71,7 +72,7 @@ async def test_a_prior_contact_never_reaches_the_model(monkeypatch) -> None:
     monkeypatch.setattr(snd, "_has_prior_contact", AsyncMock(return_value=True))
     model = AsyncMock(return_value=(True, "r"))
     monkeypatch.setattr(snd, "_llm_is_cold", model)
-    await snd._maybe_block_cold(db, object(), "acc", "m1", "pm1",
+    await cold_gate(db, object(), "acc", "m1", "pm1",
                                 {"from": "Jo.Smith@Acme.example"}, "LABEL")
     model.assert_not_awaited()
 
@@ -157,7 +158,7 @@ class TestThePriorContactReadUnderForceRls:
     async def test_the_gate_asks_no_model_about_a_mixed_case_contact(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
     ):
-        """End to end through `_maybe_block_cold`: the stored recipient has
+        """End to end through the cold gate: the stored recipient has
         capitals, the sender arrives in lower case, and the model is not
         asked. A sender with no prior contact still reaches the model."""
         p = promoted
@@ -172,11 +173,11 @@ class TestThePriorContactReadUnderForceRls:
         async with tenant_engine_scope(app_dsn):
             with _bound(p.org_b):
                 async with email_core._tenant_session() as db:
-                    await snd._maybe_block_cold(
+                    await cold_gate(
                         db, object(), acc, str(uuid.uuid4()), "pm",
                         {"from": stored.lower()}, "LABEL")
                     model.assert_not_awaited()
-                    await snd._maybe_block_cold(
+                    await cold_gate(
                         db, object(), acc, str(uuid.uuid4()), "pm",
                         {"from": f"stranger-{t}@acme-cold.example"}, "LABEL")
         model.assert_awaited_once()

@@ -35,7 +35,7 @@ import { NAV_SECTIONS } from "@/lib/nav";
 import { cardOrderFor } from "./myDay";
 import { BUILT_CARDS } from "./presets";
 import { homePane, shellSidebar } from "./shellNav";
-import { todayBand } from "./todayBand";
+import { todayBand } from "./todayBandModel";
 import { answerOf, card } from "./todayBandFixtures";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -67,7 +67,7 @@ describe("check 1: the band is a pure function of the feed answer", () => {
 });
 
 describe("check 2: the band code imports nothing that writes the arrangement", () => {
-  const FILES = ["todayBand.ts", "TodayBand.tsx"];
+  const FILES = ["todayBandModel.ts", "TodayBand.tsx"];
   const FORBIDDEN: [string, RegExp][] = [
     ["the shell prefs route", /api\/auth\/me\/shell|SHELL_PREFS_PATH/],
     ["a shell prefs module", /["']\.\/shellPrefs["']|["']\.\/shellCache["']|["']\.\/sidebarFolds["']/],
@@ -110,7 +110,7 @@ describe("check 4: the pin suggestion code imports nothing that writes the arran
   // D111: the rule proposes. Only a member's Yes writes a pin, and only in
   // `pinSuggestAccept.ts` (PKG-19a-2). The hook, the counter and the flag file
   // hold no writer.
-  const FILES = ["pinSuggest.ts", "pinSuggestStore.ts", "pinSuggestFlag.ts", "pinSuggestCard.ts", "usePinOpenCount.ts"];
+  const FILES = ["pinSuggest.ts", "pinSuggestStore.ts", "pinSuggestFlag.ts", "pinSuggestCardModel.ts", "usePinOpenCount.ts"];
   const FORBIDDEN: [string, RegExp][] = [
     ["the shell prefs route", /api\/auth\/me\/shell|SHELL_PREFS_PATH/],
     ["a shell prefs module", /["']\.\/shellPrefs["']|["']\.\/shellCache["']|["']\.\/sidebarFolds["']/],

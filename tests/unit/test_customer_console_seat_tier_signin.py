@@ -243,12 +243,18 @@ def test_each_seat_door_names_the_full_tier(client, make_org, eng):
         assert r.json()["detail"]["buy_more"]["plan_name"] == "Pro"
 
 
-def test_a_member_of_two_orgs_reads_a_pro_seat_as_held(make_org):
+def test_a_member_of_two_orgs_reads_a_pro_seat_as_held(make_org, eng):
     """Two orgs allocate nothing. The answer still says which seat is held."""
+    from customer_console import store
+
     one, two = make_org(pro=1), make_org()
     email = one.invite("pro")
     assert one.sign_in(email).status_code == 200
     two.invite(email=email)
+    # An invitation is no second organization (task 7052). So the person joins.
+    with eng.begin() as conn:
+        assert store.activate_invited_member(
+            conn, org_id=two.id, identity_id=store.ensure_identity(conn, email=email))
     r = one.sign_in(email)
     assert r.status_code == 200, r.text
     said = {o["slug"]: o["seat"] for o in r.json()["organizations"]}

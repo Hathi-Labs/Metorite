@@ -209,6 +209,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "stop_agent": frozenset({"post_agent_activity", "agent_runs"}),
     "agent_places": frozenset({"waiting_agent_requests"}),
     "agent_sessions": frozenset({"waiting_agent_requests"}),
+    # FORGE-10b (task 5963): the restart reads the stopped agents that its card names.
+    "restart_agents": frozenset({"stopped_agents"}),
+    # FORGE-4c-2 (task 6139): the same read gives the agent of a silent machine.
+    "restart_silent_agent": frozenset({"stopped_agents"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -360,6 +364,11 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "with_task": "agent_sessions",
         "cursor": "agent_sessions.offset",
     },
+    # ── the restart of stopped agents (FORGE-10b, metorite_forge.md §14.2) ─
+    ("POST", "/projects/agent-seats/{connection_id}/lost-jobs"): {"run_ids": "restart_agents"},
+    # FORGE-4c-2: the machine of the new agent.
+    ("POST", "/projects/agent-runs/{run_id}/restart-silent"): {
+        "connection_id": "restart_silent_agent"},
     # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "connection_id": "start_agent",
@@ -672,6 +681,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page_size": "my_work",
         # WS-46 P7 (G18): "what landed on my plate".
         "untriaged": "my_work.untriaged",
+        # RSA-2e: the four lists of My tasks, and the filter by context.
+        "disposition": "my_work.view",
+        "context": "my_work.context",
     },
     # WS-46 P7 (G17)
     ("GET", "/projects/my/areas"): {"include_archived": "my_areas.include_archived"},
@@ -1070,6 +1082,11 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-64 PF-3 (one_projects_app.md §9f.5 item 7).
+    ("POST", "/projects/my/tasks"): {
+        "filed": "The capture line of the app says what the member did with its guess. It is one "
+                 "word for the log. The chat makes no guess of this kind, so it has no word.",
+    },
     # PJM-4 (one_projects_app.md §9g.3 rule 10).
     ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
         "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
@@ -1307,7 +1324,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     },
     ("POST", "/projects/tasks/{task_id}/move"): {
         "assignees": (
-            "Promote-and-assign is the Clarify card's one transaction. The chat "
+            "Promote-and-assign is the Sort card's one transaction. The chat "
             "assigns through assign."
         ),
         "If-Match": (
@@ -1445,8 +1462,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "position": _ORDER_REASON,
     },
     ("GET", "/projects/my/inbox"): {
-        "disposition": "A chip of the lens. my_work prints the disposition of each row.",
-        "context": "A chip of the lens. my_work prints the context of each row.",
         "include_deferred": (
             "A deferred task leaves the lens until its date, as in the app. list_tasks reads it."
         ),
@@ -1746,6 +1761,12 @@ UI_ACTIONS: dict[str, str] = {
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.
     "agentRunsApi.start": "start_agent",
+    # FORGE-10b: the agents of an own machine that stopped, and "Start them again".
+    "agentRunsApi.stoppedAgents": "stopped_agents",
+    "agentRunsApi.startAgain": "restart_agents",
+    # FORGE-4c-2: the agent of a silent machine with a saved answer, and "Start again".
+    "agentRunsApi.silentAgents": "stopped_agents",
+    "agentRunsApi.restartSilent": "restart_silent_agent",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",
@@ -1823,6 +1844,8 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-64 PF-3: the capture line asks which project a line belongs to.
+    "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),
     # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.
     "projectsApi.setScope": _x_reason("PUT", "/projects/my/scope"),
     "agentRunsApi.releaseSession": (

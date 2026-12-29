@@ -41,6 +41,7 @@ import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
+import AppAccessButton from "@/components/studio/AppAccessDialog";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
@@ -68,7 +69,7 @@ import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
   STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
-import { mayWrite, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
+import { hiddenWords, hidesRecords, mayWrite, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
 import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
@@ -146,10 +147,12 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
     [look, codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
   );
   const draftLine = codeFirst && d?.draft && !look ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
-  const object = d ? pickObject(d.objects, objectName) : undefined;
+  // SHARE-1g-2: with no object in the address, a member starts on the first object that the roles let them see.
+  const object = d ? pickObject(d.objects, objectName ?? d.objects.find((o) => !hidesRecords(controls, o.name, d.objects))?.name ?? null) : undefined;
+  const hidden = !!d && !!object && hidesRecords(controls, object.name, d.objects);
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
-  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions, controls), [detail.data?.objects, controls]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
@@ -166,7 +169,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const canList = !!object && verbMap(controls.actions)[`object:${object.name}.list`] !== undefined;
   const rows = useCachedResource<Row[]>(
     // The app frame reads through its own lens (STU-AF4), so this unfiltered read would be a second one.
-    door && object && canList && !APP_FRAME ? sourceKey(door, list) : null,
+    door && object && canList && !hidden && !APP_FRAME ? sourceKey(door, list) : null,
     () => (door as NonNullable<typeof door>).read(list),
   );
   const [picked, setPicked] = useState("");
@@ -180,6 +183,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const ownerBar = controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
+      <AppAccessButton pkg={pkg} name={detail.data?.name ?? ""} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -234,7 +238,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         <SelectButton label="Object" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
-        {writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>}
+        {writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords({ ...controls, objects: detail.data.objects })}</span>}
       </>
     }>
       {draftLine}
@@ -242,7 +246,9 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       {INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}
       {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
-      {!canList ? (
+      {hidden ? (
+        <EmptyState icon="Lock" message={seesNothing(controls, detail.data.objects) ? readOnlyWords({ ...controls, objects: detail.data.objects }) : hiddenWords(controls, object.name)} />
+      ) : !canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (
       <StudioDataContext.Provider value={door}>

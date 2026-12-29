@@ -18,7 +18,7 @@ The shape is the one of ``routes/chat_transcribe.py``.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -97,13 +97,15 @@ async def read_json(request: Request, limit: int) -> Any:
         return None
 
 
-async def read_form(request: Request) -> UploadForm:
-    """The one file and the fields of a multipart body. Raises 413
-    ``too_large``, 400 ``bad_form`` and 422 ``no_file``."""
+async def read_form(request: Request, *, max_file: int = MAX_FILE_BYTES,
+                    over: Callable[[], HTTPException] = too_large) -> UploadForm:
+    """The one file and the fields of a multipart body. Raises *over* for a
+    file of more than *max_file* bytes, 400 ``bad_form`` and 422 ``no_file``.
+    *max_file* is :data:`MAX_FILE_BYTES` at most."""
     content_type = request.headers.get("content-type") or ""
     if not content_type.lower().startswith("multipart/form-data"):
         raise _bad_form()
-    raw = await read_capped(request, MAX_BODY_BYTES, too_large())
+    raw = await read_capped(request, max_file + FRAMING_BYTES, over())
 
     async def chunks() -> AsyncIterator[bytes]:
         for start in range(0, len(raw), _CHUNK):
@@ -125,8 +127,8 @@ async def read_form(request: Request) -> UploadForm:
                 fields.setdefault(name, []).append(value)
     finally:
         await form.close()
-    if len(data) > MAX_FILE_BYTES:
-        raise too_large()
+    if len(data) > max_file:
+        raise over()
     if not data:
         raise refuse(422, "no_file", "Choose the file of the group.")
     return UploadForm(data, fields)

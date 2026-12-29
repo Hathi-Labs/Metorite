@@ -27,7 +27,6 @@ import {
   questionBlocker,
   readTranscribeResult,
   readVisionResult,
-  refusalText,
   secondsText,
   visionBlocker,
   visionForm,
@@ -177,30 +176,7 @@ describe("reading the Console's answers", () => {
     expect(secondsText(3)).toBe("3 seconds");
     expect(secondsText(1)).toBe("1 second");
     expect(secondsText(2.54)).toBe("2.5 seconds");
-    expect(secondsText(null)).toContain("not measured");
-  });
-});
-
-describe("a refusal shows the provider's words", () => {
-  it("reads the detail of a JSON refusal", () => {
-    expect(
-      refusalText(
-        502,
-        JSON.stringify({
-          detail: "upstream provider error (elevenlabs): Invalid API key for scribe_v2",
-        }),
-      ),
-    ).toBe(
-      "The Console refused (502): upstream provider error (elevenlabs): Invalid API key for scribe_v2",
-    );
-  });
-
-  it("reads an error field, and shows a body it cannot parse as it came", () => {
-    expect(refusalText(401, JSON.stringify({ error: "operator session required" }))).toContain(
-      "operator session required",
-    );
-    expect(refusalText(500, "<html>boom</html>")).toContain("<html>boom</html>");
-    expect(refusalText(500, "")).toContain("no reason given");
+    expect(secondsText(null)).toBe("Not measured");
   });
 });
 

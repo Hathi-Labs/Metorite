@@ -227,7 +227,7 @@ _CAPTURE_BATCH = (
     "typed tools of §9 make a task."
 )
 _ORGANIZE = (
-    "The Clarify card of My Tasks decides in one transaction (WS-39 S6a). The "
+    "The Sort card of My Tasks decides in one transaction (WS-39 S6a). The "
     "chat holds each half as its own tool: set_my_overlay, move_task, assign, "
     "complete and add_subtasks."
 )
@@ -380,12 +380,6 @@ _FORGE_START = (
     "FORGE-3 (task 5956): a member orders a start of a coding agent at an own "
     "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
     "and the MCP tools start_job and stop_job. The route refuses an agent caller."
-)
-#: FORGE-10a (task 5963). The recover step of a restarted machine.
-_FORGE_RECOVER = (
-    "FORGE-10a (task 5963): a member lists the agent jobs that stopped when an own "
-    "machine restarted, and one press starts them again. Dark behind FORGE_ORGS. "
-    "FORGE-10b builds the screens and the chat twin. The route refuses an agent caller."
 )
 #: FORGE-W8 (task 6065). The seen mark of the board card.
 _RUN_SEEN = (
@@ -556,7 +550,19 @@ PROJECTS_DOOR = App(
               studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
-        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
+        # BRAIN-8c: no assignee (an `agent:` one starts a run) and no Check from a Studio app.
+        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True,
+              studio_write="create_task", studio_write_title="Add a project task",
+              studio_write_keys=("project_id", "title", "description", "importance",
+                                 "estimate_mins", "start_date", "due_at"),
+              studio_write_notes=(
+                  ("project_id", "A project. A space and a folder hold no tasks."),
+                  ("importance", "A whole number from 0 to 3. From 2 up, the task is Important."),
+                  ("estimate_mins", "Minutes, as a whole number from 0."),
+                  ("start_date", "A date as YYYY-MM-DD."),
+                  ("due_at", "A date as YYYY-MM-DD, or a date and a time WITH a zone, for "
+                             "example 2027-01-05T10:00:00+05:30 or the toISOString() of a Date. "
+                             "A time with no zone is refused."))),
         Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED,
               sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED,
@@ -702,6 +708,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/my/tasks/{task_id}", "my_task", "A", off_door=LATER),
         # WS-64 OP-11 — the Overview of My tasks: counts over the one "mine".
         Route("GET", "/projects/my/summary", "", "X", reason=_MY_SUMMARY),
+        # RSA-2e: the counts, the oldest capture and the old waiting tasks.
+        Route("GET", "/projects/my/health", "my_work", "A", off_door=LATER),
         # WS-39 S6g — My Tasks' purge: the hard delete that finalises a soft
         # delete, and only for a task in the caller's personal tree. A delete is
         # never a chat act, for the reason `DELETE /projects/tasks/{id}` gives.
@@ -1011,11 +1019,19 @@ PROJECTS_DOOR = App(
         # the chat tools.
         Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
         Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
-        # FORGE-10a (task 5963): the lost jobs of a machine after a restart.
-        Route("GET", "/projects/agent-seats/{connection_id}/lost-jobs", "", "X",
-              reason=_FORGE_RECOVER),
-        Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "", "X",
-              reason=_FORGE_RECOVER),
+        # FORGE-10 (task 5963): the agents of an own machine that stopped before
+        # they finished, and the press that starts them again. Dark behind
+        # FORGE_ORGS. The route refuses an agent caller.
+        Route("GET", "/projects/agent-seats/{connection_id}/lost-jobs", "stopped_agents", "A",
+              off_door=LATER),
+        Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "restart_agents", "B",
+              off_door=LATER),
+        # FORGE-4c (task 6139): the agents that a silent machine holds while a
+        # saved answer waits, and the press that starts one again. Dark behind
+        # FORGE_ORGS. The route refuses an agent caller.
+        Route("GET", "/projects/agent-seats/silent-jobs", "stopped_agents", "A", off_door=LATER),
+        Route("POST", "/projects/agent-runs/{run_id}/restart-silent", "restart_silent_agent", "B",
+              off_door=LATER),
         # FORGE-W8 (task 6065): a member marks the end of a run as seen.
         Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It

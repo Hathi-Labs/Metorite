@@ -150,7 +150,7 @@ The Foreman calls it once a minute, and when a job changes, at most once in 2 se
 | `instance` | 16 hex characters. The Foreman makes it new at each of its own starts |
 | `machine` | 32 hex characters, the hashed number of the machine (§6.1) |
 | `foreman_version` | At most 20 characters |
-| `agents` | At most 8 rows: the key of the CLI, its version, `signed_in` (yes, no or unknown) and `proof` |
+| `agents` | At most 8 rows: the key of the CLI, its version, `signed_in` (yes, no or unknown) and `proof`, and `needs_update` (§20.8), only when it has a value |
 | `folders` | At most 32 rows: a label that the person typed, and one project id. Never a path |
 | `jobs` | At most 64 rows: the start id, its state, its result word, the counts of sub-agents (running, done, failed) and the last commit hash |
 
@@ -174,7 +174,7 @@ Fence: `tests/unit/test_foreman_wire.py` (new) pins the two key sets. A test of 
 | `taken` | The Foreman of the seat has the order. The lease is 120 seconds | Metorite, at a sync | `running`, `refused`, `waiting` |
 | `running` | The agent process lives | The Foreman | `stopping`, `ended` |
 | `stopping` | A person asked for a stop | Metorite | `ended` |
-| `ended` | The process ended. `result` is `done`, `failed`, `stopped`, `limit`, `signed_out` or `lost` | The Foreman. Metorite writes `lost` at a move | None |
+| `ended` | The process ended. `result` is `done`, `failed`, `stopped`, `limit`, `signed_out` or `lost` | The Foreman. Metorite writes `lost` at the press of FORGE-4c, and FORGE-20 uses the same function | None |
 | `refused` | The own check of the Foreman said no. `reason` holds a closed word | The Foreman | None |
 | `cancelled` | Withdrawn before it ran, or 24 hours old | Metorite | None |
 
@@ -563,11 +563,13 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 **A machine dies.**
 
-1. Metorite hears nothing for 5 minutes. The jobs read "Machine silent". A person can set a longer time for a laptop, up to 24 hours.
+1. Metorite hears nothing for 3 minutes (§4.10). The jobs read "Machine silent". A person can set a longer time for a laptop, up to 24 hours.
 2. "Needs you" shows one line to the person: "aroh-dev-1 is silent. Move its 3 jobs?"
 3. The person presses Move or Wait. Metorite never moves a job by itself (D140.3).
 4. Move ends each old run as `abandoned` at once, without the wait for the lease of two hours. Then it opens the new run and its order.
 5. If the old machine returns, its agents get 409 on their next write. The Foreman stops them at its next sync.
+
+**One job with a saved answer (FORGE-4c).** The person answered, and the machine of the agent is silent. So no agent reads the answer. The person presses one button and picks a machine. Metorite ends the old job, and a new agent goes on with the saved answer there. Nothing moves with no press.
 
 **The copy of the work.** Every 10 minutes the Foreman pushes the changes of tracked files of each job to a side branch of that job. A file that git does not track is not in it, because it can hold a secret. So a move loses at most 10 minutes of tracked changes, and each new file that the agent did not add.
 
@@ -589,7 +591,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | UX-4 | **One line for the state.** The task shows one of the sentences of §11.3, with at most two buttons. A person never has to open the map or the machines to know the state | The same vitest, one case for each sentence |
 | UX-5 | **Plain words.** A screen says "agent" and "machine". It never says Forge, Foreman, lane, seat, run, job, runner or order. The install step of FORGE-8 is the one exception: it names "Metorite Foreman" | A vitest over the copy files (new, FORGE-9) |
 | UX-6 | **Invisible until wanted.** A member with no connected agent sees no change on any screen | The vitest of FORGE-9 |
-| UX-7 | **Setup asks one question, when it helps.** The question "Keep working when you close your editor?" comes the first time that an editor closes while its agent works. A "Not now" hides it. A token, a scope or a folder is never a question to a member: the install sets each one, and the settings page shows them | The vitest of FORGE-8 |
+| UX-7 | **Setup asks one question, when it helps.** The question "Keep working when you close your editor?" comes the first time that an editor closes while its agent works. A "Not now" hides it. A token, a scope or a folder is never a question to a member: the install sets each one, and the settings page shows them. The dialog of FORGE-8d may offer one optional project beside the name of the machine, because rule B4 needs a pinned token. **No slice builds the question about the editor yet** | The vitest of FORGE-8 |
 | UX-8 | **Nothing new on the Agents map.** The Forge adds no chip, filter or tab there. The Machines panel gets the names of the people on a machine, and nothing else | `AgentLenses.test.ts`, extended in FORGE-18 |
 
 **The gate of each demo.** Before a rung goes to a customer, a person who never saw it tries it. That person starts the first agent in two minutes, with no help. If not, the screen changes first. The demo task records the time.
@@ -648,11 +650,13 @@ The name of the machine shows in the line only when the person has two or more.
 | `order` | The place in the list: `now` first, then `when_open`, then `offline`. Inside each, the newest use first |
 
 - `now` is a box token with a call in the last 3 minutes. `offline` is each other box token. `when_open` is an editor sign-in.
-- `offer` is false for a sign-in that may not write to Projects, for a box that never called, for an editor sign-in with no use for 14 days, and for the older one of two rows with the same name.
+- `offer` is false for a sign-in that may not write to Projects and is no machine with a Foreman, for a box that never called, for an editor sign-in with no use for 14 days, and for the older one of two rows with the same name.
 - **A name opens nothing.** The route picks by `connection_id` only, because a machine name is the claim of an agent.
 - **A press starts only where its row says.** A press on an editor sign-in waits for that editor. The watcher of metorite-home leaves it alone, and it keeps its rule for an answered run.
 - **A session has the name of its task, worked out on the read.** The Agents map shows the label that the agent gave, else `#5990 Fix the invoice total` of the task of its newest run, cut to 40 characters at a word. The name is never stored, because the claim gate reads the label as a key. A start by a member stores no label. The one function is `agent_places.session_name`. No SQL key, gate, route or lane reads it. On the card of the task, the panel shows the client and the machine, because the title is already there. Fence: `test_claim_gate_r8.py` (a session that a member started).
 - **An editor sign-in that names no machine is not offered** when at least one other row is offered. Else the member would see rows that differ only by a date. When it is the only kind of row, they all stay.
+- **A machine that runs the Foreman is one row (FORGE-8c, task 6830).** While `FORGE_ORGS` holds the organization, the server offers the runner token of an own machine that reported a Foreman. `starts` is `now` only when the Foreman called in the last 3 minutes. A machine that only reports its health is never offered. The agent token of the same machine goes from the list, because only a start at the seat writes a start order. The hidden row names the row that stands for it in `place.same_as`. A claim moves a run to the agent token, so the chat follows this link to find the last machine of the member (§11.5 C5). The agent block of the task card follows it too, one link and no more, so it names the machine that the member picked (FORGE-8d-1).
+- **Two tokens are of one machine** when the member gave them one name, or when the agent token claimed a start order of the seat in the last 30 days. A machine can have more than one agent token. The server never pairs by `host_label`, because the machine sends it. A Foreman that is silent for 24 hours is gone. Its row then goes to an agent token that was used more than 24 hours after the last call of the Foreman. A newer seat of the same machine also takes the row. Fences: `test_agent_place.py`, `test_start_agent_tool.py`, `test_agent_connections_r8.py`, `test_forge_starts_r8.py`, `askAgent.test.ts`.
 
 ### 11.5 The chat (FORGE-W4)
 
@@ -664,6 +668,9 @@ The name of the machine shows in the line only when the person has two or more.
 | `start_agent` | B, one card | Starts one agent on one task. The task is found, or the same card makes it |
 | `agent_sessions` | A | The open sessions of the member, and those that ended in 24 hours: name, machine, state, link |
 | `stop_agent` | B, one card | Stops one session of the member |
+| `stopped_agents` | A | The agents that stopped before they finished, for each machine (FORGE-10b, §14.2) |
+| `restart_agents` | B, one card | Starts the stopped agents of one machine again (FORGE-10b, §14.2) |
+| `restart_silent_agent` | B, one card | Starts the agent of a silent machine again, with the saved answer (FORGE-4c-2, §14.2) |
 
 | # | Rule |
 |---|---|
@@ -705,7 +712,7 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 | State | What it shows |
 |---|---|
 | Ask | One line: "Ask an agent to do this task…" and Start. Under it, the machine, its `starts_text`, and Change. A click in the line opens a text box, and the chips "Do this task", "Plan it first" and "Review it". No text means "Work on this task" |
-| Starting | "Starting on metorite-home", with Cancel. After 90 seconds: "metorite-home did not start it", with Try again and Change |
+| Starting | "Starting on metorite-home", with Cancel. After 90 seconds: "metorite-home did not start it", with Try again and Change. A machine that is off gets 24 hours, with Cancel and Change (FORGE-4c-2, §14.2) |
 | Works | Who, how long, on which machine, the newest line, the steps of the plan, Stop, and a box to tell it something |
 | Asks | The question, its answers as buttons, and a box to type one |
 | Finished | The summary, then one tile for each result, then "Looks good, close the task" and "Ask for a change". Earlier sessions are one folded line |
@@ -931,14 +938,23 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-W8 (6065) | Ready on a board card: the seen mark, its route and `agent_ready` on the list rows (§11.6a). Slice 1 merged (PR #4520). Slice 2 draws the card and sends the mark on open: BUILT, dark, not merged | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `AGENT_READY_ORGS` | FORGE-W5 | none |
 | FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-4c (6139) | One press gets the job of a silent machine out: 4c-1 is the server, and 4c-2 is the card and the chat tool | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-6, FORGE-10 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-6 (5959) | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
 | FORGE-7 (5960, and 7c is task 6745) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
-| FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
+| FORGE-8 (5961) | Connect a machine, in the four slices below. They end in the demo of rung 2: the editor is closed, the owner presses "Ask an agent" on the phone, and an agent starts on the PC | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
+| FORGE-8a (6828) | The start at sign-in: `foreman service install`, `uninstall` and `status`. MERGED (#5156, `6d044f99`) | 2 | HIGH | AGENT-SAFE | none: a person runs it | FORGE-7 | none |
+| FORGE-8b (6829) | A served installer for each system, and the command that removes all. MERGED (#5192, `661c859def`) | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED`, on the workbench | FORGE-8a | none |
+| FORGE-8c (6830) | A machine that runs the Foreman is a place in "Ask an agent" (§11.4). MERGED (#5173, `e699d429`) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-4 | none |
+| FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected". FORGE-8d-1 is MERGED (#5214) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS`. It also needs `AGENT_BOX_TOKENS_ENABLED`, `AGENT_BOX_HEALTH_ORGS` and `FORGE_INSTALL_ENABLED` | FORGE-8b, FORGE-8c | none |
+| FORGE-8d-2 (6931) | The PATH and the Node of the service leave out a link that an agent or another person can replace. MERGED (#5238, `53ddcc52c5`) | 2 | HIGH | AGENT-SAFE | none: a person runs `foreman service install` | FORGE-8a | none |
+| FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together. BUILT in PR #5243 | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
+| FORGE-8e (6999) | A write from another machine of the member hides no machine of "Ask an agent" | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8c | none |
+| FORGE-8f (7000) | Setup with one paste. 8f-1 is the installer, and 8f-2 is the dialog | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED` for 8f-1, `FORGE_ORGS` for 8f-2 | FORGE-8b, FORGE-8d-1 | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
-| FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-9c | none |
+| FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, `FORGE_INSTALL_ENABLED` on the workbench (FORGE-8b), two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-8c (task 6830), FORGE-8d-1 to FORGE-8d-3 (tasks 6831, 6931, 6932), FORGE-9c. FORGE-4c, if the owner wants it before the flip. With FORGE-4c, `AGENT_ANSWER_CHANGE_ENABLED` must be on (§14.2) | none |
 | FORGE-D2 (5955) | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
 | STEER-1 (6526) | Report how to reach a live session, and start Foreman jobs with Remote Control (§11.9) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_STEER_ORGS` | FORGE-W2 | none |
 | STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
@@ -947,8 +963,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
 | CLI-2b (6663) | The daily check in the Foreman, off by default (§20.7) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
 | CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, on `main` (`ae7ae35309`) (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
-| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, merged as `8d499c2146`), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). FORGE-7b (`46d6e288e8`) starts the sync loop that the demo needs | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
-| CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
+| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, merged as `8d499c2146`), CLI-3c the Foreman (BUILT, off by default, merged as `add1b98acd`), CLI-3d the button and the chat (§20.6). FORGE-7b (`46d6e288e8`) starts the sync loop that the demo needs | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
+| CLI-4a (6655) | The server and the machine row take and show "needs an update" (§20.8) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-3a | none |
+| CLI-4b (6655) | The Foreman reads "too old" from a failed start and reports it (§20.8) | 2 | STANDARD | AGENT-SAFE | none | CLI-4a on production | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
 | FORGE-14 (5967) | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
@@ -1015,6 +1032,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **The panel.** The Machines panel draws "Account v…@…, 47% of the week, resets 18 Dec" for the live account with an initial. Without an initial, it draws nothing new.
 - **The initial, always.** The initial is person-only with no flag. `GET /agent-machines` sets `initial` to null in each account item of a row of another person. Each other key of the read stays as it was before this slice.
 - **The gate.** `AGENT_ACCOUNT_PRIVACY_ORGS` holds the rest of the rule. Its default is empty, it reloads with no restart, and `agent_oauth.account_privacy_allowed` is its one reader. On, `GET /agent-machines` also blanks more keys on each row of another person. It sets `accounts`, `accounts_at`, both names of `last_switch` and the name of each limit to null. The time, the test and the state of the switch and the rest of each limit stay, so an admin still sees the stop state. This applies to a holder of `data:org:read` too. The address of the caller comes from the session only, and an empty address matches no row.
+- **FORGE-W10c, "Private" (task 7011, 2026-12-28).** A row of another person gets `accounts_hidden: true` when the gate hid a list, and no key in each other case. The panel then says "Private". A machine that sent no list still says "Not reported". The key says that a list was there, and it holds no number, no plan and no name.
 - **The panel with no names.** A switch with no names shows its time, its state and its test, and no account line. A limit with no name shows its badge and no account.
 - **The readers.** `list_agent_machines` is the one place of the rule for a read. The Foreman map, the capacity advice, the idle card of the feed and the edge tool all call it.
 - **The bell.** The limit bell is the one place of the rule for a write. On, `box_health._bell` sends each recipient who is not the person of the machine a text with no account name: "The Claude subscription on VJ PC reached its limit." The machine, the kind, the reset time and the stop words stay. The person of the machine gets the text with the masked name. Off, each bell is the same as before. The rule changes only the text, so a flag flip sends no second bell.
@@ -1093,7 +1111,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **Open item for the owner (FORGE-4b): a suspended member.** The jobs of a suspended member never stop. The gateway refuses each sync with a plain 401, and no code revokes the connections of the member. FORGE-4b does not change it.
 - **Note from FORGE-3b.** A run that moves to `abandoned` keeps its order stored as `waiting`. Only the read derives `cancelled` (`agent_run_starts._STATE_SQL`). So the sync read of the open orders of a seat must read the state through `_STATE_SQL`, and never the stored column.
 - **The lock order (from FORGE-5).** The take locks the run first and the order second. The claim of FORGE-5 locks the run, then the order. So the two never deadlock.
-- **A dead Foreman (from FORGE-5).** No time limit ends a running or stopping order, because silence proves no death (§4.10). Metorite saves an answer on such a run, and the answer makes no order (FORGE-6a). FORGE-20 owns this gap: the "Needs you" line tells the person, and the person presses Release. Then a new start makes a new run and a new order. Only FORGE-20 lets Metorite write `lost`.
+- **A dead Foreman (from FORGE-5).** No time limit ends a running or stopping order, because silence proves no death (§4.10). Metorite saves an answer on such a run, and the answer makes no order (FORGE-6a). FORGE-4c closes this gap: the person presses one button, and a new run goes on with the saved answer. FORGE-20 adds the "Needs you" line.
 
 **FORGE-5 · The claim with a start order.**
 - **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
@@ -1191,10 +1209,122 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **The Windows and macOS branches never ran on a real Windows or macOS.** They run under a fake runner only. On Windows, `taskkill /T` cannot reach a child whose parent ended.
 
 **FORGE-8 · Connect a machine.**
+- **Four slices (2026-12-25).** FORGE-8a is the start at sign-in (task 6828). FORGE-8b is the one command (task 6829). FORGE-8c makes the machine a place (task 6830). FORGE-8d is the dialog (task 6831).
+- **FORGE-8c, status (2026-12-28).** Merged (#5173), behind `FORGE_ORGS`, with no migration. The flag is on for each organization since 2026-12-28, 06:01 UTC. A start on the offered row writes an order for that seat. No real Foreman ran it. FORGE-8d-1 gives the two tokens one name.
+- **FORGE-8e, the pair of tokens (task 6999, 2026-12-28).** The list pairs an agent token with a machine by the stamp of the claim (`client_via`). It does not read `connection_id`, because each agent write moves that column. So a write from another machine of the member hides no row. No migration and no flag. Fence: `test_forge_starts_r8.py`.
 - **Scope.** The dialog of `BoxConnect.tsx` gets "Run agents on this machine". It makes the two tokens of §4.2, with a project pin on the second one if the person picks a project. It shows one command for each system. The command installs the Foreman and starts it when the person signs in: a systemd user unit, a Windows scheduled task or a launchd agent. A second command removes all of it.
 - **Done when.** A member connects a Linux box and a Windows PC with one command each. The dialog says "Connected". No page, log or command line holds a token. A revoke in Integrations ends the sync.
+- **What a revoke means.** No order goes out to that machine. The Foreman stops its jobs after two refused calls in a row (§4.10). The service stays installed, and it starts no agent.
 - **Verify.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations`, and `uv run pytest tests/unit/test_box_connect_served.py tests/unit/test_box_token_secret_rules.py -q`
 - **Fence.** `BoxConnect.test.tsx`, `test_box_token_secret_rules.py`.
+- **FORGE-8a, done when.** Each criterion has a test in `foreman/test/service.test.mjs`, with a pretend system, home folder and command runner.
+  - **S1, one unit.** `foreman service install` writes one unit for the system. It runs the full path of node and `foreman.mjs watch`. Linux gets a systemd user unit, enabled and started. Windows gets a scheduled task at logon, and macOS gets a LaunchAgent.
+  - **S2, no token.** No unit, argument, environment value or log holds a token.
+  - **S3, the refusals.** The install refuses with one sentence, and it writes nothing. It refuses with no connection, with no runner token, for root or an administrator, and inside an agent CLI.
+  - **S4, the jobs live.** A stop or a restart of the service never ends a job. Linux has `KillMode=process`, and macOS has `AbandonProcessGroup`. On Windows the task ends at once and leaves a hidden launcher, so no task can end a job. The watcher there ends itself when its launcher file is gone.
+  - **S5, the Windows task.** It has `LeastPrivilege`, `InteractiveToken` and no time limit (`PT0S`). It runs on battery, and it shows no console window.
+  - **S6, the PATH.** The unit holds the folders of the PATH of the person that exist. The install refuses when `claude` or `git` is in none of them. A folder where an agent can put a program stays out, and the output names it. On Linux and macOS, a folder that another user can write stays out too. On Windows, Foreman does not check that. FORGE-8d-2 adds the links on the way to a folder.
+  - **S7, one watcher.** A second install changes nothing, and it starts no second watcher. After a crash, the watcher starts again 30 seconds later. The install refuses while a `foreman watch` of a terminal runs the sync.
+  - **S8, the uninstall.** It removes only what the install made. The tokens, the jobs, the copies of projects and the entries of `foreman app install` stay. It asks the service manager too, so it also removes a unit whose files are gone.
+  - **S9, the status.** `foreman service status` says if the service is installed, and if it runs.
+  - **S10, the logout.** On Linux, the output names `loginctl enable-linger`, which keeps the watcher after a logout.
+- **FORGE-8a, the screen.** The install saves the answer of `hasScreen()` as `screen` in `service.json` of the Foreman home, and not in the unit. CLD-2 reads it there.
+- **FORGE-8a, known limits.** No real Windows, macOS or systemd ran it. After `foreman update`, the watcher that runs keeps the old program until the service starts again.
+- **FORGE-8a, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`
+- **FORGE-8b, status (2026-12-27).** Merged (#5192, 661c859def), dark behind `FORGE_INSTALL_ENABLED`. It adds no server API and no migration.
+- **FORGE-8b, scope.** The app host serves three fixed files. `/foreman/install.sh` is for Linux and macOS, `/foreman/install.ps1` is for Windows, and `/foreman/bundle.json` is the program. No package registry holds the Foreman.
+  - Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
+  - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
+  - To remove all of it: `foreman uninstall`
+- **FORGE-8b, the flag.** `FORGE_INSTALL_ENABLED=true` on the workbench opens the three paths. It is off by default, and then each path answers 404. `next build` bakes the files, so `proxy.ts` reads the flag at each request. A flip needs a restart and no rebuild. It is one flag for the deployment, because a terminal has no session and so no organization. The dialog of FORGE-8d needs this flag and three more (D1 below).
+- **FORGE-8b, done when.** The tests are in `foreman/test/setup.test.mjs`, `test_foreman_install_served.py` and `foremanInstallFiles.test.ts`.
+  - **A1, the files.** The build makes them from `apps/connectors/foreman`. `proxy.ts` opens three exact paths, and no folder and no pattern.
+  - **A2, the download.** The installer checks the sha256 of the program and stops when it differs. An installer that arrives in part runs nothing.
+  - **A3, the tokens (amended by F1).** `foreman connect` and `foreman connect --runner` ask for them at hidden prompts. No token is in an argument, an environment value or an output, also under `bash -x`.
+  - **A4, Node.** Without Node 20 or newer, the installer stops with one sentence.
+  - **A5, the service (amended by F2 and F3).** It runs `foreman service install`. Then it names the one step that is left: `foreman allow` with the folder and its project.
+  - **A6, the removal.** `foreman uninstall` removes the service, the entries of `foreman app install`, both tokens and the program. The copies of projects, the settings and the records of jobs stay. It refuses while an agent works, in each Foreman home that it knows. It also refuses when the service uses another home, and it names that home. The output says only what it really removed. It takes no argument but `--json`.
+  - **A7, the brand.** A brand gets the files only when its MCP address is the one in the program. So the Aroh host answers 404. The name of the program for Aroh waits for the owner (Q1).
+  - **A8, the person.** The installer and the removal refuse root, an administrator and a coding agent.
+  - **A9, dark.** With the flag off, each path answers 404, also for a member and in another encoding of the path. Fence: `proxy.test.ts`.
+- **FORGE-8f-1, the installer (task 7000, 2026-12-28).** It amends A3, A5 and A8 of FORGE-8b. It adds no server API and no migration.
+  - **F1, one paste.** `foreman connect --code` asks one time at a hidden prompt. The code is `<agent token>.<runner token>.<project id>`. It proves and seals both tokens before it changes one. The old sign-in goes first and the new one is the last write, so a stop leaves a machine that is not signed in. A refused code asks for a new code, and never for `foreman connect`. The two tokens of the dialog of FORGE-8d-1 still work at the same prompt.
+  - **F2, the folder.** The installer asks for the folder, and if agents may run commands there. No answer means no. `foreman allow` checks and saves the choice, and the short name is the name of the folder. A code at this visible question goes into no argument. With no folder, the installer names the one step that is left. The questions come before `foreman service install`, so a service that fails does not lose the project. The PATH of the service then leaves the folder out too (FORGE-8d-2). Ctrl+C at a question stops the installation before the service.
+  - **F3, the logout.** On Linux, the installer offers `loginctl enable-linger` for this person alone. When the system refuses, it prints the command for an administrator.
+  - **F4, root.** The installer still refuses root. On a Linux with `useradd` and `loginctl`, it prints the exact steps that make an ordinary user. A `sudo` from another user gets no steps.
+  - **F5, the old commands.** `foreman connect` and `foreman connect --runner` stay as they were.
+- **FORGE-8f-1, known limits.** No real server with root only ran the steps of F4, and no real Windows ran the questions. Task 5964 holds that walk.
+- **FORGE-8f-1, fences.** `connect.test.mjs`, `setup.test.mjs` and `test_foreman_install_served.py`.
+- **FORGE-8f-2, the dialog (task 7000, 2026-12-28).** It amends D3, D4, D9, D10, D11, D12 and D13 of FORGE-8d-1. It adds no route, no flag and no migration.
+  - **G1, one code.** The dialog shows one code with one Copy. The code is the one of F1. A close asks first until the member copied it.
+  - **G2, three steps.** Run the command, paste the code, give a folder. The tabs are Windows, Mac, Linux and Server. The Server tab holds the Linux command. It says that the command shows root how to make a user (F4).
+  - **G3, a project.** The form needs one project, because an agent starts only in a folder of the project of its task.
+  - **G4, "Ready".** The runner row must read as connected (D11), and its place must name the project. A coding agent there must be signed in, by the rule that gives a start order its agent (`pick_agent`). Before that, the dialog names the one step that is left. The folder comes first, with its command, then the sign-in. A machine that a person revoked meanwhile ends the check. After the ten minutes it still says so, and never that the machine did not connect. A hidden tab gets one last read before the check ends.
+  - **G5, the key.** `place.projects` holds the ids of the projects with a folder on an own machine with a Foreman. `[]` says that no folder is there yet. It holds no folder name and no path. Each other row has no such key. `place.agent_left` says why no agent can start on such a machine: `signed_out` or `agent_missing`. It is absent when one can.
+  - **G6, the rights.** The person gives the folder and the command right on the machine. The dialog has no field for them.
+- **FORGE-8f-2, known limits.** With `foreman watch --off`, the machine reports no folder, so the dialog names the folder step. The installer says on the machine that watching is off. A gateway from before this slice names no folders, so the dialog waits and never says "Ready".
+- **FORGE-8f-2, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `boxSeen.test.ts`, `test_agent_place.py` and `test_agent_connections_r8.py`.
+- **FORGE-8b, Node.** Homebrew and nvm put the version in the path of Node. So the command `foreman` looks for Node on the PATH when the saved one is gone. With no Node, it names the install command. The service uses the name on the PATH that leads to this Node, so an upgrade by Homebrew does not break it.
+- **FORGE-8b, the place.** The program is in `~/.local/share/metorite-foreman/app`, or in `%LOCALAPPDATA%\MetoriteForeman\app` on Windows. No agent may work there. The same command installs a newer version, and it can keep the sign-in.
+- **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
+- **FORGE-8b, known limits.** No real Windows and no real macOS ran it. With nvm, the folder on the PATH has the version too. So after nvm deletes that Node, the service does not start. Run `foreman service install` again then. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
+- **FORGE-8b, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`, `uv run pytest tests/unit/test_foreman_install_served.py -q`, and `cd workbench/control_plane && npx vitest run src/lib/foremanInstallFiles.test.ts src/proxy.test.ts`
+- **FORGE-8d-1, status (2026-12-27).** Merged (#5214, `28813c803a`), dark behind `FORGE_ORGS`. It adds no migration, no route and no flag, and it changes no server code.
+- **FORGE-8d-1, the interaction.** A member presses "Run agents on this machine", gives the machine a name and gets five steps with two tokens. When the program calls in, the dialog says "Connected".
+- **FORGE-8d-1, done when.** The rules are in `lib/runAgents.ts`, and the dialog is `RunAgentsHere.tsx`, both under `src/app/integrations`.
+  - **D1, dark.** The entry draws only when four answers are yes: `quick_start` of the list, box tokens, the machine reporter and `HEAD /foreman/install.sh`. One that is off or unknown gives no entry. The rest of the page stays as it was.
+  - **D2, mountable.** The dialog content takes props only. It reads no `FORGE_PLACES_ORGS` and no page. So CLD-2 can mount it, and the host decides when.
+  - **D3, one question (amended by G3).** It asks a name, with a start value, and one optional project. It never asks a scope, a kind of token, an end date or personal tasks. The form says "agent" and "machine" only (UX-5).
+  - **D4, the agent token (amended by G3).** Its scopes are `projects:read projects:write`, with no personal tasks. The project of the member is its one pin, and with no project it has no pin (rule B4). A pin reaches the projects in that project too, and the form says so. While the tokens are made, the choice is closed, and the steps show the project of the press.
+  - **D5, the runner token.** Its one scope is `box:runner`, with no pin and no personal tasks.
+  - **D6, one name.** Both tokens get the same trimmed name. The dialog refuses the name of a live box token of the member, before it makes one. It compares as the server pairs (§11.4): no hidden character, one space, 60 characters, any case. A name has 60 characters at most. The two sides share the cases of `machineNames.json`.
+  - **D7, both or none.** No token shows before both exist. When one fails, the dialog revokes the other. After a lost reply, it reads the list again. It revokes only one new row with this name, these scopes and no use, made near the press by the time of the server. Two such rows, or an unknown time, can hide a good token of another window. Then it revokes none, and it names the row. It does so too when a revoke fails. "Try again" clears the old row first.
+  - **D8, the commands.** One command for each system, from the app host of the brand. No command holds a token, the name of the machine or the name of a project.
+  - **D9, the order (amended by G1).** The box token comes first and the runner token second, as the installer asks. Each has its label, Copy and the warnings. The steps name Node 20, Claude Code and git.
+  - **D10, the last step (amended by G2 and G4).** It is `foreman allow` with the project id, when the member chose one. Else the step says where the id is. The dialog also shows `foreman uninstall`.
+  - **D11, "Connected" (amended by G4).** It needs `offer` true and `starts` `now` on the runner token. A new `last_used_at` is no proof. The dialog says that agents start only after the last step.
+  - **D12, one poll (amended by G4).** `lib/boxSeen.ts` stays the one poll. A caller may give its own sign. "Connect a box" and Rotate keep the old one.
+  - **D13, the tokens (amended by G1).** They live in the state of the open dialog only. A close asks first until the member copied both.
+  - **D14, one machine, one name.** The card of a run on a hidden agent token names its machine (§11.4). A change of access answers the same `place` as the list. An editor sign-in is never a token of a machine.
+- **FORGE-8d-1, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `BoxConnect.test.tsx`, `boxSeen.test.ts`, `agentBlock.test.ts`, `test_agent_place.py` and `test_agent_change_access.py`.
+- **FORGE-8d-1, known limits.** No real Foreman ran behind the dialog. A browser tab that closes while the tokens are made cannot undo them. The two tokens stop after 90 days, and FORGE-8d-3 rotates them together. The seat of a stopped agent on the card still matches by the id of the connection only.
+- **FORGE-8d-1, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
+- **FORGE-8d-2, status (2026-12-27).** Merged (#5238, `53ddcc52c5`). It has no flag, no migration and no route. The code is in `service.mjs`.
+- **FORGE-8d-2, the problem.** S6 looked only at the place where a folder of the PATH leads. An agent with command rights could replace a link on the way. Then the next start of the service ran the `node`, `claude` or `git` of the agent.
+- **FORGE-8d-2, done when.** Each criterion has a test in `foreman/test/service.test.mjs`, with temporary folders and a pretend command runner.
+  - **P1, the place of the link.** A folder of the PATH stays out when a name on its path is in an allowed folder, a copy or the Foreman home. The output names it. This is so also when its real path is outside, when a parent folder is the link, and when one link leads to another.
+  - **P2, another person.** On Linux and macOS, a folder on the path of a link that another user can write keeps the entry out too. A link has the mode 777 on Linux, so Foreman reads its owner and its parent folder, and not its mode. In a folder such as `/tmp`, a link of this person stays in.
+  - **P3, the safe links.** `/usr/local/bin`, a merged `/usr` (`/bin` to `usr/bin`) and the links of Homebrew stay in.
+  - **P4, Windows.** It gets P1 only.
+  - **P5, the Node.** The Node of the unit passes the same check, and so does the `node` that Foreman takes from the PATH. With no safe Node, the install refuses with one sentence, and it writes nothing.
+  - **P6, the programs.** Foreman checks `claude`, `git` and `node` in each folder of the PATH in the same way. When one fails, the folder stays out, and the output names it. A link to a file that an agent can make later fails too. On Windows, Foreman checks each name with an end of `PATHEXT`. The folders of Homebrew, volta, fnm, nvm, snap and npm stay in.
+- **FORGE-8d-2, known limits.** "Can write" means the owner, or write access for all users. A folder with write access for a group stays in, because Homebrew uses one. Foreman does not read access lists. It checks no program but `claude`, `git` and `node`, and it does not read what a `.cmd` file of Windows starts. A folder stays out when one of the three belongs to a third user. A service that is there already keeps its PATH until the next `foreman service install`. No real Windows and no real macOS ran it.
+- **FORGE-8d-2, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`
+- **FORGE-8d-3, status (2026-12-27).** Built in PR #5243. It adds no migration, no route and no flag, and it changes no server code. It is dark behind `FORGE_ORGS`, as `quick_start` of the list says it.
+- **FORGE-8d-3, the interaction.** A member sees one row for one machine under "My connected agents". One press rotates both tokens, and a dialog shows the two new tokens with their two commands. One press and one confirm revoke both.
+- **FORGE-8d-3, done when.** The rules are in `lib/machinePair.ts`, and the row parts and the dialog are in `MachinePair.tsx`, both under `src/app/integrations`.
+  - **P1, the pair.** `machinePairs` pairs two rows of the member's own list, and only with `quick_start` on. Both are box tokens. One has the scope `box:runner` alone. The other has `projects:read` and `projects:write`, and not `box:runner`. Rule A or rule B must hold too. Any doubt gives no pair.
+    - **Rule A.** `place.same_as` of one row names the other, in either direction. Exactly one row of the full list names that target. The server gives this link for an order claim, and also for two equal names (§11.4). So with one name on both rows, the link is not enough. The two rows must also be of one press, as in rule B. Else a plain box of another server with that name would pair. With two names, the link is an order claim.
+    - **Rule B, a new pair that never called.** Neither row has `same_as`, and no row names one of them. The two names pair as on the server (D6), and the runner token has no use. The rows are of one press. That means that no third box token of the member has the name. It also means that the two rows were made within 2 minutes, and that both times have a zone.
+    - A name proves only the choice of the member. An editor sign-in names itself, so it never pairs.
+  - **P2, one row.** The row has the name of the machine from `place.name` of the runner token, else the name that the member gave. It shows the chips of the box token, the earlier end date, and the new-address mark of either token.
+  - **P3, no change of access.** The row of a machine and its two tokens show no "Change access". The gateway refuses the id of each box token with 404, so the button would always fail. Each other row stays as it was.
+  - **P4, the two tokens.** "Show the two tokens" is closed at first. It shows "Box token" and "Runner token", each with its own Revoke.
+  - **P5, look again.** Before each rotate or revoke of a pair, the page reads the list and finds the pair again. When the read fails or the ids differ, it sends nothing and says so.
+  - **P6, the revoke.** One confirm names the machine. It says that both tokens stop and that no agent starts there. The runner token goes first. A token that is gone already counts as done.
+  - **P7, half a revoke.** When the runner token fails, the box token is not sent. When the box token fails, the dialog says that the machine stopped and that one token still works. The next press reads the list and sends only the token that is left. The page never says "revoked" while a token can live.
+  - **P8, the rotate.** Rotate and "Rotate now" send the same days and the same `now` for both tokens, the box token first. "Rotate now" asks one time for both. A lock holds both ids, so a double press or a rotate of one of them sends nothing.
+  - **P9, half a rotate.** When the server refuses the box token, the runner token is not sent and nothing changed. When the runner token fails after that, the dialog shows the new box token and says what is known of the runner token. "Try again" sends the runner token only. No token that arrived is lost to an error.
+  - **P10, a lost answer.** `rotateBoxTokenOutcome` says when an answer is lost. No code sends the rotation again by itself. The words say that a new Rotate stops the token on the machine at once, until the member gives the new one. The reason is in `rotate_box_token`: it first revokes each token except the newest live one. The page remembers a lost answer for each token until a rotation of it succeeds. The dialog then says that the token on the machine may have stopped already, and it does not say 24 hours. A reload of the page forgets it.
+  - **P11, the dialog.** It shows two token fields and two commands, `foreman connect` and then `foreman connect --runner`. It never shows `/connect-box.sh` or `--replace`. No command holds a token or a name. Rotate says that the old tokens work for 24 hours at most, and "Rotate now" says that they stopped. The tip of Rotate and its dialog also speak of a machine that does not have the tokens of the last Rotate. They say that its tokens stop at once.
+  - **P12, one poll.** `lib/boxSeen.ts` looks at the stamp of the runner token. `machineSeen` proves nothing after a rotation. A plain Rotate says only that the machine called. After "Rotate now" the dialog may say that the new runner token works. It claims nothing about the box token.
+  - **P13, a runner token alone.** A runner token of a machine with a Foreman and no pair rotates with `foreman connect --runner`. Each other single row stays as it was.
+  - **P14, the tokens.** They live in the state of the open dialog only. A close asks first until each token that shows is copied. No URL, storage, log, toast or cached list holds one.
+- **FORGE-8d-3, the list of an administrator** keeps two rows, because it has no `same_as`. With `quick_start` on, the confirm of a revoke says when another token of that member with this name stays live.
+- **FORGE-8d-3, dark.** With `FORGE_ORGS` off, the page has the same rows, words and requests as before.
+- **FORGE-8d-3, fences.** `machinePair.test.ts`, `MachinePair.test.tsx`, `BoxConnect.test.tsx` and `box.test.ts`.
+- **FORGE-8d-3, known limits.** A member cannot change the access of a machine. Revoke it and set it up again with another project. A plain box row still shows "Change access", and the save fails with 404. That old fault gets its own task. Rule B can pair a plain box and a health reporter that got one name within 2 minutes, until the reporter calls. The rows hold no field that tells them from a new machine. The health reporter can hold the same runner token in its own env file, `machine-health.env`. A rotation does not change that file, so its reports stop when the old token stops. Give the reporter the new token by hand. Two rotations are two requests, so a page that closes between them leaves one token old. No real Foreman ran behind the dialog.
+- **FORGE-8d-3, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
 
 **FORGE-9 · "Ask an agent" starts the agent.**
 - **Scope.** §11, the task panel. The MCP tools `start_job` and `stop_job`, and the chat twin. The panel and the chat start through the one door, `POST /projects/tasks/{id}/agent-runs` (FORGE-3b).
@@ -1206,9 +1336,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **Closed item: the open run.** A text on an open run answers its question. So the short dialog shows only when a read finds no open run of the member, and it reads again at the press. A run that opens between that read and the `POST` gets the 409 of FORGE-9c, because the dialog sends `new_run: true`. Fence: `quickAsk.test.ts`.
 
 **FORGE-10 · Recover.**
-- **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 jobs stopped when aroh-dev-1 restarted. Start them again?" One press writes one order for each, with the reason `restarted`.
+- **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 agents stopped before they finished" and "Start them again". The words name no cause, because a crash gives the same report as a restart. One press writes one order for each, with the reason `restarted`.
 - **Two slices.** FORGE-10a is the server: one read route and one press route. FORGE-10b is the screens, and it adds the chat twin with them.
-- **FORGE-10a, the routes.** `GET` and `POST /projects/agent-seats/{connection_id}/lost-jobs`, for one own seat. The GET lists the jobs that a press starts again. The POST has no body. It answers with the new orders in `starts`, and `left` is the count of the jobs that still wait for a press. One read or press takes at most 64 jobs (`RECOVER_MAX`), the most that one report holds.
+- **FORGE-10a, the routes.** `GET` and `POST /projects/agent-seats/{connection_id}/lost-jobs`, for one own seat. The GET lists the jobs that a press starts again. FORGE-10b gave the POST a body, `run_ids` (C9). It answers with the new orders in `starts`, and `left` is the count of the jobs that still wait for a press. One read or press takes at most 64 jobs (`RECOVER_MAX`), the most that one report holds.
 - **FORGE-10a, one maker.** `agent_run_starts.start_answer_run` makes the new run, as for an answer (§4.9). The new run has the same server prompt: the marker and the id of the old run. The new agent reads the old run, and finds the wish there. When the old run is itself a restart, its prompt names the run before it.
 - **FORGE-10a, done when.** Each criterion has an R8 test in `test_forge_recover_r8.py`.
   - **C1, one press.** Three `lost` orders and one press make three new `created` runs and three `waiting` orders. Each order has the seat, the CLI and the kind of the old one. The old runs read `abandoned`. A sync takes the three orders.
@@ -1219,11 +1349,86 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **C6, the locks.** The press locks the run first, and then it tests C3 and C4 again. Each run has its own savepoint, so one conflict keeps the others. The press takes the runs in the order of their ids.
   - **C7, the record.** The order has the reason `restarted` at its insert. The take clears the reason, and a later wait reason replaces it. So one fixed system line on the old run keeps the record.
   - **C8, dark.** With `FORGE_ORGS` off, both routes answer 404.
+  - **C9, what the person saw (FORGE-10b).** The press sends `run_ids`, 1 to 64 ids. It starts only those, and only when the GET would list them. A press with no ids gets 422. A run id opens nothing: an id of another machine, of a live job or of no run gets no order. An agent that stopped after the person looked stays, and `left` counts it.
+  - **C10, the age (FORGE-10b).** The limit is 7 days (`RECOVER_MAX_AGE_DAYS`). It counts from the last sign of life: the last act of an agent on the run, or the order when that is newer. It does not count from `ended_at`, because a machine that was off for a month reports an old job as new. Seven days hold a long weekend. After that, the person starts the task anew from its card.
+- **FORGE-10b, the interaction.** A member opens the Machines panel and sees, on the row of an own machine, how many agents stopped and on which tasks. The member presses "Start them again" and sees how many start.
+- **FORGE-10b, the screens.** `StoppedAgents.tsx` draws the notice in two places, with the rules of `lib/stoppedAgents.ts`. The row of an own machine shows all of its stopped agents. The agent block of a task shows its own agent only, and reads nothing with the flag off.
+  - An empty list, a 404 and a 403 draw nothing. A failed read draws one line with "Try again" on the machine row.
+  - The machine row names each agent that the press sends, and "Show all" opens a long list.
+  - The block of a task whose agent stopped says "Claude Code stopped before it finished". It shows no running time, no Stop and no reply box, because no agent is there to read them.
+  - The notice reads again after a press, and once a minute while the tab shows. So the agents of `left` show with a new button, and a machine that comes back opens it. The read stops on a 404 or a 403.
+  - A machine that is off shows the agents, and its button is disabled.
+- **FORGE-10c, three repairs (task 6898).** They change the screens only, behind `FORGE_ORGS`.
+  - The pill in the task header reads the fact of the run block. It says "Claude Code stopped", and never "working", for an agent that stopped. The pills on the board, the list and the calendar keep the state of the server, because those pages do not read the stopped agents.
+  - The refresh of each minute clears the error of a press. A press that worked with a lost answer no longer keeps "Could not start the agents".
+  - A person can resume a session by hand. When its agent acts again, the block reads the list again at once. Stop and the reply box come back within about 5 seconds of that act, the interval of the run read. Before its first act in Metorite, the session still reads as stopped.
+- **FORGE-10d, a claimed run (task 6939).** The agent block found the machine by the id of the seat. A claim moves that id to the agent token (§4.6), so the block missed each agent that had claimed its task. Now `placeOfConnection` also reads the hidden token of a machine (`place.same_as`, §11.4). A token that two live machines share names no machine, so its block still says nothing. Fence: `agentRunPanelStates.test.ts`, which runs the real block.
+- **FORGE-10b, the chat (D-OP-9).** `stopped_agents` (class A) reads, and `restart_agents` (class B) presses after one card. Both are in the pack `projects-agents`, behind `AGENT_CHAT_START_ORGS`, with the six rules of §11.5.
+  - The card names each task in full, at most 20. The call sends the runs of the card and no other one.
+  - Two machines with stopped agents give a question. A named machine with none gets the names of the machines that have some. A machine that is off starts nothing.
+  - After the press, the tool reads the flag and the machine again. No late press stands (`egress.PRESS_ONLY_TOOLS`).
 - **FORGE-10a, a known limit.** `lost` proves that the supervisor of the job is gone. It does not prove that a headless child is gone. Such a child can work on beside the new agent for a time. Its next write in Metorite gets 409, because the old run is `abandoned` (§4.5). Its files are not protected.
 - **FORGE-10a, a second known limit.** `ended_at` is the time of the report, not the time of the crash. A person can resume the session by hand before the Foreman reports. When that session does nothing in Metorite after the report, the job still counts as lost. A press then starts a second agent beside it. The next write of the first one gets 409.
-- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
-- **Fence.** `test_forge_recover_r8.py` (new).
-- **Status (2026-12-24).** FORGE-10a is built on branch `forge-recover`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-10b is open.
+- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_start_agent_tool.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
+- **Fence.** `test_forge_recover_r8.py`, `test_start_agent_tool.py`, `stoppedAgents.test.ts`, `stoppedAgentsReread.test.ts`.
+- **Status (2026-12-26).** FORGE-10a is merged as `91f965a99a` (pull request 5030), and FORGE-10b as `770cf0fc0b` (pull request 5048). FORGE-10c (task 6898) is merged as `3de7c58cc7` (pull request 5166). FORGE-10d (task 6939) is built on branch `forge-4c2`, and not merged. All four are behind `FORGE_ORGS`, with no migration and no change of the Foreman. The flag `FORGE_ORGS` is on for each organization since 2026-12-28, 06:01 UTC. So each merged part is live after its release. No real machine ran them.
+
+**FORGE-4c · One press gets the job of a silent machine out (task 6139).**
+- **Decision (owner, 2026-12-27, answer `ef31d56b-2df4-4546-bb66-05675c345136`).** "Yes, add the press now as FORGE-4c". One press may declare the job of a silent machine dead and start it again with the saved answer. The person can pick another machine. This one press moves from FORGE-20 to FORGE-4c.
+- **Scope.** A run with a saved answer that no agent read, on a silent machine. It adds no migration, no flag and no change of the Foreman or of the wire.
+- **Not in scope, and still in FORGE-20.** A silent machine with no saved answer, the "Needs you" line, the move of many jobs, "Empty this machine", and the dead fix order of a closed run. A `waiting` order needs no press, because Release works. `moved_from` stays empty.
+- **Two slices.** FORGE-4c-1 is the server: K1 to K11. FORGE-4c-2 is the task card and the chat tool: K12.
+- **FORGE-4c-1, the routes.** `GET /projects/agent-seats/silent-jobs` lists the silent jobs of the caller over all seats, at most 64. A row holds the run, the task, the old seat, the CLI, the last call of the machine and the time of the answer. It holds no text of the answer. `POST /projects/agent-runs/{run_id}/restart-silent` takes `connection_id`, the seat of the new job, and it answers with the new order.
+- **FORGE-4c-1, when a job is silent.** One rule serves the read and the press, and the press tests it again under the locks:
+  1. The newest order of the run is stored `running`, or it is `taken` and its lease ended.
+  2. The last sync of the Foreman of that seat is older than 3 minutes. A health report does not count, because another program can send it. A revoked or expired seat still counts.
+  3. The run is `created` or `in_progress`. Its member is the member of the order.
+  4. The live answer is of the member of the run, and it is at least 3 minutes old. No agent read it or acted after it. This is the test of FORGE-6b.
+  5. The task is not closed, its project is not archived, and the person still sees the task.
+- **FORGE-4c-1, the target.** It is a live own seat with a Foreman. Another seat than the old one must not be silent, and it must report a folder of the project (409 `no_folder`). On the old seat, the order waits for the machine. The new order keeps the CLI when the target reports it and it is not signed out. Else the target picks one.
+- **FORGE-4c-1, the writes.** The press locks the run and then its newest order. It writes `ended` and `lost` on that order, and `start_answer_run` makes the new run in the same transaction. When no new run starts, the press answers 409 and stores nothing. One fixed system line on the old run says that a person declared the agent gone. So a reader can tell this `lost` from a report of a Foreman.
+- **FORGE-4c, known limit: a read with no mark.** A read stamps the answer only while `AGENT_ANSWER_CHANGE_ENABLED` is on. With the flag off, a live agent whose Foreman stopped can read the answer and post nothing. The press then abandons its run. So the flag must be on before FORGE-11. It is on in production (checked on 2026-12-28), so this condition is met.
+- **FORGE-4c, known limit: a second silence.** The new run holds no saved answer of its own. When its machine also goes silent, this press does not offer the job. Release and a new start stay the way out, and the answer stays on the old run. The card and the chat say this before the press.
+- **FORGE-4c-2, the interaction.** A member opens a task whose agent is on a silent machine. The member keeps the machine that shows, or picks another one, and presses "Start again". The same block then shows the new agent, which starts on that machine. On the silent machine, the block says that the agent waits, for 24 hours at most.
+- **FORGE-4c-2, the card.** `SilentAgent.tsx` draws it in the agent block of the task, with the rules and the words of `lib/stoppedAgents.ts`. The read and the press are the ones of FORGE-10b (`useAgentNotice`).
+  - The head reads "VJ PC is silent since 14:05. Your answer is saved, but no agent read it." The name comes from the place whose id is `seat_connection_id`. A revoked machine has no place, so it reads "The machine".
+  - One press, with the machine above it, and no second dialog. The first choice is a machine that starts now, in the order below. The list also holds the silent machine, where the new agent waits. It holds no editor and no other machine that is off.
+  - **A machine that is not ready.** `placeStepLeft` of `runAgents.ts` is the one rule, on `place.projects` and `place.agent_left` (FORGE-8f). The chat tool cannot import it, so `_step_left` holds the same rule, and a test holds its words equal. The card names the step that is left. An absent key means "not known".
+  - **The text of the machine row.** Only a ready machine reads "Starts right away". When a step is left, the row of the chosen machine holds the name only, and the line below names the step. Its row in the list reads "Not ready". A machine that is not known reads "Might not be able to start an agent". The chat card uses the same words (`_silent_starts`).
+  - **Start again with no folder.** The server refuses that press, so the button is off. The line above it says what to do first. Below it is the command of `allowCommand` with its copy button, as the installer dialog shows it (`Command` of `RunAgentsHere.tsx`). A note asks for the own folder and a short name. With a second machine in the list, the note also says that the person can pick another one. No other state shows the command. The card reads the machines again each minute, so the button then turns on.
+  - **Start again with a step of the CLI.** With a CLI that is missing or signed out, the button stays on, because the server takes the press. The order then waits, and `_TAKEABLE_SQL` stops it after `ORDER_TTL_HOURS`. So the card and the chat say that the agent does not start after 24 hours.
+  - **The pill and the names.** The run panel reports the silent machine to the task panel (`useRunReport`), as it does for a stopped agent. The pill in the header then reads "Machine is silent". A row of the board or of a list does not hold this fact, so its pill keeps the state of the run. A screen reader reads "Change machine" for the first "Change". The second button reads "Change answer". After a pick, the focus goes back to the button that opened the list. The Ask line has the same list, so it does the same.
+  - **The order of the first choice.** The card (`targetRank`) and the chat (`_rank`) use one order. First is a ready machine. Next is one whose CLI is missing or signed out, because the server takes the press and the agent waits. Next is one with no folder, because the server refuses until a person chooses one. The silent machine is fourth, because the server takes that press and the agent waits. The chat skips it. Last is one that names no folders at all. The server refuses it when no Foreman called from it. Beside a ready machine, the card does not offer it, and the chat starts nothing on it.
+  - **The 24 hours.** An order that waits 24 hours reads `cancelled` (`ORDER_TTL_HOURS`), and no machine takes it. The card says so before the press. After the press, the Starting state waits for a machine that is off, with no error at 90 seconds. After 24 hours it says that the machine did not start it, and it offers Try again.
+  - **Try again and Change.** The first prompt of the new run is text of the server, so the card never offers it. `wordsToSend` reads back to the old run. It puts the saved answer, the question and the first instruction of the person in the box, in that order. So a long text never loses the answer. When that read fails, the card ends nothing.
+  - **Cancel, Try again and Change release the run.** A Stop on a `created` run gives `stopping`, and only an act of an agent ends that. No agent is there. A release ends the run at once, and its order reads `cancelled`. The card reads the run first, and it releases nothing when an agent took it. When a Foreman took the order but no agent claimed the run, the next sync stops that job (`STOP_RUN_STATUSES`).
+  - The card reads the machines again when the silent row first shows. So a machine that went silent does not read "Starts right away".
+  - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
+  - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
+  - The block reads the list for an own run at work, when the member has a machine. It reads again each minute, and after a press.
+- **FORGE-4c-2, the chat (D-OP-9).** `stopped_agents` also lists the silent jobs, with the run id of each one. `restart_silent_agent` (class B) starts one of them after one card. `restart_agents` stays as it was. The new tool has the six rules of §11.5, and no late press stands for it (`egress.PRESS_ONLY_TOOLS`).
+  - With no folder on the machine, the tool shows no card and sends nothing, because the server refuses that press. It gives the step and the command of `allowCommand`. Its list of machines uses the words of the machine row.
+  - It starts only on a machine that starts now. The member picks the silent machine on the task, and the tool names the 24 hours.
+  - With no machine from the member, it takes the first one in the order of the card. The card names the step that is left on the machine that it shows.
+  - After the press, it reads the flag, the job and the machine again. A new answer, another task or another machine starts nothing.
+- **FORGE-4c, done when.** Each of K1 to K11 has a test in `test_forge_silent_r8.py`. The K10 tests read the source, so they are in `test_forge_silent_writer.py`.
+  - **K1, one press.** The old order reads `ended`, `lost`, and the old run reads `abandoned`. One `created` run and one `waiting` order exist on the target, and a sync of the target takes the order. The prompt of the new run names the old run, and it holds no text of the answer.
+  - **K2, no press.** Silence, the read and an answer change no order and no run, at any age. C3 of FORGE-10a stays true.
+  - **K3, the refusals.** Each gives 409 and no write. The Foreman called less than 3 minutes ago. The answer is read, withdrawn or less than 3 minutes old, or an agent acted after it. The order is `waiting`, `stopping`, or `taken` under its lease. The run is `awaiting`, `stopping` or closed. The task is closed. A new health report does not hide a silent Foreman, so that press works.
+  - **K4, who.** Only the member of the run and of the order presses. A signed agent gets 403 `member_only`. An admin, an assignee and another member get 403 `not_your_run`. A run of another organization is 404.
+  - **K5, a bad target.** A seat of another person, a revoked seat, a machine with no Foreman, another silent machine and a missing folder are refused. The old order stays `running`.
+  - **K6, a dead old seat.** A person can leave a revoked old seat for another seat.
+  - **K7, the locks.** Two presses at the same moment make one run. When the insert of the new run fails, `lost` rolls back.
+  - **K8, the machine comes back.** A `running` report gets one stop, also from a new connection. An `ended` report changes nothing. A write or a claim of the old agent gets 409. On the same seat, the new order waits with `line` while the report names the old job.
+  - **K9, a sync at the same moment.** There is no deadlock. The old job gets a stop, or the press is refused.
+  - **K10, one writer.** One statement of the gateway stores `lost` by itself, in `agent_run_starts.declare_order_lost`. FORGE-20 must call this function. `_JOB_ENDED_SQL` stores only the word of the Foreman.
+  - **K11, dark.** With `FORGE_ORGS` off, both routes answer 404, also for a bad body.
+  - **K12, the card and the chat (FORGE-4c-2).** The task card and one chat tool offer the press. Each one names the task and the machine before the press. An empty list draws nothing. `agentRunPanelStates.test.ts` runs the real block in each state, also for a run that the agent claimed. `test_start_agent_tool.py` holds the chat: nothing starts before Approve, and nothing starts when the job or the machine changed.
+- **A known limit.** Silence proves no death. With another machine as the target, two agents can work until the old one syncs or writes. Metorite refuses each write of the old agent. Nothing protects its files, and work that it did not push stays on the old machine.
+- **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_silent_writer.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
+- **Verify (FORGE-4c-2).** `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_projects_ui_actions.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_held_card_writes.py -q`, and in `workbench/control_plane`: `npx vitest run src/app/projects`
+- **Fence.** `test_forge_silent_r8.py`, `test_forge_silent_writer.py`, `test_start_agent_tool.py`, `agentRunPanelStates.test.ts` and `stoppedAgents.test.ts`.
+- **Status (2026-12-28).** FORGE-4c-1 is merged as `4973755a02` (pull request 5245). FORGE-4c-2 is built on branch `forge-4c2`, and not merged. Both are behind `FORGE_ORGS`, and the chat tool also needs `AGENT_CHAT_START_ORGS`. The flag `FORGE_ORGS` is on for each organization since 2026-12-28, 06:01 UTC. So each merged part is live after its release. `AGENT_ANSWER_CHANGE_ENABLED` is on in production, so that release condition is met. There is no migration and no change of the Foreman. No real machine ran them.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
@@ -1277,7 +1482,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-17 | R8: two seats with one `machine_key` give one machine, and `room_for` counts the memory once. A job whose task the reader cannot open gives a count only. An admin's read of a personal seat of another member returns only the allowlist keys of §5.2 while the switch is off. It returns the whole row while the switch is on. A member reads the whole row of the own seats. With `FORGE_FLEET_ORGS` off, the read is as today. A job comes from `pm_agent_run_starts` (§6.3). A call of the old `instance` gets 409 `seat_copied` and sets `copied_at`. The sync of that seat then gives no order until a new sign-in (§6.2). "No order" includes `update` (§20.6). Organization B gets no row. A read of 901 machines gives every one across the pages, and the seats of one machine never split (§6.3). | `uv run pytest tests/unit/test_forge_machines_r8.py tests/unit/test_forge_machine_privacy_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_capacity_advice.py tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_registry_machines_tool.py -q` | `test_forge_machines_r8.py` and `test_forge_machine_privacy_r8.py` (new). Red first: drop the allowlist filter, and the test of the privacy fence must fail. The structural case fails when a key outside the allowlist reaches the admin row of a personal seat. `test_agent_box_health_r8.py` also proves that the upsert of a report never writes `copied_at` or the switch |
 | FORGE-18 | Two people on one server show as one row with two people. The count of machines is right. Two names of one machine make one group. A session with no Foreman still matches by name | `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects` | `agentTree.test.ts`, `MachinesPanel.test.ts`, extended |
 | FORGE-19 | R8: an admin cannot approve a seat that its person did not offer. A person cannot approve an own seat without the permission. A copied machine number opens nothing. A revoke of the approval stops new jobs at once | `uv run pytest tests/unit/test_forge_checks_r8.py tests/unit/test_forge_machines_r8.py -q` | `test_forge_checks_r8.py` |
-| FORGE-20 | R8: a move ends the old run and opens one new run. The old agent's next write gets 409. Nothing moves with no press. A silent laptop gives one line in "Needs you", and not one for each job. When a member answers a run whose order is `running` or `stopping` and whose Foreman is silent, the "Needs you" line says that Metorite saved the answer but no agent reads it, and it offers Release. Release stays a person's press. Only FORGE-20 writes `lost` | `uv run pytest tests/unit/test_forge_move_r8.py tests/unit/test_agent_run_sweep_r8.py tests/unit/test_waiting_seam_r8.py -q` | `test_forge_move_r8.py` (new) |
+| FORGE-20 | R8: a move ends the old run and opens one new run. The old agent's next write gets 409. Nothing moves with no press. A silent laptop gives one line in "Needs you", and not one for each job. When a member answers a run whose order is `running` or `stopping` and whose Foreman is silent, the "Needs you" line says that Metorite saved the answer but no agent reads it. For a `running` order, it offers the press of FORGE-4c. For a `stopping` one, it offers Release. Each one stays a person's press | `uv run pytest tests/unit/test_forge_move_r8.py tests/unit/test_agent_run_sweep_r8.py tests/unit/test_waiting_seam_r8.py -q` | `test_forge_move_r8.py` (new) |
 | FORGE-21 | A change of a tracked file reaches the side branch in 10 minutes. A file that git does not track never does. The main branch never moves. A failed push logs one line and stops nothing | The test command of FORGE-1 | The tests of the Foreman |
 | FORGE-22 | R8: a stop of a machine, a person, a project or the company stops each running job and refuses a new one. A member stops only own jobs. Only an admin lifts a stop of the company | `uv run pytest tests/unit/test_forge_stop_r8.py tests/unit/test_agent_pause_r8.py tests/unit/test_agent_policies_r8.py -q` | `test_forge_stop_r8.py` (new). SW-96 makes `test_agent_pause_r8.py` |
 
@@ -1411,7 +1616,7 @@ A cloud row shows its size, its price and who pays. The price is a table in the 
 
 | Flow | Steps | What Metorite stores |
 |---|---|---|
-| **This computer or a company server** | The "Run agents on this machine" steps of FORGE-8, which is not built. They give one command that installs the Foreman. The person runs it on that machine. Metorite needs no SSH and no Tailscale, because the Foreman calls Metorite (D268.2) | The machine record, as today |
+| **This computer or a company server** | The "Run agents on this machine" steps of FORGE-8. FORGE-8a, FORGE-8b and FORGE-8c are merged, and the dialog is FORGE-8d-1. They give one command that installs the Foreman. The person runs it on that machine. Metorite needs no SSH and no Tailscale, because the Foreman calls Metorite (D268.2) | The machine record, as today |
 | **GitHub Codespaces** | Connect GitHub. Pick a repository, a branch, a size and an idle stop. The repository needs the Metorite devcontainer Feature, and the flow shows the lines to add. In the first session the member signs in to Claude and to the Metorite MCP, one time | A member-scope GitHub token in the connection registry (`SCOPE_MEMBER`), and the place record of §19.5 |
 | **Claude cloud** | Add the Metorite connector in claude.ai. Pick the repository there | The place record of §19.5, with no secret |
 
@@ -1598,9 +1803,10 @@ check of §20.7 does.
   `agents-update.child`, names the program that the update runs now (§20.7 C8).
 - Foreman stops no session and restarts none. The output shows the live counts
   from §20.2, so a person sees which versions still run.
-- Until CLI-3c (§20.6), Foreman has no wire, chat, job or screen path to this command. The
-  daily check of §20.7 is a local path, and only a person turns it on. An agent with a
-  shell can still run it, so for such an agent the rule is advisory (R7).
+- Three paths lead to this command: a person in a terminal, the daily check of §20.7, and
+  one order of Metorite (§20.6). Only a person turns on the second and the third. No chat,
+  job or screen path starts it. An agent with a shell can still run it, so for such an
+  agent the rule is advisory (R7).
 
 Built on 2026-12-23 in `src/cliupdate.mjs`. The build adds these details:
 
@@ -1663,8 +1869,9 @@ its version, such as "Claude Code 2.1.357".
 - The page names a known key, such as `claude`. It shows each other key as it is.
 - Each reader of a row is as before. `AGENT_ACCOUNT_PRIVACY_ORGS` does not hide
   `clis`, because a version is not account data.
-- The row makes no claim that a version is the newest one. Metorite has no
-  source for that. "Update now" is task 6654.
+- The row makes no claim that a version is the newest one. The words of §20.8
+  are not such a claim. The CLI itself refused to start. Metorite has no
+  source for the newest version. "Update now" is task 6654.
 - Known limit: the list is the last report of the Foreman. When the Foreman
   stops and another reporter keeps the machine online, the list stays.
 
@@ -1682,8 +1889,9 @@ then §16 items 3 and 4.
 
 ### 20.6 Update now (CLI-3, task 6654)
 
-**Status: CLI-3b is BUILT, dark, and merged as `8d499c2146` (pull request 4957). CLI-3c and CLI-3d are
-not built. Anchors verified against `ae7ae35309`.**
+**Status (2026-12-27): CLI-3b is BUILT, dark, and merged as `8d499c2146` (pull request 4957). CLI-3c
+is BUILT and merged as `add1b98acd` (pull request 5233). Its setting is off by
+default, and only a fake Claude Code and a fake Metorite ran it. CLI-3d is not built.**
 
 An org admin opens the Machines panel and presses "Update now" on a coding CLI.
 The machine runs the command of §20.4, and the row shows the result. The chat
@@ -1724,6 +1932,10 @@ return on request, and a stop of an update that runs.
 - Foreman refuses `on` when the environment shows an agent, as `foreman allow --commands`
   does. An agent with a shell can still edit the file, so that part is advisory (R7).
 - Foreman reads the setting at each sync, and again before it starts an update.
+- `foreman watch --off` does not stop an order, as it does not stop the daily check of
+  §20.7. That switch stops new agents. `foreman config cliUpdates off` ends the consent.
+- **Known limit.** The setting holds no organization, and `foreman uninstall` keeps the
+  settings. So the consent stays when the machine later connects to another organization.
 - Metorite cannot turn it on. A company machine has the same default.
 - **Why.** §5.2 says that an admin cannot start work on a personal machine. An update
   runs a program as another person. So the consent sits on that person's machine.
@@ -1736,8 +1948,8 @@ return on request, and a stop of an update that runs.
 
 | Way | Key | Holds |
 |---|---|---|
-| Up | `cli_updates` | A list of at most 8 CLI keys that this machine lets Metorite update. Today only `claude`. Foreman sends it only while the setting is on and the install is native. An absent key means no |
-| Up | `cli_update` | One object: `order_id`, `state` and `result`. Foreman sends it until a sync that holds it gets a 200 |
+| Up | `cli_updates` | A list of at most 8 CLI keys that this machine lets Metorite update. Today only `claude`. Foreman sends it only while the setting is on and the install is native. `foreman watch --once` never sends it, and `--agent` with another CLI leaves `claude` out. An absent key means no |
+| Up | `cli_update` | One object: `order_id`, `state` and `result`. Foreman sends it until a sync that holds it gets a 200. A result that Metorite has not had goes before a `running` state |
 | Down | `update` | A list with at most one order. Its keys are `order_id` and `agent`, and no other |
 
 - `agent` comes from the fixed list `agent_oauth.UPDATE_CLI_KEYS`, which holds
@@ -1807,12 +2019,21 @@ build time (R1). The file name ends in `agent_box_health_cli_order.sql`.
   that test to `box_health.take_cli_update`.
 - **No replay on the machine.** Foreman makes one file for each order id with `wx`,
   before it starts the update. An id that has a file starts nothing. The file goes 7
-  days after Metorite had the result.
+  days after Metorite had the result. The files are in `forge/updates`, and not in the
+  journal, because the journal has a limit of 2,000 files.
+- The file holds the organization, so no other organization gets the result. It also
+  holds the process id and the start time of the update.
+- The update command saves its word in a second file beside it. So each file has one
+  writer and needs no lock, and a program that died holds up no sync.
+- An order with no valid id cannot be reported. Foreman drops it, with a log line that
+  holds no value of the order.
 - **An offline machine.** The route refuses when `foreman_seen_at` is older than
   `BOX_OFFLINE_AFTER_S`. It does not read `reported_at`, because the health runner
   writes that too. A machine that goes silent after the press has 1 hour.
-- **A restart of Foreman** during an update reports `ended`, `lost`. It never runs the
-  order again.
+- **A restart of Foreman** does not end an update, because the update has a process of its
+  own (`KillMode=process` on Linux, `AbandonProcessGroup` on macOS). After a restart, a
+  saved result gives its word. A live process with the same id and the same start time
+  gives `running`. Any other case gives `ended`, `lost`. No case runs the order again.
 - **A late result** counts when its order id is still in the slot and the stored state
   is `taken` or `running`. A repeat of a stored result changes nothing. A result never writes a
   record of another connection.
@@ -1849,20 +2070,31 @@ server works it out, and the page makes no rule of its own. The derived states
 
 - `src/forge.mjs` checks the order: its two keys, the UUID and the fixed list. It then
   checks the setting and that Foreman is not an administrator (`adminCheck`).
-- It then calls `updateCli` of §20.4, so each refusal, the lock, the two checks and the
-  return are the same. Each `throw` of `updateCli` gets a closed `code`. Foreman sends
-  the code and never the sentence.
-- `foreman.mjs` gives `updateCli` to `newForeman`. So the import fence of §20.4 stays.
-  This section replaces the last rule of §20.4: one wire path now exists, and this
-  section is its only owner.
+- It handles the `update` after the stops and before the starts. A fault here loses no start.
+- **The update is a process of its own**, as in §20.7. The sync starts `foreman agents
+  update claude --json`, detached, with the id of the order in an environment variable.
+  The update command takes the signals of its process. So it never runs in the watcher,
+  and Ctrl+C ends the watcher at once.
+- That command calls `updateCli` of §20.4, so each refusal, the lock, the two checks and the
+  return are the same. It saves one closed word for the order and never a sentence. The
+  next sync reads that word.
+- Only `foreman.mjs` imports the update module. So the import fence of §20.4 stays.
+- An order needs the same sign-in and the lock of the loop. It does not need watching to
+  be on.
 - The update runs beside the loop, so the sync, the jobs and the stops continue. The
   loop syncs early when the update ends.
-- After an update, Foreman reads its CLIs again. Today `newForeman` reads them one time
-  only, so the row would show the old version.
+- When an update ends, Foreman reads its CLIs again before it makes the next report. So
+  the result and the new version go in one report. Without this, the read of each 5
+  minutes would show the old version for some time.
+- **With the daily check (§20.7).** An order during the daily update ends `refused`,
+  `busy`. A daily check during an order uses the try of that day and reads `busy`. An
+  order never uses the try of the day.
 - **Live sessions.** They do not block an update. Foreman stops no session and restarts
   none (§20.4). A live process keeps its version until its next start.
 - **New starts.** While an update runs, Foreman takes no start of that CLI. It makes no
-  journal file, so the lease of §4.5 ends and Metorite offers the start again.
+  journal file, so the lease of §4.5 ends and Metorite offers the start again. A start
+  waits while the file of an order is open, because the new process takes the lock of the
+  update only after a moment.
 
 #### The result
 
@@ -1875,6 +2107,12 @@ stay on the machine. The new version comes with `agents`, and §20.5 cleans it.
 | `refused` | `not_allowed`, `not_installed`, `not_native`, `no_version`, `busy`, `admin`, `bad_order` |
 
 - The body model refuses each other word with a 422, and the CHECK holds the same list.
+- A stopped update, an unexpected error and a process that ends with no saved result all
+  give `ended`, `lost`. They do not give `failed`, because that word says that the CLI
+  works.
+- Each refusal of `updateCli` has a closed `code`: `bad_order` for no CLI or another CLI,
+  `not_installed`, `not_native`, `no_version` and `busy`. The daily check keeps its own
+  words (§20.7), so it reads the first three as `refused`.
 - The page and the chat hold one fixed sentence for each word. No text of the machine
   is in it. An unknown word reads "Not reported".
 - `broken` reads: "Claude Code does not start on this machine. Its person must repair
@@ -1965,6 +2203,12 @@ Each file is new unless the row says "extended".
 | Each refusal and each result of §20.4 gives one closed word, and no output reaches the body | 3c | The same file |
 | The loop syncs during an update, and a start of that CLI waits | 3c | The same file |
 | The next report after an update has the new version | 3c | The same file |
+| Ctrl+C during an order ends the watcher at once, and the update finishes its checks | 3c | The same file |
+| After a restart, a saved result gives its word, a live process gives `running`, and any other case gives `lost` | 3c | The same file |
+| An order during the daily update reads `busy`, with one `update` call | 3c | The same file |
+| A daily check during an order reads `busy`, with one `update` call. The order does not use the try of the day | 3c | The same file |
+| `--once` and `--agent` with another CLI send no `claude`. An order still runs while watching is off | 3c | The same file |
+| Another organization never gets a result, and an order with no valid id leaves no file | 3c | The same file |
 | The two lists of CLI keys and the two lists of words are equal | 3c | `apps/connectors/foreman/test/forge-wire.test.mjs`, extended |
 | The button shows only for a key of `cli_can_update`, and each word has one sentence | 3d | `MachinesPanel.test.ts` and `agentMachines.test.ts`, extended |
 | No press gives no call, and a changed machine gives no call | 3d | `tests/unit/test_agent_registry_update_cli_tool.py` |
@@ -1982,13 +2226,13 @@ Verify, after §16 item 1:
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| CQ1 | Must the person of a machine agree on that machine first? | **Yes, off by default, one command.** The other choice: a company machine that an admin approved (FORGE-19) needs no local consent | CLI-3c |
+| CQ1 | Must the person of a machine agree on that machine first? | **Answered: yes** (owner, 2026-12-27, on task 6654). It is off by default, and one command turns it on | None |
 | CQ2 | May the person of a machine, who is not an admin, press "Update now" for the own machine? | **Not now.** The task names an org admin, and that person has the local command | None |
 | CQ3 | Do you approve the wiring of the Foreman loop, questions 1 to 4 on task 5960? | **Answered: yes** (task 5960). FORGE-7b built the wiring (`46d6e288e8`) | None |
 
 ### 20.7 The daily check (CLI-2b, task 6663)
 
-**Status: BUILT on branch `cli-daily` (2026-12-24), and not merged. It is off by default,
+**Status: BUILT and merged as `2245dd1a33` (pull request 5020). It is off by default,
 and only a fake Claude Code ran it.**
 
 A machine keeps its Claude Code current with no person. The person of the machine runs
@@ -2027,7 +2271,7 @@ fake `claude`.
 
 Known limits.
 
-- The check needs a watcher that runs. Foreman does not start the watcher by itself.
+- The check needs a watcher that runs. `foreman service install` starts it at sign-in (FORGE-8a).
 - An updater that lost its command (C8) holds back no new job, because it has no limit of
   time. The next attempt, or a person who runs `foreman agents update claude`, ends it.
 - Foreman writes the process id right after the start of a program. A SIGKILL between
@@ -2039,8 +2283,78 @@ Known limits.
 
 Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
+### 20.8 Needs an update (CLI-4, task 6655)
+
+**Status (2026-12-28): CLI-4a is MERGED as `c55b694532` (pull request 5246), dark behind
+`FORGE_CLI_ORGS`. CLI-4b is not built, so no Foreman sends the value yet.**
+
+**Decision (owner, 2026-12-27, answer `7b2fa491-594f-47cd-9920-5a3835b70db4`): "report".**
+After a start fails because the coding CLI is too old, Metorite shows "needs an update".
+It reads the needed version from the error. There is no model list and no picker.
+
+**Scope.** Claude Code, and each job that ends `failed` on the machine. The words show
+on the CLI line of the machine row (§20.5).
+
+**Not in scope.** The task card, another CLI, the MCP tool, an automatic update and a
+refused start. The result of the job stays `failed`.
+
+**What counts as too old.** A failed job with one of these texts:
+
+1. `Claude Code X does not support this model; version Y or newer is required`
+2. `Claude Code X is older than the minimum version required by your organization's policy`
+3. `Claude Code Y or later is required for your organization`
+4. `your version of Claude Code (X) needs an update` with `(Y or higher) is required to continue`
+
+- Foreman tests the error of the result line and the whole kept stderr. It never tests
+  the text of the agent.
+- Y must be `N.N.N`. With no Y, the value is `unknown`. A Y that is not higher than the
+  installed version gives no mark.
+- A usage limit wins over this rule.
+- **Proof: `program text`.** The texts come from Claude Code 2.1.354 and 2.1.358. A run
+  of the real 2.1.358 against a fake API gave text 1. It stood in the `result` of a line
+  with `is_error: true`, after `API Error: 400 `. Nobody saw a real refusal. When the
+  vendor changes a text, the job reads `failed` as today.
+
+**The wire.** A row of `agents` may hold `needs_update`: `N.N.N` or `unknown`. Each
+number has at most 6 digits. Foreman sends the key only when it has a value. An old
+server answers 422 to it, so CLI-4a is on production before CLI-4b merges.
+
+**When it goes.** Foreman keeps one note for each CLI: the version that failed and the
+value. The mark goes when the installed version changes and is not below Y. It also goes
+when a later job of that CLI ends `done`.
+
+**The words.** "Claude Code 2.1.300. Needs an update: 2.1.326 or newer." With `unknown`:
+"Claude Code 2.1.300. Needs an update."
+
+**Known limit.** A background session (§11.9) keeps its error in a file of the vendor.
+Foreman tests its text only when that session reads `failed`. We did not see that case.
+
+| # | Slice | Criterion | Fence |
+|---|---|---|---|
+| N1 | 4a | The sync takes `needs_update` as `N.N.N`, `unknown` or absent. Other text, a control character or a longer value gets 422 | `tests/unit/test_foreman_wire.py` |
+| N2 | 4a | A report with no key gives the stored row and the read of today | `tests/unit/test_foreman_sync_r8.py`, `tests/unit/test_agent_box_health_r8.py` |
+| N3 | 4a | On a real database, the sync stores the value and the read gives it under `clis`. The next sync without the key clears it | `tests/unit/test_agent_box_health_r8.py` |
+| N4 | 4a | With `FORGE_CLI_ORGS` off, no key shows. A bad stored value reads as none | `tests/unit/test_forge_cli_versions.py` |
+| N5 | 4a | The line shows the two sentences, and the line of today with no value | `agentMachines.test.ts`, `MachinesPanel.test.ts` |
+| N6 | 4a | `list_agent_machines` still gives only `agent` and `version` | `tests/unit/test_forge_cli_versions.py` |
+| N7 | 4b | Each of the four texts gives the right value, from the result line and from stderr with later lines | A Foreman test |
+| N8 | 4b | The same words in the text of the agent give no mark | A Foreman test |
+| N9 | 4b | A usage limit, a lower Y and a Y that is not `N.N.N` give no mark | A Foreman test |
+| N10 | 4b | The next report after the failed job holds the value, and does not wait for the 5-minute read. The result stays `failed` | A Foreman test |
+| N11 | 4b | An update to Y or higher clears the mark, also after a restart. A later `done` job clears it | A Foreman test |
+| N12 | 4b | With no mark, the report has no key. No error text reaches the report | A Foreman test |
+| N13 | 4b | The pattern of the value is equal on both sides | A test that reads both files |
+
+Verify:
+
+- CLI-4a: `uv run pytest tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_cli_versions.py tests/unit/test_forge_cli_update.py tests/unit/test_agent_box_health_r8.py tests/unit/test_foreman_door.py tests/unit/test_mcp_edge_coverage.py -q`
+- CLI-4a, in `workbench/control_plane`: `npx tsc --noEmit && npx vitest run src/app/projects`
+- CLI-4b: `node --test apps/connectors/foreman/test/*.test.mjs`
+
 ## Changelog
 
+- 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
+- 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.
 - 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.
 - 2026-12-11. FORGE-4a (task 5957): the gateway half of the call of the Foreman (§14.2 FORGE-4).
@@ -2068,4 +2382,14 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.
 - 2026-12-24. FORGE-7a (task 5960): the inputs of the sync, the runner token, the project of a folder, the machine number and `bad_body`. It starts nothing (§14.2 FORGE-7).
 - 2026-12-24. CLI-2b (task 6663): §20.7, the daily check of Claude Code, off by default. CLI-3b is merged, and FORGE-7b starts the sync loop, so §20.6 says so.
+- 2026-12-26. FORGE-10c (task 6898): three repairs of the screens of the recover step. FORGE-10b reads merged (§14.2 FORGE-10).
+- 2026-12-25. FORGE-10b (task 5963): §14.2 holds C9 and C10, the screens and the two chat tools of the recover step. FORGE-10a reads merged.
 - 2026-12-24. FORGE-10a (task 5963): §14.2 holds the criteria C1 to C8 of the recover step, the server half. FORGE-7c reads merged, and FORGE-20 owns the end of a dead order in FORGE-12.
+- 2026-12-25. FORGE-8a (task 6828): `foreman service` starts the watcher at sign-in. FORGE-8 has four slices, and §14.2 holds the criteria S1 to S10. §11.4 names the missing place of a machine with a Foreman.
+- 2026-12-26. FORGE-8c (task 6830): a machine that runs the Foreman is one place in "Ask an agent" (§11.4).
+- 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A9. It is dark behind `FORGE_INSTALL_ENABLED`. S6 now says that Windows has no check of folders that another user can write.
+- 2026-12-27. FORGE-8d-1 (task 6831): the dialog "Run agents on this machine". §14.2 holds the criteria D1 to D14. New rows: FORGE-8d-2 (task 6931) and FORGE-8d-3 (task 6932), both before FORGE-11.
+- 2026-12-27. FORGE-8d-2 (task 6931): the PATH and the Node of the service leave out a link that an agent or another person can replace. §14.2 holds the criteria P1 to P6. The first text of the row named a repair by the installer, and no slice builds that.
+- 2026-12-27. CLI-3c (task 6654): the Foreman half of "Update now" is built, off by default. The owner answered CQ1: the person of a machine agrees on that machine first. The audit changed §20.6 in eight places. The update is a process of its own, a restart does not end it, and a stopped update reads `lost`. §20.7 and FORGE-8b read merged.
+- 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
+- 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.

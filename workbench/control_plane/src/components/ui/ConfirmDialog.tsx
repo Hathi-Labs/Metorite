@@ -35,6 +35,7 @@ import { useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import type { ModalProps } from "@/components/ui/Modal";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -69,8 +70,15 @@ export interface ConfirmDialogProps {
   /** A Lucide name for the heading and the confirm button. */
   icon?: string;
   busy?: boolean;
+  /** The dialog still reads a fact that the answer needs. Only the confirm button waits. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  /**
+   * Where focus goes on close, when the act removes the control that opened the
+   * dialog. `Modal`'s own prop: an empty ref means the opener, as without it.
+   */
+  finalFocus?: ModalProps["finalFocus"];
 }
 
 export default function ConfirmDialog({
@@ -87,8 +95,10 @@ export default function ConfirmDialog({
   children,
   icon = "Trash2",
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
+  finalFocus,
 }: ConfirmDialogProps) {
   const footer = useRef<HTMLDivElement>(null);
   // Hold the words while the dialog closes. The caller clears its pending
@@ -113,13 +123,15 @@ export default function ConfirmDialog({
       // hand-rolled `z-[80]` focus view it is often raised from (`LAYERS`).
       layer="alert"
       closeLabel={words.cancelLabel}
+      finalFocus={finalFocus}
       initialFocus={() =>
         footer.current?.querySelector<HTMLElement>(
           defaultFocus === "cancel" ? "[data-cancel]" : "[data-confirm]",
         ) ?? true
       }
     >
-      <div className="space-y-2 px-3 py-3">
+      {/* A low screen scrolls the words, never the buttons (OB-16c). */}
+      <div className="min-h-0 space-y-2 overflow-y-auto px-3 py-3">
         {words.subject ? (
           <p className="max-h-24 overflow-y-auto break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
             &ldquo;{words.subject}&rdquo;
@@ -136,7 +148,7 @@ export default function ConfirmDialog({
       </div>
       <div
         ref={footer}
-        className="flex items-center justify-end gap-2 border-t border-border px-3 py-2"
+        className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-3 py-2"
       >
         <Button
           variant={cancelVariant}
@@ -152,6 +164,7 @@ export default function ConfirmDialog({
           size="sm"
           icon={words.icon}
           loading={busy}
+          disabled={confirmDisabled}
           onClick={onConfirm}
           data-confirm=""
         >

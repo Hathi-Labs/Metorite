@@ -49,9 +49,10 @@ import httpx
 import pytest
 from acb_auth.roles import UserContext, UserRole
 from fastapi import HTTPException
-from gateway.routes.email.transport import attachments as att_mod
 from gateway.routes.email.transport import forward as fwd
+from gateway.routes.email.transport import send as snd
 
+from tests.unit._attachment_provider import put_provider, put_sender
 from tests.unit._sql_match import hits
 
 REPO = Path(__file__).resolve().parents[2]
@@ -152,10 +153,6 @@ class _Harness:
                 h.fetched.append(aid)
                 return h.files[aid]
 
-        @asynccontextmanager
-        async def _att_session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_AttProvider())
-
         class _SendProvider:
             forwards_natively = native
             last_refused = frozenset(refused)
@@ -176,14 +173,10 @@ class _Harness:
                 return SimpleNamespace(body_text="Body from the provider.",
                                        body_html="<p>HTML from the provider.</p>")
 
-        @asynccontextmanager
-        async def _send_session(db: Any, user_email: str, account_id: str):
-            assert user_email == OWNER and account_id == BOX
-            yield SimpleNamespace(provider=_SendProvider())
-
-        monkeypatch.setattr(fwd, "_tenant_session", _tenant_session)
-        monkeypatch.setattr(fwd, "provider_session", _send_session)
-        monkeypatch.setattr(att_mod, "provider_session", _att_session)
+        for module in (fwd, snd):  # each short session (EM-T4a-4)
+            monkeypatch.setattr(module, "_tenant_session", _tenant_session)
+        put_sender(monkeypatch, fwd, _SendProvider())
+        put_provider(monkeypatch, _AttProvider())
 
 
 def _user(email: str = OWNER) -> UserContext:
@@ -325,6 +318,7 @@ class TestTheForwardRoute:
             return True
 
         monkeypatch.setattr(ma, "record_act", spy)
+        monkeypatch.setattr(ma, "enabled_for", lambda _org: True)
         await _forward(to=["geo@fracktal.test", "Kim@Fracktal.test"], include_attachments=False)
         [kw] = seen
         row = ma.build_row(**{k: v for k, v in kw.items() if k != "org"})

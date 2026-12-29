@@ -244,7 +244,17 @@ def test_the_ungated_door_is_declared_in_the_repo_s_own_fence():
     """
     src = (_ROOT / "tests" / "unit"
            / "test_customer_console_resolve.py").read_text(encoding="utf-8")
-    assert '_UNAUTHENTICATED_ROUTES = frozenset({"/health", "/operators/session"})' in src, (
+    # The last six exist only while `OPERATOR_PASSKEY_SIGNIN` is on (OPC-PK-1b and 2a-i).
+    declared = (
+        "_UNAUTHENTICATED_ROUTES = frozenset({\n"
+        '    "/health", "/operators/session",\n'
+        '    "/operators/signin/code", "/operators/signin/code/verify",\n'
+        '    "/operators/signin/passkey/register/options", '
+        '"/operators/signin/passkey/register/verify",\n'
+        '    "/operators/signin/passkey/options", "/operators/signin/passkey/verify",\n'
+        "})\n"
+    )
+    assert declared in src, (
         "the sign-in route is no longer declared in the repo's "
         "unauthenticated-route fence"
     )

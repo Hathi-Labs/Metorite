@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchRoom, isRoomState, isShared, soloRoom } from "./rooms";
+import { capabilityLabel, fetchRoom, isRoomState, isShared, shortNames, soloRoom } from "./rooms";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -55,5 +55,22 @@ describe("fetchRoom", () => {
     const room = soloRoom("s1", "a@x.test");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(room), { status: 200 })));
     await expect(fetchRoom("s1")).resolves.toEqual(room);
+  });
+});
+
+describe("capabilityLabel", () => {
+  it("names a whole family in words, and never with a star", () => {
+    expect(capabilityLabel("integrations:use:*")).toBe("Full access to connected apps");
+    expect(capabilityLabel("agents:run:*")).toBe("Full access to agents");
+    expect(capabilityLabel("integrations:use:zoho-crm")).toBe("Zoho CRM");
+  });
+});
+
+describe("the people that lack a capability", () => {
+  const people = (n: number) => Array.from({ length: n }, (_, i) => `p${i + 1}@a.test`);
+  it("names five people at most, and counts the others", () => {
+    expect(shortNames(people(1))).toBe("p1");
+    expect(shortNames(people(5))).toBe("p1, p2, p3, p4, p5");
+    expect(shortNames(people(8))).toBe("p1, p2, p3, p4, p5 +3 more");
   });
 });

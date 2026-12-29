@@ -1,3 +1,5 @@
+import { clearAll, put } from "@/lib/dataCache";
+import { getLivePackage, listSeenApps } from "@/lib/studio/realDoor";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -20,6 +22,12 @@ import {
   setSource,
   idleTimeout,
   setIdleTimeout,
+  setStudioApp,
+  EVERY_KIND_NOTE,
+  pickerProblem,
+  pickerRead,
+  studioAppOptions,
+  studioRecordOptions,
 } from "./eventTriggers";
 import type { TriggerSpec } from "./types";
 
@@ -323,5 +331,107 @@ describe("the idle time of a WhatsApp conversation (WB-46b-1)", () => {
     const set = setIdleTimeout([row], 0, "45");
     expect("idle_timeout_minutes" in setSource(set, 0, "zoho")[0].config).toBe(false);
     expect(setSource(set, 0, "whatsapp")[0].config.idle_timeout_minutes).toBe(45);
+  });
+});
+
+/**
+ * BRAIN-5c. The owner picks the app and the kind of record by name.
+ * Mutation: draw the pickers with no `studioPicker`. "keeps the text fields" turns red.
+ */
+describe("the pickers of a Studio trigger (BRAIN-5c)", () => {
+  const PID = "11111111-1111-4111-8111-111111111111";
+  const row: TriggerSpec = {
+    kind: "event", enabled: true,
+    config: { source: "studio", event_type: "studio.record.created", filter: { package_id: PID, object: "visit" } },
+  };
+  const html = (t: TriggerSpec, studioPicker?: boolean) =>
+    renderToStaticMarkup(
+      createElement(TriggerPanel, { triggers: [t], published: true, onChange: () => {}, onClose: () => {}, studioPicker }),
+    );
+
+  it("keeps the text fields without the prop", () => {
+    expect(html(row)).toBe(html(row, false));
+    expect(html(row)).toContain("App (blank = any app)");
+    expect(html(row)).toContain("Any operation");
+  });
+
+  it("draws the pickers for the owner, and no typed id", () => {
+    const out = html(row, true);
+    expect(out).toContain("App whose records start the workflow");
+    expect(out).toContain("Kind of record that starts the workflow");
+    expect(out).not.toContain("App (blank = any app)");
+    expect(out).not.toContain("Studio operation");
+    const stored = { ...row, config: { ...row.config, filter: { op: "update" } } };
+    expect(html(stored, true)).toContain("Studio operation");
+  });
+
+  it("names each app, and keeps a stored value that the list lacks", () => {
+    const apps = [{ id: PID, name: "Site visits" }];
+    expect(studioAppOptions(apps, PID).map((o) => o.label)).toEqual(["Any app", "Site visits"]);
+    expect(studioAppOptions(apps, "gone").at(-1)).toEqual({ value: "gone", label: "Your app" });
+    expect(studioAppOptions(apps, "gone", "App that you cannot open").at(-1)?.label).toBe("App that you cannot open");
+    // An installed app starts the workflow too (`_author_may_hear`), and it says so.
+    expect(studioAppOptions([{ id: "x", name: "Stock", mine: false }], "").at(-1)).toEqual({ value: "x", label: "Stock", hint: "Installed" });
+    expect(studioAppOptions(undefined, PID).map((o) => o.value)).toEqual(["", PID]);
+    const objects = [{ name: "visit", label: "Visit" }, { name: "part", label: null }];
+    expect(studioRecordOptions(objects, "visit").map((o) => o.label)).toEqual(["Any kind of record", "Visit", "part"]);
+    expect(studioRecordOptions(undefined, "visit").map((o) => o.value)).toEqual(["", "visit"]);
+  });
+
+  it("drops the kind of record with its app", () => {
+    expect(setStudioApp([row], 0, "other")[0].config.filter).toEqual({ package_id: "other" });
+    expect("filter" in setStudioApp([row], 0, "")[0].config).toBe(false);
+  });
+
+  // `SelectButton` fires for the current value too. Mutation: drop the test of the same app.
+  it("keeps the kind of record when the owner picks the same app again", () => {
+    const list = [row];
+    expect(setStudioApp(list, 0, PID)).toBe(list);
+  });
+
+  // Mutations: drop the note, or drop `!object` from its test.
+  it("says that each kind starts the workflow while no kind is chosen", () => {
+    const [other] = setStudioApp([row], 0, "22222222-2222-4222-8222-222222222222");
+    expect(html(other, true)).toContain(EVERY_KIND_NOTE);
+    expect(html(row, true)).not.toContain(EVERY_KIND_NOTE);
+    expect(html({ ...row, config: { source: "studio" } }, true)).not.toContain(EVERY_KIND_NOTE);
+    expect(html(other)).not.toContain(EVERY_KIND_NOTE);
+  });
+
+  // The hook keeps only the message of an error, so each case goes through the
+  // real read. Mutations: drop the 403 of `pickerRead`, or the test of STUDIO_OFF.
+  it("tells an app that is gone or closed from a lost connection", async () => {
+    const said = async (what: "app" | "list", answer: () => Promise<Response>) => {
+      const get = answer as unknown as typeof fetch;
+      const read: Promise<unknown> = what === "app" ? getLivePackage(PID, get) : listSeenApps(get);
+      return pickerProblem(what, await pickerRead(read).then(() => "no error", (e: Error) => e.message));
+    };
+    for (const status of [404, 403]) {
+      const closed = async () => new Response("{}", { status });
+      expect(await said("app", closed)).toMatchObject({ retry: false, text: expect.stringContaining("gone, or you cannot open it") });
+      expect(await said("list", closed)).toMatchObject({ retry: false, text: expect.stringContaining("administrator") });
+    }
+    for (const lost of [async () => { throw new TypeError("Failed to fetch"); }, async () => new Response("{}", { status: 502 })]) {
+      expect(await said("app", lost)).toMatchObject({ retry: true, text: expect.stringContaining("Check the connection") });
+    }
+  });
+
+  // Mutation: read `installed` never. The installed app leaves the list.
+  it("lists the owned and the installed apps by the read that exists", async () => {
+    const asked: string[] = [];
+    const answer = { packages: [{ id: "a", name: "Mine" }], installed: [{ id: "a", name: "Mine" }, { id: "b", name: "Stock" }] };
+    const get = (body: unknown) => (async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify(body));
+    }) as unknown as typeof fetch;
+    expect(await listSeenApps(get(answer))).toEqual([{ id: "a", name: "Mine", mine: true }, { id: "b", name: "Stock", mine: false }]);
+    expect(await listSeenApps(get({ packages: [] }))).toEqual([]);
+    expect(asked).toEqual(Array(2).fill("/api/studio/packages?scope=seen"));
+  });
+
+  it("draws each app of that read in the panel", () => {
+    put("/api/studio/packages?scope=seen", [{ id: PID, name: "Stock", mine: false }]);
+    expect(html(row, true)).toContain("Stock");
+    clearAll();
   });
 });

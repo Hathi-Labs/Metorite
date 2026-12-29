@@ -125,6 +125,11 @@ const EXCLUDED: Record<string, string> = {
     "Fenced by `seats/manage.test.ts` + `test_seat_admin_proxy_route.py`.",
   "seats/release/route.ts":
     "NOT a checkout route (SC-2a): the release twin of `seats/assign`.",
+  "seats/tier/route.ts":
+    "NOT a checkout route (PLN-5a): the tier twin of `seats/assign`. It buys no " +
+    "seat and moves no money (PLN-12 owns that). Fenced by `seats/manage.test.ts`.",
+  "seats/tier/cancel/route.ts":
+    "NOT a checkout route (PLN-5a): it cancels a tier change that waits.",
 };
 
 /**

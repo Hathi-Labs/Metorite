@@ -12,13 +12,15 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
+**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag. D275 point 4 (2026-12-27) lifts D115 for the read of it: tasks 6803 and 6804.
+
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
 **FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 840. It has no screen, and it is dark behind the same flag.
 
 **FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 841. Nothing calls it before Part 4, and it is dark behind the same flag.
 
-**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 845. It is dark behind the same flag.
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 879. It is dark behind the same flag.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -2034,6 +2036,13 @@ act, and the member's Confirm button answers it.
    `whatsapp_acts.approving`. The turn names the call and its arguments. The
    first call whose tool and arguments equal the act runs. A call with other
    arguments parks again, so the member sees its own summary.
+   **The same call a second time (task 6852).** The approved call can come
+   again in one run, for example after a rate limit. It parks again, and it does
+   not run. The model reads `EGRESS_REPEAT_PARKED_TEXT`, which says that the first
+   run can have gone through. The summary starts its detail with
+   `EGRESS_REPEAT_NOTE`, so the member knows that Confirm runs the call again.
+   When another act waits already, nothing parks, and the model reads
+   `EGRESS_REPEAT_TEXT`. The rule is the same for a read and for a send.
 5. **The close.** `acts.finish` closes the act `done` when the call ran, and
    `void` with `unused` when it did not. The yes closes with the run.
 
@@ -2194,6 +2203,13 @@ with no text does not park.
 
 **One act at a time.** A second email card in the same run gets
 `EMAIL_WAITING_TEXT`, and the tool writes nothing.
+
+**One yes, one run of the act (task 6849).** After the approval run used the yes, the
+model can make the same call again, for example in the retry after a rate limit. That
+call gets `EMAIL_REPEAT_TEXT` from the injection seam, before the tool starts. It does not
+run, and it asks for no second code. The text
+does not say if the mail went out, because the retry can lose the first result. A
+different email in the same run still asks for its own code.
 
 ### 18.5 What did not change
 
@@ -2370,6 +2386,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. FO-71b has a 
 | **CH-TEAM-3a** | 6434 | BUILT (2026-12-22, branch `ch-team-3a`), dark, no migration. The body of a team digest: `team_digest_body(db, scope, people, day)`, cut by `channel_read_scope`, and the key `team_digest_line_off` of `my_day_prefs`. | HIGH (visibility). | AGENT-SAFE. No caller. | CH-TEAM-1b, the team pulse T1. | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py` and `tests/unit/test_my_day_prefs.py`. |
 | **CH-TEAM-3b** | 6435 | BUILT (2026-12-22, branch `ch-team-3b`), dark, no migration. `channel_post` takes `"digest": "standup"`. The step computes the text at each run with `digest.standup_post`: the org's local date, the working-day gate, and one line for each active member of the bound group. The park binds the exact text, and Act and report reports it. | HIGH (a send to a group, member data). | AGENT-SAFE. The owner answered the two questions (answer 5bdbbf8a, 2026-12-22). | CH-TEAM-3a, CH-TEAM-2f. | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py`. |
 | **CH-TEAM-3d** | 6437 | BUILT (2026-12-22, branch `ch-team-3d`), dark, migration 795. The ledger keeps the text of a computed post, so the sweep of CH-TEAM-2f shows the exact text after a stop between the send and the report of CH-TEAM-2e. | HIGH. A migration. | AGENT-SAFE. | CH-TEAM-3b. | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py`. |
+| **CH-TEAM-3e** | 6450 | BUILT (2026-12-25, branch `ch-team-3e`), dark, no migration. The sweep of CH-TEAM-2f sets `digest_text` to NULL on each row older than its lookback (`posts.clear_stale_texts`). A follow-up of the review of PR 4741. | HIGH. Member data retention. | AGENT-SAFE. | CH-TEAM-3d. | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py`. |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
 | **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
@@ -3130,6 +3147,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 | **CH-TEAM-3c-1** | 6436 | The switch of a member's line, on My Profile and in the chat | STANDARD | A member leaves their line out of the next standup | `src/app/people/components/profileDigestLine.test.ts`, `tests/unit/test_my_day_prefs.py`, `tests/unit/test_my_day_prefs_r8.py`, `tests/unit/test_home_tools.py` |
 | **CH-TEAM-3c-2** | 6495 | The "Daily standup" template. PARKED | STANDARD | The standup posts with no manual input | Named by the row's own audit |
 | **CH-TEAM-3d** | 6437 | The ledger keeps the text of a computed post, for the sweep of CH-TEAM-2f | HIGH (a migration, member data) | none (a report after a crash) | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py` |
+| **CH-TEAM-3e** | 6450 | The sweep clears the text of a row older than the lookback | HIGH (member data retention) | none (a clear with no demo) | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py` |
 
 **CH-TEAM-3a. The digest read (task 6434).**
 
@@ -3177,7 +3195,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - `posts._kept_text` keeps the text only on a `sending` row at Act and report. A literal post, a post at Ask each run and a `refused` row keep NULL. The literal path does not change.
 - `posts.open_reports` reads the column. `channel_post.swept_post` gives a computed post with the stored text, so the sweep files the exact text to the owner of the row. A row with no text, such as a row from before 795, gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
 - **Privacy.** The text holds task titles that the owner's scope reads. The column takes the readers of its table: FORCE RLS of 784, and no column grant. Only `posts._OPEN_REPORTS_SQL` reads it. No route, node result or log line names it. The sweep files it only to the owner of the row, after `park._owner_in_org`.
-- **Retention.** The claim of the report sets the text to NULL, in the transaction of the report. The end state `failed` sets it to NULL too. An open row older than the lookback gets no report, so it keeps the text until the org goes. An org purge removes the row by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org, and that copy holds the same task titles in `pm_tasks`.
+- **Retention.** The claim of the report sets the text to NULL, in the transaction of the report. The end state `failed` sets it to NULL too. An open row older than the lookback gets no report. Each pass of the sweep sets the text of such a row to NULL (CH-TEAM-3e, task 6450), so a text lives for one lookback, 24 hours, after its last write, plus the time to the next pass. The clear runs only for an org that `channel_post.org_allowed` opens, like the sweep. It also runs when the read or a report of the org failed in that pass. An org that the gate closes after a post keeps the text of its old rows until the gate opens it again, or until the org purge. An org purge removes the row by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org, and that copy holds the same task titles in `pm_tasks`.
 - Done when:
   1. A standup posted at Act and report, with a stop before the report of CH-TEAM-2e, gets a swept report with the exact text.
   2. The literal `channel_post` path does not change: its `digest_text` stays NULL, and its swept report is the report of today.
@@ -3282,6 +3300,15 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   - The summary stays only in the chat thread of the asker. Memory, Knowledge and a profile still get no group message and no summary.
   - A channel run still reads only its own group (D250).
   - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
+  - **Built as TC-9b (checked 2026-12-25, task 5108).** The chat tool `team_chats_day` (task 6321, `team_chats.md` §7.13.2) gives this summary, so FO-75 adds no second tool. Two lines above are narrower as built:
+    - D271 changed who reads a group. The reader list of the group decides it, and not the bound `group:<slug>`.
+    - The tool runs in the member's own web chat only. The 1:1 chat with the bot never holds the pack, and the tool refuses it too (`own_chat_only`). My Day shows three open items of the groups at most (TC-6), and not this summary.
+  - FO-75 added the words that load the tool for "What happened on WhatsApp today?". Before that, the question loaded nothing. A time word is part of the match, because "What happened on WhatsApp with Ravi?" is about a chat of the member. The tool gives one day, so "this week" is no match. Fence: `test_the_words_load_the_pack` and `test_other_words_load_no_pack` in `test_team_chats_pack.py`.
+  - The tests of the four done-whens of FO-75:
+    1. Two of three groups: `test_the_tool_gives_the_two_groups_of_three_that_the_member_reads` in `test_team_chats_day_r8.py`.
+    2. The link of each message: the same test. The link of each item: `test_the_day_gives_each_group_its_items_then_its_messages` in `test_team_chats_pack.py`.
+    3. A second org and an outsider: `test_the_tool_never_sends_a_message_of_another_org` and `test_a_stranger_gets_no_day_and_no_mark` in `test_team_chats_day_r8.py`.
+    4. No writer reads a group: `test_no_writer_of_memory_knowledge_or_a_profile_reads_a_group` in `test_team_chats_structure.py`. It holds a closed list of the modules that may name the data of a group, and no writer is on it. A chat that read a group also writes no memory (`test_team_chats_guards_r8.py`).
 - **Item 8 (the confirm card, FO-43c-2 and FO-76).** A write that a tag asks for parks as a My Day decision of the asker (FO-43c-2). FO-76 adds the push and the group link. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path for the forward only. A group write never confirms in the 1:1 chat.
 - **The unmatched list (FO-77).** The admin sees, for each bound group, the participants who map to no member. Rule 7 of `front_office_apps.md` §2.7 stays unchanged.
 - **The spike (FO-73).** Before FO-71 and FO-74 promise them, the spike proves what the trial client sees: history, sender identity, tags, replies and the participant list. On the official Groups API, no Meta page that §19.2 cites gives history from before the join.
@@ -3403,7 +3430,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **How part 5 stores it** (task 6753).
 
-- `team_channel_policies.answers_on_at` (migration 845) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channel_policies.answers_on_at` (migration 879) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
 - `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
@@ -3415,7 +3442,9 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **Gate of Part 5.** The owner approves the page before the merge.
 
-**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. Before FO-75 starts, its builder checks its done-when against `team_chats_day` (task 6321).
+**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task.
+
+FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group.
 

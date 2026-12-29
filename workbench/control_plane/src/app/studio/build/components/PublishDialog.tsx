@@ -6,12 +6,13 @@
  * words. Publish sends the stored draft with its hash (`based_on`) and the hash of the code files that the member saw (`files_based_on`), so a draft that changed after the
  * dialog opened gets 409 and nothing is published. The honest line says what a publish makes.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import PreparedVersionBox from "@/components/studio/PreparedVersionPanel";
 import type { Problem } from "@/lib/studio/draftProblems";
-import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
+import { cleanName, diffLines, diffManifests, shownCount } from "@/lib/studio/manifestDiff";
 import type { Levels } from "@/lib/studio/packageLevels";
 import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
@@ -35,11 +36,36 @@ export interface PublishDialogProps {
   /** The server refused: the Problems panel shows each error at its path. */
   onProblems: (problems: Problem[]) => void;
   onReload: () => void;
+  /** The backup whose version waits for the owner (STU-MCP S3d), or null. Undefined while the page reads it. */
+  preparedBackup: string | null | undefined;
 }
 
 type Live = { state: "loading" } | { state: "ready"; manifest: unknown; levels?: Levels } | { state: "error"; text: string };
 
+/** The Publish box. A version that an agent prepared comes first (S3d), and the draft is one press away. */
 export default function PublishDialog(p: PublishDialogProps) {
+  // The page drops the id after the press, and the box must keep its result.
+  const [held, setHeld] = useState<string | null>(null);
+  const [aside, setAside] = useState<string | null>(null);
+  const id = held ?? p.preparedBackup;
+  const close = () => { setHeld(null); setAside(null); p.onClose(); };
+  if (p.open && id === undefined) {
+    return (
+      <Modal open onClose={close} title="Publish" icon="Rocket" size="md">
+        <p role="status" className="px-3 py-3 text-xs text-muted-foreground">Checking which version is ready…</p>
+      </Modal>
+    );
+  }
+  if (p.open && id != null && id !== aside) {
+    return (
+      <PreparedVersionBox key={id} pkg={p.pkg} name={p.name} backupId={id} onClose={close} onUseDraft={() => setAside(id)}
+        onPublished={() => { setHeld(id); p.onPublished(); }} />
+    );
+  }
+  return <DraftDialog {...p} onClose={close} />;
+}
+
+function DraftDialog(p: PublishDialogProps) {
   const [live, setLive] = useState<Live>({ state: "loading" });
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,7 +102,10 @@ export default function PublishDialog(p: PublishDialogProps) {
   const done = result?.kind === "published" ? result : null;
   const next = done ? done.version : (seenLive ?? 0) + 1;
   const first = seenLive === null;
-  const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest, live.levels) : [];
+  // A large app takes some time to compare, and each key press in the notes renders this box again.
+  const draft = seen.manifest;
+  const changes = useMemo(() => (live.state === "ready" ? diffManifests(live.manifest, draft, live.levels) : []), [live, draft]);
+  const cut = shownCount(changes, 12);
   const lines = diffLines(changes, all ? 100 : 12, first);
   const codeLine = codeFilesLine(seen.files.paths);
   const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
@@ -99,8 +128,9 @@ export default function PublishDialog(p: PublishDialogProps) {
   };
 
   return (
-    <Modal open={open} onClose={() => guardedClose(busy, p.onClose)} title={`Publish «${cleanName(p.name) || "this app"}» as version ${next}`} icon="Rocket" size="md">
-      <div className="space-y-3 px-3 py-3 text-xs" data-publish-dialog>
+    <Modal open={open} onClose={() => guardedClose(busy, p.onClose)} title={`Publish version ${next} of «${cleanName(p.name) || "this app"}»`} icon="Rocket" size="md">
+      {/* The list has no fixed length, so it scrolls here, and the buttons stay in view. */}
+      <div className="min-h-0 space-y-3 overflow-y-auto px-3 py-3 text-xs" data-publish-dialog>
         {!done ? (
           <section aria-label="What changes in the live app">
             <h3 className="mb-1 font-medium text-foreground">What changes in the live app</h3>
@@ -117,12 +147,12 @@ export default function PublishDialog(p: PublishDialogProps) {
             ) : null}
             {lines.length > 0 ? (
               <>
-                <p className="mb-1 text-muted-foreground">{first ? "This first version makes:" : `This version, against live version ${seenLive}:`}</p>
+                <p className="mb-1 text-muted-foreground">{first ? "This first version:" : `This version, against live version ${seenLive}:`}</p>
                 <ul className="list-disc space-y-0.5 pl-4 text-foreground">
                   {lines.map((l, i) => <li key={i} className="break-words">{l}</li>)}
                 </ul>
-                {!all && changes.length > 12 ? (
-                  <button type="button" className="mt-1 text-primary underline" onClick={() => setAll(true)}>Show all ({changes.length - 12} more)</button>
+                {!all && changes.length > cut ? (
+                  <button type="button" className="mt-1 text-primary underline" onClick={() => setAll(true)}>Show all ({changes.length - cut} more)</button>
                 ) : null}
               </>
             ) : null}

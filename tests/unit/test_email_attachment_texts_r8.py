@@ -25,7 +25,7 @@ pytest.importorskip("sqlalchemy")
 import httpx
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills import attachment_ocr, attachment_tools
-from acb_skills.attachment_text import Extracted, ReaderBusy, ReaderStopped
+from acb_skills.attachment_text import Extracted, ReaderBusy, ReaderGaveUp, ReaderStopped
 from email_ingestion import storage
 from email_ingestion.persist import ATTACHMENT_UPSERT_BY_ID, attachment_params
 from email_ingestion.providers.base import ProviderFileRefused
@@ -35,6 +35,7 @@ from gateway.routes.email.transport import attachments as att_mod
 from sqlalchemy import text
 
 from tests.unit import _miq_mail_files as h
+from tests.unit._attachment_provider import put_provider
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -376,6 +377,17 @@ async def test_r8_a_file_that_fails_gets_three_tries(box, monkeypatch) -> None:
     assert await _queue(w) == 0
 
 
+async def test_r8_a_slow_file_is_a_refusal_with_one_try(box, monkeypatch) -> None:
+    """The kind of MIQ-9r changes nothing here: the class and the try of before."""
+    w = box
+    att = _file(w, "a.pdf", "a1")
+    h.mailbox(monkeypatch, a1=b"%PDF")
+    _parse_gives(monkeypatch, ReaderGaveUp("Reading this file took too long, so I stopped."))
+    assert await _both(w) == "done"
+    row = h.text_row(w.p, att)
+    assert (row.status, row.error_class, row.tries) == ("failed", "reader_refused", 1)
+
+
 async def test_r8_a_file_that_failed_once_is_stored_on_the_next_try(box, monkeypatch) -> None:
     w = box
     att = _file(w, "a.pdf", "a1")
@@ -487,20 +499,16 @@ async def test_r8_a_flag_that_goes_off_ends_the_queued_job(box, monkeypatch) -> 
 
 def _no_provider(monkeypatch: Any) -> list[str]:
     """The provider dance of the route. Each use is on the list."""
-    from contextlib import asynccontextmanager
-
     used: list[str] = []
 
-    @asynccontextmanager
-    async def _session(_db: Any, _email: Any, **_kw: Any):
+    async def _signs_in() -> bool:
         used.append("provider")
-        fake = SimpleNamespace(get_attachment=_bytes)
-        yield SimpleNamespace(provider=fake)
+        return True
 
     async def _bytes(_mail: str, _pid: str) -> bytes:
         return b"live bytes"
 
-    monkeypatch.setattr(att_mod, "provider_session", _session)
+    put_provider(monkeypatch, SimpleNamespace(get_attachment=_bytes, authenticate=_signs_in))
     return used
 
 
