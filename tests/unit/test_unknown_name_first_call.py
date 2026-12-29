@@ -445,10 +445,12 @@ async def test_a_held_call_loads_no_pack_with_a_close_name() -> None:
 async def test_a_later_load_that_fails_leaves_no_unchecked_call(monkeypatch) -> None:
     """Mutation: call ``_hold_back`` after the loop and not in ``finally``."""
     ran: list[str] = []
-    loader = _loader(made={"projects": [_edit_chat(ran)]})
+    loader = _loader(offered=(*OFFERED, "email"), made={"projects": [_edit_chat(ran)]})
+    asked: list[str] = []
     real = ut.UnknownToolAnswer._autoload
 
     async def _fails(self: Any, name: str, *args: Any) -> Any:
+        asked.append(name)
         if name == "send_email":
             raise RuntimeError("the load failed")
         return await real(self, name, *args)
@@ -456,6 +458,7 @@ async def test_a_later_load_that_fails_leaves_no_unchecked_call(monkeypatch) -> 
     monkeypatch.setattr(ut.UnknownToolAnswer, "_autoload", _fails)
     await _drive([[("create_task", {"action": "archive", "thread_id": "other"}),
                    ("send_email", {})], "done"], loader)
+    assert asked[:2] == ["create_task", "send_email"], "non-vacuity: the later load raised"
     assert ran == []
 
 
