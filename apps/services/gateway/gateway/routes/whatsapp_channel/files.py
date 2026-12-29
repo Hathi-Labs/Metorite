@@ -13,8 +13,9 @@ WhatsApp chat. This module adds no store and no reader:
 * The path goes in ``media``, and never in ``custom_events``: a web page writes
   those back, so a member could name the file of another person there.
 
-One file at a time is in memory, over all members (:data:`_ONE_FILE`). Every
-read and write runs in ``tenant_session()`` with the org that ``bot_run`` bound
+One file at a time comes in, over all members (:data:`_ONE_FILE`). A late store
+(:data:`_KEEPS`) keeps its bytes after its run, so three files at most are in
+memory (:data:`MAX_LATE`). Every read and write runs in ``tenant_session()`` with the org that ``bot_run`` bound
 from the link row (R5, R11).
 
 ⚠️ No log line holds a file name, a path, a caption or a media id.
@@ -25,12 +26,14 @@ Fences: ``tests/unit/test_wac_files.py`` (database-free) and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import mimetypes
 import re
 import time
 import unicodedata
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -60,6 +63,9 @@ FETCH_LIMIT_S = 90.0
 #: them. 120 + 90 + 60 = 270 s, under ``bot_run.STALE_S`` (300 s).
 KEEP_LIMIT_S = 60.0
 FETCH_TRIES = 2
+#: The late stores that the gateway holds. With this many, no file comes in, so
+#: the bytes of three files at most are in memory: one that comes in, and the late.
+MAX_LATE = 3
 #: The same plain line goes to one phone at most once in this time.
 LINE_QUIET_S = 60
 
@@ -261,21 +267,24 @@ _NOT_FETCHED = Brought(line=REPLY_NOT_FETCHED, failed="media_fetch")
 
 
 class FileBusy(RuntimeError):
-    """Other files held :data:`_ONE_FILE` for :data:`LOCK_WAIT_S`, or the store
-    took longer than :data:`KEEP_LIMIT_S`. The member hears nothing yet. ``bot_run._after_failure`` gives the row back with its
-    media id and with its try counted, so after ``MAX_TRIES`` it ends."""
+    """Other files held :data:`_ONE_FILE` for :data:`LOCK_WAIT_S`, or
+    :data:`MAX_LATE` stores are late, or the store took longer than
+    :data:`KEEP_LIMIT_S`. The member hears nothing yet.
+    ``bot_run._after_failure`` gives the row back with its media id and with its
+    try counted, so after ``MAX_TRIES`` it ends."""
 
 
 class _Fault(Exception):
     """One try got no file. The message is a short code."""
 
 
-#: One file in the memory of the gateway, over all members. In-process, like the
-#: locks of ``bot_run``.
+#: One file comes in at a time, over all members. In-process, like the locks of
+#: ``bot_run``. :func:`one_file` takes it.
 _ONE_FILE = asyncio.Lock()
 #: The live stores by message id. A store that is late goes on after its run let
-#: go of the lock. A second try of the message waits for it and starts no other,
-#: so one message has one store and one file.
+#: go of the lock, and it still holds its bytes, so :func:`one_file` counts them.
+#: A second try of the message waits for it and starts no other, so one message
+#: has one store and one file.
 _KEEPS: dict[str, asyncio.Task[Brought]] = {}
 
 
@@ -301,14 +310,33 @@ async def _mark(req: RunRequest) -> bool:
     return await mark_untrusted_answer({"session_id": req.chat_session_id})
 
 
+@contextlib.asynccontextmanager
+async def one_file(until: float) -> AsyncIterator[None]:
+    """The turn of one file, until the block ends. *until* is the loop time at
+    which the wait ends. Past it, and with :data:`MAX_LATE` late stores, this
+    raises :class:`FileBusy` with the lock free."""
+    try:
+        async with asyncio.timeout_at(until):
+            await _ONE_FILE.acquire()
+    except TimeoutError:
+        raise FileBusy("another file holds the lock") from None
+    try:
+        if len(_KEEPS) >= MAX_LATE:
+            _log.warning("whatsapp_channel.file.busy", code="late_stores")
+            raise FileBusy("too many stores are late")
+        yield
+    finally:
+        _ONE_FILE.release()
+
+
 async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
     """Put the file of *req* in the folder of its chat. The caller claimed the row.
 
     A try that finds the path of an earlier try fetches nothing. A fault of Meta
     gets one more try, and then the member hears it. A fault of the database, and
     a lock that stays held (:class:`FileBusy`), raise: the row waits, and the
-    sweep runs it again. The lock covers the store too, so the bytes of one file
-    at a time are in memory.
+    sweep runs it again. The lock covers the store too, for :data:`KEEP_LIMIT_S`
+    at most (:func:`one_file`).
     """
     path = media.get("path")
     if path:
@@ -323,12 +351,7 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
     if line is not None:
         _log.info("whatsapp_channel.file.refused", message_id=req.message_id)
         return Brought(line=line)
-    try:
-        async with asyncio.timeout(LOCK_WAIT_S):
-            await _ONE_FILE.acquire()
-    except TimeoutError:
-        raise FileBusy("another file holds the lock") from None
-    try:
+    async with one_file(asyncio.get_running_loop().time() + LOCK_WAIT_S):
         got = await _fetch_tries(req, media)
         if isinstance(got, Brought):
             return got
@@ -336,8 +359,6 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
         _KEEPS[req.message_id] = store
         store.add_done_callback(lambda task: _store_ended(req.message_id, task))
         return await _wait_for_the_store(req, store)
-    finally:
-        _ONE_FILE.release()
 
 
 async def _wait_for_the_store(req: RunRequest, store: asyncio.Task[Brought]) -> Brought:

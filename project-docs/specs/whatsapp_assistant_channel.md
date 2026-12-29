@@ -3566,7 +3566,7 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 1. The run waits for its turn, 120 s at most. Then `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
 2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
 3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A photo or a document with no name gets a name from its type and a digest of the message id, such as `photo-1a2b3c4d.jpg`. So a long chat never runs out of names. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
-4. One file at a time comes in, over all members, so the memory of the gateway stays bounded.
+4. One file at a time comes in, over all members. A late store keeps its bytes, so the gateway holds the bytes of three files at most. With three late stores, no file comes in.
 5. The hash of Meta must match the bytes.
 6. The file goes to the folder of the thread. The row keeps the path in `media`, and the turn gets the upload note.
 7. A retry that finds the path fetches nothing.
@@ -3620,7 +3620,7 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash, a data
 | Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers both calls and the second try. No limit cancels the mark, the store or the write of the path, so no file stays while the member reads "send it again" |
 | A late store | The mark, the store and the path run in a task of their own. After 60 s the run lets go of the lock, and the row goes back to `received` with no line. The task goes on. A second try waits for it and starts no other store. A late task writes the path in any state of the row, so a retry or the next turn finds the file |
 | The hash | `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
-| The turn | One lock holds the bytes of one file at a time, also in the store. The wait has its own limit of 120 s. Then the row goes back to `received` with the media id, its try counted, and no line. After 3 tries it ends with the general text. The sum of 120 s, 90 s and the 60 s of the store is 270 s, under the stale time of 300 s |
+| The turn | One lock lets one file at a time come in, and it covers the store for 60 s at most. A late store keeps its bytes after that. With three late stores, the next file waits with no fetch. The wait has its own limit of 120 s. Then the row goes back to `received` with the media id, its try counted, and no line. After 3 tries it ends with the general text. The sum of 120 s, 90 s and the 60 s of the store is 270 s, under the stale time of 300 s |
 | A database fault | It raises, and it is no fault of Meta. The row goes back to `received`, and the sweep runs it again |
 | Tries | Two calls to Meta in one run, then the line and the end state `failed`. The write of the path sets `updated_at`, so the stale time starts again |
 | Plain line | It goes through `_write_reply` and `_deliver` with `VIEW_MARK`. The same line in 60 s is not sent again to a phone when the message has no caption, and its row ends `replied` with `media_quiet`. A caption is a question, so its message always gets its line |
