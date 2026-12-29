@@ -402,9 +402,7 @@ def _left_out_reason(
     if refuses_a_move(rule, refuses):
         return LEFT_OUT_FOLDER_NOT_IN_TARGET
     if not target_is_own and any(
-            a.get("type") == "NOTIFY_ME"
-            and str(a.get("label") or "").strip().lower() == "push"
-            for a in rule.get("actions") or []):
+            a.get("type") == "NOTIFY_ME" for a in rule.get("actions") or []):
         return LEFT_OUT_NOTIFY_NOT_OWN
     if reply_held and _is_reply_rule(rule):
         return LEFT_OUT_REPLY_EXISTS
