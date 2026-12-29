@@ -23,7 +23,7 @@ import { getAdapter } from './adapters.mjs';
 import { connectionInfo, hasRunner, loadToken, mcpConfig, NOT_CONNECTED, redact, savedOrganization, seatStamp } from './connection.mjs';
 import { NEEDS_ORDERS, plain, shown, whoIs } from './connect.mjs';
 import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, stopSessionOf } from './jobs.mjs';
-import { createReader, MetoriteError } from './metorite.mjs';
+import { createReader, MetoriteError, refusedKind } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
 import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, updateRuns, writeFileAtomic, writeJson, testNumber } from './store.mjs';
@@ -606,10 +606,11 @@ export async function watchCommand(values, rest, out) {
   };
   let told = false;
   const tell = () => { const w = reading(); if (!told) { told = true; say(`The watcher starts ${w.agent} in ${w.folder}. Press Ctrl+C to end it.`); } return w; };
-  const save = (state, waitS = 0, loop = true, trouble = []) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble }); } catch { /* disk */ } };
+  // `refused`: Metorite does not take the sign-in, so no agent can start.
+  const save = (state, waitS = 0, loop = true, trouble = [], /** @type {'revoked'|'later'|null} */ refused = null) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble, refused }); } catch { /* disk */ } };
   if (!hasRunner()) reading();
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
-  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS) => save(state, waitS, !once) });
+  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused) });
   if (values.once && hasRunner()) {
     // Also while watching is off: a stop must arrive, and nothing starts.
     const s = await sync(true);
@@ -643,7 +644,7 @@ export async function watchCommand(values, rest, out) {
       wait = backoffMs(e, fails);
       if (failing !== text) say(text); // one time, and not at each tick
       failing = text;
-      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : []);
+      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : [], e instanceof MetoriteError ? refusedKind(e.kind) : null);
     };
     if (hasRunner()) {
       let s = null;

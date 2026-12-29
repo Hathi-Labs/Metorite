@@ -200,6 +200,12 @@ Each app declares its setup items (D196). The chat raises one missing item at a 
 | The AI router and the meter | The Router routes and meters every model call | D90, CP-11 |
 | The audit | Every change leaves a change record | D164.5 |
 
+**One exception to the four acts, approved by the owner on 2026-12-27 (task
+6610).** A join by domain writes a member and asks nobody again. The owner of
+the company turned that rule on for the domain. The join writes the role
+`member` only. Slice SGN-4e will show each join to each admin, and it is not
+built yet. `signin_and_joining.md` §4.4 owns the exception.
+
 ---
 
 ## 5. The user experience principles
@@ -420,4 +426,6 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 | 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 
 **D257.7 (2026-12-05).** ONT-1 of `company_model.md` takes the place of rung 3. It absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of rung 3 stay, and they run beside ONT-1 and ONT-2. Its demo (task 4166) needs SEM-20 and SEM-21, so it waits on ONT-1. The six ONT rungs follow (epic task 5304). ONT-4 builds on the rows of rung 6.
+
+D281 (2026-12-29) moved the designs of ONT rung 3 and rung 4 ahead of the demos, and not their build rows.
 

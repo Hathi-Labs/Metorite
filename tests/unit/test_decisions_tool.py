@@ -145,6 +145,16 @@ def test_my_decisions_lists_the_options_and_fences_the_text(monkeypatch) -> None
     assert "no decision waits for you" in _run(skill_projects.my_decisions())
 
 
+def test_my_decisions_shows_a_person_ask_with_its_id_and_both_keys(monkeypatch) -> None:
+    """AP-10b, item 9. The member answers an ask of the view ``waiting`` with this id
+    and one of these keys. Mutation: print no option key -> red."""
+    _gateway(monkeypatch, rows=[ASK])
+    out = _run(skill_projects.my_decisions())
+    (line,) = [ln for ln in out.splitlines() if "Is the drawing final?" in ln]
+    assert f"decision_id {ASK_ID}" in line
+    assert "reply = «Reply»" in line and "not_me = «Not me»" in line
+
+
 # ── AP-9d: the words of a reply to a person ask ─────────────────────────────
 
 
