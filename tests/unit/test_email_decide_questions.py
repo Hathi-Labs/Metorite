@@ -1993,3 +1993,80 @@ def test_the_colleague_request_names_no_option_key_and_passes_the_validator() ->
     for question in questions.values():
         for key in KEYS:
             assert key not in question.instructions, (key, question.instructions)
+
+
+# ── APR-6: the eval of the mark (evals/decide_vendor_compare) ──────────────
+
+EVALS = ROOT / "evals" / "decide_vendor_compare"
+
+
+def _eval_module(monkeypatch, name: str) -> Any:
+    """Load an eval script by its path. ``build_bodies`` puts folders on
+    ``sys.path``, so the test gives the old list back."""
+    import importlib.util
+    import sys
+
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    spec = importlib.util.spec_from_file_location(f"apr6_{name}", EVALS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _eval_cases() -> dict[str, dict[str, Any]]:
+    cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
+    return {c["id"]: c for c in cases if c["feature"] == "email.thread_status"}
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_the_eval_bodies_are_the_requests_of_the_code(monkeypatch, approval) -> None:
+    """§26.7 APR-6 items 4 and 10: each committed line is what the real
+    builder makes now. With the flag off, a colleague message holds no
+    recipient, as in production."""
+    build = _eval_module(monkeypatch, "build_bodies")
+    name = "bodies_approval.jsonl" if approval else "bodies.jsonl"
+    rows = {r["case_id"]: r["body"] for r in map(
+        json.loads, (EVALS / name).read_text(encoding="utf-8").splitlines())}
+    for cid, case in _eval_cases().items():
+        assert _bytes(build.thread_status_body(case, approval=approval)) == _bytes(rows[cid]), cid
+        newest = case["thread"][-1]["side"]
+        asks = approval and newest != "owner"
+        assert ("approval" in rows[cid]["questions"]) is asks, cid
+        if not (asks and newest == "owner_organisation"):
+            assert not [m for m in rows[cid]["state"]["thread"]
+                        if m["side"] == "owner_organisation"
+                        and (m["to"] or m["cc"] or m["owner_cc_only"])], cid
+
+
+def test_the_score_reports_the_colleague_cases_on_their_own_lines(monkeypatch) -> None:
+    """§26.7 APR-6 item 10. A perfect answer to each case gives the counts.
+    One wrong mark shows by its case id, and the 12 cases of APR-2 stay 12."""
+    score = _eval_module(monkeypatch, "score")
+    cases = json.loads((EVALS / "cases.json").read_text(encoding="utf-8"))["cases"]
+    colleague = [c for c in cases if str(c.get("apr_kind", "")).startswith("internal")
+                 and c["feature"] == "email.thread_status"]
+    assert sorted(c["labels"]["approval"] for c in colleague) == [False] * 4 + [True] * 4
+
+    def answers(wrong: str = "") -> dict[str, Any]:
+        out = {}
+        for cid, case in _eval_cases().items():
+            label = case["labels"]
+            got = {"status": {"choice": label["status"], "probabilities": {label["status"]: 0.9}}}
+            if case["thread"][-1]["side"] != "owner":
+                mark = label.get("approval", False) is not (cid == wrong)
+                got["approval"] = {"type": "boolean", "probability": 0.9 if mark else 0.1}
+            out[cid] = {"case_id": cid, "status": 200, "response": {"answers": got}}
+        return out
+
+    text = score.approval_report(cases, {}, answers())
+    assert "mark right on the new cases   12/12" in text
+    assert "colleague asks: mark right   4/4" in text
+    assert "colleague mail with no ask: mark right   4/4" in text
+    no_ask = next(c["id"] for c in colleague if not c["labels"]["approval"])
+    text = score.approval_report(cases, {}, answers(no_ask))
+    assert "mark right on the new cases   12/12" in text
+    assert f"colleague mail with no ask: mark right   3/4   a false mark: {no_ask}" in text
+    # A colleague-last answer with no mark is unreadable, as in the product.
+    broken = answers()
+    del broken[no_ask]["response"]["answers"]["approval"]
+    assert f"error {no_ask}: unreadable" in score.approval_report(cases, {}, broken)

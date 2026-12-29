@@ -2352,7 +2352,7 @@
    "id": "ap13",
    "feature": "email.thread_status",
    "ambiguous": false,
-   "note": "APR known gap (task 6430): a leave approval from the owner's own staff.",
+   "note": "APR: a leave approval from the owner's own staff (APR-6).",
    "email": {
     "self": "owner@example.in",
     "name": "Meera Iyer",
@@ -2362,7 +2362,7 @@
     {
      "side": "owner_organisation",
      "from": "Divya Nair (HR, example.in)",
-     "to": "",
+     "to": "owner@example.in",
      "cc": "",
      "date": "2026-12-21T09:30:00+05:30",
      "subject": "Leave approval for Arjun",
@@ -2382,7 +2382,7 @@
    "id": "ap14",
    "feature": "email.thread_status",
    "ambiguous": false,
-   "note": "APR known gap (task 6430): a payment release from the owner's own finance team.",
+   "note": "APR: a payment release from the owner's own finance team (APR-6).",
    "email": {
     "self": "owner@example.in",
     "name": "Meera Iyer",
@@ -2392,12 +2392,192 @@
     {
      "side": "owner_organisation",
      "from": "Rohit Menon (Finance, example.in)",
-     "to": "",
+     "to": "owner@example.in",
      "cc": "",
      "date": "2026-12-21T11:00:00+05:30",
      "subject": "Release of payment to Sunrise Steel",
      "body": "Meera, the payment of Rs 4.2 lakh to Sunrise Steel Fabricators is ready. Please approve the release, so that the bank can send it today.",
      "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap15",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks a third person for an approval, with the owner on Cc.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Divya Nair",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-22T09:30:00+05:30",
+     "subject": "Overtime for the assembly line",
+     "body": "Hi Suresh, the assembly line needs 6 hours of overtime on Saturday. Please approve it, so that I can call the team.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap16",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague says that they already approved the thing.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-22T11:00:00+05:30",
+     "subject": "Re: Payment to Deccan Cable Works",
+     "body": "Hi Meera, I approved the payment to Deccan Cable Works this morning, and the bank sent it. Nothing more is needed from you.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "DONE",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap17",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague asks the owner for information, with no approval in it.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-22T14:00:00+05:30",
+     "subject": "Site address for the Hosur delivery",
+     "body": "Hi Meera, the transporter asks for the exact address of the Hosur site. Can you send me the address and the name of the site contact?",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap18",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: mail from an address of the owner that is not connected. The product reads it as a colleague. The owner asks a vendor, so nobody asks the owner.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Meera Iyer",
+     "to": "kavya@sunrise-steel-fabricators.example",
+     "cc": "owner@example.in",
+     "date": "2026-12-22T16:00:00+05:30",
+     "subject": "Revised drawing for the shelter panels",
+     "body": "Dear Kavya, the revised drawing for the shelter panels is attached. Please approve it by Thursday, so that our plant can start the work.",
+     "attachments": "Drawing_SP_07.pdf (application/pdf)",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_no_ask",
+   "labels": {
+    "status": "AWAITING_REPLY",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap19",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague writes to another person, and asks the owner by name on Cc.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Rohit Menon",
+     "to": "suresh@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-23T10:00:00+05:30",
+     "subject": "Diesel generator for the Salem site",
+     "body": "Suresh, please keep the purchase order for the generator ready. Meera, we need your approval for the Rs 3.1 lakh before Suresh can send it.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "internal_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap20",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR-6: a colleague forwards the quote of a vendor and asks for approval.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner_organisation",
+     "from": "Suresh Pillai",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-23T12:30:00+05:30",
+     "subject": "Fwd: Quote for printer spares",
+     "body": "Hi Meera, please see the quote below. Is it fine to go ahead? I need your approval to place the order.\n\n---------- Forwarded message ----------\nFrom: Nilgiri Medtech Distributors\nSubject: Quote for printer spares\nDear Suresh, the quote for the 12 nozzle sets is Rs 86,000 plus tax. It holds until 31 December.",
+     "attachments": "Quote_NMD_402.pdf (application/pdf)",
      "owner_cc_only": false
     }
    ],
@@ -3368,6 +3548,250 @@
    ],
    "apr_twin": "ap08",
    "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap13rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap13: does the rule match pick a conversation rule for a colleague (§26.7)?",
+   "email": {
+    "from": "divya@example.in",
+    "from_name": "Divya Nair",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-21T09:30:00+05:30",
+    "subject": "Leave approval for Arjun",
+    "attachments": "",
+    "body": "Hi Meera, Arjun from the design team asks for leave from 2 to 6 January. Please approve it, so that I can update the roster.",
+    "sender_scope": "internal",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap13",
+   "apr_kind": "internal_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap14rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap14: does the rule match pick a conversation rule for a colleague (§26.7)?",
+   "email": {
+    "from": "rohit@example.in",
+    "from_name": "Rohit Menon",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-21T11:00:00+05:30",
+    "subject": "Release of payment to Sunrise Steel",
+    "attachments": "",
+    "body": "Meera, the payment of Rs 4.2 lakh to Sunrise Steel Fabricators is ready. Please approve the release, so that the bank can send it today.",
+    "sender_scope": "internal",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap14",
+   "apr_kind": "internal_ask",
    "labels": {
     "rules": {
      "reply": true,

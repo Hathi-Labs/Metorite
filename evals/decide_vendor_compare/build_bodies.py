@@ -16,8 +16,11 @@ each ``email.thread_status`` case as production asks it with the flag on
 (APR-2, ``email_app_master_plan.md`` §26.2): the same request also asks the
 boolean ``approval``, and the state holds ``mailbox_owner.name``. Its value
 comes from ``email.name`` of each case. As in ``approval_ask.read_ask``, a
-thread whose last message is from the owner's side gets ``CLEAR``: its request
-asks no mark and is the request of ``bodies.jsonl``.
+thread whose last message is from the OWNER gets ``CLEAR``: its request asks no
+mark and is the request of ``bodies.jsonl``. A thread whose last message is
+from a colleague (``owner_organisation``) asks the mark (APR-6, §26.2 item 8).
+Only that request holds the recipients of a colleague message, as
+``replyzero.build_thread_context`` builds it.
 """
 from __future__ import annotations
 
@@ -50,13 +53,21 @@ def rule_match_body(case: dict) -> dict:
 
 
 def thread_status_body(case: dict, *, approval: bool = False) -> dict:
+    newest = case["thread"][-1]["side"]
+    # `ThreadContext.colleague_last`, and the gate of its recipients.
+    colleague_ask = approval and newest == "owner_organisation"
+
+    def recipients(m: dict) -> bool:
+        return m["side"] == "other_party" or (
+            colleague_ask and m["side"] == "owner_organisation")
+
     messages = [
         {
             "side": m["side"],
             "from": m["from"],
-            "to": m.get("to", ""),
-            "cc": m.get("cc", ""),
-            "owner_cc_only": m.get("owner_cc_only", False),
+            "to": m.get("to", "") if recipients(m) else "",
+            "cc": m.get("cc", "") if recipients(m) else "",
+            "owner_cc_only": m.get("owner_cc_only", False) if recipients(m) else False,
             "date": m.get("date", ""),
             "subject": m["subject"],
             "attachments": m.get("attachments", ""),
@@ -64,13 +75,13 @@ def thread_status_body(case: dict, *, approval: bool = False) -> dict:
         }
         for m in case["thread"]
     ]
-    user_sent_last = messages[-1]["side"] in ("owner", "owner_organisation")
+    user_sent_last = newest in ("owner", "owner_organisation")
     extra = {}
     if approval:
-        # The rule of `read_ask`: no mark when the owner's side sent last.
+        # The rule of `read_ask`: no mark when the owner sent last.
         extra["approval"] = (
             approval_ask.CLEAR
-            if user_sent_last
+            if user_sent_last and not colleague_ask
             else approval_ask.ApprovalAsk(owner_name=case["email"].get("name", ""))
         )
     request = replyzero._status_question(

@@ -39,13 +39,15 @@ HERE = Path(__file__).resolve().parent
 MATCH_THRESHOLD = 0.5
 MOVE_THRESHOLD = 0.7
 APPROVAL_THRESHOLD = 0.7
-#: The kinds of the 12 cases of §26.7 items 6 to 8. ``internal_ask`` is a
-#: known gap (task 6430) and stays outside the count. A case with ``apr_twin``
+#: The kinds of the 12 cases of §26.7 items 6 to 8. The mail of a colleague
+#: (APR-6, task 6430) stays outside that count and has two lines of its own:
+#: ``internal_ask`` and ``internal_no_ask``. A case with ``apr_twin``
 #: is the ``email.rule_match`` twin of an APR case. It is outside the count and
 #: outside the vendor scores, and its own report says whether the rule match
 #: picks a conversation rule.
 COUNTED_KINDS = {"direct", "cc_ask", "cc_no_ask", "past_approval"}
-GAP_KIND = "internal_ask"
+COLLEAGUE_KINDS = {"internal_ask": "colleague asks",
+                   "internal_no_ask": "colleague mail with no ask"}
 MOVE_ACTIONS = {"ARCHIVE", "MOVE_FOLDER", "TRASH", "MARK_SPAM"}
 CONVERSATION_KEYS = {"REPLY", "AWAITING_REPLY", "FYI", "DONE", "TO_REPLY", "ACTIONED", "NEEDS_REPLY"}
 CHOICE_OPTION_LIMIT = 255
@@ -328,7 +330,6 @@ def mark_lines(ts):
     answer that holds the mark."""
     asked = [(c, j) for c, j in ts if "approval" in c["labels"] and j["ts"]["asked_mark"]]
     sel = [(c, j) for c, j in asked if c.get("apr_kind") in COUNTED_KINDS]
-    gap = [(c, j) for c, j in asked if c.get("apr_kind") == GAP_KIND]
     if not asked:
         return []
     right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in sel)
@@ -338,42 +339,56 @@ def mark_lines(ts):
         f"approval mark right   {pct(right, len(sel))}   (marked at p >= {APPROVAL_THRESHOLD})",
         f"    a mark on a case with no ask: {', '.join(false_marks) or 'none'}",
         f"    no readable mark: {', '.join(unread) or 'none'}",
-        gap_line(gap),
+        *colleague_lines(asked),
     ]
 
 
 def owner_last(case: dict) -> bool:
-    """The owner's side sent last, so production asks no mark (CLEAR)."""
-    return case["thread"][-1]["side"] in ("owner", "owner_organisation")
+    """The OWNER sent last, so production asks no mark (CLEAR). When a
+    colleague sent last, production asks the mark (APR-6, §26.2 item 8)."""
+    return case["thread"][-1]["side"] == "owner"
 
 
-def gap_line(gap) -> str:
-    """The internal asks, on their own line. They are outside the 12. The
-    owner's side sent last, so production asks no mark there (CLEAR)."""
-    got = ", ".join(f"{c['id']}={j['ts']['status']}" for c, j in gap)
-    return (f"internal ask: known gap, task 6430. Production asks no mark here (CLEAR)"
-            f"   {got or 'no answer'}")
+def colleague_lines(judged) -> list[str]:
+    """The mail of a colleague (APR-6), outside the 12: one line for the
+    asks, one for the mail with no ask, then each case. *judged* holds
+    ``(case, reading)`` pairs with no error."""
+    L = []
+    for kind, title in COLLEAGUE_KINDS.items():
+        sel = [(c, j) for c, j in judged if c.get("apr_kind") == kind]
+        right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in sel)
+        wrong = [c["id"] for c, j in sel if j["ts"]["mark"] is not c["labels"]["approval"]]
+        name = "a missed mark" if kind == "internal_ask" else "a false mark"
+        status = sum(j["ts"]["status"] == c["labels"]["status"] for c, j in sel)
+        L.append(f"{title}: mark right   {right}/{len(sel)}   {name}: {', '.join(wrong) or 'none'}"
+                 f"   status right {status}/{len(sel)}   (task 6430)")
+        L += [f"    {c['id']}  {kind:15s} label={c['labels']['status']}/{c['labels']['approval']}"
+              f"  got={j['ts']['status']}/{j['ts']['mark']}" for c, j in sel]
+    return L
 
 
 def twin_lines(cases, off) -> list[str]:
-    """§26.7: the rule-match twins of ap01 to ap08. A new single mail is not
+    """§26.7: the rule-match twins of ap01 to ap08, and of the colleague asks
+    ap13 and ap14 (APR-6), which have a count of their own. A new single mail is not
     a conversation yet, so production asks its status only when the rule
     match picks a conversation rule (Needs Reply, Awaiting Reply, FYI, Done)."""
     twins = [c for c in cases if c.get("apr_twin")]
     if not twins:
         return []
     L = ["rule-match twins: does the rule match pick a conversation rule?"]
-    picks = 0
+    picks = {True: 0, False: 0}  # keyed by "is it a colleague ask?"
     for c in twins:
         j = judge(c, off.get(c["id"]))
         if "error" in j:
-            L.append(f"    {c['id']}  {c['apr_kind']:8s} error: {j['error']}")
+            L.append(f"    {c['id']}  {c['apr_kind']:12s} error: {j['error']}")
             continue
         conv = [r for r in j["rm"]["matched"] if _is_conv(next(x for x in c["rules"] if x["id"] == r))]
-        picks += bool(conv)
-        L.append(f"    {c['id']}  {c['apr_kind']:8s} conversation rule: {', '.join(conv) or 'NONE'}"
+        picks[c["apr_kind"] in COLLEAGUE_KINDS] += bool(conv)
+        L.append(f"    {c['id']}  {c['apr_kind']:12s} conversation rule: {', '.join(conv) or 'NONE'}"
                  f"   matched: {', '.join(j['rm']['matched']) or 'none'}")
-    L.insert(1, f"    picks one on {picks}/{len(twins)}   (record the result on task 6425 before APR-5)")
+    n = sum(c["apr_kind"] in COLLEAGUE_KINDS for c in twins)
+    L[1:1] = [f"    picks one on {picks[False]}/{len(twins) - n}   (record the result on task 6425 before APR-5)",
+              f"    for a colleague, picks one on {picks[True]}/{n}   (record the result on task 6430)"]
     return L
 
 
@@ -400,9 +415,7 @@ def approval_report(cases, off, on):
     for c, j in ok:
         L.append(f"    {c['id']}  {c.get('apr_kind', ''):13s} label={c['labels']['status']}/{c['labels']['approval']}"
                  f"  got={j['ts']['status']}/{j['ts']['mark']}")
-    gap = [(c, j_on[c["id"]]) for c in ts
-           if c.get("apr_kind") == GAP_KIND and "error" not in j_on[c["id"]]]
-    L.append(gap_line(gap))
+    L += colleague_lines([(c, j_on[c["id"]]) for c in ts if "error" not in j_on[c["id"]]])
     L.extend(twin_lines(cases, off))
     old = [c for c in ts if "approval" not in c["labels"]]
 
