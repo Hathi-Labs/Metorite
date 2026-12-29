@@ -204,7 +204,7 @@ def test_r8_two_writers_lose_no_option(world) -> None:  # noqa: F811
             late = asyncio.create_task(second())
             await asyncio.sleep(0.5)
             assert not late.done()
-        with pytest.raises(objects_store.ObjectStoreError):
+        with pytest.raises(objects_store.ObjectStoreError, match="needs a migration"):
             await late
         now = (await _stored(world))["status"]
         assert (now.label, now.options) == ("Status", ("new", "done", "open"))

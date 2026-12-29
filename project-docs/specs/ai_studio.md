@@ -1348,7 +1348,7 @@ A field with one safe change and one other change is `field_changed`, and nothin
 
 - `tests/unit/test_studio_field_edits_r8.py` (new, R8). Each safe change lands, and the records, the history and the hot rows equal those of before. Each other change, alone or with a safe one, is `field_changed`. With the flag off, each safe change is refused as today. Org A changes no field of org B. An install of an older version keeps its label and accepts a record with a new option. A sync that sends no `edits`, as the one of a system package, refuses a changed label. A stored level stays, and so does `hot`. A new formula on a field that turns optional lands in the same publish, and so does a new state with its option. A ledger with a safe change restores an older backup, and the undo of that restore works. A publish with only an edit writes its audit row. A migration names its safe changes.
 - `tests/unit/test_studio_field_edits.py` (new): only the publish path of `routes/studio/packages.py` sends `edits`, and the card of a workflow shows the label of the installed version.
-- The same file proves the chain for a type change: backup, migrate, publish and restore, with the records equal at the end.
+- `tests/unit/test_studio_field_edits_r8.py` proves the chain for a type change too: backup, migrate, publish and restore, with the records equal at the end.
 - `tests/unit/test_mcp_edge_studio_publish.py`: the MCP gives the same list as the page. The test of `_published` proves the same for Mira, and a vitest proves the zip panel and the note on a live field.
 
 #### Out of scope

@@ -326,8 +326,13 @@ async def test_the_lists_show_with_the_migration_flag_off(edge, monkeypatch, fla
     monkeypatch.setattr(get_settings(), "studio_data_handover_orgs", flag)
     monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", flag)
     schema = next(t for t in await _entries(GOOD) if t["name"] == "studio_publish")["outputSchema"]
-    assert set(OPENED) <= set(schema["properties"]) and schema["additionalProperties"] is False
-    assert not set(OPENED) & set(schema["required"])
+    assert {*OPENED, "fields_edited"} <= set(schema["properties"]) and schema["additionalProperties"] is False
+    assert not {*OPENED, "fields_edited"} & set(schema["required"])
+    # The gateway may hold the flag while the edge does not, and a client may hold an older list.
+    edge.gateway.answers[("POST", VERSIONS)] = (201, {**LIVE, "sync": {
+        **LIVE["sync"], "fields_edited": [["pay", "iban", "label"]], "revealed": [["pay", "*", "iban"]]}})
+    out = _structured(await _tool("studio_publish", ARGS))
+    assert out["fields_edited"] and set(out) <= set(schema["properties"])
     assert ("migrated" in schema["properties"]) is bool(flag)
 
 

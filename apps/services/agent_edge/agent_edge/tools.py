@@ -1568,12 +1568,11 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
 REPLACE_INPUT = "replace"
 
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
-#: publish that migrates records. An answer holds the outputs only after such a call, and
-#: ``fields_edited`` after a plain one too, for the same organizations (S3h). The keys of
-#: :data:`_OPENED_PARTS` are not here, because a plain publish names them too (SHARE-2c-2d).
+#: publish that migrates records. An answer holds the outputs only after such a call. The keys of
+#: :data:`_OPENED_PARTS` and ``fields_edited`` (S3h) are not here, because a plain publish names them
+#: too (SHARE-2c-2d). A hidden key is an answer that does not fit the closed schema.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "stale_workflows",
-                          "fields_edited"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows"})
 
 #: BRAIN-9d and BRAIN-9c. The outputs of a publish and of a restore that name what other apps can
 #: read now, and what they can keep a copy of now.
