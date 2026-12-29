@@ -319,10 +319,9 @@ def register_in_session(
         with session.begin_nested():
             row = session.execute(text(_REGISTER_SQL), params).fetchone()
     except Exception as exc:
-        _log.warning(
-            "artifact_register_failed", agent=agent_name, path=clean,
-            error=str(exc)[:200],
-        )
+        from acb_memory.blob_store import log_fields  # it imports this module
+
+        _log.warning("artifact_register_failed", agent=agent_name, **log_fields(clean, exc))
         return None
     return str(row[0]) if row is not None else None
 

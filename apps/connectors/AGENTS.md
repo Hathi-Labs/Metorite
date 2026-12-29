@@ -27,6 +27,9 @@ Build brief of the first one: `docs/tally_bridge_brief.md`.
    defaults (brief test 17). Fence: `tests/unit/test_tally_bridge_fences.py`.
 5. **Put SYNTHETIC in the file name of a fixture that we wrote by hand.** A
    synthetic match never counts as a pass of brief tests 6, 7 or 8.
+6. **The version has one home,** `tally_bridge/tally_bridge/__init__.py`.
+   Raise it for each new release build. Fence:
+   `tests/unit/test_tally_bridge_link_host.py`.
 
 ## Folders
 

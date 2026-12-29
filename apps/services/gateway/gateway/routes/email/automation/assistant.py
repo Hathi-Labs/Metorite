@@ -26,7 +26,7 @@ from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS  # noqa: E402
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import SignatureForms  # noqa: E402 (as each import here)
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
 
@@ -219,6 +219,29 @@ def _log_retired_model_fields(req: AssistantSettingsModel) -> None:
         _log.info("email.assistant_settings.model_field_ignored", field=name)
 
 
+#: The columns that the upsert of the settings PUT writes. ``changed`` names
+#: these and ``insights_enabled``, whose write needs its marker too.
+_SAVED_COLUMNS = (
+    "about", "signature", "auto_run", "cold_email_blocker", "digest_frequency",
+    "personal_instructions", "writing_style", "draft_replies", "follow_up_days",
+    "draft_confidence", "follow_up_awaiting_days", "follow_up_needs_reply_days",
+    "follow_up_auto_draft", "digest_categories", "digest_day_of_week",
+    "digest_time_of_day", "digest_send_to_email", "morning_brief_enabled",
+    "multi_rule_execution", "sensitive_data_protection", "org_domains",
+)
+_SETTABLE = frozenset(_SAVED_COLUMNS) | {"insights_enabled"}
+#: One wait under two names: the column and its old alias change together.
+_FOLLOW_UP_WAIT = ("follow_up_awaiting_days", "follow_up_days")
+#: The text settings that the GET answers as "" when no row exists.
+_EMPTY_TEXTS = ("about", "signature", "personal_instructions", "writing_style")
+#: The update of each column. ``whole`` is a body with no ``changed``. Else a
+#: column that ``changed`` does not name keeps the value of the locked row.
+_UPSERT_COLUMNS = ",\n                 ".join(
+    f"{c} = CASE WHEN CAST(:whole AS boolean) OR '{c}' = ANY(CAST(:changed AS text[]))"
+    f" THEN EXCLUDED.{c} ELSE email_assistant_settings.{c} END"
+    for c in _SAVED_COLUMNS)
+
+
 class AssistantSettingsModel(BaseModel):
     account_id: str
     about: str | None = None
@@ -297,6 +320,24 @@ class AssistantSettingsModel(BaseModel):
     # a body with no marker never changes the stored choice. With the marker,
     # the PUT writes ``insights_enabled`` and stamps ``insights_chosen_at``.
     insights_choice: bool = False
+    # Task 6954 (D-EM-87): write-only. The names of the settings that this save
+    # changes. With it, the PUT writes only these, and each other setting keeps
+    # its stored value. Without it, the PUT writes the whole body.
+    changed: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _changed_names_are_in_the_body(self) -> AssistantSettingsModel:
+        """422 for a name that is no setting, for a named setting with no
+        value in the body (its model default must never be stored), and for
+        ``insights_enabled`` with no marker, which the PUT would not write."""
+        named = set(self.changed or ())
+        if unknown := sorted(named - _SETTABLE):
+            raise ValueError(f"changed names an unknown setting: {', '.join(unknown)}")
+        if missing := sorted(named - self.model_fields_set):
+            raise ValueError(f"changed names a setting with no value: {', '.join(missing)}")
+        if "insights_enabled" in named and not self.insights_choice:
+            raise ValueError("changed names insights_enabled, so it needs insights_choice")
+        return self
 
 
 def insights_on(row: Any) -> bool:
@@ -335,6 +376,26 @@ def auto_run_chosen(row: Any) -> bool:
         return False
     return (getattr(row, "auto_run_chosen_at", None) is not None
             or getattr(row, "auto_run", None) is True)
+
+
+def _named_only(req: AssistantSettingsModel) -> AssistantSettingsModel:
+    """*req* with only the settings that ``changed`` names (task 6954). Each
+    other setting gets the default that the GET answers with no row. A new row
+    stores these, and a stored row keeps its own (``_UPSERT_COLUMNS``).
+    ``auto_run`` stays None, so ``auto_run_on`` gives it."""
+    named = set(req.changed or ())
+    if named & set(_FOLLOW_UP_WAIT):
+        first = next(n for n in _FOLLOW_UP_WAIT if n in named)
+        wait = getattr(req, first)
+        req = req.model_copy(update=dict.fromkeys(_FOLLOW_UP_WAIT, wait))
+        named |= set(_FOLLOW_UP_WAIT)
+    values = dict.fromkeys(_EMPTY_TEXTS, "")
+    values |= {n: getattr(req, n) for n in named}
+    return AssistantSettingsModel.model_construct(
+        account_id=req.account_id, changed=sorted(named),
+        auto_run_choice=req.auto_run_choice and "auto_run" in named,
+        insights_choice=req.insights_choice and "insights_enabled" in named,
+        **values)
 
 
 def _signature_upload_on() -> bool:
@@ -509,12 +570,35 @@ async def get_assistant_settings(
         }
 
 
+async def _sync_drafts(db: Any, account_id: str, enabled: bool) -> None:
+    """inbox-zero parity: the "Auto draft replies" toggle adds or removes the
+    DRAFT_EMAIL action on the "Reply" rule (like inbox-zero's
+    enableDraftRepliesAction), so to-reply mail is auto-drafted when on."""
+    try:
+        from gateway.routes.email.automation.rules import (  # noqa: PLC0415
+            sync_draft_reply_action,
+        )
+        # The wrapper's exit commit lands any action change this makes. A
+        # failed statement aborts its transaction, so the savepoint keeps the
+        # settings of this save (task 6954 review F2).
+        async with db.begin_nested():
+            await sync_draft_reply_action(db, account_id, enabled)
+    except Exception as exc:  # noqa: BLE001 — best-effort; the settings save must not fail over it
+        _log.warning("email.draft_replies_sync_failed",
+                     account_id=account_id, error=str(exc)[:200])
+
+
 @router.put("/assistant/settings")
 async def put_assistant_settings(
     req: AssistantSettingsModel,
     user: UserContext = Depends(get_current_user),
 ):
     """Upsert the assistant settings for an account."""
+    whole = req.changed is None
+    if not whole:
+        req = _named_only(req)
+    changed = req.changed or []
+    signature_saved = whole or "signature" in changed
     # WS-17 SG-1 (D-EM-70): a new HTML signature is cleaned on save, and each
     # `data:` image in it becomes a hosted image first. This runs BEFORE the
     # session below, because a hosted image runs a child process for up to
@@ -523,8 +607,10 @@ async def put_assistant_settings(
     from gateway.routes.email.signature_images import (
         signature_for_save,
     )
-    signature, signature_removed = await signature_for_save(
-        req.account_id, user.email or "anonymous", req.signature)
+    signature, signature_removed = req.signature, []
+    if signature_saved:
+        signature, signature_removed = await signature_for_save(
+            req.account_id, user.email or "anonymous", req.signature)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         _log_retired_model_fields(req)
@@ -546,9 +632,15 @@ async def put_assistant_settings(
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
-        # SG-3e: a draft from before this save can hold the old signature.
+        if not whole and "draft_replies" not in changed:
+            # The value of a NEW row. A stored row keeps its own.
+            from gateway.routes.email.automation.rules import reply_rule_drafts
+            req.draft_replies = await reply_rule_drafts(db, req.account_id)
+        # SG-3e: a draft from before this save can hold the old signature. A
+        # save with no signature change must not read "" as a clear.
         from gateway.routes.email.signature import keep_pasted
-        await keep_pasted(db, req.account_id, signature)
+        if signature_saved:
+            await keep_pasted(db, req.account_id, signature)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,
@@ -572,30 +664,10 @@ async def put_assistant_settings(
                        CASE WHEN CAST(:ins_choice AS boolean) THEN now() END,
                        now())
                ON CONFLICT (account_id) DO UPDATE SET
-                 about = EXCLUDED.about,
-                 signature = EXCLUDED.signature,
-                 auto_run = EXCLUDED.auto_run,
+                 """ + _UPSERT_COLUMNS + """,
                  auto_run_chosen_at = COALESCE(
                      email_assistant_settings.auto_run_chosen_at,
                      EXCLUDED.auto_run_chosen_at),
-                 cold_email_blocker = EXCLUDED.cold_email_blocker,
-                 digest_frequency = EXCLUDED.digest_frequency,
-                 personal_instructions = EXCLUDED.personal_instructions,
-                 writing_style = EXCLUDED.writing_style,
-                 draft_replies = EXCLUDED.draft_replies,
-                 follow_up_days = EXCLUDED.follow_up_days,
-                 draft_confidence = EXCLUDED.draft_confidence,
-                 follow_up_awaiting_days = EXCLUDED.follow_up_awaiting_days,
-                 follow_up_needs_reply_days = EXCLUDED.follow_up_needs_reply_days,
-                 follow_up_auto_draft = EXCLUDED.follow_up_auto_draft,
-                 digest_categories = EXCLUDED.digest_categories,
-                 digest_day_of_week = EXCLUDED.digest_day_of_week,
-                 digest_time_of_day = EXCLUDED.digest_time_of_day,
-                 digest_send_to_email = EXCLUDED.digest_send_to_email,
-                 morning_brief_enabled = EXCLUDED.morning_brief_enabled,
-                 multi_rule_execution = EXCLUDED.multi_rule_execution,
-                 sensitive_data_protection = EXCLUDED.sensitive_data_protection,
-                 org_domains = EXCLUDED.org_domains,
                  insights_enabled = CASE WHEN CAST(:ins_choice AS boolean)
                      THEN EXCLUDED.insights_enabled
                      ELSE email_assistant_settings.insights_enabled END,
@@ -604,7 +676,7 @@ async def put_assistant_settings(
                      ELSE email_assistant_settings.insights_chosen_at END,
                  updated_at = now()
                RETURNING learned_writing_style, auto_run, auto_run_chosen_at,
-                         insights_enabled, insights_chosen_at"""
+                         insights_enabled, insights_chosen_at, draft_replies"""
         ), {"aid": req.account_id, "about": req.about, "sig": signature,
             "auto": auto_run, "choice": choice,
             "cold": req.cold_email_blocker or "OFF",
@@ -623,80 +695,78 @@ async def put_assistant_settings(
             "sdp": req.sensitive_data_protection,
             "orgd": org_domains,
             "ins": bool(req.insights_enabled),
-            "ins_choice": req.insights_choice is True})).fetchone()
-        # inbox-zero parity: the "Auto draft replies" toggle adds/removes the
-        # DRAFT_EMAIL action on the "Reply" rule (like inbox-zero's
-        # enableDraftRepliesAction), so to-reply mail is auto-drafted when on.
-        try:
-            from gateway.routes.email.automation.rules import (  # noqa: PLC0415
-                sync_draft_reply_action,
-            )
-            # The wrapper's exit commit lands any action change this makes.
-            await sync_draft_reply_action(db, req.account_id, req.draft_replies)
-        except Exception as exc:  # noqa: BLE001 — best-effort; the settings save must not fail over it
-            _log.warning("email.draft_replies_sync_failed",
-                         account_id=req.account_id, error=str(exc)[:200])
-        acc_row = (await db.execute(text(
-            "SELECT email_address FROM email_accounts WHERE id = :aid"
-        ), {"aid": req.account_id})).fetchone()
-        from gateway.routes.email.automation.identity import _domain_of  # noqa: PLC0415
-        from gateway.routes.email.signature import signature_forms, signature_text
-        # WS-17 SG-2 (D-EM-66): the composer seeds the text of the ``new`` form.
-        forms = await signature_forms(db, req.account_id, stored=signature or "")
-        own_domain = _domain_of(getattr(acc_row, "email_address", "") or "")
-        # The answer carries EVERY key the GET carries. SettingsTab keeps this
-        # body as its state and PUTs it back on the next change, so a missing
-        # key is stored as its model default. That is how morning_brief_enabled
-        # turned itself off. Fence: test_the_put_answer_carries_every_get_key.
-        return {
-            "account_id": req.account_id,
-            "about": req.about or "",
-            "signature": signature or "",
-            "signature_text": signature_text(forms.of("new")),
-            # SG-5b (§23.3.6 decision 11): the text of a reply and of a forward.
-            # Each one equals ``signature_text`` while the flag is off.
-            "signature_text_reply": signature_text(forms.of("reply")),
-            "signature_text_forward": signature_text(forms.of("forward")),
-            # Each form that a stored draft can hold, in any ``reply_mode``.
-            "signature_texts_held": [signature_text(f) for f in forms.held()],
-            # SG-3d: the forms from before the last edits. They have a stricter
-            # rule (``signature._earlier_place``), so they are a list of their own.
-            "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
-            "auto_run": auto_run,
-            # Task 2305: the GET's rule over the row that the upsert
-            # RETURNs. A save of another field is no choice.
-            "auto_run_chosen": auto_run_chosen(saved),
-            "cold_email_blocker": req.cold_email_blocker or "OFF",
-            "digest_frequency": req.digest_frequency or "OFF",
-            "personal_instructions": req.personal_instructions or "",
-            "writing_style": req.writing_style or "",
-            # Read-only, so the upsert RETURNs the stored value.
-            "learned_writing_style": (
-                getattr(saved, "learned_writing_style", None) or ""),
-            "draft_replies": req.draft_replies,
-            "follow_up_days": awaiting,
-            "draft_confidence": req.draft_confidence or "ALL_EMAILS",
-            "follow_up_awaiting_days": awaiting,
-            "follow_up_needs_reply_days": req.follow_up_needs_reply_days or 0,
-            "follow_up_auto_draft": req.follow_up_auto_draft,
-            "digest_categories": list(req.digest_categories or []),
-            "digest_day_of_week": req.digest_day_of_week,
-            "digest_time_of_day": req.digest_time_of_day or "09:00",
-            "digest_send_to_email": req.digest_send_to_email,
-            "morning_brief_enabled": req.morning_brief_enabled,
-            "multi_rule_execution": req.multi_rule_execution,
-            "sensitive_data_protection": req.sensitive_data_protection,
-            "org_domains": org_domains,
-            # D-EM-76: the stored choice, which the upsert RETURNs. A body
-            # with no marker changes nothing.
-            "insights_enabled": insights_on(saved),
-            "insights_available": _insights_available(),
-            "own_domain": own_domain,
-            "signature_image_upload": _signature_upload_on(),
-            # WS-17 SG-1 (D-EM-70): each link or image address that the clean
-            # of THIS save removed, so the dialog can name it.
-            "signature_removed": signature_removed,
-        }
+            "ins_choice": req.insights_choice is True,
+            "whole": whole, "changed": changed})).fetchone()
+        # The rule follows the STORED switch: with ``changed``, a save of
+        # another setting must not put back the value of an old body.
+        await _sync_drafts(db, req.account_id,
+                           req.draft_replies if whole else bool(saved.draft_replies))
+        if whole:
+            acc_row = (await db.execute(text(
+                "SELECT email_address FROM email_accounts WHERE id = :aid"
+            ), {"aid": req.account_id})).fetchone()
+            from gateway.routes.email.automation.identity import _domain_of  # noqa: PLC0415
+            from gateway.routes.email.signature import signature_forms, signature_text
+            # WS-17 SG-2 (D-EM-66): the composer seeds the text of the ``new`` form.
+            forms = await signature_forms(db, req.account_id, stored=signature or "")
+            own_domain = _domain_of(getattr(acc_row, "email_address", "") or "")
+            # The answer carries EVERY key the GET carries. SettingsTab keeps this
+            # body as its state and PUTs it back on the next change, so a missing
+            # key is stored as its model default. That is how morning_brief_enabled
+            # turned itself off. Fence: test_the_put_answer_carries_every_get_key.
+            return {
+                "account_id": req.account_id,
+                "about": req.about or "",
+                "signature": signature or "",
+                "signature_text": signature_text(forms.of("new")),
+                # SG-5b (§23.3.6 decision 11): the text of a reply and of a forward.
+                # Each one equals ``signature_text`` while the flag is off.
+                "signature_text_reply": signature_text(forms.of("reply")),
+                "signature_text_forward": signature_text(forms.of("forward")),
+                # Each form that a stored draft can hold, in any ``reply_mode``.
+                "signature_texts_held": [signature_text(f) for f in forms.held()],
+                # SG-3d: the forms from before the last edits. They have a stricter
+                # rule (``signature._earlier_place``), so they are a list of their own.
+                "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
+                "auto_run": auto_run,
+                # Task 2305: the GET's rule over the row that the upsert
+                # RETURNs. A save of another field is no choice.
+                "auto_run_chosen": auto_run_chosen(saved),
+                "cold_email_blocker": req.cold_email_blocker or "OFF",
+                "digest_frequency": req.digest_frequency or "OFF",
+                "personal_instructions": req.personal_instructions or "",
+                "writing_style": req.writing_style or "",
+                # Read-only, so the upsert RETURNs the stored value.
+                "learned_writing_style": (
+                    getattr(saved, "learned_writing_style", None) or ""),
+                "draft_replies": req.draft_replies,
+                "follow_up_days": awaiting,
+                "draft_confidence": req.draft_confidence or "ALL_EMAILS",
+                "follow_up_awaiting_days": awaiting,
+                "follow_up_needs_reply_days": req.follow_up_needs_reply_days or 0,
+                "follow_up_auto_draft": req.follow_up_auto_draft,
+                "digest_categories": list(req.digest_categories or []),
+                "digest_day_of_week": req.digest_day_of_week,
+                "digest_time_of_day": req.digest_time_of_day or "09:00",
+                "digest_send_to_email": req.digest_send_to_email,
+                "morning_brief_enabled": req.morning_brief_enabled,
+                "multi_rule_execution": req.multi_rule_execution,
+                "sensitive_data_protection": req.sensitive_data_protection,
+                "org_domains": org_domains,
+                # D-EM-76: the stored choice, which the upsert RETURNs. A body
+                # with no marker changes nothing.
+                "insights_enabled": insights_on(saved),
+                "insights_available": _insights_available(),
+                "own_domain": own_domain,
+                "signature_image_upload": _signature_upload_on(),
+                # WS-17 SG-1 (D-EM-70): each link or image address that the clean
+                # of THIS save removed, so the dialog can name it.
+                "signature_removed": signature_removed,
+            }
+    # With ``changed``, the answer is the STORED state, read after the commit:
+    # this save and each save before it.
+    answer = await get_assistant_settings(account_id=req.account_id, user=user)
+    return {**answer, "signature_removed": signature_removed}
 
 
 class KnowledgeModel(BaseModel):
