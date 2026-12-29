@@ -33,12 +33,20 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``, ``B`` is
 * R8. ``S`` ``_UNMARK_SQL``: drop the member. ``test_who_may_set_a_machine_aside``.
 * R9. the migration and ``generated/04``: drop FORCE. ``test_rls_is_enabled_and_forced``.
 * R10. ``limit_pause.stopped_by_limit_sql``: give ``false``.
-  ``test_a_machine_at_its_limit_is_not_down``.
+  ``test_agents_at_their_limit_are_no_outage``.
+* R11. ``S`` ``_RUNS_SQL``: use the plain clock for a closed run.
+  ``test_a_release_from_another_machine_does_not_revive_it``.
+* R12. ``S`` ``_RUNS_SQL``: compute ``is_server`` over the name only.
+  ``test_the_word_of_another_member_does_not_change_my_computer``.
+* R13. ``S`` ``states_if_on``: drop the ``except``. ``test_a_fault_leaves_the_map``.
+* R14. ``limit_pause.stopped_by_limit_sql``: read ``reported_at`` for ``limits_at``.
+  ``test_an_old_limit_or_the_limit_of_one_lane_hides_no_outage``.
 """
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -219,14 +227,34 @@ def _run(w: Any, label: str, at: datetime, *, task: str | None = None, member: s
     return rid
 
 
-def _box(w: Any, at: datetime, *, member: str = VJ, host: str = HOME, quota: str = "ok") -> None:
+def _close(w: Any, run: str, at: datetime, *, last: datetime) -> None:
+    """What ``release`` and ``finish`` of an agent do to a run: the close moves
+    its own clock and clears its session. Its last note came at *last*."""
+    with w.p.admin_engine.begin() as c:
+        for when in (last, at):
+            c.execute(text(
+                "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+                " content, actor, actor_via, created_at) SELECT organization_id, id, task_id,"
+                " 'thought', '{}', member_email, client_via, :at FROM pm_agent_runs"
+                " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": when})
+        c.execute(text(
+            "UPDATE pm_agent_runs SET status = 'abandoned', ended_at = :at, session_key = NULL,"
+            " last_activity_at = :at, last_agent_activity_at = :at"
+            " WHERE id = CAST(:r AS uuid)"), {"r": run, "at": at})
+
+
+def _box(w: Any, at: datetime, *, member: str = VJ, host: str = HOME, quota: str = "ok",
+         lanes: list[str] | None = None, limits_at: datetime | None = None) -> None:
     connection = _connection(w.p, w.a, member, CLIENT_ID, f"Box {host}")
     with w.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
-            " reported_at, sessions, sign_in_state, quota_state, host_label) VALUES ("
-            " CAST(:o AS uuid), CAST(:c AS uuid), :m, :at, 2, 'signed_in', :q, :h)"),
-            {"o": w.a, "c": connection, "m": member, "at": at, "q": quota, "h": host})
+            " reported_at, sessions, sign_in_state, quota_state, host_label, limits, limits_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m, :at, 2, 'signed_in', :q, :h,"
+            " CAST(:l AS jsonb), :lat)"),
+            {"o": w.a, "c": connection, "m": member, "at": at, "q": quota, "h": host,
+             "l": json.dumps([{"kind": "subscription", "lanes": lanes}]) if lanes else None,
+             "lat": (limits_at or at) if lanes else None})
 
 
 #: The agents of the outage and the minutes of their last events before OUT.
@@ -355,11 +383,60 @@ class TestTheReplay:
         row = (await _states(w))[f"mcap6-vj:{HOME}"]
         assert (row["state"], row["source"], row["agents"]) == ("down", "report", 1)
 
-    async def test_a_machine_at_its_limit_is_not_down(self, w) -> None:
+    async def test_agents_at_their_limit_are_no_outage(self, w) -> None:
+        """While the machine reports, it is active. After it goes silent, the
+        agents that the limit stopped are not live work."""
         _run(w, "one", OUT - 2 * MIN)
         _run(w, "two", OUT - 3 * MIN)
-        _box(w, OUT, quota="limited")
+        _box(w, OUT, quota="limited", lanes=["One ", "two"])
+        w.at(OUT + 5 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "active"
+        w.at(OUT + 40 * MIN)
         assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "resting"
+
+    @pytest.mark.parametrize("old", [False, True])
+    async def test_an_old_limit_or_the_limit_of_one_lane_hides_no_outage(self, w, old) -> None:
+        _outage(w)
+        lanes = list(OUTAGE) if old else ["docs"]
+        _box(w, OUT, quota="limited", lanes=lanes,
+             limits_at=OUT - timedelta(days=9) if old else None)
+        row = (await _states(w))[f"mcap6-vj:{HOME}"]
+        assert (row["state"], row["agents"]) == ("down", 7 if old else 6)
+
+    @pytest.mark.parametrize("minutes", [0, 31, 90])
+    async def test_a_release_from_another_machine_does_not_revive_it(self, w, minutes) -> None:
+        """The recovery: an agent on another machine releases one run."""
+        _outage(w)
+        gone = _run(w, "released", OUT - 4 * MIN)
+        close = OUT + timedelta(hours=3)
+        _close(w, gone, close, last=OUT - 4 * MIN)
+        w.at(close + minutes * MIN)
+        row = (await _states(w))[f"mcap6-vj:{HOME}"]
+        assert (row["state"], row["agents"], row["down_since"]) == ("down", 7, OUT.isoformat())
+
+    async def test_an_agent_that_ends_its_work_shows_life_until_the_end(self, w) -> None:
+        """A real end: the last note came 3 minutes before it."""
+        _run(w, "old", OUT - timedelta(hours=4))
+        done = _run(w, "worker", OUT)
+        _close(w, done, OUT, last=OUT - 3 * MIN)
+        w.at(OUT + 20 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "active"
+        w.at(OUT + 40 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "resting"
+
+    async def test_the_word_of_another_member_does_not_change_my_computer(self, w) -> None:
+        for label in ("one", "two"):
+            _run(w, label, OUT, host="VJ Mac", kind="computer")
+        _run(w, "theirs", OUT + 29 * MIN, host="vj mac", kind="server", member=ISHAAN)
+        assert (await _states(w))["mcap6-vj:VJ Mac"]["state"] == "down"
+
+    async def test_the_time_of_a_colleague_does_not_leave(self, w) -> None:
+        """Both work on one server. ISHAAN has no right to read the org."""
+        _run(w, "his", OUT - timedelta(days=3), member=ISHAAN)
+        _run(w, "secret", OUT, task=w.private[0])
+        row = (await _states(w, w.ishaan))[f"mcap6-ishaan:{HOME}"]
+        own = (OUT - timedelta(days=3)).isoformat()
+        assert (row["state"], row["silent_since"], row["last_run_at"]) == ("resting", own, own)
 
     async def test_a_shared_server_stays_alive_for_each_member(self, w) -> None:
         """Another member works on the same server, so it is not down. Two
@@ -445,6 +522,26 @@ class TestTheMap:
             assert (row["state"], row["agents"]) == ("down", 5)
             assert (await _map(call, w.viewer, w.shared[1]))["machines"][0]["agents"] == 5
 
+    async def test_the_time_on_the_map_is_of_a_run_that_the_viewer_sees(self, w) -> None:
+        end = _live(w)
+        _run(w, "secret", end + 5 * MIN, task=w.private[0])
+        async with _client(w) as call:
+            [row] = (await _map(call, w.viewer))["machines"]
+            [full] = (await _map(call, w.reader))["machines"]
+        assert datetime.fromisoformat(row["down_since"]) == end
+        assert datetime.fromisoformat(full["down_since"]) == end + 5 * MIN
+        assert row["last_run_at"] is None and full["last_run_at"] is None
+
+    async def test_a_fault_leaves_the_map(self, w, monkeypatch) -> None:
+        """A fault of the state read costs the key only, in its savepoint."""
+        _live(w)
+        monkeypatch.setattr(machine_state, "_MARKS_SQL", "SELECT 1 / 0")
+        async with _client(w) as call:
+            body = await _map(call, w.reader, detail="&detail=summary")
+            listed = await call(w.vj, "GET", LIST)
+        assert body["sessions"] and "machines" not in body
+        assert listed.status_code == 200 and "states" not in listed.json()
+
     async def test_a_machine_of_another_organization_never_shows(self, w) -> None:
         _live(w)
         async with _client(w) as call:
@@ -479,6 +576,13 @@ class TestNotInUse:
         assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "not_in_use"
         _run(w, "new", OUT + timedelta(minutes=119))
         assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == "active"
+
+    async def test_a_name_that_two_folds_change_in_two_ways(self, w) -> None:
+        for label in ("one", "two"):
+            _run(w, label, OUT, host="\u0130-PC", kind="computer")
+        async with _client(w) as call:
+            done = await call(w.vj, "POST", IN_USE, {"host": "\u0130-PC", "in_use": False})
+        assert done.status_code == 200 and done.json()["marked"] is True, done.text
 
     async def test_a_person_takes_it_back(self, w) -> None:
         _outage(w)

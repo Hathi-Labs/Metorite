@@ -2112,21 +2112,22 @@ async def _map_machines(
     db: Any, vis: Any, admin: bool, scoped: bool, params: dict[str, Any], sessions: list[Any],
 ) -> dict[str, Any]:
     """MCAP-6a (§3.12.19). ``{"machines": [...]}`` for a map answer, or ``{}``
-    while ``AGENT_MACHINE_STATE_ORGS`` does not hold the org.
+    while ``AGENT_MACHINE_STATE_ORGS`` does not hold the org, or when the read
+    of the states failed.
 
-    ``machine_state.machine_states`` gives each state. A machine that is down
+    ``machine_state.states_if_on`` gives each state. A machine that is down
     shows only with a stopped run that the ONE ``seen`` text gives this viewer
     in the scope of the map (D12), so a project map shows no outage of a
     machine that did not work on it."""
-    if not machine_state.states_on():
+    states = await machine_state.states_if_on(db, org=str(current_tenant()))
+    if states is None:
         return {}
-    states = await machine_state.machine_states(db, org=str(current_tenant()))
     targets = machine_state.stopped_runs(states)
     seen = (await db.execute(
         text(_map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped)),
         {**params, "targets": targets})).fetchall() if targets else []
     return {"machines": machine_state.map_rows(
-        states, seen={str(r.id) for r in seen},
+        states, seen={str(r.id) for r in seen}, everyone=admin,
         nodes={(str(s.person), str(s.agent_host)) for s in sessions if s.agent_host})}
 
 

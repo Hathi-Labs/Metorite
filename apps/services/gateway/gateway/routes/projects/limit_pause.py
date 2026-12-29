@@ -155,24 +155,24 @@ def _newest_limit_sql(run: str, *, young: bool = False) -> str:
 def stopped_by_limit_sql(run: str, at: str) -> str:
     """MCAP-6a (§3.12.19). True in SQL when the machine of the run *run* said,
     after *at* (the last event of its agent), that a Claude limit stopped it:
-    the quota of the machine is ``limited``, or a limit names the lane of the
-    run (:func:`limit_match_sql`, the ONE match). Such a run is not live work,
-    so a machine at its limit does not read down.
+    a limit names the lane of the run (:func:`limit_match_sql`, the ONE
+    match). Such a run is not live work.
 
-    It reads the LAST report with no age limit. A machine that is off sends no
-    new one, and a limit that it named before it went silent still says why
-    its agents stopped."""
+    ⚠️ It does not read ``quota_state``. A reporter sends ``limited`` when ONE
+    lane is at its limit, and that must not hide the outage of the others. The
+    list itself must be as new as *at*, because a report with no list keeps the
+    old one. There is no other age limit: a machine that is off sends no new
+    list, and the last one still says why its agents stopped."""
     match = limit_match_sql(run, "m.lim -> 'lanes'", "h.host_label")
     return (
         "EXISTS (SELECT 1 FROM agent_box_health h"
         f" WHERE h.organization_id = {run}.organization_id"
         f"   AND h.member_email = lower(btrim({run}.member_email))"
         f"   AND lower(btrim(h.host_label)) = lower(btrim({run}.agent_host))"
-        f"   AND h.reported_at >= {at}"
-        "   AND (h.quota_state = 'limited'"
-        "        OR EXISTS (SELECT 1 FROM jsonb_array_elements("
-        "                       COALESCE(h.limits, CAST('[]' AS jsonb))) AS m(lim)"
-        f"                   WHERE {match})))"
+        f"   AND h.limits_at >= {at}"
+        "   AND EXISTS (SELECT 1 FROM jsonb_array_elements("
+        "                   COALESCE(h.limits, CAST('[]' AS jsonb))) AS m(lim)"
+        f"               WHERE m.lim ->> 'kind' IN {_KINDS_SQL} AND {match}))"
     )
 
 

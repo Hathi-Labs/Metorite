@@ -30,10 +30,15 @@ agent decides for it. These do not count as live work: a run that waits on a
 person (``awaiting``), a run that ended before the silence, and an agent that a
 Claude limit stopped (``limit_pause.stopped_by_limit_sql``).
 
+**The close of a run is no sign of life.** An orchestrator on another machine
+releases the runs of a dead machine, and that act must not revive it. The last
+event before the close counts. ⚠️ A note from another machine on a run that
+stays open does count, because no row says which machine sent it.
+
 **A shared server.** Two members may run agents on one server under one name.
-For a server, a sign of life of any member keeps the machine alive for all. For
-a computer, only the signs of its own member count, because two people may both
-name a laptop "Mac".
+The members whose own runs call it a server share its signs of life and its
+proof. For a computer, only the signs of its own member count, because two
+people may both name a laptop "Mac".
 
 **Visibility (D12).** This module reads each run of the bound organization to
 judge a machine, and it returns no run to a caller. The map counts only the
@@ -55,15 +60,19 @@ Fences: ``tests/unit/test_machine_state.py`` (the pure rule) and
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from acb_auth import agent_oauth
+from acb_common import get_logger
 from acb_common.db import current_tenant
 from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
 from gateway.routes.projects.limit_pause import stopped_by_limit_sql
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+_log = get_logger("gateway.machine_state")
 
 ACTIVE, DOWN, RESTING, NOT_IN_USE = "active", "down", "resting", "not_in_use"
 #: The states of a machine. The edge holds a pinned copy.
@@ -83,6 +92,8 @@ LIVE_WINDOW = timedelta(hours=2)
 MIN_SILENT_AGENTS = 2
 #: A silent machine with no run for this long is not in use.
 UNUSED_AFTER = timedelta(days=14)
+#: The note that comes with the close of a run is this near to it.
+CLOSE_MARGIN = timedelta(minutes=2)
 #: A machine with no sign of life for this long is not listed at all.
 FORGET_AFTER = timedelta(days=90)
 #: The most machines that one answer lists.
@@ -108,8 +119,15 @@ def states_on() -> bool:
 
 def host_key(value: Any) -> str:
     """The name of a machine after a trim and a case fold (§3.12.19 rule 4),
-    or ``""``. ``lower(btrim(...))`` of the SQL is its twin."""
+    or ``""``. Only for two names that both come through here. The database
+    folds some letters in another way, so a key of a row is always its own
+    ``lower(btrim(...))``."""
     return str(value or "").strip(" ").lower()
+
+
+def _newest(*times: datetime | None) -> datetime | None:
+    found = [t for t in times if t is not None]
+    return max(found) if found else None
 
 
 # ── The pure rule ───────────────────────────────────────────────────────────
@@ -127,6 +145,8 @@ class RunFact:
     ended_at: datetime | None = None
     #: A report said, after the last event of the run, that a limit stopped it.
     limited: bool = False
+    #: A closed run with no label. Its session is gone, so no agent owns it.
+    nameless: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,12 +164,20 @@ class MachineFacts:
     reported_at: datetime | None = None
     marked_at: datetime | None = None
     runs: tuple[RunFact, ...] = ()
+    #: The runs of the other members on the same server. A server only.
+    others: tuple[RunFact, ...] = ()
+    #: The name after the fold of the database.
+    key: str = ""
 
 
 @dataclass(frozen=True)
 class MachineState:
-    """The state of one machine. ``stopped`` maps an agent to its open runs.
-    It stays in the server: a caller sends only a count of it."""
+    """The state of one machine. ``stopped`` holds the open runs of the agents
+    that stopped. It stays in the server: a caller sends only a count of it.
+
+    ``silent_since`` can be the time of an event of another member of a shared
+    server. ``own_since`` is the newest sign of the member of the machine, for
+    a reader who may not see the others."""
 
     person: str
     host: str | None
@@ -157,30 +185,37 @@ class MachineState:
     state: str
     source: str | None = None
     silent_since: datetime | None = None
+    own_since: datetime | None = None
     last_run_at: datetime | None = None
     marked: bool = False
-    stopped: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    stopped: tuple[RunFact, ...] = ()
+    key: str = ""
+
+    @property
+    def agents(self) -> int:
+        """The count of the agents that stopped."""
+        return len({run.agent for run in self.stopped})
 
 
-def _stopped(facts: MachineFacts, silent_since: datetime, now: datetime,
-             ) -> tuple[dict[str, tuple[str, ...]], int]:
-    """The agents with live work at *silent_since*, each with its open runs,
-    and the count of the agents that are proof of an outage.
+def _stopped(runs: Iterable[RunFact], silent_since: datetime, now: datetime,
+             ) -> tuple[tuple[RunFact, ...], int]:
+    """The open runs of the agents with live work at *silent_since*, and the
+    count of the agents that are proof of an outage.
 
     An agent in a declared wait that still runs is no proof: it said that it
     would be quiet. An agent whose run somebody closed after the machine was
     already silent is proof, so a machine stays down while its work moves."""
     newest: dict[str, RunFact] = {}
-    open_runs: dict[str, list[str]] = {}
-    for run in facts.runs:
-        if run.agent_at < silent_since - LIVE_WINDOW:
+    open_runs: dict[str, list[RunFact]] = {}
+    for run in runs:
+        if run.nameless or run.agent_at < silent_since - LIVE_WINDOW:
             continue
         held = newest.get(run.agent)
         if held is None or (run.agent_at, run.id) > (held.agent_at, held.id):
             newest[run.agent] = run
         if run.status in _OPEN and run.status != "awaiting":
-            open_runs.setdefault(run.agent, []).append(run.id)
-    live: dict[str, tuple[str, ...]] = {}
+            open_runs.setdefault(run.agent, []).append(run)
+    live: list[RunFact] = []
     proof = 0
     for agent, run in newest.items():
         if run.limited or run.status == "awaiting":
@@ -190,17 +225,18 @@ def _stopped(facts: MachineFacts, silent_since: datetime, now: datetime,
                             or run.ended_at < silent_since + RUNS_SILENT):
             continue
         if is_open:
-            live[agent] = tuple(sorted(open_runs[agent]))
+            live.extend(open_runs[agent])
         if run.waiting_until is None or run.waiting_until <= now:
             proof += 1
-    return live, proof
+    return tuple(live), proof
 
 
 def decide(facts: MachineFacts, now: datetime) -> MachineState:
     """The state of one machine at *now*. Pure: no database and no clock."""
     def answer(state: str, **more: Any) -> MachineState:
-        return MachineState(person=facts.person, host=facts.host, kind=facts.kind,
-                            state=state, last_run_at=facts.run_at, **more)
+        return MachineState(
+            person=facts.person, host=facts.host, kind=facts.kind, state=state, key=facts.key,
+            last_run_at=facts.run_at, own_since=_newest(facts.run_at, facts.reported_at), **more)
 
     signs = [t for t in (facts.run_at, facts.reported_at,
                          facts.shared_at if facts.server else None) if t is not None]
@@ -218,7 +254,9 @@ def decide(facts: MachineFacts, now: datetime) -> MachineState:
     source = SOURCE_REPORT if by_report else SOURCE_RUNS
     if facts.run_at is None or now - facts.run_at >= UNUSED_AFTER:
         return answer(NOT_IN_USE, source=source, silent_since=last)
-    live, proof = _stopped(facts, last, now)
+    live, proof = _stopped(facts.runs, last, now)
+    # The members of one server share the proof, as they share its signs.
+    proof += _stopped(facts.others, last, now)[1] if facts.server else 0
     if live and (by_report or proof >= MIN_SILENT_AGENTS):
         return answer(DOWN, source=source, silent_since=last, stopped=live)
     return answer(RESTING, source=source, silent_since=last)
@@ -226,40 +264,79 @@ def decide(facts: MachineFacts, now: datetime) -> MachineState:
 
 # ── The read ────────────────────────────────────────────────────────────────
 
+_OPEN_SQL = "(" + ", ".join(f"'{word}'" for word in AGENT_RUN_OPEN_STATUSES) + ")"
+
+#: The last event of a run that is CLOSED, before its close. An agent may
+#: release or finish a run of its member from any machine, and that act moves
+#: ``last_agent_activity_at``. So a close is no sign of life of the machine of
+#: the run. ``CLOSE_MARGIN`` drops the note that comes with a close too.
+_BEFORE_CLOSE_SQL = """
+           COALESCE((SELECT a.created_at FROM pm_agent_run_activities a
+                      WHERE a.run_id = r.id AND a.actor_via IS NOT NULL AND a.type <> 'prompt'
+                        AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
+                      ORDER BY a.seq DESC LIMIT 1), r.started_at, r.created_at)"""
+
 #: The runs of the bound organization near the newest event of their machine.
+#: ``slim`` gives each run its clock, ``machines`` the newest clock of each
+#: member and name, and the last step reads the runs of the last hours only.
+#: The close of a run is corrected only where it can matter: it is newer than
+#: an open run of the same name, and the machine is not unused yet.
+#:
 #: ``agent_key`` is the agent of a run: the connection with the label, else
-#: with the session. It stays in the server. ``shared_at`` and ``is_server``
-#: look at every member that used the same name. A run that no agent started
-#: has no agent event, so it is not here.
+#: with the session. It stays in the server. A close clears the session, so a
+#: closed run with no label has no agent, and ``nameless`` says so.
+#:
+#: ``is_server`` is the word of the member's OWN runs, and ``shared_at`` holds
+#: the signs of the members whose own machine of that name is a server. So
+#: nobody turns the computer of another member into a server.
 _RUNS_SQL = """
-WITH named AS (
-    SELECT r.id, r.organization_id, r.member_email, r.agent_host, r.agent_label,
-           lower(btrim(r.member_email)) AS person,
-           lower(btrim(r.agent_host)) AS host_key, btrim(r.agent_host) AS host,
-           r.agent_host_kind AS kind, r.status, r.waiting_until, r.ended_at,
-           concat_ws('|', CAST(r.connection_id AS text),
-                     COALESCE('l:' || r.agent_label,
-                              'k:' || COALESCE(r.session_key, CAST(r.id AS text)))) AS agent_key,
-           COALESCE(r.last_agent_activity_at, r.started_at) AS agent_at
+WITH opened AS (
+    SELECT host_key, min(at) AS at
+      FROM (SELECT lower(btrim(r.member_email)) AS person, lower(btrim(r.agent_host)) AS host_key,
+                   max(COALESCE(r.last_agent_activity_at, r.started_at)) AS at
+              FROM pm_agent_runs r
+             WHERE r.organization_id = CAST(:org AS uuid) AND r.task_id IS NOT NULL
+               AND r.status IN """ + _OPEN_SQL + """ AND btrim(r.agent_host) <> ''
+             GROUP BY 1, 2) o
+     GROUP BY host_key
+), slim AS MATERIALIZED (
+    SELECT r.id, lower(btrim(r.member_email)) AS person,
+           lower(btrim(r.agent_host)) AS host_key, r.agent_host_kind AS kind,
+           CASE WHEN r.status NOT IN """ + _OPEN_SQL + """ AND r.ended_at IS NOT NULL
+                 AND COALESCE(r.last_agent_activity_at, r.started_at) > o.at
+                 AND COALESCE(r.last_agent_activity_at, r.started_at)
+                     >= CAST(:now AS timestamptz) - make_interval(secs => :unused_s)
+                THEN """ + _BEFORE_CLOSE_SQL + """
+                ELSE COALESCE(r.last_agent_activity_at, r.started_at) END AS agent_at
       FROM pm_agent_runs r
+      LEFT JOIN opened o ON o.host_key = lower(btrim(r.agent_host))
      WHERE r.organization_id = CAST(:org AS uuid)
        AND r.task_id IS NOT NULL
        AND btrim(r.agent_host) <> ''
        AND COALESCE(r.last_agent_activity_at, r.started_at)
            >= CAST(:now AS timestamptz) - make_interval(secs => :forget_s)
-), spans AS (
-    SELECT named.*,
-           max(agent_at) OVER (PARTITION BY person, host_key) AS run_at,
-           max(agent_at) OVER (PARTITION BY host_key) AS shared_at,
-           COALESCE(bool_or(kind = 'server') OVER (PARTITION BY host_key), false) AS is_server
-      FROM named
+), machines AS (
+    SELECT person, host_key, max(agent_at) AS run_at,
+           COALESCE(bool_or(kind = 'server'), false) AS is_server
+      FROM slim GROUP BY person, host_key
+), shared AS (
+    SELECT host_key, max(run_at) AS shared_at FROM machines WHERE is_server GROUP BY host_key
 )
-SELECT r.id, r.person, r.host_key, r.host, r.kind, r.status, r.waiting_until, r.ended_at,
-       r.agent_key, r.agent_at, r.run_at, r.shared_at, r.is_server,
-       """ + stopped_by_limit_sql("r", "r.agent_at") + """ AS limited
-  FROM spans r
- WHERE r.agent_at >= r.run_at - make_interval(secs => :live_s)
- ORDER BY r.person, r.host_key, r.agent_at DESC, r.id DESC
+SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,
+       r.waiting_until, r.ended_at, s.agent_at, m.run_at, m.is_server,
+       CASE WHEN m.is_server THEN shared.shared_at END AS shared_at,
+       concat_ws('|', CAST(r.connection_id AS text),
+                 COALESCE('l:' || r.agent_label,
+                          'k:' || COALESCE(r.session_key, CAST(r.id AS text)))) AS agent_key,
+       (r.status NOT IN """ + _OPEN_SQL + """ AND r.agent_label IS NULL
+        AND r.session_key IS NULL) AS nameless,
+       """ + stopped_by_limit_sql("r", "s.agent_at") + """ AS limited
+  FROM slim s
+  JOIN machines m ON m.person = s.person AND m.host_key = s.host_key
+  JOIN pm_agent_runs r ON r.id = s.id AND r.organization_id = CAST(:org AS uuid)
+  LEFT JOIN shared ON shared.host_key = m.host_key
+ WHERE s.agent_at >= m.run_at - make_interval(secs => :live_s)
+ ORDER BY m.person, m.host_key, s.agent_at DESC, r.id DESC
 """
 
 _MARKS_SQL = """
@@ -269,11 +346,6 @@ SELECT member_email AS person, host_key, not_in_use_at
 """
 
 _NOW_SQL = "SELECT COALESCE(CAST(:now AS timestamptz), now()) AS now"
-
-
-def _newest(*times: datetime | None) -> datetime | None:
-    found = [t for t in times if t is not None]
-    return max(found) if found else None
 
 
 def gather(runs: Iterable[Any], reports: Iterable[Any], marks: Iterable[Any],
@@ -302,14 +374,19 @@ def gather(runs: Iterable[Any], reports: Iterable[Any], marks: Iterable[Any],
         m["kinds"].add(r.kind)
         m["runs"].append(RunFact(
             id=str(r.id), agent=str(r.agent_key), status=str(r.status), agent_at=r.agent_at,
-            waiting_until=r.waiting_until, ended_at=r.ended_at, limited=bool(r.limited)))
+            waiting_until=r.waiting_until, ended_at=r.ended_at, limited=bool(r.limited),
+            nameless=bool(r.nameless)))
     for r in reports:
         label = agent_oauth.host_shown(r.host_label)
-        key = host_key(label)
-        m = slot(host_key(r.member_email), key or f"\x00{r.connection_id}", label if key else None)
+        key = r.host_key if label else ""
+        m = slot(r.person, key or f"\x00{r.connection_id}", label if key else None)
         m["reported_at"] = _newest(m["reported_at"], r.reported_at)
-        if key:
+        if key and m["server"]:
             shared_report[key] = max(shared_report.get(key, r.reported_at), r.reported_at)
+    on_server: dict[str, list[tuple[str, RunFact]]] = {}
+    for (person, key), m in by.items():
+        if m["server"]:
+            on_server.setdefault(key, []).extend((person, run) for run in m["runs"])
     marked = {(m.person, m.host_key): m.not_in_use_at for m in marks}
     return [
         MachineFacts(
@@ -317,7 +394,9 @@ def gather(runs: Iterable[Any], reports: Iterable[Any], marks: Iterable[Any],
             server=m["server"], run_at=m["run_at"],
             shared_at=_newest(m["shared_at"], shared_report.get(key)),
             reported_at=m["reported_at"], marked_at=marked.get((person, key)),
-            runs=tuple(m["runs"]))
+            runs=tuple(m["runs"]), key=key,
+            others=tuple(run for who, run in on_server.get(key, []) if who != person)
+            if m["server"] else ())
         for (person, key), m in by.items()
         if m["reported_at"] is not None or m["kinds"] != {"cloud"}
     ]
@@ -333,10 +412,26 @@ async def machine_states(db: Any, *, org: str) -> list[MachineState]:
     now = (await db.execute(text(_NOW_SQL), {"now": _fixed_now})).scalar_one()
     runs = (await db.execute(text(_RUNS_SQL), {
         "org": org, "now": now, "forget_s": int(FORGET_AFTER.total_seconds()),
-        "live_s": int(LIVE_WINDOW.total_seconds())})).fetchall()
+        "live_s": int(LIVE_WINDOW.total_seconds()),
+        "unused_s": int(UNUSED_AFTER.total_seconds()),
+        "margin_s": int(CLOSE_MARGIN.total_seconds())})).fetchall()
     reports = await machine_reports(db, org=org, since=now - FORGET_AFTER)
     marks = (await db.execute(text(_MARKS_SQL), {"org": org})).fetchall()
     return [decide(facts, now) for facts in gather(runs, reports, marks)]
+
+
+async def states_if_on(db: Any, *, org: str) -> list[MachineState] | None:
+    """:func:`machine_states`, or ``None`` while the flag does not hold the
+    org. A fault of the database gives ``None`` too, in its own savepoint, so
+    the read of the caller goes on with no states."""
+    if not states_on():
+        return None
+    try:
+        async with db.begin_nested():
+            return await machine_states(db, org=org)
+    except SQLAlchemyError as exc:
+        _log.warning("machine_state.read_failed", error=type(exc).__name__)
+        return None
 
 
 # ── The wire ────────────────────────────────────────────────────────────────
@@ -348,15 +443,25 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def state_out(m: MachineState, agents: int) -> dict[str, Any]:
-    """One machine on the wire (:data:`MACHINE_STATE_KEYS`)."""
+def state_out(m: MachineState, *, everyone: bool) -> dict[str, Any]:
+    """One machine on the wire (:data:`MACHINE_STATE_KEYS`). Without
+    *everyone* (``data:org:read``) the times are the member's own signs only,
+    so the event of a colleague on a shared server does not leave."""
+    since = None
+    if m.silent_since is not None:
+        since = m.silent_since if everyone else m.own_since
+    return _wire(m, since, m.agents, m.last_run_at)
+
+
+def _wire(m: MachineState, since: datetime | None, agents: int,
+          last_run_at: datetime | None) -> dict[str, Any]:
     return {
         "person": m.person, "host": m.host, "host_kind": m.kind, "state": m.state,
         "source": m.source,
-        "down_since": _iso(m.silent_since) if m.state == DOWN else None,
-        "silent_since": _iso(m.silent_since),
+        "down_since": _iso(since) if m.state == DOWN else None,
+        "silent_since": _iso(since),
         "agents": agents if m.state == DOWN else 0,
-        "last_run_at": _iso(m.last_run_at), "marked": m.marked,
+        "last_run_at": _iso(last_run_at), "marked": m.marked,
     }
 
 
@@ -370,36 +475,38 @@ def list_rows(states: Sequence[MachineState], *, member: str, everyone: bool,
               ) -> list[dict[str, Any]]:
     """The rows of ``GET /agent-machines``: the machines of *member*, or each
     one for a holder of ``data:org:read`` (*everyone*, the SW-77b rule)."""
-    return _sorted([state_out(m, len(m.stopped)) for m in states
+    return _sorted([state_out(m, everyone=everyone) for m in states
                     if everyone or (member and m.person == member)])
 
 
 def stopped_runs(states: Sequence[MachineState]) -> list[str]:
     """The open runs of the machines that are down, for the ``seen`` check."""
-    return sorted({run for m in states if m.state == DOWN
-                   for runs in m.stopped.values() for run in runs})
+    return sorted({run.id for m in states if m.state == DOWN for run in m.stopped})
 
 
 def map_rows(states: Sequence[MachineState], *, seen: Collection[str],
-             nodes: Collection[tuple[str, str]]) -> list[dict[str, Any]]:
+             nodes: Collection[tuple[str, str]], everyone: bool) -> list[dict[str, Any]]:
     """The rows of one map answer.
 
     *seen* holds the stopped runs that the viewer may see in the scope of the
     map, and *nodes* the member and the machine of each listed session. A
     machine that is down shows only with one such run, and it counts those
     agents only. So a project map shows no outage of a machine that did not
-    work on it. Any other state shows only for a machine of a listed session."""
+    work on it. Any other state shows only for a machine of a listed session.
+
+    The map sends no ``last_run_at``, and a time only for a machine that is
+    down. Without *everyone* (the admin level), that time is the newest event
+    of the stopped runs that the viewer sees, never a private one (D12)."""
     wanted = {(person, host_key(host)) for person, host in nodes}
     rows = []
     for m in states:
         if m.state == DOWN:
-            agents = sum(1 for runs in m.stopped.values() if any(r in seen for r in runs))
-            if agents:
-                rows.append(state_out(m, agents))
+            mine = [run for run in m.stopped if run.id in seen]
+            if mine:
+                since = m.silent_since if everyone else max(run.agent_at for run in mine)
+                rows.append(_wire(m, since, len({run.agent for run in mine}), None))
         elif m.host is not None and (m.person, host_key(m.host)) in wanted:
-            # The times of a machine of another person say more than the map
-            # does, so a machine that is not down sends none (D12).
-            rows.append({**state_out(m, 0), "silent_since": None, "last_run_at": None})
+            rows.append(_wire(m, None, 0, None))
     return _sorted(rows)
 
 
@@ -424,11 +531,12 @@ async def set_in_use(db: Any, *, org: str, person: str, host: str, in_use: bool,
     """Set one machine of *person* aside, or take it back. The state after
     the write, or ``None`` for a machine that the organization does not have.
     A machine that is active does not change: the caller refuses it."""
-    key = host_key(host)
+    # The database folds the name, as it does for the runs and the reports.
+    key = (await db.execute(text("SELECT lower(btrim(CAST(:h AS text)))"), {"h": host})).scalar_one()
 
     async def find() -> MachineState | None:
         for m in await machine_states(db, org=org):
-            if m.host is not None and m.person == person and host_key(m.host) == key:
+            if m.host is not None and m.person == person and m.key == key:
                 return m
         return None
 
@@ -458,6 +566,8 @@ __all__ = [
     "machine_states",
     "map_rows",
     "set_in_use",
+    "state_out",
+    "states_if_on",
     "states_on",
     "stopped_runs",
 ]

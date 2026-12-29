@@ -1588,8 +1588,7 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
-        states = (await machine_state.machine_states(db, org=org)
-                  if machine_state.states_on() else None)
+        states = await machine_state.states_if_on(db, org=org)
     machines = [_no_initial(_machine(r, limits_on, clis_on, updates_on, may_update), member)
                 for r in rows[:cap]]
     if person_only:
@@ -1607,8 +1606,8 @@ async def list_agent_machines(
 #: MCAP-6a. The reports that tell a silence: the newest time of each box of
 #: the bound organization, with the name that a run can match.
 _REPORTS_SQL = """
-SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.host_label,
-       h.reported_at
+SELECT CAST(h.connection_id AS text) AS connection_id, h.host_label, h.reported_at,
+       lower(btrim(h.member_email)) AS person, lower(btrim(h.host_label)) AS host_key
   FROM agent_box_health h
  WHERE h.organization_id = CAST(:org AS uuid)
    AND h.reported_at >= CAST(:since AS timestamptz)
@@ -1679,7 +1678,7 @@ async def post_in_use(
         raise HTTPException(status_code=409, detail={
             "error": "machine_active", "message": "This machine works now."})
     _audit_in_use(actor=f"user:{user.email}", org=org, person=person, in_use=payload.in_use)
-    return machine_state.state_out(found, len(found.stopped))
+    return machine_state.state_out(found, everyone=user.has_permission(_ORG_READ))
 
 
 def _audit_in_use(*, actor: str, org: str, person: str, in_use: bool) -> None:

@@ -16,6 +16,10 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/machine_state.py``.
   ``test_a_declared_wait_is_no_proof``.
 * D7. ``S`` ``decide``: read each old report as a report.
   ``test_a_reporter_that_stopped_days_ago_does_not_decide``.
+* D8. ``S`` ``_stopped``: count a ``nameless`` run.
+  ``test_a_closed_run_with_no_name_is_no_agent``.
+* D9. ``S`` ``state_out``: send ``silent_since`` to each reader.
+  ``test_a_reader_without_the_org_gets_only_the_times_of_their_own_signs``.
 """
 from __future__ import annotations
 
@@ -56,7 +60,7 @@ def test_the_replay_with_no_report_reads_down_at_thirty_minutes() -> None:
     assert before.state == m.ACTIVE
     down = m.decide(facts(*THREE), T0 + 30 * MIN)
     assert (down.state, down.source, down.silent_since) == (m.DOWN, m.SOURCE_RUNS, T0)
-    assert set(down.stopped) == {"a", "b", "c"}
+    assert {r.agent for r in down.stopped} == {"a", "b", "c"}
 
 
 @pytest.mark.parametrize(("server", "minutes"), [(True, 10), (False, 30)])
@@ -94,7 +98,7 @@ def test_a_declared_wait_is_no_proof() -> None:
     f = facts(run("a", waiting_until=until), run("b", waiting_until=until), run("c"))
     assert m.decide(f, T0 + 40 * MIN).state == m.RESTING
     late = m.decide(f, T0 + 72 * MIN)
-    assert late.state == m.DOWN and len(late.stopped) == 3
+    assert late.state == m.DOWN and late.agents == 3
     # A report is a direct proof, so a declared wait still counts as work.
     assert m.decide(facts(run("a", waiting_until=until), reported_at=T0),
                     T0 + 40 * MIN).state == m.DOWN
@@ -110,7 +114,7 @@ def test_moved_work_keeps_the_machine_down_until_the_last_agent_moved() -> None:
     machine stays down while one agent is still open on it."""
     moved = run("a", status="abandoned", ended_at=T0 + 45 * MIN)
     one_left = m.decide(facts(moved, run("b")), T0 + 50 * MIN)
-    assert one_left.state == m.DOWN and set(one_left.stopped) == {"b"}
+    assert one_left.state == m.DOWN and [r.agent for r in one_left.stopped] == ["b"]
     both = m.decide(facts(moved, run("b", status="abandoned", ended_at=T0 + 46 * MIN)),
                     T0 + 50 * MIN)
     assert both.state == m.RESTING
@@ -128,10 +132,32 @@ def test_a_shared_server_is_alive_for_all_and_a_computer_is_not() -> None:
     assert m.decide(facts(*THREE, server=False, **f), now).state == m.DOWN
 
 
+def test_two_members_with_one_agent_each_prove_the_outage_of_a_server() -> None:
+    now = T0 + 40 * MIN
+    assert m.decide(facts(run("a"), server=True), now).state == m.RESTING
+    both = m.decide(facts(run("a"), server=True, others=(run("x", 4),)), now)
+    assert both.state == m.DOWN and [r.agent for r in both.stopped] == ["a"]
+    assert m.decide(facts(run("a"), server=False, others=(run("x", 4),)), now).state == m.RESTING
+
+
+def test_a_closed_run_with_no_name_is_no_agent() -> None:
+    """One unnamed session held three runs. Another lane took one of them."""
+    taken = run("id-of-run", status="abandoned", ended_at=T0 + 45 * MIN, nameless=True)
+    assert m.decide(facts(taken, run("k", 1), run("k", 2, id="r2")), T0 + 50 * MIN).state == (
+        m.RESTING)
+
+
+def test_a_reader_without_the_org_gets_only_the_times_of_their_own_signs() -> None:
+    f = facts(run("a"), server=True, shared_at=T0 + 60 * MIN)
+    rest = m.decide(f, T0 + 120 * MIN)
+    assert m.state_out(rest, everyone=False)["silent_since"] == T0.isoformat()
+    assert m.state_out(rest, everyone=True)["silent_since"] == (T0 + 60 * MIN).isoformat()
+
+
 def test_fourteen_days_with_no_run_is_not_in_use() -> None:
     assert m.decide(facts(run("a")), T0 + 14 * DAY - MIN).state == m.RESTING
     gone = m.decide(facts(*THREE), T0 + 14 * DAY)
-    assert (gone.state, gone.marked, gone.stopped) == (m.NOT_IN_USE, False, {})
+    assert (gone.state, gone.marked, gone.stopped) == (m.NOT_IN_USE, False, ())
 
 
 def test_a_machine_that_reports_and_never_ran_an_agent() -> None:
@@ -161,13 +187,13 @@ def test_a_newer_sign_of_life_ends_the_mark() -> None:
 def row(person: str = "a@b.test", host: str = "Mac", kind: str = "computer", **more: Any) -> Any:
     base = {"id": "r1", "person": person, "host_key": host.lower(), "host": host, "kind": kind,
             "status": "in_progress", "waiting_until": None, "ended_at": None, "agent_key": "k",
-            "agent_at": T0, "run_at": T0, "shared_at": T0, "is_server": False, "limited": False}
+            "agent_at": T0, "run_at": T0, "shared_at": T0, "is_server": False, "limited": False, "nameless": False}
     return SimpleNamespace(**{**base, **more})
 
 
 def report(member: str, label: str | None, at: datetime, connection: str = "c1") -> Any:
-    return SimpleNamespace(connection_id=connection, member_email=member, host_label=label,
-                           reported_at=at)
+    return SimpleNamespace(connection_id=connection, person=member, host_label=label,
+                           host_key=label.strip().lower() if label else None, reported_at=at)
 
 
 def test_a_report_joins_the_runs_by_the_member_and_the_folded_name() -> None:
@@ -198,18 +224,21 @@ def test_a_cloud_sandbox_and_a_name_with_a_token_are_no_machines() -> None:
 def test_the_map_counts_only_the_agents_that_the_viewer_sees() -> None:
     down = m.decide(facts(*THREE), T0 + 40 * MIN)
     host = {("a@b.test", "metorite-home")}
-    [all_] = m.map_rows([down], seen={"run-a", "run-b", "run-c"}, nodes=host)
+    [all_] = m.map_rows([down], seen={"run-a", "run-b", "run-c"}, nodes=host, everyone=True)
     assert tuple(all_) == m.MACHINE_STATE_KEYS
     assert (all_["state"], all_["agents"], all_["down_since"]) == ("down", 3, T0.isoformat())
-    [one] = m.map_rows([down], seen={"run-b"}, nodes=set())
-    assert one["agents"] == 1
-    assert m.map_rows([down], seen=set(), nodes=host) == []
+    [one] = m.map_rows([down], seen={"run-b"}, nodes=set(), everyone=False)
+    # The time is the event of the run that this viewer sees, not a private one.
+    assert (one["agents"], one["down_since"]) == (1, (T0 - 6 * MIN).isoformat())
+    assert one["last_run_at"] is None
+    assert m.map_rows([down], seen=set(), nodes=host, everyone=True) == []
 
 
 def test_the_map_names_no_machine_that_it_does_not_draw() -> None:
     rest = m.decide(facts(run("a")), T0 + 40 * MIN)
-    assert m.map_rows([rest], seen=set(), nodes=set()) == []
-    [shown] = m.map_rows([rest], seen=set(), nodes={("a@b.test", "Metorite-Home")})
+    assert m.map_rows([rest], seen=set(), nodes=set(), everyone=False) == []
+    [shown] = m.map_rows([rest], seen=set(), nodes={("a@b.test", "Metorite-Home")},
+                        everyone=True)
     assert (shown["state"], shown["silent_since"], shown["last_run_at"]) == ("resting", None, None)
 
 
@@ -233,7 +262,7 @@ def test_the_edge_pins_the_keys_and_the_words() -> None:
     assert m.MACHINE_STATES == tools.MACHINE_STATES
     assert m.MACHINE_STATE_SOURCES == tools.MACHINE_STATE_SOURCES
     assert m.STATES_MAX == tools.AGENT_MACHINE_STATES_MAX
-    down = m.state_out(m.decide(facts(*THREE), T0 + 40 * MIN), 3)
+    down = m.state_out(m.decide(facts(*THREE), T0 + 40 * MIN), everyone=True)
     sent = tools.machine_state({**down, "extra": "x", "stopped": ["r"]})
     assert tuple(sent) == m.MACHINE_STATE_KEYS
     assert sent["host"] == {"untrusted_text": "metorite-home"}
@@ -247,7 +276,7 @@ def test_the_edge_sends_the_key_only_when_the_gateway_does() -> None:
     tools = pytest.importorskip("agent_edge.tools")
     off_map, off_list = tools.agent_map({}), tools.agent_machines({"machines": []})
     assert "machines" not in off_map and "states" not in off_list
-    states = [m.state_out(m.decide(facts(*THREE), T0 + 40 * MIN), 3)]
+    states = [m.state_out(m.decide(facts(*THREE), T0 + 40 * MIN), everyone=True)]
     on_map = tools.agent_map({"machines": states})
     on_list = tools.agent_machines({"machines": [], "states": states})
     for out, schema in ((off_map, tools._AGENT_MAP_OUTPUT), (on_map, tools._AGENT_MAP_OUTPUT),

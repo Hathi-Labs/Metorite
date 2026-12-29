@@ -1673,7 +1673,9 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 
 The `offline` label of SW-77b stays at 3 minutes.
 
-**Live work** is an open run with an event of its agent in the 2 hours before the silence. A run that waits on a person does not count. An agent that a Claude limit stopped does not count (§3.12.20).
+**The close of a run is no sign of life.** An orchestrator on another machine releases the runs of a dead machine. That act must not revive the machine, so the last event before the close counts.
+
+**Live work** is an open run with an event of its agent in the 2 hours before the silence. A run that waits on a person does not count. An agent whose lane is in a Claude limit of the last report does not count (§3.12.20). `quota_state` does not decide, because a reporter sends `limited` for one lane.
 
 **Four rules changed on real data.** The builder read 225 open runs on 2026-12-29 and wrote the reasons on task 7131.
 
@@ -1682,13 +1684,17 @@ The `offline` label of SW-77b stays at 3 minutes.
 3. Two agents must stop, not two runs. One orchestrator can hold ten runs. "13 agents stopped" counts the same agents.
 4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet.
 
-**A limit that stays.** With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
+**Known limits.**
 
-**A shared server.** A sign of life of any member keeps a server alive for all members who use its name. A computer has one person, because two people may both name a laptop "Mac".
+- With no health report, a Claude limit that stops each agent of a machine looks like an outage. The word "seems" says so. MCAP-5 removes the doubt.
+- A note from another machine on a run that stays open counts as a sign of life. No row says which machine sent the note.
+- A report of a job (`report_job`) moves the clock of the job only. An agent that sends no thought for 30 minutes looks silent, unless it declared a wait.
 
-**Visibility (D12).** A map shows a machine as down only with a stopped run that the viewer sees in the scope of that map. It counts those agents only. So a project map shows no outage of a machine that did not work on it. `GET /agent-machines` keeps the rule of SW-77b.
+**A shared server.** Members share a server when their own runs give it the kind `server` and the same name. A sign of life of one keeps it alive for all, and two agents of two members prove an outage. A computer has one person, because two people may both name a laptop "Mac".
 
-**The wire.** With the flag on, the plain map, the summary and the tree get `machines`, and `GET /agent-machines` gets `states`. Each row holds `person`, `host`, `host_kind`, `state`, `source`, `down_since`, `silent_since`, `agents`, `last_run_at` and `marked`. On the map, a machine that is not down sends no times. With the flag off, no answer changes.
+**Visibility (D12).** A map shows a machine as down only with a stopped run that the viewer sees in the scope of that map. It counts those agents only. So a project map shows no outage of a machine that did not work on it. The time of the outage is then the newest event of the stopped runs that the viewer sees. `GET /agent-machines` keeps the rule of SW-77b. A reader without `data:org:read` gets the times of their own signs only. They can still see that a shared server is `active`.
+
+**The wire.** With the flag on, the plain map, the summary and the tree get `machines`, and `GET /agent-machines` gets `states`. Each row holds `person`, `host`, `host_kind`, `state`, `source`, `down_since`, `silent_since`, `agents`, `last_run_at` and `marked`. On the map, `last_run_at` is null, and a machine that is not down sends no times. When the read of the states fails, the key is absent and the rest of the answer stays. With the flag off, no answer changes.
 
 **The write.** `POST /agent-machines/in-use` takes `{host, in_use, person?}`. A person changes their own machine, and a holder of `admin:settings:manage` changes each one. An agent gets 403. A machine that works now gives 409 `machine_active`. A mark has no effect after a newer sign of life, so the machine comes back alone. The write starts, stops and moves nothing.
 
