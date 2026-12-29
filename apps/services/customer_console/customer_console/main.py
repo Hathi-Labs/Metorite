@@ -7496,7 +7496,7 @@ def _window_is_open(conn, operator_id: str) -> bool:
     return True
 
 
-def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, actor: Actor) -> None:
+def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, staff: Operator) -> None:
     """One record of a ticket. ``ticket_id`` opens nothing.
 
     ⚠️ The field is not ``ticket``: `audit.SECRET_FIELDS` refuses that name, because
@@ -7519,7 +7519,7 @@ def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, actor: Actor) -> N
         org_id,
         (_FORM_TICKET_ACTIONS if act == "form_close" else _TICKET_ACTIONS)[step],
         detail,
-        actor=actor,
+        actor=staff.audit_actor,
         target_kind=target_kind,
         target_id=ticket["target"] or org_id,
     )
@@ -7561,7 +7561,7 @@ def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
         }
         store.act_ticket_sweep(conn)
         ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
-        _audit_ticket(conn, row | {"id": ticket_id}, "asked", actor=staff.audit_actor)
+        _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
     return {
         "record": ticket_id,
         "ticket": minted.token,
@@ -7585,7 +7585,7 @@ def close_operator_ticket(req: TicketClose, staff: Operator) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail=f"this act is already {row['result']}")
         if row["result"] is None:
             store.act_ticket_close(conn, str(row["id"]), result=req.result)
-            _audit_ticket(conn, row, req.result, actor=staff.audit_actor)
+            _audit_ticket(conn, row, req.result, staff=staff)
     return {"record": str(req.record), "result": req.result}
 
 
