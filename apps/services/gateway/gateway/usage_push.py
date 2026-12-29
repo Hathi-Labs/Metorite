@@ -33,7 +33,8 @@ of a refusal of today. If not, the report would say that nobody was active.
 
 **A refused day.** Somebody was active, and the Console refused the content. So the
 day must not read 0. The run writes the day in ``usage_push_refused`` when a part stays
-refused, and also when it ends with a half that it did not send. It sends
+refused, when it ends with a half that it did not send, and when a person of a half
+was purged before the send. It sends
 ``not_measured`` for each such day, and a later run tries again until a 200. The
 Console keeps that fact, and it alone knows whom it stored. So nothing here ends a
 refusal, and a later push or report needs no care. The row goes with the 34 days.
@@ -44,8 +45,8 @@ the mark is sent. A mark with no rows now is sent with ``rows: []``, and that
 clears the day in the Console. A mark holds the last content that the Console took
 or refused. A drop writes none, and that person is tried again on the next India
 day (``usage_push_member.dropped_on``). A batch that the Console refuses (413 or
-422) goes again in two halves, level by level, down to one person. So each level marks
-a good half, and a run that ends early keeps its progress. One run makes :data:`SPLITS`
+422) goes again in two halves, level by level, down to one person. A run that
+ends early keeps each half that was accepted, and the spec §5.3 names the limit. One run makes :data:`SPLITS`
 halvings at most, and each day gets an equal part of what the newer days left. So
 the bad people of one day never stop the split of another day. The part that stays refused gets its marks with ``refused_on``, and
 the same content goes again on the next India day. The other batches go on, and the
@@ -449,9 +450,9 @@ async def _mark(db: Any, day: date, people: list[dict[str, Any]],
             "digests": [p["digest"] or NO_ROWS for p in people]})
 
 
-async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> bool:
+async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> int:
     """Send one day of at most :data:`PEOPLE` people, and mark what was taken.
-    False when each person must wait, so nothing went. Raises
+    Returns how many people went. The others must wait, or a purge took them. Raises
     :class:`_BatchRefused`."""
     from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
@@ -462,7 +463,7 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
         rows = (await db.execute(text(_ROWS_SQL), {"day": day, "ids": live})).mappings().all()
     people = [dict(r) for r in rows]
     if not people:
-        return False
+        return 0
     try:
         dropped = set(await _call(org, push_usage_days_on_console(
             org_slug=slug, day=day,
@@ -479,7 +480,7 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
         if out:
             await db.execute(text(_DROPPED_SQL), {"today": today, "ids": out})
-    return True
+    return len(people)
 
 
 async def _tell(org: str, slug: str, until: float, known: dict[date, str]) -> dict[date, str]:
@@ -539,10 +540,12 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
                 if _clock.monotonic() > send_until:
                     in_time = False
                     break
+                asked, is_half = parts[0]
                 try:
-                    went = await _send_batch(org, slug, day, parts[0][0], last)
-                    reported = reported or (went and day == last)
+                    went = await _send_batch(org, slug, day, asked, last)
+                    reported = reported or (went > 0 and day == last)
                 except _BatchRefused as exc:
+                    went = len(exc.people)
                     ids = [p["user_id"] for p in exc.people]
                     if len(ids) > 1 and share > 0:
                         half = len(ids) // 2
@@ -554,9 +557,12 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
                             await _mark(db, day, exc.people, refused_on=last)
                         refused += 1
                         _log.warning("usage_push.refused", org=org, people=len(ids), answer=str(exc))
+                if is_half and went < len(asked):  # A purge took refused content.
+                    async with tenant_session(org) as db:
+                        await db.execute(text(_REFUSED_SQL), {"day": day})
                 parts.popleft()
         finally:
-            if any(is_half for _ids, is_half in parts):
+            if any(half_of for _ids, half_of in parts):
                 async with tenant_session(org) as db:
                     await db.execute(text(_REFUSED_SQL), {"day": day})
         if not in_time:

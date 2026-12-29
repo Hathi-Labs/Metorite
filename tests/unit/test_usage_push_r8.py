@@ -1658,6 +1658,30 @@ async def test_a_run_whose_time_ends_in_a_split_says_that_the_day_is_refused(w, 
 
 
 @_DB_GATE
+@pytest.mark.parametrize("n", [2, 4])
+async def test_a_purge_in_a_split_leaves_no_0(w, n) -> None:
+    """The batch is refused, and the one member is purged before that half goes. With
+    4 people the half still goes, and the Console drops the other person of it."""
+    people = sorted((w.person() for _ in range(n)), key=lambda who: who["id"])
+    bo = people[n // 2]
+    w.console.members[w.slug(w.a)].add(bo["email"].lower())
+    for who in people:
+        w.used(who)
+    w.console.refuse = lambda body: len(body["people"]) == n
+
+    async def during() -> None:
+        if len(w.console.calls) == 2:
+            async with tenant_session(w.a) as db:
+                await w.purge_in(db, bo)
+
+    w.console.during = during
+    for _ in range(2):
+        assert await w.push() is True
+        assert w.console.measured == set()
+    assert w.console.unmeasured == [(w.slug(w.a), TODAY.isoformat())]
+
+
+@_DB_GATE
 async def test_a_call_that_fails_in_a_split_leaves_no_day_at_0_after_the_next_run(w) -> None:
     """The second half fails in each run, so the run never comes to its end."""
     (gone, bo) = _pair(w)

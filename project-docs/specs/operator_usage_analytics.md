@@ -390,8 +390,9 @@ are true. It names nobody.
 - The run had no accepted push for today.
 - The Console knows of each refusal of today (see below).
 
-With the capture off or a refusal, a report would make the Console show 0 people
-for a day that nobody measured. A pause and a failed forget send none.
+With the capture off, a report would make the Console show 0 people for a day that
+nobody measured. After a refusal that the Console knows, a report changes nothing. A
+pause and a failed forget send none.
 
 **A refused day.** Somebody was active, and the Console refused the content. So the
 day must never read 0. The body has one optional field, `not_measured`, which is false
@@ -399,7 +400,8 @@ by default.
 
 - The box writes the day in `usage_push_refused` (`organization_id`, `day`, `told`)
   when a part stays refused after the split. It does so also when the run ends with a
-  half that it did not send. The row names nobody.
+  half that it did not send, or when a purge took a person of a half before the send.
+  The row names nobody.
 - It sends `{org_slug, day, people: [], not_measured: true}` for each day that is not
   told. After a 200 it sets `told`. Until then each later run tries again.
 - The row stays, and nothing ends a refusal. It goes when the day leaves the 34 days.
@@ -407,6 +409,12 @@ by default.
   stored. A person with no membership, our staff and an empty push store nobody, and
   each gets a 200. §5.4 holds the rule.
 - With `not_measured` and people the Console answers 422.
+
+**How long a false 0 can stay.** After a completed run, a day can read 0 for a person
+whom the box did not send again yet:
+
+- A person who joins on the Console after a drop: until the next India day.
+- A person who is invited again after a purge: 1 to 2 hours, until the forget ends.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day`, `digest` and
@@ -422,9 +430,13 @@ the Console accepted or refused.
   next India day.
 - **413 and 422 refuse the content.** The job sends the two halves of the batch, down
   to one person, so one bad person holds back only that person. It goes level by level,
-  so each level marks a good half, and a run that ends early keeps its progress. A run makes 40
+  so a run that ends early keeps each half that was accepted. A run makes 40
   halvings at most, with two calls each. Each day gets an equal part of what the
   newer days left, and one at least, so the bad people of one day stop no other day.
+- **Known limit:** a run marks nobody when its time ends before a half is accepted.
+  Each later run then starts the same split again. Example: 500 people, one bad person
+  in each quarter, and 3 s for each call. In a test, 8 runs marked nobody. The day
+  reads as null, and a faster Console or a repair of the bad content ends it.
 - The content that stays refused gets the India day in `usage_push_mark.refused_on`.
   The same content goes again once on each later India day, while the day is in the
   34 days. So a repair of the Console heals the days. New content goes at once.
@@ -890,8 +902,8 @@ Each rule is advisory until its slice builds the test.
 | A job in the pause comes back at its end, and nothing is lost | the same file | USG-3 |
 | Seven dead orgs do not starve a healthy one, in any order | the same file, and `tests/unit/test_usage_push.py` | USG-3 |
 | A dead Console costs the worker at most 30 s in 10 minutes | `tests/unit/test_usage_push.py` | USG-3 |
-| A refused day is not measured until a batch of it is accepted | `tests/unit/test_usage_push_r8.py` | USG-3 |
-| A run with no push of today reports in, but not with the capture off or today refused | `tests/unit/test_usage_push_r8.py` | USG-3 |
+| A refused day never reads 0. It reads null until somebody is counted | `tests/unit/test_usage_push_r8.py`, `tests/unit/test_usage_days_r8.py` | USG-3 |
+| A run with no push of today reports in, but not with the capture off | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
 | Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |
 | A person who was never sent leaves no address | `tests/unit/test_usage_push_r8.py` | USG-3 |

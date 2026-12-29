@@ -10,7 +10,8 @@
 --   `usage_company_day` it has no row in `usage_report`. A row stays until the purge
 --   of the customer. It names nobody.
 --
--- `customer_console/usage_days.py` is the one writer.
+-- It is the fifth table of the use, beside the four of 051.
+-- `customer_console/usage_days.py` is the one writer of the five.
 --
 -- ⚠️ `organization_id` has no foreign key, for the reason that 051 gives. So new code
 -- that deletes or moves a customer must do the same with these rows, under
