@@ -1,4 +1,4 @@
-"""PK: the passkeys of staff, routes 3 to 6 (OPC-PK-2a-i, task 7029).
+"""PK: the passkeys of staff, routes 3 to 9 (OPC-PK-2a-i and 2a-ii, task 7029).
 
 Spec: ``project-docs/specs/operator_passkey_signin.md`` §4, §9, §11 and §14.1. Each
 test that the spec names for this slice has its name here. The device is
@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import ast
 import inspect
+import io
 import json
 import logging
 import os
 import re
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -33,6 +36,7 @@ from customer_console import (
     operator_breakglass,
     operator_code,
     operator_passkey,
+    operator_rescue,
     operator_sessions,
     store,
 )
@@ -53,6 +57,7 @@ from tests.unit.test_operator_code_signin_r8 import (  # noqa: F401 - five are f
     NOT_ACCEPTED,
     NOT_VALID,
     _add,
+    _admin,
     _ask,
     _broken,
     _from,
@@ -312,7 +317,7 @@ def test_a_ticket_that_waits_for_a_deactivation_sees_it(client, eng, mail) -> No
     person = _add(eng)
     header = _ticket(client, mail, person)
     said = SoftKey().create(_new_options(client, header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, NEW, headers=header, json={"credential": said})
@@ -330,7 +335,7 @@ def test_a_ticket_row_that_goes_during_the_wait_is_refused(client, eng, mail, pa
     person = _add(eng)
     header = _ticket(client, mail, person)
     said = SoftKey().create(_new_options(client, header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, path, headers=header, json={"credential": said})
@@ -354,7 +359,7 @@ def test_a_session_that_ends_during_the_wait_adds_no_passkey(
 ) -> None:
     person = _set_up(client, eng, mail)
     said = SoftKey().create(_new_options(client, person.header))
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(client.post, path, headers=person.header, json={"credential": said})
@@ -731,7 +736,7 @@ def test_an_inactive_person_does_not_sign_in(client, eng, mail, status) -> None:
 def test_a_sign_in_that_waits_for_a_deactivation_gets_no_session(client, eng, mail) -> None:
     person = _set_up(client, eng, mail)
     before = _sessions(eng)
-    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
         store.operator_by_id(conn, person.id, for_update=True)
         racing = pool.submit(_sign_in, client, person.device)
@@ -861,7 +866,7 @@ def test_the_sixth_passkey_answers_409(client, eng, mail, caplog) -> None:
 @pytest.mark.parametrize("window", ["closed", "open"])
 def test_a_person_with_a_passkey_gets_no_mail(client, eng, mail, window) -> None:
     person = _set_up(client, eng, mail)
-    if window == "open":  # a reactivation opens it, and the passkey is still there
+    if window == "open":  # no route makes this state, and the passkey wins in it
         with eng.begin() as conn:
             store.operator_window_open(conn, person.id)
     mail.clear()
@@ -1021,7 +1026,10 @@ def _locked(run: list[str]) -> list[str]:
     for said in run:
         table = None
         if said.startswith("SELECT") and "FOR NO KEY UPDATE" in said:
-            table = re.search(r"\bFROM (\w+)", said)
+            outer = said
+            while (flat := re.sub(r"\([^()]*\)", "", outer)) != outer:
+                outer = flat  # the lock is on the outer table, not on one of a subquery
+            table = re.search(r"\bFROM (\w+)", outer)
         elif said.startswith("UPDATE"):
             table = re.match(r"UPDATE (\w+)", said)
         assert table or not re.match(r"DELETE|LOCK|WITH", said), said
@@ -1331,6 +1339,53 @@ def test_a_person_with_a_passkey_shows_as_signed_in(client, eng, mail) -> None:
         admin.email: True, never.email: False, gone.email: False}
 
 
+def test_the_staff_list_shows_the_passkeys_and_the_open_window(
+    client, eng, mail, monkeypatch, statements,
+) -> None:
+    """§12 and done-when 117: a count and a time, and never an id or a label. It is
+    one statement for each number of people. With the setting off, no key is new."""
+    admin, viewer = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    old = {"id", "email", "role", "status", "has_signed_in", "live_sessions"}
+
+    def row(email: str, header=viewer.header) -> tuple:
+        got = client.get("/operators", headers=header)
+        rows = {r["email"]: r for r in got.json()["operators"]}
+        assert all(r.keys() == old | {"passkeys", "setup_open_until"} for r in rows.values())
+        until = rows[email]["setup_open_until"]
+        assert until is None or datetime.fromisoformat(until) == _row(eng, email)["setup_open_until"]
+        return rows[email]["passkeys"], until is not None
+
+    assert row(admin.email) == row(viewer.email) == (1, False)
+    made = client.post("/operators", headers=admin.header,
+                       json={"email": "new@staff.example", "role": "viewer"}).json()["id"]
+    person = SimpleNamespace(id=made, email="new@staff.example", device=SoftKey())
+    assert row(person.email) == (0, True)
+    _set(eng, "UPDATE operator SET setup_open_until = now() - interval '1 second' "
+              "WHERE id = CAST(:i AS UUID)", i=made)
+    assert row(person.email) == (0, False), "a window of the past is not open"
+    _set(eng, "UPDATE operator SET setup_open_until = now() + interval '1 hour' "
+              "WHERE id = CAST(:i AS UUID)", i=made)
+    said = _enrol(client, _ticket(client, mail, person), person.device)
+    assert said.status_code == 200 and row(person.email) == (1, False)
+    mine = _bearer(_sign_in(client, person.device).json()["token"])
+    more = _enrol(client, mine, SoftKey()).json()["passkey"]["id"]
+    assert row(person.email) == (2, False)
+    assert _remove(client, mine, more)[0] == 200 and row(person.email) == (1, False)
+    assert _reset(client, admin, person).status_code == 200 and row(person.email) == (0, True)
+    for status, open_ in (("deactivated", False), ("active", True)):
+        assert client.patch(f"/operators/{made}", headers=admin.header,
+                            json={"status": status}).status_code == 200
+        assert row(person.email) == (0, open_)
+
+    statements.said = []
+    row(viewer.email)
+    [_] = [s for s in statements.said if "FROM operator o" in s and "live_sessions" in s]
+    for word in ("off", "onn"):  # a word that nobody knows shows nothing new either
+        _turn(monkeypatch, word)
+        off = client.get("/operators", headers=viewer.header).json()["operators"]
+        assert len(off) == 3 and all(r.keys() == old for r in off), word
+
+
 def test_the_first_super_admin_can_be_a_person_with_a_passkey(client, eng, mail, monkeypatch) -> None:
     """No directory of Google wrote a `directory_subject` on such a box. A person
     with neither stays refused, and so does one whose passkey is gone."""
@@ -1350,6 +1405,850 @@ def test_the_first_super_admin_can_be_a_person_with_a_passkey(client, eng, mail,
     assert _one(eng, "SELECT count(*) FROM operator WHERE directory_subject IS NOT NULL") == 0
     assert gift(person) == 200
     assert _row(eng, person.email)["role"] == "super_admin"
+
+
+# ── Route 7: my passkeys ────────────────────────────────────────────────────
+
+MINE = "/operators/me/passkeys"
+
+
+def _mine(client, header) -> list[dict]:
+    answer = client.get(MINE, headers=header)
+    assert answer.status_code == 200, answer.text
+    assert set(answer.json()) == {"passkeys"}
+    return answer.json()["passkeys"]
+
+
+def _remove(client, header, passkey_id) -> tuple[int, dict]:
+    return _said(client.delete(f"{MINE}/{passkey_id}", headers=header))
+
+
+def _two_passkeys(client, eng, mail, **kw):
+    """A person with two devices. The first one made the session of the header."""
+    person = _set_up(client, eng, mail, **kw)
+    person.second = SoftKey()
+    made = _enrol(client, person.header, person.second, label="My phone")
+    assert made.status_code == 200, made.text
+    person.first_id, person.second_id = (str(p["id"]) for p in _passkeys(eng)[-2:])
+    assert made.json()["passkey"]["id"] == person.second_id
+    return person
+
+
+def test_a_person_reads_the_own_passkeys(client, eng, mail) -> None:
+    """The live ones only, the oldest first, and nothing that names the device."""
+    person, other = _two_passkeys(client, eng, mail), _set_up(client, eng, mail)
+    assert _sign_in(client, person.second).status_code == 200
+    one, two = _mine(client, person.header)
+    assert set(one) == set(two) == {"id", "label", "created_at", "last_used_at"}
+    assert (one["id"], one["label"], one["last_used_at"]) == (person.first_id, "My laptop", None)
+    assert (two["id"], two["label"]) == (person.second_id, "My phone")
+    assert datetime.fromisoformat(two["last_used_at"]) > datetime.fromisoformat(two["created_at"])
+    assert len(_mine(client, other.header)) == 1
+    _set(eng, "UPDATE operator_session SET issued_at = now() - interval '11 hours'")
+    assert len(_mine(client, person.header)) == 2, "an old session may read"
+    assert _remove(client, person.header, uuid.uuid4())[0] == 401, "and it may not remove"
+
+
+def test_the_shared_key_gets_409_on_the_own_passkey_routes(client, eng, mail) -> None:
+    """S10 and done-when 90. It is no person."""
+    person = _two_passkeys(client, eng, mail)
+    said = (409, {"detail": "the shared key is no person and has no passkeys"})
+    assert _said(client.get(MINE, headers=KEY)) == said
+    assert _remove(client, KEY, person.first_id) == said
+    assert len(_mine(client, person.header)) == 2
+
+
+# ── Route 8: remove one of mine ─────────────────────────────────────────────
+
+
+def test_a_person_removes_one_passkey_while_one_stays(client, eng, mail) -> None:
+    """Done-when 37. The sessions that this passkey made end, and no other one."""
+    person, other = _two_passkeys(client, eng, mail), _set_up(client, eng, mail)
+    mine = _bearer(_sign_in(client, person.second).json()["token"])
+    again = _bearer(_sign_in(client, person.device).json()["token"])
+    assert _remove(client, mine, person.first_id) == (200, {"removed": True})
+
+    [passkey] = [p for p in _passkeys(eng) if str(p["id"]) == person.first_id]
+    assert passkey["removed_at"] is not None and str(passkey["removed_by"]) == person.id
+    assert [p["id"] for p in _mine(client, mine)] == [person.second_id]
+    for ended in (person.header, again):  # the set-up made one, and a sign-in the other
+        assert client.get("/operators", headers=ended).status_code == 401
+    for stays in (mine, other.header):
+        assert client.get("/operators", headers=stays).status_code == 200
+    assert _said(_sign_in(client, person.device)) == NOT_ACCEPTED
+    assert _sign_in(client, person.second).status_code == 200
+    [record] = _records(eng, "operator.passkey_removed")
+    assert record == {
+        "action": "operator.passkey_removed", "actor": person.email, "actor_kind": "staff",
+        "target_kind": "operator", "target_id": person.email,
+        "detail": {"passkey_id": person.first_id, "label": "My laptop", "sessions_ended": 2}}
+    # The device of the removed one comes back as no passkey, and a new one does.
+    assert _said(_enrol(client, mine, person.device)) == NOT_ACCEPTED
+    assert _enrol(client, mine, SoftKey()).status_code == 200
+
+
+def test_the_session_of_the_removed_passkey_can_remove_it(client, eng, mail) -> None:
+    """The answer is 200, and then that session is over."""
+    person = _two_passkeys(client, eng, mail)
+    assert _remove(client, person.header, person.first_id) == (200, {"removed": True})
+    assert client.get(MINE, headers=person.header).status_code == 401
+
+
+def test_the_last_passkey_stays(client, eng, mail) -> None:
+    """T20. In a row, and with two connections at the same time."""
+    person = _set_up(client, eng, mail)
+    [only] = _mine(client, person.header)
+    before = _one(eng, "SELECT count(*) FROM control_audit WHERE action LIKE 'operator.%'")
+    status, body = _remove(client, person.header, only["id"])
+    assert status == 409 and body["detail"].startswith("this is your last passkey")
+    assert client.get("/operators", headers=person.header).status_code == 200
+    assert _one(eng, "SELECT count(*) FROM control_audit WHERE action LIKE 'operator.%'") == before
+
+    person = _two_passkeys(client, eng, mail)
+    other = _bearer(_sign_in(client, person.second).json()["token"])
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        # Each session removes the passkey of the OTHER one, so both are good at first.
+        racing = [pool.submit(_remove, client, person.header, person.second_id),
+                  pool.submit(_remove, client, other, person.first_id)]
+        time.sleep(0.5)
+        assert not any(r.done() for r in racing), "route 8 did not wait for the staff row"
+        act.commit()
+        said = sorted(r.result(30)[0] for r in racing)
+    assert said == [200, 401], "the first one ended the session of the second one"
+    assert _one(eng, "SELECT count(*) FROM operator_passkey WHERE removed_at IS NULL "
+                     "AND operator_id = CAST(:i AS UUID)", i=person.id) == 1
+
+
+def test_two_removals_by_one_session_leave_one_passkey(client, eng, mail) -> None:
+    """The session is of a third passkey, so only the count refuses the second call."""
+    person = _set_up(client, eng, mail)
+    _give_passkey(eng, person)
+    first, second = (p["id"] for p in _mine(client, person.header))
+    _set(eng, "UPDATE operator_session SET passkey_id = NULL")
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        racing = [pool.submit(_remove, client, person.header, i) for i in (first, second)]
+        time.sleep(0.5)
+        act.commit()
+        assert sorted(r.result(30)[0] for r in racing) == [200, 409]
+    assert len(_mine(client, person.header)) == 1
+
+
+def test_a_passkey_of_nobody_of_another_person_or_a_removed_one_answers_404(
+    client, eng, mail, statements,
+) -> None:
+    """One status, one body and the same statements. It shows no id of a person."""
+    person, other = _two_passkeys(client, eng, mail), _two_passkeys(client, eng, mail)
+    third = _give_passkey(eng, person)
+    assert _remove(client, person.header, third)[0] == 200
+    answers, runs = set(), set()
+    for passkey_id in (uuid.uuid4(), other.first_id, third):
+        statements.said = []
+        answer = client.delete(f"{MINE}/{passkey_id}", headers=person.header)
+        answers.add((answer.status_code, answer.content))
+        runs.add(tuple(statements.said))
+    assert answers == {(404, b'{"detail":"you have no such passkey"}')} and len(runs) == 1
+    assert len(_mine(client, person.header)) == len(_mine(client, other.header)) == 2
+    assert _said(client.delete(f"{MINE}/not-an-id", headers=person.header)) == NOT_VALID
+
+
+def test_an_old_session_removes_no_passkey(client, eng, mail) -> None:
+    """T22 and done-when 38. The session stays good for each other route."""
+    person = _two_passkeys(client, eng, mail)
+    _set(eng, "UPDATE operator_session SET issued_at = now() - interval '10 minutes 1 second'")
+    assert _remove(client, person.header, person.second_id) == NOT_ACCEPTED
+    assert len(_mine(client, person.header)) == 2
+    assert _records(eng, "operator.passkey_removed") == []
+    _set(eng, "UPDATE operator_session SET issued_at = now() - interval '9 minutes'")
+    assert _remove(client, person.header, person.second_id)[0] == 200
+
+
+def test_a_session_that_ends_during_the_wait_removes_no_passkey(client, eng, mail) -> None:
+    """The door let the call in, and a sign-out came before the staff row was free."""
+    person = _two_passkeys(client, eng, mail)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        racing = pool.submit(_remove, client, person.header, person.second_id)
+        time.sleep(0.5)
+        assert not racing.done(), "route 8 did not wait for the staff row"
+        store.operator_sessions_revoke_all(conn, person.id)
+        act.commit()
+        assert racing.result(30) == NOT_ACCEPTED
+    assert _one(eng, "SELECT count(*) FROM operator_passkey WHERE removed_at IS NULL") == 2
+
+
+# ── Route 9: another admin resets a person ──────────────────────────────────
+
+
+def _reset(client, by, person, **body):
+    header = by if isinstance(by, dict) else by.header
+    return client.post(f"/operators/{person.id}/passkeys/reset", headers=header,
+                       json=body or {"reason": "a lost phone"})
+
+
+def _open_rows(eng, person) -> dict[str, int]:
+    """What still lets *person* in, in each table."""
+    where = "operator_id = CAST(:i AS UUID) AND"
+    return {table: _one(eng, f"SELECT count(*) FROM {table} WHERE {where} {live} IS NULL",
+                        i=person.id)
+            for table, live in (
+                ("operator_session", "revoked_at"), ("operator_passkey", "removed_at"),
+                ("operator_signin_code", "consumed_at"), ("operator_setup_ticket", "consumed_at"),
+                ("operator_webauthn_challenge", "consumed_at"))}
+
+
+NOTHING = dict.fromkeys(("operator_session", "operator_passkey", "operator_signin_code",
+                         "operator_setup_ticket", "operator_webauthn_challenge"), 0)
+
+
+def _with_each_way_in(client, eng, mail, **kw):
+    """Two passkeys, two sessions, and an open code, ticket and challenge. No route
+    makes all of them for one person, so some rows come from the store."""
+    person = _two_passkeys(client, eng, mail, **kw)
+    person.other = _bearer(_sign_in(client, person.second).json()["token"])
+    person.late = SoftKey().create(_new_options(client, person.header))  # an open challenge
+    with eng.begin() as conn:
+        store.operator_ticket_insert(
+            conn, operator_id=person.id, prefix=f"cc_setup_{uuid.uuid4().hex[:12]}",
+            key_hash="h", life_s=600)
+    operator_code.reset()
+    _ask(client, person.email)
+    assert _open_rows(eng, person) == {
+        "operator_session": 2, "operator_passkey": 2, "operator_signin_code": 1,
+        "operator_setup_ticket": 1, "operator_webauthn_challenge": 1}
+    return person
+
+
+def test_a_reset_ends_each_way_in_and_opens_the_window(client, eng, mail) -> None:
+    """Done-when 34, and the record of §7."""
+    admin = _set_up(client, eng, mail, role="admin")
+    person, other = _with_each_way_in(client, eng, mail), _set_up(client, eng, mail)
+    before = datetime.now(UTC)
+    said = _reset(client, admin, person, reason="  the phone is lost ")
+    assert said.status_code == 200, said.text
+    body = said.json()
+    assert set(body) == {"removed", "sessions_ended", "setup_open_until"}
+    assert (body["removed"], body["sessions_ended"]) == (2, 2)
+
+    assert _open_rows(eng, person) == NOTHING
+    row = _row(eng, person.email)
+    assert row["setup_open_until"] == datetime.fromisoformat(body["setup_open_until"])
+    assert row["length"] == timedelta(hours=72) and row["setup_opened_at"] >= before
+    assert row["status"] == "active"
+    assert {str(p["removed_by"]) for p in _passkeys(eng) if p["removed_at"]} == {admin.id}
+    [record] = _records(eng, "operator.passkey_reset")
+    assert record == {
+        "action": "operator.passkey_reset", "actor": admin.email, "actor_kind": "staff",
+        "target_kind": "operator", "target_id": person.email,
+        "detail": {"reason": "the phone is lost", "count": 2, "sessions_ended": 2}}
+    for stays in (admin, other):
+        assert client.get("/operators", headers=stays.header).status_code == 200
+
+
+def test_a_reset_ends_each_session_of_the_person(client, eng, mail) -> None:
+    """T19. The old passkeys sign nobody in, and each old session gets 401 on each
+    route. The next code asks for a NEW passkey, and that one works."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _with_each_way_in(client, eng, mail)
+    assert _reset(client, admin, person).status_code == 200
+    for header in (person.header, person.other):
+        for method, path in (("GET", "/operators"), ("GET", MINE),
+                             ("DELETE", f"{MINE}/{person.first_id}"), ("POST", NEW_OPTIONS)):
+            assert client.request(method, path, headers=header).status_code == 401, path
+        said = client.post(NEW, headers=header, json={"credential": person.late})
+        assert _said(said) == NOT_ACCEPTED
+    for device in (person.device, person.second):
+        assert _said(_sign_in(client, device)) == NOT_ACCEPTED
+
+    _set(eng, "UPDATE operator_signin_code SET created_at = created_at - interval '61 minutes'")
+    header = _ticket(client, mail, person)  # a code gives a ticket, and no session
+    assert _open_rows(eng, person)["operator_session"] == 0
+    assert _said(_enrol(client, header, person.device)) == NOT_ACCEPTED, "the old credential"
+    device = SoftKey()
+    assert _enrol(client, header, device).status_code == 200
+    assert _sign_in(client, device).status_code == 200
+    assert _open_rows(eng, person)["operator_passkey"] == 1
+
+
+def test_a_code_of_before_the_reset_opens_nothing(client, eng, mail) -> None:
+    admin, person = _set_up(client, eng, mail, role="admin"), _add(eng)
+    header = _ticket(client, mail, person)
+    options = _new_options(client, header)
+    operator_code.reset()
+    _ask(client, person.email)
+    assert _reset(client, admin, person).json()["removed"] == 0, "no passkey is no refusal"
+    assert _said(_try(client, person.email, mail.code(person.email))) == NOT_ACCEPTED
+    said = client.post(NEW, headers=header, json={"credential": SoftKey().create(options)})
+    assert _said(said) == NOT_ACCEPTED
+    assert _passkeys(eng)[-1]["operator_id"] != uuid.UUID(person.id)
+
+
+def test_a_reset_ends_a_code_that_names_only_the_address(client, eng, mail) -> None:
+    """A code of before the staff row has no person id. The reset uses it up in the
+    table too, and not only by the time of the new window."""
+    admin, person, other = _set_up(client, eng, mail, role="admin"), _add(eng), _add(eng)
+    for who in (person, other):
+        _ask(client, who.email)
+    _set(eng, "UPDATE operator_signin_code SET operator_id = NULL")
+    still_open = "SELECT count(*) FROM operator_signin_code WHERE consumed_at IS NULL AND address_hash = :h"
+    hashes = [operator_code.address_hash(who.email) for who in (person, other)]
+    assert [_one(eng, still_open, h=h) for h in hashes] == [1, 1]
+    assert _reset(client, admin, person).status_code == 200
+    assert [_one(eng, still_open, h=h) for h in hashes] == [0, 1]
+
+
+def test_a_reset_opens_a_closed_window_again(client, eng, mail) -> None:
+    """§3.1 and §3.7: a person with no passkey, and a row of before the flip."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _add(eng)
+    _set(eng, "UPDATE operator SET setup_open_until = NULL, setup_opened_at = NULL "
+              "WHERE id = CAST(:i AS UUID)", i=person.id)
+    _ask(client, person.email)
+    assert [m for m in mail if m.to == person.email] == []
+    assert _reset(client, admin, person).json() | {"setup_open_until": None} == {
+        "removed": 0, "sessions_ended": 0, "setup_open_until": None}
+    assert _enrol(client, _ticket(client, mail, person), SoftKey()).status_code == 200
+
+
+def test_nobody_resets_the_own_passkeys(client, eng, mail) -> None:
+    """T18 and done-when 36. Nothing changes."""
+    admin = _set_up(client, eng, mail, role="admin")
+    said = _reset(client, admin, admin)
+    assert said.status_code == 409 and "own" in said.json()["detail"]
+    assert client.get("/operators", headers=admin.header).status_code == 200
+    assert _open_rows(eng, admin)["operator_passkey"] == 1
+    assert _records(eng, "operator.passkey_reset") == []
+
+
+@pytest.mark.parametrize(("body", "status", "detail"), [
+    ({"reason": "  "}, 400, "give a reason"), ({"reason": None}, 400, "give a reason"),
+    ({"reason": ""}, 400, "give a reason"), ({"other": 1}, 400, "give a reason"),
+    ({"reason": "x" * 501}, 422, "the request is not valid"),
+    ({"reason": 5}, 422, "the request is not valid"),
+    ({"reason": "a\x00b"}, 422, "the request is not valid"),
+])
+def test_a_reset_needs_a_reason(client, eng, mail, body, status, detail) -> None:
+    admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    assert _said(_reset(client, admin, person, **body)) == (status, {"detail": detail})
+    assert _open_rows(eng, person)["operator_passkey"] == 1
+    path = f"/operators/{person.id}/passkeys/reset"
+    for raw in ("", "[]", '{"reason": "\\ud800"}', '{"reason": "x"}'.ljust(16_385)):
+        assert _said(_post(client, path, raw, **admin.header)) == NOT_VALID, raw[:20]
+    assert _said(client.post(path, headers=admin.header)) == NOT_VALID, "no body at all"
+    assert client.get("/operators", headers=person.header).status_code == 200
+
+
+def test_a_reset_of_an_unknown_or_an_inactive_person_writes_nothing(client, eng, mail) -> None:
+    """Done-when 36."""
+    admin = _set_up(client, eng, mail, role="admin")
+    nobody = _add(eng)
+    nobody.id = str(uuid.uuid4())
+    assert _said(_reset(client, admin, nobody)) == (404, {"detail": "no such operator"})
+    nobody.id = "not-an-id"
+    assert _said(_reset(client, admin, nobody)) == NOT_VALID
+    for status in ("suspended", "deactivated"):
+        person = _add(eng, status=status)
+        _give_passkey(eng, person)
+        _set(eng, "UPDATE operator SET setup_open_until = NULL WHERE id = CAST(:i AS UUID)",
+             i=person.id)
+        assert _said(_reset(client, admin, person)) == (409, {
+            "detail": f"this person is {status}. Reactivate the person first"})
+        assert _open_rows(eng, person)["operator_passkey"] == 1
+        assert _row(eng, person.email)["setup_open_until"] is None
+    assert _records(eng, "operator.passkey_reset") == []
+
+
+@pytest.mark.parametrize(("role", "status"), [
+    ("viewer", 403), ("editor", 403), ("admin", 200)])
+def test_the_role_of_a_reset_is_the_role_of_a_staff_write(client, eng, mail, role, status) -> None:
+    """§4.3. Each role has its own passkeys, and only an admin resets another person."""
+    by, person = _two_passkeys(client, eng, mail, role=role), _set_up(client, eng, mail)
+    said = _reset(client, by, person)
+    assert said.status_code == status
+    if status == 403:
+        assert said.json() == {"detail": "Forbidden"}
+        assert _open_rows(eng, person)["operator_passkey"] == 1
+        [refused] = _records(eng, "refused")
+        assert refused["target_id"] == "POST /operators/{operator_id}/passkeys/reset"
+    assert len(_mine(client, by.header)) == 2
+    assert _remove(client, by.header, by.second_id)[0] == 200
+
+
+def test_with_the_role_super_admin_on_only_a_super_admin_resets(
+    client, eng, mail, monkeypatch,
+) -> None:
+    """The guards of task 7017, before the first write."""
+    top = _set_up(client, eng, mail, role="super_admin")
+    admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    # With the flag off, an admin still changes no row of a super admin.
+    said = _reset(client, admin, top)
+    assert said.status_code == 403 and "super admin" in said.json()["detail"]
+    monkeypatch.setenv("OPERATOR_SUPER_ADMIN", "1")
+    for by in (admin, KEY):
+        for who in (person, top):
+            assert _reset(client, by, who).status_code == 403
+    assert _open_rows(eng, person)["operator_passkey"] == 1
+    assert _open_rows(eng, top)["operator_passkey"] == 1
+    assert _reset(client, top, person).status_code == 200
+    assert _records(eng, "operator.passkey_reset")[0]["actor"] == top.email
+    # With the flag off, the shared key resets a super admin too (§4.3).
+    monkeypatch.delenv("OPERATOR_SUPER_ADMIN")
+    assert _reset(client, KEY, top).status_code == 200
+    assert _open_rows(eng, top)["operator_passkey"] == 0
+
+
+def test_a_person_with_assigned_customers_resets_nobody(client, eng, mail, monkeypatch) -> None:
+    """Task 7018. A reset is of the class of a staff write, and the own passkeys are
+    of the class `self`."""
+    monkeypatch.setenv("OPERATOR_CUSTOMER_SCOPE", "enforce")
+    admin, person = _two_passkeys(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    _set(eng, "UPDATE operator SET customer_scope = 'assigned' WHERE id = CAST(:i AS UUID)",
+         i=admin.id)
+    assert _reset(client, admin, person).status_code == 403
+    assert len(_mine(client, admin.header)) == 2
+    assert _remove(client, admin.header, admin.second_id)[0] == 200
+
+
+def test_a_reset_with_the_shared_key_is_a_breakglass_record(client, eng, mail) -> None:
+    """§3.7 and §4.3: each admin lost the device. Also the row of the ONLY admin."""
+    admin = _set_up(client, eng, mail, role="admin")
+    assert _reset(client, KEY, admin).status_code == 200
+    [record] = _records(eng, "operator.passkey_reset")
+    assert (record["actor"], record["actor_kind"], record["target_id"]) == (
+        "breakglass", "breakglass", admin.email)
+    [passkey] = _passkeys(eng)
+    assert passkey["removed_at"] is not None and passkey["removed_by"] is None
+    assert [r["target_id"] for r in _records(eng, "operator.breakglass")] == [
+        "POST /operators/{operator_id}/passkeys/reset"]
+    assert _enrol(client, _ticket(client, mail, admin), SoftKey()).status_code == 200
+
+
+def test_the_reason_of_a_reset_keeps_no_key_and_no_address(client, eng, mail) -> None:
+    admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    half = ("xY" * 22)[:43]
+    said = _reset(client, admin, person, reason=f"a@staff.example gave cc_live_0123456789ab_{half}")
+    assert said.status_code == 200
+    [record] = _records(eng, "operator.passkey_reset")
+    assert record["detail"]["reason"] == f"{ADDRESS_REMOVED} gave {KEY_REMOVED}"
+    assert person.email not in said.text
+
+
+def test_a_reset_that_fails_at_the_end_changes_nothing(client, eng, mail, caplog) -> None:
+    """One transaction. The record is the last statement."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _with_each_way_in(client, eng, mail)
+    before, row = _open_rows(eng, person), _row(eng, person.email)
+    with _broken(eng, "control_audit"):
+        assert _said(_reset(client, admin, person)) == BROKEN
+        assert _remove(client, person.header, person.second_id) == BROKEN
+    assert _open_rows(eng, person) == before and _row(eng, person.email) == row
+    assert person.email not in caplog.text
+    assert client.get("/operators", headers=person.header).status_code == 200
+
+
+# ── The races of a reset ────────────────────────────────────────────────────
+
+
+def test_a_sign_in_that_races_a_reset_gets_no_session(client, eng, mail) -> None:
+    """T19 and done-when 35, with 2 connections. The reset holds the staff row."""
+    person = _set_up(client, eng, mail)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.operator_by_id(conn, person.id, for_update=True)
+        racing = pool.submit(_sign_in, client, person.device)
+        time.sleep(0.5)
+        assert not racing.done(), "route 6 did not wait for the staff row"
+        store.operator_window_open(conn, person.id)
+        assert store.operator_passkey_stop_all(
+            conn, person.id, address_hash=None, removed_by=None) == (1, 1)
+        act.commit()
+        assert _said(racing.result(30)) == NOT_ACCEPTED
+    assert _open_rows(eng, person) == NOTHING
+
+
+def test_a_reset_that_waits_for_a_sign_in_ends_its_session(client, eng, mail) -> None:
+    """The other order. The session is new to the reset."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.operator_lock_by_id(conn, person.id)
+        waiting = pool.submit(_reset, client, admin, person)
+        time.sleep(0.5)
+        assert not waiting.done(), "the reset did not wait for the staff row"
+        store.operator_session_insert(
+            conn, operator_id=person.id, prefix="p", key_hash="h", auth_method="passkey",
+            expires_at=datetime.now(UTC) + timedelta(hours=1), passkey_id=str(_passkeys(eng)[-1]["id"]))
+        act.commit()
+        assert waiting.result(30).json()["sessions_ended"] == 2
+    assert _open_rows(eng, person) == NOTHING
+
+
+def test_two_admins_who_reset_each_other_leave_one_with_a_passkey(client, eng, mail) -> None:
+    """Both calls pass the door. The first one ends the session of the second one."""
+    one, two = (_set_up(client, eng, mail, role="admin") for _ in range(2))
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        racing = [pool.submit(_reset, client, one, two), pool.submit(_reset, client, two, one)]
+        time.sleep(0.5)
+        assert not any(r.done() for r in racing), "a reset did not wait for the staff list"
+        act.commit()
+        assert sorted(r.result(30).status_code for r in racing) == [200, 401]
+    assert len(_records(eng, "operator.passkey_reset")) == 1
+    assert _one(eng, "SELECT count(*) FROM operator_passkey WHERE removed_at IS NULL") == 1
+
+
+def _wait_for_the_staff_list(conn, calls: int) -> None:
+    """Return when *calls* calls stand in the queue of the lock that *conn* holds."""
+    for _ in range(1000):
+        if conn.execute(text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        )).scalar_one() == calls:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{calls} calls did not wait for the staff list")
+
+
+_WRITES = {
+    "add": ("POST", "/operators", {"email": "new@staff.example", "role": "viewer"}),
+    "role": ("PATCH", "/operators/{id}", {"role": "editor"}),
+    "status": ("PATCH", "/operators/{id}", {"status": "deactivated"}),
+    "scope": ("PATCH", "/operators/{id}/scope", {"customer_scope": "assigned"}),
+    "named usage": ("PATCH", "/operators/{id}/named-usage", {"named_usage": True}),
+    "reset": ("POST", "/operators/{id}/passkeys/reset", {"reason": "a lost phone"}),
+}
+
+
+@pytest.mark.parametrize("write", _WRITES)
+def test_a_staff_write_reads_the_session_again_after_the_wait(
+    client, eng, mail, monkeypatch, write,
+) -> None:
+    """The door let the call in. Then a reset of the caller committed first."""
+    monkeypatch.setenv("OPERATOR_SUPER_ADMIN", "1")  # the scope route needs it
+    who, other = _set_up(client, eng, mail, role="super_admin"), _set_up(client, eng, mail)
+    method, path, body = _WRITES[write]
+    path = path.format(id=other.id)
+
+    def people():
+        with eng.begin() as conn:
+            return conn.execute(text(
+                "SELECT email, role, status, customer_scope, named_usage FROM operator "
+                "ORDER BY email")).all()
+
+    before = people()
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        waiting = pool.submit(client.request, method, path, headers=who.header, json=body)
+        _wait_for_the_staff_list(conn, 1)
+        store.operator_window_open(conn, who.id)
+        store.operator_passkey_stop_all(conn, who.id, address_hash=None, removed_by=None)
+        act.commit()
+        assert _said(waiting.result(30)) == (401, {"detail": "Unauthorized"})
+    # And a call that comes after the commit gets the same answer at the door.
+    again = client.request(method, path, headers=who.header, json=body)
+    assert _said(again) == (401, {"detail": "Unauthorized"})
+    assert people() == before and _open_rows(eng, other)["operator_passkey"] == 1
+
+
+def test_a_reset_and_a_deactivation_of_each_other_leave_one_admin(client, eng, mail) -> None:
+    """200 rounds. One admin resets the other one, who deactivates the first one. The
+    call that is first in the queue wins, and the other call gets 401."""
+    one, two = _admin(eng), _admin(eng)
+    seen = set()
+
+    def ready(person) -> dict[str, str]:
+        issued = operator_sessions.issue(now=datetime.now(UTC))
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE operator SET status = 'active' WHERE id = CAST(:i AS UUID)"),
+                         {"i": person.id})
+            store.operator_passkey_stop_all(conn, person.id, address_hash=None, removed_by=None)
+        passkey_id = _give_passkey(eng, person)
+        with eng.begin() as conn:
+            store.operator_session_insert(
+                conn, operator_id=person.id, prefix=issued.prefix, key_hash=issued.key_hash,
+                expires_at=issued.expires_at, auth_method="passkey", passkey_id=passkey_id)
+        return _bearer(issued.token)
+
+    with ThreadPoolExecutor(2) as pool:
+        for n in range(200):
+            first, second = ready(one), ready(two)
+            calls = [
+                lambda h=first: _reset(client, h, two),
+                lambda h=second: client.patch(f"/operators/{one.id}", headers=h,
+                                              json={"status": "deactivated"})]
+            with eng.connect() as conn:
+                act = conn.begin()
+                store.lock_staff_list(conn)
+                racing = {}
+                for place, call in enumerate((n % 2, 1 - n % 2), start=1):
+                    racing[call] = pool.submit(calls[call])
+                    _wait_for_the_staff_list(conn, place)
+                act.commit()
+            said = racing[0].result(30).status_code, racing[1].result(30).status_code
+            assert sorted(said) == [200, 401], (n, said)
+            assert _one(eng, "SELECT count(*) FROM operator o WHERE o.status = 'active' AND EXISTS "
+                             "(SELECT 1 FROM operator_passkey p WHERE p.operator_id = o.id "
+                             "AND p.removed_at IS NULL)") == 1, n
+            seen.add(said)
+    assert seen == {(200, 401), (401, 200)}
+
+
+def test_200_rounds_of_resets_removals_and_sign_ins_make_no_deadlock(client, eng, mail) -> None:
+    """Postgres ends a deadlock after 1 second, and the call then answers 503. In each
+    round four calls come at the same time for one person. A person has a passkey, or
+    a reset removed them all."""
+    admin, person = _admin(eng), _add(eng)
+    with eng.begin() as conn:
+        row = store.operator_user_handle(conn, person.id, new=b"h" * 32)
+    seen: set[tuple[str, int]] = set()
+
+    def round_() -> None:
+        operator_code.reset()
+        ids, headers = [_give_passkey(eng, person) for _ in range(2)], []
+        for passkey_id in ids:
+            issued = operator_sessions.issue(now=datetime.now(UTC))
+            with eng.begin() as conn:
+                store.operator_session_insert(
+                    conn, operator_id=person.id, prefix=issued.prefix, key_hash=issued.key_hash,
+                    expires_at=issued.expires_at, auth_method="passkey", passkey_id=passkey_id)
+            headers.append(_bearer(issued.token))
+        device, start = SoftKey(), _start(client)
+        device.handle = row
+        _set(eng, "UPDATE operator_passkey SET credential_id = :c, public_key = :k "
+                  "WHERE id = CAST(:i AS UUID)", c=device.id, k=device.public_key(), i=ids[0])
+        with eng.begin() as conn:
+            resets = conn.execute(text("SELECT count(*) FROM control_audit WHERE action = "
+                                       "'operator.passkey_reset'")).scalar_one()
+        calls = [
+            ("remove", lambda: _remove(client, headers[0], ids[1])[0]),
+            ("remove", lambda: _remove(client, headers[1], ids[0])[0]),
+            ("sign in", lambda: _sign_in(client, device, start).status_code)]
+        with_reset = len(rounds) % 2 == 0
+        if with_reset:
+            calls.append(("reset", lambda: _reset(client, admin, person).status_code))
+        got = [(name, pool.submit(call)) for name, call in calls]
+        seen.update((name, f.result(30)) for name, f in got)
+        live = _open_rows(eng, person)["operator_passkey"]
+        assert live == (0 if with_reset else 1), (live, got)
+        after = _one(eng, "SELECT count(*) FROM control_audit WHERE action = 'operator.passkey_reset'")
+        assert after == resets + with_reset
+        _set(eng, "UPDATE operator_passkey SET removed_at = COALESCE(removed_at, now())")
+        rounds.append(1)
+
+    rounds: list[int] = []
+    with ThreadPoolExecutor(4) as pool:
+        for _ in range(200):
+            round_()
+    assert {("remove", 200), ("remove", 401), ("sign in", 200), ("reset", 200)} <= seen
+    assert seen <= {("remove", 200), ("remove", 401), ("remove", 404), ("remove", 409),
+                    ("sign in", 200), ("sign in", 401), ("reset", 200)}
+
+
+# ── R-8: a deactivation, and the way back ───────────────────────────────────
+
+
+@pytest.mark.parametrize("word", ["on", "off"])
+@pytest.mark.parametrize("status", ["suspended", "deactivated"])
+def test_a_deactivated_person_has_no_code_no_ticket_and_no_passkey(
+    client, eng, mail, monkeypatch, status, word,
+) -> None:
+    """T21, T36 and done-when 39. In one transaction, also with the setting off."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _with_each_way_in(client, eng, mail)
+    _turn(monkeypatch, word)
+    before, row = _open_rows(eng, person), _row(eng, person.email)
+    url = f"/operators/{person.id}"
+    with _broken(eng, "control_audit"), pytest.raises(Exception, match="control_audit"):
+        client.patch(url, headers=admin.header, json={"status": status})
+    assert _open_rows(eng, person) == before and _row(eng, person.email) == row
+
+    said = client.patch(url, headers=admin.header, json={"status": status})
+    assert _said(said) == (200, {"id": person.id, "sessions_revoked": 2})
+    assert _open_rows(eng, person) == NOTHING
+    assert _row(eng, person.email)["setup_open_until"] is None
+    assert {str(p["removed_by"]) for p in _passkeys(eng) if p["removed_at"]} == {admin.id}
+    [record] = _records(eng, "operator.update")
+    assert (record["detail"]["sessions_revoked"], record["detail"]["passkeys_removed"]) == (2, 2)
+    _turn(monkeypatch, "on")
+    assert client.get("/operators", headers=person.other).status_code == 401
+    assert _said(_sign_in(client, person.device)) == NOT_ACCEPTED
+
+
+def test_a_reactivated_person_starts_again_with_a_new_passkey(client, eng, mail) -> None:
+    """Done-whens 40 and 112. The old passkey signs nobody in."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    url = f"/operators/{person.id}"
+    for status in ("deactivated", "active"):
+        assert client.patch(url, headers=admin.header, json={"status": status}).status_code == 200
+    assert _row(eng, person.email)["length"] == timedelta(hours=72)
+    assert _said(_sign_in(client, person.device)) == NOT_ACCEPTED
+    assert client.get("/operators", headers=person.header).status_code == 401
+    device = SoftKey()
+    assert _enrol(client, _ticket(client, mail, person), device).status_code == 200
+    assert _sign_in(client, device).status_code == 200
+
+
+def test_a_reactivation_ends_what_came_during_the_deactivation(client, eng, mail) -> None:
+    """Done-when 112. A row of before this slice can hold a live passkey, and a call
+    in flight can leave a session. A second PATCH to `active` ends nothing."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _with_each_way_in(client, eng, mail)
+    url = f"/operators/{person.id}"
+    _set(eng, "UPDATE operator SET status = 'deactivated' WHERE id = CAST(:i AS UUID)", i=person.id)
+    said = client.patch(url, headers=admin.header, json={"status": "active"})
+    assert _said(said) == (200, {"id": person.id, "sessions_revoked": 2})
+    assert _open_rows(eng, person) == NOTHING
+    for header in (person.header, person.other):
+        assert client.get("/operators", headers=header).status_code == 401
+
+    assert _enrol(client, _ticket_after_an_hour(client, eng, mail, person), SoftKey()
+                  ).status_code == 200
+    opened = _row(eng, person.email)
+    assert client.patch(url, headers=admin.header, json={"status": "active"}).json() == {
+        "id": person.id, "sessions_revoked": 0}
+    assert _row(eng, person.email) == opened and opened["setup_open_until"] is None
+    assert _open_rows(eng, person) | {"operator_webauthn_challenge": 0} == NOTHING | {
+        "operator_session": 1, "operator_passkey": 1}
+
+
+def _ticket_after_an_hour(client, eng, mail, person) -> dict[str, str]:
+    """A ticket, when the person used some of the 3 sends of the hour before."""
+    _set(eng, "UPDATE operator_signin_code SET created_at = created_at - interval '61 minutes'")
+    return _ticket(client, mail, person)
+
+
+# ── The rescue script ───────────────────────────────────────────────────────
+
+
+def _rescue(client, email: str, *, typed: str | None = None) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    client.headers.update(KEY)
+    code = operator_rescue.main(
+        ["reset-passkeys", "--email", email, "--reason", "each admin lost the phone"],
+        client=client, ask=lambda _q: email if typed is None else typed, out=out, err=err)
+    client.headers.pop("Authorization")
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_the_rescue_script_resets_the_passkeys_of_one_person(client, eng, mail) -> None:
+    """Done-when 42."""
+    admin, other = (_set_up(client, eng, mail, role="admin") for _ in range(2))
+    code, out, err = _rescue(client, admin.email)
+    assert code == 0, err
+    assert f"{admin.email} is active, with the role admin. 1 passkeys removed" in out
+    assert "A code by mail works until" in out and "each admin lost the phone" in out
+    [record] = _records(eng, "operator.passkey_reset")
+    assert (record["actor_kind"], record["target_id"]) == ("breakglass", admin.email)
+    assert record["detail"]["reason"] == "each admin lost the phone"
+    assert _open_rows(eng, admin) == NOTHING
+    assert _open_rows(eng, other)["operator_passkey"] == 1
+
+
+def test_the_rescue_reset_refuses_before_any_write(client, eng, mail, monkeypatch) -> None:
+    person, gone = _set_up(client, eng, mail), _add(eng, status="deactivated")
+    for email, typed, words in (
+        (person.email, "another@staff.example", "do not match"),
+        ("nobody@staff.example", None, "is not on the staff list"),
+        (gone.email, None, "Use `reactivate` first"),
+    ):
+        code, _, err = _rescue(client, email, typed=typed)
+        assert code == 2 and err.startswith("refused:") and words in err
+    _turn(monkeypatch, "off")
+    code, _, err = _rescue(client, person.email)
+    assert code == 2 and "404" in err
+    assert _open_rows(eng, person)["operator_passkey"] == 1
+
+
+def test_the_rescue_reset_reads_its_result_back(client, eng, mail, monkeypatch) -> None:
+    """A 200 with no answer of a reset, and a person who still has a session."""
+    person = _set_up(client, eng, mail)
+    real = client.request
+
+    def request(method, path, **kw):
+        answer = real(method, path, **kw)
+        if method == "POST":
+            return real("GET", "/operators", **kw) if fault == "a list" else answer
+        for row in answer.json()["operators"]:
+            row["live_sessions"] = 1
+        return type(answer)(200, json={"operators": [row | {"live_sessions": 1}
+                                                     for row in answer.json()["operators"]]})
+
+    monkeypatch.setattr(client, "request", request)
+    for fault, want, words in (("a list", 3, "accepted, and the read-back failed"),
+                               ("a session", 2, "still has a session")):
+        code, out, err = _rescue(client, person.email)
+        assert code == want and words in err and "done:" not in out, fault
+
+
+# ── "Changed by" (task 6973), and the records ───────────────────────────────
+
+
+def _changed_by(client, header, person) -> str | None:
+    said = client.get("/activity/last", headers=header,
+                      params={"target": f"operator:{person.email}"}).json()["last"]
+    return said[0]["actor"] if said else None
+
+
+def test_a_passkey_of_a_person_does_not_hide_who_changed_the_row(client, eng, mail) -> None:
+    """The person adds and removes one after the admin changed the role."""
+    admin, other = (_set_up(client, eng, mail, role="admin") for _ in range(2))
+    person = _set_up(client, eng, mail)
+    assert _changed_by(client, admin.header, person) is None
+    assert client.patch(f"/operators/{person.id}", headers=admin.header,
+                        json={"role": "editor"}).status_code == 200
+    made = _enrol(client, person.header, SoftKey()).json()["passkey"]["id"]
+    assert _changed_by(client, admin.header, person) == admin.email
+    assert _remove(client, person.header, made)[0] == 200
+    assert _changed_by(client, admin.header, person) == admin.email
+    assert _reset(client, other, person).status_code == 200
+    assert _changed_by(client, admin.header, person) == other.email
+
+
+def test_the_records_of_a_removal_and_a_reset_hold_no_secret(client, eng, mail, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    admin, person = _set_up(client, eng, mail, role="admin"), _two_passkeys(client, eng, mail)
+    header = _bearer(_sign_in(client, person.second).json()["token"])
+    assert _remove(client, header, person.first_id)[0] == 200
+    assert _reset(client, admin, person).status_code == 200
+    kept = json.dumps(_records(eng), default=str) + caplog.text
+    for secret in (header, person.header, admin.header):
+        assert secret["Authorization"].split("_", 3)[3] not in kept
+    for passkey in _passkeys(eng):
+        for value in (passkey["public_key"], passkey["credential_id"]):
+            assert bytes(value).hex() not in kept
+    assert person.email not in "\n".join(
+        r.getMessage() for r in caplog.records if r.name.startswith("platform."))
+
+
+def test_the_acts_of_this_slice_take_their_locks_in_one_order(client, eng, mail, statements) -> None:
+    """T44, for routes 8 and 9 and for the PATCH. The staff list comes first."""
+    admin, person = _set_up(client, eng, mail, role="admin"), _with_each_way_in(client, eng, mail)
+
+    def act(call, *, staff_list: bool) -> list[str]:
+        statements.said = []
+        assert call().status_code == 200
+        runs, one = [], []
+        for said in statements.said:
+            if said == "COMMIT":
+                runs.append(one)
+                one = []
+            else:
+                one.append(said)
+        [run] = [r for r in runs if any("INSERT INTO control_audit" in s for s in r)]
+        assert ("pg_advisory_xact_lock" in run[0]) is staff_list
+        assert "INSERT INTO control_audit" in run[-1], "the record is the last write"
+        found = _locked(run)
+        assert found == sorted(found, key=_ORDER.index), run
+        return found
+
+    url = f"/operators/{person.id}"
+    assert act(lambda: client.delete(f"{MINE}/{person.second_id}", headers=person.header),
+               staff_list=False) == _ORDER[:3]
+    assert act(lambda: _reset(client, admin, person), staff_list=True) == _ORDER
+    for status in ("suspended", "active"):
+        assert act(lambda s=status: client.patch(url, headers=admin.header, json={"status": s}),
+                   staff_list=True) == _ORDER
 
 
 # ── The rows, the migration and the routes ──────────────────────────────────
@@ -1428,7 +2327,8 @@ def test_the_write_of_the_user_handle_does_not_wait_for_a_child_row(eng) -> None
 
 def test_the_new_routes_stand_before_the_path_parameter(client) -> None:
     order = [r.path for r in client.app.routes if getattr(r, "path", "").startswith("/operators")]
-    assert max(order.index(p) for p in ROUTES) < order.index("/operators/{operator_id}")
+    ours = [*ROUTES, MINE, f"{MINE}/{{passkey_id}}", "/operators/{operator_id}/passkeys/reset"]
+    assert max(order.index(p) for p in ours) < order.index("/operators/{operator_id}")
 
 
 def test_with_the_setting_off_no_route_answers_and_no_row_comes(client, eng, mail, monkeypatch) -> None:
@@ -1439,6 +2339,11 @@ def test_with_the_setting_off_no_route_answers_and_no_row_comes(client, eng, mai
     for path in ROUTES:
         assert _said(client.post(path, headers=person.header, json={})) == (404, {"detail": "Not Found"})
     assert _sign_in_off(client, person, start) == 404
+    nothing = (404, {"detail": "Not Found"})
+    assert _said(client.get(MINE, headers=person.header)) == nothing
+    assert _remove(client, person.header, _passkeys(eng)[0]["id"]) == nothing
+    assert _said(_reset(client, KEY, person)) == nothing
+    assert _open_rows(eng, person)["operator_passkey"] == 1
     assert _one(eng, "SELECT count(*) FROM operator_webauthn_challenge") == before
 
 

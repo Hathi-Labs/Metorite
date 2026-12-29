@@ -59,6 +59,7 @@ from tests.unit._customer_console_ladder import (
     ensure_deployment,
     mint_deployment_key,
 )
+from tests.unit.test_operator_code_signin_r8 import ON as PASSKEY_SIGNIN_ON
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
@@ -119,6 +120,14 @@ _UNAUTHENTICATED_ROUTES = frozenset({
     "/operators/signin/code", "/operators/signin/code/verify",
     "/operators/signin/passkey/register/options", "/operators/signin/passkey/register/verify",
     "/operators/signin/passkey/options", "/operators/signin/passkey/verify",
+})
+
+#: Routes 7 to 9 of the same spec (OPC-PK-2a-ii). They authenticate, through the door
+#: of the staff, and they answer 404 while the setting is off. So the sweep below
+#: turns the setting on for them.
+_DARK_STAFF_ROUTES = frozenset({
+    "/operators/me/passkeys", "/operators/me/passkeys/{passkey_id}",
+    "/operators/{operator_id}/passkeys/reset",
 })
 
 #: Routes that authenticate by SIGNATURE rather than by a bearer token (WS-31
@@ -326,6 +335,7 @@ def _schema():
         apply_ladder(conn)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -337,7 +347,9 @@ def client(monkeypatch):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 #: Where an organization is BORN when this suite is about somewhere else.
@@ -484,7 +496,7 @@ class TestTheKeyReachesOneEndpoint:
         ids=[f"{m}:{p}" for m, p in _GUARDED_CALLS],
     )
     def test_a_deployment_key_reaches_resolve_and_nothing_else(
-        self, client, box, method, path
+        self, client, box, method, path, monkeypatch
     ):
         """Parametrised over the LIVE route table, so tomorrow's route is covered.
 
@@ -513,6 +525,10 @@ class TestTheKeyReachesOneEndpoint:
         recognised at all, which is a different (and wrong) claim. The clause-1
         property is untouched: this key still reaches resolve and nothing else.
         """
+        if path in _DARK_STAFF_ROUTES:
+            assert client.request(method, path, json={}).status_code == 404
+            for name, value in PASSKEY_SIGNIN_ON.items():
+                monkeypatch.setenv(name, value)
         r = client.request(method, path, headers=_headers(box["key"]), json={})
 
         if path == "/registry/resolve":
