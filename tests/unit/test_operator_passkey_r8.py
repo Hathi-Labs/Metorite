@@ -1380,9 +1380,10 @@ def test_the_staff_list_shows_the_passkeys_and_the_open_window(
     statements.said = []
     row(viewer.email)
     [_] = [s for s in statements.said if "FROM operator o" in s and "live_sessions" in s]
-    _turn(monkeypatch, "off")
-    off = client.get("/operators", headers=viewer.header).json()["operators"]
-    assert len(off) == 3 and all(r.keys() == old for r in off)
+    for word in ("off", "onn"):  # a word that nobody knows shows nothing new either
+        _turn(monkeypatch, word)
+        off = client.get("/operators", headers=viewer.header).json()["operators"]
+        assert len(off) == 3 and all(r.keys() == old for r in off), word
 
 
 def test_the_first_super_admin_can_be_a_person_with_a_passkey(client, eng, mail, monkeypatch) -> None:
@@ -1685,6 +1686,20 @@ def test_a_code_of_before_the_reset_opens_nothing(client, eng, mail) -> None:
     assert _passkeys(eng)[-1]["operator_id"] != uuid.UUID(person.id)
 
 
+def test_a_reset_ends_a_code_that_names_only_the_address(client, eng, mail) -> None:
+    """A code of before the staff row has no person id. The reset uses it up in the
+    table too, and not only by the time of the new window."""
+    admin, person, other = _set_up(client, eng, mail, role="admin"), _add(eng), _add(eng)
+    for who in (person, other):
+        _ask(client, who.email)
+    _set(eng, "UPDATE operator_signin_code SET operator_id = NULL")
+    still_open = "SELECT count(*) FROM operator_signin_code WHERE consumed_at IS NULL AND address_hash = :h"
+    hashes = [operator_code.address_hash(who.email) for who in (person, other)]
+    assert [_one(eng, still_open, h=h) for h in hashes] == [1, 1]
+    assert _reset(client, admin, person).status_code == 200
+    assert [_one(eng, still_open, h=h) for h in hashes] == [0, 1]
+
+
 def test_a_reset_opens_a_closed_window_again(client, eng, mail) -> None:
     """§3.1 and §3.7: a person with no passkey, and a row of before the flip."""
     admin, person = _set_up(client, eng, mail, role="admin"), _add(eng)
@@ -1721,6 +1736,7 @@ def test_a_reset_needs_a_reason(client, eng, mail, body, status, detail) -> None
     path = f"/operators/{person.id}/passkeys/reset"
     for raw in ("", "[]", '{"reason": "\\ud800"}', '{"reason": "x"}'.ljust(16_385)):
         assert _said(_post(client, path, raw, **admin.header)) == NOT_VALID, raw[:20]
+    assert _said(client.post(path, headers=admin.header)) == NOT_VALID, "no body at all"
     assert client.get("/operators", headers=person.header).status_code == 200
 
 

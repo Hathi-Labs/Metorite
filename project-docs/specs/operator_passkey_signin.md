@@ -413,7 +413,8 @@ or incomplete setting, each one answers 503 (§5).
 | 8 | 401 `not accepted` | The session is older than 10 minutes. The session stays good for each other route |
 | 9 | 409 | The row is the admin's own row, or the row is not `active` |
 | 9 | 404 | No row has that id |
-| 9 | 400 | The reason is blank |
+| 9 | 400 | The reason is blank, or the JSON object has no `reason` |
+| 9 | 422 | No body, a body that is not a JSON object, or a reason that is no text or is over 500 characters |
 | 9 | 403 | The role does not permit a staff write |
 | 9, and each staff write | 401 `Unauthorized` | The session of the caller ended while the call waited for the staff list |
 
@@ -1548,7 +1549,7 @@ More, from the second audit:
 41. Routes 7, 8 and 9 have rows in `MATRIX`, and `tests/unit/test_operator_matrix_coverage.py` passes.
 42. The rescue script resets the passkeys of one person, and writes a `breakglass` record.
 43. The Staff list shows a person with a live passkey as signed in.
-117. With the setting on, each row of `GET /operators` has `passkeys`, a count, and `setup_open_until`, the end of an open window. With it off, the row has neither. PK: `test_the_staff_list_shows_the_passkeys_and_the_open_window`.
+117. With the setting on, each row of `GET /operators` has `passkeys`, a count, and `setup_open_until`, the end of an open window. With it off, or with a word that nobody knows, the row has neither. PK: `test_the_staff_list_shows_the_passkeys_and_the_open_window`.
 
 More, from the second audit:
 
