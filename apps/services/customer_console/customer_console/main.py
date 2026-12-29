@@ -11172,10 +11172,6 @@ def add_member_admin(
 # A person with the domain of a company presses Join. Nobody invited them, so
 # the add door above cannot serve: it derives the org from an acting member.
 
-#: The placement question for a slug that no organization has. It matches no
-#: row, so an unknown org runs the same reads as an org on another box.
-_NO_ORGANIZATION = "00000000-0000-0000-0000-000000000000"
-
 
 @app.post("/registry/members/domain-join")
 def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str, Any]:
@@ -11184,7 +11180,7 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
     🔴 **The one R11 exception: a deployment key names the org here** (owner,
     2026-12-27, ``customer_console.md`` "The join by domain"). The bound is the
     placement. The org must be placed NOW on the box of the key. An unknown org
-    and an org on another box get one 404, after the same reads, so the answer
+    and an org on another box get one 404, from one read, so the answer
     is no oracle for the customers of another box.
 
     **The box decides that the person may join.** The proof of the address, the
@@ -11205,21 +11201,16 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
     * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
     * 404 ``{"reason": "unknown_org"}``.
     """
-    if caller is None:
-        raise HTTPException(
-            status_code=403,
-            detail="this door serves the key of a box; an operator does not join for a person",
-        )
     with get_engine().begin() as conn:
-        org = conn.execute(
-            text("SELECT id, status FROM organization WHERE slug = :slug"),
-            {"slug": req.org_slug},
-        ).first()
-        org_id = _NO_ORGANIZATION if org is None else str(org[0])
-        placed_on = store.current_placement(conn, org_id=org_id)
-        if org is None or placed_on != caller.deployment_id:
+        org_id = store.organization_placed_here(
+            conn, slug=req.org_slug, deployment_id=caller.deployment_id
+        )
+        if org_id is None:
             raise HTTPException(status_code=404, detail={"reason": "unknown_org"})
-        if not capabilities_of(org[1]).can_write_seats:
+        state = conn.execute(
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one()
+        if not capabilities_of(state).can_write_seats:
             raise HTTPException(status_code=403, detail={"reason": "org_locked"})
 
         # Read first, so a repeat writes nothing at all. The write below answers

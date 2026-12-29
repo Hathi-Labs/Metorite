@@ -1492,8 +1492,25 @@ _sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
 
 #: The join-by-domain door's key check (SGN-4b). A TENTH closure from the same
 #: factory, registered in :data:`AUTHENTICATING_DEPENDENCIES` in the change that
-#: creates it. Its route refuses the operator arm itself.
+#: creates it. :func:`domain_join_caller` refuses its operator arm.
 _domain_join_dependency = deployment_or_operator(DOMAIN_JOIN_CAPABILITY)
+
+
+def domain_join_caller(
+    deployment: Annotated[DeploymentCaller | None, Depends(_domain_join_dependency)],
+) -> DeploymentCaller:
+    """The box that calls the join by domain. **403** for each operator.
+
+    A dependency, so an operator is refused before the body is judged, as the
+    scope class ``global`` asks (OPC-ID-9b).
+    """
+    if deployment is None:
+        raise HTTPException(
+            status_code=403,
+            detail="this door serves the key of a box; an operator does not join for a person",
+        )
+    return deployment
+
 
 #: The redeem of an operator ticket (OPC-ID-6). Its route refuses the operator arm.
 _door_redeem_dependency = deployment_or_operator(DOOR_REDEEM_CAPABILITY)
@@ -1685,11 +1702,9 @@ ServeReadCaller = Annotated[
     DeploymentCaller | None, Depends(_serve_read_dependency)
 ]
 
-#: The join by domain (SGN-4b). The same two-arm shape. The route refuses
-#: ``None``: an operator does not join a company for a person.
-DomainJoinCaller = Annotated[
-    DeploymentCaller | None, Depends(_domain_join_dependency)
-]
+#: The join by domain (SGN-4b). Never ``None``: the dependency refuses the
+#: operator arm itself, because an operator does not join for a person.
+DomainJoinCaller = Annotated[DeploymentCaller, Depends(domain_join_caller)]
 
 #: The sandbox admit door (SBX-7a). A :class:`Caller` whose organization comes
 #: from the ``sandbox_meter`` key and the proven member, and the key's box.

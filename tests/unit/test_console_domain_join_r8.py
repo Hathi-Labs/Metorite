@@ -172,7 +172,8 @@ def _audits(db, org_id: str) -> list[tuple]:
 
 def _lifecycle(client, slug: str, *targets: str) -> None:
     for target in targets:
-        r = client.post("/orgs/lifecycle", headers=OP, json={"org_slug": slug, "target": target})
+        r = client.post("/orgs/lifecycle", headers=OP, json={
+            "org_slug": slug, "target": target, "reason": "a test"})
         assert r.status_code == 200, r.text
 
 
