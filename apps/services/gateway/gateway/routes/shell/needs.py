@@ -1057,7 +1057,7 @@ async def _approvals(user: UserContext) -> Found:
         ) for item in shown]
 
     # The queue read stops at PER_APP and runs no count.
-    return Found(shown, len(out[:per_app()]), capped=len(rows) >= per_app(),
+    return Found(shown, len(out[:per_app()]), capped=len(rows) >= min(per_app(), action_broker.READ_PENDING_MAX),
                  signals=signals)
 
 

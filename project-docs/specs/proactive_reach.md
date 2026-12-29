@@ -1058,9 +1058,13 @@ chat are two doors to it. One store holds the state: the My Day feed and
 
 **As built (NDG-3, task 7005, dark).** `POST /shell/feed/open-chat` is in
 `routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
-the link. The route finds the item with the providers of the feed. When a source
-has more than 15 rows, it reads that item again with a cap of 500. No screen
-calls the route yet. NDG-4 and NDG-5 do.
+the link. The route finds the item with the providers of the feed. Each source
+gives 15 rows, so a read that finds no item runs again with a cap of 500. No
+screen calls the route yet. NDG-4 and NDG-5 do.
+
+**Two effects of the hold.** An email or a CRM item chat starts held, so it never
+gives its summary to the next chat. The chat of a task or an approval does not
+start held. Its title can come from an email too, and the marks fence it.
 
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 

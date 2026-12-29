@@ -846,7 +846,8 @@ function ChatPageInner() {
     // `?agent=` stays: the /agents page links here for one agent. The latest
     // conversation opens with ITS agent, so no history moves (2026-10-07).
     const open = initialChatOpen({
-      sessions: existing,
+      // NDG-3: an item chat that nobody wrote in never opens by itself.
+      sessions: existing.filter((s) => !isQuietItemChat(s)),
       agentParam: searchParams?.get("agent"),
     });
     if (open.kind === "open") {
