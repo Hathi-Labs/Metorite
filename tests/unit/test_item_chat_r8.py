@@ -388,6 +388,12 @@ async def test_a_chat_with_words_from_outside_is_held_first(ns, monkeypatch, lan
     assert len(held) == 1 and held[0][1] == 0, "the mark comes before the row"
     rows = _q(ns, "SELECT 1 FROM chat_message WHERE session_id = :s", s=held[0][0])
     assert len(rows) == (1 if landed else 0)
+    # The next tap: a chat with its row opens with no mark, also in a fault of
+    # Redis. A chat with no row takes the mark first, and it is the same chat.
+    landed = not landed
+    got = await _call(ns, _user(ns.a, ns.p.org_a), "email:acc:thread")
+    assert got.status_code == 200 and got.json()["session_id"] == held[0][0], got.text
+    assert len(held) == (2 if landed else 1) and _chats(ns, ns.a) == 1
 
 
 async def test_many_notes_on_one_task_do_not_hide_an_older_item(ns):

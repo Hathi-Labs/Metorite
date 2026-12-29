@@ -1039,8 +1039,8 @@ chat are two doors to it. One store holds the state: the My Day feed and
   chat. A chat that is held for outside text gives no summary.
 - **Code writes the first message** from the finding, as a reminder does
   (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
-  from outside as data. The chat of an email or a CRM card starts held, because
-  its title can hold the words of a stranger (`one_assistant_context.md` §9).
+  from outside as data. The chat of an email, a CRM or a Studio card starts
+  held, because its title can hold the words of a stranger (`one_assistant_context.md` §9).
 - **The server reads the item again as the member** on each open. A lost grant
   opens nothing.
 - **An act closes the item on each surface.** An act in the chat uses the same
@@ -1062,8 +1062,9 @@ the link. The route finds the item with the providers of the feed. Each source
 gives 15 rows, so a read that finds no item runs again with a cap of 500. No
 screen calls the route yet. NDG-4 and NDG-5 do.
 
-**Two effects of the hold.** An email or a CRM item chat starts held, so it never
-gives its summary to the next chat. The chat of a task or an approval does not
+**Effects of the hold.** An email, a CRM or a Studio item chat starts held. So it
+never gives its summary to the next chat, and the limits of a held chat apply from
+the first message. The chat of a task or an approval does not
 start held. Its title can come from an email too, and the marks fence it.
 
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)

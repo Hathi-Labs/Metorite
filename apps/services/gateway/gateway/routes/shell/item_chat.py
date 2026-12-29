@@ -25,8 +25,8 @@ The route, in order:
    stored summary, and the link moves. No model runs, so a chat with no stored
    summary gives none. A chat that is held for outside text gives none either.
 6. **Code writes the first row.** Each word that came from outside sits in
-   «marks» (``reminders.context.data``). The title of an email or a CRM card
-   can hold the words of a stranger, so that chat is held BEFORE the row is
+   «marks» (``reminders.context.data``). The title of an email, a CRM or a
+   Studio card can hold the words of a stranger, so that chat is held BEFORE the row is
    written, as a chat that read an email is (``egress.mark_untrusted_answer``).
 
 **A closed item.** The chat gets one line that says who closed it. Only the
@@ -71,7 +71,7 @@ REMINDER_PREFIX = "reminders:"
 CHAT_PREFIX = "chat:"
 
 #: The apps whose cards can hold words of a person outside the company.
-OUTSIDE_APPS = frozenset({"crm", "email"})
+OUTSIDE_APPS = frozenset({"crm", "email", "studio"})
 
 #: How far back a close is looked up. A push that is older opens nothing.
 CLOSED_WITHIN = timedelta(days=7)
@@ -404,9 +404,13 @@ async def _open_item(user: UserContext, org: str, member: str,
     if opened.noticed:
         await cache.bump_member(user.organization_id, member)
     # A chat that the member shared keeps its rows: no private line goes in.
-    if opened.created or old is None or old.solo:
+    # A chat that holds the row already needs no hold again, so a fault of Redis
+    # does not close it.
+    first = item_message_id(signal_id)
+    if ((opened.created or old is None or old.solo)
+            and not await asyncio.to_thread(_sealed, org, opened.chat, first)):
         await _hold(card, opened.chat)
-        if not await asyncio.to_thread(_post, org, member, opened.chat,
-                                       item_message_id(signal_id), first_message(card, carry)):
+        if not await asyncio.to_thread(_post, org, member, opened.chat, first,
+                                       first_message(card, carry)):
             raise HTTPException(status_code=503, detail=TRY_AGAIN)
     return _answer(opened.chat, feed._chat_href(opened.chat), created=opened.created)

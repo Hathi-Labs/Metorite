@@ -1029,14 +1029,16 @@ function ChatPageInner() {
         setSessions(remaining);
         if (id === activeSessionId) {
           setRestoredId(null);
-          if (remaining.length > 0) {
+          // NDG-3: an item chat that nobody wrote in never opens by itself.
+          const next = remaining.filter((s) => !isQuietItemChat(s));
+          if (next.length > 0) {
             // Prefer a sibling of the SAME agent so deleting a session doesn't
             // bounce the user into an unrelated agent's conversation (sessions are
             // sorted across all agents by recency).
             const sameAgent = deleted
-              ? remaining.find((s) => s.agentName === deleted.agentName)
+              ? next.find((s) => s.agentName === deleted.agentName)
               : undefined;
-            setActiveSessionId((sameAgent ?? remaining[0]).id);
+            setActiveSessionId((sameAgent ?? next[0]).id);
           } else {
             // All sessions gone — show the agent picker instead of
             // silently defaulting to the orchestrator.
