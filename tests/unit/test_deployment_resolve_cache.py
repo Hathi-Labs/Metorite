@@ -412,6 +412,22 @@ class TestFailClosedDegradeBounded:
         assert decision.source == "cache-fresh"
         assert len(wired.requests) == asked_once, "it asked inside the TTL"
 
+    async def test_a_person_who_came_back_is_asked_about_again(self, wired, db):
+        """Task 7084. Inside the TTL too, and for this person only."""
+        from acb_auth import console_resolve
+
+        email, other, slug = _email(), _email(), _slug()
+        _provision_org(db, slug, email)
+        wired.answers(_answer(slug))
+        assert (await console_resolve.resolve_for_signin(email)).admit
+        asked = len(wired.requests)
+
+        await console_resolve.forget_signin_answer(other)
+        assert (await console_resolve.resolve_for_signin(email)).source == "cache-fresh"
+        await console_resolve.forget_signin_answer(f" {email.upper()} ")
+        assert (await console_resolve.resolve_for_signin(email)).admit
+        assert len(wired.requests) == asked + 1
+
     async def test_a_cached_person_is_refused_past_the_staleness_ceiling(
         self, wired, db
     ):

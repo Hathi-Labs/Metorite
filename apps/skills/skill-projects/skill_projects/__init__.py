@@ -13,6 +13,7 @@ from skill_projects.agent_starts import (
     agent_places,
     agent_sessions,
     restart_agents,
+    restart_silent_agent,
     start_agent,
     stop_agent,
     stopped_agents,
@@ -293,6 +294,7 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "start_agent",
     "stop_agent",
     "restart_agents",
+    "restart_silent_agent",
     # Class B — SW-121c, the member names or ends a stand-in, one card each
     "add_answer_stand_in",
     "remove_answer_stand_in",
