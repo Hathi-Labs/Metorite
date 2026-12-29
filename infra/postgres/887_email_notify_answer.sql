@@ -1,10 +1,10 @@
 -- ============================================================================
--- 874_email_notify_answer.sql - the notice answer of a mail
+-- 887_email_notify_answer.sql - the notice answer of a mail
 -- (WN-5 PR 1, Metorite task 7156)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §28 · R1 · R5 · R6.
 --
--- R1: 874 is booked in the ledger of the box for task 7156. Check the number
+-- R1: 887 is booked in the ledger of the box for task 7156. Check the number
 --   again at merge (scripts/premerge.sh).
 --
 -- Why: the owner must hear about the few mails that cannot wait, and about no

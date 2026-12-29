@@ -44,6 +44,8 @@ _GATES = (
     # AO-2: the vendor alert read of a box. Its handler 400s an operator, and
     # it needs a row for the reason the `/registry/orgs` row gives.
     "ServeReadCaller",
+    # SGN-4b: the join by domain. Its handler 403s an operator with a sentence.
+    "DomainJoinCaller",
 )
 
 _ROUTE = re.compile(
