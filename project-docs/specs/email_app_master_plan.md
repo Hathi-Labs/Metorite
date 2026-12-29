@@ -62,9 +62,7 @@
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark. PR 4736 (`c80750dfb8`) merged the APR-5 prep.
->
-> PR 5353 (`d09172a427`, 2026-12-29) sets `EMAIL_APPROVAL_ASK_ORGS=*` for Aroh, and the Metorite default stays empty. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and PR 4731 (`9a536e5fb1`) merged APR-4 (task 6427) dark. PR 4736 (`c80750dfb8`) merged the APR-5 prep, and PR 5353 (`d09172a427`, 2026-12-29) sets `EMAIL_APPROVAL_ASK_ORGS=*` for Aroh only. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-29, an approval ask from a colleague (APR-6, task 6430, §26).** Built on branch `aroh-apr6-mt-4a3041a2`, not merged. It uses the same flag, and Aroh has that flag on. So APR-6 goes on at the first Aroh release that holds it.
 
