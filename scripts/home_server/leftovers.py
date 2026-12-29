@@ -8,6 +8,7 @@ The conversation stays, and ``claude --resume`` lists it. The timeline of the re
 - its session is live, blocked, idle or waiting, or its state is not known
 - it is the newest record of its name: the lane keeper starts a lane from it
 - it changed in the last 24 hours, or its age cannot be read
+- a live session is a copy of it, or of a copy of it
 - its session has a worktree, because ``claude rm`` also deletes that
 - Foreman has not closed its session: ``job.json`` names the record, and Foreman reads its state
 - its job folder holds a file of the session. ``claude rm`` deletes that folder, and a
@@ -152,7 +153,7 @@ def session_item(s: dict, newest: set[str], live: set[str], foreman: set[str], p
     if sid in foreman:
         return stay("a Foreman job that is not closed names it")
     if str(s.get("sessionId") or "") in live:
-        return stay("its conversation is live in another record")
+        return stay("its conversation is live in another record, or in a copy")
     path = jobs_dir() / sid / "state.json"
     try:
         state, changed = json.loads(path.read_text(encoding="utf-8")), path.stat().st_mtime
@@ -172,8 +173,11 @@ def session_items(now: float) -> list[Item] | None:
     foreman = foreman_ids()
     if sessions is None or not trees or foreman is None:
         return None
-    live = {str(s.get("sessionId") or "") for s in sessions
-            if s.get("pid") or str(s.get("state") or "").lower() not in sweep.ENDED_STATES}
+    try:  # the sweep follows a copy to its origin through these records
+        live = {o for s in sessions if s.get("pid") or str(s.get("state") or "").lower() not in sweep.ENDED_STATES
+                for o in sweep.origins(str(s.get("sessionId") or "?"))}
+    except OSError:
+        return None
     newest, primary = newest_ids(sessions), sweep.norm(trees[0].path)
     return [session_item(s, newest, live, foreman, primary, now) for s in sessions]
 

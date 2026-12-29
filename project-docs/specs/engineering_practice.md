@@ -2447,6 +2447,11 @@ tell, it keeps the thing.
 - A lane that works by `cd` shows in no cwd. So the sweep reads the transcript
   of each session that did not end, and of its sub-agents. A tree that one of
   them named in its own action stays (`test_a_timer_keeps_a_tree_that_a_live_session_works_in`).
+- A copy of a session starts at the last compaction, so the older actions are in
+  its origin. The sweep reads each origin too, and the transcripts that the lane
+  keeper moved in the last 30 days
+  (`test_a_timer_keeps_a_tree_that_only_the_origin_of_a_copy_names`,
+  `test_a_timer_keeps_a_tree_of_a_lane_that_the_keeper_moved`).
 - An empty session list counts as not known
   (`test_a_timer_reads_an_empty_session_list_as_not_known`).
 - No removal of a worktree starts in the last 30 minutes of the time limit

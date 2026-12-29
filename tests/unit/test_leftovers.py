@@ -127,6 +127,21 @@ def test_a_job_folder_that_cannot_be_read_stays(lo, monkeypatch):
     assert not sessions(lo, monkeypatch, row)["0000000a"]
 
 
+def test_the_origin_of_a_live_copy_stays(lo, monkeypatch):
+    """The sweep reads the trees of a lane in its origin, and it finds the origin through this record."""
+    row = record(lo, sessionId="0000000a-1")
+    middle = record(lo, "0000000c", sessionId="0000000c-1", extra={"copiedFromSessionId": "0000000a-1"})
+    copy = record(lo, "0000000b", name="b", state="working", sessionId="0000000b-1", extra={"copiedFromSessionId": "0000000c-1"})
+    found = sessions(lo, monkeypatch, row, middle, copy)
+    assert not found["0000000a"] and not found["0000000c"]
+    copy["state"] = "done"
+    assert sessions(lo, monkeypatch, row, middle, copy)["0000000a"]
+    copy["state"] = "working"
+    (lo.jobs_dir() / "0000000b" / "state.json").write_text("{cut", encoding="utf-8")
+    monkeypatch.setattr(lo.sweep, "load_sessions", lambda mine: [row, copy])
+    assert lo.session_items(NOW) is None
+
+
 def test_an_unknown_session_list_removes_nothing(lo, monkeypatch):
     monkeypatch.setattr(lo.sweep, "load_sessions", lambda mine: None if mine else [])
     assert lo.session_items(NOW) is None

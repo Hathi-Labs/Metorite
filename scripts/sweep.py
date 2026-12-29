@@ -477,6 +477,10 @@ def live_session_in(path: str, sessions: list[dict] | None) -> dict | None:
 _NAMED: dict[tuple[str, int, int], set[bytes]] = {}
 
 
+SESSION_ID_RE = re.compile(r"[\w-]+")
+MOVED_S = 30 * 86400  # a lane that did not name its tree for a month does not work in it
+
+
 def _named_trees(f: Path) -> set[bytes]:
     """The `wt-<slug>` names in the assistant records of one transcript. A file that did not change is read once."""
     st = f.stat()
@@ -488,23 +492,60 @@ def _named_trees(f: Path) -> set[bytes]:
     return _NAMED[key]
 
 
+def origins(sid: str) -> list[str]:
+    """The conversation, and each one that it is a copy of. A copy starts at the last compaction, so the
+    older actions are in its origin only. Claude Code writes the origin in the state of the record."""
+    out = [sid]
+    while True:
+        state = _claude_dir() / "jobs" / out[-1][:8] / "state.json"
+        try:
+            data = json.loads(state.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return out
+        except ValueError as exc:
+            raise OSError(f"{state} is not JSON") from exc
+        older = str(data.get("copiedFromSessionId") or "") if isinstance(data, dict) else ""
+        if not SESSION_ID_RE.fullmatch(older) or older in out:
+            return out
+        out.append(older)
+
+
+def _claude_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _transcripts(root: Path, sid: str) -> list[Path]:
+    """Its own transcript, and the ones of its sub-agents."""
+    return [*root.glob(f"*/{sid}.jsonl"), *root.glob(f"*/{sid}/subagents/**/*.jsonl")]
+
+
 def named_by_a_live_session(path: str, sessions: list[dict] | None) -> str:
     """With --mine: why a live session keeps this tree, or ''. A session that works by `cd` shows in no
     cwd, and it can wait for days. So its own actions tell: an assistant record of its transcript that
     names the folder. A list that a tool printed is no such record, or one `git worktree list` would keep all."""
     if sessions is None:
         return "the session list is not known (--mine)"
-    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    root, name = _claude_dir() / "projects", Path(path).name.encode()
+    # The lane keeper moves the origin of a copied lane here (task 7141), and the copy names no origin.
+    # It moves the transcript only. The ones of the sub-agents stay.
+    moved = _claude_dir() / "switched-sessions"
+    try:
+        for f in [g for m in moved.glob("*/*.jsonl") for g in (m, *_transcripts(root, m.stem))]:
+            if time.time() - f.stat().st_mtime < MOVED_S and name in _named_trees(f):
+                return "a lane that continues in a copy worked in it (--mine)"
+    except OSError:
+        return "a moved transcript cannot be read (--mine)"
     running = read = False
     for s in sessions:
         if _session_state(s) in ENDED_STATES:
             continue
         sid = str(s.get("sessionId") or "")
-        files = []
+        files, older = [], []
         try:
-            if re.fullmatch(r"[\w-]+", sid):  # its own transcript, and the ones of its sub-agents
-                files = [*root.glob(f"*/{sid}.jsonl"), *root.glob(f"*/{sid}/subagents/**/*.jsonl")]
-            if any(Path(path).name.encode() in _named_trees(f) for f in files):
+            if SESSION_ID_RE.fullmatch(sid):
+                files = _transcripts(root, sid)
+                older = [f for o in origins(sid)[1:] for f in _transcripts(root, o)]
+            if any(name in _named_trees(f) for f in [*files, *older]):
                 return f"the live session {_session_label(s)} works in it (--mine)"
         except OSError:
             return f"the transcript of the live session {_session_label(s)} cannot be read (--mine)"

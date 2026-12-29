@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -982,6 +983,43 @@ def test_a_timer_keeps_a_tree_that_only_a_sub_agent_works_in(fake, monkeypatch):
     sub.mkdir(parents=True)
     (sub / "agent-1.jsonl").write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
     assert "works in it" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
+
+
+@pytest.mark.parametrize("sub", ["", "/subagents/agent-1"])
+def test_a_timer_keeps_a_tree_that_only_the_origin_of_a_copy_names(fake, monkeypatch, sub):
+    """A copy starts at the last compaction. The old actions are in the origin of its origin."""
+    fake.worktree("wt-a", age_h=48)
+    tree, cfg = str(fake.tmp / "wt-a"), fake.tmp / "cfg"
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    f = cfg / "projects" / "p" / f"old-1{sub}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert verdict(_mine(fake), "worktree", tree).remove  # no link to the session that lives
+    for sid, older in (("abc-1", "mid-1"), ("mid-1", "old-1"), ("old-1", "abc-1")):  # the last one is a circle
+        d = cfg / "jobs" / sid[:8]
+        d.mkdir(parents=True)
+        (d / "state.json").write_text(json.dumps({"copiedFromSessionId": older}), encoding="utf-8")
+    assert "works in it" in verdict(_mine(fake), "worktree", tree).why
+    (cfg / "jobs" / "mid-1" / "state.json").write_text("{cut", encoding="utf-8")
+    assert "cannot be read" in verdict(_mine(fake), "worktree", tree).why
+
+
+@pytest.mark.parametrize("sub", [False, True])
+def test_a_timer_keeps_a_tree_of_a_lane_that_the_keeper_moved(fake, monkeypatch, sub):
+    """Task 7141: after an account change, the keeper moves the origin, and the copy does not name it."""
+    fake.worktree("wt-a", age_h=48)
+    tree = str(fake.tmp / "wt-a")
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    f = fake.tmp / "cfg" / "switched-sessions" / "p" / "old-1.jsonl"
+    f.parent.mkdir(parents=True)
+    if sub:  # the keeper moves the transcript, and the ones of the sub-agents stay
+        f.write_text('{"type":"assistant"}\n', encoding="utf-8")
+        f = fake.tmp / "cfg" / "projects" / "p" / "old-1" / "subagents" / "agent-1.jsonl"
+        f.parent.mkdir(parents=True)
+    f.write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert "continues in a copy" in verdict(_mine(fake), "worktree", tree).why
+    os.utime(f, (time.time() - 31 * 86400,) * 2)
+    assert verdict(_mine(fake), "worktree", tree).remove
 
 
 def test_a_timer_keeps_a_tree_when_it_cannot_read_the_live_sessions(fake, monkeypatch):
