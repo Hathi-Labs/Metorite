@@ -41,12 +41,13 @@ const CLEAR_OF_BAR = "scroll-mb-28 scroll-mt-4";
 /**
  * The save bar stays in view, so Save is never a long scroll away. It takes the
  * fill of the pane under it. The solid shadow covers the room that the scroller
- * keeps for the Ask bar and the phone's bar, so no field shows below the bar.
+ * keeps for the Ask bar and the phone's bar, so no field shows below the bar. It
+ * has two steps, since one step of 4rem starts below the end of a bar of one line.
  */
 const BAR =
   "sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col gap-3 border-t border-border px-4 py-3 sm:-mx-6 sm:px-6 " +
   "[--bar:var(--background)] glass:[--bar:var(--background-grouped,var(--background))] sm:glass:[--bar:var(--card)] " +
-  "bg-[var(--bar)] shadow-[0_4rem_0_0_var(--bar)]";
+  "bg-[var(--bar)] shadow-[0_2rem_0_0_var(--bar),0_4rem_0_0_var(--bar)]";
 
 function when(iso: string): string {
   const d = new Date(iso);
