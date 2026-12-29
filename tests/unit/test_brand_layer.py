@@ -77,6 +77,8 @@ METORITE_BEFORE = {
     "app_host": "app.metorite.com",
     "mcp_host": "mcp.metorite.com",
     "forms_host": "forms.metorite.com",
+    # The owner's decision of 2026-12-27 (HLP-1, task 673).
+    "support_mail": "vjvarada@hathilabs.com",
 }
 
 
@@ -114,6 +116,8 @@ def test_aroh_values():
     b = brand_for(" Aroh ")
     assert (b.product_name, b.legal_name, b.mail_from_name) == ("Aroh", "Dewin", "Aroh")
     assert "Metorite" not in json.dumps(dataclasses.asdict(b))
+    # Aroh has no support address yet. So its menu draws no "Contact us".
+    assert b.support_mail == ""
 
 
 def test_settings_default_is_metorite(monkeypatch):
