@@ -2555,7 +2555,8 @@ class PasskeyNew(BaseModel):
         if not value.isprintable():
             raise ValueError("this is not a name")
         # The table and the record keep these words, and no purge reaches the two.
-        return without_keys(without_addresses(value)) or "Passkey"
+        # A mark can be longer than the words it replaces, so cut again after it.
+        return without_keys(without_addresses(value))[:60].strip() or "Passkey"
 
 
 class PasskeyAnswer(BaseModel):

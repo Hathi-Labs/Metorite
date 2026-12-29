@@ -111,6 +111,7 @@ STAMP_ACTIONS: Mapping[str, frozenset[str]] = {
         "operator.bootstrap",
         "operator.first_super_admin",
         "operator.named_usage",
+        "operator.passkey_added",
         "operator.scope",
         "operator.update",
     }),

@@ -22,7 +22,7 @@
 -- file again at each deploy, so each statement is IF NOT EXISTS. A CHECK or a
 -- key inside ADD COLUMN IF NOT EXISTS comes with its column, one time.
 --
--- R1: other lanes hold 049, 051, 052, 054 and 055. Check again at merge.
+-- R1: other lanes hold 051, 054 and 055. Check again at merge.
 --
 -- Fence (R7): `tests/unit/test_operator_passkey_r8.py` (R8).
 

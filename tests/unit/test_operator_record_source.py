@@ -324,7 +324,11 @@ def test_each_call_names_a_target():
 
 #: A helper that takes the act from its caller, and the one kind that it writes.
 #: The fence reads each call of the helper, and not the call inside it.
-_PASS_THE_ACT = {"operator_code.py:_note": "operator"}
+_PASS_THE_ACT = {
+    "operator_code.py:_note": "operator",
+    "operator_passkey.py:_note": "operator",
+    "operator_passkey.py:_staff_record": "operator",
+}
 
 
 def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:

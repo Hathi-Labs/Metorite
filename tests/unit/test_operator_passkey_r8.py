@@ -1237,6 +1237,20 @@ def test_a_label_keeps_no_key_and_no_address(client, eng, mail) -> None:
         assert label == kept
 
 
+def test_a_label_stays_short_after_the_mask_and_a_blank_one_gets_a_name(client, eng, mail) -> None:
+    """A mark is longer than a short address, so the limit of 60 holds after the mask
+    too. A label of spaces gets the default name."""
+    person = _set_up(client, eng, mail)
+    said = _enrol(client, person.header, SoftKey(), label=("a@b " * 15).strip())
+    assert said.status_code == 200
+    label = _passkeys(eng)[-1]["label"]
+    assert label.startswith(ADDRESS_REMOVED) and len(label) <= 60 and label == label.strip()
+    assert _records(eng, "operator.passkey_added")[-1]["detail"]["label"] == label
+    said = _enrol(client, person.header, SoftKey(), label="   ")
+    assert said.status_code == 200
+    assert _passkeys(eng)[-1]["label"] == said.json()["passkey"]["label"] == "Passkey"
+
+
 def test_the_largest_answer_fits_the_limit(client, eng, mail) -> None:
     """A credential id of 1,023 bytes and an RSA key of 4,096 bits, with each field
     that a browser sends. The first body is over the 4 KiB of the code routes, and
