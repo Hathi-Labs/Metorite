@@ -512,10 +512,13 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--font-app", "--font-display", "--font-app-mono", "--heading-tracking",
     "--glass-radius-row", "--glass-radius-xl", "--glass-radius-2xl", "--card-shadow",
     "--elevation", "--glass-shadow", "--glass-float-shadow",
+    // The jobs of a line and the one calm ground (decision 25, task 7095).
+    "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
+    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
-    "--aroh-border-strong", "--aroh-control-edge", "--aroh-tile", "--aroh-tile-ink", "--aroh-active-ink", "--aroh-active-weight",
+    "--aroh-border-strong", "--aroh-control-edge", "--aroh-active-ink", "--aroh-active-weight",
     "--aroh-banner-ground", "--aroh-banner-waves", "--aroh-card-glow", "--aroh-hill",
     "--aroh-mask-waves", "--aroh-mask-hill", "--aroh-wave-duration", "--aroh-lift", "--aroh-fade-duration",
   ];
@@ -556,8 +559,6 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     };
     const cp = (t: Record<string, string>) => ({
       controlEdge: resolve(t, "--input"),
-      tile: resolve(t, "--aroh-tile"),
-      tileInk: ink(t, "--aroh-tile-ink"),
       activeInk: ink(t, "--aroh-active-ink"),
       background: resolve(t, "--background"),
       sidebar: resolve(t, "--sidebar-background"),
@@ -584,24 +585,26 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       fresh: resolve(t, "--aroh-fresh"),
       controlEdge: resolve(t, "--aroh-control-edge"),
     });
-    // The console has no icon tile and no active row. It has fields, so it
-    // has the control edge.
-    const { elevated: _d, tile: _d2, tileInk: _d3, activeInk: _d4, ...ocWantDark } = AROH_LOOK.dark;
-    const { elevated: _l, tile: _l2, tileInk: _l3, activeInk: _l4, ...ocWantLight } = AROH_LOOK.light;
-    expect(oc(ocDark)).toEqual(ocWantDark);
-    expect(oc(ocLight)).toEqual(ocWantLight);
+    // The console has no active row. It has fields, so it
+    // has the control edge. Its page, card and line are its own (decision 25):
+    // the digest below holds them, so a change there is still a choice.
+    const { elevated: _d, activeInk: _d2, background: _d3, surface: _d4, border: _d5, ...ocWantDark } = AROH_LOOK.dark;
+    const { elevated: _l, activeInk: _l2, background: _l3, surface: _l4, border: _l5, ...ocWantLight } = AROH_LOOK.light;
+    expect(oc(ocDark)).toMatchObject(ocWantDark);
+    expect(oc(ocLight)).toMatchObject(ocWantLight);
+    const own = [ocDark, ocLight].flatMap((t) => [oc(t).background, oc(t).surface, oc(t).border]);
+    expect(own.every((v) => /^#[0-9a-f]{6}$/.test(v)), own.join(" ")).toBe(true);
+    expect(digest(own.map((v) => v.slice(1)).join(""))).toBe(CONSOLE_DIGEST);
     // The raised step of the console is the elevated role in dark mode.
     expect(resolve(ocDark, "--panel-2")).toBe(AROH_LOOK.dark.elevated);
   });
 
   it("holds the values of the spec table (§3.1), so a wrong value in both copies still fails", () => {
-    // The digest of the twenty-eight values, in the order of the table. It is not
+    // The digest of the twenty-four values, in the order of the table. It is not
     // a colour, so this file holds no brand colour beside the stops of MARK.
-    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "tile", "tileInk", "activeInk", "primary", "onPrimary", "fresh"] as const;
+    const order = ["background", "sidebar", "surface", "elevated", "text", "textSecondary", "border", "controlEdge", "activeInk", "primary", "onPrimary", "fresh"] as const;
     const row = (m: "dark" | "light") => order.map((k) => AROH_LOOK[m][k].slice(1)).join("");
-    let sum = 0;
-    for (const ch of row("dark") + row("light")) sum = (sum * 31 + ch.charCodeAt(0)) % 1_000_000_007;
-    expect(sum).toBe(LOOK_DIGEST);
+    expect(digest(row("dark") + row("light"))).toBe(LOOK_DIGEST);
   });
 
   it("makes each token that names another role follow it, so the two never drift", () => {
@@ -683,20 +686,47 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const t of Object.keys(block(OC.layer, OC_LOOK.light))) expect(/^--r(-|$)/.test(t), t).toBe(false);
   });
 
-  it("sets the depth of §6: almost no shadow in dark, the very soft shadow in light, and a thin neutral line", () => {
-    expect(dark["--aroh-shadow-card"]).toBe("0 0 0 0 transparent");
-    expect(light["--aroh-shadow-card"]).toBe("0 1px 2px rgb(23 33 28 / 0.04), 0 8px 24px -12px rgb(23 33 28 / 0.1)");
-    // The edge of a card is the border token: neutral, 1 px, never the accent.
-    expect(dark["--card-shadow"]).toBe("0 0 0 1px var(--border), var(--aroh-shadow-card)");
+  it("draws each edge of a page from one block of shared rules, and each rule reads a token (task 7095)", () => {
+    const css = read(join(CP_SRC, "app/globals.css"));
+    const from = css.indexOf("/* ── The edges of the page (task 7095)");
+    expect(from).toBeGreaterThan(-1);
+    const part = css.slice(from, css.indexOf("/* ── GL-6, controls slice: the toolbar size", from)).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const t of ["--side-panel", "--side-line", "--frame-line", "--page-rail", "--surface-edge", "--surface-lift", "--choice-line", "--choice-fill", "--control-line", "--forced-edge"]) {
+      expect(part, t).toContain(`var(${t})`);
+    }
+    // A colour here would skip the brand layer, and Metorite would change with it.
+    for (const [, prop, value] of part.matchAll(/^\s+(border[\w-]*|background[\w-]*|box-shadow):\s*([^;]+);/gm)) {
+      expect(value, prop).toMatch(/^var\(--[\w-]+\)$/);
+    }
+    // A pinned column lies over content that scrolls, so it keeps its fill (the Projects timeline).
+    expect(part).toMatch(/:is\(nav, aside, \.shrink-0\)\.bg-card[^{]*:not\([^{]*\.sticky[^{]*\{/);
+    // An element that names its own glass edge keeps it.
+    for (const rule of part.match(/^html[^{]*\.border\.border-border[^{]*\{/gm) ?? []) {
+      expect(rule).toContain('[class*="glass:border-"]');
+    }
+  });
+
+  it("sets the depth of §6: a tone and a soft shadow, and no line round a card (decision 25)", () => {
+    expect(dark["--aroh-shadow-card"]).toBe("inset 0 1px 0 rgb(241 245 242 / 0.06), 0 8px 24px -12px rgb(0 0 0 / 0.6)");
+    expect(light["--aroh-shadow-card"]).toBe("0 1px 3px rgb(23 33 28 / 0.06), 0 12px 30px -12px rgb(23 33 28 / 0.18)");
+    // No surface has a line. `transparent`, never `none`: forced colours draw it.
+    expect(dark["--card-shadow"]).toBe("var(--aroh-shadow-card)");
+    for (const t of ["--surface-edge", "--frame-line", "--row-line"]) expect(light[t], t).toBe("transparent");
+    // The sidebar, the page and its rails are one ground.
+    for (const t of ["--page-panel", "--page-rail", "--side-panel"]) expect(light[t], t).toBe("transparent");
+    expect(light["--page-solid"]).toBe("var(--background)");
+    for (const t of ["--card-shadow", "--aroh-shadow-card", "--glass-float-shadow", "--page-panel-shadow", "--side-panel-shadow"]) {
+      for (const m of [dark, light]) expect(m[t], t).not.toMatch(/0 0 0 [\d.]+px|var\(--border\)/);
+    }
     expect(light["--card-shadow"]).toBe(dark["--card-shadow"]);
     for (const t of ["--card-shadow", "--aroh-shadow-card", "--aroh-shadow-raised"]) {
       expect(light[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
       expect(dark[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
     }
-    // A menu in dark mode: one tight shadow and a line, not the wide glass shadows.
+    // A menu in dark mode: one tight shadow, and its hair of an edge comes from `--glass-edge`, not the wide glass shadows.
     expect(dark["--elevation"]).toBe("var(--aroh-shadow-raised)");
     expect(dark["--glass-shadow"]).toBe("var(--aroh-shadow-raised)");
-    expect(dark["--glass-float-shadow"]).toBe("0 0 0 1px var(--border), var(--aroh-shadow-raised)");
+    expect(dark["--glass-float-shadow"]).toBe("var(--aroh-shadow-raised)");
     expect(ocDark["--shadow-1"]).toBe("0 0 0 0 transparent");
     expect(ocLight["--shadow-1"]).toBe("0 1px 2px rgba(23, 33, 28, 0.04)");
     expect(ocLight["--shadow-2"]).toBe("0 8px 24px -12px rgba(23, 33, 28, 0.1)");
@@ -716,8 +746,16 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 });
 
-/** The digest of the twenty-eight values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
-const LOOK_DIGEST = 580_978_042;
+/** One number for a row of hex values, so the file holds no brand colour. */
+function digest(text: string): number {
+  let sum = 0;
+  for (const ch of text) sum = (sum * 31 + ch.charCodeAt(0)) % 1_000_000_007;
+  return sum;
+}
+/** The page, the card and the line of the operator console, dark then light. */
+const CONSOLE_DIGEST = 58_470_458;
+/** The digest of the twenty-four values of aroh_look.md §3.1 (test 6, "holds the values of the spec table"). */
+const LOOK_DIGEST = 424_437_862;
 
 describe("6b. the contrast of aroh_look.md §3.2", () => {
   const D = AROH_LOOK.dark;
@@ -725,20 +763,19 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
   // Each row is a pair of the spec table and the ratio that the spec measured.
   const PAIRS: [string, string, string, number][] = [
     ["dark text on the page", D.text, D.background, 17.7],
-    ["dark text on a card", D.text, D.surface, 16.0],
+    ["dark text on a card", D.text, D.surface, 14.8],
     ["dark text on a raised card", D.text, D.elevated, 13.6],
-    ["dark second text on a card", D.textSecondary, D.surface, 8.0],
+    ["dark second text on a card", D.textSecondary, D.surface, 7.4],
     ["dark second text on a raised card", D.textSecondary, D.elevated, 6.8],
-    ["dark accent on a card", D.primary, D.surface, 9.3],
+    ["dark accent on a card", D.primary, D.surface, 8.6],
     ["dark ink on the accent", D.onPrimary, D.primary, 10.3],
-    ["light text on the page", L.text, L.background, 15.6],
+    ["light text on the page", L.text, L.background, 14.9],
     ["light second text on a card", L.textSecondary, L.surface, 7.9],
-    ["light second text on the page", L.textSecondary, L.background, 7.5],
+    ["light second text on the page", L.textSecondary, L.background, 7.2],
     ["light second text on the sidebar", L.textSecondary, L.sidebar, 7.2],
-    ["light glyph on the icon tile", L.tileInk, L.tile, 4.8],
     ["light active row on a card", L.activeInk, L.surface, 8.1],
     ["light accent on a card", L.primary, L.surface, 5.4],
-    ["light accent on the page", L.primary, L.background, 5.1],
+    ["light accent on the page", L.primary, L.background, 4.8],
     ["light ink on the accent", L.onPrimary, L.primary, 5.4],
   ];
 
@@ -751,8 +788,8 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
   it("gives the edge of a control 3 : 1 on its ground (WCAG 1.4.11, §3.1), and reads it from one token", () => {
     const NON_TEXT = 3;
     for (const [m, grounds, measured] of [
-      [L, [L.surface], [3.5]],
-      [D, [D.surface, D.elevated], [3.8, 3.3]],
+      [L, [L.surface, L.background], [3.5, 3.2]],
+      [D, [D.surface, D.elevated], [3.5, 3.3]],
     ] as const) {
       grounds.forEach((ground, i) => {
         const r = ratio(m.controlEdge, ground);
@@ -779,19 +816,10 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     expect(OC.layer.match(/--aroh-control-edge/g)?.length).toBe(3);
   });
 
-  it("keeps the icon tile neutral in light mode, never a tint of the accent (decision 20)", () => {
-    const tile = parseColor(L.tile)!;
-    const channels = [tile.r, tile.g, tile.b].map((c) => Math.round(c * 255));
-    expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(8);
-    for (const t of [block(CP.layer, LOOK.dark), block(CP.layer, LOOK.light)]) {
-      expect(t["--aroh-tile"]).not.toMatch(/--primary|color-mix/);
-    }
+  it("holds no icon tile, and the open row is heavier (decision 21, task 7015)", () => {
+    // The emerald glyph on a tile left with decision 10. `lib/iconPack.test.ts` holds the icon colours.
+    expect(CP.layer).not.toMatch(/--aroh-tile|\.aroh-icon-tile/);
     expect(block(CP.layer, LOOK.dark)["--aroh-active-weight"]).toBe("600");
-    // The class reads the tile tokens, so the glyph cannot take another colour.
-    const tileRule = CP.layer.match(/html\[data-brand="aroh"\] \.aroh-icon-tile \{([^}]*)\}/)?.[1] ?? "";
-    expect(tileRule).toMatch(/background-color:\s*var\(--aroh-tile\);/);
-    expect(tileRule).toMatch(/(^|[;\s])color:\s*var\(--aroh-tile-ink\);/);
-    expect(tileRule).toMatch(/box-shadow:\s*inset 0 0 0 1px var\(--border\);/);
   });
 
   it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
@@ -1029,7 +1057,7 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
 
   it("gives the other slices one class for each gradient", () => {
     const heads = layerRules.flatMap((r) => selectors(r.head));
-    for (const c of [".aroh-banner", ".aroh-banner::before", ".aroh-card-glow", ".aroh-card-wave::before", ".aroh-sidebar-hill::after", ".aroh-icon-tile", ".aroh-card"]) {
+    for (const c of [".aroh-banner", ".aroh-banner::before", ".aroh-card-glow", ".aroh-card-wave::before", ".aroh-sidebar-hill::after", ".aroh-card"]) {
       expect(heads, c).toContain(`html[data-brand="aroh"] ${c}`);
     }
   });
@@ -1095,17 +1123,18 @@ describe("the refresh blocks under the look (AROH-8, task 4947)", () => {
   });
 
   it("has one shell block, which sets the second text of the shell and no second palette", () => {
-    // A shell card has its own line, so its shadow holds no second line ring.
     expect(block(CP.layer, SHELL_HEAD)).toEqual({
       "--rf-ink-3": "var(--muted-foreground)",
-      "--rf-card-shadow": "var(--aroh-shadow-card)",
+      "--rf-divider": "var(--border)",
+      "--rf-band": "color-mix(in srgb, var(--foreground) 4%, transparent)",
+      "--rf-field-line": "var(--aroh-border-strong)",
     });
     // The shell palette is the shared tokens (`html[data-refresh]`, outside the
     // layer). A remap of a shared token to the palette here would be a cycle.
     const generic = block(CP.rest, "html[data-refresh]");
     expect(generic["--rf-canvas"]).toBe("var(--background)");
     expect(generic["--rf-card"]).toBe("var(--card)");
-    expect(generic["--rf-card-line"]).toBe("var(--border)");
+    expect(generic["--rf-card-line"]).toBe("var(--surface-edge, var(--border))");
     expect(generic["--rf-sidebar"]).toBe("var(--sidebar-background)");
     for (const { head, body } of flatRules(CP.layer)) {
       if (head.startsWith("@")) continue;
@@ -1292,6 +1321,8 @@ describe("4. each brand accent passes AA", () => {
         "--bg", "--bg-subtle", "--panel", "--panel-2", "--panel-3", "--border", "--border-strong", "--text", "--muted", "--faint",
         "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--aroh-control-edge", "--bg-glow",
         "--r-sm", "--r", "--r-lg", "--shadow-1", "--shadow-2", "--lift",
+        // The glass look of the console (task 7053, operator_console_redesign.md §4.4 rule 6).
+        "--depth", "--glass", "--glass-thick", "--glass-solid", "--glass-depth", "--thumb",
       ].sort(),
     );
     const dark = block(OC.layer, OC_LOOK.dark);

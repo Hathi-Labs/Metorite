@@ -292,6 +292,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "session": { label: "Session" },
   "size": { label: "Size" },
   "source": { label: "Source", kind: "words" },
+  // FORGE-4c-2: the machine that does not call, on the card of `restart_silent_agent`.
+  "silent machine": { label: "Silent machine" },
   "source N": { label: "Source", kind: "task" },
   "source_ref": { label: "Reference" },
   // SP-8a: a Knowledge page or a repository file.

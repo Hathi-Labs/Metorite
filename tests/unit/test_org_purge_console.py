@@ -65,7 +65,9 @@ def _schema():
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -99,7 +101,7 @@ def _new_org(client) -> dict:
 
 
 def _move(client, slug: str, target: str) -> None:
-    r = client.post("/orgs/lifecycle", headers=OP, json={"org_slug": slug, "target": target})
+    r = client.post("/orgs/lifecycle", headers=OP, json={"org_slug": slug, "target": target, "reason": "test"})
     assert r.status_code == 200, r.text
 
 
@@ -159,7 +161,8 @@ class TestThePurge:
         # provision created one owner membership + one core seat).
         assert receipt["deleted"]["org_membership"] >= 1
         assert receipt["deleted"]["seat_assignment"] >= 1
-        assert set(receipt["deleted"]) == set(_ORG_PURGE_DELETES)
+        # `unrouted_signin` has no organization id: it goes by address (task 711).
+        assert set(receipt["deleted"]) == {*_ORG_PURGE_DELETES, "unrouted_signin"}
 
         with db.begin() as c:
             for table in _ORG_PURGE_DELETES:

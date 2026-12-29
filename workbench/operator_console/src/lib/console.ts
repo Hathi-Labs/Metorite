@@ -20,13 +20,18 @@ export type ConsoleEnv = {
 
 export class ConsoleUnconfigured extends Error {}
 
-export type FetchResponse = { status: number; text: () => Promise<string> };
+export type FetchResponse = {
+  status: number;
+  text: () => Promise<string>;
+  headers?: { get: (name: string) => string | null };
+};
 export type FetchLike = (
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string },
 ) => Promise<FetchResponse>;
 
-export type ConsoleResult = { status: number; body: string };
+/** `retryAfter`: the seconds of a 429. Absent when the Console sent none. */
+export type ConsoleResult = { status: number; body: string; retryAfter?: string };
 
 const envTrim = (v: string | undefined): string | undefined => {
   const t = (v ?? "").trim();
@@ -116,6 +121,8 @@ export async function callConsole(
     authToken?: string;
     /** The sign-in exchange only: no credential of ours at all. */
     bare?: boolean;
+    /** More headers. They never replace the credential. */
+    headers?: Record<string, string>;
   } = {},
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readConsoleEnv();
@@ -127,10 +134,11 @@ export async function callConsole(
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const res = await fetchImpl(`${env.url}${path}`, {
     method: init.method,
-    headers,
+    headers: { ...deps.headers, ...headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
-  return { status: res.status, body: await res.text() };
+  const wait = res.status === 429 ? res.headers?.get("retry-after") : null;
+  return { status: res.status, body: await res.text(), ...(wait ? { retryAfter: wait } : {}) };
 }
 
 // A multipart call: the body is a `FormData`, and `fetch` writes the
@@ -223,6 +231,22 @@ export const usageBreakdown = (days: number, orgSlug: string, d?: Deps, rangeQ?:
     d ?? {},
   );
 
+/** Each model call of one customer, with its tier and its vendor model (task 156). */
+export const usageCalls = (orgSlug: string, d: Deps, query: string) =>
+  callConsole(`/admin/usage/calls?${query}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
+
+// How many people of one customer used AI, in counts only (USG-1). Both answer
+// 404 with `usage_off` while `OPERATOR_USAGE` is off on the Console. The status
+// runs no SQL, so each tab may ask. The counts are for the Usage tab only.
+export const usageStatus = (d: Deps) => callConsole("/admin/usage/status", { method: "GET" }, d);
+
+export const usagePeople = (orgSlug: string, d: Deps, rangeQ: string) =>
+  callConsole(`/admin/usage/people?${rangeQ}&org_slug=${encodeURIComponent(orgSlug)}`, { method: "GET" }, d);
+
+// How the people of one customer used the platform, in counts only (USG-3).
+// `activeUsePath` of activeUse.ts makes the path. The same 404 as above.
+export const usageActive = (path: string, d: Deps) => callConsole(path, { method: "GET" }, d);
+
 export const catalog = (d?: Deps) =>
   callConsole("/billing/catalog", { method: "GET" }, d ?? {});
 
@@ -257,15 +281,21 @@ export const grantCredits = (body: unknown, d?: Deps) =>
 export const setLifecycle = (body: unknown, d?: Deps) =>
   callConsole("/orgs/lifecycle", { method: "POST", body }, d ?? {});
 
+// OPC-8 (task 7048) — put a list of customers on a free trial with a given
+// balance. `dry_run` is true unless the body says false. The Console answers 404
+// `clean_start_off` while `OPERATOR_CLEAN_START` is off.
+export const cleanStart = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/clean-start", { method: "POST", body }, d ?? {});
+
 // CP-2g — the registry half of destroying an organization. The Console refuses
 // unless the org is already `deleted` (terminal on the lifecycle graph), strips
 // personal data + live secrets, tombstone-renames the slug, and keeps the
-// financial record. Body {org_slug, confirm} where confirm must echo the slug.
+// financial record. Body {org_slug, confirm, reason?} where confirm must echo the slug.
 export const purgeOrgRegistry = (body: unknown, d?: Deps) =>
   callConsole("/orgs/purge", { method: "POST", body }, d ?? {});
 
 // The registry half of removing one member (owner request, 2026-10-15). Body
-// {org_slug, member_email}. The Console marks the membership removed and
+// {org_slug, member_email, mode?}. The Console marks the membership removed and
 // releases the person's seats. It is idempotent: a second call answers
 // {found: false} or the same row again, so a retry after a half-failure is
 // safe. The BFF calls it only AFTER the tenant plane took access away.
@@ -301,6 +331,14 @@ export const renameRegistryOrg = (body: unknown, d?: Deps) =>
 // then with what came of it.
 export const recordFormTakedown = (body: unknown, d?: Deps) =>
   callConsole("/orgs/forms/takedown", { method: "POST", body }, d ?? {});
+
+// The ticket of ONE act at the gateway door (OPC-ID-6). The Console checks the
+// role and writes `asked`. The answer holds the only copy of the ticket. The
+// close says what came of the act. Only `lib/operatorTicket.ts` calls these.
+export const askOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets", { method: "POST", body }, d ?? {});
+export const closeOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets/close", { method: "POST", body }, d ?? {});
 
 // Provision a new organization (create-only): the Console POST /orgs/provision
 // under the `Operator` scheme creates the org + its owner + Core seats, PLACES
@@ -367,6 +405,10 @@ export const exchangeSession = (accessToken: string, d?: Deps) =>
 export const revokeSession = (d?: Deps) =>
   callConsole("/operators/session", { method: "DELETE" }, d ?? {});
 
+/** The sign-ins that found no customer (task 711). */
+export const listUnroutedSignins = (d?: Deps) =>
+  callConsole("/signins/unrouted", { method: "GET" }, d ?? {});
+
 export const listOperators = (d?: Deps) =>
   callConsole("/operators", { method: "GET" }, d ?? {});
 
@@ -377,13 +419,6 @@ export const updateOperator = (id: string, body: unknown, d?: Deps) =>
   callConsole(
     `/operators/${encodeURIComponent(id)}`,
     { method: "PATCH", body },
-    d ?? {},
-  );
-
-export const deactivateOperator = (id: string, d?: Deps) =>
-  callConsole(
-    `/operators/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
     d ?? {},
   );
 
@@ -495,6 +530,10 @@ export const readActivity = (query: string, d?: Deps) =>
     { method: "GET" },
     d ?? {},
   );
+
+/** The newest change of each target (`operator_signin_and_record.md` §6). */
+export const lastChanges = (query: string, d?: Deps) =>
+  callConsole(`/activity/last?${query}`, { method: "GET" }, d ?? {});
 
 export const activityActions = (d?: Deps) =>
   callConsole("/activity/actions", { method: "GET" }, d ?? {});

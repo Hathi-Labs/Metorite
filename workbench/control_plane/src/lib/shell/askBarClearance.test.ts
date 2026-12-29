@@ -169,7 +169,7 @@ describe("the line that closes a shortened page column", () => {
     const rule = css.match(/main\[data-askbar-clear\]::after\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(rule, "the rule moved or changed shape").toContain("height: 1px");
     expect(rule).toContain("margin-top: -1px");
-    expect(rule).toContain("background: var(--border)");
+    expect(rule).toContain("background: var(--frame-line, var(--border))");
   });
 });
 

@@ -111,7 +111,9 @@ def _schema():
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -721,7 +723,7 @@ class TestTheLifecycle:
         org = _new_org(client)
         for target in ("cancelled", "deleted"):
             r = client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             })
             assert r.status_code == 200, r.text
 
@@ -743,7 +745,7 @@ class TestTheLifecycle:
         """
         org = _new_org(client, core_seats=3)
         assert client.post("/orgs/lifecycle", headers=OP, json={
-            "org_slug": org["slug"], "target": "suspended",
+            "org_slug": org["slug"], "target": "suspended", "reason": "test",
         }).status_code == 200
 
         r = _overview(client, seat_key, actor_email=org["owner"])

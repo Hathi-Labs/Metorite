@@ -83,7 +83,10 @@ One vocabulary, on every page. `src/lib/money.ts` is its only home.
    on `/pricing`. The tooltip shows the dollar figure and the rate.
 3. **"We charged" is the value of what the customer used in the period**, not
    cash received. Cash received (credits bought) is on the customer's
-   "Credits and billing" tab.
+   "Credits and billing" tab. Seats count only when a payment is on record: a
+   provider and a paid period, also one that ended (Ishaan, 2026-12-28, task
+   7044). An operator can set a customer active with no
+   payment, and that customer earns us nothing.
 4. **One PR per slice**, in order, each merged and deployed before the next.
 
 **Slice 0 — the backend (BUILT).** Migration `036_credit_draw.sql` adds
@@ -100,6 +103,76 @@ applies. For the part of a window before `drawsSince`, the console splits the
 untraced credits by the customer's lifetime lot mix and labels the figure
 "estimated". A `purchase` lot with no recorded price is valued at the current
 credit price and labelled the same way.
+
+## 3a. The clean start (OPC-8, task 7048)
+
+**Decided for Aroh by Ishaan, 2026-12-29.** No Aroh customer has a real paid plan
+now. Each one is a free test customer, so each one gets a clean start. The act on
+a Metorite customer is Vijay's. The page opens only with `OPERATOR_CLEAN_START`.
+`deploy/gcp/gcp.prod.conf` holds the value of Aroh production, and Metorite has none.
+
+`POST /orgs/clean-start` takes a list of customers, and only an admin may send it.
+For each customer, in one transaction:
+
+1. **State.** The organization and the subscription go to `trial` with the given
+   end date. The paid period and the provider go, so no Renews date and no seat
+   money stay. This is the only way from `active` back to `trial`. The graph of
+   `lifecycle.py` still refuses it.
+2. **Credits.** One `adjustment` row brings the balance to the given number, up or
+   down. The rest of each old lot moves to `credit_lot.credits_retired`, and one
+   free lot of the given number opens. So the balance and the lots agree. An open
+   hold is not spent, so the act counts it as part of the balance.
+3. **Start date.** `organization.counts_from` holds 00:00 in India of a day. The
+   operator reads of usage, charges, draws and AI cost count from it. `older=true`
+   counts everything. The 7-day burn and "last seen" ignore it, because an alert
+   needs them. The vendor bill and the customer's own pages ignore it too.
+4. **Record.** `control_audit` gets `org.clean_start` with the run, the reason and
+   the old and new values.
+
+**What it leaves alone.** People, seats, chats, files, connections, keys, usage
+rows and ledger rows stay. No mail goes out. The spend gate does not change.
+
+**Who it leaves alone.** `cancelled` and `deleted` always. `suspended` needs its own
+tick. A customer with a captured online payment needs its own tick too.
+
+**The run.** `dry_run` is true by default and writes nothing. Each customer is its
+own transaction, so one failure stops that customer only.
+
+**The name of a run.** One name changes no customer twice. The page makes the name
+from the two dates and the credits. So a second click or a reload on the same day
+gives nothing again. On a later day the start day changes, so it is a new run. The
+preview shows it.
+
+**Facts to know.**
+
+- A trial has no credits below zero, and an active customer has 100.
+- The end date of a trial only shows. Nothing stops a customer on that day.
+- The old seats stay. A paid plan that starts later adds its seats to them.
+- A seat change that waits for the end of the old period keeps its date.
+
+Fences: `tests/unit/test_customer_console_clean_start.py` (R8),
+`tests/unit/test_aroh_operator_clean_start_setting.py`, `cleanStart.test.ts` and
+`countsFrom.test.ts`.
+
+## 3b. How a new company starts (OPC-9, task 7055)
+
+Ishaan, 2026-12-29: "New companies can start with 5,000 credits and trial till
+31 March 2027." This is for Aroh. Metorite keeps its values, and Vijay decides
+those.
+
+- Two settings of the deployment hold the start: `CUSTOMER_CONSOLE_STARTER_CREDITS`
+  and `CUSTOMER_CONSOLE_TRIAL_ENDS_ON`. Blank keeps 500 credits and 14 days.
+- The console form and the self sign-up use the same create act, so both get them.
+- The trial holds the whole fixed day in India. When that day is over, the normal
+  14 days apply with no act by anybody.
+- A company that joins near the fixed day gets a short trial. The end date is a
+  display date, and nothing stops on it.
+- A bad value gives the normal start, and a log line names it.
+- The two limits of the free credits stay: one grant for each owner email, and 20
+  grants in 24 hours.
+- A repeat of a create, and a customer that exists, change nothing.
+
+Fences: `test_customer_console_new_company_start.py` and `test_aroh_new_company_start_setting.py`.
 
 ## 4. The slices
 

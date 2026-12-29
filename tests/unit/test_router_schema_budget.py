@@ -599,6 +599,14 @@ class TestTheOutboundBodyIsBounded:
                 "llms/anthropic/chat/transformation.py",
                 "llms/vertex_ai/common_utils.py",
             ],
+            "_convert_schema_types": [],
+            "_build_vertex_schema": [
+                "llms/gemini/google_genai/transformation.py",
+                "llms/vertex_ai/gemini/vertex_and_google_ai_studio_gemini.py",
+            ],
+            "flatten_top_level_schema_combinators": [],
+            "_bedrock_tools_pt": ["llms/bedrock/chat/converse_transformation.py"],
+            "get_optional_params": ["batch_completion/main.py", "main.py"],
             "resolve_oci_schema_refs": [
                 "llms/oci/chat/cohere.py",
                 "llms/oci/chat/generic.py",
@@ -641,6 +649,319 @@ def test_the_oci_copy_matches_litellm(seed: int) -> None:
         except schema_budget.SchemaTooLarge:
             continue
         assert bounded == plain(copy.deepcopy(schema))
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_our_expansion_matches_litellm(seed: int) -> None:
+    """Task 7075: the bound runs our copy of ``unpack_defs``. The output is
+    litellm's, on the oracle graphs and on the wild graphs. litellm runs only
+    when our copy passed."""
+    plain = getattr(unpack_defs, "original", unpack_defs)
+    for schema in (_random_graph(random.Random(7075_000 + seed)),
+                   wild_graph(random.Random(seed))):
+        ours, theirs = copy.deepcopy(schema), copy.deepcopy(schema)
+        try:
+            schema_budget._bounded_unpack_defs(ours, ours.pop("$defs", {}))
+        except schema_budget.SchemaTooLarge:
+            continue
+        except Exception as error:
+            with pytest.raises(type(error)):
+                plain(theirs, theirs.pop("$defs", {}))
+            continue
+        plain(theirs, theirs.pop("$defs", {}))
+        assert ours == theirs
+
+
+def _wide(count: int) -> dict[str, Any]:
+    """A schema with *count* definitions."""
+    return {"type": "object", "$defs": {f"d{i}": {"type": "string"} for i in range(count)},
+            "properties": {f"p{i}": {"$ref": f"#/$defs/d{i}"} for i in range(count)}}
+
+
+def test_a_wide_schema_takes_memory_in_proportion() -> None:
+    """Task 7075: bounded memory for tool schemas."""
+    import tracemalloc
+
+    def peak(count: int) -> int:
+        schema = _wide(count)
+        defs = schema.pop("$defs")
+        tracemalloc.start()
+        try:
+            schema_budget._bounded_unpack_defs(schema, defs)
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    small, large = peak(500), peak(2000)
+    assert large < 6 * small, (small, large)
+    assert large < 5_000_000
+
+
+def _typed(depth: int, kinds: list[Any]) -> dict[str, Any]:
+    node: dict[str, Any] = {"type": "string"}
+    for _ in range(depth):
+        node = {"type": kinds, "properties": {"a": node}, "required": ["a"]}
+    return node
+
+
+@pytest.mark.parametrize("kinds", [["object", "null"], ["object", "array"], ["object"] * 3,
+                                   ["object", "string", 5]])
+@pytest.mark.parametrize("depth", [1, 3, 6])
+def test_a_list_of_types_gives_litellms_output(kinds: list[Any], depth: int) -> None:
+    schema_budget.install_litellm_bound()
+    bound = schema_budget._bounded_convert_schema_types
+    ours, theirs = _typed(depth, kinds), _typed(depth, kinds)
+    with pytest.MonkeyPatch.context() as patch:
+        bound(ours)
+        patch.setattr("litellm.llms.vertex_ai.common_utils._convert_schema_types", bound.original)
+        bound.original(theirs)
+    assert ours == theirs
+
+
+def test_a_large_schema_with_nullable_levels_passes() -> None:
+    from litellm.llms.vertex_ai.common_utils import _build_vertex_schema
+
+    schema_budget.install_litellm_bound()
+    schema = _typed(12, ["object", "null"])
+    schema["properties"]["a"]["properties"]["b"] = {"type": "string", "description": "x" * 300_000}
+    assert len(json.dumps(_build_vertex_schema(schema))) > 300_000
+
+
+@pytest.mark.parametrize("schema", [
+    _typed(28, ["object", "array"]),
+    {"type": ["array"] * 2000, "items": {"type": "string", "description": "x" * 2000}},
+])
+def test_a_schema_past_the_cap_is_refused_before_litellm(monkeypatch, schema) -> None:
+    from litellm.llms.vertex_ai.common_utils import _build_vertex_schema
+
+    schema_budget.install_litellm_bound()
+    monkeypatch.setattr(schema_budget._bounded_convert_schema_types, "original",
+                        lambda *a, **k: pytest.fail("litellm made the copies"))
+    with pytest.raises(schema_budget.SchemaTooLarge):
+        _build_vertex_schema(copy.deepcopy(schema))
+
+
+def test_the_count_has_a_limit_of_its_own_steps() -> None:
+    size = 400
+    schema = {"$defs": {f"d{i}": {"$ref": f"#/$defs/d{(i + 1) % size}"} for i in range(size)},
+              "properties": {f"p{i}": {"$ref": "#/$defs/d0"} for i in range(size)}}
+    assert schema_budget.budget_rule([{"function": {"parameters": schema}}], None)
+    few = {**schema, "properties": {"p": {"$ref": "#/$defs/d0"}}}
+    assert schema_budget.budget_rule([{"function": {"parameters": few}}], None) is None
+
+
+#: One model of each vendor family, for the net in ``get_optional_params``.
+_VENDORS = [
+    ("gemini", "gemini-2.5-flash"), ("vertex_ai", "gemini-2.5-flash"),
+    ("gemini", "gemini-1.5-pro"), ("anthropic", "claude-sonnet-4-5"),
+    ("bedrock", "anthropic.claude-3-5-sonnet-20240620-v1:0"),
+    ("fireworks_ai", "accounts/fireworks/models/llama-v3p1-8b-instruct"),
+    ("openai", "gpt-4o"), ("groq", "llama-3.3-70b-versatile"),
+    ("mistral", "mistral-large-latest"), ("deepseek", "deepseek-chat"),
+]
+
+
+def _map(vendor: str, model: str, **asked: Any) -> dict[str, Any]:
+    import litellm
+
+    return litellm.utils.get_optional_params(
+        model=model, custom_llm_provider=vendor, drop_params=True, **copy.deepcopy(asked))
+
+
+def _tool(schema: Any, name: str = "t") -> dict[str, Any]:
+    return {"type": "function", "function": {"name": name, "parameters": schema}}
+
+
+@pytest.mark.parametrize(("vendor", "model"), _VENDORS)
+def test_the_net_changes_no_real_request(monkeypatch, vendor: str, model: str) -> None:
+    import importlib
+
+    schema_budget.install_litellm_bound()
+    schemas = _real_schemas()
+    asked = [{"tools": [_tool(s, f"t{i}")]} for i, s in enumerate(schemas)]
+    asked.append({"tools": [_tool(s, f"t{i}") for i, s in enumerate(schemas)]})
+    asked += [{"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": s}}}
+              for s in schemas[:40]]
+
+    def outcome(one: dict[str, Any]) -> str:
+        try:
+            return json.dumps(_map(vendor, model, **one), default=str)
+        except schema_budget.SchemaTooLarge:
+            raise
+        except Exception as error:  # litellm's own refusal, the same on both sides
+            return type(error).__name__
+
+    ours = [outcome(one) for one in asked]
+    for name, bound, modules in schema_budget._LITELLM_RESOLVERS:
+        for module in modules:
+            monkeypatch.setattr(importlib.import_module(module), name, bound.original)
+    assert ours == [outcome(one) for one in asked]
+
+
+_LONG = "x" * 9_000
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "object", "properties": {"a": {
+        "description": _LONG, "anyOf": [{"type": "string"}] * 200}}},
+    {"type": "object", "properties": {"a": {
+        "description": _LONG, "type": ["string", "number"] * 100}}},
+    {"type": "object", "properties": {"a": {"anyOf": [{"type": "null"}] * 2_001}}},
+])
+def test_the_result_for_gemini_has_a_limit(schema: Any) -> None:
+    schema_budget.install_litellm_bound()
+    with pytest.raises(schema_budget.SchemaTooLarge):
+        _map("gemini", "gemini-2.5-flash", tools=[_tool(schema)])
+
+
+def test_all_tools_of_one_request_share_one_limit(monkeypatch) -> None:
+    schema_budget.install_litellm_bound()
+    one = {"type": "object", "properties": {"a": {
+        "description": "x" * 3_000, "anyOf": [{"type": "string"}] * 200}}}
+    tools = [_tool(one, f"t{i}") for i in range(5)]
+    assert schema_budget.budget_rule(tools, None) is None
+    assert _map("gemini", "gemini-2.5-flash", tools=tools[:2])
+    built: list[int] = []
+    bound = schema_budget._bounded_build_vertex_schema
+    monkeypatch.setattr(bound, "original",
+                        lambda *a, real=bound.original: built.append(1) or real(*a))
+    with pytest.raises(schema_budget.SchemaTooLarge):
+        _map("gemini", "gemini-2.5-flash", tools=tools)
+    assert len(built) == 4  # It stops at the tool that passes the limit.
+    assert schema_budget._request.get() is None
+
+
+def test_a_step_that_nobody_listed_ends_in_an_error(monkeypatch) -> None:
+    schema_budget.install_litellm_bound()
+    grown = {"tools": [_tool({"description": "x" * (schema_budget._REQUEST_BYTES + 1)})]}
+    monkeypatch.setattr(schema_budget._bounded_get_optional_params, "original",
+                        lambda **asked: grown)
+    with pytest.raises(schema_budget.SchemaTooLarge):
+        _map("openai", "gpt-4o", tools=[_tool({"type": "object"})])
+
+
+def _union(size: int, slash: str) -> dict[str, Any]:
+    fields = {f"p{i}": {"type": "string"} for i in range(size)}
+    return {"type": "object",
+            "anyOf": [{"$ref": f"#/$defs/a{slash}{i}"} for i in range(size)],
+            "$defs": {**{f"a{slash}{i}": {"type": "object", "allOf": [{"$ref": "#/$defs/all"}]}
+                         for i in range(size)},
+                      "all": {"type": "object", "properties": fields}}}
+
+
+@pytest.mark.parametrize("slash", ["", "/"])
+def test_the_merge_for_openai_has_a_limit(monkeypatch, slash: str) -> None:
+    from litellm.litellm_core_utils.prompt_templates import common_utils
+
+    schema_budget.install_litellm_bound()
+    small = _union(20, slash)
+    bound = schema_budget._bounded_flatten
+    assert common_utils.flatten_top_level_schema_combinators(small) == bound.original(small)
+    monkeypatch.setattr(bound, "original", lambda schema: pytest.fail("litellm merged it"))
+    with pytest.raises(schema_budget.SchemaTooLarge):
+        common_utils.flatten_top_level_schema_combinators(_union(400, slash))
+
+
+def test_the_count_of_a_merge_has_a_limit_of_its_own() -> None:
+    """The count reads each target once, and each step of it costs."""
+    items = {"allOf": [None] * 2_000, "anyOf": [None] * 2_000}
+    refs = [{"$ref": f"{'x' * i}#/$defs/a"} for i in range(1, 40)]
+    schema_budget._merge_work({"type": "object", "anyOf": refs, "$defs": {"a": items}})
+    many = {f"a{i}": items for i in range(80)}
+    with pytest.raises(schema_budget._Over):
+        schema_budget._merge_work({
+            "type": "object", "$defs": many, "anyOf": [{"$ref": f"#/$defs/{n}"} for n in many]})
+
+
+def test_each_reference_is_read_as_litellm_reads_it() -> None:
+    from litellm.litellm_core_utils.prompt_templates import common_utils
+
+    root = {"$defs": {"a": {"n": 1}, "b/c": {"n": 2}}, "definitions": {"a": {"n": 3}}, "x": {"a": {}}}
+    seen: list[Any] = []
+    own = schema_budget._own_entries
+    for ref in ("#/$defs/a", "#/$defs/b/c", "#/definitions/a", "x#/$defs/a", "$defs/a",
+                "#/x/a", "#/$defs", "#", "", "#/#/$defs/a"):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(schema_budget, "_own_entries", lambda n: seen.append(n) or own(n))
+            patch.setattr(schema_budget, "_objects", lambda value: iter(()))
+            seen.clear()
+            schema_budget._merge_work({**root, "anyOf": [{"$ref": ref}]})
+        target = common_utils._resolve_local_schema_ref(root, ref)
+        assert seen[1:-1] == [] and len(seen) == (1 if target is None else 2), ref
+        assert target is None or target in seen, ref
+
+
+def test_a_schema_that_holds_itself_ends() -> None:
+    circle: dict[str, Any] = {"type": "object"}
+    circle["properties"] = {"a": circle}
+    assert schema_budget._too_many_branches(circle) is False
+
+
+def _real_schemas() -> list[Any]:
+    """Real schemas with ``$defs``: the models of the Console and of the MCP SDK,
+    and the Studio manifest. Then the usual recursive shapes: a tree, a filter
+    with two kinds that hold each other, and a linked list of an older writer."""
+    from customer_console import main
+    from mcp import types
+    from pydantic import BaseModel
+
+    found = [json.loads((Path(__import__("acb_common").__file__).parent
+                         / "studio_manifest.schema.json").read_text(encoding="utf-8"))]
+    for module in (main, types):
+        for model in vars(module).values():
+            if isinstance(model, type) and issubclass(model, BaseModel) and model is not BaseModel:
+                try:
+                    found.append(model.model_json_schema())
+                except Exception:
+                    continue
+    text = {"type": "string"}
+    found += [
+        {"type": "object", "properties": {"root": {"$ref": "#/$defs/Node"}}, "$defs": {"Node": {
+            "type": "object", "required": ["name"], "properties": {
+                "name": text, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}}}},
+        {"type": "object", "properties": {"filter": {"$ref": "#/$defs/Group"}}, "$defs": {
+            "Group": {"type": "object", "properties": {
+                "or": {"type": "array", "items": {"$ref": "#/$defs/Rule"}}}},
+            "Rule": {"anyOf": [{"$ref": "#/$defs/Group"}, {
+                "type": "object", "properties": {"field": text, "equals": text}}]}}},
+        {"type": "object", "properties": {"first": {"$ref": "#/$defs/Item"}}, "$defs": {
+            "Item": {"type": "object", "properties": {"value": text, "next": {
+                "anyOf": [{"$ref": "#/$defs/Item"}, {"type": "null"}]}}}}},
+    ]
+    return [s for s in found if "$defs" in s]
+
+
+def test_real_schemas_give_the_same_bytes_on_each_path(monkeypatch) -> None:
+    """Task 7075: the vendor gets what it got before, byte for byte."""
+    from litellm.litellm_core_utils.prompt_templates import common_utils, factory
+    from litellm.llms.vertex_ai import common_utils as vertex
+
+    schema_budget.install_litellm_bound()
+    plain = getattr(unpack_defs, "original", unpack_defs)
+
+    def built(schema: Any) -> list[str]:
+        tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
+        return [json.dumps(vertex._build_vertex_schema(copy.deepcopy(schema))),
+                json.dumps(factory._bedrock_tools_pt([copy.deepcopy(tool)]))]
+
+    schemas = _real_schemas()
+    assert len(schemas) > 40 and any(schema_budget._names_that_reach_a_cycle(s["$defs"])[0]
+                                     for s in schemas)
+    ours = [built(s) for s in schemas]
+    for module in (common_utils, vertex):
+        monkeypatch.setattr(module, "unpack_defs", plain)
+    assert ours == [built(s) for s in schemas]
+
+
+def test_a_real_gemini_call_uses_the_shared_table(monkeypatch) -> None:
+    """The bound sits at the name that the Gemini path reads."""
+    from litellm.llms.vertex_ai.common_utils import _build_vertex_schema
+
+    schema_budget.install_litellm_bound()
+    monkeypatch.setattr(schema_budget._bounded_unpack_defs, "original",
+                        lambda *a, **k: pytest.fail("litellm's own function ran"))
+    built = _build_vertex_schema(_wide(3))
+    assert "$ref" not in json.dumps(built) and len(built["properties"]) == 3
 
 
 class TestTheCountRunsOnce:

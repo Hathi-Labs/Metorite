@@ -76,7 +76,7 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
       busy={busy}
       onClose={onClose}
       foot={
-        <Button kind="main" icon="confirm" disabled={busy || !dirty} onClick={() => void save()}>
+        <Button kind="main" icon="confirm" disabled={busy || !dirty} title={dirty ? undefined : "Nothing changed"} onClick={() => void save()}>
           Save
         </Button>
       }

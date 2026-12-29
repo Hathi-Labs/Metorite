@@ -48,6 +48,7 @@ vi.mock("react", async (real) => ({
   useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useId: () => "id",
 }));
 vi.mock("../../ui/Dialog", () => ({ Dialog: "dialog" }));
+vi.mock("../../ui/Drawer", () => ({ Drawer: "aside" }));
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
@@ -158,7 +159,8 @@ const row = (name: string) => flat(show()).find((n) => n.type === "tr" && words(
 const label = (b: Node) => String(b.props["aria-label"] ?? words(b.kids));
 const buttons = (nodes: (Node | string)[]) => flat(nodes).filter((n) => n.type === "button");
 /** The acts of one row, without the address that each one ends with. */
-const acts = (name: string) => buttons([row(name)]).map((b) => label(b).replace(`, ${at(name)}`, ""));
+// The first control is the address, which opens the person.
+const acts = (name: string) => buttons([row(name)]).slice(1).map((b) => label(b).replace(`, ${at(name)}`, ""));
 const seatCell = (name: string) => flat([row(name)]).filter((n) => n.type === "td")[3];
 
 /** Press a control of the page. */
@@ -168,6 +170,12 @@ const press = async (name: string) => {
   await (b.props.onClick as () => unknown)();
 };
 const pressOn = (act: string, name: string) => press(`${act}, ${at(name)}`);
+
+/** Open the person, and press an act at the bottom. */
+const pressInside = async (act: string, name: string) => {
+  await press(at(name));
+  await pressOn(act, name);
+};
 
 const dialog = () => flat(show()).find((n) => n.type === "dialog");
 const act = () => dialog()!.props.act as DialogAct;
@@ -195,7 +203,7 @@ beforeEach(() => {
   answers = { [SUMMARY]: () => ({ status: 200, body: summary(PICTURE) }) };
   props = {
     slug: "kite", plans: PLANS, members: PICTURE.members, membersError: null,
-    seats: PICTURE.seats, picture: PICTURE,
+    seats: PICTURE.seats, picture: PICTURE, sight: { remove: true, purge: true, account: true },
   };
   screen = undefined as unknown as ReactElement;
   refresh.mockReset();
@@ -232,10 +240,10 @@ describe("what the page shows with two tiers", () => {
     expect(page).toContain("Pro 6 / 7");
   });
   it("offers a move only to a member who holds a tier, and a cancel only where a change waits", () => {
-    expect(acts("ana")).toEqual(["Change tier", "Release seat", "Remove", "Delete for good"]);
+    expect(acts("ana")).toEqual(["Change tier", "Release seat"]);
     // Standard already waits for bo, so no other tier is left to move to.
-    expect(acts("bo")).toEqual(["Release seat", "Cancel the tier change", "Remove", "Delete for good"]);
-    expect(acts("dev")).toEqual(["Give a seat", "Remove", "Delete for good"]);
+    expect(acts("bo")).toEqual(["Release seat", "Cancel the tier change"]);
+    expect(acts("dev")).toEqual(["Give a seat"]);
   });
 });
 
@@ -579,7 +587,7 @@ describe("the acts on a person", () => {
 
   it("a remove posts the mode and the address, and a refusal names who refused", async () => {
     withOwner();
-    await pressOn("Remove", "ana");
+    await pressInside("Remove", "ana");
     expect(dialog()!.props.typed).toBeUndefined();
     answers[route] = () => ({ status: 200, body: {} });
     expect(await confirm()).toBeNull();
@@ -587,12 +595,12 @@ describe("the acts on a person", () => {
       body: { org_slug: "kite", email: at("ana"), mode: "remove", confirm: at("ana") } });
     expect(status()).toContain(`${at("ana")} has no access now.`);
     answers[route] = () => ({ status: 409, body: { detail: "They own the bill." } });
-    await pressOn("Remove", "bo");
+    await pressInside("Remove", "bo");
     expect(await confirm()).toMatch(/refused: .*They own the bill\./);
   });
   it("a delete takes the typed address", async () => {
     withOwner();
-    await pressOn("Delete for good", "ana");
+    await pressInside("Delete for good", "ana");
     expect(dialog()!.props.typed).toBe(at("ana"));
     answers[route] = () => ({ status: 200, body: {} });
     await confirm();
@@ -600,7 +608,7 @@ describe("the acts on a person", () => {
   });
   it("the only owner cannot go with no new billing owner", async () => {
     withOwner();
-    await pressOn("Remove", "zed");
+    await pressInside("Remove", "zed");
     expect(act().blocked).toBe("Choose the new owner");
     fill(field("select"), at("bo"));
     answers[route] = () => ({ status: 200, body: {} });
@@ -610,7 +618,7 @@ describe("the acts on a person", () => {
     const members = [person("zed", ["core"], { role: "owner" })];
     hooks.state.clear();
     props = { ...props, members, picture: { ...PICTURE, members } };
-    await pressOn("Remove", "zed");
+    await pressInside("Remove", "zed");
     expect(act().blocked).toContain("The only owner");
   });
   it("makes an owner on Aroh only, and a split answer keeps the act", async () => {
