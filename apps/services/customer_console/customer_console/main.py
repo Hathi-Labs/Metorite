@@ -64,8 +64,9 @@ from collections.abc import (
     Callable,
     Collection,
     Coroutine,
+    Iterator,
 )
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -126,6 +127,7 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    usage_days,
     vertex_identity,
 )
 from customer_console import router as router_mod
@@ -152,6 +154,7 @@ from customer_console.auth import (
     ServingCaller,
     SignedWebhook,
     StaffIdentity,
+    check_session_org,
     require_operator,
 )
 from customer_console.credits import (
@@ -402,6 +405,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     sweeper = asyncio.create_task(_hold_sweeper())
     # Always on too. With no scheduled downgrade it reads one empty table.
     tiers = asyncio.create_task(_tier_change_sweeper())
+    # Always on, also with the Usage flag off. A named row lives 13 months.
+    named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
     try:
         yield
@@ -410,6 +415,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         sweeper.cancel()
         tiers.cancel()
+        named_use.cancel()
         watch.cancel()
 
 
@@ -7800,6 +7806,10 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
+    # Migration 051 (USG-3). The use of each person, and the days of the reports.
+    # The purge takes `usage_days.lock_use` first, so no push comes after it.
+    "usage_person_day",
+    "usage_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -7824,6 +7834,10 @@ _ORG_PURGE_KEEPS_TABLES: tuple[str, ...] = (
     "payment_order",
     "usage_event",
     "usage_rollup",
+    # Migration 051 (USG-3). Totals of the customer. They name nobody. They stay
+    # as long as the tombstone row, with no end date.
+    "usage_company_day",
+    "usage_company_active",
     "control_audit",
     "discount_code",
     "discount_redemption",
@@ -7838,6 +7852,8 @@ _ORG_PURGE_KEEPS: tuple[str, ...] = (
     "payment_order",
     "usage_event (user_email scrubbed)",
     "usage_rollup",
+    "usage_company_day (totals of a day, no person)",
+    "usage_company_active (how many people were active, no person)",
     "control_audit (addresses scrubbed, except the actor of a staff row)",
     "discount_code",
     "discount_redemption",
@@ -8002,6 +8018,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                     "window), then mark deleted, then purge."
                 ),
             )
+        usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
         for table in _ORG_PURGE_DELETES:
             deleted[table] = conn.execute(
@@ -8323,12 +8340,12 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             )
 
             # ── A removed or suspended member burns no seat (2026-10-15) ────
-            # `deployment_visible_orgs` does not read the membership status
-            # (its recorded finding), so a removed person still reaches this
-            # branch. Without this read their next sign-in took a NEW Core
-            # seat, right after the remove door released their old one. The
-            # status is read AFTER the promotion above, so a just-activated
-            # invitee reads `active` and is seated as before.
+            # `deployment_visible_orgs` hides an unaccepted invitation only
+            # (task 7052), so a removed person still reaches this branch.
+            # Without this read their next sign-in took a NEW Core seat, right
+            # after the remove door released their old one. The status is read
+            # AFTER the promotion above, so a just-activated invitee reads
+            # `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
@@ -9887,10 +9904,9 @@ def _admin_scheme_for_deployment(
     actor_identity_id = org["identity_id"]
 
     # Clause 3 — the acting member's registry role, on the RESOLVED (org,
-    # identity). `deployment_visible_orgs` returns NEITHER role nor status
-    # (its join does not consult them), so this is an added read — the
-    # precedent is the resolve path's own `SELECT role, status FROM
-    # org_membership`. `org_membership.role` is registry/billing vocabulary
+    # identity). `deployment_visible_orgs` returns no role, so this is an
+    # added read — the precedent is the resolve path's own `SELECT role,
+    # status FROM org_membership`. `org_membership.role` is registry/billing vocabulary
     # (D12), and gating a BILLING write on it is using it for its stated
     # purpose, not inventing a second grant vocabulary.
     #
@@ -9909,6 +9925,11 @@ def _admin_scheme_for_deployment(
             status_code=403,
             detail="the acting member is not an active admin of this organization",
         )
+    # Last, so a person with no right here learns nothing from it (task 7058).
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="member",
+    )
     return org_id, req.actor_email
 
 
@@ -10427,6 +10448,35 @@ async def _tier_change_sweeper() -> None:
         await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
 
 
+USAGE_DAYS_SWEEP_EVERY_SECONDS = 86_400
+
+
+def _sweep_usage_days_once() -> int:
+    """Delete each named usage row of more than 13 months, in small transactions,
+    and each usage row of a customer that is gone."""
+    with get_engine().begin() as conn:
+        gone = usage_days.sweep_orphans(conn)
+    while True:
+        with get_engine().begin() as conn:
+            batch = usage_days.sweep_batch(conn)
+        if not batch:
+            return gone
+        gone += batch
+
+
+async def _usage_days_sweeper() -> None:
+    """The 13 months of ``usage_person_day``, for all customers. It runs at the
+    start and then once a day. It asks no flag and needs no push (USG-3)."""
+    while True:
+        try:
+            gone = await asyncio.to_thread(_sweep_usage_days_once)
+            if gone:
+                _log.info("usage_days.swept rows=%s", gone)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("usage_days.sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(USAGE_DAYS_SWEEP_EVERY_SECONDS)
+
+
 @app.post("/registry/seats/release")
 def release_seat_admin(
     req: SeatAdminRequest,
@@ -10560,6 +10610,10 @@ def _app_seat_context(
         )
 
     org = admissible[0]
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="app_seat",
+    )
     org_id = org["organization_id"]
     target_id = _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
     if store.membership_status(conn, org_id=org_id, identity_id=target_id) in (
@@ -17168,6 +17222,193 @@ def admin_usage_people(
         days=[AiPeopleDay(**d) for d in use["days"]],
         modules=[AiPeopleModule(**m) for m in use["modules"]],
     )
+
+
+# ── Aroh Usage, slice USG-3: the push of the box, and the read of it ────────
+#
+# Spec: `operator_usage_analytics.md` §5.3 and §5.4. `usage_days.py` holds the
+# bodies and each statement.
+#
+# 🔴 The key decides which customers a box may write. The body names one, and
+# `usage_days.placed_org` finds it only on the box of the key. An unknown slug and
+# a slug of another box give the SAME 404.
+#
+# Neither door writes `control_audit`: a box that sends on a timer is no event.
+
+
+class ActivePeople(BaseModel):
+    #: 1, 7 or 30. The window ends today.
+    days: int
+    #: None is "not known", and never 0.
+    people: int | None
+    #: The same count for the window before. None unless each day of both windows
+    #: is measured.
+    before: int | None
+    #: The days of this window from ``since`` to today with no report. None: no
+    #: day is measured.
+    unmeasured: int | None
+
+
+class ActiveDay(BaseModel):
+    day: date
+    #: 0 is a measured day with nobody. None is a day with no report of the box.
+    people: int | None
+
+
+class ActiveModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``.
+    module: str
+    #: None when the period starts before the 13 months of the named rows.
+    people: int | None
+    #: An estimate, so the page says "about".
+    minutes: int
+    visits: int
+    #: The part of all minutes, 0 to 1. None when there are no minutes.
+    share: float | None
+
+
+class ActiveAct(BaseModel):
+    #: A key of ``usage_keys.ACT_KEYS``.
+    act: str
+    people: int | None
+    count: int
+
+
+class ActiveUseView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer."""
+
+    windowDays: int
+    #: ``never``: no day is measured. ``on``: the newest one is today or yesterday,
+    #: with a report in the last 26 hours. ``stopped``: each other case.
+    tracking: Literal["never", "on", "stopped"]
+    #: The first and the last day with a report of the box.
+    since: date | None
+    lastDay: date | None
+    #: The days of the period from ``since`` to today with no report.
+    unmeasuredDays: int | None
+    active: list[ActivePeople]
+    days: list[ActiveDay]
+    minutes: int | None
+    modules: list[ActiveModule]
+    acts: list[ActiveAct]
+
+
+@app.get("/admin/usage/active")
+def admin_usage_active(
+    staff: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    older: bool = False,
+) -> ActiveUseView:
+    """How the people of one customer used the platform, in counts. With ``older``
+    false it counts from the start date of the customer (migration 052)."""
+    _usage_served()
+    days, lo, _hi = _usage_window(days, start, end)
+    last = usage_days.today()
+    first = last - timedelta(days=days - 1)
+    if lo is not None:
+        first = lo.date()
+        last = first + timedelta(days=days - 1)
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug, staff)
+        begins = None if older else store.counts_from(conn, org_id=org_id)
+        use = usage_days.active_use(
+            conn, org_id=org_id, first=first, last=last,
+            begins=begins and begins.astimezone(ZoneInfo(store.RANGE_TZ)).date())
+    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
+                         unmeasuredDays=use.pop("unmeasured"), **use)
+
+
+def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
+    if caller is None:
+        raise HTTPException(status_code=403, detail="only a box may call this door")
+    return caller
+
+
+def _usage_body(model: type[BaseModel]) -> Any:
+    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
+    key makes the process read and parse nothing."""
+    async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
+        _box_only(caller)
+        return await usage_days.read_body(request, model)
+
+    return Depends(read)
+
+
+@contextmanager
+def _usage_door(
+    request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
+) -> Iterator[tuple[Any, str]]:
+    """The connection and the customer of one call of a box, in one transaction.
+
+    ⚠️ Each fault becomes a 503 with a word of ours. A database error holds the
+    parameters of the statement, so its text can hold an address. A call that waited
+    too long is a fault too, and nothing of it commits.
+    """
+    try:
+        with get_engine().begin() as conn:
+            usage_days.set_lock_wait(conn)
+            org_id = usage_days.placed_org(
+                conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
+            if org_id is None:
+                raise HTTPException(status_code=404, detail="no such organization")
+            yield conn, org_id
+            usage_days.check_deadline(request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _log.error("usage_days.door_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="the usage record failed") from None
+
+
+def usage_days_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageDaysRequest = _usage_body(usage_days.UsageDaysRequest),
+) -> dict[str, list[int]]:
+    """Replace the rows of each person for one India day. With no people it is the
+    report of a box that has nothing to send. The answer is the positions of the
+    people with no membership, and never an address. ``not_measured`` takes the mark
+    of a day away, after the Console refused a batch of it.
+
+    Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
+    then keeps no mark, so it sends the same days again.
+    """
+    box = _box_only(caller)
+    _usage_served()
+    age = (usage_days.today() - req.day).days
+    if not 0 <= age <= usage_days.MAX_AGE_DAYS:
+        raise HTTPException(status_code=422, detail="the day is outside the window")
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        if req.not_measured:
+            usage_days.unmark(conn, org_id=org_id, day=req.day)
+            return {"dropped": []}
+        dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
+    return {"dropped": dropped}
+
+
+def usage_forget_of_box(
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageForgetRequest = _usage_body(usage_days.UsageForgetRequest),
+) -> dict[str, bool]:
+    """Delete each named row of these people. ⚠️ It asks no flag, and it works while
+    the app of the customer is off: a person who is gone must go here too. The box
+    sends each forget twice."""
+    with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
+        usage_days.forget(conn, org_id=org_id, emails=req.emails)
+    return {"forgotten": True}
+
+
+# ``QuietRoute`` is not an argument of ``app.post``.
+for _path, _door in (
+    ("/registry/usage/days", usage_days_of_box),
+    ("/registry/usage/forget", usage_forget_of_box),
+):
+    app.router.add_api_route(
+        _path, _door, methods=["POST"], route_class_override=usage_days.QuietRoute)
 
 
 @app.get("/my/tiers")

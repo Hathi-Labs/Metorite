@@ -196,13 +196,17 @@
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.bar select {
+/* A filter is a direct child. The form of a period in the bar keeps its fields. */
+.bar > :is(select, input[type="date"]) {
   height: 36px;
   padding: 0 8px;
-  border: 1px solid var(--edge);
+  /* No edge at all: the Aroh layer gives each edge of a control a colour. */
+  border: 0;
   border-radius: var(--r-sm);
-  background: var(--panel);
+  background: var(--fill);
+  font-weight: 500;
 }
+.bar > select :is(option, optgroup) { background: var(--panel); color: var(--text); }
 .filter { position: relative; width: 260px; }
 .filter svg { position: absolute; left: 12px; top: 10px; color: var(--muted); }
 .filter input {
@@ -319,7 +323,8 @@
   gap: 4px 20px;
   margin-bottom: 16px;
 }
-.tabs nav { display: flex; gap: 4px; margin: 0 -12px; }
+/* The pill lines up with the edge of the cards below it. */
+.tabs nav { display: flex; gap: 4px; }
 .tabs nav a {
   display: inline-flex;
   align-items: center;
@@ -724,8 +729,10 @@
   .chip,
   .find { height: 44px; }
   /* A finger needs 44 px. */
-  /* The five tabs of a customer fit in 360 px. */
-  .tabs nav { gap: 0; margin: 0 -7px; }
+  .tabs { column-gap: 8px; }
+  .tabsEnd { gap: 8px; }
+  /* Five tabs fit at 360 px. The chosen one lines up with the cards. */
+  .tabs nav { gap: 0; }
   .tabs nav a { height: 44px; padding: 0 7px; }
   .seg a,
   .seg summary { height: 44px; }
@@ -742,7 +749,7 @@
   a.name { display: inline-flex; }
   .icon,
   .facts dd .icon { width: 44px; height: 44px; }
-  .bar select,
+  .bar > :is(select, input[type="date"]),
   .filter input,
   .field input,
   .field select { min-height: 44px; font-size: 16px; }
@@ -753,6 +760,7 @@
 /* Forced colours remove each ground and each shadow. The clear borders above
    then draw, and a bar and a chosen part take a colour of the system. */
 @media (forced-colors: active) {
+  .bar > :is(select, input[type="date"]) { border: 1px solid; }
   .slot i { forced-color-adjust: none; background: CanvasText; }
   .slot:hover i,
   .slot:last-child i { background: Highlight; }
