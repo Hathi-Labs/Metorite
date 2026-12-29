@@ -1340,7 +1340,7 @@ def _task_title(body: str, sender: str, chat: str) -> str:
 async def capture_whatsapp_task(
     chat_id: str, message_id: str, title: str | None = None,
 ) -> str:
-    """Turn one WhatsApp message into a task in the member's own inbox, after
+    """Turn one WhatsApp message into a task in the member's To sort list, after
     one card. Take chat_id and message_id from search_whatsapp. title is
     optional. A message with an open task makes no second task. It sends no
     message."""
@@ -1386,7 +1386,7 @@ async def capture_whatsapp_task(
     unchanged = "No task was made."
     refusal = await _card(
         "Make a task from this message?",
-        "Adds one task to your own inbox. A message with an open task makes no "
+        "Adds one task to your To sort list. A message with an open task makes no "
         "second task. This tool sends no message.",
         context, unchanged)
     if refusal:
@@ -1410,7 +1410,7 @@ async def capture_whatsapp_task(
     if not made:
         return (f"No new task was made. An open task holds this message already: "
                 f"\"{saved}\" (task id={item}).")
-    return (f"Added the task \"{saved}\" to your inbox (task id={item}). This tool "
+    return (f"Added the task \"{saved}\" to your To sort list (task id={item}). This tool "
             "sent no message.")
 
 
