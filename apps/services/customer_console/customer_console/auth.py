@@ -1117,8 +1117,16 @@ def customer_or_operator(
     property :func:`deployment_or_operator` states and the reason is identical.
     A token that parses as ``cc_<env>_<prefix>_<secret>`` goes to the customer
     arm and is refused there or nowhere; it is never retried as an operator
-    token. So an operator token shaped like a key stays refused, the rule
+    token. The one exception is the session scheme of the next paragraph. So an operator token shaped like a key stays refused, the rule
     ``test_a_key_shaped_operator_token_is_still_not_a_key`` already pins.
+
+    🔴 **One scheme of that shape is not a key: ``cc_sess_``, the session of a
+    named person** (CP-12b). It parses, so this door sent it to the customer
+    arm, and each person who signed in by name got a 401 (task 7057). It goes
+    to the operator arm ONLY, and it is never tried as a customer key. The test
+    is :func:`is_operator_session` on the whole token, the same call that
+    :func:`require_operator` makes, so the two cannot disagree on a token.
+    Fence: ``TestTheCatalogsNamedSession`` in ``test_customer_console_payments``.
 
     Anything else — including **no token at all** — goes to
     :func:`require_operator` unchanged, and that carries its **503 when the
@@ -1133,7 +1141,7 @@ def customer_or_operator(
     if authorization and authorization.startswith("Bearer "):
         token = authorization.removeprefix("Bearer ").strip()
 
-    if split_key(token) is None:
+    if is_operator_session(token) or split_key(token) is None:
         require_operator(request, authorization)
         return None
 
