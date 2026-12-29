@@ -252,7 +252,8 @@ writes nothing on the box:
 
 The script prints each flag that it does not copy, with the reason. It skips
 a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
-orgs. It skips `MAPS_ROUTE_ORGS` too: task 7196 owns it. Two lists spend model credits, so they stay with the owner:
+orgs. It skips `MAPS_ROUTE_ORGS` too: task 7196 owns it. Two lists spend model
+credits, so they stay with the owner:
 `ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
 
 **Aroh sets `AGENT_ACCESS_ORGS` by its own decision** (D270, task 7195). The
@@ -651,7 +652,8 @@ down until the boot ends.
 **What `off` does to a connection.** It revokes nothing. Each call gets 401, and
 each refresh gets `invalid_grant`, but the refresh token is not spent. So a
 connection works again when the key goes back to `on`. It stays closed when a
-person revokes it, or when it passes its idle limit of 90 days. The refresh
+person revokes it, when somebody replays a spent refresh token, or when it
+passes its idle limit of 90 days. The refresh
 token itself lives 30 days. After that, the member connects again. To end a
 connection for good, revoke it in the AI agents view. The view still works
 while the key is `off`.

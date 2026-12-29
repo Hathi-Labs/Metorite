@@ -164,7 +164,8 @@ note "the connector pin says '${dist_state:-none}' for '${dist_link:-none}': LIN
 #                         email undecided (D-EM-8).
 # aroh-metorite-parity also merges parity/workbench.env into the workbench
 # env, and parity/agent_edge.env into the env of the MCP edge (task 7195). The
-# edge reads only its own file, so both files get the same flags. A line of an overlay replaces the line of the same key in the template.
+# edge reads only its own file, so both files get the same flags. A line of an
+# overlay replaces the line of the same key in the template.
 parity_overlays=()
 parity_wb=()
 parity_edge=()
