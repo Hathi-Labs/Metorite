@@ -1049,6 +1049,13 @@ def add_credit(
     )
 
 
+#: How far the open reserves of one company may go past its credits, all of its
+#: running answers together. A reserve is a worst case of 25 to 75 credits for a
+#: normal chat, and a normal answer costs 1 to 5. So several answers run side by
+#: side at the end, and the real overshoot stays far below this.
+LAST_CREDIT_OVERLAP = Decimal(200)
+
+
 class HoldRefused(Exception):
     """The balance could not cover this reservation."""
 
@@ -1089,11 +1096,11 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
-    *to_last_credit* (task 7139): a call may start while any credit is left. The
-    hold is then at most what is left, so a second call at the same moment finds
-    nothing and is refused. The charge is still the real price, so the last
-    answer can end below the floor. A refusal here can mean "reserved" and not
-    "used up": :func:`settled_balance` tells the two apart.
+    *to_last_credit* (task 7139): a call may start while any credit is left, not
+    counting what the running answers reserve. The answers that run then may
+    reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
+    So a colleague's answer does not stop mine near the end, and a burst of
+    calls on the last credit still has a bound.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1102,9 +1109,12 @@ def place_hold(
         return True
 
     balance = locked_balance(conn, org_id=org_id)
-    if to_last_credit and balance + floor > 0:
-        credits = min(credits, balance + floor)
-    if balance - credits < -floor:
+    if to_last_credit:
+        room = balance + LAST_CREDIT_OVERLAP
+        if settled_balance(conn, org_id=org_id) <= 0 or room <= 0:
+            raise HoldRefused(credits, balance)
+        credits = min(credits, room)
+    elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
@@ -3053,7 +3063,7 @@ def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[st
     return {str(r.organization_id): Decimal(r.held) for r in rows}
 
 
-def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
+def credit_balance_by_org(conn: Connection, *, settled: bool = False) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 
     ⚠️ **Summed from the ledger, never read from a column.** `credit_ledger` is
@@ -3071,6 +3081,8 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     zero balance, a None runway and no silent flag, differently on each
     request. Found by the H-76 test that crowds the page past its cap. A page
     may be capped; the FACTS a page is judged from may not.
+
+    With ``settled``, each open reserve is given back (:func:`settled_balance`).
     """
     rows = conn.execute(
         text(
@@ -3079,9 +3091,11 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
                    COALESCE(SUM(l.delta), 0)    AS balance
             FROM organization o
             LEFT JOIN credit_ledger l ON l.organization_id = o.id
+              AND NOT (:settled AND l.reason IN ('hold', 'release'))
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"settled": settled},
     )
     return {r.slug: Decimal(r.balance) for r in rows}
 

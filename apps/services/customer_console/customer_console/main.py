@@ -233,7 +233,7 @@ from customer_console.lifecycle import (
     capabilities_of,
 )
 from customer_console.prompt_cache import prompt_cache_for_step
-from customer_console.prompt_size import estimate_prompt_tokens
+from customer_console.prompt_size import PICTURE_TOKENS_FOR_BILL, estimate_prompt_tokens
 from customer_console.reasoning import (
     messages_for_step,
     publish_reasoning_alias,
@@ -2003,6 +2003,18 @@ def _overdraft() -> OverdraftPolicy:
     return OverdraftPolicy(grace_credits=Decimal(0)) if _to_last_credit() else OverdraftPolicy()
 
 
+def _balance(conn, org_id: str) -> Decimal:
+    """The credits of one organization, for the gate and for each page.
+
+    With the last-credit rule, each open reserve is given back. The reserves can
+    then go past the credits, and a raw sum would show a customer below zero who
+    is not.
+    """
+    if _to_last_credit():
+        return store.settled_balance(conn, org_id=org_id)
+    return balance_of(store.credit_deltas(conn, org_id=org_id))
+
+
 def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     """Pre-flight: may this organization spend on this call? (§4.4)
 
@@ -2022,12 +2034,9 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
     stops at the floor.
 
     With the last-credit rule, the credits that a running answer reserves still
-    count here. The reserve of a chat call then refuses a second one as busy.
+    count here (:func:`_balance`).
     """
-    if _to_last_credit():
-        balance = store.settled_balance(conn, org_id=caller.organization_id)
-    else:
-        balance = balance_of(store.credit_deltas(conn, org_id=caller.organization_id))
+    balance = _balance(conn, caller.organization_id)
     decision = decide_spend(
         balance,
         CREDIT_QUANTUM,
@@ -9011,7 +9020,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
         seats = _seat_grid(conn, org_id)
         tiers, tier_changes = _tier_lists(conn, org_id, seats)
         tier_offers = store.seat_tier_offers(conn)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
         # 🔴 What the balance CANNOT say (`credit_pricing.md` §6): what these
@@ -9081,12 +9090,11 @@ def list_organizations(_: Operator) -> OrgListView:
         live_keys = store.live_key_count_by_org(conn)
         gate_on = _spend_gate_enabled()
         burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
-        held = store.open_holds_by_org(conn) if gate_on else {}
+        held = store.open_holds_by_org(conn) if _to_last_credit() else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
-        # The reserve of a running answer is not spent. With the gate off,
-        # nothing reserves, and this is the plain balance.
+        # The reserve of a running answer is not spent (`_balance`).
         balance = Decimal(r["credit_balance"]) + held.get(str(r["id"]), Decimal(0))
         seats: list[SeatPlanView] = []
         mrr_inr = Decimal(0)
@@ -9352,7 +9360,7 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         # balance is `balance_of(credit_deltas)`.
         sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {
         "organization_id": org_id,
@@ -11862,7 +11870,7 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                     "reference - never a second grant."
                 ),
             ) from None
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         # Quantized to paise, the precision the lot stores, so the two agree.
         paid_inr = (
             None if req.price_paid_inr is None else str(req.price_paid_inr.quantize(Decimal("0.01")))
@@ -11935,7 +11943,7 @@ def credits_check(_: Operator) -> dict[str, Any]:
 def credit_balance(org_slug: str, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug, staff)
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
         ).scalar_one()
@@ -12040,7 +12048,7 @@ def whoami(caller: KeyCaller) -> dict[str, Any]:
     """
     org_id = caller.organization_id
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
         status = conn.execute(
             text("SELECT slug, status FROM organization WHERE id = :i"),
             {"i": org_id},
@@ -12210,10 +12218,6 @@ def _vendor_per_unit(conn, model: str, *, unit: str | None) -> Decimal | None:
 #: cap, which is NOT in this slice.
 MAX_OUTPUT_FOR_HOLD = 4096
 
-#: The same, with :data:`_LAST_CREDIT_ENV` on. A real answer of 10,940 tokens is
-#: on record (`v1_compat.py`), and a hold that is too large refuses nobody then.
-MAX_OUTPUT_FOR_LAST_CREDIT_HOLD = 12_000
-
 #: Task 7139. A call may start while any credit is left. Off, a call needs its
 #: worst price in the balance, and a chat stops with 25 to 55 credits left.
 _LAST_CREDIT_ENV = "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT"
@@ -12294,19 +12298,6 @@ async def _hold_sweeper() -> None:
         await asyncio.sleep(HOLD_SWEEP_EVERY_SECONDS)
 
 
-def _credits_reserved() -> HTTPException:
-    """Another answer uses the last credits now. Busy, and not used up.
-
-    A 429, so a client waits and tries again. A 402 stops the whole turn, and it
-    tells the member to get credits while the organization still has some.
-    """
-    return HTTPException(
-        status_code=429,
-        detail={"reason": "credits_reserved"},
-        headers={"Retry-After": "5"},
-    )
-
-
 def _place_call_hold(
     conn,
     *,
@@ -12348,8 +12339,6 @@ def _place_call_hold(
         # The shipped state (H-42). Nothing to reserve against.
         return None
 
-    last_credit = _to_last_credit()
-    uncapped = MAX_OUTPUT_FOR_LAST_CREDIT_HOLD if last_credit else MAX_OUTPUT_FOR_HOLD
     estimate = estimate_hold(
         card,
         prompt_tokens=estimate_prompt_tokens(messages, tools, response_format),
@@ -12362,7 +12351,7 @@ def _place_call_hold(
         # reserved for ten million output tokens that can never be produced,
         # and a funded caller got a 402.
         max_output_tokens=(
-            min(max_tokens or uncapped, _MAX_OUTPUT_TOKENS) * completions
+            min(max_tokens or MAX_OUTPUT_FOR_HOLD, _MAX_OUTPUT_TOKENS) * completions
         ),
     )
     if estimate.credits <= 0:
@@ -12375,11 +12364,9 @@ def _place_call_hold(
             request_id=request_id,
             credits=estimate.credits,
             floor=_overdraft().grace_for(is_trial=is_trial),
-            to_last_credit=last_credit,
+            to_last_credit=_to_last_credit(),
         )
     except store.HoldRefused as refused:
-        if last_credit and store.settled_balance(conn, org_id=org_id) > 0:
-            return _credits_reserved()
         # The same policy and the same floor, so it refuses here too.
         decision = decide_spend(
             refused.balance, refused.needed, policy=_overdraft(), is_trial=is_trial)
@@ -16190,7 +16177,7 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
     two doors can never report two balances for one organization.
     """
     with get_engine().begin() as conn:
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
         # Burn over a NAMED window, so the UI can say what it is measuring.
         # A figure whose window is unstated reads as authoritative and is not.
@@ -16216,9 +16203,6 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
-        if _spend_gate_enabled():
-            # The same number as the notice, with each open reserve given back.
-            balance = store.settled_balance(conn, org_id=org_id)
         notice = _credit_notice_fields(conn, org_id, balance) | _shown_price(conn)
 
     return {
@@ -16588,7 +16572,7 @@ def admin_usage_by_org(
     with get_engine().begin() as conn:
         page = store.usage_by_org(conn, days=days, start=lo, end=hi, older=older)
         rows = page["rows"]
-        balances = store.credit_balance_by_org(conn)
+        balances = store.credit_balance_by_org(conn, settled=_to_last_credit())
         # The burn window is its own read rather than a slice of the first —
         # a 30-day total cannot answer "what is the recent rate".
         # ⚠️ Uncapped on purpose: this dict is a FACT the page's rows are
@@ -17166,9 +17150,6 @@ def _sandbox_admit_gates(
             credits=hold, to_last_credit=_to_last_credit(),
         )
     except store.HoldRefused as refused:
-        if (_to_last_credit()
-                and store.settled_balance(conn, org_id=caller.organization_id) > 0):
-            return Decimal(0), _credits_reserved()
         # A dict with the gate's own word, so the refusal row says
         # `insufficient_credits` as the balance gate does (decision 11).
         return Decimal(0), HTTPException(
@@ -18964,6 +18945,6 @@ def record_usage(req: UsageRequest, _: Internal) -> dict[str, Any]:
             completion_tokens=req.completion_tokens,
             cached_tokens=req.cached_tokens,
         )
-        balance = balance_of(store.credit_deltas(conn, org_id=org_id))
+        balance = _balance(conn, org_id)
 
     return {"recorded": recorded, "balance": str(balance)}

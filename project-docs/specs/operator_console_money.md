@@ -180,12 +180,15 @@ credit, we should be able to give them more credits." This is for Aroh.
 
 - `CUSTOMER_CONSOLE_SPEND_GATE` turns the limit on. Off, nothing in this section shows.
 - **The last credit.** With `CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT` on, a call may
-  start while any credit is left. It reserves at most what is left. The last answer
+  start while any credit is left. The last answer
   pays its real price, so it can end a little below zero. No company has the grace
   of 100 credits then, paid or trial. Ishaan decided this on 2026-12-29.
-- **The last credits are reserved.** When a running answer reserves all that is
-  left, a second chat call gets a 429 with `credits_reserved`: busy, try again. It
-  is not "out of credits". Each page shows the balance with open reserves given back.
+- **Answers side by side at the end.** A reserve does not count as spent, on a page
+  or at the gate. While credits are left, the running answers of a company may
+  reserve up to 200 credits more than is left (`store.LAST_CREDIT_OVERLAP`). After
+  that a call is refused. So one answer never blocks a colleague, and a burst of
+  calls on the last credit has a bound. The other doors (speech, pictures, search)
+  reserve nothing, and they stop when the credits are used.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. A balance under 500 credits, or under 3 days of recent use, is
   `low`. The customer's admin sees a line above each page, and staff see "No
