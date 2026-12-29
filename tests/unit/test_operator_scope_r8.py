@@ -357,7 +357,7 @@ def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, e
     target = {"target_kind": "org", "target_id": other.id}
     ask = lambda p, **more: client.get("/activity", headers=p.auth, params=target | more)  # noqa: E731
     assert len(ask(wide).json()["activity"]) == 1
-    assert ask(who).status_code == 403
+    assert ask(who).json() == {"activity": [], "next_cursor": None, "breakglass_uses_7d": None, "scope": "assigned"}
     assert ask(who, org_slug=mine.slug).json()["activity"] == []
 
 
@@ -1011,7 +1011,8 @@ def busy(eng) -> Callable[..., None]:
                         "VALUES (:o, :n || '@member.example', 'openai/gpt-x', 'tier-fast', 'chat', 11, 0.5, 2, "
                         ":r, :f, :k, now() - interval '1 day')", r=f"{n}{i}{fault}", f=fault, k=rank)
             run("INSERT INTO control_audit (organization_id, actor, actor_kind, action, target_kind, target_id) "
-                "VALUES (:o, :b, 'staff', 'key.issue', 'org_key', :n), (:o, :b, 'staff', 'only.' || :n, 'org', :o)",
+                "VALUES (:o, :b, 'staff', 'key.issue', 'org_key', :n), (:o, :b, 'staff', 'only.' || :n, 'org', :o), "
+                "(:o, :b, 'staff', 'key.issue', 'org_key', 'cc_live_x')",
                 b=by)
     return make
 
@@ -1022,7 +1023,7 @@ def _lists(client, who) -> dict[tuple, bytes]:
         for q in queries:
             r = client.request(method, path, headers=_auth(who), params=q)
             assert r.status_code == 200, (path, q, r.text)
-            out[(path, tuple(q.items()))] = r.content
+            out[(path, json.dumps(q))] = r.content
     return out
 
 
@@ -1078,7 +1079,9 @@ def test_the_start_date_and_the_customers_of_a_person_bind_together(eng, person,
     with eng.begin() as conn:
         # The other customers of the database have no use, so a lost filter shows `other` only.
         for one, now_, before in ((mine, 1, 10), (other, 100, 1000)):
-            conn.execute(text("UPDATE organization SET counts_from = now() - interval '2 days' WHERE id = :o"), {"o": one.id})
+            conn.execute(text(  # a start date is a midnight in India
+                "UPDATE organization SET counts_from = date_trunc('day', now() - interval '2 days', 'Asia/Kolkata') "
+                "WHERE id = :o"), {"o": one.id})
             for credits, ago in ((now_, 1), (before, 5)):
                 values = {"o": one.id, "c": credits, "d": ago}
                 conn.execute(text("INSERT INTO credit_draw (organization_id, credits, created_at) "
@@ -1120,6 +1123,11 @@ def test_the_last_change_is_the_newest_one_that_the_person_can_read(client, eng,
 
     assert last(who) == {("org_key", "key.issue"), ("tier", "catalog.binding")}
     assert last(person("viewer")) == {("org_key", "key.revoke"), ("org", "org.lifecycle"), ("tier", "catalog.unbind")}
+    # A target of a customer outside answers as a target with no record.
+    outside, nothing = (client.get("/activity/last", headers=who.auth, params={"target": f"org:{i}"})
+                        for i in (other.id, uuid.uuid4()))
+    assert (outside.status_code, outside.content) == (nothing.status_code, nothing.content) == (
+        200, b'{"last":[],"scope":"assigned"}')
 
 
 def test_a_list_holds_the_whole_row_of_each_own_customer(client, person, org, busy, enforce):

@@ -320,6 +320,11 @@ def test_each_call_names_a_target():
     assert not (bad := _bad_targets(modules)), "\n".join(bad)
 
 
+#: A helper that takes the act from its caller, and the one kind that it writes.
+#: The fence reads each call of the helper, and not the call inside it.
+_PASS_THE_ACT = {"operator_code.py:_note": "operator"}
+
+
 def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:
     """Each act that *arg* can be, or None when a part of it is not readable."""
     if isinstance(arg, ast.IfExp):
@@ -330,21 +335,18 @@ def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:
 
 
 def _unsorted_acts(modules: list[_Module]) -> list[str]:
-    """The acts on a stamped kind that neither list of the stamp holds.
-
-    ``operator_code._note`` writes for its callers, always on the kind ``operator``.
-    So each call of it spells the act, and the call inside it spells none.
-    """
+    """The acts on a stamped kind that neither list of the stamp holds."""
     bad = []
     for m in modules:
         names = m.constants()
-        notes = {"_note"} if m.name == "operator_code.py" else set()
-        for call in m.calls(_WRITERS | notes):
-            if notes and getattr(m.function_of(call), "name", None) == "_note":
+        helpers = {key.split(":")[1]: kind for key, kind in _PASS_THE_ACT.items() if key.startswith(f"{m.name}:")}
+        for call in m.calls(_WRITERS | helpers.keys()):
+            inside = m.function_of(call)
+            if inside is not None and inside.name in helpers:
                 continue
             kind = next((k.value for k in call.keywords if k.arg == "target_kind"), None)
-            if m.said(call.func) in notes:
-                kind = ast.Constant("operator")
+            if m.said(call.func) in helpers:
+                kind = ast.Constant(helpers[m.said(call.func)])
             if not isinstance(kind, ast.Constant) or kind.value not in STAMP_ACTIONS:
                 continue
             # `"a" if x else "b"` spells two acts. A try call that
@@ -371,7 +373,7 @@ def test_each_act_on_a_stamped_kind_is_sorted():
         probe = _Module("main.py", f"_audit(c, o, {act}, actor=a, target_kind='org', target_id=o)")
         assert len(_unsorted_acts([probe])) == 1, act
     for act, bad in (("'operator.probe'", 1), ("act", 1), ("'operator.code_sent'", 0)):
-        assert len(_unsorted_acts([_Module("operator_code.py", f"_note({act}, {{}}, x)")])) == bad, act
+        assert len(_unsorted_acts([_Module("operator_code.py", f"_note({act}, {{}}, address)")])) == bad, act
     write = "_audit(c, o, ACT, {}, actor=a, target_kind='org', target_id=o)"
     for top, bad in (("ACT = 'org.probe'\n", 1), ("ACT = 'org.rename'\n", 0),
                      ("ACT = 'org.rename'\ndef f(ACT): pass\n", 1), ("ACT = 'org.rename'\nACT = x\n", 1)):

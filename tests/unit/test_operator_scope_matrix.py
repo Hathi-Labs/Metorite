@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import inspect
 import pathlib
 import re
 import typing
@@ -304,27 +303,83 @@ def test_each_list_asks_whose_customers_it_keeps_to():
     assert asks == want
 
 
-def test_each_statement_of_a_list_takes_the_filter():
-    """⚠️ One read of the page with no filter gives a count or an order of all customers.
-    A call of the store that can take ``held_by`` and does not get it fails here."""
-    from customer_console import store
+#: The tables that a list reads with no filter. They hold our catalog and our prices.
+SHARED_TABLES = frozenset({
+    "credit_price", "feed_sync_log", "model_capability", "model_profile", "model_rate_card",
+    "task_catalog", "tier_binding", "tier_catalog", "tier_rate_card", "vendor_price_feed",
+})
 
-    seen = 0
-    for fn in _FUNCTIONS.values():
-        if "_held_by" not in {c.func.id for c in _calls(fn)}:
+#: A call of a list with ``conn`` and no filter, and why.
+NO_CUSTOMER_IN_IT = {
+    "_held_by": "it finds the filter",
+    "_find_org": "it checks the scope of one customer",
+    "_org_id": "it checks the scope of one customer",
+    "_with_signed_offers": "offers of a vendor, from the catalog tables",
+}
+
+
+def _reads_past_the_scope(fn: ast.AST) -> list[str]:
+    """Each read of a LIST handler that does not keep to the customers of the person.
+
+    A read is safe with ``held_by=held_by``, or in ``x if held_by else y``, or when it
+    names the tables of our catalog only.
+    """
+    if not any(isinstance(a, ast.Assign) and "held_by" in {ast.unparse(t) for t in a.targets}
+               and "_held_by" in {c.func.id for c in _calls(a.value)} for a in ast.walk(fn)):
+        return ["it never asks _held_by"]
+    guarded = {id(n) for e in ast.walk(fn) if isinstance(e, ast.IfExp)
+               and "held_by" in {n.id for n in ast.walk(e.test) if isinstance(n, ast.Name)} for n in ast.walk(e)}
+    bad, bound = [], bool(guarded)
+    for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+        direct = ast.unparse(call.func) in {"conn.execute", "conn.scalar", "conn.scalars"}
+        if id(call) in guarded or not (direct or "conn" in {ast.unparse(a) for a in call.args}):
             continue
-        for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
-            if not (isinstance(call.func, ast.Attribute) and ast.unparse(call.func.value) == "store"):
-                continue
-            takes = inspect.signature(getattr(store, call.func.attr)).parameters
-            if "held_by" in takes:
-                seen += 1
-                assert any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords), (
-                    f"{fn.name}: store.{call.func.attr} reads each customer, line {call.lineno}")
-            else:
-                assert call.func.attr in {"margin_by_tier", "breakglass_uses", "operator_customer_scope"}, (
-                    f"{fn.name}: store.{call.func.attr} takes no held_by")
+        if any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords):
+            bound = True
+        elif direct:
+            words = " ".join(n.value for n in ast.walk(call) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+            words = re.sub(r"FROM provider_credential\s+WHERE organization_id IS NULL", "", words)  # our own keys
+            tables = set(re.findall(r"\b(?:FROM|JOIN)\s+(\w+)", words))
+            if not tables or tables - SHARED_TABLES:
+                bad.append(f"line {call.lineno} reads {sorted(tables)}")
+        elif ast.unparse(call.func) not in NO_CUSTOMER_IN_IT:
+            bad.append(f"line {call.lineno} calls {ast.unparse(call.func)}")
+    return bad + ([] if bound else ["it gives held_by to no read"])
+
+
+def test_each_read_of_a_list_keeps_to_the_customers_of_the_person():
+    """🔴 `GET /activity/last` came from another branch with the class LIST and no filter.
+    The class alone lets the person in, so a list with no filter shows each customer."""
+    lists = {k for k in _ROUTES if operator_roles.scope_class(*k) == "list"}
+    assert set(UNFILTERED_LISTS) <= lists
+    found = {k: _reads_past_the_scope(_FUNCTIONS[_ROUTES[k].endpoint.__name__])
+             for k in lists - set(UNFILTERED_LISTS) | OPTIONAL_LISTS}
+    assert len(found) >= 8 and not {k: bad for k, bad in found.items() if bad}
+
+
+def test_the_scan_sees_each_read_that_loses_the_filter():
+    """Each ``held_by=held_by`` of ``main`` goes, one at a time."""
+    source, seen = ast.unparse(_TREE), 0
+    for fn in ast.parse(source).body:
+        if not isinstance(fn, ast.FunctionDef) or "_held_by" not in {c.func.id for c in _calls(fn)}:
+            continue
+        text_ = ast.unparse(fn)
+        for at in re.finditer(r"held_by=held_by", text_):
+            seen += 1
+            lost = text_[:at.start()] + "held_by=None" + text_[at.end():]
+            assert _reads_past_the_scope(ast.parse(lost).body[0]), f"{fn.name}, read {at.start()}"
     assert seen == 13
+
+
+@pytest.mark.parametrize("body", [
+    "rows = store.last_changes(conn, targets=t)",
+    "held_by = _held_by(conn, staff, 'x')\n return rows",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n b = usage_days.all(conn)",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n conn.execute(text('SELECT 1 FROM usage_event'))",
+    "held_by = _held_by(conn, staff, 'x')\n a = store.a(conn, held_by=held_by)\n conn.execute(_ALL)",
+])
+def test_the_scan_sees_a_list_with_no_filter(body):
+    assert _reads_past_the_scope(ast.parse(f"def f(conn, staff):\n {body}").body[0])
 
 
 #: A statement or a call of a list in ``store`` with no filter, and why.
