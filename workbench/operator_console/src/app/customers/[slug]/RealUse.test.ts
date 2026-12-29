@@ -115,6 +115,11 @@ describe("the real-use cards", () => {
     // A lost day of a month that ended is a gap, also just after midnight.
     const month = { ...night, days: [{ day: "2026-11-12", people: null }, { day: "2026-11-30", people: 3 }] };
     expect(words(ok(month, null, { range: "last-month" }))).toMatch(/^Real use 1 day not measured Active/);
+    // Also when the lost day is the last one of that month.
+    const end = { ...night, days: [{ day: "2026-11-29", people: 3 }, { day: "2026-11-30", people: null }] };
+    expect(words(ok(end, null, { range: "last-month" }))).toMatch(/^Real use 1 day not measured Active/);
+    // A count that stopped gets no report later, so its one lost day shows.
+    expect(words(ok({ ...night, tracking: "stopped", lastDay: "2026-12-27" }))).toContain("Active in 7 days 9 1 day not measured");
     // One lost day before today, and today too.
     expect(words(ok({ ...night, active: night.active.map((a) => ({ ...a, unmeasured: a.days === 1 ? 1 : 2 })) }))).toContain("Active in 7 days 9 2 days not measured");
     // One lost day, and today has its report.
@@ -123,6 +128,7 @@ describe("the real-use cards", () => {
   it("🔴 says that the figures end today, when the period does not", () => {
     expect(words(ok({}, null, { range: "last-month" }))).toContain("Active in 7 days to today 9");
     expect(words(ok())).not.toContain("to today");
+    expect(words(ok({}, null, { range: "month" }))).not.toContain("to today");
     // The full colour is for today alone, and not for the last bar of a past month.
     expect(ok().match(/<i class="[^"]*now/g)).toHaveLength(1);
     expect(ok({ days: [{ day: "2026-11-30", people: 3 }] }, null, { range: "last-month" })).not.toMatch(/<i class="[^"]*now/);
