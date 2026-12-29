@@ -7581,6 +7581,27 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
 
+### D282 — Company setup: one list by department in Organisation, one card on My Day, a snooze for each item, and the nudge goes to the person who can do it. It amends D196 and D110 (DECIDED, owner, 2026-12-29)
+
+The owner asked for this in chat on 2026-12-29 and left the design to us ("I'll leave this to you to brainstorm"). Owning spec: `specs/personalization.md` §18.15. Board: epic 940.
+
+1. **One registry.** Each item is a row of `gateway.setup_status`. An app adds rows and never a list of its own.
+2. **Three places.** Organisation → Setup shows all items by department. My Day shows one at a time. The chat names a gap when it blocks an answer. Setup never sends a push or a WhatsApp message.
+3. **The act decides who.** A person who cannot do the fix never gets the nudge. v1 asks the admins. The area holder comes with the company model.
+4. **Snooze** for 1 week, 1 month or 3 months, or "We do not use this". For an org item, the choice of one admin counts for the company, and the list shows who chose it.
+5. **What cannot be set up now is hidden.** The list grows with each connector.
+6. **Amends** D-SH-4, D-SH-6 and D-SH-8 of D196, and D-PZ-13 of D110. §18.15 f holds each change.
+
+### D283 — A section of the Company map shows in its own app too: one definition, one component, two places. It amends D262.6 (DECIDED, owner, 2026-12-29)
+
+The owner proposed it in chat on 2026-12-29 and accepted the shape ("go ahead with your recommendations"). Owning spec: `specs/proactive_agent.md` §13.10.
+
+1. **The app shows its section with detail. The Company map shows all sections and their joins.**
+2. **One read, one component and one access rule** serve both places.
+3. **Production and After-sales have their own measures.** Rupees a year stays the measure of the money sections.
+4. **A section lives in an app, never in a Center** (D49). A new app is designed with its section.
+5. **First slice:** the Sales section inside the CRM (MAP-10). The production and after-sales sections wait for their apps.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

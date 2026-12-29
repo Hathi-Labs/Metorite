@@ -185,7 +185,7 @@ A company writes pages, links folders and sets an audience on a page. Each proje
 
 ### 4.8 The setup coach
 
-Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951).
+Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951). Organisation → Setup lists the items of the whole company by department, and each item can be snoozed (D282, `personalization.md` §18.15).
 
 ### 4.9 What a company cannot change
 

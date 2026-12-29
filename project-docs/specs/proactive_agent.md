@@ -634,9 +634,29 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 - **The market start.** The market draws as nested squares, to scale by area. Lines carry "what we could win" into each segment and then into the sales won. The part still open draws hatched beside each segment. The owner liked this design on 2026-12-09 (mockup `aroh_product_direction.html` page 8).
 - **Option (a) holds in the panel too.** A row from the books, such as money owed or the cost split, shows only to the admin who connected the books.
 
+**One section, two places (D283, 2026-12-29).** The owner agreed in chat that each app shows its own section of the map. This text calls a section a stretch, as above.
+
+1. **The app shows its own stretch, with detail.** The Sales stretch shows inside the CRM, as the view "Flow". Production shows inside the production app, and After-sales inside the support app, when those apps exist.
+2. **The Company map shows all stretches and their joins.** The joins are its own value: an order won that waits for a part, or a fault that delays a payment.
+3. **One definition and one component.** Both places call the same read and draw the same component. A second read or a second drawing of a stretch is a defect.
+4. **The same access rule in both places.** The rule of the app decides who reads its stretch. The Company map never widens it.
+5. **A tap goes to the detail.** A stage on the Company map opens that stretch in its app, with the same filter.
+6. **A stretch lives in an app and never in a Center (D49).**
+7. **A new app is designed with its stretch.** Its spec names the stages, the measure and the leaks. An app with no flow of work says "no stretch".
+
+**Each stretch has its own measure.** Rule 1 below holds for the money stretches. Rupees a year does not describe a factory or a support desk.
+
+| Stretch | Line width | Label on a stage | Leaks |
+|---|---|---|---|
+| Sales, Finance | Rupees a year | The value and the days that wait there now | Lost, not answered, discounts, not collected |
+| Production | Quantity | The days in the stage against the plan | Waits for a part, rework, scrap, late |
+| After-sales | Number of tickets | Open now, and the median days to close | Repeat fault, waits for a spare, reopened |
+
+One drawing never mixes two measures. Where two stretches meet on the Company map, a join shows a count of records, and the width starts again on the other side. The Production and After-sales rows are a default. The spec of each app confirms them against its real records.
+
 **The rules.**
 
-1. One measure sets the line width: rupees a year. A value that waits now is a label.
+1. One measure sets the line width: rupees a year, on the money stretches. The table above gives the measure of each other stretch. A value that waits now is a label.
 2. Code computes each figure, and each figure passes `number_check`. A model never writes a figure.
 3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it. An enquiry with no answer has no quote value. So its leak shows a count until the admin confirms the value basis of MAP-Q3.
 4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
@@ -697,5 +717,6 @@ Fences: `test_crm_company_map_r8.py` (R8), `app/company-map/lib/companyMap.test.
 | **MAP-7** | 5846 | 3 | "Compare with" the last quarter or the last year. Each stage and each leak shows its change | On fixtures, each change equals the difference of two figures. A period with no data says "no earlier data". `crm_status_changes` records native moves only, so imported deals have few dates | STANDARD, UI |
 | **MAP-8** | 5847 | 4 | "Kept" divides by segment, from the margin of FIN-4 | The parts add up to "Kept". With no certified split, "Kept" is one band. A member who did not connect the books gets no margin | STANDARD, UI. Needs FIN-4 (5823) and MAP-4 |
 | **MAP-9** | 5848 | Later | Connections: "What if it arrives on <date>". Move the date of a late record, and see which orders slip | A fixture date gives the slip of each order. It is a forecast, so it runs in shadow until its hit rate passes ONT-Q1 | STANDARD, UI. Needs ONT-6c (5345) and MAP-5 |
+| **MAP-10** | 7112 | 3 | The Sales stretch inside the CRM, as the view "Flow" (D283). It uses the read and the component of MAP-2 and MAP-3. A stage on the Company map opens it with the same filter | The CRM and the Company map show the same figures on one fixture. A fence fails on a second read or a second drawing. A member whom the CRM refuses sees neither | STANDARD, UI, D145 preview |
 
 The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 has no demo yet. It joins the ladder after the ONT Rung 6 demo (task 5310).

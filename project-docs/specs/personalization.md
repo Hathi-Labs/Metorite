@@ -3952,8 +3952,9 @@ so every CORE rule still binds the answer itself. Plain keeps every rule.
 task 945 at 15:02 UTC: "Approve all 7 recommended defaults". The owner
 answered Q8 at 15:07 UTC: the nudge state lives in `my_day_prefs`.
 
-Nothing in this section is built. It adds the epic SH (Metorite task 940) and
-its first slice, SH-0 (task 945). The decision record is **D196**
+The score and the coach are not built. §18.15 (D282, 2026-12-29) gives the state
+of each part, and it adds the company list, the snooze and the nudge by role.
+The epic is SH (Metorite task 940), and its first slice is SH-0 (task 945). The decision record is **D196**
 (`work_plan.md` §3).
 
 **Why a new section and not §12.9.** §12 is ACCEPTED (D110). This section
@@ -4460,6 +4461,137 @@ merge confirms the number (R1).
 | **D-SH-6** | Where does the nudge show? | **Decided: owner, 2026-11-08 15:02 UTC, accepted as D196 ("Approve all 7 recommended defaults", task 945).** The chat first (Q6) |
 | **D-SH-8** | Where does the nudge state live? | **Decided: owner, 2026-11-08 15:07 UTC, on task 945 ("Keep it in the Get started settings (my_day_prefs), no new table"), recorded in D196.** The `setup` key of `my_day_prefs`, beside the item state. No new table (Q8) |
 | **D-SH-7** | A band or a streak? | **Decided: owner, 2026-11-08 15:02 UTC, accepted as D196 ("Approve all 7 recommended defaults", task 945).** No (Q7) |
+
+### 18.15 Company setup: one list by department, and a nudge to the right person (D282, 2026-12-29)
+
+**Status: ACCEPTED, 2026-12-29 (D282). Nothing in this section is built.** The owner asked for it in chat on 2026-12-29 and left the design to us. The words:
+
+> "Many things, if they are not particularly set up for the company, [...] the system might not be able to give useful information. [...] We need to be able to proactively nudge the users (and possibly nudge the user, depending on their role in their organization, or at the very least, the admins) to urge them to connect the relevant pieces of information. We should also be able to snooze these notifications if they're not needed. [...] Possibly have something in, say, the organization app, that shows an exhaustive list."
+
+**What exists (read at `3025140099`).** This list replaces §18.3 where the two differ.
+
+| Part | State |
+|---|---|
+| `gateway.setup_status`: one registry and one status function | Built. It holds 8 steps for a member or a founder |
+| The Get started card, "Connect your work", and the chat view `setup` | Built, dark. Read on production on 2026-12-29: `NEXT_PUBLIC_GET_STARTED_CARD`, `CONNECT_SURFACES_ORGS` and `SETUP_CHAT_ORGS` are absent from both env files |
+| The coach question in the chat (PZ-17) and the manifest field `setup` (PZ-18) | Not built |
+| A list for the company, a department, a snooze, a store for the choice of an org | Not built |
+
+#### a. The answer in one screen
+
+1. **One list.** Organisation gets the tab "Setup". It shows each item that the company can set up now, grouped by department. It is the page of SH-6, so Phase B adds its score there. No second page comes.
+2. **One card.** My Day shows one item at a time, to the person who can do it. My Day is the home of a nudge (D276).
+3. **One line in the chat.** When an answer lacks a source, the answer says so and offers the link. The coach question of §18.6 stays one a day.
+4. **One choice for each item:** do it, snooze it, or "We do not use this".
+5. **One registry.** Each item is a row of `setup_status.REGISTRY`. An app adds rows. No app builds its own list.
+
+The mockup is `specs/mockups/company_setup.html`. Its company and figures are invented. Where it differs from this section, this section wins.
+
+#### b. The items
+
+A check of §18.5 gains three fields. `area` is the department. `unlocks` is one sentence with the benefit. `needs` names the items that must come first.
+
+**The areas.** They are the areas of the Manufacturer pack (`company_model.md` §3.6), plus "Company" and "Communication". When an org has a certified model, its own areas and their names win. Before that, one tuple beside the registry holds the ids. A fence compares that tuple with the pack when ONT-1c lands.
+
+"State" says what the item can read today. **Ready** means that a table or the connection registry answers it. **Waits** means that the list hides it until its source exists.
+
+| Area | Item id | What it unlocks | Done when | State |
+|---|---|---|---|---|
+| Company | `org.profile` | Your name and logo on what you send | The step `org_profile` | Ready, built |
+| Company | `org.members` | Work can go to the right person | The step `invite_team` | Ready, built |
+| Company | `org.reporting_lines` | Mira knows who leads whom, so a question goes to the right person | Each active person except one has `people.manager_id` | Ready |
+| Company | `org.about` | Answers that fit your business | The company text of `company_context.md` is confirmed | SH-12 checks the store |
+| Company | `org.area_holders` | Each department gets its own insights | The certified model names a holder for each area | Waits for ONT-1g |
+| Communication | `email.mailbox` | Mira finds what needs a reply | The step `connect_email` | Ready, built |
+| Communication | `org.member_mailboxes` | The whole team gets this, not only you | Each active member has a mailbox. The admin sees a count | Ready |
+| Communication | `calendar.connected` | Meetings and tasks in one day plan | The surface `calendar` of `connect_surfaces` | Ready |
+| Sales | `crm.source` | Your pipeline, and the deals that went quiet | The CRM holds one deal, or the surface `crm` is connected | Ready |
+| Sales | `crm.pipeline` | Deals move through your own stages | §18.4 | Ready |
+| Sales | `crm.website_form` | Each enquiry from your website arrives as a lead | A `crm_forms` row is `live` and has one row in `crm_form_submissions` | Ready |
+| Finance | `books.connected` | Who owes you money, and what you keep | One connected books source in `integration_connections` or a paired books connector | Ready |
+| Finance | `books.cost_split` | The margin of each product line | A certified split (FIN-4) | Waits |
+| Inventory, Operations, Procurement, Bill of materials | `ops.source` for each area | Late orders and low stock, before they hurt | An installed Operations app holds one record of the area, or a connected source maps to a type of the area | Waits for the Operations apps or SEM-20 |
+| Product design | `knowledge.sources` | Answers from your drawings and documents | The surface `documents` | Ready |
+| After-sales | `support.queue` | Open tickets and repeat faults | One ticket queue (`WS-TKT`) holds one ticket | Waits |
+
+**The rules of an item.**
+
+1. An item ticks from a real row, never from a click (P5 of `onboarding.md`).
+2. The state of a connection comes from `connect_surfaces` and the one connection registry (D96). The registry of setup adds no connection query of its own.
+3. An item that the company cannot set up now is hidden (`cannot_run`). So the list is complete for what Metorite offers today, and it grows with each connector. It never shows a dead row.
+4. A website form that is live with no enquiry is still open. Its line then says "Your form is live. No enquiry came in yet. Send a test."
+5. A connection that breaks is not a setup item. `OWN_RECONNECT_ORGS` and `connection_broken` own that case.
+
+#### c. Who gets the nudge
+
+1. **The act decides.** An item names the permission of its fix. A person without that permission never gets the nudge.
+2. **A member item** goes to the member, as today.
+3. **An org item** goes to the admins in v1. This is D-SH-4.
+4. **Later, by role (SH-16).** When the certified model names a holder for the area, the holder gets the item first. The holder must also have the permission of the fix. If not, the admin gets it. The one resolver of LOOP-30 decides, and this section adds no second one.
+5. **A member who meets the gap** reads "Your admin connects this" with no detail (§18.8).
+6. **One act clears it for all.** When one admin connects the books, the card of each other admin leaves at its next read.
+
+#### d. Where it shows
+
+| Place | What the person sees | When |
+|---|---|---|
+| **Organisation → Setup** | Each area with "3 of 5 set up". Each row: the title, what it unlocks, its state, one button, and a menu with Snooze and "We do not use this". A done row folds away | Always, for an admin |
+| **My Day** | One card of the new kind `setup_next`: "Connect your books, so that I can show who owes you money." One button, and Snooze | One card at a time. Never while the Get started card is open, because that card shows the same items |
+| **The chat, when an answer lacks a source** | The answer, then: "I cannot see payments, because no books are connected." An admin also gets the link. A member reads "Your admin can connect it" | Each time that a question needs it. The person asked, so it costs no budget |
+| **The chat, the coach question** | §18.6, with the org items for an admin | One a day in total, as today |
+| **The daily brief** | At most one line, from the card on My Day | Only when that card shows |
+| **Push and WhatsApp** | Nothing | Never for setup |
+
+**Which item goes first.** The order has four steps, and code computes it.
+
+1. An item whose missing source blocked an answer in the last 7 days.
+2. An item whose `needs` are all done.
+3. The highest `weight`. The owner reviews the first table in the preview of SH-13.
+4. The order of the registry.
+
+**A card that nobody touches rests.** After 3 days on My Day with no act, the item waits 14 days, and the next one shows. So the same card never becomes wallpaper.
+
+**After the act, show the result.** The row says what came in, for example "Books connected. 38 open invoices found." Code computes the figure, and only a person who may read the source sees it.
+
+#### e. Snooze and "We do not use this"
+
+| Choice | Effect | Who |
+|---|---|---|
+| **Snooze** 1 week, 1 month or 3 months | The item leaves My Day and the coach until that day. The list shows "Snoozed until 12 January by <name>", with Wake | The person for a member item. An admin for the whole company for an org item |
+| **We do not use this** | The state `skipped` of §18.5. The item leaves the nudges and the count. The list shows it muted with Undo | The same |
+
+- "Not now" in the chat stays a wait of 14 days (D-PZ-13). The longer times are a choice that the person makes.
+- **The store of a member item** stays the `setup` key of `my_day_prefs` (D-SH-8), with one new field, `snoozed_until`, for each item.
+- **The store of an org item** is the key `setup` of `org_settings`. That table has the key `(organization_id, key)` and FORCE row level security. So it needs no migration. One pref of one admin cannot hold a choice of the company, and this amends D-SH-8 for org items only.
+- **One writer for each store, one item at a time.** Today the card replaces the whole `setup` object. A second writer would lose a choice. So SH-12 adds a server write that merges one item, and the card moves to it in the same slice.
+- A write to the org store needs the admin permission and records who and when.
+
+#### f. What this amends
+
+| Decision | Before | Now |
+|---|---|---|
+| D-SH-4 | Admin items nudge only admins | The same in v1. SH-16 adds the area holder who has the permission |
+| D-SH-6 | The chat first | My Day is the home, by D276. The chat keeps its one question a day |
+| D-SH-8 | All state in `my_day_prefs` | Org items use `org_settings` |
+| D-PZ-13 | 14 days after a dismiss | The same, and a person may choose a longer snooze |
+
+#### g. The slices
+
+All are dark behind `SETUP_HEALTH_ORGS`, except the first row. The first row turns on what is built.
+
+| Slice | Rung | What | Done when | Fence (R7) | Tier |
+|---|---|---|---|---|---|
+| **Demo** · task 2939 | 1 | Turn on the Get started card, "Connect your work" and the chat view `setup` on production, after the owner approves the captures | A new founder sees the card, and a step ticks from a real row | The existing fences of `onboarding.md` §8 | OWNER-GATE flip |
+| **SH-11** · task 7113 | 2 | This section, D282 and D283 | In `main` | Advisory. Docs only | LOW |
+| **SH-12** · task 7114 | 2 | The server: the fields `area`, `unlocks`, `needs` and `scope`, the Ready items of §b, `GET /shell/setup/company`, the org store, the snooze, and the merge write of one item | A test for each "done when". A member without the admin permission gets 403. A snooze by one admin shows for the other. Two writes at the same time lose nothing | `test_setup_company.py`, `test_setup_company_r8.py`, `test_setup_status_source.py` | HIGH (a visibility rule) |
+| **SH-13** · task 7115 | 2 | The tab "Setup" in Organisation | The UI gate passes, in light mode, at compact density and on a phone. Each state has a capture | vitest and an e2e spec | STANDARD, D145 preview |
+| **SH-14** · task 7116 | 3 | The My Day kind `setup_next`, its order, its rest after 3 days, and its snooze | One card at most. No card while Get started is open. The act of one admin clears the card of the other | `test_setup_next_card.py` | STANDARD |
+| **SH-15** · task 7117 | 3 | The chat: a tool that finds no source returns the setup item, and the coach question of PZ-17 reads the org items | A question about payments with no books names the gap. An admin gets the link, and a member gets none | `test_setup_chat_gap.py`, `test_setup_nudge_budget.py` | STANDARD |
+| **SH-16** · task 7118 | 4 | The area holder gets the item first. A coverage gap of the company model becomes an item (ONT-5e) | A holder with the permission gets it. A holder without it does not, and the admin does | `test_setup_routing.py` | HIGH. Waits for ONT-1g and LOOP-30 |
+
+**The demos.** Rung 2 (task 7119): the admin opens Organisation → Setup and sees what the company has not connected. Rung 3 (task 7120): My Day asks the admin to connect the books, and the chat says why it cannot answer a money question. Each demo runs on production for our own org first.
+
+**One slice for one app.** MKT-6b (task 4521) lets an installed app add its own rows. It uses the fields of SH-12.
 
 ---
 
