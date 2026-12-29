@@ -682,6 +682,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
+    # sends to the bot number, and a model reads them. Only the owner writes it.
+    "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads

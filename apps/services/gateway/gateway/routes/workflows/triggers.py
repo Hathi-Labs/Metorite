@@ -39,7 +39,13 @@ from typing import Any
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
 from gateway.core_events import CRM_SOURCE
-from gateway.routes.workflows import conversation, record_condition, record_loss, unattended
+from gateway.routes.workflows import (
+    conversation,
+    record_condition,
+    record_loss,
+    record_queue,
+    unattended,
+)
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
 from gateway.routes.workflows.record_write import CAP_REASON, cap_reason
@@ -344,6 +350,7 @@ _LOSS_OF = {
     RUSH_REASON: record_loss.RUSH,
     PAUSED_REASON: record_loss.PAUSED,
     record_condition.FAULT_REASON: record_loss.UNREAD,
+    record_queue.LINE_REASON: record_loss.LINE,
 }
 
 _EVENT_STORM_SQL = """SELECT count(*) FILTER (
@@ -561,37 +568,60 @@ async def _conditions_met(
     return out
 
 
+async def _wait_or_skip(
+    org: str, row: Any, serialized: dict[str, Any], stored: dict[str, Any], reason: str,
+    lost: tuple[str, str, int | None] | None,
+) -> None:
+    """The change *lost* waits for a place, when its workflow may wait (BRAIN-5f-3b). Else it
+    gets the row of a lost match with *reason*. *stored* is the payload of the run."""
+    if lost is not None and record_queue.can_wait(org, serialized, lost):
+        reason = await record_queue.keep(org, row, stored, lost, reason)
+    if reason:
+        await _record_skip(org, row, stored["source"], stored["event_type"], reason, lost)
+
+
 async def _held_back(
-    org: str, row: Any, serialized: dict[str, Any], facts: Any, source: str, event_type: str,
+    org: str, row: Any, serialized: dict[str, Any], facts: Any, stored: dict[str, Any],
     lost: tuple[str, str, int | None] | None,
 ) -> bool:
     """True when the match starts no run now: a pause, the limit of 5a or the cap of 5b.
     It writes the row that says why. *lost* names a change that met a condition
-    (BRAIN-5f-3a), and only such a change has a row for a pause."""
-    wid = str(row.workflow_id)
+    (BRAIN-5f-3a), and only such a change has a row for a pause.
+
+    BRAIN-5f-3b: a change that may wait asks for a place first. So many real approvals at one
+    time wait, and they do not meet the limit of 5a."""
+    wid, source, event_type = str(row.workflow_id), stored["source"], stored["event_type"]
     if await _event_paused(org, wid, facts):
         if lost is not None:
-            await _record_skip(org, row, source, event_type, PAUSED_REASON, lost)
+            await _wait_or_skip(org, row, serialized, stored, PAUSED_REASON, lost)
         return True
-    reason = (await _crm_event_storm(org, wid, source, event_type)
-              or await cap_reason(org, wid, source, event_type, serialized))
+    waits = record_queue.can_wait(org, serialized, lost)
+    if waits and await record_queue.no_place(org, wid):
+        await _wait_or_skip(org, row, serialized, stored, CAP_REASON, lost)
+        return True
+    reason = await _crm_event_storm(org, wid, source, event_type)
+    if not reason and not waits:
+        reason = await cap_reason(org, wid, source, event_type, serialized)
     if reason:
         await _record_skip(org, row, source, event_type, reason, lost)
     return bool(reason)
 
 
 async def _start_failed(
-    org: str, row: Any, source: str, event_type: str,
+    org: str, row: Any, serialized: dict[str, Any], stored: dict[str, Any],
     lost: tuple[str, str, int | None] | None, exc: Exception,
 ) -> None:
-    """Say why ``start_run`` started nothing. A refused run has a row. A fault has one only
-    for a change that met a condition (*lost*, BRAIN-5f-3a)."""
-    wid = str(row.workflow_id)
+    """Say why ``start_run`` started nothing. A refused run has a row, or it waits
+    (BRAIN-5f-3b). A fault has a row only for a change that met a condition (*lost*,
+    BRAIN-5f-3a)."""
+    wid, source, event_type = str(row.workflow_id), stored["source"], stored["event_type"]
     if isinstance(exc, RunRejected):
         _log.warning("workflows.event_run_rejected", workflow_id=wid, error=str(exc))
         rush = lost is None or not isinstance(exc, ChannelPostRefused)
-        await _record_skip(org, row, source, event_type,
-                           RUSH_REASON if rush else START_REASON, lost)
+        if rush:
+            await _wait_or_skip(org, row, serialized, stored, RUSH_REASON, lost)
+        else:
+            await _record_skip(org, row, source, event_type, START_REASON, lost)
         return
     _log.warning("workflows.event_start_failed", workflow_id=wid,
                  change_id=None if lost is None else lost[2], error=type(exc).__name__)
@@ -671,7 +701,9 @@ async def dispatch_event(
         matches = await _conditions_met(org, link, source, event_type, payload, matches, asked)
         for row, serialized, facts in matches:
             lost = link if str(row.workflow_id) in asked else None
-            if await _held_back(org, row, serialized, facts, source, event_type, lost):
+            stored = {"source": source, "event_type": event_type,
+                      **_payload_for(row, source, payload, owners)}
+            if await _held_back(org, row, serialized, facts, stored, lost):
                 continue
             try:
                 run_id = await start_run(
@@ -680,11 +712,7 @@ async def dispatch_event(
                     version=int(row.latest_version),
                     serialized=serialized,
                     trigger_kind="event",
-                    trigger_payload={
-                        "source": source,
-                        "event_type": event_type,
-                        **_payload_for(row, source, payload, owners),
-                    },
+                    trigger_payload=stored,
                     variables=parse_jsonb(row.variables, {}),
                     started_by=f"event:{source}",
                     organization_id=org,
@@ -716,7 +744,7 @@ async def dispatch_event(
                           workflow_id=str(row.workflow_id), run_id=busy.run_id)
             except Exception as exc:
                 # One start that breaks does not stop the other workflows.
-                await _start_failed(org, row, source, event_type, lost, exc)
+                await _start_failed(org, row, serialized, stored, lost, exc)
     except Exception as exc:
         _log.warning(
             "workflows.event_dispatch_failed",

@@ -59,6 +59,8 @@ export interface TaskWhere {
   path: readonly TaskCrumb[];
   /** Opens that node. Omit it and the crumbs are plain text. */
   onOpen?: (id: string) => void;
+  /** The task has no project (WS-64 MW-2): the words, and the way into one. */
+  none?: { label: string; moveLabel: string; onMove: () => void };
 }
 
 export function TaskHeaderRow({
@@ -135,6 +137,15 @@ export function TaskHeaderRow({
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {where && where.path.length > 0 ? (
             <TaskWhereCrumbs where={where} current={ref} />
+          ) : where?.none ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-xs text-muted-foreground" data-no-project="">
+              <span className="px-1">{where.none.label}</span>
+              <Button variant="text" size="none" className="gap-1" icon="FolderInput" onClick={where.none.onMove}>
+                {where.none.moveLabel}
+              </Button>
+              <Chevron />
+              {ref}
+            </div>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">{ref}</div>
           )}
