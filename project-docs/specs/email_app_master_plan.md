@@ -28237,7 +28237,7 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 
 ## 28. The notice question: must the owner know now (WN-5, task 7156, 2026-12-29)
 
-**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 is not built. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. This section says how the email app answers it.
+**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 is not built. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
 
 **Why.** Most mail can wait for the daily summary. A few mails cannot. The owner must hear about those few, and about no other mail.
 
@@ -28292,7 +28292,7 @@ The question rides on the `decide` request that the mail sends anyway. `decide_f
 | (not selected) | A history import. The automatic run does not select it (`runner._NEW_MAIL_ONLY`) |
 | `old` | The mail arrived more than 4 hours ago (`push_message.INTERRUPT_TTL_S`), or it has no time |
 | `own_mail` | The owner sent the mail |
-| `newsletter` | The mail has an unsubscribe link, the sender is in `email_newsletters`, or the address reads as a newsletter or an offer (`cleanup._shape_category`) |
+| `newsletter` | The owner unsubscribed from the sender or archives it (`email_newsletters`), or the address reads as a newsletter or an offer (`notify_flag._bulk_address`), or the mail has a link that says "unsubscribe" (item 4) |
 | `login_code` | The mail holds the name of a one-time code and the code itself (`notify_flag.is_login_code`) |
 | `cold` | `email_cold_senders` holds the sender as cold |
 | `newer` | The thread holds a later message, for example the answer of the owner |
@@ -28300,6 +28300,10 @@ The question rides on the `decide` request that the mail sends anyway. `decide_f
 1. The login code test is narrow. A failed payment, a sign-in alert, a password change notice and a reset link are not login codes. The test must not use `actions._SENSITIVE_RE` or `_is_reply_candidate`. Those two also match the notices that matter most.
 2. A FIRST cold mail has no test before the match, because the cold check runs after it. So that mail costs the question. When the cold check of the same run labels it, code does not store the answer.
 3. The mail of a colleague is asked. An approval that a colleague needs is one of the reasons. On a thread that a colleague wrote last, the question does not ride on path a. It takes path b or c.
+4. The unsubscribe link alone does not prove a newsletter, because the ingestion also takes it from the HTML and from the quoted text. So the link itself must say "unsubscribe" or "opt out", or be a `mailto:` link. A sender that the owner keeps (`APPROVED`) is asked. A mail in a thread that the owner wrote in is asked too.
+5. The passcode of a meeting, the code of a booking and the code of a signature request are no login codes. A name such as "security code" counts only when the mail also speaks of a sign-in.
+6. A path c request that fails on a timeout, a refusal or an outage stops path c for the rest of the run. The question then only rides. So an outage costs one timeout for each run. Path c runs before the mail gets its rule, so that one timeout delays the mail by 10 seconds at most (`decide_features.ON_BOUND_S`).
+7. ⚠️ Path c and each retry count in the daily `decide` budget of email. When that budget is enforced, they can use up the calls that the triage needs. Check the use of the budget in `shadow` before the flip to `on`.
 
 ### 28.4 The mail is data
 

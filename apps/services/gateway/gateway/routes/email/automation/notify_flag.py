@@ -1,7 +1,7 @@
 """Automation · must the owner know about this mail now (WN-5, Metorite 7156).
 
 Spec: ``email_app_master_plan.md`` §28, and
-``proactive_reach.md`` §20.5. Dark behind the ``decide`` feature
+``proactive_reach.md`` §20.5 (in PR #5373, not merged on 2026-12-29). Dark behind the ``decide`` feature
 ``email.notify`` (``DECIDE_FEATURE_MODES`` and ``DECIDE_FEATURE_ORGS``).
 
 Two typed questions about one new mail: how soon must the owner know (``now``,
@@ -50,6 +50,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gateway import decide_features
+from gateway.routes.email.automation.identity import SELF_ADDRESSES_SQL
 from gateway.routes.email.core import _log, _savepoint
 from sqlalchemy import text
 
@@ -175,8 +176,23 @@ _CODE_NAME = (
     r"\b(?:(?:verification|log[\s-]?in|sign[\s-]?in|one[\s-]?time|security|"
     r"authentication|authorization|confirmation|access|2fa|otp)\s+"
     r"(?:pass)?(?:code|word|pin)|passcode|otp|your\s+code)\b")
-#: 4 to 8 digits, also as "123 456" and "G-123456". The digits end there.
-_CODE = r"(?:[A-Z]{1,3}-)?(?:\d{3}[ -]\d{3}|\d{4,8})(?![.,/:-]?\d)"
+#: The names that only a sign-in uses. The other names are also words of an
+#: invite, a booking and a signature request.
+_SIGN_IN_NAME_RE = re.compile(
+    r"\b(?:(?:verification|log[\s-]?in|sign[\s-]?in|one[\s-]?time|authentication|"
+    r"2fa|otp)\s+(?:pass)?(?:code|word|pin)|otp)\b", re.IGNORECASE)
+#: With another name, the mail must speak of a sign-in, and of none of the other
+#: things that have such a code.
+_SIGN_IN_RE = re.compile(
+    r"\b(?:sign(?:ing)?[\s-]?in|log(?:ging)?[\s-]?in|log[\s-]?on|two[\s-]?factor|2fa|"
+    r"verify\s+(?:your|that|it))\b", re.IGNORECASE)
+_OTHER_CODE_RE = re.compile(
+    r"\b(?:meetings?|webinar|conference|zoom|webex|dial|join|call|booking|booked|"
+    r"reservation|flight|hotel|itinerary|trip|ticket|appointment|docusign|envelope|"
+    r"contract|agreement|document|signature|sign:|approv\w*)\b", re.IGNORECASE)
+#: 4 to 8 digits, also as "123 456" and "G-123456". The code ends there: no
+#: letter, no "#" and no more digits come after it.
+_CODE = r"(?:[A-Z]{1,3}-)?(?:\d{3}[ -]\d{3}|\d{4,8})(?![A-Za-z#]|[ .,/:-]?\d)"
 #: The words between the name and the code. None of these words, because then the
 #: digits are of a card, an order or a date.
 _CODE_GAP = (
@@ -199,10 +215,16 @@ def is_login_code(subject: Any, body: Any) -> bool:
     NARROW on purpose: it needs the name of such a code AND the code itself. A
     failed payment, a sign-in alert, a password change notice and a password
     reset link are not login codes. ``actions._SENSITIVE_RE`` also matches those
-    words, so it does not serve here."""
+    words, so it does not serve here. The passcode of a meeting, the code of a
+    booking and the code of a signature request are no login codes. In doubt the
+    answer is False: a question costs less than a missed approval."""
     head = str(subject or "")[:500]
     words = str(body or "")[:_CODE_SCAN]
-    if _LOGIN_CODE_RE.search(f"{head}\n{words}"):
+    whole = f"{head}\n{words}"
+    if not _SIGN_IN_NAME_RE.search(whole) and (
+            _OTHER_CODE_RE.search(whole) or not _SIGN_IN_RE.search(whole)):
+        return False
+    if _LOGIN_CODE_RE.search(whole):
         return True
     return bool(_CODE_NAME_RE.search(head) and _CODE_LINE_RE.search(words))
 
@@ -219,17 +241,31 @@ def _is_old(received: Any) -> bool:
     return (datetime.now(UTC) - received).total_seconds() > INTERRUPT_TTL_S
 
 
+#: An address with one of these words sends account mail, also with a bulk word
+#: in it, such as ``account-update@``.
+_ACCOUNT_WORDS = frozenset({
+    "account", "accounts", "security", "billing", "payment", "payments", "invoice",
+    "invoices", "alert", "alerts", "fraud", "login", "password"})
+
+
+def _bulk_address(sender: str) -> bool:
+    """True when the address itself reads as a newsletter or an offer."""
+    from gateway.routes.email.automation.cleanup import _local_tokens, _shape_category
+
+    shape = _shape_category(sender, False)
+    return (shape is not None and shape[0] in ("Newsletter", "Marketing")
+            and not _local_tokens(sender) & _ACCOUNT_WORDS)
+
+
 def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
     """Why code excludes the mail, from the facts that the job already holds."""
-    from gateway.routes.email.automation.cleanup import _shape_category
 
     if _is_old(getattr(row, "received_at", None)):
         return "old"
     # The owner's own mail only. A colleague can wait for an approval too.
     if email.get("sender_scope") == "self":
         return "own_mail"
-    shape = _shape_category(str(email.get("from") or ""), False)
-    if shape is not None and shape[0] in ("Newsletter", "Marketing"):
+    if _bulk_address(str(email.get("from") or "")):
         return "newsletter"
     if is_login_code(email.get("subject"), email.get("body")):
         return "login_code"
@@ -240,9 +276,25 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
 #: ``newer`` says that the thread holds a later message, for example the answer
 #: of the owner. The thread rows count in each folder, as in
 #: ``replyzero.build_thread_context``.
+#:
+#: ``newsletter``: the owner put the sender on the unsubscribed or the archived
+#: list. Or the mail has a link to unsubscribe, with three limits. ⚠️ The
+#: ingestion also takes that link from the HTML, with the quoted text
+#: (``providers/base.find_unsubscribe_link_in_html``).
+#: 1. The link itself must say so. "Email preferences" under a failed payment is
+#:    no newsletter.
+#: 2. A sender that the owner keeps (``APPROVED``) is asked.
+#: 3. A mail in a thread that the owner wrote in is an answer to the owner. Its
+#:    link can come from the quoted mail of the owner.
 _STORED_SQL = (
-    "SELECT em.unsubscribe_link IS NOT NULL OR EXISTS (SELECT 1 FROM email_newsletters n "
-    "WHERE n.account_id = em.account_id AND LOWER(n.email) = :sender) AS newsletter, "
+    "SELECT EXISTS (SELECT 1 FROM email_newsletters n WHERE n.account_id = em.account_id "
+    "AND LOWER(n.email) = :sender AND n.status IN ('UNSUBSCRIBED', 'AUTO_ARCHIVED')) "
+    "OR (COALESCE(em.unsubscribe_link, '') ~* '(unsub|opt[-_]?out|^mailto:)' "
+    "AND NOT EXISTS (SELECT 1 FROM email_newsletters k WHERE k.account_id = em.account_id "
+    "AND LOWER(k.email) = :sender AND k.status = 'APPROVED') "
+    "AND NOT EXISTS (SELECT 1 FROM email_messages own WHERE own.account_id = em.account_id "
+    "AND own.thread_id = em.thread_id AND own.id <> em.id "
+    f"AND LOWER(own.from_address->>'email') IN ({SELF_ADDRESSES_SQL}))) AS newsletter, "
     "EXISTS (SELECT 1 FROM email_cold_senders c WHERE c.account_id = em.account_id "
     "AND LOWER(c.from_email) = :sender AND c.status = 'AI_LABELED_COLD') AS cold, "
     "EXISTS (SELECT 1 FROM email_messages later WHERE later.account_id = em.account_id "
@@ -276,6 +328,10 @@ class JobNotify:
     #: The threads that this run looked at. The rows are newest first, so an
     #: older mail of the thread asks nothing.
     threads: set[str] = field(default_factory=set)
+    #: True after a request of path c that got no answer for a cause that the
+    #: next mail shares. The rest of the run then asks only as a rider, so an
+    #: outage costs one timeout and not one for each mail.
+    alone_stopped: bool = False
 
 
 async def start_job(
@@ -313,6 +369,7 @@ class MailNotify:
     message_id: str
     member: str
     email: Mapping[str, str]
+    job: JobNotify | None = None
     #: True from the moment that a request carries the question.
     asked: bool = False
     flag: Flag | None = None
@@ -358,7 +415,7 @@ async def plan(
         _log.info("email.notify_excluded", account_id=job.account_id,
                   message_id=str(row.id), reason=why)
         return None
-    return MailNotify(job.account_id, str(row.id), job.member, email)
+    return MailNotify(job.account_id, str(row.id), job.member, email, job)
 
 
 def on_status(mail: MailNotify | None, read: Any) -> Any:
@@ -388,22 +445,30 @@ def on_match(mail: MailNotify | None, read: Any) -> Any:
     return replace(read, rider=mail.rider("email"))
 
 
+#: The causes that belong to one mail. The next mail can still get its answer.
+_ONE_MAIL_CAUSES = ("request_invalid", "unreadable", "build_failed", "no_question")
+
+
 async def ask_alone(mail: MailNotify | None) -> None:
     """Path c: one request of its own, for a mail whose question no request
     carried. A pattern or a static rule decided that mail, the host feature is
     not ``on``, or each host request was full. It takes no ``db`` and never
     raises. With no answer, the mail gets its stamp and no flag."""
-    if mail is None or mail.asked:
+    if mail is None or mail.asked or (mail.job and mail.job.alone_stopped):
         return
     from gateway.routes.email.automation.engine import _rule_state
 
     def _read(decision: Any) -> tuple[bool, dict[str, Any]]:
         return True, mail.read(decision)
 
-    await decide_features.ask(
+    got = await decide_features.ask(
         FEATURE, account_id=mail.account_id, message_id=mail.message_id,
         build=lambda: (_rule_state(dict(mail.email), None), mail.build("email")),
         read=_read, member=mail.member)
+    why = decide_features.last_no_answer() if got is None else None
+    if mail.job and why and not why.startswith(_ONE_MAIL_CAUSES):
+        mail.job.alone_stopped = True
+        _log.info("email.notify_alone_stopped", account_id=mail.account_id, reason=why)
 
 
 def stamp_of(mail: MailNotify | None, run: Any = None) -> Flag | None:

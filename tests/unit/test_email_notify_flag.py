@@ -416,6 +416,31 @@ async def test_a_plain_new_mail_is_asked():
     assert why is None and got.message_id == MID and not got.asked
 
 
+@pytest.mark.parametrize("sender", [
+    "account-update@bank.example", "security-news@bank.example", "billing.updates@x.example"])
+async def test_an_account_address_is_no_newsletter(sender):
+    got, why = await _plan(**{"from": sender})
+    assert why is None and got
+
+
+@pytest.mark.parametrize(("raises", "stops"), [
+    (TimeoutError(), True), (decide_mod.DecideUnavailable("HTTP 503"), True),
+    (decide_mod.DecideUnavailable("insufficient_credits", status=402), True),
+    (decide_mod.DecideRequestInvalid(400, "bad"), False),
+], ids=["timeout", "503", "402", "bad-request"])
+async def test_an_outage_costs_one_request_alone_in_a_run(
+        monkeypatch, decide_env, raises, stops):  # noqa: F811
+    """A bad request belongs to one mail, so the next mail still asks."""
+    _modes(monkeypatch, decide_env, "email.notify=on")
+    fake = _fake(monkeypatch, raises=raises)
+    job = nf.JobNotify(_DC_ACC, _DC_OWNER)
+    for i in range(3):
+        mail, _ = await _plan(job=job, row=_row(id=f"m{i}", thread_id=None))
+        await nf.ask_alone(mail)
+    assert job.alone_stopped is stops
+    assert len(fake.calls) == (1 if stops else 3)
+
+
 async def test_the_mail_of_a_colleague_is_asked():
     """An approval that a colleague asks for is a reason of the list."""
     got, why = await _plan(sender_scope="internal")
@@ -459,7 +484,9 @@ def test_a_mail_that_the_cold_check_found_stores_nothing():
     ("Sign in", "Use this one-time passcode to sign in:\n\n 771 204"),
     ("Your login code", "Hello,\n\n604417\n\nEnter it in the app."),
     ("Sign in", "G-551902 is your login code for Tools."),
-    ("Acme", "Enter this security code: 1934"),
+    ("Acme", "Enter this security code to sign in: 1934"),
+    ("Acme", "Your confirmation code: 118204\nEnter it to finish signing in."),
+    ("Zoom", "Your one-time passcode for Zoom is 123456"),
     ("Acme", "Your OTP is 882211 and it ends in 5 minutes"),
 ])
 def test_a_login_code_is_a_login_code(subject, body):
@@ -476,6 +503,15 @@ def test_a_login_code_is_a_login_code(subject, body):
     ("Security notice", "If this was not you, ask for a new login code. Case number: 551902"),
     ("Order 77120", "Your order number is 77120. Your promo code: SAVE2026"),
     ("Meeting", "The access code of the door changed. Call me at 5550199."),
+    ("Board review moved", "Moved to 15:00 today.\nJoin Zoom Meeting\n"
+     "Meeting ID: 812 3456 7890\nPasscode: 482913"),
+    ("Weekly", "Meeting number (access code): 2345 678 9012"),
+    ("Call", "Dial in. Access code: 482913#"),
+    ("Flight", "Your flight today is cancelled. Your booking confirmation code: 482913. "
+     "Log in to rebook."),
+    ("Please sign: Contract", "To sign in person, enter the security code:\n8412AD2C40F1"),
+    ("Please sign: Contract", "Enter the security code:\n84123377"),
+    ("Acme", "Enter this security code: 1934"),
 ])
 def test_a_notice_that_matters_is_not_a_login_code(subject, body):
     assert not nf.is_login_code(subject, body)

@@ -218,11 +218,11 @@ async def test_a_manual_run_asks_nothing(world, monkeypatch) -> None:
 async def test_code_excludes_the_mail_before_the_question(world, monkeypatch, case) -> None:
     box = _Box(world, world.org_b)
     kw: dict[str, Any] = {"old": {"ago": timedelta(hours=5)},
-                          "link": {"unsubscribe": "https://x.test/u"}}.get(case, {})
+                          "link": {"unsubscribe": "https://x.test/unsubscribe?u=1"}}.get(case, {})
     mid = box.mail(thread_id="t-x", **kw)
     if case == "newsletter":
         box.sql("INSERT INTO email_newsletters (account_id, email, status, organization_id) "
-                "VALUES (CAST(:a AS uuid), 'Ann@Client.example', 'APPROVED', CAST(:o AS uuid))")
+                "VALUES (CAST(:a AS uuid), 'Ann@Client.example', 'UNSUBSCRIBED', CAST(:o AS uuid))")
     if case == "cold":
         box.sql("INSERT INTO email_cold_senders (account_id, from_email, status, "
                 "organization_id) VALUES (CAST(:a AS uuid), :e, 'AI_LABELED_COLD', "
@@ -237,6 +237,27 @@ async def test_code_excludes_the_mail_before_the_question(world, monkeypatch, ca
     assert not [a for a in _asks(fake) if a & NOTIFY], case
     # The select leaves a history mail out, so the job does not stamp it.
     assert box.stored() == {mid: (None, None, False, case != "history")}
+
+
+@pytest.mark.parametrize("case", ["kept-sender", "preferences-link", "reply-to-the-owner"])
+async def test_a_link_alone_does_not_hide_a_mail_that_matters(world, monkeypatch, case) -> None:
+    """The ingestion also takes the link from the HTML of the mail, with the
+    quoted text. So a customer who answers our own campaign carries our link."""
+    box = _Box(world, world.org_b)
+    link = "https://x.test/settings/email" if case == "preferences-link" else (
+        "https://x.test/unsubscribe?u=1")
+    if case == "kept-sender":
+        box.sql("INSERT INTO email_newsletters (account_id, email, status, organization_id) "
+                "VALUES (CAST(:a AS uuid), :e, 'APPROVED', CAST(:o AS uuid))", e=SENDER)
+    if case == "reply-to-the-owner":
+        own = box.sql("SELECT email_address FROM email_accounts "
+                      "WHERE id = CAST(:a AS uuid)").scalar()
+        box.mail(folder="sent", thread_id="t-x", sender=own, ago=timedelta(hours=1))
+    mid = box.mail(thread_id="t-x", unsubscribe=link)
+    fake = _say(monkeypatch, f"{HOSTS},email.notify=on")
+    await box.run()
+    assert [a & NOTIFY for a in _asks(fake)].count(NOTIFY) == 1
+    assert box.stored() == {mid: NOW}
 
 
 async def test_one_thread_asks_about_its_newest_mail_only(world, monkeypatch) -> None:
