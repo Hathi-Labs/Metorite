@@ -42,7 +42,9 @@ TENANT_IMAGE="pgvector/pgvector:pg16"
 say() { printf '%s\n' "$*" >&2; }
 
 if [ "${1:-}" = "--down" ]; then
-    docker rm -f "$CC_CONTAINER" "$TENANT_CONTAINER" >/dev/null 2>&1 || true
+    # Task 7145: `docker rm -f` alone leaves the anonymous volume of the image
+    # behind. -v removes it with the container, and it keeps a named volume.
+    docker rm -f -v "$CC_CONTAINER" "$TENANT_CONTAINER" >/dev/null 2>&1 || true
     say "scratch databases removed"
     exit 0
 fi
@@ -68,16 +70,20 @@ start_one() {
         say "  reusing $name on :$port"
         return
     fi
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker rm -f -v "$name" >/dev/null 2>&1 || true
     # PGDATA on tmpfs: a commit costs ~0.05 ms and not ~2.5 ms on the WSL disk
     # (task 2304). The data is throwaway by design. A container restart loses
     # it, and the next run lays the ladder down again. Set
     # METORITE_SCRATCH_TMPFS=0 to keep the data on disk.
-    local tmpfs=()
+    # On disk, the data volume carries the name of the user (task 7145). Two
+    # users share one Docker daemon, and a volume does not show its owner.
+    local owner; owner="$(id -un 2>/dev/null)" || owner="$(id -u)"
+    local data=(--mount "type=volume,dst=/var/lib/postgresql/data,volume-label=metorite.user=$owner")
     if [ "${METORITE_SCRATCH_TMPFS:-1}" != "0" ]; then
-        tmpfs=(--tmpfs /var/lib/postgresql/data:size=1g)
+        data=(--tmpfs /var/lib/postgresql/data:size=1g)
     fi
-    docker run -d --name "$name" "${tmpfs[@]}" \
+    # Git Bash on Windows must not rewrite the path inside the container.
+    MSYS_NO_PATHCONV=1 docker run -d --name "$name" --label "metorite.user=$owner" "${data[@]}" \
         -e POSTGRES_USER="$user" -e POSTGRES_PASSWORD="$user" -e POSTGRES_DB="$db" \
         -p "127.0.0.1:${port}:5432" "$image" >/dev/null
     say "  started $name on :$port"
