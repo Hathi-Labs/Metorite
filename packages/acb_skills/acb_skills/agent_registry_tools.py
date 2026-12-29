@@ -147,6 +147,7 @@ import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.card_body import one_line
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged, prefix_limit, prefix_page
 from acb_common.secret_shapes import (
     REDACTION_BEARER,
@@ -387,7 +388,8 @@ async def _send(method: str, path: str, member: str, params: dict[str, Any] | No
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=timeout) as client:
-            resp = await client.request(method, path, headers=headers, params=params or None,
+            resp = await client.request(method, gateway_path(path), headers=headers,
+                                        params=params or None,
                                         json=body)
     except Exception as exc:
         _log.warning("agent_registry_tool.request_failed", error=type(exc).__name__)

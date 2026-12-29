@@ -1049,6 +1049,21 @@ def add_credit(
     )
 
 
+#: How far the open reserves of one company may go past its credits, all of its
+#: running answers together. An agent starts at most 10 helpers at once, and a
+#: chat reserves 25 to 75 credits. So 10 helpers run at any balance above zero.
+#:
+#: ⚠️ This bounds the RESERVES. The charge is the real price: a normal answer
+#: costs 1 to 5 credits, and a very long one can cost more than its reserve.
+LAST_CREDIT_OVERLAP = Decimal(800)
+
+#: The most that ONE call reserves when its full reserve does not fit in what is
+#: left. A call with a long document could reserve the whole overlap alone, and
+#: each colleague then got a refusal with credits left. Only the call that uses
+#: up what is left takes this. After it, a call needs its full reserve.
+LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
+
+
 class HoldRefused(Exception):
     """The balance could not cover this reservation."""
 
@@ -1065,6 +1080,8 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
+    to_last_credit: bool = False,
+    whole: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1088,6 +1105,20 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
+    *to_last_credit* (task 7139): a call may start while any credit is left, not
+    counting what the running answers reserve. The answers that run then may
+    reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
+    So a colleague's answer does not stop mine near the end, and a burst of
+    calls on the last credit still has a bound. The FIRST call that does not fit in
+    what is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is
+    more. When the reserves already cover what is left, a call starts only when its
+    full reserve fits in the overlap. So one large call can start near the end, and
+    ten of them cannot.
+
+    *whole*: never reserve a part, and use none of the overlap. A door that bills at
+    most its reserve sends it (the sandbox), because a part there would be free use.
+    One long step in the overlap would also stop each chat of the company.
+
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
@@ -1095,7 +1126,15 @@ def place_hold(
         return True
 
     balance = locked_balance(conn, org_id=org_id)
-    if balance - credits < -floor:
+    if to_last_credit:
+        room = balance + LAST_CREDIT_OVERLAP
+        if settled_balance(conn, org_id=org_id) <= 0:
+            raise HoldRefused(credits, balance)
+        if balance > 0 and not whole:
+            credits = min(credits, max(balance, LAST_CREDIT_CALL))
+        elif credits > (balance if whole else room):
+            raise HoldRefused(credits, balance)
+    elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
@@ -1117,6 +1156,18 @@ def place_hold(
         },
     )
     return True
+
+
+def settled_balance(conn: Connection, *, org_id: str) -> Decimal:
+    """The credits of one org with each open reserve given back (task 7139)."""
+    return Decimal(conn.execute(
+        text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "  AND reason NOT IN ('hold', 'release')"
+        ),
+        {"org": org_id},
+    ).scalar_one())
 
 
 def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
@@ -2988,7 +3039,113 @@ def usage_daily(
     ]
 
 
-def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
+class TopUp(NamedTuple):
+    """The last time that one organization got credits (task 7139)."""
+
+    at: datetime
+    #: The balance just after it, with no reserve counted.
+    balance: Decimal
+
+
+def last_top_up_by_org(
+    conn: Connection, *, org_id: str | None = None
+) -> dict[str, TopUp]:
+    """When credits were last added, and the balance then. For the 80% warning.
+
+    A clean start counts too, also when it takes credits away. A correction does
+    not: 10 credits back must not close a request for 5,000. With *org_id* it
+    reads that organization only. One that never got credits has no entry.
+    """
+    rows = conn.execute(
+        text(
+            "WITH own AS ("
+            "  SELECT organization_id, delta, reason, ref, created_at FROM credit_ledger "
+            "  WHERE reason NOT IN ('hold', 'release') "
+            "    AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid))"
+            "), last AS ("
+            "  SELECT organization_id, max(created_at) AS at FROM own "
+            "  WHERE (delta > 0 AND reason NOT IN ('usage', 'adjustment')) "
+            "     OR ref LIKE 'clean-start:%' "
+            "  GROUP BY organization_id"
+            ") "
+            "SELECT l.organization_id, l.at, SUM(o.delta) AS balance "
+            "FROM last l JOIN own o ON o.organization_id = l.organization_id "
+            " AND o.created_at <= l.at "
+            "GROUP BY l.organization_id, l.at"
+        ),
+        {"o": org_id},
+    )
+    return {str(r.organization_id): TopUp(r.at, Decimal(r.balance)) for r in rows}
+
+
+#: The two asks for credits, as `control_audit` names them (task 7139). Neither
+#: moves a credit. A top-up after it closes each one.
+CREDITS_REQUESTED = "credits.requested"
+CREDITS_ASKED = "credits.asked"
+
+
+class CreditAsk(NamedTuple):
+    """One open ask: who, when, and how many credits (0 from a member)."""
+
+    action: str
+    actor: str
+    at: datetime
+    credits: int
+
+
+def open_credit_asks(
+    conn: Connection, *, top_ups: dict[str, TopUp], org_id: str | None = None
+) -> dict[str, list[CreditAsk]]:
+    """The asks that no top-up answered, newest first, by organization.
+
+    An ask ends after 7 days. So a wrong number, or one that staff refused, does
+    not hold the button of the company for ever.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT organization_id, action, actor, created_at, "
+            "       COALESCE((detail->>'credits')::int, 0) AS credits "
+            "FROM control_audit WHERE action IN (:requested, :asked) "
+            "  AND organization_id IS NOT NULL "
+            "  AND created_at > now() - interval '7 days' "
+            "  AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid)) "
+            "ORDER BY created_at DESC"
+        ),
+        {"o": org_id, "requested": CREDITS_REQUESTED, "asked": CREDITS_ASKED},
+    )
+    found: dict[str, list[CreditAsk]] = {}
+    for r in rows:
+        org = str(r.organization_id)
+        if org in top_ups and r.created_at <= top_ups[org].at:
+            continue
+        found.setdefault(org, []).append(CreditAsk(r.action, r.actor, r.created_at, r.credits))
+    return found
+
+
+def open_holds_by_org(conn: Connection, *, org_id: str | None = None) -> dict[str, Decimal]:
+    """The credits that calls reserve now, by organization.
+
+    The balance includes them. The low warning must not: during a long answer it
+    would say "no credits" to a customer who has some.
+
+    It reads the last 3 hours only. The sweeper closes each older reserve.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT h.organization_id, -SUM(h.delta) AS held FROM credit_ledger h "
+            "WHERE h.reason = 'hold' AND h.created_at > now() - interval '3 hours' "
+            "  AND (CAST(:o AS uuid) IS NULL OR h.organization_id = CAST(:o AS uuid)) "
+            "  AND NOT EXISTS (SELECT 1 FROM credit_ledger r "
+            "      WHERE r.organization_id = h.organization_id "
+            "        AND r.ref = h.ref AND r.reason = 'release') "
+            "GROUP BY h.organization_id"
+        ),
+        {"o": org_id},
+    )
+    return {str(r.organization_id): Decimal(r.held) for r in rows}
+
+
+def credit_balance_by_org(conn: Connection, *, settled: bool = False) -> dict[str, Decimal]:
     """Credit balance for every organization, keyed by slug. **Operator-only.**
 
     ⚠️ **Summed from the ledger, never read from a column.** `credit_ledger` is
@@ -3006,6 +3163,8 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
     zero balance, a None runway and no silent flag, differently on each
     request. Found by the H-76 test that crowds the page past its cap. A page
     may be capped; the FACTS a page is judged from may not.
+
+    With ``settled``, each open reserve is given back (:func:`settled_balance`).
     """
     rows = conn.execute(
         text(
@@ -3014,9 +3173,11 @@ def credit_balance_by_org(conn: Connection) -> dict[str, Decimal]:
                    COALESCE(SUM(l.delta), 0)    AS balance
             FROM organization o
             LEFT JOIN credit_ledger l ON l.organization_id = o.id
+              AND NOT (:settled AND l.reason IN ('hold', 'release'))
             GROUP BY o.id, o.slug
             """
-        )
+        ),
+        {"settled": settled},
     )
     return {r.slug: Decimal(r.balance) for r in rows}
 
