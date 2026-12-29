@@ -45,6 +45,7 @@ import {
   type CompanyMapReport,
 } from "./companyMap";
 import { FIXTURE } from "./fixture";
+import { MAP_KEYS, mapKey } from "./api";
 import { parseStretch, salesMapHref, STRETCH_START, writeStretch } from "./stretchUrl";
 import { parseView, selectTab, serializeView } from "../../crm/lib/urlState";
 
@@ -395,6 +396,9 @@ describe("one section, two places (MAP-10, D283)", () => {
     expect(page).toContain('view.tab === "sales-map" && salesMapRead.on ? (');
     expect(page.match(/salesMap=\{salesMapRead\.on\}/g)).toHaveLength(2);
     expect(page).toContain('useSalesMapRead(ctx.mode !== "mirror")');
+    // A Refresh, and a write of the assistant, read the open map again.
+    expect(page).toContain('else if (view.tab === "sales-map") invalidate(MAP_KEYS);');
+    expect(mapKey("team", true).startsWith(MAP_KEYS)).toBe(true);
     expect(page).toContain('const salesMapGone = view.tab === "sales-map" && salesMapRead.settled && !salesMapRead.on;');
   });
 });

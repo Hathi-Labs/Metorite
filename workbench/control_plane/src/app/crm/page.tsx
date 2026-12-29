@@ -82,6 +82,7 @@ import FunnelScreen from "./components/FunnelScreen";
 import ExploreScreen from "./components/ExploreScreen";
 import ProductsScreen from "./components/ProductsScreen";
 import { SalesStretch } from "../company-map/components/CompanyMap";
+import { MAP_KEYS } from "../company-map/lib/api";
 import { STRETCH_START } from "../company-map/lib/stretchUrl";
 import { productsTabGone } from "./lib/prices";
 import LeadReports from "./components/LeadReports";
@@ -813,6 +814,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
+    // MAP-10: the open map reads again when its key drops (`useCachedResource`).
+    else if (view.tab === "sales-map") invalidate(MAP_KEYS);
     else if (listEntity) {
       void store.loadList(listEntity, loadView);
       // CRX 11d: the Map layout reads its points again, as the list does.
@@ -1879,6 +1882,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "sales-map" && salesMapRead.on ? (
             // MAP-10 (task 7112): the same read and the same drawing as the Company map.
             <SalesStretch view={view.stretch ?? STRETCH_START} onView={(stretch) => replaceView(viewHref({ ...view, stretch }))} />
+          ) : view.tab === "sales-map" ? (
+            // The gateway did not say yet if it gives the map. With a "no" the tab goes.
+            <SkeletonRows className="p-4" />
           ) : view.tab === "forms" ? (
             // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
             <FormsSection

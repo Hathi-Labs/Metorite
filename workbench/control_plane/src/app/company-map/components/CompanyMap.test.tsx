@@ -19,9 +19,11 @@ import CompanyMap, { PhoneList, RecordList, RecordsBody, SalesStretch } from "./
 import { STRETCH_START } from "../lib/stretchUrl";
 
 const reads = vi.hoisted(() => [] as (string | null)[]);
+/** The address of the page under test. */
+const address = vi.hoisted(() => ({ query: "" }));
 vi.mock("next/navigation", async (real) => ({
   ...(await real<typeof import("next/navigation")>()),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(address.query),
   useRouter: () => ({ push: () => {}, replace: () => {} }),
   usePathname: () => "/company-map",
 }));
@@ -108,6 +110,18 @@ describe("the phone", () => {
     expect(rows).not.toContain("data-leak-row");
     expect(rows).toContain("Ask Mira about this");
     expect(rows).toContain("Each quote shows the owner of its deal.");
+  });
+});
+
+describe("an old link with a stage", () => {
+  it("opens the map with no stage, so the next change does not leave for the CRM", () => {
+    const plain = renderToStaticMarkup(<CompanyMap />);
+    address.query = "stage=quotes";
+    try {
+      expect(renderToStaticMarkup(<CompanyMap />)).toBe(plain);
+    } finally {
+      address.query = "";
+    }
   });
 });
 

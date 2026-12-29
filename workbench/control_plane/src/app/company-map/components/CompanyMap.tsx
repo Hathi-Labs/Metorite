@@ -17,6 +17,7 @@
  * `../lib/companyMap.ts` holds the spec, the order of the panel and the words.
  */
 
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -72,6 +73,9 @@ export default function CompanyMap() {
   const router = useRouter();
   const path = usePathname();
   const { isMobile } = useViewMode();
+  const read = parseStretch(new URLSearchParams(params.toString()));
+  // A stage opens in the CRM, so a stage in an old link opens nothing here, and the next change stays on the map.
+  const shown = read.pick?.kind === "stage" ? { ...read, pick: null } : read;
 
   // The URL follows what is open (M13): the split, the scope and the pick.
   const go = (view: StretchView) => {
@@ -85,7 +89,7 @@ export default function CompanyMap() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-company-map="">
       <SalesStretch
-        view={parseStretch(new URLSearchParams(params.toString()))}
+        view={shown}
         onView={go}
         stagesLeave
         head={(report) => (
@@ -479,9 +483,9 @@ export function RecordList({ data, report, label, mine, system }: {
     <ul className="divide-y divide-border rounded-lg border border-border" aria-label={`The records of ${label}`}>
       {data.rows.map((r) => (
         <li key={`${r.kind}:${r.id}`} className="px-3 py-2">
-          <a href={recordHref(r)} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Link prefetch={false} href={recordHref(r)} className="block min-w-0 truncate text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {r.name || "Unnamed record"}
-          </a>
+          </Link>
           <p className="truncate text-xs text-muted-foreground">
             {[r.stage, r.amount !== null ? money(r.amount, r.currency ?? report.currency, system) : null, r.owner_email]
               .filter(Boolean).join(" · ")}
