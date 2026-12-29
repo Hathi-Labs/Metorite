@@ -634,7 +634,11 @@ _TRANSCRIBE_ALLOWED_NAMES = frozenset({"transcribe_on_console", "ConsoleRouterUn
 #: that is the ONE edge the Console's own transitive fence permits
 #: (``test_the_checkout_doors_reach_no_grant_writer_but_redeem``), and the
 #: code is the operator's pre-authorization, not this box's.
+#:
+#: ``ask_credits_on_console`` (task 7139) records that a person asks for credits.
+#: It grants nothing, charges nothing and allocates no seat.
 _BILLING_ALLOWED_NAMES = frozenset({
+    "ask_credits_on_console",
     "billing_read_on_console",
     "create_order_on_console",
     "read_order_on_console",
