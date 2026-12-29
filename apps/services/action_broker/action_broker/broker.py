@@ -392,10 +392,10 @@ def list_pending() -> list[dict[str, Any]]:
 
 
 #: The most rows :func:`read_pending` returns.
-READ_PENDING_MAX = 50
+READ_PENDING_MAX = 500
 
 
-def read_pending(limit: int = READ_PENDING_MAX) -> list[dict[str, Any]]:
+def read_pending(limit: int = 50) -> list[dict[str, Any]]:
     """The bound tenant's pending queue, the longest wait first, ``limit`` rows.
 
     The sibling of :func:`list_pending` for a reader that must tell "empty"
