@@ -11,8 +11,8 @@ of a close, the sweep, the list mark and the flag.
 
 Mutations, each red here (commit first, restore with git after):
 
-* in ``state.lock_item`` read the link with no ``FOR UPDATE`` and claim after
-  the read: ``test_two_taps_at_once_make_one_chat``;
+* in ``state.lock_item`` read the link of an old row with no ``FOR UPDATE``:
+  ``test_two_taps_at_once_make_one_chat``;
 * in ``item_chat._open_item`` drop ``feed.read_item`` and trust the row:
   ``test_a_lost_grant_opens_nothing``;
 * in ``_SWEEP_SQL`` drop ``chat_session_id IS NULL``:
