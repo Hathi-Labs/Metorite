@@ -38,6 +38,10 @@ each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
 **◐ OPC-ID-3 BUILT 2026-12-28 (task 6971).** Each record holds the kind of the
 actor and the target. A purge keeps the names of our staff.
 
+**Task 7057, BUILT 2026-12-28.** A named session now opens `GET /billing/catalog`,
+as §5 says. The door read `cc_sess_` as a customer key and answered 401. The
+fence is `TestTheCatalogsNamedSession` in `test_customer_console_payments.py`.
+
 **◐ CP-12a BUILT 2026-08-26** (`ws31-cp12a-staff-identity`) — the substrate
 half. Migration 009, `customer_console/operators.py`, five `store.py` reads and
 writes, and **28 tests against a real Postgres 16, 0 skipped**.
