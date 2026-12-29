@@ -35,6 +35,9 @@ Key                Value
                    a time with no offset and an unknown field are a 422.
                    ``setup_status`` reads ``skipped``. The card reads all
                    three.
+                   ``snoozed_until`` (SH-12a) maps a step id to the time that a
+                   snooze ends. Only the one-item change writes it, and a
+                   whole-key PUT of ``setup`` keeps it.
 ``calendar_offer_  The calendar offers that the member put off with "Later"
 later``            (CE-10h, task 5908): a list of ``provider:address``, 20 at
                    most, lower case. The provider is ``google`` or
@@ -70,6 +73,17 @@ one key into the column with ``jsonb_set``, and never replaces the column.
 So a save of ``mutes`` keeps ``corrections``, and a layout save through
 ``PUT /auth/me/shell`` keeps both, because that write changes
 ``shell_prefs`` only.
+
+**One item of ``setup`` at a time** (SH-12a, ``personalization.md`` §18.15 e).
+The same PUT takes ``{key: "setup", change: {field, item, value}}``. ``field``
+is ``hidden_at``, ``done_seen_at``, ``skipped`` or ``snoozed_until``. The last
+two take an ``item``, a step id. A null ``value`` clears the mark, the skip or
+the snooze. A snooze ends in the future, at most 366 days ahead. One statement
+merges the change on the locked row, so two writes at the same time lose
+nothing. A clear of a skip or a snooze also clears it under each other
+spelling of the address, because ``setup_status`` reads each spelling. A
+whole-key PUT of ``setup`` replaces its three fields and keeps
+``snoozed_until``, so a stale browser tab wipes no snooze.
 
 **A member with no settings row.** The PUT makes the row, and the new row
 carries the calendar seed (``_seed_from_work_schedule``), exactly as
@@ -355,6 +369,49 @@ class PrefPut(BaseModel):
         return self
 
 
+#: The fields of ``setup`` that one change may write. The first two are one mark
+#: each. The last two are a map with one entry for each step.
+SETUP_MARKS = ("hidden_at", "done_seen_at")
+SETUP_ITEM_FIELDS = ("skipped", "snoozed_until")
+
+
+class SetupChange(BaseModel):
+    """One change of one field of ``setup`` (SH-12a)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: Literal["hidden_at", "done_seen_at", "skipped", "snoozed_until"]
+    item: str | None = None
+    #: A time with an offset, or null to clear. It has no default, so a body
+    #: that forgets it never clears a mark.
+    value: Any
+
+    @model_validator(mode="after")
+    def _check(self) -> SetupChange:
+        # No input in a message: a lone surrogate in it cannot be encoded.
+        if self.field in SETUP_ITEM_FIELDS:
+            if self.item not in setup_step_ids():
+                raise ValueError("item is a step id")
+        elif self.item is not None:
+            raise ValueError("this field takes no item")
+        self.value = _setup_time(self.field, self.value)
+        if self.field == "snoozed_until" and self.value is not None:
+            now = datetime.now(UTC)
+            when = _prompt_time(self.value)
+            if not now < when <= now + PUSH_PROMPT_MAX_SNOOZE:
+                raise ValueError("snoozed_until is in the future, at most 366 days ahead")
+        return self
+
+
+class SetupChangePut(BaseModel):
+    """The other body of ``PUT /shell/feed/prefs``: one change of ``setup``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: Literal["setup"]
+    change: SetupChange
+
+
 def stored_prefs(raw: Any) -> dict[str, Any]:
     """A stored value, as the routes answer it. A key that is absent stays
     absent. Lenient on purpose: a kind that left the registry, or a value of
@@ -403,7 +460,18 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
             clean["skipped"] = {k: v for k, v in stored["skipped"].items() if k in ids}
         with contextlib.suppress(ValueError):
             out["setup"] = _setup(clean)
+            snoozed = _stored_snoozes(stored.get("snoozed_until"), ids)
+            if snoozed:
+                out["setup"]["snoozed_until"] = snoozed
     return out
+
+
+def _stored_snoozes(raw: Any, ids: frozenset[str]) -> dict[str, str]:
+    """The stored snoozes of known steps that read as a time. A past time
+    stays, because the reader of the snooze decides."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k in ids and _prompt_time(v) is not None}
 
 
 def _member(user: UserContext) -> str:
@@ -428,6 +496,61 @@ _MERGE_PREFS = (
     "jsonb_set(CASE WHEN jsonb_typeof(user_settings.my_day_prefs) = 'object' "
     "THEN user_settings.my_day_prefs ELSE CAST('{}' AS jsonb) END, "
     "ARRAY[CAST(:pkey AS text)], CAST(:pval AS jsonb), true)"
+)
+
+
+#: ``value`` when it is an object, and an empty object when it is not.
+def _object(value: str) -> str:
+    return (f"CASE WHEN jsonb_typeof({value}) = 'object' "
+            f"THEN {value} ELSE CAST('{{}}' AS jsonb) END")
+
+
+_STORED = "user_settings.my_day_prefs"
+_STORED_SETUP = _object(f"{_STORED}->'setup'")
+
+#: A whole-key PUT of ``setup`` replaces the fields that it sends, and keeps
+#: ``snoozed_until``, which an old browser tab never sends (SH-12a).
+_MERGE_SETUP_PREFS = (
+    f"jsonb_set({_object(_STORED)}, ARRAY[CAST(:pkey AS text)], "
+    f"({_STORED_SETUP}) || CAST(:pval AS jsonb), true)"
+)
+
+
+def _setup_change_sql(change: SetupChange) -> tuple[str, str]:
+    """The value of a new row, and the merge into an existing row, for one
+    change. The merge reads the locked row, so no write is lost.
+
+    ⚠️ Each level is built with ``||``: ``jsonb_set`` changes nothing when a
+    parent key of its path is absent. ⚠️ A clear of a mark is the JSON
+    ``null``, never a SQL NULL, which would empty the column."""
+    field = "CAST(:field AS text)"
+    value = "CAST(:val AS jsonb)"
+    if change.field in SETUP_MARKS:
+        new_field, merged_field = value, value
+    else:
+        old_map = _object(f"{_STORED}->'setup'->{field}")
+        item = "CAST(:item AS text)"
+        if change.value is None:
+            new_field = "CAST('{}' AS jsonb)"
+            merged_field = f"({old_map}) - {item}"
+        else:
+            new_field = f"jsonb_build_object({item}, {value})"
+            merged_field = f"({old_map}) || {new_field}"
+    new_row = f"jsonb_build_object('setup', jsonb_build_object({field}, {new_field}))"
+    merge = (f"({_object(_STORED)}) || jsonb_build_object('setup', "
+             f"({_STORED_SETUP}) || jsonb_build_object({field}, {merged_field}))")
+    return new_row, merge
+
+
+#: A skip or a snooze cleared under every OTHER spelling of the address, in the
+#: BOUND tenant. ``setup_status`` reads each spelling, so a mark left under one
+#: would keep the step skipped or snoozed.
+_CLEAR_OTHER_SPELLINGS_SQL = (
+    "UPDATE user_settings SET my_day_prefs = my_day_prefs "
+    "#- ARRAY['setup', CAST(:field AS text), CAST(:item AS text)], updated_at = now() "
+    "WHERE organization_id = {org} AND lower(user_id) = lower(:uid) "
+    "AND user_id <> :uid "
+    "AND my_day_prefs->'setup'->CAST(:field AS text)->CAST(:item AS text) IS NOT NULL"
 )
 
 
@@ -622,28 +745,53 @@ async def _read(db: Any, uid: str) -> Any:
 
 async def _write(db: Any, uid: str, key: str, value: Any) -> Any:
     """Merge one key, and return the stored column after the write."""
-    from gateway.routes.tasks.settings import _seed_from_work_schedule, upsert_settings_sql
-    from sqlalchemy import text
-
-    params: dict[str, Any] = {"uid": uid, "pkey": key, "pval": json.dumps(value)}
+    params: dict[str, Any] = {"pkey": key, "pval": json.dumps(value)}
     if key in _ALL_SPELLINGS_KEYS:
         from gateway.routes.tasks.settings import _BOUND_ORG as _org
+        from sqlalchemy import text
 
         await db.execute(
             text(_SET_OTHER_SPELLINGS_SQL.format(org=_org)),
             {"uid": uid, "okey": key, "pval": params["pval"]})
+    merge = _MERGE_SETUP_PREFS if key == "setup" else _MERGE_PREFS
+    return await _upsert(db, uid, _NEW_PREFS, merge, params)
+
+
+async def _write_setup_change(db: Any, uid: str, change: SetupChange) -> Any:
+    """Merge one change of ``setup``, and return the stored column after it."""
+    from gateway.routes.tasks.settings import _BOUND_ORG
+    from sqlalchemy import text
+
+    params: dict[str, Any] = {"field": change.field, "val": json.dumps(change.value)}
+    if change.field in SETUP_ITEM_FIELDS:
+        params["item"] = change.item
+        if change.value is None:
+            await db.execute(
+                text(_CLEAR_OTHER_SPELLINGS_SQL.format(org=_BOUND_ORG)),
+                {"uid": uid, "field": change.field, "item": change.item})
+    new_row, merge = _setup_change_sql(change)
+    return await _upsert(db, uid, new_row, merge, params)
+
+
+async def _upsert(db: Any, uid: str, new_row: str, merge: str,
+                  params: dict[str, Any]) -> Any:
+    """The one write of ``my_day_prefs``: ``new_row`` for a member with no
+    settings row, and ``merge`` on an existing row, in one statement."""
+    from gateway.routes.tasks.settings import _seed_from_work_schedule, upsert_settings_sql
+    from sqlalchemy import text
+
     seed: dict[str, Any] = {}
     if await _read(db, uid) is None:
         seed = await _seed_from_work_schedule(db, uid)
-    params.update(seed)
     cols = ["my_day_prefs", *seed]
 
     def _ph(k: str) -> str:
-        return _NEW_PREFS if k == "my_day_prefs" else f":{k}"
+        return new_row if k == "my_day_prefs" else f":{k}"
 
     sql = upsert_settings_sql(cols, _ph, update=["my_day_prefs"],
-                              merge={"my_day_prefs": _MERGE_PREFS})
-    row = (await db.execute(text(f"{sql} RETURNING my_day_prefs"), params)).first()
+                              merge={"my_day_prefs": merge})
+    row = (await db.execute(text(f"{sql} RETURNING my_day_prefs"),
+                            {"uid": uid, **params, **seed})).first()
     return row[0] if row is not None else None
 
 
@@ -682,12 +830,14 @@ async def put_feed_prefs(
     body: Any = Body(default=None),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Save one key. The other keys of the column do not change."""
+    """Save one key, or one change of ``setup``. The other keys of the column
+    do not change."""
     uid = _member(user)
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required")
+    one_change = isinstance(body, dict) and "change" in body
     try:
-        put = PrefPut.model_validate(body)
+        put = (SetupChangePut if one_change else PrefPut).model_validate(body)
     except ValidationError as exc:
         # No input in the detail: it would echo the member's own text back,
         # and a lone surrogate in it cannot be encoded, so the 422 became a 500.
@@ -698,7 +848,8 @@ async def put_feed_prefs(
         ) from exc
     try:
         async with _tenant_session() as db:
-            stored = await _write(db, uid, put.key, put.value)
+            stored = (await _write_setup_change(db, uid, put.change) if one_change
+                      else await _write(db, uid, put.key, put.value))
     except Exception as exc:
         logger.warning("shell.prefs.write_failed", extra={"error": type(exc).__name__})
         raise HTTPException(status_code=503, detail="unavailable") from exc
