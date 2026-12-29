@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { projectsApi } from "@/app/projects/lib/api";
 import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
 import { useToast } from "@/components/ui/Toast";
-import { addedNotice, onFinishedHome, reopenProjects } from "@/lib/finishedProject";
+import { addedNotice, onFinishedHome, reopenProjects, runStateChanged } from "@/lib/finishedProject";
 
 /**
  * The one message after a member adds a task to a finished project
@@ -19,6 +19,8 @@ export function FinishedProjectToast() {
     () =>
       onFinishedHome((home, count) => {
         const key = "finished-project-add";
+        // The task is on no list now, and a list can still hold its row.
+        void runStateChanged().catch(() => {});
         toast.show({
           key,
           title: addedNotice(home, count),

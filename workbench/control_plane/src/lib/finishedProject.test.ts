@@ -190,5 +190,7 @@ describe("the page and the layout wire it", () => {
 
   it("the add message is mounted once, for every app", async () => {
     expect((await read("app/layout.tsx")).match(/<FinishedProjectToast \/>/g)).toHaveLength(1);
+    // The row of the task leaves the open lists with the message.
+    expect(await read("components/FinishedProjectToast.tsx")).toContain("void runStateChanged()");
   });
 });
