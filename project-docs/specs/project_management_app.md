@@ -9507,7 +9507,7 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 | Field | What it holds | Who writes it |
 |---|---|---|
 | Outcome | One sentence: what is true when the epic is done | The lead, drafted by Mira |
-| Acceptance | 3 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
+| Acceptance | 0 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
 | Out of scope | What this epic does not do | The lead |
 | Risk tier | LOW, STANDARD or HIGH. It sets the review depth | The lead sets it. No code proposes a tier yet (SP-8a) |
 | Appetite | Credits and review hours that the epic may spend | The lead |
@@ -9517,7 +9517,11 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 **How SP-8a stores the contract (2026-11-08, Metorite task 2291).** These rules bind the build. The column "Who writes it" names a role. It is not a permission check.
 
 1. **A table of its own, not the custom-field store.** `pm_epic_contracts` (migration 402) holds one row for each epic, keyed by `task_id`. The custom-field store has no list type for the checks and no scope for epics only. Each project would also have to define the seven fields by hand. The table is tenant-scoped with FORCE ROW LEVEL SECURITY (R5). A guard refuses a row whose task is in another organization. Each column is nullable (R6).
-2. **3 to 7 checks on each save.** The code refuses a save with fewer than 3 or more than 7 checks, so the store keeps no draft. The chat card holds a draft until the member approves it. Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
+2. **0 to 7 checks on each save.** *Built by EM-1 (2026-12-29, task 7173, D285, not merged). SP-8a held 3 to 7.* An outcome with no check is a contract, and the code refuses an eighth check in words. Mira drafts 3 checks, and the member may keep fewer or none. The chat card holds a draft until the member approves it.
+
+   A save must name `acceptance`. An empty list means no checks, and it removes the saved ones. A save that leaves `acceptance` out, or sends null, answers 422 and changes nothing. So a short body never deletes the ticks and the evidence of other people. A first contract with every part empty stores no row.
+
+   Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
 3. **The lead sets the risk tier.** The tier is LOW, STANDARD or HIGH, and a CHECK in the database holds it. No code proposes a tier from the paths in SP-8a. A later slice can add the proposal.
 4. **Only an epic takes a contract.** A write on a task that is not an epic answers 422 with `core.NOT_EPIC_DETAIL`. That text says what happened. It also says the next step: make the task an epic first. A read of such a task gives `epic_contract: null`. `core.assert_task_is_epic` uses the predicate of the Epic-root rule (`core.is_epic_type`).
 5. **A change of type keeps the row.** When the type of a task stops being an epic, the row stays and every read ignores it. A change back to an epic shows the contract again. Nothing deletes a contract except the delete of its task.

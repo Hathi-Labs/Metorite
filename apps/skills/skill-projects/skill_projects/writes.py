@@ -2831,14 +2831,14 @@ async def unlink_tasks(task_id: str, link_id: str) -> str:
 #
 # One class B tool. The route replaces the whole contract. The card shows
 # only what changes: the parts that move, and one row for each check that is
-# added, removed or changed. The draft lives on the card: the store keeps no
-# contract with fewer than 3 checks.
+# added, removed or changed. The draft lives on the card. The tool drafts 3
+# checks, and the member may keep fewer or none (EM-1, D285).
 
 #: The rules of a contract. Copies of the gateway's ``epic_contract.py``,
 #: and ``test_epic_contract_r8.py`` pins each pair equal. The tool checks
 #: them BEFORE the card, so a card never asks for a save that the route
 #: refuses.
-EPIC_MIN_CHECKS = 3
+EPIC_MIN_CHECKS = 0
 EPIC_MAX_CHECKS = 7
 EPIC_RISK_TIERS: tuple[str, ...] = ("LOW", "STANDARD", "HIGH")
 EPIC_MAX_CHECK_CHARS = 300
@@ -2864,6 +2864,14 @@ _CHECK_BULLET = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 #: A done mark at the start of a check: "[x] " or "[ ] ". The word "check"
 #: before it is the line of task_detail, so a copied line reads right.
 _CHECK_DONE = re.compile(r"^(?:check\s+)?\[([xX ])\]\s*", re.IGNORECASE)
+#: The start of a JSON list with an item in it. A text that starts so and does
+#: not parse is refused: with no minimum count (EM-1), it would else become one
+#: check that holds raw JSON.
+_CHECK_JSON = re.compile(r"^\[\s*[\"{]")
+#: The words for "no checks": an empty text, and what ``task_detail`` prints.
+_NO_CHECKS: frozenset[str] = frozenset({"", "none", "(none)"})
+_CHECK_NEEDS_TEXT = (
+    "Each item of acceptance is a text, or an object with a text. Nothing was changed.")
 #: The parts of a contract that the card names, in the order of the card.
 _EPIC_PARTS: tuple[tuple[str, str], ...] = (
     ("outcome", "outcome"), ("out_of_scope", "out of scope"),
@@ -2886,8 +2894,11 @@ _EPIC_CHANGE = "Only the rows below change. The rest of the contract stays as it
 
 def _epic_items(acceptance: str) -> list[dict[str, Any]] | str:
     """The checks that the member gave: a JSON list, or one check on each
-    line. A line that starts with ``[x]`` is done. A refusal is a string."""
+    line. A line that starts with ``[x]`` is done. An empty text, ``[]`` and
+    "none" are no checks. A refusal is a string."""
     raw = str(acceptance or "").strip()
+    if raw.casefold() in _NO_CHECKS:
+        return []
     if raw.startswith("["):
         try:
             parsed = json.loads(raw)
@@ -2906,9 +2917,13 @@ def _epic_items(acceptance: str) -> list[dict[str, Any]] | str:
                         item["evidence"] = entry["evidence"].strip()
                     items.append(item)
                 else:
-                    return ("Each item of acceptance is a text, or an object with a "
-                            "text. Nothing was changed.")
-            return [i for i in items if i["text"]]
+                    return _CHECK_NEEDS_TEXT
+            kept = [i for i in items if i["text"]]
+            # Only "[]" is no checks. Blank items are a mistake, not a removal.
+            return kept if kept or not items else _CHECK_NEEDS_TEXT
+        if _CHECK_JSON.match(raw):
+            return ("acceptance is not a valid JSON list. Nothing was changed. "
+                    "Send one check on each line.")
     lines: list[dict[str, Any]] = []
     for line in raw.splitlines():
         text_ = _CHECK_BULLET.sub("", line, count=1).strip()
@@ -2931,9 +2946,9 @@ def _epic_checks(acceptance: str, stored: list[dict[str, Any]]) -> list[dict[str
         return items
     if not EPIC_MIN_CHECKS <= len(items) <= EPIC_MAX_CHECKS:
         return (
-            f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance "
-            f"checks, and this one has {len(items)}. Nothing was changed. Send "
-            f"{EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks, one on each line."
+            f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks, and "
+            f"this one has {len(items)}. Nothing was changed. Send {EPIC_MAX_CHECKS} "
+            "checks or fewer, one on each line."
         )
     saved = {str(c.get("text") or "").casefold(): c for c in stored if isinstance(c, dict)}
     out: list[dict[str, Any]] = []
@@ -3074,17 +3089,19 @@ async def set_epic_contract(
     workstream: str = "",
     spec_link: str = "",
 ) -> str:
-    """Set the contract of an epic: the outcome in one sentence, 3 to 7
+    """Set the contract of an epic: the outcome in one sentence, 0 to 7
     acceptance checks that a reviewer can tick, what is out of scope, the
     risk tier (LOW, STANDARD or HIGH, which the lead sets), the appetite in
     credits and in review hours, the workstream and a spec link (a Knowledge
     page or a repository file). acceptance holds one check on each line, and
-    a line that starts with [x] is done. The contract replaces the saved one,
+    a line that starts with [x] is done. An empty acceptance means no checks,
+    and it removes the saved ones. The contract replaces the saved one,
     and a part left empty is cleared. So read task_detail first and send each
     part to keep. A check with the text of a saved check keeps its id, its
     done mark and its evidence. Only a task of the Epic type takes a
-    contract. Draft the outcome and the checks for the member: the card shows
-    what changes, and nothing is saved before the member approves."""
+    contract. Draft the outcome and 3 checks for the member, who may keep
+    fewer or none: the card shows what changes, and nothing is saved before
+    the member approves."""
     tid, task = await _task(task_id)
     try:
         current = (await get(f"/projects/tasks/{tid}/epic-contract")) or {}
@@ -3129,6 +3146,9 @@ async def set_epic_contract(
     rows, old_rows = _epic_change_rows(before, contract)
     if before is not None and set(rows) <= {"checks unchanged"}:
         return f"The epic contract of {_ref(task)} already says that. Nothing was changed."
+    if before is None and not rows:
+        return ("This contract has no outcome and no other part. Nothing was changed. "
+                f"Send at least the outcome.\n  full_id: {tid}")
     lead = "impact: " + (_EPIC_FIRST if before is None else _EPIC_CHANGE)
     if not await _confirm(
         title="Save this epic contract?" if before is None else "Change this epic contract?",
