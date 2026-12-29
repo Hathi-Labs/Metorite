@@ -514,7 +514,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--elevation", "--glass-shadow", "--glass-float-shadow",
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
-    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--tick-line",
+    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
     "--page-card", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap",
   ];
   const OWN = [
@@ -685,6 +685,24 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     // Both modes share one shape.
     for (const t of Object.keys(block(CP.layer, LOOK.light))) expect(/radius/.test(t), t).toBe(false);
     for (const t of Object.keys(block(OC.layer, OC_LOOK.light))) expect(/^--r(-|$)/.test(t), t).toBe(false);
+  });
+
+  it("draws each edge of a page from one block of shared rules, and each rule reads a token (task 7095)", () => {
+    const css = read(join(CP_SRC, "app/globals.css"));
+    const from = css.indexOf("/* ── The edges of the page (task 7095)");
+    expect(from).toBeGreaterThan(-1);
+    const part = css.slice(from, css.indexOf("/* ── GL-6, controls slice: the toolbar size", from)).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const t of ["--side-panel", "--side-line", "--frame-line", "--page-rail", "--surface-edge", "--surface-lift", "--choice-line", "--choice-fill", "--control-line", "--forced-edge", "--page-card", "--page-card-shadow"]) {
+      expect(part, t).toContain(`var(${t})`);
+    }
+    // A colour here would skip the brand layer, and Metorite would change with it.
+    for (const [, prop, value] of part.matchAll(/^\s+(border[\w-]*|background[\w-]*|box-shadow):\s*([^;]+);/gm)) {
+      expect(value, prop).toMatch(/^var\(--[\w-]+\)$/);
+    }
+    // An element that names its own glass edge keeps it.
+    for (const rule of part.match(/^html[^{]*\.border\.border-border[^{]*\{/gm) ?? []) {
+      expect(rule).toContain('[class*="glass:border-"]');
+    }
   });
 
   it("sets the depth of §6: a tone and a soft shadow, and no line round a card (decision 25)", () => {
