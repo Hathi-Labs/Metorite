@@ -60,9 +60,10 @@ export function OutsideLink({ href, children }: { href: string; children?: React
       {host !== null && (
         // `inline-flex` is an atomic inline, so the link's underline stops
         // here, and the host reads as a label, not as more of the link text.
-        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground" title={href}>
+        // A host that is longer than the line breaks inside its label (task 7088).
+        <span className="ml-1 inline-flex max-w-full items-center gap-0.5 text-[10px] text-muted-foreground" title={href}>
           <Icon name="ExternalLink" size={10} />
-          {showHost ? host : null}
+          {showHost ? <span className="min-w-0 break-words">{host}</span> : null}
         </span>
       )}
     </a>

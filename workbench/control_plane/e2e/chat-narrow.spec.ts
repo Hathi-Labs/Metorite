@@ -18,6 +18,8 @@ import { useModeAndBrand } from "./accentPaint";
 const SHOTS = process.env.CHAT_NARROW_SHOTS;
 const ASK = "Which outreach tasks for the veneer supplier are late this week, and who owns each one?";
 const ADDRESS = `https://example.com/${"averylongaddress".repeat(8)}`;
+/** A link with a name shows its host as a small label. This host is longer than the line. */
+const LONG_HOST = `${"averylonghostname".repeat(3)}.example.org`;
 const ANSWER = [
   "Three tasks need you today:",
   "",
@@ -28,9 +30,11 @@ const ANSWER = [
   "| Task | Owner | Due date | Status | Priority | Project |",
   "|---|---|---|---|---|---|",
   "| [Send the second outreach message](/projects?task=4) | Asha | 30 Dec | In progress | High | Veneer supply |",
-  "| [Confirm the installation date](/projects?task=5) | Ravi | 31 Dec | Waiting | Normal | Reception |",
+  "| [Confirm the installation date with the subcontractor](/projects?task=5) | Ravi | 31 Dec | Waiting | Normal | Reception |",
   "",
   `The form is at ${ADDRESS}`,
+  "",
+  `The supplier has [a form](https://${LONG_HOST}/x) too.`,
 ].join("\n");
 
 async function install(page: Page) {
@@ -174,7 +178,7 @@ async function linkFaults(page: Page) {
       }
     }
     const right = root.getBoundingClientRect().right;
-    const past = [...root.querySelectorAll("a")].filter((a) => !a.closest("table") && a.getBoundingClientRect().right > right).length;
+    const past = [...root.querySelectorAll("a, a span")].filter((a) => !a.closest("table") && a.getBoundingClientRect().right > right).length;
     const address = root.querySelector("a[href^='https://example.com/']");
     const cells = root.querySelectorAll("table a").length;
     return { broken, past, cells, addressLines: address ? address.getClientRects().length : 0 };

@@ -13,7 +13,8 @@
  * and their values did not change.
  *
  * Task 7088 changed how a link wraps: `break-words` replaced
- * `break-all` in the class of each link. Nothing else in the golden changed.
+ * `break-all` in the class of each link, and the host label of an outside link
+ * can break too. Nothing else in the golden changed.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
