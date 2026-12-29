@@ -321,11 +321,10 @@ class TestTheOrgIsDerived:
 # ── Task 7052 — an invitation that nobody accepted changes nothing ───────────
 
 class TestAnUnacceptedInvitationIsNotASecondOrganization:
-    """Customer B adds the owner of customer A. The owner of A accepted
-    nothing, so each door must answer as it did before B's act."""
+    """Task 7052. An invitation that nobody accepted changes no answer of a door."""
 
     @pytest.fixture
-    def attacked(self, client, db, member_key):
+    def invited_elsewhere(self, client, db, member_key):
         """``(a, b)``: B invited A's owner through the real door."""
         a, b = _new_org(client), _new_org(client)
         r = _add(client, member_key, member_email=a["owner"], actor_email=b["owner"])
@@ -346,19 +345,19 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
         assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
 
     def test_an_invitation_changes_nothing_for_the_own_org(
-        self, client, db, member_key, attacked
+        self, client, db, member_key, invited_elsewhere
     ):
-        a, b = attacked
+        a, b = invited_elsewhere
         self._a_still_works(client, db, member_key, a, b)
         # The sign-in in A did not accept B's invitation for the person.
         assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
 
     @pytest.mark.parametrize("end", ["removed", "suspended"])
     def test_an_invitation_that_ended_unaccepted_changes_nothing_either(
-        self, client, db, member_key, attacked, end
+        self, client, db, member_key, invited_elsewhere, end
     ):
         """B takes the invitation back. The row stays, with no `joined_at`."""
-        a, b = attacked
+        a, b = invited_elsewhere
         if end == "removed":
             assert _remove(client, member_key, member_email=a["owner"],
                            actor_email=b["owner"]).status_code == 200
@@ -369,10 +368,10 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
 
     @pytest.mark.parametrize("state", ["active", "removed", "suspended"])
     def test_a_second_ACCEPTED_membership_is_still_409(
-        self, client, db, member_key, attacked, state
+        self, client, db, member_key, invited_elsewhere, state
     ):
         """The Console never picks between two organizations a person joined."""
-        a, b = attacked
+        a, b = invited_elsewhere
         with db.begin() as c:
             assert store.activate_invited_member(
                 c, org_id=b["id"],
@@ -410,21 +409,20 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
         assert _status(db, org_id=b["id"], email=who) == "removed"
 
     def test_a_joined_person_whom_a_removed_still_has_two_rows(
-        self, client, db, member_key, attacked
+        self, client, db, member_key, invited_elsewhere
     ):
-        """A known gap, pinned: the spec note of task 7052 names it. The rule
-        must not read a removal of a JOINED person as an ended invitation."""
-        a, b = attacked
+        """The rule must not read a removal of a JOINED person as an ended invitation."""
+        a, b = invited_elsewhere
         _set_status(db, org_id=a["id"], email=a["owner"], status="removed")
         r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
         assert {o["organization_id"] for o in r.json()["organizations"]} == {a["id"], b["id"]}
         assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
 
     def test_a_deleted_own_org_does_not_hide_the_invitation(
-        self, client, db, member_key, attacked
+        self, client, db, member_key, invited_elsewhere
     ):
         """A is gone, so B's invitation is the one place left to sign in."""
-        a, b = attacked
+        a, b = invited_elsewhere
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
                 "org_slug": a["slug"], "target": target, "reason": "test",

@@ -3119,8 +3119,7 @@ async def _session_org_headers(member: str | None) -> dict[str, str]:
     """The header that names the organization where *member* works on THIS box.
 
     🔴 **Read from our own directory, never from the request** (R11). The two
-    planes can disagree: a removal reaches the Console by a best-effort mirror.
-    Then the Console bills the old customer, and only this box knows it.
+    planes keep their own rows, so the Console compares.
 
     With no answer it sends no header, and the Console decides alone, as it did
     before. A directory that is down must not stop each AI call of the box.

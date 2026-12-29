@@ -845,8 +845,7 @@ class TestServingThroughTheArohBox:
 
 
 class TestAnUnacceptedInvitationOnBothBoxes:
-    """🔴 Task 7052. Customer B adds the owner of customer A. The owner accepted
-    nothing, so their AI calls and their seat door must not stop."""
+    """Task 7052. An invitation that nobody accepted changes nothing for the own org."""
 
     @pytest.fixture
     def pair(self, client, aroh_key):
@@ -896,10 +895,9 @@ class TestAnUnacceptedInvitationOnBothBoxes:
         assert _status(db, other, mine["owner"]) == "invited"
 
     @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
-    def test_a_box_that_names_the_other_org_gets_409_and_nobody_pays(
+    def test_a_box_that_names_the_other_org_gets_409(
             self, request, client, db, platform_credential, priced_card, pair, box_key):
-        """Task 7058. The box says that the person works in the other customer,
-        and the invitation of that customer is there. So our row is stale."""
+        """Task 7058. The person has a row in the organization that the box names."""
         key, (mine, other) = request.getfixturevalue(box_key), pair
         r = client.post("/registry/members", headers=OP, json={
             "org_slug": other["slug"], "member_email": mine["owner"]})

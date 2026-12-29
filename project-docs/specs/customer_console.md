@@ -3361,20 +3361,7 @@ rule, and `store.deployment_visible_orgs` and `store.app_visible_orgs` apply it.
 - Two organizations that the person joined still answer 409. So do two open
   invitations. The Console never picks one.
 
-**Three gaps stay open.** The first two are older than this rule.
-
-- Two open invitations. Customer B can still block a person whom customer A
-  invited and who did not sign in yet. On an Aroh box the first resolve accepts
-  the invitation, and only while `CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`
-  is on.
-- A person whom A removed after they joined. The `removed` row still counts on a
-  Metorite box, so the person cannot enter B without an operator.
-- 🔴 A stale `active` row. When the removal in A does not reach the Console, a
-  person who now works in B acts for A and bills A. Before this rule, the row of
-  B gave a 409 there, so this wrong bill is new. With `SIGNIN_LANDING_ENABLED` on,
-  the landing refuses a new sign-in in that state. An open session has no check.
-  Task 7058 is the repair: the box says where the person works, and the Console
-  compares.
+Task 7052 holds the reason of this rule and what comes after it.
 
 Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
@@ -3390,9 +3377,7 @@ Console compares.**
   with an organization key does not, because that key fixes the organization.
 - `auth.check_session_org` compares it with the answer of the Console. **The
   header never selects an organization.** It can only stop a call.
-- **The person has a row in the named organization: 409, always.** That is the
-  stale row of the note above. The invitation of B is there, and the box says that
-  the person works in B. The Console answered 409 there before task 7052 too.
+- **The person has a row in the named organization: 409, always.**
 - **The named organization is another one: a flag decides.**
   `CUSTOMER_CONSOLE_SESSION_ORG_REFUSES` is off by default, and then the Console
   only logs. The two planes can give one organization two slugs, and a refusal
@@ -3405,9 +3390,8 @@ Console compares.**
 - A box with no answer sends no header, and the Console decides alone. So an old
   box, an app box and a directory that is down keep their behaviour.
 
-**What a refusal does not repair.** The person stays blocked until an operator
-corrects the stale row. The sandbox record door has no check, because the admit
-fixed the organization already.
+After a refusal, an operator corrects the row. The sandbox record door has no
+check, because the admit fixed the organization already.
 
 **Before the flip:** read the log line for a week on the box. A line with
 `known=false` is an invitation that did not reach the Console, or a slug that
@@ -8200,8 +8184,7 @@ slice's honesty:
   entire seat surface** — a switch org A neither owns nor can see, with no UI
   anywhere explaining why. No data crosses; the damage is availability, and the
   actor is outside the affected tenant.
-  **Closed 2026-12-29 (task 7052) for a person who is `active` in A.** The dated
-  note in CP-2b holds the rule and the gaps that stay open.
+  **Dated 2026-12-29:** the note of task 7052 in CP-2b holds the rule.
 - **The tenant/registry org mismatch is the same root.** The org this read and
   these writes resolve is the REGISTRY's (placement ∩ membership), never the
   tenant org the caller is signed into. Where those differ, an actor reads and

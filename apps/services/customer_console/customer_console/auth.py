@@ -935,10 +935,7 @@ def check_session_org(
 ) -> None:
     """Compare OUR answer with the organization that the box signed the person in to.
 
-    🔴 **The two can differ, and then the wrong customer pays** (task 7058).
-    Customer A removes a person, and the removal does not reach the Console. The
-    Console still reads them as ``active`` in A. They now work in B, and their
-    calls bill A.
+    The two planes keep their own membership rows, so they can differ (task 7058).
 
     🔴 **``X-CC-Session-Org`` never selects** (R11). *org* is the answer of
     placement ∩ membership, made before this runs. The header can only stop a
@@ -946,11 +943,8 @@ def check_session_org(
 
     Two mismatches, and only one waits for the flag:
 
-    * The person HAS a row in the named organization. Both planes know it, so the
-      row of ours is stale. This is always **409**, the answer before task 7052
-      hid that row.
-    * The person has none. It can be a stale row too, or one organization with two
-      slugs. A refusal there could stop a whole customer, so the flag decides.
+    * The person HAS a row in the named organization. This is always **409**.
+    * The person has none. One organization can have two slugs, so the flag decides.
 
     A box that sends no header is an old box or an app box, and it passes.
     """

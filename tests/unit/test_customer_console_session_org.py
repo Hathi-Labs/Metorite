@@ -1,4 +1,4 @@
-"""Task 7058: a stale membership on the Console bills the old customer.
+"""Task 7058: the Console compares its organization with the one of the box.
 
 Spec: ``project-docs/specs/customer_console.md`` CP-2b, the notes of 2026-12-29.
 
@@ -86,11 +86,10 @@ def _org(client) -> dict:
 
 
 @pytest.fixture
-def stale(client, key):
+def two_planes(client, key):
     """``(a, b, person)``: *person* is active in A here, and works in B.
 
-    B invited them through the real door. A removed them on its own box, and no
-    word of that came to the Console.
+    The two planes hold different rows for this person.
     """
     a, b = _org(client), _org(client)
     person = a["owner"]
@@ -135,15 +134,15 @@ def _lines(caplog) -> list[dict]:
 
 
 @needs_db
-class TestTheStaleRow:
-    def test_with_no_word_of_the_box_the_old_customer_pays(self, client, key, stale):
-        """The defect. An old box sends no header, so nothing can see it."""
-        a, _, person = stale
+class TestThePersonHasARowThere:
+    def test_with_no_header_the_console_decides_alone(self, client, key, two_planes):
+        """An old box sends no header."""
+        a, _, person = two_planes
         assert _ai(key, person).organization_id == a["id"]
 
     @pytest.mark.parametrize("flag", ["", "1"])
-    def test_an_ai_call_is_refused(self, client, key, stale, monkeypatch, flag):
-        a, b, person = stale
+    def test_an_ai_call_is_refused(self, client, key, two_planes, monkeypatch, flag):
+        a, b, person = two_planes
         monkeypatch.setenv(SESSION_ORG_FLAG, flag)
         with pytest.raises(HTTPException) as refusal:
             _ai(key, person, b["slug"])
@@ -152,21 +151,21 @@ class TestTheStaleRow:
         for org in (a, b):
             assert org["slug"] not in refusal.value.detail and org["id"] not in refusal.value.detail
 
-    def test_an_admin_write_does_not_land_in_the_old_customer(self, client, db, key, stale):
-        a, b, person = stale
+    def test_an_admin_write_is_refused_too(self, client, db, key, two_planes):
+        a, b, person = two_planes
         who, r = _add(client, key, person, b["slug"])
         assert r.status_code == 409, r.text
         assert not _is_in(db, a, who) and not _is_in(db, b, who)
 
-    def test_a_sandbox_step_is_refused_too(self, client, key, stale):
-        _, b, person = stale
+    def test_a_sandbox_step_is_refused_too(self, client, key, two_planes):
+        _, b, person = two_planes
         r = client.post("/sandbox/steps/admit", json=STEP, headers={
             "Authorization": f"Bearer {key}", "X-CC-Member": person,
             "X-CC-Member-Proven": "1", "X-CC-Session-Org": b["slug"]})
         assert r.status_code == 409, r.text
 
-    def test_the_log_names_no_person_and_repeats_no_header(self, client, key, stale, caplog):
-        a, b, person = stale
+    def test_the_log_names_no_person_and_repeats_no_header(self, client, key, two_planes, caplog):
+        a, b, person = two_planes
         with caplog.at_level("WARNING"), pytest.raises(HTTPException):
             _ai(key, person, b["slug"])
         [line] = _lines(caplog)
@@ -177,7 +176,7 @@ class TestTheStaleRow:
 
 @needs_db
 class TestAnOrganizationWhereThePersonHasNoRow:
-    """The invitation of B did not come either, or one org has two slugs."""
+    """One organization can have two slugs."""
 
     def test_with_the_flag_off_it_only_logs(self, client, db, key, caplog):
         a, b = _org(client), _org(client)
@@ -188,9 +187,9 @@ class TestAnOrganizationWhereThePersonHasNoRow:
         assert [(x["door"], x["known"], x["refused"]) for x in _lines(caplog)] == [
             ("ai", "false", "false"), ("member", "false", "false")]
 
-    def test_a_row_on_another_box_is_not_told_to_this_box(self, db, key, stale, caplog):
+    def test_a_row_on_another_box_is_not_told_to_this_box(self, db, key, two_planes, caplog):
         """A 409 here would say to this box that the person is a member there."""
-        a, b, person = stale
+        a, b, person = two_planes
         with db.begin() as conn:
             other = ensure_deployment(conn, label=f"{BOX}-other")
             moved = conn.execute(text(
@@ -225,9 +224,9 @@ class TestTheHeaderNeverSelects:
 
     @pytest.mark.parametrize("flag", ["", "1"])
     def test_it_does_not_choose_between_two_organizations(
-        self, client, db, key, stale, monkeypatch, flag
+        self, client, db, key, two_planes, monkeypatch, flag
     ):
-        a, b, person = stale
+        a, b, person = two_planes
         monkeypatch.setenv(SESSION_ORG_FLAG, flag)
         with db.begin() as conn:
             conn.execute(text(

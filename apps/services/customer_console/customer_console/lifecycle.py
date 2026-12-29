@@ -201,10 +201,7 @@ def assert_transition(current: str, target: str) -> None:
 def drop_unaccepted(orgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*orgs* without each invitation that the person never accepted (task 7052).
 
-    Any customer can add any address. Before this rule, that act gave the
-    person a second organization on the box, and each door that needs exactly
-    one answered 409. So one customer could stop the admin writes, the AI calls
-    and the sign-in of a member of another customer.
+    An invitation is no membership until the person accepts it.
 
     Two rows go, and each one only beside a better row in an organization that
     can sign in:
