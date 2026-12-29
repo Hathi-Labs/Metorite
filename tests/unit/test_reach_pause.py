@@ -95,6 +95,22 @@ class TestTheWhatsAppPass:
         assert await loop.member_pass(ORG, ME) == "paused"
         assert world.sent.calls == []
 
+    async def test_the_alert_before_each_block_still_goes(self, world, monkeypatch):  # noqa: F811
+        """The member turned that alert on, and after the pause it says nothing."""
+        async def paused(org, member, now):
+            return True
+
+        monkeypatch.setattr(pause, "paused", paused)
+        await reach_loop.TestTheRuleAndTheSetting()._on(world, monkeypatch)
+        soon = card("calendar:1", "block_soon", facts={"minutes": 10}, title="Design review",
+                    at=reach_loop.NOW.isoformat())
+        world.cards = [soon, card("approvals:1", "approval", title="Refund")]
+        assert await loop.member_pass(ORG, ME) == "paused"
+        world.outbox.notify = True
+        assert await loop.member_pass(ORG, ME) == "paused,interrupt:sent"
+        (call,) = world.sent.calls
+        assert "Design review" in call["body"] and "Refund" not in call["body"]
+
 
 class TestThePauseRoutes:
     @pytest.fixture

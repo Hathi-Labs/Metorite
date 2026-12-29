@@ -416,15 +416,6 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         return "state_failed"
 
     did: list[str] = []
-    if await pause.paused(org, member, snap.now):
-        # NDG-6 (§19.4): no brief and no interrupt. Nothing is planned or logged,
-        # so the first pass after the pause sends them in one message. The
-        # member's requests go, because the member asked for them.
-        did.append("paused")
-        asks = await _request_cards(org, member, snap, did)
-        await _message_step(org, member, snap, reach, [], asks, did)
-        return ",".join(did)
-
     logged = await outbox.logged_pairs(org, member)
     # WhatsApp only: a reminder never interrupts there, whatever its class
     # (D114.7, RM-9 lifts it).
@@ -434,6 +425,16 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
                                            rules=brief_flags.exceptions(org),
                                            muted=await muted_rules(org, member),
                                            lowered=snap.lowered)
+
+    if await pause.paused(org, member, snap.now):
+        # NDG-6 (§19.4): no brief and no interrupt. Nothing is planned or logged,
+        # so the first pass after the pause sends them in one message. What the
+        # member asked for goes: a request, and the alert before each block.
+        did.append("paused")
+        asked = [c for c in candidates if (c.get("facts") or {}).get("notify_me") is True]
+        asks = await _request_cards(org, member, snap, did)
+        await _message_step(org, member, snap, reach, asked, asks, did)
+        return ",".join(did)
 
     brief, how = await _brief_step(org, member, snap, reach)
     if brief is not None:

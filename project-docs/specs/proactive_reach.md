@@ -1117,6 +1117,8 @@ shows it.
   "Your day is ready".
 - **The budget.** The batch takes the interrupt cap and quiet hours. A pause
   that ends in quiet hours sends no push, and My Day still holds the items.
+- **What the member asked for** still comes: a reminder, a "Tell me on WhatsApp"
+  request, a "Notify me" rule and the alert before each block.
 - **WhatsApp.** The pass logs nothing for a held card. The first pass after
   the pause sends the cards in one message. The brief that the member asks for
   by hand still goes. The 24-hour window of WhatsApp still binds. While it is
