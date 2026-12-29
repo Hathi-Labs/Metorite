@@ -16,7 +16,7 @@
  */
 import type { NextRequest } from "next/server";
 import { SESSION_SECRET } from "@/auth";
-import { activeSessionCookie, decodeSession } from "@/lib/accountSlots";
+import { activeSessionCookie, decodeSession, isChunkedSession } from "@/lib/accountSlots";
 import { GATEWAY_URL, gatewayFetch, headersActingAs } from "@/lib/gateway";
 import { landingIsOn, proofOfToken, type SignInProof } from "@/lib/signinClaims";
 
@@ -56,8 +56,15 @@ export interface JoinSession {
   proof: SignInProof | null;
 }
 
-/** The person who asks, from the active session cookie, or null when nobody is signed in. */
+/**
+ * The person who asks, from the active session cookie, or null when nobody is signed in.
+ *
+ * A session in chunks is a person with no proof, and never "nobody". A new sign-in
+ * makes a small token, so "sign in again" is the true answer. `ask` sends nothing
+ * for such a person, so the empty address reaches no gateway.
+ */
 export async function joinSession(req: NextRequest): Promise<JoinSession | null> {
+  if (isChunkedSession(req.cookies)) return { email: "", name: "", proof: null };
   const active = activeSessionCookie(req.cookies);
   const session = active && (await decodeSession(active.value, active.name, SESSION_SECRET, Date.now()));
   if (!session) return null;

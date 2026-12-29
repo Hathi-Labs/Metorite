@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import uuid
 from collections import Counter
 from typing import Any
@@ -1042,8 +1043,14 @@ def statements():
     event.remove(Engine, "before_cursor_execute", note)
 
 
+def _reads(sql: str) -> bool:
+    if sql.upper().startswith("WITH "):  # a CTE can write too
+        return not re.search(r"\b(INSERT|UPDATE|DELETE)\b", sql, re.I)
+    return sql.upper().startswith(("SELECT", "SET LOCAL", "SHOW"))
+
+
 def _only_reads(sent: list[str]) -> bool:
-    return bool(sent) and all(s.upper().startswith(("SELECT", "SET LOCAL", "SHOW")) for s in sent)
+    return bool(sent) and all(map(_reads, sent))
 
 
 @pytest.mark.parametrize("claims", [
@@ -1108,6 +1115,37 @@ async def test_a_company_that_the_console_locks_is_still_a_company(box) -> None:
         c.execute(text("UPDATE organization SET status = 'deleted' WHERE id = CAST(:o AS uuid)"),
                   {"o": other.console_org})
     assert await box.list(who) == NOBODY
+
+
+@pytest.mark.parametrize("bad", ["\u0430da@{d}", "a b@{d}", "a@b@{d}", "a" * 250 + "@{d}"])
+async def test_an_address_that_the_press_always_refuses_reads_no_name(box, statements, bad) -> None:
+    co = box.company()
+    who = bad.format(d=co.domain)
+    assert await box.press(who, co) == "ask-admin"
+    box.asked.clear()
+    statements.clear()
+    assert await box.list(who) == NOBODY
+    assert statements == [] and box.asked == []
+
+
+async def test_a_stranger_at_the_real_app_leaves_the_knock_and_nothing_else(box, statements) -> None:
+    """The route writes nothing. The sign-in dependency of the app runs first, and
+    it files the request of a stranger, as on each other route."""
+    from gateway.main import app
+
+    co = box.company()
+    who = co.person()
+    _set(box, GATEWAY_INTERNAL_TOKEN="sgn4d-internal-token")
+    statements.clear()
+    async with tenant_engine_scope(box.dsn), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gw") as http:
+        said = await http.post("/signin/companies", json={"landing": PROVED}, headers={
+            "Authorization": "Bearer sgn4d-internal-token", "X-User-Email": who})
+    assert (said.status_code, said.json()["answer"]) == (200, "choose"), said.text
+    writes = [s for s in statements if not _reads(s)]
+    assert len(writes) == 1 and writes[0].startswith("INSERT INTO access_request"), writes
+    assert box.requests(co.org) == [(who, "pending", "")]
+    assert (box.row(co, who), box.there(co, who), box.asked) == (None, None, [CHECK])
 
 
 async def test_no_open_company_asks_nobody(box) -> None:

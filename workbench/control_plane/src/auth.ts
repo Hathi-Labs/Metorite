@@ -515,6 +515,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (proof) token.proof = proof;
         else delete token.proof;
       }
+      // Task 7269: the Microsoft provider puts the photo itself in the token, as
+      // a `data:` URL. Such a token is over one cookie, so Auth.js cuts it into
+      // chunks, and then no account switcher and no join. Nothing reads the
+      // photo. On EACH call, so an older session gets small at its next refresh.
+      if (typeof token.picture === "string" && token.picture.startsWith("data:")) {
+        delete token.picture;
+      }
       return token;
     },
     async session({ session, token }) {

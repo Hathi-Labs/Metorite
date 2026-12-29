@@ -53,10 +53,14 @@ export interface ActiveCookie {
  * The browser's session cookie, or null.
  *
  * ⚠️ Null for a CHUNKED session too (`…session-token.0`). Auth.js splits a
- * token larger than one cookie, and a slot holds one cookie. Our tokens carry
- * an email, a name, a provider and the small proof of a sign-in (SGN-4d-1), so
- * they never chunk. If one ever does, the switcher declines rather than store
- * half a token. `signinClaims.test.ts` measures the token.
+ * token larger than one cookie, and a slot holds one cookie. So the switcher
+ * declines rather than store half a token.
+ *
+ * It does occur. The Microsoft provider puts the photo of the person in the
+ * token, and before task 7269 the token kept it. The `jwt` callback of `auth.ts`
+ * drops the photo now, and an older session gets small at its next refresh.
+ * `signinClaims.test.ts` measures the token. A caller that must tell a chunked
+ * session from no session asks `isChunkedSession`.
  */
 export function activeSessionCookie(cookies: CookieReader): ActiveCookie | null {
   for (const [name, secure] of [
@@ -67,6 +71,19 @@ export function activeSessionCookie(cookies: CookieReader): ActiveCookie | null 
     if (value) return { name, secure, value };
   }
   return null;
+}
+
+/**
+ * True when the browser holds its session in chunks, and so `activeSessionCookie`
+ * cannot read it. It reads the names in the same order. It does not join or check
+ * the chunks, so it proves nothing about who the person is.
+ */
+export function isChunkedSession(cookies: CookieReader): boolean {
+  for (const name of [SESSION_COOKIE_SECURE, SESSION_COOKIE_PLAIN]) {
+    if (cookies.get(name)?.value) return false;
+    if (cookies.get(`${name}.0`)?.value) return true;
+  }
+  return false;
 }
 
 /** What the menu shows for an account. */

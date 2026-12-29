@@ -119,6 +119,25 @@ describe("who may ask", () => {
     expect(net).not.toHaveBeenCalled();
   });
 
+  it.each(both)("%s tells a session in chunks to sign in again, and never 401", async (_n, key, call) => {
+    // A Microsoft session from before task 7269 holds a photo, so Auth.js cut it.
+    const raw = await token("ada@acme.example");
+    const slot = await token("other@two.example");
+    for (const name of [SESSION, "authjs.session-token"]) {
+      const jar = { [`${name}.0`]: raw.slice(0, 99), [`${name}.1`]: raw.slice(99), "__Host-mt-acct-0": slot };
+      const res = await call(jar);
+      expect([res.status, await res.json()]).toEqual([200, { [key]: "sign-in-again" }]);
+      vi.stubEnv("SIGNIN_LANDING_ENABLED", "");
+      expect(await (await call(jar)).json()).toEqual({ [key]: "off" });
+      vi.stubEnv("SIGNIN_LANDING_ENABLED", "true");
+    }
+    expect(net).not.toHaveBeenCalled();
+    // A chunk that stayed beside a whole cookie changes nothing.
+    answered({ answer: "none", join: "open" });
+    await call({ [SESSION]: raw, [`${SESSION}.0`]: "old", "authjs.session-token.0": "old" });
+    expect(sent().who).toBe("ada@acme.example");
+  });
+
   it.each(["cross-site", "same-site", "none", null])("the press refuses the origin %s", async (site) => {
     const res = await press({ [SESSION]: await token("ada@acme.example") }, undefined, site);
     expect(res.status).toBe(403);

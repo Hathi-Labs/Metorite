@@ -26,6 +26,15 @@ function sources(dir: string): string[] {
   });
 }
 
+/** Each file of `src` that can hold code, without the tests. */
+function everyFile(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) return everyFile(p);
+    return /\.[cm]?[jt]sx?$/.test(e.name) && !/\.test\.[cm]?[jt]sx?$/.test(e.name) ? [p] : [];
+  });
+}
+
 /** The code without its comments, so prose may name the route. */
 function code(path: string): string {
   return readFileSync(path, "utf-8")
@@ -140,11 +149,37 @@ describe("no route passes a browser body to /signin/ on the gateway", { timeout:
     expect(src.match(/\b(gatewayFetch|fetch|proxyToGateway)\(/g)).toEqual(["gatewayFetch(", "gatewayFetch("]);
   });
 
+  /**
+   * Does this code name the module in a way that can run it? Any string that ends
+   * with its name counts: an import, a re-export, `import()`, `require()` and a
+   * mock. Only `import type { … } from` is free, because it is gone after the build.
+   */
+  const runsJoin = (src: string) =>
+    /["'`][^"'`\n]*\bsigninJoin(\.[cm]?[jt]sx?)?["'`]/.test(
+      src.replace(/\bimport\s+type\s*\{[^}]*\}\s*from\s*["'][^"'\n]*["']/g, ""));
+
   it("only the two join routes run that file", () => {
-    const uses = files.filter((f) => /import (?!type\b)[^;]*from ["'][^"']*signinJoin["']/.test(code(f)));
+    const uses = everyFile(SRC).filter((f) => runsJoin(code(f)));
     expect(uses.map((f) => relative(SRC, f)).sort()).toEqual([
       join("app", "api", "join", "companies", "route.ts"), join("app", "api", "join", "route.ts"),
     ]);
+  });
+
+  it.each([
+    'import { joinCompany } from "@/lib/signinJoin";', "import * as j from './signinJoin'",
+    'import "@/lib/signinJoin";', 'import {\n  joinCompany,\n} from "@/lib/signinJoin";',
+    'import { type JoinWord, joinCompany } from "@/lib/signinJoin";',
+    'export { joinCompany } from "./signinJoin";', 'export * from "../lib/signinJoin.ts";',
+    'const j = await import("@/lib/signinJoin");', "import(`@/lib/signinJoin`)",
+    'require("./signinJoin.js")',
+    'import type { A } from "x"; import { joinCompany } from "@/lib/signinJoin";',
+  ])("sees the form %s", (src) => {
+    expect(runsJoin(src)).toBe(true);
+  });
+
+  it("lets a component take a type", () => {
+    expect(runsJoin('import type { JoinWord } from "@/lib/signinJoin";')).toBe(false);
+    expect(runsJoin('import type {\n  JoinWord,\n} from "@/lib/signinJoin";')).toBe(false);
   });
 
   it("no API route names /signin/, and none forwards a bare path of the browser", () => {
@@ -438,6 +473,40 @@ describe("the proof in the token", () => {
       (await encode({ token: { ...t, name: long(200) }, salt: "s", secret: "x".repeat(32) })).length;
     expect(await size(token)).toBeLessThan(2_000);
     expect((await size(token)) - (await size({ ...token, proof: undefined }))).toBeLessThan(200);
+  });
+
+  describe("the photo of Microsoft", () => {
+    // Auth.js reads the 48x48 photo of Graph and puts it in `token.picture`.
+    const photo = (bytes: number) => `data:image/jpeg, ${Buffer.alloc(bytes, 7).toString("base64")}`;
+    const CHUNK = 3_936;
+    const size = async (t: object) =>
+      (await encode({ token: t, salt: "s", secret: "x".repeat(32) })).length;
+    const old = (bytes: number) => ({
+      name: "A", email: "a@x.example", sub: "s", provider: "microsoft-entra-id", picture: photo(bytes),
+    });
+
+    it.each([2_048, 3_072])("leaves a photo of %i bytes out at a sign-in and at a refresh", async (bytes) => {
+      expect(await size(old(bytes))).toBeGreaterThan(CHUNK);
+      for (const landing of ["true", ""]) {
+        vi.stubEnv("SIGNIN_LANDING_ENABLED", landing);
+        const signIn = await jwt({
+          token: old(bytes), account: { provider: "microsoft-entra-id" }, trigger: "signIn",
+          profile: { email: "a@x.example", xms_edov: true }, user: { email: "a@x.example", image: photo(bytes) },
+        });
+        // An older session: only the token comes in.
+        const refresh = await jwt({ token: old(bytes) });
+        for (const t of [signIn, refresh]) {
+          expect(t).not.toHaveProperty("picture");
+          expect(await size(t)).toBeLessThan(1_000);
+        }
+      }
+    });
+
+    it("keeps a link, and does not throw on another value", async () => {
+      for (const picture of ["https://lh3.example/a.png", null, undefined, 1, {}]) {
+        expect((await jwt({ token: { email: "a@x.example", picture } })).picture).toBe(picture);
+      }
+    });
   });
 
   it("reads back from a token only in its own shape", () => {

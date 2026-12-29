@@ -59,8 +59,12 @@ it takes the same proof and asks the same landing, before the write and after it
 
 ``POST /signin/companies`` decides case 6 of §3.0 at each read. It takes the
 proof and the session address, and it names the companies that the person can
-join. 🔴 It is a READ: no seat, no promotion and no write on either plane. So it
-never asks the landing, and never asks ``resolve_for_signin``.
+join. 🔴 The ROUTE is a read: no seat, no promotion and no write on either plane.
+So it never asks the landing, and never asks ``resolve_for_signin``.
+
+⚠️ The sign-in dependency of the app runs before each route, and it is older. For
+a stranger it can still file one pending ``access_request`` row, the knock
+(``acb_auth.access``, ``colleague_onboarding.md`` §6).
 
 One file of the workbench calls both routes: ``src/lib/signinJoin.ts``.
 """
@@ -81,6 +85,7 @@ from acb_auth.console_resolve import (
     person_is_listed_on_console,
     resolve_for_signin,
 )
+from acb_auth.domain_join import joinable_address
 from acb_auth.landing import (
     LANDING_OFF,
     SignInClaims,
@@ -334,15 +339,18 @@ async def companies_to_join(
     ``answer`` is ``choose`` with one to five companies, ``none``, or
     ``sign-in-again`` when the sign-in holds no proof. The last two name nobody.
     A member row of any status gives ``none``, and so does a company on the
-    Console: such a person can never join (``Landing.may_join``).
+    Console: such a person can never join (``Landing.may_join``). An address that
+    the press always refuses gives ``none`` too, before any read.
 
     🔴 A fault is a 503. It is never an empty list, because the person would then
-    make a second company. It is a read, so it never asks the landing.
+    make a second company. The route only reads, so it never asks the landing.
     """
     email = _joiner(user)
     nothing: dict[str, Any] = {"answer": "none", "companies": []}
     if proof_refusal(_claims(req.landing)) is not None:
         return {"answer": signin_join.JoinWord.SIGN_IN_AGAIN.value, "companies": []}
+    if joinable_address(email) is None:
+        return nothing
     try:
         if await read_person_row(email) is not None:
             return nothing
