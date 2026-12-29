@@ -339,6 +339,7 @@ SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status
   FROM slim s
   JOIN machines m ON m.person = s.person AND m.host_key = s.host_key
   JOIN pm_agent_runs r ON r.id = s.id AND r.organization_id = CAST(:org AS uuid)
+                      AND r.task_id IS NOT NULL
   LEFT JOIN shared ON shared.host_key = m.host_key
  WHERE s.agent_at >= m.run_at - make_interval(secs => :live_s)
  ORDER BY m.person, m.host_key, s.agent_at DESC, r.id DESC
