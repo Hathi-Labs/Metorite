@@ -1357,9 +1357,11 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
 
     members, used = int(company.get("members") or 0), int(company.get("used") or 0)
     credits = company.get("credits")
-    # The exact value, credits x 10, with no cut. Only the why line rounds,
+    # The exact value, credits x the price, with no cut. Only the why line rounds,
     # as the tab does (``usage.usage_rupees_text``).
-    rupees = None if credits is None else str(Decimal(str(credits)) * usage.RUPEES_PER_CREDIT)
+    rate = usage.rate_of(company)
+    priced = credits is not None and rate is not None
+    rupees = str(Decimal(str(credits)) * rate) if priced else None
     noun = "member" if members == 1 else "members"
     title = f"{used} of {members} {noun} used the app last week"
     href = _usage_href(start, end)
@@ -1369,7 +1371,9 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
         entity={"type": "usage_week", "id": start.isoformat(), "label": title}, title=title,
         facts={"start": start.isoformat(), "end": end.isoformat(), "members": members,
                "used": used, "questions": int(company.get("questions") or 0),
-               "credits": None if credits is None else str(credits), "rupees": rupees},
+               "credits": None if credits is None else str(credits), "rupees": rupees,
+               **({"inr_per_credit": company["inr_per_credit"]}
+                  if "inr_per_credit" in company else {})},
         href=href, acts=(link("open-usage", "Open Usage", href),),
         at=_iso(monday), expires_at=_iso(monday + timedelta(days=1)),
     )
@@ -1857,8 +1861,9 @@ def _usage_week_line(facts: dict[str, Any]) -> str:
         credits = None
     if credits is None or not credits.is_finite():
         return f"{asked} \u00b7 {week}. No credit total from billing."
-    return (f"{usage.usage_credits_text(credits)} credits "
-            f"({usage.usage_rupees_text(credits)}) \u00b7 {asked} \u00b7 {week}.")
+    rate = usage.rate_of(facts)
+    value = "" if rate is None else f" ({usage.usage_rupees_text(credits, rate)})"
+    return f"{usage.usage_credits_text(credits)} credits{value} \u00b7 {asked} \u00b7 {week}."
 
 
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:

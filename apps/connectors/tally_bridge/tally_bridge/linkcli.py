@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from tally_bridge import __version__
 from tally_bridge.brand import product_name
-from tally_bridge.settings import Settings
+from tally_bridge.settings import Settings, is_other_link_host, link_host
 from tally_bridge.transport.link import protocol as p
 from tally_bridge.transport.link.api import LinkApi
 from tally_bridge.transport.link.pairing import pair
@@ -115,6 +115,10 @@ def do_pair(
         store.delete()
 
     def show(code: str) -> None:
+        if is_other_link_host(settings.link_url):
+            print(f"WARNING: this is not the usual address of {product_name()}.")
+            print("Use the code only if your administrator told you to use this address.")
+        print(f"This code is for {link_host(settings.link_url)}.")
         print(f"Give this code to an admin of your company. They type it in {product_name()}:")
         print(f"    {code}")
         print("The code ends in 10 minutes. This window waits for the approval.")

@@ -792,6 +792,14 @@ def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
     """The body of :func:`_delete_session`, on a bound session *s*."""
     from sqlalchemy import text
 
+    # FILES-5a: the row of a WhatsApp message outlives its chat, and it names the
+    # file. The delete of the chat row clears `chat_session_id`, so this is first.
+    s.execute(
+        text("UPDATE whatsapp_bot_messages SET media = NULL "
+             "WHERE chat_session_id = :id AND media IS NOT NULL "
+             "AND EXISTS (SELECT 1 FROM chat_session s WHERE " + _MAY_DELETE_SQL + ")"),
+        {"id": session_id, "uid": user_id},
+    )
     result = s.execute(
         text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
         {"id": session_id, "uid": user_id},
@@ -1863,6 +1871,33 @@ def _upsert_messages(
         if inserted:
             s.execute(text(_TOUCH_SESSION_SQL), {"sid": session_id})
     return declined
+
+
+def append_member_note(
+    session_id: str, message_id: str, note: str, *, member: str,
+    organization_id: str,
+) -> bool:
+    """Add *note* at the end of the turn that *member* wrote. False: no change.
+
+    For a SERVER caller only (FILES-5a, ``whatsapp_channel/files.py``): the web
+    page then shows the file of a WhatsApp message as chips. It updates the
+    member's own human row, and it never inserts one. A second call adds nothing.
+    """
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        return s.execute(
+            text("""
+                UPDATE chat_message
+                   SET content = CASE WHEN content = '' THEN CAST(:note AS text)
+                                      ELSE content || E'\\n\\n' || CAST(:note AS text) END
+                 WHERE session_id = :sid AND id = :mid AND role = 'user'
+                   AND author_kind = 'human' AND lower(author_email) = lower(:member)
+                   AND right(content, char_length(CAST(:note AS text))) <> CAST(:note AS text)
+            """),
+            {"sid": session_id, "mid": message_id, "note": note, "member": member},
+        ).rowcount > 0
 
 
 def _attribute(
