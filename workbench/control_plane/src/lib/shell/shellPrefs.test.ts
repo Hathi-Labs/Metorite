@@ -333,6 +333,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       studio_maps?: boolean;
       studio_maps_route?: boolean;
       studio_maps_place?: boolean;
+      new_chat_items?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
