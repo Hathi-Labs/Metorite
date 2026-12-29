@@ -72,6 +72,20 @@ export function revealWithin(
   if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior });
 }
 
+/**
+ * Scroll `scroller` so that the top of `target` is at its top, as a link to an
+ * anchor does. No other box moves. Nothing happens when either one is missing.
+ */
+export function scrollToStart(
+  scroller: ScrollBox | null | undefined,
+  target: { getBoundingClientRect(): Span } | null | undefined,
+  behavior: ScrollBehavior = "auto",
+): void {
+  if (!scroller || !target) return;
+  const top = scroller.scrollTop + (target.getBoundingClientRect().top - portOf(scroller).top);
+  if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior });
+}
+
 /** Scroll `scroller` to its end. No other box moves. */
 export function scrollToEnd(
   scroller: ScrollBox | null | undefined,

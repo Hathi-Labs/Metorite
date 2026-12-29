@@ -28,7 +28,7 @@ import {
   whoLine,
   type SurfaceRow,
 } from "./connectWorkModel";
-import { scrollerOf } from "./GuideSpotlight";
+import { prefersReducedMotion, scrollBehaviorFor, scrollerOf } from "./GuideSpotlight";
 import { useShellPrefs } from "./shellPrefs";
 
 const URL = "/api/shell/connect";
@@ -43,15 +43,19 @@ async function loadSurfaces(): Promise<SurfaceRow[] | null> {
 }
 
 /**
- * `asked` counts the links that opened the panel. Each one brings it into view, once.
- * `scrolled` is the last one that did, and the card keeps it when the panel moves.
+ * `asked` counts the links and presses that opened the panel. Each one brings it
+ * into view, once. `scrolled` is the last one that did, and the card keeps it
+ * when the panel moves. `takeFocus` is true for a press: the heading then takes
+ * the focus. A link takes none, because the member may be typing in the chat.
  */
 export default function ConnectWorkPanel({
   onClose,
   asked,
   scrolled,
+  takeFocus = false,
 }: {
   onClose: () => void;
+  takeFocus?: boolean;
   asked: number;
   scrolled: { current: number };
 }) {
@@ -61,14 +65,22 @@ export default function ConnectWorkPanel({
   const newest = useRef(0);
   const headingId = useId();
   const root = useRef<HTMLElement | null>(null);
-  // Once for the link, and once more when the rows have their full height.
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const focused = useRef(0);
+  // Once for the ask, and once more when the rows have their full height.
   const drawn = rows !== null || failed;
   useEffect(() => {
     if (asked <= scrolled.current) return;
     // One scroller, and never the frame of the app (`lib/scrollWithin.ts`).
-    if (root.current) revealWithin(scrollerOf(root.current), root.current);
+    if (takeFocus && focused.current !== asked) {
+      focused.current = asked;
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    if (root.current) {
+      revealWithin(scrollerOf(root.current), root.current, scrollBehaviorFor(prefersReducedMotion(window)));
+    }
     if (drawn) scrolled.current = asked;
-  }, [asked, drawn, scrolled]);
+  }, [asked, drawn, scrolled, takeFocus]);
 
   const read = useCallback(async () => {
     const mine = ++newest.current;
@@ -91,7 +103,12 @@ export default function ConnectWorkPanel({
   return (
     <section ref={root} aria-labelledby={headingId} data-testid="connect-work">
       <div className="flex min-w-0 items-center gap-2">
-        <h3 id={headingId} className="min-w-0 flex-1 text-sm font-semibold text-foreground">
+        <h3
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+          className="min-w-0 flex-1 text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           Connect your work
         </h3>
         <Button size="sm" variant="ghost" onClick={onClose}>

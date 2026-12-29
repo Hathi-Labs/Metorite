@@ -191,7 +191,7 @@ describe("Hide this list (§6)", () => {
     expect(HIDE_TOAST_HELP).toMatch(/^Get started in the account menu/);
     expect(UNDO_LABEL).toBe("Undo");
     const text = code(src("GetStartedCard.tsx"));
-    expect(text.match(/toast\.show\(/g)).toHaveLength(1);
+    expect(text.match(/title: HIDE_TOAST,/g)).toHaveLength(1);
     expect(text).toMatch(/description: getStartedRowDrawn\(\) \? HIDE_TOAST_HELP : undefined,\s*action: \{ label: UNDO_LABEL/);
   });
   it("Undo clears hidden_at and keeps the rest, so the card comes back", () => {

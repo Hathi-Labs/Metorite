@@ -190,12 +190,19 @@ function DoneRow({ step, open, onToggle }: { step: SetupStep; open: boolean; onT
   );
 }
 
-/** The state of the "Connect your work" panel. `asked` counts the links that opened it. */
+/**
+ * The state of the "Connect your work" panel. `asked` counts the links that opened
+ * it. `shown` counts each open, by a link or a press, and `pressed` says which.
+ */
 interface ConnectState {
   open: boolean;
   asked: number;
+  shown: number;
+  pressed: boolean;
 }
 const CONNECT_TOAST = "connect-work-failed";
+/** The one confirmation after a clean invite send (task 7135). */
+const INVITED_TOAST = "Added to your team.";
 /** The panel moves between the card and its own place, so what it scrolled to lives outside it. */
 type Scrolled = { current: number };
 
@@ -205,9 +212,16 @@ type Scrolled = { current: number };
  * comes from the chat, and it opens a list that saves nothing.
  */
 export default function GetStartedCard({ className = "" }: { className?: string }) {
-  const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0 });
-  const setConnectOpen = useCallback((open: boolean) => setConnect((was) => ({ ...was, open })), []);
-  const askConnect = useCallback(() => setConnect((was) => ({ open: true, asked: was.asked + 1 })), []);
+  const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0, shown: 0, pressed: false });
+  const setConnectOpen = useCallback(
+    (open: boolean) =>
+      setConnect((was) => (open ? { ...was, open, shown: was.shown + 1, pressed: true } : { ...was, open })),
+    [],
+  );
+  const askConnect = useCallback(
+    () => setConnect((was) => ({ open: true, asked: was.asked + 1, shown: was.shown + 1, pressed: false })),
+    [],
+  );
   const scrolled = useRef(0);
   return (
     <>
@@ -432,7 +446,12 @@ function Card({
   // opens once, in the place where it stays.
   const connectPanel =
     connect.open && prefRead && steps?.some((s) => s.id === CONNECT_STEP) ? (
-      <ConnectWorkPanel asked={connect.asked} scrolled={scrolled} onClose={() => toggleConnect(false)} />
+      <ConnectWorkPanel
+        asked={connect.shown}
+        takeFocus={connect.pressed}
+        scrolled={scrolled}
+        onClose={() => toggleConnect(false)}
+      />
     ) : null;
   const connectAlone = connectPanel ? (
     <div
@@ -501,6 +520,8 @@ function Card({
    * row may leave with the form still on screen.
    */
   const inviteSent = async ({ clean }: { clean: boolean }) => {
+    // A send with a refusal or a failed mail keeps its own result lines, so no toast.
+    if (clean) toast.show({ key: "get-started-invited", title: INVITED_TOAST });
     const next = await refreshSteps();
     // The member hid the list while the send ran. Focus is the capture box's now.
     if (prefRef.current?.hidden_at) return;

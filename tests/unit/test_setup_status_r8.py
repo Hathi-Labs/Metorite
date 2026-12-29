@@ -102,8 +102,27 @@ def _w_project(db, org, email):
             "VALUES ('First', :u, CAST(:o AS uuid), true)"), {"u": email, "o": org})
 
 
+def _chat(db, org: str, owner: str, *, author: str, role: str = "user",
+          typed: bool | None = True, participant: str | None = None) -> None:
+    """One chat of *owner* with one row. Only a count of it is ever read."""
+    sid = f"ob-{uuid.uuid4().hex}"
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO chat_session (id, user_id, organization_id) "
+            "VALUES (:s, :u, CAST(:o AS uuid))"), {"s": sid, "u": owner, "o": org})
+        if participant:
+            c.execute(text(
+                "INSERT INTO chat_session_participant (session_id, subject, role, organization_id) "
+                "VALUES (:s, :p, 'member', CAST(:o AS uuid))"),
+                {"s": sid, "p": participant, "o": org})
+        c.execute(text(
+            "INSERT INTO chat_message (id, session_id, role, author_email, member_typed, "
+            "organization_id, timestamp_ms) VALUES (:i, :s, :r, :a, :t, CAST(:o AS uuid), 1)"),
+            {"i": uuid.uuid4().hex, "s": sid, "r": role, "a": author, "t": typed, "o": org})
+
+
 def _w_chat(db, org, email):
-    _settings(db, org, email, shell_prefs={"chat_first_message_at": STAMP})
+    _chat(db, org, email, author=email)
 
 
 def _w_profile(db, org, email):
@@ -155,7 +174,7 @@ def test_the_writers_cover_every_registry_step() -> None:
     from gateway.setup_status import REGISTRY
 
     # `connect_surfaces` is dark by a flag. `test_connect_surfaces_r8.py` has it.
-    assert [s.id for s in REGISTRY if s.offered is None] == STEP_IDS
+    assert [s.id for s in REGISTRY if s.id != "connect_surfaces"] == STEP_IDS
     assert set(WRITERS) == set(STEP_IDS)
 
 
@@ -296,6 +315,74 @@ async def test_the_route_reads_the_session_and_filters_by_audience(db_ns) -> Non
     assert [s["id"] for s in as_admin] == STEP_IDS
     assert _by_id(as_member)["phone_push"]["status"] == "done"
     assert set(as_member[0]) == {"id", "app", "status", "done_at"}
+
+
+async def test_closing_the_chat_hint_does_not_finish_ask_assistant(db_ns) -> None:
+    """Task 7135: the hint's X writes this stamp, and the member asked nothing."""
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _settings(db, org, email, shell_prefs={"chat_first_message_at": STAMP})
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert got["ask_assistant"]["status"] == "open"
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({}, "done"),
+        ({"typed": None}, "done"),  # a client save, or a row from before the mark
+        ({"typed": False}, "open"),  # a tapped chip, a card act
+        ({"role": "assistant"}, "open"),  # the hello and the brief
+        ({"other_author": True}, "open"),  # another member wrote in my room
+    ],
+)
+async def test_only_a_question_of_the_member_finishes_ask_assistant(db_ns, row, status) -> None:
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    row = dict(row)
+    author = _addr() if row.pop("other_author", False) else email
+    _chat(db, org, email, author=author, **row)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert got["ask_assistant"]["status"] == status
+
+
+async def test_a_question_in_a_shared_chat_counts_for_the_one_who_asked(db_ns) -> None:
+    db = db_ns
+    org = _new_org(db)
+    owner, guest = _addr(), _addr()
+    _chat(db, org, owner, author=guest, participant=guest)
+    async with tenant_engine_scope(_app_dsn(db)):
+        asked = await _status(org, guest)
+        did_not = await _status(org, owner)
+    assert asked["ask_assistant"]["status"] == "done"
+    assert did_not["ask_assistant"]["status"] == "open"
+
+
+async def test_phone_push_leaves_the_list_where_web_push_is_off(db_ns, monkeypatch) -> None:
+    from gateway.push import flags
+
+    db = db_ns
+    org = _new_org(db)
+    email = _addr()
+    _w_push(db, org, email)
+    monkeypatch.setattr(flags, "enabled", lambda: False)
+    async with tenant_engine_scope(_app_dsn(db)):
+        got = await _status(org, email)
+    assert "phone_push" not in got
+
+
+@pytest.fixture(autouse=True)
+def _web_push_on(monkeypatch):
+    """Web push serves, so `phone_push` is in the list (task 7135)."""
+    from gateway.push import flags
+
+    monkeypatch.setattr(flags, "enabled", lambda: True)
+    monkeypatch.setattr(flags, "public_key", lambda: "k")
+    monkeypatch.setattr(flags, "subject", lambda: "mailto:a@ob1a.test")
 
 
 @pytest.fixture

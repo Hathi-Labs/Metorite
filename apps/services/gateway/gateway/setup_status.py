@@ -79,6 +79,41 @@ _MY_SETTINGS = (
 )
 
 
+#: "Done when" of ``ask_assistant`` (task 7135): a question that the member
+#: typed, in a chat that the member owns or joined. "A question" has the rule of
+#: the Usage tab (``routes/admin/usage.py`` ``QUESTIONS_SQL``): a ``user`` row of
+#: the member, and ``member_typed`` is not FALSE, so a tapped chip or a card act
+#: does not count. It reads a count and a time, never the text. The close of the
+#: chat hint writes ``chat_first_message_at``, so that stamp is NOT this fact.
+#: The chats of the member bound the read.
+_ASKED_SQL = (
+    "SELECT count(*) AS n, min(m.created_at) AS done_at FROM chat_message m "
+    f"WHERE m.organization_id = {_BOUND_ORG} "
+    "AND m.session_id IN ("
+    "SELECT s.id FROM chat_session s "
+    f"WHERE s.organization_id = {_BOUND_ORG} AND lower(s.user_id) = lower(:m) "
+    "UNION SELECT p.session_id FROM chat_session_participant p "
+    f"WHERE p.organization_id = {_BOUND_ORG} AND lower(p.subject) = lower(:m)) "
+    "AND m.role = 'user' AND m.member_typed IS NOT FALSE "
+    "AND lower(m.author_email) = lower(:m)"
+)
+
+
+def _phone_push_offered(org: str, member: str, feature: Callable[[str], bool]) -> bool:
+    """True where the control on My Profile draws (task 7135).
+
+    It holds each condition of ``GET /push/public-key``: the feature of the
+    router, the switch, the public key and the subject. It adds no flag."""
+    from gateway.push import flags
+
+    return (
+        feature("chat")
+        and flags.enabled()
+        and flags.public_key() is not None
+        and flags.subject() is not None
+    )
+
+
 def _connect_surfaces_offered(org: str, member: str, feature: Callable[[str], bool]) -> bool:
     from gateway.connect_surfaces import step_offered
 
@@ -110,9 +145,7 @@ REGISTRY: tuple[Step, ...] = (
     ),
     Step(
         "ask_assistant", "chat", None, "chat",
-        "SELECT count(*) AS n, min(stamp) AS done_at FROM ("
-        "SELECT NULLIF(shell_prefs->>'chat_first_message_at', '') AS stamp "
-        f"{_MY_SETTINGS}) s WHERE stamp IS NOT NULL",
+        _ASKED_SQL,
     ),
     Step(
         "org_profile", "settings", "admin:settings:manage", None,
@@ -126,6 +159,7 @@ REGISTRY: tuple[Step, ...] = (
         "SELECT count(*) AS n, min(created_at) AS done_at "
         f"FROM push_subscriptions WHERE organization_id = {_BOUND_ORG} "
         "AND lower(member_email) = lower(:m)",
+        offered=_phone_push_offered,
     ),
     Step(
         "know_me", "chat", None, "chat",
