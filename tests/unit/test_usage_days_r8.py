@@ -1201,6 +1201,39 @@ def test_each_window_says_how_many_of_its_days_have_no_report(eng, box, read):
     assert [f["unmeasured"] for f in got] == [1, 1, 21] and got[0]["people"] is None
 
 
+@pytest.mark.parametrize("leaves", ["forget", "staff"])
+def test_a_start_date_and_a_person_who_leaves_give_no_false_0(eng, box, read, leaves):
+    """A window that the start date cuts counts the named rows, and those go. The
+    totals keep the person, so no window says fewer people than its busiest day."""
+    one = box.org()
+    two = [one.member(), one.member()]
+    before = one.member()
+    box.report(one, range(20))
+    box.push(one, {who: [module()] for who in [*two, before]}, TODAY - timedelta(days=4))
+    box.push(one, {who: [module()] for who in two})
+    _start(eng, one, 3)
+    if leaves == "forget":
+        assert box.forget(one, *two).status_code == 200
+    else:
+        for who in two:
+            staff(eng, who)
+    # 2 and never 3: the busier day before the start date does not count.
+    assert [f["people"] for f in read(one)["active"]] == [2, 2, 2]
+
+
+def test_after_a_forget_30_days_are_never_under_7_days(eng, box, read):
+    """7 days are whole and 30 days are cut. Two people, each on a day of their own."""
+    one = box.org()
+    two = [one.member(), one.member()]
+    box.report(one, range(12))
+    for back, who in enumerate(two, start=1):
+        box.push(one, {who: [module()]}, TODAY - timedelta(days=back))
+    _start(eng, one, 10)
+    assert [f["people"] for f in read(one)["active"]] == [0, 2, 2]
+    assert box.forget(one, *two).status_code == 200
+    assert [f["people"] for f in read(one)["active"]] == [0, 2, 2]
+
+
 def test_a_start_date_of_tomorrow_gives_no_false_0(eng, box, read):
     """The operator can choose tomorrow. The box still reports, so ``tracking`` says
     ``on``. Nothing counts yet, so each figure is unknown. ``never`` would say that

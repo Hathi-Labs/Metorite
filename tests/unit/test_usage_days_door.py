@@ -43,9 +43,10 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "get_engine", no_database)
     box = auth.DeploymentCaller(
         deployment_id=str(uuid.uuid4()), key_prefix="cc_depl_x", capabilities=frozenset({"serve"}))
-    main.app.dependency_overrides[auth._serve_read_dependency] = lambda: box
-    yield TestClient(main.app)
-    del main.app.dependency_overrides[auth._serve_read_dependency]
+    # With monkeypatch, because two tests set the same key again. A plain delete
+    # here runs before their undo, and the undo then puts this box back for good.
+    monkeypatch.setitem(main.app.dependency_overrides, auth._serve_read_dependency, lambda: box)
+    return TestClient(main.app)
 
 
 def row(**more):

@@ -724,7 +724,9 @@
   .chip,
   .find { height: 44px; }
   /* A finger needs 44 px. */
-  .tabs nav a { height: 44px; }
+  /* The five tabs of a customer fit in 360 px. */
+  .tabs nav { gap: 0; margin: 0 -7px; }
+  .tabs nav a { height: 44px; padding: 0 7px; }
   .seg a,
   .seg summary { height: 44px; }
   .menu { left: auto; right: 0; top: 56px; }
