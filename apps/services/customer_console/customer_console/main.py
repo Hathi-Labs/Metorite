@@ -1964,6 +1964,19 @@ def _spend_gate_enabled() -> bool:
     return os.environ.get(_SPEND_GATE_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 7139. A customer reads the rupee value of credits from the price that staff
+#: saved (`credit_price`). Off, no price is sent, and the app keeps its own ₹10.
+_SHOW_PRICE_ENV = "CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE"
+
+
+def _shown_price(conn) -> dict[str, str | None]:
+    """The price of one credit for a customer page. ``None``: nobody saved one."""
+    if os.environ.get(_SHOW_PRICE_ENV, "").strip().lower() not in _TRUTHY:
+        return {}
+    row = conn.execute(_CREDIT_PRICE_AT, {"at": datetime.now(UTC)}).first()
+    return {"inrPerCredit": None if row is None else str(row.inr_per_credit)}
+
+
 #: Who a customer writes to for more credits, until they can pay by themselves.
 _CREDIT_CONTACT_ENV = "CUSTOMER_CONSOLE_CREDIT_CONTACT"
 
@@ -16172,7 +16185,7 @@ def _billing_summary(org_id: str) -> dict[str, Any]:
                 {"o": org_id},
             ).first()
         )
-        notice = _credit_notice_fields(conn, org_id, balance)
+        notice = _credit_notice_fields(conn, org_id, balance) | _shown_price(conn)
 
     return {
         **notice,
@@ -16242,6 +16255,8 @@ class MemberSpendRow(BaseModel):
 class MemberSpendView(BaseModel):
     rows: list[MemberSpendRow]
     windowDays: int
+    #: Left out while the setting is off (`_shown_price`).
+    inrPerCredit: str | None = None
 
 
 class AgentSpendRow(BaseModel):
@@ -16718,7 +16733,7 @@ def _activity_spend_view(
     )
 
 
-@app.get("/my/usage/members")
+@app.get("/my/usage/members", response_model_exclude_unset=True)
 def my_usage_by_member(caller: KeyCaller) -> MemberSpendView:
     """Per-member cost inside this organization. **D66 (b).**
 
@@ -16748,7 +16763,9 @@ def _member_spend_view(
             conn, org_id=org_id, days=days, start=lo, end=hi,
             every_member=lo is not None,
         )
+        price = _shown_price(conn)
     return MemberSpendView(
+        **price,
         rows=[
             MemberSpendRow(
                 member=r["member"],
@@ -16836,7 +16853,7 @@ def usage_apps_for_member(
     return _app_spend_view(org_id, _usage_member(req, actor))
 
 
-@app.post("/registry/usage/members")
+@app.post("/registry/usage/members", response_model_exclude_unset=True)
 def usage_members_for_member(
     req: UsageMembersRequest, caller: BillingReadCaller
 ) -> MemberSpendView:

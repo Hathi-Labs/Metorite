@@ -34,6 +34,7 @@ import {
   creditsToRupees,
   formatCredits,
   formatRupees,
+  shownRate,
   invoiceKindLabel,
   runway,
   sortInvoices,
@@ -65,6 +66,8 @@ interface BillingPayload {
   purchaseEnabled: boolean;
   /** Who sells credits until a customer can pay here. Absent on Metorite. */
   creditContact?: string | null;
+  /** The saved price of a credit. Absent on Metorite. */
+  inrPerCredit?: string | null;
 }
 
 const TONE_CLASS = {
@@ -223,6 +226,7 @@ function CreditPanel({ data }: { data: BillingPayload }) {
   const { credits } = data;
   const tone = balanceTone(credits);
   const left = runway(credits);
+  const rate = shownRate(data.inrPerCredit);
 
   return (
     <section className={`rounded-xl border p-4 sm:p-5 ${TONE_WRAP[tone]}`}>
@@ -231,9 +235,11 @@ function CreditPanel({ data }: { data: BillingPayload }) {
           <p className="text-xs text-muted-foreground">AI credit balance</p>
           <p className={`mt-1 text-2xl font-bold ${TONE_CLASS[tone]}`}>
             {formatCredits(credits.balanceCredits)}
-            <span className="ml-2 text-sm font-normal text-muted-foreground">
-              ≈ {formatRupees(creditsToRupees(credits.balanceCredits))}
-            </span>
+            {rate !== null ? (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                ≈ {formatRupees(creditsToRupees(credits.balanceCredits, rate))}
+              </span>
+            ) : null}
           </p>
 
           {/* SC-4c: the figure that actually prompts a purchase. A balance

@@ -11,7 +11,7 @@ pytest.importorskip("fastapi")
 from customer_console import store
 from customer_console.credits import credit_notice
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 from tests.unit._customer_console_ladder import (
     DEFAULT_DEPLOYMENT_LABEL,
@@ -104,3 +104,29 @@ def test_with_the_limit_on_both_sides_read_the_same_word(client, monkeypatch):
         store.release_hold(conn, org_id=org_id, request_id="h")
         store.record_usage(conn, org_id=org_id, request_id="c", billed_credits=Decimal(1000))
     assert words() == ("out", "out")
+
+
+@r8
+def test_the_customer_reads_the_price_that_staff_saved(client, monkeypatch):
+    """One source: `credit_price`. With the setting off, no key at all."""
+    _, key, _ = _customer(client, 10)
+
+    def seen():
+        return [client.get(p, headers=key).json() for p in ("/me/billing", "/my/usage/members")]
+
+    assert all("inrPerCredit" not in body for body in seen())
+    monkeypatch.setenv("CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE", "1")
+    with client.eng.begin() as conn:
+        old = conn.execute(text("DELETE FROM credit_price RETURNING *")).mappings().all()
+    try:
+        assert [body["inrPerCredit"] for body in seen()] == [None, None]
+        client.post("/catalog/credit-price", headers=OP, json={
+            "inr_per_credit": "1", "usd_to_inr": "90"}).raise_for_status()
+        assert [Decimal(body["inrPerCredit"]) for body in seen()] == [1, 1]
+    finally:
+        with client.eng.begin() as conn:
+            conn.execute(text("DELETE FROM credit_price"))
+            for row in old:
+                conn.execute(text(
+                    "INSERT INTO credit_price (inr_per_credit, usd_to_inr, effective_from) "
+                    "VALUES (:inr_per_credit, :usd_to_inr, :effective_from)"), dict(row))
