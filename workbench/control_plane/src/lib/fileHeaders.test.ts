@@ -1,0 +1,139 @@
+// The guard on file bytes that a proxy route sends (task 7262).
+//
+// Mutation: make `mayRun` return false, and the type tests and the route tests
+// fail. Take `fileHeaders(` out of one route, and the fence at the end fails.
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { NextRequest } from "next/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { FILE_SANDBOX, fileHeaders, mayRun } from "@/lib/fileHeaders";
+
+vi.mock("@/lib/gateway", () => ({
+  GATEWAY_URL: "http://gw.test",
+  requireIdentity: async () => ({ email: "a@example.com" }),
+  gatewayHeaders: async () => ({ "X-User-Email": "a@example.com" }),
+  gatewayFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+}));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const RUNS = [
+  "text/html", "TEXT/HTML; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/xml",
+  "application/xml", "application/atom+xml", "text/xsl", "multipart/x-mixed-replace; boundary=a",
+  "image/png, text/html", "image/png;a=b, text/html", "", "nonsense", null, undefined,
+];
+const RESTS = [
+  "application/pdf", "image/png", "image/jpeg; q=1", "text/plain; charset=utf-8", "text/csv",
+  "application/json", "application/zip", "application/octet-stream", "audio/ogg", "video/mp4",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
+
+describe("the guard", () => {
+  it.each(RUNS)("sandboxes %s", (type) => {
+    expect(mayRun(type)).toBe(true);
+    const h = fileHeaders(type ? { "Content-Type": type } : {});
+    expect(h.get("content-security-policy")).toBe(FILE_SANDBOX);
+    expect(h.get("x-content-type-options")).toBe("nosniff");
+  });
+  it.each(RESTS)("leaves %s to open as before", (type) => {
+    const h = fileHeaders({ "Content-Type": type });
+    expect(h.get("content-security-policy")).toBeNull();
+    expect(h.get("x-content-type-options")).toBe("nosniff");
+  });
+  it("keeps a policy with a sandbox, and adds ours beside one with none", () => {
+    const own = "default-src 'none'; sandbox";
+    const html = { "Content-Type": "text/html" };
+    expect(fileHeaders({ ...html, "Content-Security-Policy": own }).get("content-security-policy")).toBe(own);
+    expect(fileHeaders({ ...html, "Content-Security-Policy": "default-src 'none'" }).get("content-security-policy"))
+      .toBe(`default-src 'none', ${FILE_SANDBOX}`);
+  });
+  it("never gives the page our origin", () => {
+    expect(FILE_SANDBOX).not.toContain("allow-same-origin");
+  });
+});
+
+// ── The routes that pass a file on ─────────────────────────────────────────
+
+type Handler = (req: NextRequest, ctx: { params: Promise<never> }) => Promise<Response>;
+const ROUTES: [string, () => Promise<{ GET: unknown }>, string, Record<string, unknown>][] = [
+  ["a chat file", () => import("@/app/api/agent/workspace/[sessionId]/file/route"), "/api/x?path=a.html", { sessionId: "s1" }],
+  ["an agent file", () => import("@/app/api/agent/artifacts/file/route"), "/api/x?agent=a&path=a.html", {}],
+  ["a library file", () => import("@/app/api/artifacts/[id]/content/route"), "/api/x", { id: "a1" }],
+  ["a mail picture", () => import("@/app/api/email/[...path]/route"), "/api/x?url=u", { path: ["image-proxy"] }],
+  ["an app bundle", () => import("@/app/api/apps/[[...path]]/route"), "/api/x", { path: ["demo", "bundle"] }],
+  ["a task file", () => import("@/app/api/tasks/[...path]/route"), "/api/x", { path: ["attachments", "a1"] }],
+  ["a project file", () => import("@/app/api/projects/[...path]/route"), "/api/x", { path: ["attachments", "a1", "a"] }],
+  ["a recording", () => import("@/app/api/notes/[...path]/route"), "/api/x", { path: ["r1", "audio"] }],
+];
+
+async function ask(load: () => Promise<{ GET: unknown }>, url: string, params: Record<string, unknown>, type: string) {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("<script>1</script>", {
+    status: 200, headers: { "Content-Type": type, "Content-Disposition": 'inline; filename="a"' },
+  })));
+  const { GET } = await load();
+  return (GET as Handler)(new NextRequest(`http://app.test${url}`), { params: Promise.resolve(params as never) });
+}
+
+describe.each(ROUTES)("%s", (_name, load, url, params) => {
+  it("runs no script on our origin", async () => {
+    for (const type of ["text/html; charset=utf-8", "image/svg+xml"]) {
+      const res = await ask(load, url, params, type);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("<script>");
+      expect(res.headers.get("content-type")).toBe(type);
+      expect(res.headers.get("content-security-policy")).toBe(FILE_SANDBOX);
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+  });
+  it("still opens a PDF", async () => {
+    const res = await ask(load, url, params, "application/pdf");
+    expect(res.headers.get("content-security-policy")).toBeNull();
+    expect(res.headers.get("content-disposition")).toContain("inline");
+  });
+});
+
+// ── The fence: every route.ts ──────────────────────────────────────────────
+
+const APP = join(process.cwd(), "src/app");
+
+/** The arguments of each `new Response(` or `new NextResponse(` in *source*. */
+function answers(source: string): string[] {
+  const out: string[] = [];
+  for (const m of source.matchAll(/new (?:Next)?Response\(/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    const start = i;
+    for (; depth > 0 && i < source.length; i += 1) {
+      if ("([{".includes(source[i])) depth += 1;
+      else if (")]}".includes(source[i])) depth -= 1;
+    }
+    out.push(source.slice(start, i - 1).trim());
+  }
+  return out;
+}
+
+/** True when the answer has no body, a type that the route writes itself, or the guard. */
+function guarded(args: string): boolean {
+  return /^null\b/.test(args)
+    || /\bfileHeaders\(/.test(args)
+    || /\bsseHeaders\(\)/.test(args)
+    || /["']Content-Type["']:\s*["'](?:application\/(?:json|zip)|text\/(?:event-stream|plain)[^"']*)["']/i.test(args)
+    || /^["'`]/.test(args); // our own words, never a file
+}
+
+describe("each route.ts", () => {
+  const files = (readdirSync(APP, { recursive: true }) as string[])
+    .filter((f) => /(^|[\\/])route\.ts$/.test(f)).map((f) => join(APP, f));
+
+  it("passes a body on only through fileHeaders", () => {
+    expect(files.length).toBeGreaterThan(100);
+    const bad = files.flatMap((f) => answers(readFileSync(f, "utf8")).filter((a) => !guarded(a))
+      .map((a) => `${relative(APP, f)}: ${a.slice(0, 90)}`));
+    expect(bad).toEqual([]);
+  });
+  it("sees a route that forgets the guard", () => {
+    const [args] = answers("return new NextResponse(res.body, { status: 200, headers });");
+    expect(guarded(args)).toBe(false);
+  });
+});

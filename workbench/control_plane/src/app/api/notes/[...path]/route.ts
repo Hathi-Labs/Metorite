@@ -10,6 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -97,7 +98,7 @@ async function forward(
       }
       return new NextResponse(res.body, {
         status: res.status,
-        headers: passHeaders,
+        headers: fileHeaders(passHeaders),
       });
     }
     const resBody = await res.json().catch(() => ({}));
