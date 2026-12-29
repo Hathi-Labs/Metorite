@@ -179,7 +179,7 @@ describe("the mount", () => {
   it("draws for the owner only", () => {
     expect(previewControls("owner", []).owner).toBe(true);
     expect(previewControls("viewer", []).owner).toBe(false);
-    expect(read("AppFrame.tsx")).toMatch(/controls\.owner \? <InstallConsent pkg=\{pkg\} scope="org" \/> : null/);
+    expect(read("AppFrame.tsx")).toMatch(/controls\.owner && !SHARE_ON \? <InstallConsent pkg=\{pkg\} scope="org" \/> : null/);
     const page = read("page.tsx");
     const mounts = page.match(/<InstallConsent /g) ?? [];
     const gated = page.match(/controls\.owner \? <InstallConsent pkg=\{pkg\} scope="org" \/> : null/g) ?? [];

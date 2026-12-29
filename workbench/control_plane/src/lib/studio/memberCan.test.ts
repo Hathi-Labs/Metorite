@@ -116,6 +116,10 @@ describe("package.can", () => {
   });
   it("the words: the owner sentence with the flag off, and the role sentences with `can`", () => {
     expect([OFF, READER, WRITER].map((who) => readOnlyWords(who))).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
+    // SHARE-3a-2b: no role changes a record of an app that reads outside records, so no sentence asks for a role.
+    const core = { owner: false, can: parseCan({ job: { verbs: ["list"], closed: [], unread: [], no_new: [], changed: null } }, true) };
+    expect(readOnlyWords(core)).toBe(READ_ONLY_SENTENCE);
+    expect(readOnlyWords({ ...core, can: { ...core.can, line: { ...core.can!.job, changed: "write" } } })).toBe("You can read this app. Ask its owner to update the app.");
     expect([OWNER, OFF, READER, WRITER].map(writesAny)).toEqual([true, false, false, true]);
   });
 });
@@ -568,7 +572,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/railModel.ts", "if (owner) return true;", "a read: the rail"],
     ["lib/studio/railModel.ts", "objectReadable(ctx.objects.get(name), ctx.owner)", "a read: the rail"],
     ["lib/studio/realDoor.ts", 'pkg.access === "owner" ? "owner" : "viewer"', DOOR],
-    ["lib/studio/realDoor.ts", 'const can = access === "viewer" ? parseCan(pkg.can) : undefined;', DOOR],
+    ["lib/studio/realDoor.ts", 'const can = access === "viewer" ? parseCan(pkg.can, pkg.core === true) : undefined;', DOOR],
     ["lib/studio/realDoor.ts", 'if (detail.access === "owner" && detail.liveVersion', DOOR],
     ["lib/studio/realDoor.ts", 'if (access === "owner" && pkg.live === true', DOOR],
     ["lib/studio/realDoor.ts", 'const hash = access === "owner"', DOOR],
@@ -583,7 +587,7 @@ describe("no block reads the owner for a write", () => {
     ["app/studio/components/AppsGallery.tsx", "title={card.owner}", "the address in the gallery"],
     ["app/studio/package-preview/AppFrame.tsx", "{ owner: controls.owner, objects, objectOf,", "a read: the rail"],
     ["app/studio/package-preview/AppFrame.tsx", "const ownerBar = !parts.ownerBar ? null : controls.owner ? (", BAR],
-    ["app/studio/package-preview/AppFrame.tsx", "{lifetimeBar && controls.owner ? <InstallConsent", BAR],
+    ["app/studio/package-preview/AppFrame.tsx", "{lifetimeBar && controls.owner && !SHARE_ON ? <InstallConsent", BAR],
     ["app/studio/package-preview/AppFrame.tsx", "state={state} owner={controls.owner} update={update}", VIEWS],
     ["app/studio/package-preview/page.tsx", 'found.access === "owner" ? { ...found, draft: true }', DOOR],
     ["app/studio/package-preview/page.tsx", 'previewControls(detail.data?.access ?? "owner"', "the controls, before the package read ends"],
@@ -591,7 +595,7 @@ describe("no block reads the owner for a write", () => {
     ["app/studio/package-preview/page.tsx", "const ownerBar = controls.owner ? (", BAR],
     ["app/studio/package-preview/page.tsx", "above={controls.owner || RUN_AS_LINE", BAR],
     ["app/studio/package-preview/page.tsx", "{controls.owner ? <AppConnectCard", BAR, 3],
-    ["app/studio/package-preview/page.tsx", "INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent", BAR, 2],
+    ["app/studio/package-preview/page.tsx", "INSTALL_WORDS_ON || SHARE_ON ? null : controls.owner ? <InstallConsent", BAR, 2],
     ["app/studio/package-preview/page.tsx", '<EmptyState icon="PackageOpen" message={controls.owner', "the words of an app with no object"],
     ["app/studio/workflows/[id]/page.tsx", 'studioWriteOffered={studioRole === "owner"}', "a workflow node of the owner (SHARE-1e)"],
   ];

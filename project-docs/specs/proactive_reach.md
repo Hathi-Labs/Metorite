@@ -1057,8 +1057,12 @@ chat are two doors to it. One store holds the state: the My Day feed and
   that the member did not see.
 - When the member asks about a record that has an open item, the assistant
   answers first. Then it names the item in one line, once in each chat. It
-  reads the item through `my_waits` (AP-10b), never through the stored briefing
-  of a chat. That briefing can be 24 hours old.
+  reads the item through the view `waiting` of `home_read` (`my_waits`, AP-10b,
+  `waiting_on_me.md` §6.7). It never reads the stored briefing of a chat, because
+  that briefing can be 24 hours old.
+- **The limit of that read.** A `chat_ask` row has a fixed title and names no
+  record. So the assistant can match an open item to a record only for the kinds
+  `decision` and `person_ask`.
 - A chat question stops at 7 days, because its stored call goes at
   `expires_at` (`chat_run_continuity.md` §4.12). The item then shows "Ask
   again" for the 7 days that the row still lives. The act makes the assistant
