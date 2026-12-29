@@ -297,6 +297,8 @@ describe("a customer past zero", () => {
     ).map((f) => f.label);
     expect(labels[0]).toBe("below zero — still served");
     expect(labels).not.toContain("out of credit");
+    // Task 7139: with the credit limit on, nobody is served below zero.
+    expect(orgFlags(ROW({ balance: "-500", aiStopsAtZero: true }))[0].label).toBe("below zero, AI stopped");
   });
 
   it("does not fire on a healthy balance", () => {

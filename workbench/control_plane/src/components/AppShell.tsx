@@ -47,6 +47,7 @@ import { bindIdentity } from "@/lib/dataCache";
 import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
 import AccountStateBanner from "@/components/AccountStateBanner";
+import CreditNotice from "@/components/CreditNotice";
 import WelcomeDialog from "@/components/WelcomeDialog";
 import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
@@ -331,6 +332,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pageBody = (
     <>
       <AccountStateBanner />
+      <CreditNotice />
       <AccessGate>{children}</AccessGate>
     </>
   );

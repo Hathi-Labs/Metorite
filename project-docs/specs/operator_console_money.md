@@ -173,6 +173,44 @@ those.
 
 Fences: `test_customer_console_new_company_start.py` and `test_aroh_new_company_start_setting.py`.
 
+## 3c. The credit limit (task 7139)
+
+Ishaan, 2026-12-29: "AI stops after 5,000 credits." and "If someone goes out of
+credit, we should be able to give them more credits." This is for Aroh.
+
+- `CUSTOMER_CONSOLE_SPEND_GATE` turns the limit on. Off, nothing in this section shows.
+- **The last credit.** With `CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT` on, a call may
+  start while any credit is left. The last answer
+  pays its real price, so it can end a little below zero. No company has the grace
+  of 100 credits then, paid or trial. Ishaan decided this on 2026-12-29.
+- **Answers side by side at the end.** A reserve does not count as spent, on a page
+  or at the gate. While credits are left, the running answers of a company may
+  reserve up to 800 credits more than is left (`store.LAST_CREDIT_OVERLAP`), so 10
+  helpers of one agent run together at the usual reserve of 80 or less. After that
+  a call is refused.
+  The first call that does not fit in what is left reserves what is left, or 80
+  credits when that is more (`store.LAST_CREDIT_CALL`). So one large document can
+  start near the end, and it does not block a colleague. The next calls must fit
+  in the 800 with their full reserve, so ten large documents cannot start at once.
+  That one large answer can cost more than its reserve, and the company then ends
+  further below zero. A sandbox step always reserves its full price, because its
+  bill stops at its reserve. It uses none of the 800, so a long step never stops the
+  chats of a company. The other doors (speech, pictures, search)
+  reserve nothing, and they stop when the credits are used.
+- **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
+  below is `out`. A balance under 500 credits, or under 3 days of recent use, is
+  `low`. The customer's admin sees a line above each page, and staff see "No
+  credits" or "Low credits" in the customer list. A new company that got no free
+  credits shows "No credits" too.
+- **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the email address that a
+  customer writes to, until a customer can pay in the app.
+- **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
+  each customer whose usage rows, ledger, lots or reserves do not agree. An empty
+  list is good. `credit_check.py` owns the rules.
+
+Fences: `test_customer_console_credit_notice.py` (R8),
+`test_customer_console_credit_check.py` (R8), `creditNotice.test.ts` and `roster.test.ts`.
+
 ## 4. The slices
 
 Every slice is **AGENT-SAFE**. None flips a flag, moves money or writes a live
