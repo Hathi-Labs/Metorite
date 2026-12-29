@@ -146,13 +146,14 @@ async def test_a_console_that_drips_bytes_ends_at_the_limit(monkeypatch, console
     """httpx limits each read, and a byte arrives before each limit. So only a
     limit on the whole call ends it. The server is a real one."""
     async with drip(monkeypatch):
-        monkeypatch.setattr(console_resolve, "_USAGE_TIMEOUT_SECONDS", 0.5)
+        # Wide enough for a slow connect on a busy machine, which is another error.
+        monkeypatch.setattr(console_resolve, "_USAGE_TIMEOUT_SECONDS", 3)
         for call in (_push(ANA), console_resolve.forget_usage_on_console(
                 org_slug="acme", emails=[ANA])):
             start = time.monotonic()
             with pytest.raises(console_resolve.ConsoleUsageNoAnswer, match=r"^TimeoutError$"):
-                await asyncio.wait_for(call, 5)
-            assert 0.4 < time.monotonic() - start < 2
+                await asyncio.wait_for(call, 15)
+            assert 2.9 < time.monotonic() - start < 10
 
 
 async def test_a_box_with_no_console_makes_no_call(monkeypatch, console) -> None:
