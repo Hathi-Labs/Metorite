@@ -783,6 +783,10 @@ slugs. Before `USAGE_PUSH_ORGS` takes an org, it must have a `console_mirrored_a
 alias in `GATEWAY_OPERATOR_ORG_ALIASES`. With neither, a person compares the company on
 the box with the customer of that slug on the Console.
 
+- Never use `*` in this flag. It also takes each later company, which nobody compared.
+- After a purge or a new use of a slug, take the org out of the flag and compare again.
+  The stamp does not expire.
+
 | Flag | Where | What it opens |
 |---|---|---|
 | `OPERATOR_USAGE` | Console | The Usage reads and the push door. Off, they answer 404 `usage_off`, the tab is absent and the Console stores nothing. The forget door and the 13 months work also when it is off |
