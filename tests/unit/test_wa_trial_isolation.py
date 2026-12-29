@@ -173,7 +173,7 @@ def test_the_source_sends_two_things_and_nothing_else() -> None:
 
 
 def _callers(function: str) -> dict[str, int]:
-    call = rf"(?<!func ){function}\("
+    call = rf"(?<!func )(?<!\*sessionStore\) ){function}\("  # not its definition
     return {n: len(re.findall(call, t)) for n, t in RUNS.items() if re.search(call, t)}
 
 
