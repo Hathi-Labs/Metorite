@@ -36,7 +36,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
 from fastapi import FastAPI
-from gateway.reach import consent, loop, outbox, plan, requests
+from gateway.reach import consent, loop, outbox, requests
 from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 from sqlalchemy import text
@@ -137,7 +137,8 @@ def world(sent: list[tuple[str, str]], granted: Any,  # noqa: F811
                         ("reach_brief_template", ""), ("reach_needs_you_template", ""),
                         ("reach_daily_cap", 3)):
         monkeypatch.setattr(s, name, value)
-    w = SimpleNamespace(p=granted, sent=sent, cards=[], now=NOON, turns=[])
+    w = SimpleNamespace(p=granted, sent=sent, cards=[], now=NOON, turns=[],
+                        active=True)
 
     async def resolve(org: str, member: str) -> Any:
         return SimpleNamespace(email=member, organization_id=org)
@@ -151,6 +152,10 @@ def world(sent: list[tuple[str, str]], granted: Any,  # noqa: F811
     async def turn(_links: Any, _wa: str, _wamid: str, body: str, **_kw: Any) -> None:
         w.turns.append(body)
 
+    async def member_active(_org: str, _email: str) -> bool:
+        return w.active
+
+    monkeypatch.setattr(bot_run, "_member_active", member_active)
     monkeypatch.setattr(loop, "resolve", resolve)
     monkeypatch.setattr(loop, "snapshot", snapshot)
     monkeypatch.setattr(loop, "_stopping", asyncio.Event())
@@ -310,6 +315,35 @@ class TestTheRule:
         assert len(world.sent) == 1
         assert "Mine" in world.sent[0][1] and "Rule" not in world.sent[0][1]
 
+    async def test_a_stop_closes_the_requests_from_before_it(self, world: Any) -> None:
+        """The STOP itself opens the 24-hour window. A request that waited for
+        the window must not go out on it."""
+        p, phone = world.p, _phone()
+        _link(p, p.org_a, A, phone, yes="10 minutes")
+        async with _db(p):
+            await _begin(world, p.org_a, A)
+            await requests.tell_me(p.org_a, A, source="chat", title="Before",
+                                   requested_by=A, urgency="urgent")
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE reach_requests SET created_at = now() - interval '1 minute' "
+                           "WHERE member_email = :m"), {"m": A})
+        await _say(world, phone, "STOP")
+        world.sent.clear()
+        async with _db(p):
+            assert await channel.window_open(p.org_a, phone)
+            world.now = datetime.now(UTC)
+            assert await loop.member_pass(p.org_a, A) == "no_consent"
+            assert await requests.undelivered(p.org_a, A) == [] and world.sent == []
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE whatsapp_member_links SET stopped_at = now() - "
+                           "interval '1 minute' WHERE member_email = :m"), {"m": A})
+        async with _db(p):
+            await requests.tell_me(p.org_a, A, source="chat", title="After",
+                                   requested_by=A, urgency="urgent")
+            world.now = datetime.now(UTC)
+            assert "request:sent" in await loop.member_pass(p.org_a, A)
+        assert len(world.sent) == 1 and "After" in world.sent[0][1]
+
     async def test_send_my_brief_now_needs_no_yes(self, world: Any) -> None:
         p, phone = world.p, _phone()
         _link(p, p.org_a, A, phone)
@@ -346,7 +380,8 @@ class TestStopAndStart:
         async with _db(p):
             assert await consent.consented(p.org_a, A, phone) is True
         texts = [body.split(".")[0].split(",")[0] for _to, body in world.sent]
-        assert texts == ["Yes", "Stopped", "Yes"] and world.turns == []
+        off = "The messages are not on for this phone"
+        assert texts == ["Yes", "Stopped", off, "Yes"] and world.turns == []
 
     async def test_a_stop_of_the_same_second_wins(self, world: Any) -> None:
         p, phone = world.p, _phone()
@@ -372,7 +407,8 @@ class TestStopAndStart:
         p, phone = world.p, _phone()
         lid = _link(p, p.org_a, A, phone, linked="1 minute")
         await _say(world, phone, "START", datetime.now(UTC) - timedelta(minutes=5))
-        assert _times(p, lid) == (None, None) and world.sent == []
+        assert _times(p, lid) == (None, None)
+        assert [b[:23] for _to, b in world.sent] == ["The messages are not on"]
         async with _db(p):
             assert await consent.start_phone(p.org_a, phone, None) == consent.Changed(0, False)
         assert _times(p, lid) == (None, None)
@@ -389,6 +425,24 @@ class TestStopAndStart:
         await _say(world, phone, "STOP")
         assert _times(p, in_a)[1] is not None and _times(p, in_b)[1] is not None
         assert _times(p, stranger)[1] is None, "another phone does not change"
+
+    async def test_a_start_of_a_person_who_left_is_no_yes(self, world: Any) -> None:
+        p, phone = world.p, _phone()
+        lid = _link(p, p.org_a, A, phone)
+        world.active = False
+        await _say(world, phone, "START")
+        assert _times(p, lid) == (None, None) and world.sent == []
+        await _say(world, phone, "STOP")
+        assert _times(p, lid)[1] is not None, "a STOP is open to everybody"
+
+    async def test_the_reply_says_yes_only_for_the_phone_that_reach_uses(
+            self, world: Any) -> None:
+        p, old, new = world.p, _phone(), _phone()
+        _link(p, p.org_a, A, old, linked="2 hours")
+        _link(p, p.org_a, A, new, linked="1 hour")
+        for phone in (old, new):
+            await _say(world, phone, "START")
+        assert [(to, b[:3]) for to, b in world.sent] == [(old, "The"), (new, "Yes")]
 
     async def test_a_start_opens_the_window_and_calls_no_model(self, world: Any) -> None:
         p, phone = world.p, _phone()
@@ -465,12 +519,3 @@ class TestTheMergeSendsNothing:
         # Each linked member really had a pass, so the zero is the consent's.
         assert list(got.values()).count("no_consent") == (0 if orgs == "*" else 5), got
         assert world.sent == [] and _count(p, "reach_outbox", "state = 'sent'") == 0
-
-
-def test_the_loop_never_marks_its_own_message_as_an_own_act() -> None:
-    """R7: ``own_act=True`` stands at one place, the route of the brief."""
-    root = Path(loop.__file__).parent
-    hits = [f.name for f in root.glob("*.py")
-            for line in f.read_text(encoding="utf-8").splitlines() if "own_act=True" in line]
-    assert hits == ["routes.py"], hits
-    assert plan.is_self_request(_card(1)) is False

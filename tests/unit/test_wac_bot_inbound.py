@@ -792,6 +792,10 @@ STOP_TEXT = ("Stopped. Metorite does not start messages to you here now. You can
              "ask me questions. Send START to turn the messages on again.")
 
 
+START_OFF_TEXT = ("The messages are not on for this phone. Send START again, or open "
+                  "My Profile in Metorite.")
+
+
 class _Said:
     def __init__(self) -> None:
         self.stops: list[tuple[str, str]] = []
@@ -800,6 +804,8 @@ class _Said:
         self.turns: list[str] = []
         self.broken: set[str] = set()
         self.start_yes = True
+        self.active = True
+        self.phone = PHONE
 
 
 @pytest.fixture()
@@ -833,6 +839,17 @@ def said(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Said:
     async def turn(links: Any, wa_id: str, wamid: str, body: str, **kw: Any) -> None:
         s.turns.append(body)
 
+    async def active(org: str, email: str) -> bool:
+        from gateway.db import current_tenant
+
+        assert current_tenant() == org
+        return s.active
+
+    async def on_phone(org: str, member: str, wa_id: str) -> bool:
+        return s.start_yes and s.phone == wa_id
+
+    monkeypatch.setattr(bot_run, "_member_active", active)
+    monkeypatch.setattr(inbound.reach_requests, "may_nudge_phone", on_phone)
     monkeypatch.setattr(consent, "stop_phone", stop)
     monkeypatch.setattr(consent, "start_phone", start)
     monkeypatch.setattr(bot_run, "_insert", insert)
@@ -894,10 +911,22 @@ def test_one_broken_org_holds_no_other_org_back_and_meta_sends_again(world, said
     assert (ORG_A, PHONE) in said.stops and world.sent == [(PHONE, STOP_TEXT)]
 
 
-def test_a_start_that_changed_nothing_gets_no_yes_answer(world, said) -> None:
-    said.start_yes = False
+@pytest.mark.parametrize("why", ["no change", "another phone"])
+def test_a_start_that_turned_nothing_on_says_so(world, said, why) -> None:
+    if why == "no change":
+        said.start_yes = False
+    else:
+        said.phone = "919990000009"
     _post(_message("START"))
-    assert world.sent == []
+    assert world.sent == [(PHONE, START_OFF_TEXT)]
+
+
+def test_a_person_who_left_can_stop_and_cannot_start(world, said) -> None:
+    said.active = False
+    _post(_message("START"))
+    assert said.starts == [] and world.sent == []
+    _post(_message("STOP"))
+    assert len(said.stops) == 2 and world.sent == [(PHONE, STOP_TEXT)]
 
 
 def test_a_closed_org_takes_a_stop_and_no_start(world, said, monkeypatch) -> None:

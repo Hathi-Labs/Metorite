@@ -550,6 +550,7 @@ before the first part of its reply goes out, and nothing runs it again.
   | Too many failed codes | The same text as a wrong code |
   | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone |
   | Linked phone, the whole message START (WN-1, `proactive_reach.md` §20.3) | "Yes, saved. You agree that Metorite sends you messages here about work that needs you, a few a day at most. Send STOP at any time to end them." |
+  | Linked phone, a START that did not turn the messages on (WN-1) | "The messages are not on for this phone. Send START again, or open My Profile in Metorite." |
   | Linked phone, the whole message STOP (WN-1) | "Stopped. Metorite does not start messages to you here now. You can still ask me questions. Send START to turn the messages on again." |
   | Success | "Linked to <org name> as <member name>. Ask me about your tasks, projects or calendar." |
 

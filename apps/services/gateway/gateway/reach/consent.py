@@ -55,6 +55,13 @@ _CONSENTED_SQL = (
     "AND status = 'active' AND is_current"
 )
 
+_STOPPED_SQL = (
+    "SELECT stopped_at FROM whatsapp_member_links "
+    "WHERE organization_id = CAST(:org AS uuid) "
+    "AND lower(member_email) = lower(:m) AND wa_id = :wa "
+    "AND status = 'active' AND is_current"
+)
+
 _STOP_PHONE_SQL = (
     "UPDATE whatsapp_member_links SET stopped_at = GREATEST(stopped_at, "
     f"LEAST(CAST(:at AS timestamptz) + interval '{STOP_GRACE_S} seconds', now())) "
@@ -107,6 +114,15 @@ async def consented(org: str, member: str, wa_id: str) -> bool:
         row = (await db.execute(text(_CONSENTED_SQL),
                                 {"org": org, "m": member, "wa": wa_id})).first()
     return row is not None and row[0] is True
+
+
+async def stopped_at(org: str, member: str, wa_id: str) -> datetime | None:
+    """When *member* last said no on this linked phone, or None. The loop closes
+    each request from before that time. Raises when the read fails."""
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_STOPPED_SQL),
+                                {"org": org, "m": member, "wa": wa_id})).first()
+    return row[0] if row is not None else None
 
 
 async def _change(sql: str, org: str, params: dict[str, object], *, said: str,

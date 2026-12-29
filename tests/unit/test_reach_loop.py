@@ -176,7 +176,8 @@ def world(monkeypatch):
     monkeypatch.setattr(s, "reach_needs_you_template", "")
     monkeypatch.setattr(s, "reach_template_language", "en")
     w = SimpleNamespace(outbox=fake, sent=sent, cards=[], now=NOW, working=True,
-                        complete=True, wa_id="919800000001", open=True, asks=[], yes=True)
+                        complete=True, wa_id="919800000001", open=True, asks=[], yes=True,
+                        stopped=None)
 
     async def undelivered(org, member):
         # The real read: the member's requests that no log row closed (RE-5).
@@ -196,7 +197,11 @@ def world(monkeypatch):
             raise w.yes
         return w.yes
 
+    async def stopped_at(org, member, wa_id):
+        return w.stopped
+
     monkeypatch.setattr(consent, "consented", consented)
+    monkeypatch.setattr(consent, "stopped_at", stopped_at)
     monkeypatch.setattr(channel, "reach_state", reach_state)
     monkeypatch.setattr(channel, "display_name", display_name)
 
@@ -577,7 +582,25 @@ class TestNoYes:
         rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
         assert rows[mine.signal_id] == "sent" and rows[rule.signal_id] == "skipped"
 
-    @pytest.mark.parametrize("reason", ["no_consent", "read_failed"])
+    @pytest.mark.parametrize(("minutes", "sent"), [(-1, 1), (0, 0), (1, 0)])
+    async def test_a_request_from_before_the_stop_is_closed(self, world, minutes, sent):
+        await loop.member_pass(ORG, ME)
+        world.yes, world.stopped = False, NOW + timedelta(minutes=minutes)
+        mine = wish("r1", own=True)
+        world.asks = [mine]
+        await loop.member_pass(ORG, ME)
+        assert len(world.sent.calls) == sent
+        rows = {k[2]: v for k, v in world.outbox.log_rows.items()}
+        assert rows[mine.signal_id] == ("sent" if sent else "skipped")
+
+    async def test_a_read_that_failed_at_the_send_closes_nothing(self, world):
+        await loop.member_pass(ORG, ME)
+        world.cards = [approval("approvals:1", "Refund")]
+        world.sent.state, world.sent.reason = "failed", "read_failed"
+        assert await loop.member_pass(ORG, ME) == "interrupt:failed:read_failed"
+        assert set(world.outbox.log_rows.values()) == {"baseline"}
+
+    @pytest.mark.parametrize("reason", ["no_consent"])
     async def test_a_stop_after_the_plan_keeps_the_own_request_open(self, world, reason):
         await loop.member_pass(ORG, ME)
         mine, rule = wish("r1", own=True), wish("r2", own=False)

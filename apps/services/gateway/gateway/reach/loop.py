@@ -247,10 +247,14 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
             logs = [c for c in cards if not plan.is_request(c)]
-        elif got.reason in ("no_consent", "read_failed"):
+        elif got.reason == "no_consent":
             # A STOP came between the plan and the send. The member's own
-            # request stays open, and the next pass sends it alone (WN-1).
+            # request stays open, and the next pass decides on it alone (WN-1).
             logs = [c for c in cards if not plan.is_self_request(c)]
+        elif got.reason == "read_failed":
+            # A fault of the database says nothing about the member, so the
+            # next pass tries again (WN-1).
+            logs = []
         await outbox.log(org, member, map(plan.entry, logs), outcome, outbox_id)
     _log.info("reach.message", kind=kind, state=got.state, reason=got.reason,
               items=len(cards))
@@ -421,6 +425,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         reach = await channel.reach_state(org, member)
         # No link: the pass goes on, and the channel skips with no_link.
         yes = reach[0] is None or await consent.consented(org, member, reach[0])
+        stopped = None if yes else await consent.stopped_at(org, member, str(reach[0]))
     except Exception as exc:
         _log.warning("reach.state_failed", error_class=type(exc).__name__)
         return "state_failed"
@@ -437,7 +442,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
                                            lowered=snap.lowered)
 
     if not yes:
-        return await _no_consent_step(org, member, snap, reach, candidates)
+        return await _no_consent_step(org, member, snap, reach, candidates, stopped)
 
     brief, how = await _brief_step(org, member, snap, reach)
     if brief is not None:
@@ -463,17 +468,21 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
 
 async def _no_consent_step(org: str, member: str, snap: Snapshot,
                            reach: tuple[str | None, bool],
-                           candidates: list[dict[str, Any]]) -> str:
+                           candidates: list[dict[str, Any]],
+                           stopped: datetime | None) -> str:
     """The rest of a pass for a linked member with no yes to nudges (WN-1).
 
     No brief, no outbox row and no ledger slot, so a yes of this day can still
     get the brief of this day. The new interrupts and the requests of rules and
     workflows are logged ``skipped``. My Day still shows each card. The
-    member's own requests go on alone."""
+    member's own requests go on alone. One from before *stopped* does not: the
+    member asked for it, and then said stop."""
     did = ["no_consent"]
     asks = await _request_cards(org, member, snap, did)
-    own = [a for a in asks if plan.is_self_request(a)]
-    closed = candidates + [a for a in asks if not plan.is_self_request(a)]
+    own, closed = [], list(candidates)
+    for a in asks:
+        late = stopped is None or datetime.fromisoformat(a["at"]) > stopped
+        (own if plan.is_self_request(a) and late else closed).append(a)
     if closed:
         await outbox.log(org, member, map(plan.entry, closed), "skipped")
         _log.info("reach.no_consent", items=len(closed))

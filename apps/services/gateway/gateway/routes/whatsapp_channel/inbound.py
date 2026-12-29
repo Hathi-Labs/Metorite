@@ -63,6 +63,7 @@ from acb_common import get_logger
 from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 from gateway.reach import consent
+from gateway.reach import requests as reach_requests
 from gateway.routes.whatsapp_channel import bot_run, flags
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
 from sqlalchemy import text
@@ -107,6 +108,11 @@ REPLY_UNREAD = (
 REPLY_START = (
     branded("Yes, saved. You agree that Metorite sends you messages here about work that "
     "needs you, a few a day at most. Send STOP at any time to end them.")
+)
+#: WN-1: a START that did not turn the messages on for this phone.
+REPLY_START_OFF = (
+    branded("The messages are not on for this phone. Send START again, or open My Profile in "
+    "Metorite.")
 )
 #: WN-1: the member said no.
 REPLY_STOP = (
@@ -558,14 +564,25 @@ def _consent_word(mtype: str, msg: Any) -> str | None:
     return _CONSENT_WORDS.get(str(msg.body_text or "").strip().casefold())
 
 
+async def _active_in(org: str, email: str) -> bool:
+    """True when *email* is an active member of *org*, as for a normal text."""
+    token = bind_tenant(org)
+    try:
+        return await bot_run._member_active(org, email)
+    finally:
+        release_tenant(token)
+
+
 async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> Reply | None:
     """Set the yes or the no of a linked phone, and answer with what is true now.
 
     A STOP covers each active link of the phone, in every org, and it asks no
     allowlist: a member may always stop. One org that fails does not hold the
     others back. The raise then makes Meta send the message again, and a repeat
-    is safe (``consent``). A START covers the CURRENT link only, because that
-    link is the one that Reach sends to."""
+    is safe (``consent``). A START covers the CURRENT link of the phone
+    only, for a member who is active in that org. A member can hold two current
+    phones, and Reach sends to the newest one. So the reply says yes only when
+    this phone is that one."""
     wamid = str(msg.wa_message_id or "").strip() or None
     current = bot_run.current_link(links)
     if word == "stop":
@@ -585,8 +602,13 @@ async def _handle_consent(word: str, links: list[Any], wa_id: str, msg: Any) -> 
         if current is None or not flags.org_allowed(str(current["organization_id"])):
             _log.info("whatsapp_channel.start_closed", phone_hint=wa_id[-4:])
             return None
-        got = await consent.start_phone(str(current["organization_id"]), wa_id, msg.sent_at)
-        reply = Reply(wa_id, REPLY_START, "start", wamid) if got.yes else None
+        org, email = str(current["organization_id"]), str(current["member_email"])
+        if not await _active_in(org, email.strip().lower()):
+            _log.info("whatsapp_channel.start_inactive", phone_hint=wa_id[-4:])
+            return None
+        await consent.start_phone(org, wa_id, msg.sent_at)
+        on = await reach_requests.may_nudge_phone(org, email, wa_id)
+        reply = Reply(wa_id, REPLY_START if on else REPLY_START_OFF, "start", wamid)
     if current is not None and wamid and flags.org_allowed(str(current["organization_id"])):
         # The message opens Meta's 24-hour window, and Reach reads the window
         # from this table. No thread turn and no run: ``replied`` is its end.

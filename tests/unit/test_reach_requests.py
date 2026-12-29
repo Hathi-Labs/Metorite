@@ -436,7 +436,8 @@ def test_an_approved_execution_reads_the_sender_address(stored, address):
 
 class TestTheWorkflowStep:
     @pytest.mark.parametrize(("status", "reason"), [((False, False), "reach_off"),
-                                                    ((True, False), "no_link")])
+                                                    ((True, False), "no_link"),
+                                                    ((True, True), "no_consent")])
     async def test_a_member_reach_cannot_reach_gets_no_row_and_the_run_goes_on(
             self, monkeypatch, told, status, reason):
         # Fix round 1 review, P1: the step records nothing and never fails.
@@ -447,6 +448,7 @@ class TestTheWorkflowStep:
 
         monkeypatch.setattr(service, "_workflow_owner", owner)
         told.status[0] = status
+        told.yes[0] = False
         run = service.build_node_services("owner@org.test", "wf-1", ORG).run_tool
         got = await run("notify.whatsapp", {"title": "x"}, "owner@org.test")
         assert got == {"recorded": False, "reason": reason}

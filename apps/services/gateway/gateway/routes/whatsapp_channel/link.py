@@ -325,8 +325,9 @@ async def set_whatsapp_nudges(
     """Say yes or no to the messages that Metorite starts (WN-1,
     ``proactive_reach.md`` §20.3), for the caller's own link in the bound org.
 
-    A yes needs a current link. A no always works, and it covers each active
-    link of the caller in this org."""
+    A yes needs a current link. A no needs none, and it covers each active link
+    of the caller in this org. Both answer 404 while the channel is closed here,
+    and Reach sends nothing then."""
     email = _member(user)
     org = _open_org()
     changed = await consent.member_says(org, email, req.nudges)
