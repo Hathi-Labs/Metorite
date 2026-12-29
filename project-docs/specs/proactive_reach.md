@@ -1066,7 +1066,10 @@ chat are two doors to it. One store holds the state: the My Day feed and
   `feed_rank` do not change.
 - **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
   offer draws, the list does not draw. While the list draws, the "Try asking"
-  pills do not draw, because they repeat its items.
+  pills do not draw, because they repeat its items. The pills also wait until
+  the reads of the offer and of the feed end.
+- **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
+  reads the feed again when the dock opens, and when the window gets the focus.
 - **No cut (2026-12-29).** With the flag on, the empty state never cuts its
   top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in

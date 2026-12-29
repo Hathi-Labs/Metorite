@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { readFeedAnswer } from "./feed";
 import NewChatItemsList from "./NewChatItemsList";
-import { listedAsRoom, newChatItems, newChatItemsWanted, newChatRowAct } from "./newChatItems";
+import { listedAsRoom, newChatItems, newChatItemsPending, newChatItemsWanted, newChatRowAct } from "./newChatItems";
 import { newChatItemsOn } from "./shellPrefs";
 import { offerState } from "@/components/profile/InterviewOffer";
 
@@ -100,7 +100,33 @@ describe("the offer, the list and the pills", () => {
   });
 
   it("the pills draw only with no list", () => {
-    expect(chat()).toMatch(/\{!openItems && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
+    expect(chat()).toMatch(/\{!openItems && !openItemsPending && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
+  });
+
+  it("the pills wait while a read may still bring the list, so nothing moves under a pointer", () => {
+    const out = { data: undefined, error: null };
+    const none = { data: { cards: [] }, error: null };
+    const pending = (o: Partial<Parameters<typeof newChatItemsPending>[0]>) =>
+      newChatItemsPending({ wanted: true, offer: "none", feed: out, ...o });
+    expect(pending({})).toBe(true);
+    expect(pending({ offer: "pending", feed: none })).toBe(true);
+    expect(pending({ feed: none })).toBe(false);
+    expect(pending({ feed: { data: undefined, error: "down" } })).toBe(false);
+    expect(pending({ offer: "shows" })).toBe(false);
+    // Flag off, a room or a chat with a message: the pills draw at once, as before.
+    expect(pending({ wanted: false, offer: "pending" })).toBe(false);
+    expect(chat()).toContain("wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,");
+  });
+
+  it("the list reads again on focus and when the dock comes back", () => {
+    expect(chat()).toContain("{ revalidateOnFocus: newItemsFeedWanted }");
+    expect(chat()).toContain("useReadOnShow(visible, newItemsFeedWanted, starterFeed.refresh);");
+  });
+
+  it("a chat question says its reason at each width, and another card on a phone only", () => {
+    const why = (html: string) => /<span class="([^"]*)">(?:Asked|Due)/.exec(html)![1];
+    expect(why(draw(answer({ ...question, why: "Asked at 09:10." })))).not.toContain("sm:hidden");
+    expect(why(draw(answer(card("1"))))).toContain("sm:hidden");
   });
 });
 

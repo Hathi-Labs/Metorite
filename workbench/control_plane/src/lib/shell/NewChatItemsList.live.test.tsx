@@ -26,7 +26,7 @@ import { useInterviewOffer } from "@/components/profile/InterviewOffer";
 import { PillNavigateContext } from "@/components/ui/EntityPill";
 import { PROFILE_URL } from "@/lib/useAssistantProfileEnabled";
 
-import NewChatItemsList from "./NewChatItemsList";
+import NewChatItemsList, { useReadOnShow } from "./NewChatItemsList";
 import type { NewChatItems } from "./newChatItems";
 import { EMPTY_SHELL } from "./presets";
 import { readShellPrefs, useNewChatItemsOn } from "./shellPrefs";
@@ -92,4 +92,21 @@ it("only an empty chat of the one assistant asks the profile", async () => {
   }
   await act(async () => root.render(createElement(Probe, empty)));
   expect(asked.mock.calls.map((c) => c[0])).toEqual([PROFILE_URL]);
+});
+
+it("the dock reads the feed again each time it comes back, and not on the first draw", () => {
+  const refresh = vi.fn();
+  const Probe = (p: { visible: boolean; wanted: boolean }) => (useReadOnShow(p.visible, p.wanted, refresh), null);
+  const show = (visible: boolean, wanted = true) => act(() => root.render(createElement(Probe, { visible, wanted })));
+  show(true);
+  show(false);
+  expect(refresh).not.toHaveBeenCalled();
+  show(true);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  show(false, false);
+  show(true, false);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  show(false);
+  show(true);
+  expect(refresh).toHaveBeenCalledTimes(2);
 });

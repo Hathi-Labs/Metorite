@@ -3,13 +3,15 @@
 /**
  * The list of open items in the empty state of a new chat (NDG-1,
  * `proactive_reach.md` §19.2). `newChatItems.ts` holds each rule, and this
- * file only draws. It reads nothing.
+ * file draws the list. It holds no read: `useReadOnShow` only asks the chat's
+ * own feed read again.
  */
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { PillNavigateContext } from "@/components/ui/EntityPill";
+import { useOverflowTip } from "@/components/ui/OverflowTip";
 
 import { openAssistant } from "./assistant";
 import { shellChatOn } from "./chatFlag";
@@ -21,13 +23,38 @@ import { newChatRowAct, type NewChatItem, type NewChatItems } from "./newChatIte
 const ROW = "min-h-11 w-full min-w-0 rounded-lg px-2 py-1.5 text-left no-underline sm:min-h-8 sm:py-1";
 const ROW_LAYOUT = "flex items-center gap-2.5";
 
+/**
+ * Read the feed again each time the dock comes back on the screen. The dock
+ * stays mounted while it is closed, so with no read here the list shows items
+ * that the member closed hours ago in another place.
+ */
+export function useReadOnShow(visible: boolean, wanted: boolean, refresh: () => void): void {
+  const was = useRef(visible);
+  useEffect(() => {
+    if (visible && !was.current && wanted) refresh();
+    was.current = visible;
+  }, [visible, wanted, refresh]);
+}
+
 function RowBody({ item }: { item: NewChatItem }) {
+  const { attachLabel, onPointerEnter, onPointerLeave, tip } = useOverflowTip(item.title);
   return (
     <>
       <Icon name={feedAppIcon(item.app)} size={14} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
-        <span data-ux="member" className="block truncate text-xs font-medium text-foreground">{item.title}</span>
-        {item.why ? <span className="block truncate text-xs text-muted-foreground sm:hidden">{item.why}</span> : null}
+        {/* A phone has no hover, so a long title takes two lines there. A wide row cuts it and has the tip. */}
+        <span
+          data-ux="member"
+          ref={attachLabel}
+          onPointerEnter={onPointerEnter}
+          onPointerLeave={onPointerLeave}
+          className="line-clamp-2 break-words text-xs font-medium text-foreground sm:block sm:truncate"
+        >
+          {item.title}
+        </span>
+        {tip}
+        {/* Each chat question has the same title, so its reason tells two of them apart. */}
+        {item.why ? <span className={`block truncate text-xs text-muted-foreground ${item.sessionId ? "" : "sm:hidden"}`}>{item.why}</span> : null}
       </span>
     </>
   );

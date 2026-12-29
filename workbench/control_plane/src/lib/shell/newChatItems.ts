@@ -87,6 +87,20 @@ export function newChatRowAct(item: Pick<NewChatItem, "href" | "sessionId">, one
   return item.href ? { href: item.href } : null;
 }
 
+/**
+ * True while nobody knows yet whether the list draws. The pills wait for that,
+ * so nothing takes their place under a pointer. A failed read is an answer.
+ */
+export function newChatItemsPending(chat: {
+  wanted: boolean;
+  /** The state of the "Get to know me" offer (`offerState`). */
+  offer: "shows" | "none" | "pending";
+  feed: { data: unknown; error: string | null };
+}): boolean {
+  if (!chat.wanted || chat.offer === "shows") return false;
+  return chat.offer === "pending" || (chat.feed.data === undefined && !chat.feed.error);
+}
+
 /** The list, or null: no answer yet, a failed read, or no open item. */
 export function newChatItems(answer: Pick<FeedAnswer, "cards"> | undefined): NewChatItems | null {
   const open = answer?.cards.filter((c) => c.group === "needs_you") ?? [];

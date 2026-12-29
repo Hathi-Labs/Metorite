@@ -196,8 +196,8 @@ import { isInterruptedReply } from "@/lib/chatInterrupted";
 import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missingIntegrations";
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useNewChatItemsOn, useSkillOfferOn } from "@/lib/shell/shellPrefs";
-import NewChatItemsList from "@/lib/shell/NewChatItemsList";
-import { listedAsRoom, newChatItems, newChatItemsWanted } from "@/lib/shell/newChatItems";
+import NewChatItemsList, { useReadOnShow } from "@/lib/shell/NewChatItemsList";
+import { listedAsRoom, newChatItems, newChatItemsPending, newChatItemsWanted } from "@/lib/shell/newChatItems";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
 import { confirmInTrail } from "@/lib/studio/codingTrail";
 import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
@@ -913,8 +913,10 @@ export default function AgentChat({
   const starterFeed = useCachedResource<FeedAnswer>(
     starterFeedWanted || newItemsFeedWanted ? feedKey() : null,
     () => fetchFeed(),
-    { revalidateOnFocus: false },
+    // The pills are examples, so they need no newer read. The list says what still waits.
+    { revalidateOnFocus: newItemsFeedWanted },
   );
+  useReadOnShow(visible, newItemsFeedWanted, starterFeed.refresh);
   const starterFeedCards = starterFeed.data?.cards;
   // OB-10: a new member's fixed list is the three asks of their welcome answer.
   // Undefined while their layout loads, and then no fixed pill shows.
@@ -3493,6 +3495,9 @@ export default function AgentChat({
   const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
     ? newChatItems(starterFeed.data)
     : null;
+  const openItemsPending = newChatItemsPending({
+    wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,
+  });
 
   return (
     <CodingTrailContext.Provider value={codingTrail}>
@@ -3621,7 +3626,7 @@ export default function AgentChat({
               <NewChatItemsList items={openItems} />
               {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`).
                   NDG-1: the list says the same items, so the pills step aside for it. */}
-              {!openItems && (
+              {!openItems && !openItemsPending && (
                 <SuggestionPills
                   suggestions={starters}
                   onPick={handleChoice}
