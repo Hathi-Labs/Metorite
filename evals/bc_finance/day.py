@@ -175,6 +175,11 @@ def build() -> Day:
         entry(f"GJ-{8200 + n}", REPAIRS, value, zero, " ")
         entry(f"GJ-{8200 + n}", BANK, zero, value, " ")
 
+    # Business Central gives each row an ``id``, and a tool may select it.
+    every = [*day.sales_orders, *day.sales_invoices, *day.purchase_invoices, *day.gl_entries]
+    for n, row in enumerate(every):
+        row["id"] = f"00000000-0000-4000-9000-{n:012d}"
+
     for account in ACCOUNT_NAMES:
         sign = -1 if account.startswith("4") else 1
         before = (_amount(rng, 100000, 900000) * sign).quantize(CENT)
