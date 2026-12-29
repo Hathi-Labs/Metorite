@@ -33,6 +33,7 @@ from tally_bridge.bc.credentials import BcCredential  # noqa: E402
 from tally_bridge.bc.reader import BcClient  # noqa: E402
 from tally_bridge.bc.reader.client import canonical_path  # noqa: E402
 from tally_bridge.bc.tools import build_bc_server  # noqa: E402
+from tally_bridge.bc.tools import server as bc_server  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
 
 from tests.unit.bc_fake_server import KEY, USER, FakeBc  # noqa: E402
@@ -106,7 +107,11 @@ class ReplayBc(FakeBc):
 
 async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, Any]]:
     """Each recorded tool call, run against the replay: the recorded call, the
-    code of now and the answer of now."""
+    code of now and the answer of now.
+
+    The scrub gives each number other digits, so the order of the rows is gone.
+    The order check ran in the recording itself, and the replay leaves it out."""
+    in_order, bc_server._out_of_order = bc_server._out_of_order, lambda first, then: False
     fake = ReplayBc().use(folder, label)
     fake.start()
     try:
@@ -127,4 +132,5 @@ async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, An
             out.append((call, code, answer))
         return out
     finally:
+        bc_server._out_of_order = in_order
         fake.stop()

@@ -9,6 +9,7 @@ as BC does. The rows are SYNTHETIC.
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -133,6 +134,14 @@ async def test_more_than_20_accounts_are_refused(fake):
     assert fake.seen == []
 
 
+async def test_a_blank_account_is_not_all_accounts(fake):
+    args = {**SPRING, "accounts": [" "]}
+    assert _err(await _call(_server(fake.url), "bc_gl_entries", args)) == (
+        "Write each account number, or leave accounts out."
+    )
+    assert fake.seen == []
+
+
 # -- the cut and the cursor --------------------------------------------------------------
 
 
@@ -215,6 +224,39 @@ async def test_a_server_that_does_not_apply_the_cursor_is_an_error(fake, monkeyp
     assert text == "Business Central sent an answer that the program cannot read."
 
 
+@pytest.mark.parametrize("tool,args", [
+    ("bc_gl_entries", {}), ("bc_sales_documents", {"type": "order"}),
+])
+async def test_a_server_that_does_not_sort_is_an_error_and_loses_no_row(busy, tool, args):
+    """With no sort, ``gt`` after a cut would skip rows, and the last answer
+    would say ``more: false``."""
+    real = busy._list
+    busy._list = lambda request, rows, query, *more: real(
+        request, rows, {k: v for k, v in query.items() if k != "$orderby"}, *more
+    )
+    text = _err(await _call(_server(busy.url), tool, {**ON_DAY, **args}))
+    assert text == "Business Central sent an answer that the program cannot read."
+
+
+@pytest.mark.parametrize("first,then,wrong", [
+    (10, 9, True), (9, 10, False), (9, 9, False),
+    ("SO-0010", "SO-0009", True), ("SO-0009", "so-0010", False), ("A-1", "A-1", False),
+    # The collation of the database decides these, so they are never an error.
+    ("SO-9", "SO-10", False), ("SO-10", "SO-9", False), ("B-1", "A-1", False), (5, "A", False),
+])
+def test_only_an_order_that_no_server_can_have_is_wrong(first, then, wrong):
+    assert bc_server._out_of_order(first, then) is wrong
+
+
+async def test_one_number_that_fills_the_answer_says_what_to_do(busy):
+    held = busy.api_rows["salesOrders"]["value"]
+    held[:] = [{**r, "number": "SAME"} for r in held]
+    args = {**ON_DAY, "type": "order"}
+    body = _ok(await _call(_server(busy.url), "bc_sales_documents", args))
+    assert body["more"] is True and body["next_after"] is None
+    assert "shorter range" in body["hint"]
+
+
 async def test_a_list_tool_past_its_limit_says_limit_and_a_hint(fake):
     body = _ok(await _call(_server(fake.url), "bc_customers", {"company": TRADING, "limit": 2}))
     assert body["cut_by"] == "limit" and body["kept"] == 2
@@ -262,6 +304,38 @@ async def test_two_currencies_are_two_rows(busy):
         r["currencyCode"] = "USD"
     body = _ok(await _call(_server(busy.url), "bc_totals", {**ON_DAY, "type": "sales_order"}))
     assert [(r["currency"], r["documents"]) for r in body["rows"]] == [("INR", 495), ("USD", 5)]
+
+
+async def test_an_unknown_local_currency_says_that_two_rows_can_be_one(busy):
+    busy.api_rows["companyInformation"]["value"] = []
+    body = _ok(await _call(_server(busy.url), "bc_totals", {**ON_DAY, "type": "sales_order"}))
+    assert [(r["currency"], r["documents"]) for r in body["rows"]] == [(None, 250), ("INR", 250)]
+    assert "did not give the local currency" in body["note"]
+
+
+def test_an_account_sum_is_decimal_and_its_code_has_no_case():
+    big = Decimal("99999999999.99")
+    rows = [
+        {"id": n, "accountNumber": "ab1", "debitAmount": big, "creditAmount": big}
+        for n in range(1, 2_001)
+    ]
+    assert f"{sum(float(big) for _ in rows):.2f}" != f"{big * 2_000:.2f}"  # float is wrong here
+    sums = bc_server._AccountTotals(["AB1"])
+    sums.add(rows)
+    want = f"{big * 2_000:.2f}"
+    assert sums.rows() == [
+        {"account": "AB1", "entries": 2_000, "debit": want, "credit": want, "net": "0.00"}
+    ]
+
+
+@pytest.mark.parametrize("page,complete,read", [(5, True, 500), (4, False, 400)])
+async def test_a_scan_asks_for_500_rows_and_stops_after_100_pages(busy, page, complete, read):
+    busy.max_page = page
+    body = _ok(await _call(_server(busy.url), "bc_totals", {**ON_DAY, "type": "sales_order"}))
+    assert (body["complete"], body["rows_read"]) == (complete, read)
+    scans = [s for s in busy.seen if s.path.endswith("/salesOrders")]
+    assert len(scans) == 100
+    assert {s.headers["prefer"] for s in scans} == {"odata.maxpagesize=500"}
 
 
 async def test_the_totals_of_gl_accounts(busy):
@@ -321,11 +395,11 @@ async def test_an_error_in_a_later_page_gives_no_total(busy):
     _ok(await _call(server, "bc_totals", {**ON_DAY, "type": "gl", "accounts": ["40100"]}))
     real, pages = busy._list, []
 
-    def fail_on_page_3(request, rows, query):
+    def fail_on_page_3(request, rows, query, *more):
         pages.append(1)
         if len(pages) == 3:
             busy.forced.append((500, {}))
-        return real(request, rows, query)
+        return real(request, rows, query, *more)
 
     busy._list = fail_on_page_3
     text = _err(await _call(server, "bc_totals", {**ON_DAY, "type": "sales_order"}))

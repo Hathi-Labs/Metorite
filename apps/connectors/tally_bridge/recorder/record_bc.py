@@ -245,7 +245,7 @@ async def _tools(o: Options, server: Any, capture: Capture, say: Callable[[str],
         if n:
             continue
         await one("bc_items", {**at, "limit": 3})
-        await _entries(one, at, dates)
+        await _entries(one, capture, at, dates)
         if vendor:
             await one("bc_vendor_ledger", {**at, "vendor": vendor, **dates})
         for kind in ("order", "invoice", "credit_memo"):
@@ -278,7 +278,9 @@ async def _documents(
         await one("bc_document_lines", {**at, "type": f"{side}_{kind}", "number": number})
 
 
-async def _entries(one: Any, at: dict[str, Any], dates: dict[str, str]) -> None:
+async def _entries(
+    one: Any, capture: Capture, at: dict[str, Any], dates: dict[str, str]
+) -> None:
     """The G/L entries: a range, a list of accounts, one document, the cursor
     and the totals of the accounts."""
     rows = (await one("bc_gl_entries", {**at, **dates}) or {}).get("rows", [])
@@ -292,7 +294,11 @@ async def _entries(one: Any, at: dict[str, Any], dates: dict[str, str]) -> None:
         await one("bc_gl_entries", {**at, **dates, "after": rows[0]["entry"]})
     # One day only: a total reads every row, and each page is one file.
     day = {"from_date": rows[0]["date"], "to_date": rows[0]["date"]}
-    await one("bc_totals", {**at, "type": "gl", **day, "accounts": accounts})
+    held, capture.page_size = capture.page_size, None
+    try:
+        await one("bc_totals", {**at, "type": "gl", **day, "accounts": accounts})
+    finally:
+        capture.page_size = held
 
 
 async def _totals(
@@ -452,9 +458,11 @@ def _scrubbed_calls(run: Run, scrub: bc_scrub.Scrubber) -> list[dict[str, Any]]:
         args = dict(call["args"])
         if "company" in args:
             args["company"] = scrub.company(args["company"])
-        for key, field_name in _ARG_FIELDS.items():
-            if isinstance(args.get(key), str):
-                args[key] = scrub.token(field_name, args[key])
+        for key, value in args.items():
+            # Each text is a token, unless its input is known as plain. So a
+            # new input of a tool never goes into the file as it is.
+            if isinstance(value, str) and key != "company" and key not in bc_scrub.PLAIN_ARGS:
+                args[key] = scrub.token(_ARG_FIELDS.get(key, key), value)
         if "accounts" in args:
             args["accounts"] = [scrub.token("accountNumber", a) for a in args["accounts"]]
         if isinstance(args.get("after"), int):

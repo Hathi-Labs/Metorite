@@ -43,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -95,6 +96,8 @@ BALANCE_DATE_OPERATOR = "le"
 
 #: The most G/L accounts of one call.
 MAX_ACCOUNTS = 20
+#: The hint of a cut inside one group of equal numbers.
+SAME_KEY = "Too many rows have one number, so no after goes on. Ask for a shorter range."
 #: The part of the time left that a full scan may use. The rest is for the
 #: answer, so a scan that is too long says ``complete: false`` in time.
 SCAN_SHARE = 0.95
@@ -295,7 +298,7 @@ def _body(
         whole = _whole(fits, keys, next_key)
         if not whole:
             # One key fills the whole answer, so no cursor can go on.
-            return {**cut(fits, cut_by), "next_after": None}
+            return {**cut(fits, cut_by), "next_after": None, "hint": SAME_KEY}
         fits = whole
     return cut(fits, cut_by)
 
@@ -326,6 +329,9 @@ def _account_list(accounts: list[str] | None, account: str | None = None) -> lis
         if number:
             held.setdefault(number.casefold(), number)
     out = list(held.values())
+    if accounts and not out:
+        # Blank texts are not "all accounts".
+        raise Refusal("Write each account number, or leave accounts out.")
     if len(out) > MAX_ACCOUNTS:
         raise Refusal(f"That is {len(out)} accounts. Ask for {MAX_ACCOUNTS} or fewer.")
     return out
@@ -337,11 +343,35 @@ def _in_accounts(numbers: list[str]) -> str:
     return parts[0] if len(parts) == 1 else q.any_of(parts)
 
 
+def _out_of_order(first: Any, then: Any) -> bool:
+    """True when *then* must stand before *first*, in each sort order that a
+    BC server can have.
+
+    Two entry numbers compare as numbers. Two document numbers compare only
+    when they differ in digits alone, such as SO-0009 and SO-0010. For other
+    pairs the order depends on the collation of the database, which the
+    program does not know."""
+    if isinstance(first, int) and isinstance(then, int):
+        return then < first
+    if not isinstance(first, str) or not isinstance(then, str):
+        return False
+    a, b = first.casefold(), then.casefold()
+    digits = "0123456789"
+    alike = len(a) == len(b) and all(
+        x == y or (x in digits and y in digits) for x, y in zip(a, b, strict=True)
+    )
+    return alike and b < a
+
+
 def _went_on(after: Any, keys: list[Any]) -> None:
-    """BC must give only keys above the cursor. The cursor itself in the
-    answer means that BC did not apply it, and the list would repeat."""
+    """The keys must rise, from the cursor on. A key at or below the cursor
+    means that BC did not apply it, and the list would repeat. Keys out of
+    order mean that BC did not sort, and a cut would lose rows in silence."""
     if after is not None and after in keys:
         raise BcUnreadable("a row at the cursor came back")
+    held = keys if after is None else [after, *keys]
+    if any(_out_of_order(a, b) for a, b in pairwise(held)):
+        raise BcUnreadable("the rows are not in the order of the cursor")
 
 
 def _range_text(dates: tuple[date, date] | None) -> dict[str, Any]:
@@ -975,6 +1005,13 @@ class _DocSum:
         }
 
 
+#: The note of a total with an unknown local currency beside other currencies.
+LOCAL_UNKNOWN = (
+    "Business Central did not give the local currency. The row with no currency is in it, "
+    "and another row can be in the same currency."
+)
+
+
 class _DocTotals:
     """One sum for each currency, and in it one sum for each status. Amounts
     in two currencies never go into one sum."""
@@ -997,6 +1034,10 @@ class _DocTotals:
             self._all.setdefault(code, _DocSum()).add(excl, incl)
             status = text(r.get("status")) or "none"
             self._by_status.setdefault(code, {}).setdefault(status, _DocSum()).add(excl, incl)
+
+    def note(self) -> str | None:
+        """Two rows can be one currency when BC did not give the local code."""
+        return LOCAL_UNKNOWN if None in self._all and len(self._all) > 1 else None
 
     def rows(self) -> list[dict[str, Any]]:
         return [
@@ -1053,6 +1094,8 @@ def _totals_body(
         "company": company, **extra, "complete": scan.complete, "rows_read": scan.rows_read,
         "rows": rows, "count": len(rows), "more": not scan.complete,
     }
+    if scan.complete and isinstance(sums, _DocTotals) and sums.note():
+        body["note"] = sums.note()
     if not scan.complete:
         body["cut_by"] = scan.cut_by
         body["hint"] = (
@@ -1066,7 +1109,7 @@ def _register_totals(mcp: FastMCP, client: BcClient, settings: Any, companies: C
     @mcp.tool(
         name="bc_totals",
         description="Exact totals over all rows of a date range. How much did we sell or buy, and "
-        "how many documents: one row for each currency, split by status. With type gl: debit, "
+        "how many documents: one row for each currency, split by status (drafts and canceled ones count too). With type gl: debit, "
         "credit and net (debit minus credit) of each account. It is a total only when complete "
         "is true.",
         annotations=READ_ONLY,
