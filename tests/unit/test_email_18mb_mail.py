@@ -613,17 +613,19 @@ async def test_outlook_does_not_send_with_no_time_left(wire) -> None:  # noqa: F
     p = _wired_provider()
     p.send_by = time.monotonic() + 20
 
-    with pytest.raises(ProviderAttachmentFailed):
+    with pytest.raises(ProviderTooSlow):
         await p.send_message(to=[RAVI], subject="s", body_text="b",
                              attachments=[_file(content=BIG)])
 
-    assert "POST /messages/draft-1/send" not in service.order()
+    assert service.order() == []
 
 
 async def test_a_gmail_send_has_its_limit_in_all(
         fake: _Gmail, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Google can have the mail by then, so the error is "did not answer"."""
-    async def _slow(_request: httpx.Request) -> httpx.Response:
+    async def _slow(request: httpx.Request) -> httpx.Response:
+        if "/upload/" not in request.url.path:
+            return await fake.handle(request)
         await asyncio.sleep(30)
         raise AssertionError("the limit did not end the send")
 

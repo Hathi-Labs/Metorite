@@ -50,6 +50,7 @@ from .base import (
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInUnchecked,
+    ProviderTooSlow,
     RefreshingBearer,
     SyncResult,
     canonical_folder,
@@ -1538,9 +1539,11 @@ class OutlookProvider(BaseEmailProvider):
         The steps before the send have :data:`_PREPARE_SEND_MAX_S` in all. So
         the send never starts after the Next proxy gave up, and a member who
         tries again does not send the mail twice."""
+        left = self.send_time_left(_PREPARE_SEND_MAX_S + 30) - 30
+        if left <= 0:
+            raise ProviderTooSlow
         try:
-            async with asyncio.timeout(
-                    max(0.0, self.send_time_left(_PREPARE_SEND_MAX_S + 30) - 30)):
+            async with asyncio.timeout(left):
                 draft_id = await self.create_draft(
                     to=to, subject=subject, body_text=body_text, body_html=body_html,
                     reply_to_message_id=reply_to_message_id, attachments=attachments,
