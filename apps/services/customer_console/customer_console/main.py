@@ -16412,6 +16412,8 @@ class OrgUsageRow(BaseModel):
     costedShare: str | None = None
     #: NULL means "no burn to extrapolate from", never "forever".
     runwayDays: int | None = None
+    #: The credit limit is on (task 7139). Then "below zero" is not "still served".
+    aiStopsAtZero: bool = False
     silent: bool = False
     #: How many times we REFUSED this organization over the same window
     #: (§8.1, A5). A plain int, because it is a count and not money.
@@ -16645,6 +16647,7 @@ def admin_usage_by_org(
                 marginRatio=(None if r["margin_ratio"] is None else str(r["margin_ratio"])),
                 costedShare=(None if r["costed_share"] is None else str(r["costed_share"])),
                 runwayDays=r["runway_days"],
+                aiStopsAtZero=_spend_gate_enabled() and _to_last_credit(),
                 silent=r["silent"],
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],

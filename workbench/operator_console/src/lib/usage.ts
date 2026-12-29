@@ -26,6 +26,8 @@ export type OrgUsageRow = {
   marginRatio: string | null;
   /** NULL means "no burn to extrapolate", never "forever". */
   runwayDays: number | null;
+  /** The credit limit is on, so nobody is served below zero. Absent: off. */
+  aiStopsAtZero?: boolean;
   silent: boolean;
   /** How many times the Router REFUSED this org in the window (A5, §8.1).
    *
