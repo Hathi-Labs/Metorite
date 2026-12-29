@@ -123,6 +123,12 @@ AROH_OPERATOR_CLEAN_START="${AROH_OPERATOR_CLEAN_START:-}"
 # This is a money setting. Ishaan approves each value.
 AROH_START_CREDITS="${AROH_START_CREDITS:-}"
 AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
+# The credit limit (task 7139): on or off. `on` stops AI at the last credit of a
+# company, and it charges a stopped answer by an estimate. The contact is the
+# email address that a customer writes to for more credits, or `none`.
+# This is a money setting. Ishaan approves each flip.
+AROH_CREDIT_LIMIT="${AROH_CREDIT_LIMIT:-}"
+AROH_CREDIT_CONTACT="${AROH_CREDIT_CONTACT:-}"
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
 # renders into the env of the Customer Console, of the console app, or of both,
 # so a release keeps it. Unset is the behaviour of today: the staff secret.
@@ -210,6 +216,11 @@ case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must b
 case "$AROH_OPERATOR_CLEAN_START" in ""|on|off) ;; *) fail "AROH_OPERATOR_CLEAN_START must be on or off" ;; esac
 [[ "$AROH_START_CREDITS" =~ ^(none|[1-9][0-9]{0,4})?$ ]] || fail "AROH_START_CREDITS must be a whole number from 1 to 99999, or none"
 [[ "$AROH_TRIAL_ENDS_ON" =~ ^(none|20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "AROH_TRIAL_ENDS_ON must be a date such as 2027-03-31, or none"
+case "$AROH_CREDIT_LIMIT" in ""|on|off) ;; *) fail "AROH_CREDIT_LIMIT must be on or off" ;; esac
+[[ "$AROH_CREDIT_CONTACT" =~ ^(none|[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?$ ]] || fail "AROH_CREDIT_CONTACT must be one email address, or none"
+if [ "$AROH_CREDIT_LIMIT" = on ]; then
+  case "$AROH_CREDIT_CONTACT" in ""|none) fail "AROH_CREDIT_LIMIT=on needs AROH_CREDIT_CONTACT, or a customer at zero cannot ask for credits" ;; esac
+fi
 # The customers of a person. The staff secret names nobody and has all customers.
 case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
 if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
@@ -455,6 +466,8 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"
   m="$m,aroh-start-credits=${AROH_START_CREDITS:-none}"
   m="$m,aroh-trial-ends-on=${AROH_TRIAL_ENDS_ON:-none}"
+  m="$m,aroh-credit-limit=${AROH_CREDIT_LIMIT:-off}"
+  m="$m,aroh-credit-contact=${AROH_CREDIT_CONTACT:-none}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
