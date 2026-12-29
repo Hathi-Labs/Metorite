@@ -109,14 +109,20 @@ export default function Overview({
                   : []),
               ])}
             />
-            <Split
-              title="AI by person"
-              first="Person"
-              cut={breakdownCut(breakdown.value.members.length, breakdown.value.membersTotal)}
-              money={money}
-              price={price}
-              rows={breakdown.value.members.map((m) => ({ key: m.member, name: m.member === "unattributed" ? UNKNOWN : m.member, part: m, child: false }))}
-            />
+            {breakdown.value.members === null ? (
+              <Card title="AI by person">
+                <Toned tone="muted">The names are not shown here.</Toned>
+              </Card>
+            ) : (
+              <Split
+                title="AI by person"
+                first="Person"
+                cut={breakdownCut(breakdown.value.members.length, breakdown.value.membersTotal)}
+                money={money}
+                price={price}
+                rows={breakdown.value.members.map((m) => ({ key: m.member, name: m.member === "unattributed" ? UNKNOWN : m.member, part: m, child: false }))}
+              />
+            )}
           </Stack>
         )}
       </Two>

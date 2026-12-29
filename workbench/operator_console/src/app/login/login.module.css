@@ -20,6 +20,8 @@
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .brand span:last-child { color: var(--muted); font-weight: 400; }
 .form { display: grid; gap: 16px; }
+/* Two plain acts, side by side. */
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .note { color: var(--muted); font-size: 13px; }
 .panel code { font-family: var(--mono); font-size: 13px; }
 /* The two doors are alternatives. */
