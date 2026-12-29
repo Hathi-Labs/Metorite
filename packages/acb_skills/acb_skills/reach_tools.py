@@ -143,7 +143,8 @@ async def pause_nudges(length: str) -> dict[str, Any]:
 SETTINGS_PATH = "/reach/settings"
 LINK_PATH = "/me/whatsapp-link"
 NUDGES_PATH = "/me/whatsapp-link/nudges"
-#: Where the member links a phone and where every setting is. ``show_in_app`` opens them.
+#: Where the member links a phone. ``show_in_app`` opens it. The page of the settings is
+#: no nav pane, so ``show_in_app`` refuses it, and the answer of a tool links it.
 LINK_PAGE = "/people/me"
 SETTINGS_PAGE = "/settings/notifications"
 
@@ -178,6 +179,11 @@ YES_WORDS = (branded("I agree that Metorite sends me WhatsApp messages about thi
              "me. I can send STOP at any time to end them."))
 STOPPED = "WhatsApp messages are off. "
 TURNED_ON = "WhatsApp messages are on. Send STOP at any time to end them. "
+#: After a part of a change went through, no sentence may say that nothing changed.
+PARTIAL = "The rest of the change may not be saved. Read the settings, then try the rest again."
+PARTIAL_NO_LINK = ("WhatsApp is still off, because no phone is linked. Only the member can link "
+                   "one, on My profile.")
+CHANGED = "The settings changed while the card was open, so nothing was sent. Ask again."
 NUDGES_OFF = "WhatsApp messages are off. They start only after you turn them on."
 
 
@@ -269,11 +275,14 @@ def _settings_words(data: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _card_rows(body: Mapping[str, Any], act: str | None) -> list[tuple[str, str]]:
+def _card_rows(body: Mapping[str, Any], act: str | None,
+               phone: Mapping[str, Any] | None = None) -> list[tuple[str, str]]:
     """One line for each change, for the card."""
     rows = [("yes", YES_WORDS)] if act == "on" else []
     if act == "remove":
-        rows.append(("remove", "Remove your linked phone. It gets no message after that."))
+        hint = str((phone or {}).get("phone_hint") or "")
+        which = f"your phone ending {hint}" if hint else "your linked phone"
+        rows.append(("remove", f"Remove {which}. It gets no message after that."))
     if act == "off":
         rows.append(("off", "Turn WhatsApp messages off."))
     for key, value in body.items():
@@ -317,22 +326,28 @@ async def reach_get_preferences() -> dict[str, Any]:
     if data.get("ok") is False:
         return data
     words = _settings_words(data)
-    return {"ok": True, "settings": words, "open": SETTINGS_PAGE,
+    return {"ok": True, "settings": words, "page": SETTINGS_PAGE,
             **({} if words["whatsapp_linked"] else {"link_page": LINK_PAGE})}
 
 
-async def _change_whatsapp(member: str, act: str) -> dict[str, Any] | None:
-    """Send the one route of *act*. None is a success."""
+async def _my_phone(member: str) -> dict[str, Any]:
+    """The linked phone that a removal takes, the current one first, or a refusal."""
+    status, data = await home_tools._send("GET", LINK_PATH, member)
+    links = data.get("links") if status == 200 and isinstance(data, dict) else None
+    if links is None:
+        return home_tools._route_fail(status, data, "read")
+    mine = [r for r in links if isinstance(r, dict) and r.get("status") == "active"]
+    mine.sort(key=lambda r: r.get("is_current") is not True)
+    return mine[0] if mine else home_tools._fail(NO_LINK, open=LINK_PAGE)
+
+
+async def _change_whatsapp(member: str, act: str,
+                           phone: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Send the one route of *act*. None is a success. A removal takes *phone*, the
+    one that the card named."""
     if act == "remove":
-        status, data = await home_tools._send("GET", LINK_PATH, member)
-        links = data.get("links") if status == 200 and isinstance(data, dict) else None
-        if links is None:
-            return home_tools._route_fail(status, data, "read")
-        mine = [r for r in links if isinstance(r, dict) and r.get("status") == "active"]
-        mine.sort(key=lambda r: r.get("is_current") is not True)
-        if not mine:
-            return home_tools._fail(NO_LINK, open=LINK_PAGE)
-        status, data = await home_tools._send("DELETE", f"/me/whatsapp-link/{mine[0]['id']}", member)
+        gone = str((phone or {}).get("id") or "")
+        status, data = await home_tools._send("DELETE", f"/me/whatsapp-link/{gone}", member)
         return None if status == 204 else home_tools._route_fail(status, data, "save")
     status, data = await home_tools._send("PUT", NUDGES_PATH, member,
                                           body={"nudges": act == "on"})
@@ -369,15 +384,15 @@ def _body(daily_limit: int, quiet: tuple[str, str], brief: str, brief_at: str,
     return body
 
 
-async def _card(member: str, body: Mapping[str, Any], act: str | None,
-                done: str) -> dict[str, Any] | None:
+async def _card(member: str, body: Mapping[str, Any], act: str | None, done: str,
+                phone: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Show the ONE card of the change. None is a yes, and else the refusal."""
     from acb_common.card_body import CardWontFit, card_body
 
     try:
         context = str(card_body(
             branded("Approve to change how Metorite may reach you. Reject to keep it as it is."),
-            _card_rows(body, act)))
+            _card_rows(body, act, phone)))
     except CardWontFit:
         return home_tools._fail(done + home_tools.WONT_FIT)
     decision = await home_tools._decide(
@@ -389,29 +404,44 @@ async def _card(member: str, body: Mapping[str, Any], act: str | None,
     return home_tools._fail(f"{done}{rest} The decision was {decision}.", decision=decision)
 
 
+def _partial(done: str, failed: dict[str, Any]) -> dict[str, Any]:
+    """*failed* as it is, or with what went through before it."""
+    if not done:
+        return failed
+    rest = PARTIAL_NO_LINK if failed.get("status") == 409 else PARTIAL
+    return {**failed, "message": done + rest}
+
+
+def _channels_now(data: Mapping[str, Any]) -> dict[str, Any]:
+    return dict((data.get("effective") or {}).get("channels") or {})
+
+
 async def _apply(member: str, body: Mapping[str, Any], act: str | None,
-                 groups: bool) -> dict[str, Any]:
-    """Send a checked change. A stop goes first, and no card holds it."""
-    done = ""
-    if act == "off":
-        failed = await _change_whatsapp(member, "off")
-        if failed is not None:
-            return failed
-        act, done = None, STOPPED
+                 before: Mapping[str, Any] | None, done: str,
+                 phone: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Send a checked change. *before* holds the channels that a change of groups was
+    made from, and *done* says that a stop went already."""
+    groups = before is not None
     if act is not None or (body and await home_tools._must_ask()):
-        refused = await _card(member, body, act, done)
+        refused = await _card(member, body, act, done, phone)
         if refused is not None:
             return refused
+        if groups:
+            # The card can wait for long, and the member can move a switch on the page.
+            again = await _read_settings(member)
+            if again.get("ok") is False:
+                return _partial(done, again)
+            if _channels_now(again) != before:
+                return home_tools._fail(done + CHANGED)
     if body:
         status, data = await home_tools._send("PUT", SETTINGS_PATH, member, body=body)
         if status != 200 or not isinstance(data, dict):
-            failed = home_tools._route_fail(status, data, "save")
-            return {**failed, "message": done + failed["message"]}
+            return _partial(done, home_tools._route_fail(status, data, "save"))
         done += "The settings are saved. "
     if act is not None:
-        failed = await _change_whatsapp(member, act)
+        failed = await _change_whatsapp(member, act, phone)
         if failed is not None:
-            return {**failed, "message": done + failed["message"]}
+            return _partial(done, failed)
         done += TURNED_ON if act == "on" else "The phone is removed. "
     _log.info("reach_tools.settings", keys=sorted(body), whatsapp=act or "")
     after = await _read_settings(member)
@@ -420,7 +450,7 @@ async def _apply(member: str, body: Mapping[str, Any], act: str | None,
     words = _settings_words(after)
     if groups and act is None and words["whatsapp_messages"] == "off" and STOPPED not in done:
         done += NUDGES_OFF
-    return {"ok": True, "message": done.strip(), "settings": words, "open": SETTINGS_PAGE}
+    return {"ok": True, "message": done.strip(), "settings": words, "page": SETTINGS_PAGE}
 
 
 @annotate(read_only=False, idempotent=True, open_world=False)
@@ -450,25 +480,34 @@ async def reach_set_preferences(
         return home_tools._fail(SETTINGS_ROOM)
     groups = bool(str(only_on_whatsapp or "").strip() or str(channels_json or "").strip())
     now: dict[str, Any] = {}
+    done = ""
     try:
         act = _on_off("whatsapp", whatsapp, ("remove",))
         body = _body(daily_limit, (quiet_from, quiet_to), brief, brief_at, hide_details,
                      use_default, groups)
         if not body and not groups and act is None:
             raise _Bad(NO_SETTING)
-        if body or groups or act != "off":  # a stop alone needs no read
+        if groups:
+            _channels(only_on_whatsapp, channels_json, {})  # a bad name stops all of it
+        if act == "off":  # §20.3: a stop waits for no read and no card
+            failed = await _change_whatsapp(member, "off")
+            if failed is not None:
+                return failed
+            act, done = None, STOPPED
+        if body or groups or act is not None:
             now = await _read_settings(member)
             if now.get("ok") is False:
-                return now
+                return _partial(done, now)
         if groups:
-            body["channels"] = _channels(only_on_whatsapp, channels_json,
-                                         (now.get("effective") or {}).get("channels") or {})
+            body["channels"] = _channels(only_on_whatsapp, channels_json, _channels_now(now))
     except _Bad as exc:
         return home_tools._fail(str(exc))
-    if act in ("on", "remove") and (now.get("whatsapp") or {}).get("linked") is not True:
+    if act == "on" and (now.get("whatsapp") or {}).get("linked") is not True:
         return home_tools._fail(NO_LINK, open=LINK_PAGE)
-
-    return await _apply(member, body, act, groups)
+    phone = await _my_phone(member) if act == "remove" else None
+    if phone is not None and phone.get("ok") is False:
+        return phone
+    return await _apply(member, body, act, _channels_now(now) if groups else None, done, phone)
 
 
 #: The tools of Reach in the chat, core tools of the orchestrator.

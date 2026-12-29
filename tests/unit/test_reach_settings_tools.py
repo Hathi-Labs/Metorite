@@ -32,7 +32,7 @@ def gw(monkeypatch) -> Any:
     from acb_auth import get_current_user
 
     ns = SimpleNamespace(kept={}, linked=True, yes=False, removed=[], asked=[], must=False,
-                         decision="approved")
+                         decision="approved", broken=False, while_open=None)
     app = FastAPI()
     app.include_router(routes.router)
 
@@ -50,6 +50,8 @@ def gw(monkeypatch) -> Any:
             ns.kept[key] = value
 
     async def body(org: str, email: str) -> dict[str, Any]:
+        if ns.broken:
+            raise HTTPException(503, "The store is away.")
         mine = settings.parse(ns.kept)
         picked = ns.kept.get("channels") or {}
         return {"available": True, "whatsapp": {"linked": ns.linked, "nudges": ns.yes},
@@ -63,8 +65,10 @@ def gw(monkeypatch) -> Any:
     @app.get("/me/whatsapp-link")
     async def links() -> dict[str, Any]:
         return {"links": [{"id": "old", "status": "revoked", "is_current": False},
-                          {"id": "b", "status": "active", "is_current": False},
-                          {"id": "a", "status": "active", "is_current": True}]
+                          {"id": "b", "status": "active", "is_current": False,
+                           "phone_hint": "1111"},
+                          {"id": "a", "status": "active", "is_current": True,
+                           "phone_hint": "2222"}]
                 if ns.linked else []}
 
     @app.put("/me/whatsapp-link/nudges")
@@ -87,6 +91,8 @@ def gw(monkeypatch) -> Any:
     async def decide(title: str, context: str, member: str, **_k: Any) -> str:
         assert member == MEMBER
         ns.asked.append(f"{title}\n{context}")
+        if ns.while_open:
+            ns.while_open()
         return ns.decision
 
     monkeypatch.setattr(settings, "change", change)
@@ -169,6 +175,31 @@ async def test_the_removal_asks_and_takes_the_current_phone(gw) -> None:
     gw.decision = "approved"
     assert (await reach_set_preferences(whatsapp="remove"))["ok"] is True
     assert gw.removed == ["a"] and len(gw.asked) == 2
+
+
+async def test_a_stop_goes_before_a_read_that_fails(gw) -> None:
+    gw.yes, gw.broken = True, True
+    out = await reach_set_preferences(whatsapp="off", brief="off")
+    assert gw.yes is False and out["ok"] is False
+    assert out["message"] == reach_tools.STOPPED + reach_tools.PARTIAL
+    # A bad name stops the whole call, the stop too.
+    gw.yes = True
+    assert (await reach_set_preferences(whatsapp="off", only_on_whatsapp="x"))["ok"] is False
+    assert gw.yes is True
+
+
+async def test_a_part_that_went_through_is_never_called_nothing(gw) -> None:
+    """The phone goes while the card is open: the brief is saved, the yes is not."""
+    gw.while_open = lambda: setattr(gw, "linked", False)
+    out = await reach_set_preferences(whatsapp="on", brief="off")
+    assert gw.kept["brief"] is False and gw.yes is False and out["ok"] is False
+    assert out["message"] == "The settings are saved. " + reach_tools.PARTIAL_NO_LINK
+
+
+async def test_a_switch_on_the_page_while_the_card_waits_wins(gw) -> None:
+    gw.must, gw.while_open = True, lambda: gw.kept.update(channels={"crm": "none"})
+    out = await reach_set_preferences(only_on_whatsapp="email")
+    assert out["message"] == reach_tools.CHANGED and gw.kept["channels"] == {"crm": "none"}
 
 
 async def test_a_held_chat_shows_one_card_for_the_rest_and_a_stop_stays(gw) -> None:

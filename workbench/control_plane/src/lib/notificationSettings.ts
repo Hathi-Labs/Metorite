@@ -112,8 +112,14 @@ async function refusal(res: Response): Promise<string> {
   }
 }
 
-/** Save one change. Null when it is saved, and else a sentence for the member. */
-export async function saveSettings(patch: SettingsPatch): Promise<string | null> {
+/**
+ * Save one change. Null when it is saved, and else a sentence for the member.
+ * `onSaved` gets the settings that bind now, before the cache wakes the page.
+ */
+export async function saveSettings(
+  patch: SettingsPatch,
+  onSaved?: (now: NotificationSettings) => void,
+): Promise<string | null> {
   try {
     const res = await fetch(SETTINGS_PATH, {
       method: "PUT",
@@ -122,6 +128,7 @@ export async function saveSettings(patch: SettingsPatch): Promise<string | null>
     });
     if (!res.ok) return await refusal(res);
     const got = asSettings(await res.json());
+    if (got?.available) onSaved?.(got);
     if (got) put(SETTINGS_PATH, got);
     else invalidate(SETTINGS_PATH);
     return null;
