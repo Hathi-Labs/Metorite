@@ -1,9 +1,9 @@
 -- ============================================================================
--- 880_my_day_card_state_chat.sql - the link from a My Day item to its chat
+-- 881_my_day_card_state_chat.sql - the link from a My Day item to its chat
 -- (WS-59 NDG-3, task 7005, D276)
 -- ============================================================================
 -- Spec: project-docs/specs/proactive_reach.md §19.1 · R5 · R6 · R8. R1: the
--- number is taken at build time, because open branches hold 870 to 879. Check
+-- number is taken at build time, because open branches hold 870 to 880. Check
 -- it again at merge.
 --
 -- What: one nullable TEXT column, `my_day_card_state.chat_session_id`. It
