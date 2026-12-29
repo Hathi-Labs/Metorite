@@ -1,5 +1,5 @@
 """The token estimate of a chat request (task 7139). Pure, no database."""
-from customer_console.prompt_size import IMAGE_TOKENS, estimate_prompt_tokens
+from customer_console.prompt_size import IMAGE_TOKENS, MAX_MEDIA_TOKENS, estimate_prompt_tokens
 
 
 def _user(content):
@@ -33,3 +33,37 @@ def test_the_tool_schemas_and_the_tool_calls_count():
 def test_a_strange_message_never_raises():
     odd = ["text", {}, {"content": 5}, {"content": [None, 7, {"type": None}]}]
     assert estimate_prompt_tokens(odd) >= 1
+
+
+def test_a_pdf_that_travels_as_a_picture_counts_as_a_document():
+    # The vendor goes by the media type, so this is a file of 100,000 tokens.
+    uri = "data:application/pdf;base64," + "A" * 2_500_000
+    assert estimate_prompt_tokens(_user([{"type": "image_url", "image_url": {"url": uri}}])) > 99_000
+    assert estimate_prompt_tokens(_user([{"type": "image_url", "image_url": uri}])) > 99_000
+    named = {"type": "image_url", "image_url": {
+        "url": "https://x.test/a", "format": "application/pdf"}}
+    assert estimate_prompt_tokens(_user([named])) == 1 + IMAGE_TOKENS
+
+
+def test_a_text_file_counts_its_text_and_a_scan_has_a_top():
+    plain = {"type": "file", "file": {"file_data": "data:text/plain;base64," + "A" * 4_000_000}}
+    assert 749_000 < estimate_prompt_tokens(_user([plain])) < 751_000
+    scan = {"type": "file", "file": {"file_data": "A" * 60_000_000}}
+    assert estimate_prompt_tokens(_user([scan])) == 1 + MAX_MEDIA_TOKENS
+
+
+def test_the_reasoning_of_earlier_turns_and_the_answer_schema_count():
+    turn = {"role": "assistant", "content": "ok", "reasoning_content": "r" * 8000}
+    assert estimate_prompt_tokens([turn]) > 2000
+    assert estimate_prompt_tokens(_user("hi"), None, {"schema": "s" * 4000}) > 1000
+
+
+def test_text_that_is_not_latin_counts_by_its_bytes():
+    assert estimate_prompt_tokens(_user("\u0928" * 400)) == 301
+
+
+def test_a_very_deep_value_never_raises():
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    assert estimate_prompt_tokens(_user("hi"), deep) >= 1
