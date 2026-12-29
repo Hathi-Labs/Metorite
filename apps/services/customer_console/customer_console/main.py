@@ -81,6 +81,9 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import (
     AwareDatetime,
@@ -1782,6 +1785,22 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                 _log.warning("console.refusal_audit_failed", exc_info=True)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                         headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def _refused_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """The 422 of the framework, byte for byte. ⚠️ It quotes the text of the caller, and
+    UTF-8 cannot hold half of a surrogate pair. So that 422 was a 500 with no record.
+
+    Only that one is recorded here. A form with a missing field is no refused act.
+    """
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        why = "the body holds a sign that no record can keep"  # never the body: it can hold a key
+        await _audit_refusals(request, HTTPException(status_code=422, detail=why))
+        said = json.dumps(jsonable_encoder(exc.errors()), ensure_ascii=False)
+        return JSONResponse(status_code=422, content={"detail": json.loads(storable(said))})
 
 
 #: The ledger `ref` of the starter grant. Fixed, so the unique

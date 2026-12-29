@@ -1249,6 +1249,50 @@ def test_typed_text_that_postgres_cannot_hold_is_refused_with_one_row(
                             {"s": mine.slug}).scalar_one() == "active"
 
 
+@pytest.mark.parametrize("mode", ["off", "report", "enforce"])
+def test_a_422_that_quotes_half_a_pair_is_an_answer_with_one_row(client, eng, person, org, monkeypatch, mode):
+    """🔴 A length rule on a name makes the framework quote it, and UTF-8 cannot hold it."""
+    monkeypatch.setenv(FLAG, mode)
+    who = person("admin", org())
+    r = _raw(client, who, "/catalog/providers/openai/connect", org_slug="a\ud800", secret="sk-made-up")
+    assert r.status_code == 422
+    assert [(e["loc"], e["input"]) for e in r.json()["detail"]] == [(["body", "org_slug"], "a\ufffd")]
+    (row,) = _rows(eng, "refused")
+    assert row["detail"]["status"] == 422 and "sk-made-up" not in json.dumps(row["detail"])
+
+
+@pytest.mark.parametrize("key", _every_write(), ids=lambda k: f"{k[0]} {k[1]}")
+def test_no_write_route_answers_500_to_half_a_pair(client, eng, person, org, enforce, key):
+    path = key[1].replace("{provider_id}", "openai")
+    who = person("admin", org())
+    r = client.request(key[0], path, headers={**who.auth, "Content-Type": "application/json"},
+                       content=json.dumps({"org_slug": "\ud800", "x\ud800": ["\ud800"]}))
+    assert r.status_code < 500
+    if "\ufffd" in r.text:
+        assert len(_rows(eng, "refused")) == 1
+
+
+def test_a_normal_422_is_the_one_of_the_framework_and_leaves_no_row(client, eng, person, org, enforce):
+    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+
+    for body in ({}, {"org_slug": "Zoë \U0001f600 \x00", "label": 5}, {"org_slug": ["é"], "x": None}):
+        errors = []
+        with pytest.MonkeyPatch.context() as m:
+            handler = client.app.exception_handlers[RequestValidationError]
+
+            async def both(request, exc, handler=handler, errors=errors):
+                errors.append((await request_validation_exception_handler(request, exc)).body)
+                return await handler(request, exc)
+
+            m.setitem(client.app.exception_handlers, RequestValidationError, both)
+            m.setattr(client.app, "middleware_stack", None)
+            r = client.post("/keys", headers=person("admin", org()).auth, json=body)
+        assert r.status_code == 422 and [r.content] == errors
+    client.app.middleware_stack = None
+    assert not _rows(eng, "refused")
+
+
 @pytest.mark.parametrize("bad", ["%00", "%ED%A0%80"], ids=["nul", "surrogate"])
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 def test_a_path_that_postgres_cannot_hold_still_leaves_one_row(client, eng, person, monkeypatch, mode, bad):

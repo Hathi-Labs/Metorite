@@ -1178,6 +1178,7 @@ It also lost a record, and it held a connection while the client was slow.
 half of a surrogate pair. The record keeps a replacement mark in the path and in `why`.
 While the flag is `enforce`, such a customer name is a free name. A `reason` or a key
 `label` with one gets a 422 in each mode, and before it was a 500 with no record.
+The 422 of a body that quotes half of a pair shows the mark, and it leaves one record.
 
 **One rule for a real name and a free name.** The table says who reads the
 row of a refused act:
