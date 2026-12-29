@@ -532,7 +532,7 @@ def test_off_renders_no_overlay(tmp_path: Path):
 
 @needs_bash4
 def test_parity_on_renders_the_flags_and_the_workbench_switch(tmp_path: Path):
-    r, out = _render_with(tmp_path, "on", "off")
+    r, out = _render_with(tmp_path, "on", "off", access="on")
     assert r.returncode == 0, r.stderr
     app = _env_of(out / ".env")
     for k, v in _overlay("metorite_flags.env").items():
@@ -686,7 +686,7 @@ def test_web_only_reproduces_the_committed_overlay(snap, tmp_path: Path, monkeyp
 #: names and the one shared key. In the render below, a secret is the text
 #: ``fake-<id>``, so an equal value proves the same secret id.
 BOTH_SERVICES = (
-    "AGENT_ACCESS_ENABLED", "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL",
+    "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL",
     "AGENT_EDGE_SIGNING_KEY",
 )
 
@@ -733,10 +733,13 @@ def test_the_rendered_gateway_and_edge_open_the_same_orgs(
     assert r.returncode == 0, r.stderr
     _assert_the_two_services_agree(snap, out)
     gateway, edge = _two_services(out)
-    is_open = parity == "on" and armed and access != "off"
+    is_open = parity == "on" and armed and access == "on"
     for env in (gateway, edge):
         assert _orgs(env.get("AGENT_ACCESS_ORGS")) == (frozenset("*") if is_open else frozenset())
-        assert env["AGENT_ACCESS_ENABLED"] == "true"
+    # A key that nobody set leaves the gateway switch off, so a release of any
+    # lane opens nothing. The edge line is for the local connector.
+    assert gateway["AGENT_ACCESS_ENABLED"] == ("true" if access else "false")
+    assert edge["AGENT_ACCESS_ENABLED"] == "true" and edge["LINK_CONNECTOR_ORGS"] == "*"
     if parity == "on" and armed:
         # The off switch closes agent access only, so the six stay on.
         assert {n: gateway.get(n) for n in SIX_WITH_AGENT_ACCESS} == dict.fromkeys(SIX_WITH_AGENT_ACCESS, "*")
@@ -810,18 +813,20 @@ def test_a_later_switch_is_never_in_one_of_the_two_env_files_alone(flag: str):
     assert flag not in _overlay("decide.env"), "the edge does not get decide.env"
 
 
-def test_infra_always_writes_the_off_switch_and_production_says_on():
+def test_infra_always_writes_the_key_and_production_leaves_it_empty_or_decided():
     infra = _read(GCP / "infra.sh")
-    assert 'm="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-on}"' in infra
+    assert 'm="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-}"' in infra
     assert 'case "$AROH_AGENT_ACCESS" in ""|on|off) ;; *) fail "AROH_AGENT_ACCESS must be on or off" ;; esac' in infra
-    assert re.findall(r"^AROH_AGENT_ACCESS=(\S*)", _read(GCP / "gcp.prod.conf"), re.M) == ["on"]
+    # Empty until Ishaan says yes to the release. A flip changes this one line.
+    said = re.findall(r"^AROH_AGENT_ACCESS=(\S*)", _read(GCP / "gcp.prod.conf"), re.M)
+    assert said in ([""], ["on"], ["off"])
     # The test stack has no parity overlay, so no line opens an org there.
     assert not re.search(r"^AROH_AGENT_ACCESS=", _read(GCP / "gcp.conf"), re.M)
 
 
 @needs_bash4
 @pytest.mark.parametrize(("setting", "want"), [
-    ("", "aroh-agent-access=on,"), ("AROH_AGENT_ACCESS=on", "aroh-agent-access=on,"),
+    ("", "aroh-agent-access=,"), ("AROH_AGENT_ACCESS=on", "aroh-agent-access=on,"),
     ("AROH_AGENT_ACCESS=off", "aroh-agent-access=off,"),
     ("AROH_AGENT_ACCESS=no", "AROH_AGENT_ACCESS must be on or off"),
 ])

@@ -98,9 +98,9 @@ AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # into the gateway env. AROH_DECIDE `on` merges parity/decide.env (Jev).
 AROH_METORITE_PARITY="${AROH_METORITE_PARITY:-}"
 AROH_DECIDE="${AROH_DECIDE:-}"
-# The off switch of agent access (task 7195): `off` empties AGENT_ACCESS_ORGS
-# in the gateway env and in the edge env. Unset is `on`: the parity overlay
-# then decides (README.md §7a). Ishaan approves each flip.
+# Agent access (task 7195): `on` opens it, and `off` empties AGENT_ACCESS_ORGS
+# in the gateway env and in the edge env. Unset means that it never opened:
+# the gateway switch is off too (README.md §7a). Ishaan approves each flip.
 AROH_AGENT_ACCESS="${AROH_AGENT_ACCESS:-}"
 # The WhatsApp link service (task 6398): `on` builds and runs it on the VM,
 # and renders its secret into the gateway env (deploy/gcp/wa_link.sh).
@@ -441,8 +441,9 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-metorite-parity=${AROH_METORITE_PARITY:-off}"
   m="$m,aroh-decide=${AROH_DECIDE:-off}"
   # Agent access (task 7195). Always written, for the same reason: `on` clears
-  # an old `off`, and `off` clears an old `on`.
-  m="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-on}"
+  # an old `off`, and `off` clears an old `on`. Unset writes an empty value, and
+  # the render reads that as closed.
+  m="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-}"
   # The WhatsApp link service (task 6398). Always written, for the same
   # reason: `off` clears an old `on`, and the deploy then stops the unit.
   m="$m,aroh-wa-link=${AROH_WA_LINK:-off}"

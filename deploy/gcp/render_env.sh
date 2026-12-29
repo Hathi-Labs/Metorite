@@ -184,12 +184,23 @@ for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
   esac
 done
 # The off switch of agent access (task 7195, Ishaan 2026-12-29, D270). The
-# metadata key aroh-agent-access is `on` or `off`, and a missing key is ON:
-# the parity overlay then decides. `off` writes an empty AGENT_ACCESS_ORGS in
-# the env of the gateway AND of the edge (agent_access_gate below), so no
-# outside agent of any org connects or calls. The local connector stays open.
+# metadata key aroh-agent-access has three states (README.md §7a):
+#   missing or empty  agent access never opened. AGENT_ACCESS_ENABLED of the
+#                     gateway is false, and AGENT_ACCESS_ORGS is empty in the env
+#                     of the gateway AND of the edge. So a release alone opens
+#                     nothing, whichever lane makes it.
+#   on                the gateway switch is true, and the parity overlay decides
+#                     the list. The switch also opens the approval of Studio
+#                     record writes (APP_REQUESTS_ORGS).
+#   off               the list is empty in both files, so no outside agent
+#                     connects or calls. The gateway switch stays true, so a
+#                     member can still see and revoke a connection.
+# The local connector stays open in each state: it needs the edge line only.
 agent_access="$(md_key instance/attributes/aroh-agent-access)" || exit 1
-case "${agent_access:-on}" in
+agent_access_on=true
+case "$agent_access" in
+  "") agent_access_on=false
+     note "aroh-agent-access is not set: agent access stays closed" ;;
   on) ;;
   off) note "aroh-agent-access is off: AGENT_ACCESS_ORGS is empty in the gateway env and in the edge env" ;;
   *) fail "aroh-agent-access must be on or off" ;;
@@ -723,6 +734,7 @@ declare -A var=(
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
   [GITHUB_APP_ORGS]="${gh_orgs:-}"
   [GITHUB_APP_KEY_PATH]="${gh_key_path:-}"
+  [AGENT_ACCESS_ON]="${agent_access_on:-false}"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"
@@ -811,13 +823,13 @@ wa_door_gate() {
   note "!! the env opens no connect flag of Team chats: the secret of the WhatsApp link service is not rendered, and the service holds each message"
 }
 
-# agent_access_gate OUT TARGET: with aroh-agent-access `off`, AGENT_ACCESS_ORGS
+# agent_access_gate OUT TARGET: unless aroh-agent-access is `on`, AGENT_ACCESS_ORGS
 # goes empty in the env of the gateway and of the edge, after each overlay. It
 # touches no other line and no other file. An empty list opens no org
 # (agent_oauth.org_allowed). A file with no such line gets the empty one too.
 agent_access_gate() {
   local out="$1"
-  [ "${agent_access:-on}" = off ] || return 0
+  [ "${agent_access:-}" != on ] || return 0
   case "$2" in "$APP/.env"|"$APP/apps/services/agent_edge/.env") ;; *) return 0 ;; esac
   awk 'index($0, "AGENT_ACCESS_ORGS=") != 1 { print } END { print "AGENT_ACCESS_ORGS=" }' "$out" > "$out.n"
   mv "$out.n" "$out"
