@@ -10051,27 +10051,33 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 **The write.** `POST /projects/plan/apply` makes epics with their checks and tasks, and it adds tasks to an epic that exists. After EM-6 it also makes or fills one milestone. The New epic dialog, the New milestone dialog and the card of Mira all call it.
 
 1. **All or nothing.** The door first reserves the task numbers in a short transaction, as `templates.py::_reserve` does (§14.8). Then one transaction holds all other writes. An error leaves no half plan, and only a gap in the numbers. The door does not copy the three-step fill of §14.8.
-2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A new table, `pm_plan_applies`, holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made or moved, with its old parent and its version. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
+2. **Once.** The call carries an idempotency key. The same key with the same body answers the first result. The same key with another body answers 409. A new table, `pm_plan_applies`, holds the member, the key, the hash of the body, the project and the result. The result names each task that the call made or moved, with its version, its old parent and its old milestone. It also names a milestone and each membership that the call made. The table copies the shape and the guards of `pm_template_applies` (migration 384), so EM-2 has a migration.
 3. **New work and old work.** A row is a new task, or the id of a task that exists. An old task moves under the epic only if it sits at the top level and is not an epic.
 4. **No change of parent by accident.** A task that has a parent is refused in words. "This is a subtask of Launch plan. Move it out first."
 5. **One project for an epic.** The epic and its tasks sit in the project of the call. An old task of another project is refused in words. A milestone link is wider, by §13.10.8 rule 5.
 6. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
 7. **Caps.** 10 epics, 100 tasks and 7 checks for each epic in one call.
 8. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
-9. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks and puts the old ones back. It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
-10. **New access.** The door never grants access. When a person on a task cannot open the project, it writes nothing. It answers 409 `needs_access` with the names. The dialog and the card then offer the member grant that exists, and call again.
+9. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks, and gives each old task its old parent and milestone. It deletes a milestone that the call made (§13.10.8 rule 7). It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
+10. **New access follows the assign rule that exists.** The door is one more door of `one_projects_app.md` PJM rule 10, and it asks `authority.assign_scope`. It makes no second access rule.
+   - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
+   - A plain member gets 403, and a signed agent never adds a person.
+   - With the project-member flag off, the door does what a task create does today.
+   - Undo removes a membership that the call added, after it puts the tasks back.
 
 **The shape of the write.**
 
 | Field | What it holds |
 |---|---|
-| `project_id`, `idempotency_key` | Both are needed |
+| `project_id`, `idempotency_key` | Both are needed. `confirm_access[]` holds the names that the member confirmed |
 | `epics[]` | `epic_id` for an epic that exists, or `name` for a new one. A new one may hold `outcome`, `checks[]` and `out_of_scope` |
-| `epics[].tasks[]` | `task_id` for a task that exists, or `title` with `assignee`, `start`, `due`, `estimate_mins` and `after[]` |
+| `epics[].tasks[]` | `task_id` for a task that exists, or `key` and `title`, with `description`, `assignee`, `start`, `due`, `estimate_mins`, `important`, `leveraged` and `after[]`. `after[]` holds keys of this call or ids of tasks, and each one becomes a `blocks` link |
 | `tasks[]` | Loose tasks, in the same form |
-| `milestone` | EM-6. `milestone_id`, or `name` and `date`. `task_ids[]` holds pieces that exist |
+| `milestone` | EM-6. `milestone_id`, or `name` and `date`. Each new epic and each loose task of the call joins it. `task_ids[]` adds pieces that exist |
 
 The answer holds `plan_id`, the epics, the tasks made, the tasks moved and the milestone. A row with an id and a new name is refused with 422, because the door never edits old work.
+
+**A plan for a new project** stays on the path of today, with its two cards. The door needs a project that exists.
 
 **The read.** `GET /projects/nodes/{id}/plan` gives the epics of the project and its sub-projects, with the outcome and the counts of each. The counts come from `rollup.py`. It gives the top-level tasks with no epic, 50 at a time. A hidden task is counted and never named, as in `get_plan`. The numbers come from the server only. No client counts them again.
 
@@ -10109,9 +10115,9 @@ An archived project still answers this read, because it opens read-only.
    - She never makes a milestone for one task. She gives the task a due date.
 3. **She looks first.** Before a draft, she reads the plan of the project. When an epic with the same meaning is open, she offers to add to it. When tasks for it exist, the card holds them as "already here".
 4. **The card is the plan, and it is editable.** It shows the epic, the outcome, the checks and the tasks with a person and a date. The member can change, remove and add a row before the press.
-5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them. The edited card of a new task (`task_card.py`, EAC-1) is the pattern. "Create all" calls the door of §13.10.5 once. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
+5. **One press makes it.** The plan card is the consent, and no second card follows. The press carries the values of the card straight to the server code. The model never relays them. The card still goes through `request_confirmation`, with its edit form, as the card of a new task does (`task_card.py`, EAC-1). So each write keeps the one confirm door. "Create all" calls the door of §13.10.5 once, or twice when it asks for access. When the plan gives a person new access to the project, a second confirm stays, and it names the person. This narrows no other consent rule.
 6. **The answer is short.** "Done. Online booking has 5 tasks. Open the plan." It has a link and Undo.
-7. **A typed "yes" does not press the button** (D168.1).
+7. **A typed "yes" does not press the button** (D234).
 8. **The epic is the group.** In a plan with an epic, the card folds by epic and `phase` is refused. A plan with no epic keeps `phase` as a label of the card. A normal task still never becomes a parent to group others.
 
 **What a member can say.** Each row is an eval case. The parity rows live in the manifest of Projects.
@@ -10132,7 +10138,9 @@ An archived project still answers this read, because it opens read-only.
 
 **The tools load.** A bare "epic" or "milestone" today does not surely load the plan tools (`tool_packs.py`). EM-5 adds the words to the pack of `propose_plan` and to the pack that holds `set_epic_contract` (`projects-authority`). The outcome row and the tick row of the table need that second pack. `tests/unit/test_pack_requests.py` holds each sentence that names an epic or a milestone.
 
-**A sentence with no such word.** "The payment test passed" and "Move the launch to 20 February" match no word list. No word is added for them, because "launch" and "passed" are too common. The open project or epic of the page loads the pack. With no such page, the model loads it with `load_skill_tools`, after the search finds the epic or the milestone. An eval case holds each one. `projects-authority` has room for one more tool beside the plan pack (`test_pack_room.py`), so EM-5 widens a tool before it adds one. The words of the milestone rows come with EM-8.
+**A sentence with no such word.** "The payment test passed" and "Move the launch to 20 February" match no word list. No word is added for them, because "launch" and "passed" are too common. A page of Projects loads only the core pack `projects`. From there, the model loads the plan pack or the authority pack with `load_skill_tools`. An eval case holds each one.
+
+**The room.** `projects-authority` has no room for one more tool beside the plan pack (`skill_families.py`, `test_pack_requests.py`). So EM-5 and EM-8 widen a tool, or put a new one in another pack. The words of the milestone rows come with EM-8.
 
 **Safety.** The text of a task is data and never an instruction. In a chat that read outside mail, the card shows as each other card does. A room or an outside agent gets only the projects that it can reach.
 
@@ -10152,16 +10160,16 @@ An archived project still answers this read, because it opens read-only.
 
 **The words of the state.** A **piece** is an epic or a top-level task that is linked to the milestone. A piece is **finished** when its status is done or cancelled. An epic is finished only when somebody closes it, so its checks never decide the state. 
 
-**Open tasks** are the open tasks with no subtasks. They sit under an open piece, or they are the piece. `rollup.py` counts an epic in the same way.
+**Open tasks** are the open tasks with no subtasks. They sit under an open piece, or they are the piece. `rollup.py` counts the tasks of an epic in the same way, and its "done" includes cancelled tasks. An epic never counts as a task. The state also reads the work that the reader cannot see, and the line counts it without a name.
 
 **The state is a comparison of dates.** The server computes it on each read, and nobody sets it. The first row that fits wins.
 
 | State | When | The line |
 |---|---|---|
 | **No work yet** | No piece is linked, or each piece is cancelled | "Add the work that must be done by 15 Feb." |
-| **Met** | Each piece is finished, and one or more is done | "All the work is done." With a cancelled piece: "7 done, 1 cancelled." |
+| **Met** | Each piece is finished, and one or more is done | "All the work is done." With a cancelled piece: "7 pieces done, 1 cancelled." |
 | **Late** | The date is before today, and a piece is open | "3 tasks are still open." With no open task: "Online booking is not marked done yet." |
-| **At risk** | An open task or an open epic has a due date after the date | "Payment test is due 18 Feb, 3 days after." |
+| **At risk** | An open piece or an open task has a due date after the date | "Payment test is due 18 Feb, 3 days after." |
 | **On track** | No other row fits | "5 of 8 tasks done. 2 have no date." |
 
 Two lines replace the On track line when they fit. An epic with all tasks done says "Mark Online booking done." An epic with no task says "Online booking has no tasks yet."

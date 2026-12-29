@@ -45,7 +45,7 @@
 
 ### 1.2 Non-goals
 
-1. **No migration in this spec.** The buffer and the finish line are tasks (D168.3). A project date, a baseline and a buffer chart wait for a later owner decision.
+1. **No migration in this spec.** The buffer is a task (D168.3). The finish line is a milestone record of `project_management_app.md` §13.10.8 (D285), which EM-6 builds. A project date, a baseline and a buffer chart wait for a later owner decision.
 2. **No second analytics seam.** Flow health and the forecast extend `analytics_stuck`, `analytics_load` and `analytics_outlook`. They do not add a parallel module.
 3. **No auto-schedule on the board.** D-PM-12 holds: a `blocks` arrow on the timeline warns, and it never moves a task. A date moves only when the member approves a card.
 4. **No new colour.** D168.2 keeps the six hues of `statusAccent.ts`.
@@ -279,7 +279,7 @@ Production's list names `projects-plan` and `projects`, so both following packs 
 
 **PJP-7 the critical chain.**
 1. `plan_chain(project_id)`, a read: start from PJP-6. When one person owns two tasks that overlap, serialize them in chain order and run the passes again. That gives the critical chain. The project buffer is 50% of the chain's length, Goldratt's simple rule. A feeding buffer is 50% of each path that joins the chain. The target date is the chain's end plus the project buffer.
-2. `set_chain(project_id)` is a write on ONE card. It creates the "Project buffer" task and the "Finish" milestone (D168.3, D285). It links the chain's last task to the buffer with `blocks`. The buffer is a piece of the milestone, so no `blocks` link points at the finish. It moves the dates that the chain changed. The buffer task has the tag `Buffer`. The finish is a milestone record with the target date (`project_management_app.md` §13.10.8, EM-6). The tool finds the buffer by its tag, and the finish by the milestone of the buffer.
+2. `set_chain(project_id)` is a write on ONE card. It creates the "Project buffer" task and the "Finish" milestone (D168.3, D285). It links the chain's last task to the buffer with `blocks`. The buffer and the chain tasks are pieces of the milestone. A chain task inside an epic brings its epic. So no `blocks` link points at the finish. It moves the dates that the chain changed. The buffer task has the tag `Buffer`. The finish is a milestone record with the target date (`project_management_app.md` §13.10.8, EM-6). The tool finds the buffer by its tag, and the finish by the milestone of the buffer.
 3. `buffer_status(project_id)` is a read. It gives the share of chain work done, by estimate. It gives the share of the buffer used: the chain's projected end past its planned end, against the buffer. The zone uses the burn ratio, used share ÷ done share. Green is up to 1.0, yellow up to 1.5, and red above 1.5. Under 10% done, the zone uses the used share: green to 15%, yellow to 33%, red above. These thresholds are named constants and working defaults.
 4. Estimates are likely values, so the tool never cuts the member's estimates. The rules tell the model to ask for the likely time, and to put the safety time in the buffer.
 
@@ -373,7 +373,7 @@ The rules of `projects-plan` and W1 of the agent instructions hold these ten ste
 
 ## 4. Data
 
-No migration. No new table. Each read uses an existing gateway route. A slice may need a new read route, for example the links of a whole tree in one call. That route runs against a real database first (R8).
+No migration. No new table in this spec. The milestone table comes with EM-6 (task 7179). Each read uses an existing gateway route. A slice may need a new read route, for example the links of a whole tree in one call. That route runs against a real database first (R8).
 
 The buffer is an ordinary task with the tag `Buffer`. The finish is a milestone record (D285). The member can see them, move them and delete them. When the member deletes one, the next `set_chain` proposes it again on its card.
 
@@ -391,7 +391,7 @@ The buffer is an ordinary task with the tag `Buffer`. The finish is a milestone 
 | PJP-4 | 1481 | §3.1: step 1 extracts `_plan_task_edit` from `update_task` (`writes.py:1430`). Step 2 adds `update_tasks` | `update_task` and each row call `_plan_task_edit`, and the existing `update_task` tests pass unchanged. One call with 12 rows draws ONE card. Each row shows before and after. Each ticked row writes through the same route as `update_task`. A failed row does not stop the next one, and the receipt names it | MEDIUM | AGENT-SAFE | — |
 | PJP-5 | 1482 | §3.6: `stage_sets.py` and `suggest_stages` | Each set passes the limits of §3.6 in a test. "Set up stages for a hardware project" in a live turn gives one `change_statuses` card | LOW | AGENT-SAFE | PJP-2, PJP-3 |
 | PJP-6 | 1483 | **PJP-6a is built** (the module and the read route). **PJP-6b is served in part by SP-12** (the tool `get_plan` is the one read tool for the chat and the MCP, and no `analyze_plan` chat tool is built). The gaps (no owner, no estimate, over 10 working days, no done-when) and the readiness check (open blocker, no owner, no estimate, no done-when) are built as the keys `gaps` and `not_ready` of the same read. The "done-when" is a non-blank description. The 6-week due window and the vague-title and one-child checks are not built. PJP-6c is still open. §3.4: `planning.py` passes, `analyze_plan` and the one engine (ready set, waves, forecast, D195 SP-11) | The module tests of §10 pass for a chain, a diamond, a cycle, a task with no estimate and a graph with no links. SW-90 and WM-3 read the module | LOW | AGENT-SAFE | PJP-2 |
-| PJP-7 | 1484 | §3.4: `plan_chain`, `set_chain`, `buffer_status` | A fixed project with two people and 9 tasks gives the chain, the buffer and the target date in a test. `set_chain` makes the buffer and finish tasks on one card. A second call finds them and proposes no copy | MEDIUM | AGENT-SAFE | PJP-4, PJP-6 |
+| PJP-7 | 1484 | §3.4: `plan_chain`, `set_chain`, `buffer_status` | A fixed project with two people and 9 tasks gives the chain, the buffer and the target date in a test. `set_chain` makes the buffer task and the finish milestone on one card. A second call finds them and proposes no copy | MEDIUM | AGENT-SAFE | PJP-4, PJP-6, EM-6 |
 | PJP-8 | 1485 | §3.4: `find_constraint` | A fixed team where one person owns 6 of 9 chain tasks names that person, with the evidence | LOW | AGENT-SAFE | PJP-6 |
 | PJP-9 | 1486 | §3.4: flow health in the existing analytics reads | Each extended read returns the new lines, and its old lines do not change | LOW | AGENT-SAFE | — |
 | PJP-10 | 1487 | §3.4: `premortem` and the Monte Carlo forecast | Each rule of the premortem fires on its own fixture. The forecast with a fixed seed gives the same P50 and P85 twice | LOW | AGENT-SAFE | PJP-6 |

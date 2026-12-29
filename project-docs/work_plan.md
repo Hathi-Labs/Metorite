@@ -7600,7 +7600,7 @@ The owner approved a clickable mock. It sets five rules.
 4. **A name is enough.** An epic saves with 0 to 7 checks. No task needs an epic or a milestone, and capture never asks for one (D274).
 5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access. So the plan card is the consent, and the second confirm card goes. An epic may hold the tasks of a plan, and a phase still makes no parent task.
 
-**What does not change.** One task store (D52). An epic sits inside no epic. Phase gates stay with LP-7 (D197). A typed "yes" never approves (D168.1).
+**What does not change.** One task store (D52). An epic sits inside no epic. Phase gates stay with LP-7 (D197). A typed "yes" never approves (D234). The assign rule of a project decides who may add a person (D-OP-18).
 
 Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_pm_milestones_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.** On 2026-12-29, open branches held D280 to D284.
 
