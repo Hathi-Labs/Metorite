@@ -44,7 +44,8 @@ trap 'rm -f "$out" "$err"' EXIT
 sudo -u acb -H bash -c '
   . "$2" || exit 2
   export_names "$1/workbench/operator_console/.env.local" OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL || exit 2
-  export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL || exit 2
+  export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL \
+    CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS || exit 2
   export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT \
     POSTGRES_DB GATEWAY_OPERATOR_ORG_ALIASES \
     CUSTOMER_CONSOLE_URL CUSTOMER_CONSOLE_DEPLOYMENT_KEY || exit 2

@@ -321,6 +321,10 @@ describe("mapLensItem", () => {
 // ── 3. Splitting a write ────────────────────────────────────────────────────
 
 describe("splitPatch", () => {
+  it("no date goes out as null, because the project route refuses an empty date (422)", () => {
+    expect(splitPatch({ due_at: "" }).task).toEqual({ due_at: null });
+    expect(splitPatch({ due_at: "2027-01-04T12:00:00.000Z" }).task).toEqual({ due_at: "2027-01-04T12:00:00.000Z" });
+  });
   it("sends shared facts to the task and private ones to the overlay", () => {
     const split = splitPatch({
       title: "New title",
