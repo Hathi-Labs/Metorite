@@ -11,6 +11,9 @@
  * Task 4883 drew the linked pill with `next/link`, which puts `href` last. The
  * golden took the new attribute order for those anchors only. The attributes
  * and their values did not change.
+ *
+ * Task 7088 changed how a link wraps: `[overflow-wrap:anywhere]` replaced
+ * `break-all` in the class of each link. Nothing else in the golden changed.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

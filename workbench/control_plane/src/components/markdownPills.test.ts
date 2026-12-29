@@ -105,6 +105,10 @@ describe("the link component", () => {
   it("uses the primary token and no palette blue", () => {
     expect(LINK_CLASS).toContain("text-primary");
     expect(LINK_CLASS).not.toMatch(/blue|#[0-9a-f]{3}/i);
+    // Task 7088: a link wraps between words, and only a word longer than the
+    // line breaks. `e2e/chat-narrow.spec.ts` proves it in a browser.
+    expect(LINK_CLASS).toContain("[overflow-wrap:anywhere]");
+    expect(LINK_CLASS).not.toContain("break-all");
     expect(body("[docs](https://example.com)", false)).not.toMatch(/text-blue/);
   });
 });

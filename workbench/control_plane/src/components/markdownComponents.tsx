@@ -18,8 +18,13 @@ import { type Components } from "react-markdown";
 import Icon from "@/components/Icon";
 import { externalHost } from "@/lib/inAppLink";
 
+/**
+ * A link wraps between words, as plain text does. Only a word that is longer
+ * than the line breaks, such as a web address (task 7088). `anywhere` and not
+ * `break-words`: it also keeps a table cell from growing to the address.
+ */
 export const LINK_CLASS =
-  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity break-all";
+  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity [overflow-wrap:anywhere]";
 
 export const INLINE_CODE_CLASS =
   "bg-secondary text-foreground rounded px-1.5 py-0.5 font-mono text-[0.82em] border border-border/50";
