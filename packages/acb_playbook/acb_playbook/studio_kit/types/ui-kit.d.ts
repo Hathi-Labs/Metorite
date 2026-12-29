@@ -567,7 +567,6 @@ export type IconProps = {
     size?: number;
     className?: string;
     strokeWidth?: number;
-    weight?: IconWeight;
     fill?: string;
     color?: string;
     style?: React.CSSProperties;
@@ -576,8 +575,6 @@ export type IconProps = {
     "aria-hidden"?: boolean;
     role?: "img";
 };
-
-export type IconWeight = "bold" | "fill" | "duotone";
 
 export declare function Input(props: InputProps): React.ReactElement | null;
 
@@ -832,6 +829,7 @@ export type RelationNames = Readonly<Record<string, string | null>>;
 export interface RelationTarget {
     label: string;
     fields: readonly FieldSpec[];
+    hidden?: string;
 }
 
 export type RelationTargets = Readonly<Record<string, RelationTarget>>;

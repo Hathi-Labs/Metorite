@@ -22,6 +22,10 @@ Mutations this suite catches (R7):
   the assigner's marker lands on the task timeline.
 * the check refuses every member read: ``test_the_members_own_chat_reads_their_memory``
   goes red.
+* ``solo_room=False`` out of ``agent_dispatch._run_and_record``:
+  ``test_a_task_run_from_the_members_own_chat_is_not_that_chat`` goes red.
+* ``_in_task_run`` out of ``save_memory``:
+  ``test_a_task_run_saves_nothing_for_the_assigner`` goes red (task 6171).
 * the check refuses a room id: ``test_a_room_still_reads_its_own_compartment``
   goes red.
 
@@ -122,6 +126,55 @@ def test_a_task_run_does_not_read_the_assigners_memory(
     for r in rows:
         assert mem0.marker not in (r.body or "")
         assert mem0.marker not in json.dumps(dict(r.meta or {}))
+
+
+def test_a_task_run_from_the_members_own_chat_is_not_that_chat(
+    armed, mem0, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """Task 6171. The assigner can start the run from their own chat. The run
+    then states that it is not solo, and never inherits the True of the chat."""
+    from acb_skills.memory_tools import NOT_OWN_CHAT
+    from orchestrator import executor
+
+    said = _model_calls_remember(monkeypatch)
+    token = executor._bind_solo_room(True)
+    try:
+        _dispatch(armed.wb, AGENT)
+    finally:
+        executor._release_solo_room(token)
+    assert said == [NOT_OWN_CHAT]
+    assert mem0.asked == []
+
+
+def test_a_task_run_saves_nothing_for_the_assigner(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """Task 6171. Another member can write the words of the task, so a fact of
+    the run never goes into the private memory of the assigner."""
+    import acb_memory
+    from acb_skills import memory_tools
+    from orchestrator import executor
+
+    kept: list[str] = []
+    said: list[str] = []
+
+    async def keep(scope: str, *_a: Any, **_kw: Any) -> None:
+        kept.append(scope)
+
+    async def inner(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        said.append(await memory_tools.save_memory("The owner likes blue."))
+        return {"result": "Done."}
+
+    monkeypatch.setattr(acb_memory, "add_memories_background", keep)
+    monkeypatch.setattr(memory_tools, "_mem0_on", lambda: True)
+    monkeypatch.setattr(executor, "_run_agent_inner", inner)
+    _dispatch(armed.wb, AGENT)
+    assert said == [memory_tools.NOT_IN_TASK_RUN]
+    assert kept == []
+
+    # The same tool, for the same member, in a run that no task started.
+    _run(EDITOR, solo=True)
+    assert kept == [EDITOR]
 
 
 def _run(member: str, *, solo: bool | None) -> str:

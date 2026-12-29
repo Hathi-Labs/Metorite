@@ -344,8 +344,12 @@ def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
                 role_map={role: ["org"]})]
             return SimpleNamespace(all=lambda: found)
 
-    async def core_app(_db: Any, _app: Any) -> bool:
+    async def core_app(_db: Any, _app: Any, member: str, rule: Any) -> bool:
+        assert (member, rule) == ("ben@s3a3.test", "rule")
         return core
+
+    async def copy_rule(_db: Any, _app: Any) -> str:
+        return "rule"
 
     async def objects(_db: Any, _app: str) -> list[Any]:
         return [objects_store.StudioObject(  # type: ignore[arg-type]
@@ -353,6 +357,7 @@ def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
 
     monkeypatch.setattr(share_check, "list_objects", objects)
     monkeypatch.setattr(share_check.viewer, "core_app", core_app)
+    monkeypatch.setattr(share_check.viewer, "copy_rule", copy_rule)
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*" if on else "")
     got = asyncio.run(share_check._roles(Db(), "app", "org-1", {"ben@s3a3.test": ("i1", None)}, {}))
     assert got == (want and {("ben@s3a3.test", "i1"): want})

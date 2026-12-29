@@ -207,6 +207,13 @@ def test_a_mail_run_writes_no_memory(monkeypatch, route_world, writes) -> None: 
     from gateway import rooms
     monkeypatch.setattr(rooms, "room_is_org_readable", lambda _room: True)
 
+    # Task 6173: the author read needs a database. Its test is
+    # ``test_private_memory_in_rooms_r8.py``.
+    async def own_words(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("gateway.routes.memory.other_member_wrote", own_words)
+
     # 1. The email assistant's own run writes to neither store.
     hook = _stream_run(monkeypatch, route_world, writes, MAIL_AGENT, "g8b-mail")
     _complete(hook)

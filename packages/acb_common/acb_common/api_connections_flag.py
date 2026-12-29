@@ -18,6 +18,12 @@ other than empty on a box is an ``enforcement-flip``.
 connect route of an org template, and the loader reads an org row only while
 it holds the org. It is empty by default, and its flip is owner-only.
 
+``API_RECONNECT_ORGS`` (FLOW-4, §2.11) has the same grammar. With it, a
+reconnect of Zoho Books takes the organization of the row with no pick, and
+it keeps the grant of the row. FLOW-5: the chat also gives an admin the link
+that opens the connect dialog. ``API_CONNECTIONS_ORGS=*`` alone cannot keep
+that change dark. It is empty by default, and a flip is ``enforcement-flip``.
+
 ``SANDBOX_DOOR_API_ORGS`` (SBX-2d, ``agent_sandbox.md`` §12.2) has the same
 grammar. It opens the one API read of the sandbox door,
 ``POST /connections/api/{name}/read``. The door also needs
@@ -76,6 +82,13 @@ def api_discovery_allowed(organization_id: str | None) -> bool:
     return _listed("api_discovery_orgs", organization_id)
 
 
+def api_reconnect_allowed(organization_id: str | None) -> bool:
+    """True when ``API_RECONNECT_ORGS`` holds the org, or holds ``*``
+    (FLOW-4, §2.11). Default OFF. The routes of the connect flow ask
+    :func:`api_connections_allowed` first."""
+    return _listed("api_reconnect_orgs", organization_id)
+
+
 def sandbox_door_api_allowed(organization_id: str | None) -> bool:
     """True when ``SANDBOX_DOOR_API_ORGS`` holds the org, or holds ``*``
     (SBX-2d). Default OFF. It reads this one switch only. The door gate of
@@ -99,4 +112,4 @@ def sandbox_door_api_on() -> bool:
 
 
 __all__ = ["api_chat_allowed", "api_connections_allowed", "api_discovery_allowed",
-           "sandbox_door_api_allowed", "sandbox_door_api_on"]
+           "api_reconnect_allowed", "sandbox_door_api_allowed", "sandbox_door_api_on"]

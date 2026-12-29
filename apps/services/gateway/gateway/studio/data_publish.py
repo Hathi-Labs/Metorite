@@ -30,7 +30,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from acb_common.db import tenant_session
+from acb_common.db import statement_ms, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import autonumber_fields
 from acb_common.studio_rules import LOOKUP
@@ -52,6 +52,8 @@ MAX_JOBS = 1
 #: The rows between two turns of the event loop.
 PAGE = 500
 RUNNING, FAILED, DONE = "running", "failed", "done"
+#: S3d. A version waits for a person, and no job runs.
+PREPARED = "prepared"
 
 DATA_CHANGED = ("The data of the app changed after this backup, so nothing was published. Export "
                 "again, and import the records again.")
@@ -96,7 +98,8 @@ _TAKE_FAILURE_SQL = (
 )
 _USED_SQL = (
     "UPDATE studio_data_backups SET used_at = now(), migrate_state = 'done', "
-    "migrate_result = CAST(:result AS jsonb), expires_at = now() + make_interval(days => :days) "
+    "migrate_result = CAST(:result AS jsonb), prepared = NULL, "
+    "expires_at = now() + make_interval(days => :days) "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND used_at IS NULL "
     "AND migrate_job = CAST(:job AS uuid) AND migrate_state = 'running'"
 )
@@ -130,6 +133,25 @@ _OPEN_BATCH_SQL = (
 )
 
 
+#: One app has one prepared version. A newer one takes the place of the older one.
+_UNPREPARE_SQL = (
+    "UPDATE studio_data_backups SET prepared = NULL, "
+    "migrate_state = CASE WHEN migrate_state = 'prepared' THEN NULL ELSE migrate_state END "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND prepared IS NOT NULL AND used_at IS NULL"
+)
+_PREPARE_SQL = (
+    "UPDATE studio_data_backups SET migrate_state = 'prepared', "
+    "migrate_result = CAST(:result AS jsonb), prepared = CAST(:prepared AS jsonb) "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND used_at IS NULL "
+    "AND migrate_job = CAST(:job AS uuid) AND migrate_state = 'running'"
+)
+_PREPARED_SQL = (
+    f"SELECT prepared FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
+    "AND id = CAST(:bid AS uuid) AND used_at IS NULL AND expires_at > now() FOR UPDATE"
+)
+
+
 class Refused(Exception):
     """The migration cannot run now. ``code`` names why, and ``extra`` holds the
     tables or the numbers. No part of it holds a value of a record."""
@@ -157,12 +179,16 @@ class Plan:
     #: The tables that held a record. They are empty in the sync, and it must know: a
     #: level never goes down over a value (SHARE-2).
     held: frozenset[str] = frozenset()
+    live_version: int | None = None
 
 
 async def limit_time(db: Any, deadline: float) -> None:
-    """Stop each statement of this transaction at *deadline*, a ``time.monotonic``."""
-    left = max(1, int((deadline - time.monotonic()) * 1000))
-    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(left)})
+    """Give each statement of this transaction the time to *deadline*, a
+    ``time.monotonic``, and never less than the floor of the database seam
+    (``acb_common.db.MIN_STATEMENT_MS``). The job ends at its own
+    ``asyncio.timeout``, so the floor never moves the deadline of the job."""
+    ms = statement_ms(deadline - time.monotonic())
+    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": ms})
 
 
 def timed_out(exc: Exception) -> bool:
@@ -385,6 +411,13 @@ async def _files(work: _Work, held: Mapping[str, list[tuple[str, str]]]) -> list
     return list(places.values())
 
 
+async def check_no_batch(db: Any, package_id: str, outcome: str) -> None:
+    """No open batch of the app names a record of now."""
+    if (await db.execute(text(_OPEN_BATCH_SQL), {"pid": package_id})).scalar_one():
+        raise Refused("batch_open", f"A batch of this app is open, so {outcome}. Let it end in "
+                      "Studio, then try again.")
+
+
 async def _check_now(db: Any, backup: data_backups.Backup, live_version: int | None) -> None:
     """The backup is free, and it equals the data of now."""
     row = (await db.execute(text(_LOCK_SQL), {"bid": backup.id})).first()
@@ -394,9 +427,7 @@ async def _check_now(db: Any, backup: data_backups.Backup, live_version: int | N
     if (await objects_store.data_mark(db, backup.package_id, live_version) != backup.data_mark
             or await files_store.has_unsaved_files(db, backup.package_id, backup.id)):
         raise Refused("data_changed", DATA_CHANGED)
-    if (await db.execute(text(_OPEN_BATCH_SQL), {"pid": backup.package_id})).scalar_one():
-        raise Refused("batch_open", "A batch of this app is open, so nothing was published. Let "
-                      "it end in Studio, then export again.")
+    await check_no_batch(db, backup.package_id, "nothing was published")
     size = int((await db.execute(text(_BYTES_SQL), {"bid": backup.id})).scalar_one())
     if size > MAX_MIGRATE_BYTES:
         raise Refused("too_large", "This app holds more record text than one migration can take. "
@@ -459,7 +490,8 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
         raise objects_store.MoveRefused(work.problems, len(work.problems))
     plan = Plan(backup, work.records, work.removed,
                 {o.name: objects_store.rule_forms(o) for o in live},
-                await objects_store.org_usage(db), guard, places, frozenset(held_records))
+                await objects_store.org_usage(db), guard, places, frozenset(held_records),
+                live_version)
     await objects_store.lift_records(db, backup.package_id)
     await objects_store.reshape(db, backup.package_id, objects)
     return plan
@@ -498,6 +530,37 @@ def _counts(plan: Plan) -> dict[str, dict[str, int]]:
     return dict(sorted(out.items()))
 
 
+#: Each trigger of a workflow that names a table of the app.
+_TRIGGERS_SQL = (
+    "SELECT w.id, w.name, lower(w.owner_email) = lower(:me), t.config->'filter'->>'object', "
+    "t.config->'filter'->>'timer', t.config->'filter'->'when', "
+    "jsonb_exists(t.config->'filter', 'when') FROM workflow_triggers t JOIN workflows w "
+    "ON w.id = t.workflow_id AND w.organization_id = t.organization_id "
+    f"WHERE t.organization_id = {_BOUND_ORG} AND t.enabled AND w.status = 'published' "
+    "AND t.config->'filter'->>'package_id' = :pid "
+    "AND t.config->'filter'->>'object' IS NOT NULL ORDER BY w.name, t.id"
+)
+
+
+async def stale_triggers(db: Any, member: str, package_id: str,
+                         objects: Sequence[Any]) -> list[dict[str, str | None]]:
+    """The workflows that start on a table or a timer that *objects* does not hold, or on a
+    value of a field that the stored tables cannot give (S3g). Each is its table and its name
+    (S3d), and it is there once for a table, however many triggers it has. The name is None for a workflow of another member. The caller moved the tables
+    before. It reads only."""
+    from gateway.routes.workflows import record_condition
+
+    rules = {str(o["name"]): {str(r.get("name")) for r in o.get("rules") or []} for o in objects}
+    rows = (await db.execute(text(_TRIGGERS_SQL), {"pid": package_id, "me": member})).all()
+    stored = ({o.name: o for o in await objects_store.list_objects(db, package_id)}
+              if any(asks for *_, asks in rows) else {})
+    found = {(wid, str(obj)): str(name) if mine else None
+             for wid, name, mine, obj, timer, when, asks in rows
+             if obj not in rules or (timer is not None and timer not in rules[obj])
+             or (asks and record_condition.gone(when, stored[obj]))}
+    return [{"object": obj, "name": name} for (_, obj), name in found.items()]
+
+
 async def use(db: Any, backup_id: str, job: str, answer: Mapping[str, Any]) -> None:
     """Close the backup, in the transaction of the publish, with its *answer*. Its
     days start again, because it alone holds the records that went."""
@@ -505,6 +568,23 @@ async def use(db: Any, backup_id: str, job: str, answer: Mapping[str, Any]) -> N
             "bid": backup_id, "job": job, "result": json.dumps(answer),
             "days": data_backups.BACKUP_DAYS})).rowcount:
         raise Refused("backup_used", "A migration used this backup. Make a new one.")
+
+
+async def put_prepared(db: Any, package_id: str, backup_id: str, job: str,
+                       prepared: Mapping[str, Any], answer: Mapping[str, Any]) -> None:
+    """End the job with a version that waits for a person (S3d). *prepared* is what
+    the owner reads and the press uses. The backup stays unused."""
+    await db.execute(text(_UNPREPARE_SQL), {"pid": package_id})
+    if not (await db.execute(text(_PREPARE_SQL), {
+            "bid": backup_id, "job": job, "result": json.dumps(answer),
+            "prepared": json.dumps(prepared)})).rowcount:
+        raise Refused("backup_used", "A migration used this backup. Make a new one.")
+
+
+async def lock_prepared(db: Any, backup_id: str) -> dict[str, Any] | None:
+    """Lock the backup and read what waits on it. None when an import or a newer
+    version took it back. The caller holds the ``apps`` row and the org lock."""
+    return (await db.execute(text(_PREPARED_SQL), {"bid": backup_id})).scalar_one_or_none()
 
 
 _AUDIT_SQL = (

@@ -187,6 +187,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # moves what the chat can do and spends model tokens, so only the owner
     # writes it (work_plan.md §6 D4). The `TOOL_` prefix covers it too.
     "TOOL_SEARCH_ORGS",
+    # Task 6959: TRIAL_NOTICE_HIDDEN hides the free-trial notice of the
+    # workbench for every company of the box, so only the deploy sets it.
+    "TRIAL_NOTICE_HIDDEN",
     # STL-1 (D244): the orgs whose chat loads packs with no count of packs and
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).
@@ -257,6 +260,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-15a (onboarding.md): the orgs whose Get started card has "Connect your
+    # work". The owner approves the flip, so only the operator writes it.
+    "CONNECT_SURFACES_ORGS",
+    # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
+    # approves the flip, so only the operator writes it.
+    "SETUP_CHAT_ORGS",
+    # SGN-7 (signin_and_joining.md §7): the orgs whose person with no free seat
+    # reads the waiting card. It changes a sign-in, so only the operator writes it.
+    "SEAT_WAITING_ORGS",
+    # USG-2 (operator_usage_analytics.md §8): the orgs whose use of the modules is
+    # recorded by person. The privacy notice comes first, so only the operator writes it.
+    "USAGE_PRESENCE_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",
@@ -279,6 +294,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
+    # signin_and_joining.md §7 SGN-3: the orgs that a person can join by the
+    # mail domain. It decides who becomes a member, so only the operator
+    # writes it.
+    "DOMAIN_JOIN_ORGS",
     # projects_ai_chat.md §24.13 (task 5843): the orgs whose chat run reads
     # the rule of the step lines. It changes the prompt of each turn, so only
     # the operator writes it. The `CHAT_` prefix covers it too, and the exact
@@ -299,6 +318,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # card sends its recorded mail. It sends mail, so only the operator writes
     # it. The `CHAT_` prefix covers it too.
     "CHAT_LATE_PLAIN_SEND_ORGS",
+    # §18.9.2 (task 5668): the orgs where a late Approve of a forward card or
+    # of a draft card sends its recorded mail. The same reason holds.
+    "CHAT_LATE_FORWARD_DRAFT_SEND_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it
@@ -338,6 +360,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # template of their own. It opens an egress path to a host that an admin
     # gives, so only the operator writes it.
     "API_DISCOVERY_ORGS",
+    # api_connections.md §2.11, FLOW-4: the orgs whose reconnect of Zoho Books
+    # takes the organization of the row with no pick. The owner approves the
+    # flip, so only the operator writes it.
+    "API_RECONNECT_ORGS",
     # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
     # mirror. It reads a third party's records into Metorite and spends the
     # org's Salesforce API calls, so only the operator writes it.
@@ -395,6 +421,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ignores an old label that a late sync read. It changes which status a
     # label of the mail client sets, so only the operator writes it.
     "EMAIL_STALE_LABEL_ORGS",
+    # email_app_master_plan.md §6.6.1, task 6680: the orgs whose label learner
+    # ignores a label change of Metorite. It changes which rules the learner
+    # teaches, so only the operator writes it.
+    "EMAIL_OWN_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.
@@ -402,11 +432,17 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
+    # OB-16a (onboarding.md): the orgs whose members get the Reconnect rows on
+    # My Day. The owner approves the flip, so only the operator writes it.
+    "OWN_RECONNECT_ORGS",
     # WS-17 SG-2: the orgs whose mailboxes may use a layout signature. It
     # changes the signature of each send, so only the operator writes it. The
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
     # prefix ever narrows.
     "EMAIL_SIGNATURE_TEMPLATES_ORGS",
+    # WS-17 SG-3e: the orgs whose mailboxes keep the last pasted signatures. It
+    # changes the signature of a send, so only the operator writes it.
+    "EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS",
     # WS-63 PZ-33: the orgs that get a summary of each private chat. The job
     # spends the org's AI credits with no request of the member, so only the
     # owner writes it (D-PZ-35). The `ASSISTANT_PROFILE_` prefix below does
@@ -577,6 +613,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU BRAIN-8a: STUDIO_CORE_READS_ORGS opens the CRM records and the project
     # tasks of an org to its Studio apps. Only the operator writes it.
     "STUDIO_CORE_READS_ORGS",
+    # STU BRAIN-8c: STUDIO_CORE_WRITES_ORGS lets the Studio apps of an org ask for
+    # a change of a CRM deal and for a new project task. Only the operator writes it.
+    "STUDIO_CORE_WRITES_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -630,6 +669,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
+    # of a group. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_FILES_ORGS",
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
@@ -783,6 +825,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
     "STATUS_SET_GUARD_ORGS",
+    # Task 6836: STT_LIFECYCLE_ORGS makes the meetings of an org ask the Console
+    # before they spend on speech-to-text. A tenant must not switch the check
+    # off, so only the owner writes it.
+    "STT_LIFECYCLE_ORGS",
     # WS-48 N3 (D93): System 1 on the decision model. It sends chat content
     # to another sub-processor and moves spend, so only the operator writes it.
     "SYSTEM_ONE_ON_DECIDE",

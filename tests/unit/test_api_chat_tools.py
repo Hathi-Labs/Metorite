@@ -39,6 +39,7 @@ import ast
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -521,6 +522,153 @@ async def test_a_connection_to_reconnect_gets_a_line_and_no_tool(world) -> None:
     agent = await _attach()
     assert _tools(agent) == {}
     assert server_brief.REASON_TEXT["reconnect"] in _brief()
+
+
+# ── FLOW-5 (task 5244): the line and the deep link of a connection ──────────
+
+_HREF = "/integrations?view=apis&connect=zoho_books"
+_LINK = f"[Connect Zoho Books again]({_HREF})"
+
+
+def _reconnect_flag(monkeypatch: pytest.MonkeyPatch, value: str = "*") -> None:
+    monkeypatch.setattr(get_settings(), "api_reconnect_orgs", value, raising=False)
+
+
+@pytest.fixture
+def member_grant(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A wider grant. Today each grant asks for ``integrations:manage``
+    (D-API-3), so a plain member gets no line at all. This one proves the
+    words for the day when a grant admits the member."""
+    from gateway.routes import api_connections as routes
+
+    monkeypatch.setattr(routes, "_GRANTS", (*routes._GRANTS, "member"))
+    return "member"
+
+
+def _put(world: SimpleNamespace, state: str, grant: str | None = None) -> None:
+    """The Zoho Books row of org A in *state*, with *grant*."""
+    cred = f.credential()
+    if grant:
+        cred.provider_meta[f.connect.META_GRANT] = grant
+    status = "connected"
+    if state == "operations_changed":
+        cred.provider_meta[f.connect.META_OPS_HASH] = "0" * 64
+        cred.provider_meta[f.connect.META_WRITE_OPS_HASH] = "0" * 64
+    elif state == "token_refused":
+        status = "needs_reconnect"
+    elif state == "missing_scope":
+        need = f.connect.op_scope(ZOHO_BOOKS, ZOHO_BOOKS.op("list_contacts"))
+        cred = replace(cred, scopes=tuple(s for s in cred.scopes if s != need))
+    world.rows.put(f.ORG_A, cred, status=status)
+
+
+@pytest.mark.parametrize(("state", "words"), [
+    ("token_refused", "It needs a new sign-in."),
+    ("operations_changed", "Its actions changed and need a new approval of an admin."),
+])
+async def test_flow5_the_line_says_what_it_needs_and_only_a_manager_gets_the_link(
+        world, monkeypatch, member_grant, state, words) -> None:
+    _reconnect_flag(monkeypatch)
+    _put(world, state, member_grant)
+    assert _tools(await _attach()) == {}
+    brief = _brief()
+    assert words in brief and _LINK in brief and "ask an admin" not in brief
+    await _attach(is_authorized=_authorizer(f.MEMBER_PERMS))
+    brief = _brief()
+    assert words in brief and "ask an admin to connect Zoho Books again" in brief
+    assert "/integrations" not in brief
+    # The grant of today: a member without the right learns nothing.
+    _put(world, state)
+    await _attach(is_authorized=_authorizer(f.MEMBER_PERMS))
+    assert _brief() == ""
+
+
+async def test_flow5_a_missing_scope_keeps_the_tools_and_only_its_op_gets_the_line(
+        world, monkeypatch, member_grant) -> None:
+    _reconnect_flag(monkeypatch)
+    _put(world, "missing_scope", member_grant)
+    agent = await _attach()
+    assert set(_tools(agent)) == set(api_tools.TOOL_NAMES)
+    assert _HREF not in _brief() and "new access" not in _brief()
+    refused = str((await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
+                               op="list_contacts")).result)
+    assert api_tools.MORE_ACCESS_TEXT in refused and _LINK in refused
+    assert "an admin must connect" not in refused  # this member IS that admin
+    assert world.wire.sent == []
+    works = str((await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
+                             op="list_invoices")).result)
+    assert _HREF not in works and len(world.wire.sent) == 1
+    member = await _attach(is_authorized=_authorizer(f.MEMBER_PERMS))
+    refused = str((await _call(member, api_tools.READ_TOOL, connection="zoho_books",
+                               op="list_contacts")).result)
+    assert api_tools.MORE_ACCESS_TEXT in refused and "an admin must connect" in refused
+    assert "/integrations" not in refused
+
+
+async def test_flow5_only_a_refusal_that_the_console_shows_gives_the_link(world, monkeypatch) -> None:
+    """A 401 of the API marks no row, so the dialog would offer no sign-in."""
+    from fastapi import HTTPException
+
+    _reconnect_flag(monkeypatch)
+    binding = api_tools.Binding(org=f.ORG_A, member=f.ADMIN, has=build_access(f.ADMIN_PERMS).has)
+    for code in ("needs_reconnect", "operations_changed", "connection_incomplete"):
+        fix = api_tools.sign_in_fix(HTTPException(409, {"code": code}), "zoho_books", binding)
+        assert _LINK in fix and api_tools.MORE_ACCESS_TEXT not in fix
+    # No other failure gets the link, and no unknown name does.
+    for status in (401, 500):
+        dead = HTTPException(502, {"code": "upstream_error", "status": status})
+        assert api_tools.sign_in_fix(dead, "zoho_books", binding) == ""
+    assert api_tools.sign_in_fix(HTTPException(409, {"code": "needs_reconnect"}),
+                                 "x](https://evil.example)", binding) == ""
+
+
+@pytest.mark.parametrize("host", ["app.metorite.com", "app.brand-two.example", ""])
+async def test_flow5_whatsapp_gets_a_full_address_of_this_org_and_brand(
+        world, monkeypatch, host) -> None:
+    """With or without the native WhatsApp UI, because the channel decides.
+    ``org=`` opens the page in the account of THIS org (WAC-10d)."""
+    from acb_common.assistant_profile import profile_channel
+    from acb_skills import whatsapp_ui
+
+    monkeypatch.setattr(whatsapp_ui, "link_host", lambda: host)
+    _reconnect_flag(monkeypatch)
+    _put(world, "token_refused")
+    with profile_channel("whatsapp", writes=False):
+        await _attach()
+    brief = _brief()
+    assert "](" not in brief
+    if host:
+        assert f"https://{host}{_HREF}&org={f.ORG_A}" in brief
+    else:  # a brand with no web address yet
+        assert "/integrations" not in brief and "Zoho Books" in brief
+
+
+async def test_flow5_off_keeps_each_text(world, monkeypatch) -> None:
+    _reconnect_flag(monkeypatch, "")
+    _put(world, "token_refused")
+    await _attach()
+    assert server_brief.REASON_TEXT["reconnect"] in _brief() and _HREF not in _brief()
+    _put(world, "missing_scope")
+    agent = await _attach()
+    refused = str((await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
+                               op="list_contacts")).result)
+    assert "an admin must connect Zoho Books again" in refused
+    assert api_tools.MORE_ACCESS_TEXT not in refused and _HREF not in refused
+
+
+def test_flow5_only_an_api_with_a_console_sign_in_has_a_link() -> None:
+    assert f.connect.connect_href("zoho_books") == _HREF
+    assert f.connect.connect_href("salesforce") == "/integrations?view=apis&connect=salesforce"
+    for other in ("acme_erp", "", None, "zoho_books&x=1"):
+        assert f.connect.connect_href(other) == ""
+    # The page opens the link for the same APIs: ``hasConsent`` of the console.
+    root = Path(__file__).resolve().parents[2]
+    acts = (root / "workbench/control_plane/src/app/integrations/lib/connectionActs.ts"
+            ).read_text(encoding="utf-8")
+    body = re.search(r"function hasConsent\([^)]*\): boolean \{\n(.*?)\n\}", acts, re.S)
+    names = re.findall(r"provider === (\w+)", body.group(1))
+    page = {re.search(rf'const {n} = "api:(\w+)"', acts).group(1) for n in names}
+    assert page == f.connect.CONSOLE_SIGN_IN
 
 
 # ── 10 and 11: the text and the brief ───────────────────────────────────────

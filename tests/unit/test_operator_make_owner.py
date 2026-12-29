@@ -167,7 +167,9 @@ def test_the_act_is_opt_in_and_every_other_act_is_not(monkeypatch):
     from gateway.routes import operator as op
 
     monkeypatch.delenv("GATEWAY_OPERATOR_ACTS", raising=False)
-    assert frozenset({"member_make_owner"}) == op.OPT_IN_ACTS
+    # SGN-8 (task 6621) added the second one: it makes a company and its owner.
+    assert frozenset({"member_make_owner", "organization_provision"}) == op.OPT_IN_ACTS
+    assert not op._operator_act_enabled("organization_provision")
     assert not op._operator_act_enabled("member_make_owner")
     for act in sorted(op.OPERATOR_ACTS - op.OPT_IN_ACTS):
         assert op._operator_act_enabled(act), act

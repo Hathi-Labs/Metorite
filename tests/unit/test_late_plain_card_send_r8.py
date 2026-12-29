@@ -38,6 +38,7 @@ Redis and the provider are fakes. No test sends a mail. They skip without
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -60,6 +61,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402, F401
     app_engine,
     promoted,
 )
+from tests.unit.test_late_card_send import break_twin_read  # noqa: E402
 from tests.unit.test_late_plain_card_send import _age_marks, seam_sends  # noqa: E402
 from tests.unit.test_pending_ask_store import (  # noqa: E402, F401
     _ALICE,
@@ -479,3 +481,44 @@ async def test_a_mail_sent_late_yesterday_never_locks_out_a_new_card(email) -> N
     out = await _press(email, b)
     assert out is not None and out["card"]["action"] == "send"
     assert len(email["sends"].mails) == 2
+
+
+@pytest.mark.parametrize("how", ["raise", "timeout"])
+async def test_a_fault_of_the_twin_read_keeps_the_real_row_parked(
+    email, monkeypatch, how: str,
+) -> None:
+    """Task 5668 on the real table: a fault of the twin read gives a 503 and
+    moves no row. The next press runs the real read and sends once. Mutation:
+    ask ``twin_ran`` again, and the row closes."""
+    rid = await _parked_plain(email)
+    with monkeypatch.context() as m:
+        break_twin_read(m, how)
+        with pytest.raises(HTTPException) as exc:
+            await _press(email, rid)
+        assert exc.value.status_code == 503
+    assert tuple(_row(email, rid)) == ("parked", None)
+    assert email["sends"].mails == []
+    assert (await _press(email, rid))["card"]["action"] == "send"
+    assert len(email["sends"].mails) == 1
+    assert _row(email, rid)[0] == "answered"
+
+
+@pytest.mark.parametrize("payload", [{"truncated": True}, {"title": ""}])
+async def test_a_real_row_that_cannot_be_compared_sends_nothing(email, payload: Any) -> None:
+    """Task 5668: a cut payload or an empty title. The card sends nothing, its
+    words name no newer card, and its row closes."""
+    from gateway.routes.email.automation import late_card
+
+    rid = await _parked_plain(email)
+    with email["w"].admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE chat_pending_ask SET payload = CAST(:p AS jsonb) "
+            "WHERE organization_id = CAST(:o AS uuid) AND request_id = :r"),
+            {"p": json.dumps(payload), "o": email["w"].org_a, "r": rid})
+    with pytest.raises(HTTPException) as exc:
+        await _press(email, rid)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["outcome"] == late_card.NOT_SENT
+    assert exc.value.detail["message"] == late_card.UNCOMPARED
+    assert email["sends"].mails == []
+    assert _row(email, rid)[0] == "closed"

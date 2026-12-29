@@ -1098,12 +1098,18 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
 
     # RSA-2 (B2c): the stream seam above asks ``tool_packs.delegation_refusal``.
     # The batch path asks no pack rule, so it asks the retired owners here. A
-    # run with no record of the packs refuses nothing.
+    # run with no record of the packs goes to ``consult.retired_handoff`` below.
     from acb_skills.tool_packs import retired_refusal
 
     refused = retired_refusal(agent_name)
     if refused:
         return refused
+    # RSA-3 row C: and a run with no record starts no retired specialist either.
+    from orchestrator.consult import retired_handoff
+
+    answered = await retired_handoff(agent_name, message)
+    if answered is not None:
+        return answered
 
     # Task 6367: the batch path asks the hand-off guard as the stream seam
     # does. Off (CHAT_HANDOFF_GUARD_ORGS), it gives None and sets nothing.
@@ -1114,13 +1120,15 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
         return _handoff
     try:
         from acb_skills.handoff import head_task
-        from orchestrator.executor import run_agent  # noqa: PLC0415
+        from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
         result = await run_agent(
             agent_name,
             # WS-67 OA-1: the batch path heads the task as the stream does.
             {"message": head_task(message), "mode": "chat"},
             run_id=run_id,
             model=_parent_model,
+            # R5: the sub-run acts in its parent's organization (task 4542).
+            organization_id=_resolve_sub_agent_org(),
         )
         text = result.get("result") or result.get("answer") or ""
         if isinstance(text, dict):

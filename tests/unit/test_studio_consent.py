@@ -307,6 +307,35 @@ def test_an_app_with_no_export_keeps_its_consent() -> None:
     assert consent_hash({}) != consent_hash({"exports": [{"object": "a", "fields": ["b"]}]})
 
 
+def test_a_mark_and_a_wider_marked_entry_widen() -> None:
+    """BRAIN-9c, point 10. A mark that goes and an entry with fewer fields ask for nothing. A
+    mark of a value that no publish takes counts as one. Mutations: drop ``copy`` of ``_exports``,
+    or drop ``copied`` of ``_export_lines`` -> red."""
+    def give(*fields: str, **more: object) -> dict:
+        return {"exports": [{"object": "order", "fields": list(fields), **more}]}
+
+    plain, marked = give("ref"), give("ref", copy=True)
+    copy_line = "Lets other apps keep a copy of `order`: ref."
+    assert consent(marked)["exports"] == [{"object": "order", "fields": ["ref"], "copy": True}]
+    assert widens(plain, marked) == [copy_line]
+    assert widens({}, marked) == ["Lets other apps read `order`: ref.", copy_line]
+    assert widens(marked, give("ref", "total", copy=True)) == [
+        "Lets other apps read `order`: total.", "Lets other apps keep a copy of `order`: total."]
+    assert widens(marked, plain) == widens(give("ref", "total", copy=True), marked) == []
+    assert consent_hash(marked) != consent_hash(plain)
+    for odd in (False, 1, "true", None):
+        assert consent(give("ref", copy=odd)) == consent(marked)
+
+
+def test_the_consent_of_an_export_with_no_mark_keeps_its_hash() -> None:
+    """BRAIN-9c, point 10. The hash of the version of before, written down. So a stored
+    consent of an app with an export stays good. Mutation: write ``copy: False`` -> red."""
+    doc = {"exports": [{"object": "order", "fields": ["ref", "total"]}]}
+    assert consent(doc)["exports"] == [{"object": "order", "fields": ["ref", "total"]}]
+    assert consent_hash(doc) == (
+        "0fb240269e922e0af1e1702af1cfc07fe9c9f6be75c6f8f80cf586b833c7483e")
+
+
 def test_a_skill_a_view_a_shell_and_a_trigger_that_name_an_object_count() -> None:
     old = _m(actions=[{"id": "l", "uses": "object:order.list"}])
     new = _m(
@@ -364,6 +393,26 @@ def test_a_bulk_action_counts_its_action_and_no_bulk_changes_nothing() -> None:
     assert consent(raw)["sends"]["unknown"] == ["5"]
 
 
+def test_a_role_that_gets_to_write_is_named_also_with_the_first_access_list() -> None:
+    """Task 6814. `note` is open, so an install lets only its editors write it. Mutations: no
+    ``_writer_lines`` -> the first assert is red. ``_writers`` that ignores ``write`` -> the
+    second is red."""
+    def note(*grants: dict) -> dict:
+        return _m(objects=[_m()["objects"][0], {
+            "name": "note", "fields": [{"key": "t", "type": "text"}], **({"access": list(grants)} if grants else {})}])
+
+    read, write = {"role": "clerk", "read": "all"}, {"role": "clerk", "read": "all", "write": "all"}
+    assert validate_manifest(note(write)) == []
+    assert widens(note(), note(write)) == ["Lets the role `clerk` change the records of `note`."]
+    assert widens(note(), note(read)) == [], "a first list that only limits a read asks nothing"
+    assert widens(note(write), note(read)) == ["Changes who can see `note`."]
+    assert widens(note(write), note(write)) == []
+    # A new object has its own lines, and a shape that nobody can read counts as a write.
+    assert not [x for x in widens(_m(objects=[_m()["objects"][0]]), note(write)) if x.startswith("Lets")]
+    assert widens(note(), note({"role": "clerk", "read": "all", "write": {"where": "x"}}))
+    assert consent_hash(note(write)) != consent_hash(note(read))
+
+
 def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
     linked = _m(objects=[
         {"name": "order", "access": [{"role": "clerk", "read": "all"}],
@@ -379,7 +428,8 @@ def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
          "access": [{"role": "clerk", "read": "all", "write": "all"}]},
         {"name": "note", "fields": [{"key": "t", "type": "text"}]},
     ])
-    assert widens(_m(), regrant) == ["Changes who can see `order`."]
+    assert widens(_m(), regrant) == [
+        "Changes who can see `order`.", "Lets the role `clerk` change the records of `order`."]
     known = _m(skill={"description": "d", "knowledge": ["handbook"]})
     assert widens(_m(), known) == ["The skill reads the knowledge `handbook`."]
     hooked = _m(extends="crm", contributes={"jobs": [{"verb": "x"}]}, overrides=[{"a": 1}])
@@ -432,6 +482,7 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
 _NONE_FIELDS = {
     "Manifest.studio", "Manifest.name", "Manifest.purpose", "Manifest.pages", "Manifest.nav",
     "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer", "ObjectDef.notes_of", "ObjectDef.samples",
+    "ObjectDef.search", "SearchDef.fields", "SearchDef.semantic",
     "FieldDef.label", "FieldDef.required", "FieldDef.options", "FieldDef.min", "FieldDef.max",
     "FieldDef.units", "FieldDef.normal", "FieldDef.critical", "FieldDef.conversions", "FieldDef.system",
     "FieldDef.format", "FieldDef.prefix", "FieldDef.pad", "FieldDef.reset",

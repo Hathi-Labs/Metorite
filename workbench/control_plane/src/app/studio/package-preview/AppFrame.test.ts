@@ -32,7 +32,12 @@ vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: { user: { name: "Asha Rao", email: "asha@example.com" } }, status: "authenticated" }),
 }));
 vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => {}, close: () => {} }) }));
-vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: () => new Map() }));
+/** The rows of the rail that the frame asks a count for. */
+const counted = vi.hoisted(() => ({ rows: [] as Array<{ page: string; source: unknown }> }));
+vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: (_door: unknown, rows: Array<{ page: string; source: unknown }>) => {
+  counted.rows = rows;
+  return new Map();
+} }));
 /**
  * The server render always says "not in a frame". This switch stands for the hidden frame of the
  * layout probe (LOOK-4b-3). The real `emptyProbeOn` still reads the key.
@@ -168,6 +173,154 @@ describe("the landing page (task 6781)", () => {
   it("keeps the page of the address, and opens the first page of an app with no menu", () => {
     expect(page(draw("pkg=p1&page=today", true, menu))).toBe("Today");
     expect(page(draw("pkg=p1"))).toBe("Today");
+  });
+});
+
+describe("a member who does not read an object (SHARE-1g-2)", () => {
+  const T = { key: "title", type: "text", label: "Title", required: true, many: false, options: null, to: null, hot: false };
+  const count = (object: string) => ({ object, args: { measures: [{ op: "count" }] } });
+  const TWO = {
+    ...DETAIL, objects: [DETAIL.objects[0], { id: "o2", name: "material", label: "Material", rules: [], fields: [T] }],
+    actions: ["job", "material"].flatMap((o) => ["list", "get", "aggregate"].map((v) => ({ id: `${o}_${v}`, uses: `object:${o}.${v}` }))),
+    views: [{ id: "jobs", block: "table", object: "job", title: "Jobs" }, { id: "materials", block: "table", object: "material", title: "Materials" },
+      { id: "total", block: "stat", title: "Total", source: count("job") }],
+    pages: [{ id: "a", title: "Jobs", header: { text: "All of them", count: { object: "job" } }, cells: [{ view: "jobs" }] }, { id: "b", title: "Materials", cells: [{ view: "materials" }] },
+      { id: "c", title: "Mixed", cells: [{ view: "materials" }, { view: "jobs" }, { view: "total" }] }],
+  } as unknown as PackageDetail;
+  const READS = { verbs: ["list", "get"], closed: [], unread: [], noNew: [], changed: null };
+  const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [], changed: null };
+  const MIXED = { job: NOTHING, material: READS };
+  const NONE = { job: NOTHING, material: NOTHING };
+  /** A read of CRM data, and a read of what another app exports (BRAIN-9b). Neither needs a role of this app. */
+  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list"];
+  const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
+    nav.query = query;
+    nodes.length = 0;
+    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
+      controls: { owner, actions: detail.actions, ...(can ? { can } : {}) } as never, onDeleted: () => {} }));
+  };
+  const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
+  const times = (html: string, words: string) => html.split(words).length - 1;
+  const HIDDEN = "You cannot see these records. Ask the owner of the app for a role.";
+  const NO_RECORDS = "You cannot see the records of this app yet. Ask its owner for a role.";
+
+  // Mutation: give no `!!controls.can` to `landingPage`. Red.
+  it("opens on the first page that the rail shows", () => {
+    const html = show("pkg=p1", MIXED);
+    expect(page(html)).toBe("Materials");
+    expect(html).not.toContain(HIDDEN);
+    expect(page(show("pkg=p1", { job: READS, material: READS }))).toBe("Jobs");
+  });
+  // Mutation: answer false for `nothing`. Red.
+  it("a member who reads nothing gets one calm sentence, once, with no list, bar or rail", () => {
+    const html = show("pkg=p1", NONE);
+    expect(times(html, NO_RECORDS)).toBe(1);
+    expect(html).not.toMatch(/data-stub-filter-bar|data-stub-node|aria-label="(Hide|Show) the pages"|data-page|yet\.<\/p><p/);
+    expect(nodes).toHaveLength(0);
+  });
+  // A code screen can show CRM deals and open an approval card for each member, whatever the role is (BRAIN-8c).
+  // Mutation 1: ask `pageObject` for a page with a code screen too. "draws" turns red.
+  // Mutation 2: answer false for `core`. "no words above it" turns red.
+  // Mutation 3: drop the core actions from `core`. "own data only" turns red.
+  // Mutation 6: drop `isExportRead` from `usesOutside`. The row of an export (BRAIN-9b) turns red, here and below.
+  it.each(OUTSIDE)("a code screen of outside data (%s) draws for a member who reads nothing, with no words above it", (uses) => {
+    const board = { id: "deals", block: "code", screen: "deals", title: "Deals" };
+    const withCode = (cells: object[], core: boolean) => ({
+      ...TWO, views: [...TWO.views, board], pages: [{ id: "a", title: "Deals", cells }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
+    }) as unknown as PackageDetail;
+    const table = { view: "jobs" };
+    const screen = { view: "deals" };
+    const codeOf = (cells: object[], core: boolean, can: object | null = NONE) => {
+      codeCells.length = 0;
+      return show("pkg=p1", can ?? undefined, false, withCode(cells, core));
+    };
+    codeFlag.on = true;
+    try {
+      const mixed = codeOf([screen, table], true);
+      expect(codeCells).toHaveLength(1);
+      expect(times(mixed, HIDDEN)).toBe(1);
+      expect(mixed).not.toContain(NO_RECORDS);
+      const alone = codeOf([screen], true);
+      expect(codeCells).toHaveLength(1);
+      expect(alone).not.toMatch(/You cannot see|You can read/);
+      // own data only: the screen draws, and the bar says why it is empty.
+      expect(times(codeOf([screen], false), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(1);
+      // The control case: a table only still gives the calm sentence.
+      expect(times(codeOf([table], true), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(0);
+      // The flag of the roles off: the page as before.
+      expect(codeOf([screen, table], true, null)).not.toMatch(/You cannot see/);
+    } finally {
+      codeFlag.on = false;
+    }
+    // The client flag of the code view off: the code cell shows nothing, so the calm sentence stays.
+    expect(times(codeOf([screen, table], true), NO_RECORDS)).toBe(1);
+  });
+  // Mutation 4: drop `usesOutside` from `objectOf`. "opens on the page that the member reads" turns red.
+  // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.
+  it.each(OUTSIDE)("a page with a code screen and a hidden table asks no count, and is first only when the app reads outside data (%s)", (uses) => {
+    const app = (core: boolean) => ({
+      ...TWO, views: [...TWO.views, { id: "own", block: "code", screen: "own", title: "Own" }],
+      pages: [{ id: "p1", title: "Screen", cells: [{ view: "own" }, { view: "jobs" }] }, { id: "p2", title: "Materials", cells: [{ view: "materials" }] }],
+      nav: [{ title: "", rows: [{ page: "p1", label: "Screen", count: true }, { page: "p2", label: "Materials", count: true }] }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
+    }) as unknown as PackageDetail;
+    codeFlag.on = true;
+    try {
+      expect(page(show("pkg=p1", MIXED, false, app(false)))).toBe("Materials");
+      expect(counted.rows.map((x) => x.page)).toEqual(["p2"]);
+      expect(page(show("pkg=p1", MIXED, false, app(true)))).toBe("Screen");
+      expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", true], ["p2", false]]);
+      // The owner, a reader and the roles off: each row has its count.
+      for (const [can, owner] of [[undefined, true], [undefined, false], [{ job: READS, material: READS }, false]] as const) {
+        show("pkg=p1", can, owner, app(true));
+        expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", false], ["p2", false]]);
+      }
+    } finally {
+      codeFlag.on = false;
+    }
+  });
+  it("a member whose app needs an update reads that, once, and a role only when a part of the app did not change", () => {
+    const UPDATE = "Ask the owner of the app to update it, then try again.";
+    const moved = { ...NOTHING, changed: "read" };
+    const all = show("pkg=p1", { job: moved, material: moved });
+    expect(times(all, UPDATE)).toBe(1);
+    expect(all).not.toContain("role");
+    const one = show("pkg=p1&page=a", { job: moved, material: READS });
+    expect(times(one, UPDATE)).toBe(1);
+    // The bar speaks of the app and names both ways: an update for the jobs, and a role for the materials (SHARE-3a-2a).
+    expect(times(one, "for a role")).toBe(1);
+    expect(one).toContain("You can read a part of this app. Ask its owner to update the app, or for a role to change more.");
+  });
+  it("a hidden page by its address says so, with no filter, no count and no read", () => {
+    const html = show("pkg=p1&page=a", MIXED);
+    expect(times(html, HIDDEN)).toBe(1);
+    expect(html).not.toMatch(/data-stub-filter-bar|data-header-count/);
+    expect(nodes).toHaveLength(0);
+    expect(show("pkg=p1&page=a", NONE)).toContain(NO_RECORDS);
+  });
+  it("the header of a hidden page draws no count, also with an old answer in the cache", () => {
+    putCache(sourceKey(DOOR, { action: "object:job.list", args: { limit: 1 } }), withMeta([], { total: 0 }));
+    expect(show("pkg=p1&page=a", { job: READS, material: READS })).toContain("data-header-count");
+    expect(show("pkg=p1&page=a", MIXED)).not.toContain("data-header-count");
+    clearCache();
+  });
+  it("a mixed page draws the block that the member reads, and says it of the others", () => {
+    const html = show("pkg=p1&page=c", MIXED);
+    expect(times(html, HIDDEN)).toBe(2);
+    expect(nodes).toHaveLength(1);
+  });
+  it("the owner and the flag off keep each screen", () => {
+    for (const owner of [true, false]) {
+      const html = show("pkg=p1", undefined, owner);
+      expect(page(html)).toBe("Jobs");
+      expect(html).not.toMatch(/You cannot see/);
+      expect(html).toContain("data-stub-filter-bar");
+      show("pkg=p1&page=c", undefined, owner);
+      expect(nodes).toHaveLength(3);
+    }
   });
 });
 

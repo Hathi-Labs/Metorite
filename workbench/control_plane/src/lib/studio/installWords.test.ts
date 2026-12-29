@@ -82,10 +82,12 @@ const CASES = JSON.parse(readFileSync(
   support_desk_rows: Record<string, string[]>;
   shows_web: Record<string, string>;
   core_reads: { consent: Record<string, unknown>; reads: string[]; sends: string[] };
+  core_writes: { consent: Record<string, unknown>; reads: string[]; changes: string[]; sends: string[] };
   exports: {
     wire: { consent: Record<string, unknown>; widens: string[]; apps: unknown };
     widens: string[]; reads: string[]; sees: string[]; detail: Record<string, string[]>; raw: [string, string, string][];
   };
+  export_copy: { consent: Record<string, unknown>; sees: string[]; sends: string[]; detail: string[]; raw: [string, string, string][] };
   support_desk_detail: Record<string, string[]>;
   support_desk_screen_off: [string, string | null, string][];
 };
@@ -106,6 +108,13 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(found.sends).toEqual(CASES.core_reads.sends);
   });
 
+  it("says what the app changes in CRM and Projects, and never under what it sends (BRAIN-8c)", () => {
+    const found = rows(CASES.core_writes.consent);
+    expect(found.reads).toEqual(CASES.core_writes.reads);
+    expect(found.changes).toEqual(CASES.core_writes.changes);
+    expect(found.sends).toEqual(CASES.core_writes.sends);
+  });
+
   it("says what the app reads of another app, and what other apps read of it (BRAIN-9a, the twin of `_wapp_reads`)", () => {
     const { wire, widens, reads, sees, detail } = CASES.exports;
     const read = namedApps(wire.consent, wire.widens, wire.apps);
@@ -114,6 +123,14 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(found.reads).toEqual(reads);
     expect(found.sees).toEqual(sees);
     expect(Object.fromEntries(sectionsOf(read.consent).map((s) => [s.key, s.lines.map((l) => l.text)]))).toEqual(detail);
+  });
+
+  // BRAIN-9c. Mutation: drop the copy line of `plainSummaryOf`, or the words of `exportLines` -> red.
+  it("says that other apps can keep a copy, and who reads the copy then (the twin of `_wexports`)", () => {
+    const { consent, sees, sends, detail } = CASES.export_copy;
+    expect(rows(consent).sees).toEqual(sees);
+    expect(rows(consent).sends).toEqual(sends);
+    expect(sectionsOf(consent).map((s) => [s.key, s.lines.map((l) => l.text)])).toEqual([["exports", detail]]);
   });
 
   it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {

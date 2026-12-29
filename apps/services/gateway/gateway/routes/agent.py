@@ -482,16 +482,18 @@ async def _resume_note_for(
     )
 
     try:
-        from gateway.routes.chat import _get_messages  # noqa: PLC0415
+        from gateway.routes.chat import _get_messages, reader_access  # noqa: PLC0415
 
         rows = await asyncio.to_thread(
             _get_messages, thread_id, (member or "").strip() or "anonymous",
             limit=20, organization_id=organization_id,
+            reader=await reader_access(member, organization_id),
         )
     except Exception:  # noqa: BLE001
         _log.warning("agent.resume_partial_unread", thread_id=thread_id[:12])
         return None
     last = next((r for r in reversed(rows or []) if r.get("role") == "assistant"), None)
+    # A reply that this member may not read has no events, so no note (task 6875).
     if last is None or not row_was_interrupted(last):
         _log.info("agent.resume_refused_no_marker", thread_id=thread_id[:12])
         return None
@@ -988,8 +990,7 @@ _AGENT_REGISTRY: list[dict] = [
             "Legacy App Workshop editor. Use it ONLY when the member names an "
             "existing App Workshop app (an index.html app) and asks to change "
             "that app. NEVER use it to build a new app, tracker, board, form "
-            "or tool: AI Studio builds those with the studio tools "
-            "(studio_plan, studio_draft, studio_save)."
+            "or tool: AI Studio builds those."
         ),
         "tags": ["workshop", "legacy"],
         "status": "live",
@@ -1606,7 +1607,7 @@ _STORED_HISTORY_TURNS = 200
 
 def _stored_history(
     thread_id: str, member: str, *, room: Any, organization_id: str | None,
-    current_id: str = "",
+    current_id: str = "", reader: Any = None,
 ) -> list[dict[str, str]]:
     """The turns of *thread_id* that *member* may read, for the model.
 
@@ -1620,7 +1621,8 @@ def _stored_history(
     whether the member sees the session at all.
 
     A turn that the member may not read (``redacted``) is left out, so the
-    model never reads the notice as a turn. *current_id* is the turn that
+    model never reads the notice as a turn. *reader* is the member's access,
+    for the reply labels (``routes.chat.reader_access``, task 6875). *current_id* is the turn that
     this run sends. It is saved before the run, and it reaches the model as
     ``message``, so it does not come back as history (WS-51 S4).
 
@@ -1630,7 +1632,7 @@ def _stored_history(
 
     rows = _get_messages(
         thread_id, member, limit=_STORED_HISTORY_TURNS, room=room,
-        organization_id=organization_id,
+        reader=reader, organization_id=organization_id,
     )
     return [
         {"role": str(r.get("role") or "user"), "content": str(r.get("content") or "")}
@@ -1764,7 +1766,7 @@ def _shadow_join_first_message(
 
 async def _guard_run_thread(
     user: UserContext, thread_id: str | None, agent_name: str = "",
-) -> None:
+) -> Any:
     """The room check and the new-chat step of the two run doors with no stream.
 
     H-227, fix round 3 of PR #616. ``POST /agent/run`` and ``/agent/run/async``
@@ -1774,15 +1776,16 @@ async def _guard_run_thread(
     stream door does. The internal service principal has no room to check.
     These doors have no mint, so before H-242 a new thread got its row only
     at the fold. *agent_name* is the run's agent, for the row of a new chat.
+    Returns the room, or None with no thread or a service caller.
     """
     import asyncio
 
     from gateway.routes.workspace import _is_service_caller
 
     if not thread_id:
-        return
+        return None
     if _is_service_caller(user):
-        return
+        return None
     org = getattr(user, "organization_id", None)
     room = await asyncio.to_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
@@ -1801,7 +1804,38 @@ async def _guard_run_thread(
 
     await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
+    from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+    await refuse_if_a_reply_is_hidden(thread_id, user)  # task 6875
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
+    return room
+
+
+def _bind_room_memory(
+    room: Any, user: UserContext, agent: str, thread_id: str | None,
+) -> None:
+    """Task 6876: a batch run in a chat that others read gets the memory of the room.
+
+    The two batch routes keep the caller's own address in the payload, and the
+    executor makes it the memory id. In a shared chat ``save_memory`` then
+    wrote the facts of the room into the caller's private memory. So the run
+    takes the id that the stream route binds, and ``executor._bind_run_identity``
+    keeps it. The claim stays in the payload, because the executor also makes
+    it the key of the run's folder. In the member's own chat, and with no
+    thread, nothing changes. A service caller has no room here. Fence:
+    ``tests/unit/test_private_memory_in_rooms_r8.py``.
+    """
+    from gateway.rooms import room_reads_as_shared
+
+    if not thread_id or not room_reads_as_shared(room):
+        return
+    from acb_memory import resolve_clearance
+    from acb_skills.memory_tools import _set_memory_user_id
+
+    _set_memory_user_id(resolve_clearance(
+        actor=getattr(user, "email", "") or "", agent_name=agent, thread_id=thread_id,
+        shared=True, organization_id=getattr(user, "organization_id", None),
+    ).write)
 
 
 #: The answer of a web door to a thread that holds a forwarded WhatsApp turn
@@ -3069,7 +3103,7 @@ def fold_message_id(assistant_message_id: str | None, thread_id: str) -> str:
 def _mint_run_row(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """Create the agent row of a run before its stream opens (WS-27bm S14, §20).
 
@@ -3091,6 +3125,9 @@ def _mint_run_row(
 
     Task 6075: *make_chat* False says that the chat has a row. When a delete
     took it, the mint makes no row again and writes nothing.
+
+    Task 6875: *authority* is the label of the reply, read before the run. The
+    row keeps its first label, so the label of the fold does not replace it.
     """
     import time
 
@@ -3136,6 +3173,7 @@ def _mint_run_row(
                 author_email=agent_name, author_kind="agent",
             )],
             actor_email=run_member, agent_name=agent_name,
+            authority=authority,
             mint=True,
             organization_id=organization_id,
         )
@@ -3156,7 +3194,7 @@ _MINT_TIMEOUT_S = 2.0
 async def _mint_run_row_bounded(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """``_mint_run_row`` in ONE worker thread, bounded by ``_MINT_TIMEOUT_S``.
 
@@ -3177,6 +3215,7 @@ async def _mint_run_row_bounded(
                 _mint_run_row, thread_id, message_id,
                 member=member, agent_name=agent_name,
                 organization_id=organization_id, prompt=prompt, make_chat=make_chat,
+                authority=authority,
             ),
             _MINT_TIMEOUT_S,
         )
@@ -3436,6 +3475,10 @@ async def _extract_run_memory(
     only the member's own *message*, so it still goes. Fence:
     ``tests/unit/test_memory_forward_guard.py``.
 
+    Task 6173: the store of one member keeps no chat that another member wrote
+    in. The scope ``room:<thread>`` of a shared chat keeps it. Fence:
+    ``tests/unit/test_private_memory_in_rooms_r8.py``.
+
     Task 6098: the Graphiti episode goes only when *org_readable* is True,
     which is ``rooms.room_is_org_readable`` of the chat. Every member of the
     organization searches the graph, so a chat that not all of them may read
@@ -3475,6 +3518,13 @@ async def _extract_run_memory(
         if forward_skip:
             _log.info("agent.run_end_memory_extraction_skipped_forward",
                       thread_id=thread_id[:12])
+        if conv and not extract_user.startswith("room:"):
+            from gateway.routes.memory import other_member_wrote
+
+            if await other_member_wrote(organization_id, extract_user, thread_id):
+                conv = None
+                _log.info("agent.run_end_memory_extraction_skipped_other_author",
+                          thread_id=thread_id[:12])
         if conv:
             await add_memories_background(extract_user, conv, agent_id=agent_name)
             extracted = True
@@ -3754,6 +3804,10 @@ async def run_agent_stream_endpoint(
             check_supersede,
             settle_active_run,
         )
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        # Task 6875: an edit starts a run. Ask before the live run stops.
+        await refuse_if_a_reply_is_hidden(req.thread_id, user)
         try:
             await asyncio.to_thread(
                 check_supersede, req.thread_id, _supersedes,
@@ -3897,6 +3951,18 @@ async def run_agent_stream_endpoint(
             },
         )
 
+    # Task 6875: only a turn that starts a run. A stop and a steer go on. The
+    # label of the reply comes from the same read of the people in the chat.
+    _start_label: dict[str, Any] | None = None
+    if _decision.route.name == "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _release_send_claim()
+            raise
+
     run_id = req.run_id or str(uuid.uuid4())
     user_id: str = getattr(user, "email", "") or "anonymous"
 
@@ -4010,6 +4076,17 @@ async def run_agent_stream_endpoint(
         # claim goes. A repeat of a steer then steers again (PROPOSED).
         await _release_send_claim()
         return _steered
+
+    # Task 6875: a steer that no live run heard starts a run after all.
+    if _decision.route.name != "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _give_back_taken()
+            await _release_send_claim()
+            raise
 
     # A second follow-up, or a new run, took the steers between the gate and
     # here. With no words there is nothing to answer, so no run starts.
@@ -4129,12 +4206,14 @@ async def run_agent_stream_endpoint(
     # empty-history case (see acb_llm.assemble_run_context).
     if req.thread_id and not (req.payload.get("messages") or []):
         _hist_uid = (user.email or "").strip() or "anonymous"
+        from gateway.routes.chat import reader_access
 
         # `room` is the room check of this route, so a late joiner of a
         # `since_join` room loads only the turns that they may read.
         _load_history_from_store = functools.partial(
             _stored_history, thread_id, _hist_uid, room=room,
             organization_id=_room_org, current_id=_new_user_id,
+            reader=await reader_access(_hist_uid, _room_org),
         )
 
         req.payload["_history_loader"] = _load_history_from_store
@@ -4180,6 +4259,10 @@ async def run_agent_stream_endpoint(
         "model": req.model,
         # Task 6075: the sweep never makes a deleted chat again.
         "chatHadRow": _chat_had_row,
+        # Task 6875: the caps and the denials, and no names, because the hash of
+        # these records is not one tenant's. The sweep then hides the reply from
+        # each reader without that access. The row of the mint keeps the names.
+        **({"startLabel": {**_start_label, "members": []}} if _start_label else {}),
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}
@@ -4214,6 +4297,7 @@ async def run_agent_stream_endpoint(
             same_reply_parked_end=(str(_run_record.get("parkedEndId") or "") or None
                                    if _same_reply_fallback else None),
             chat_had_row=_chat_had_row,
+            start_label=_start_label,
         )
         if folded is None and await chat_deleted.run_chat_is_gone(
                 thread_id, _room_org, had_row=_chat_had_row):
@@ -4303,6 +4387,7 @@ async def run_agent_stream_endpoint(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,
         organization_id=_room_org, prompt=_prompt, make_chat=not _chat_had_row,
+        authority=_start_label,
     )
     _shadow_join_first_message(
         room, req.thread_id, agent_name, user, _room_org, _new_user_id,
@@ -4353,6 +4438,7 @@ async def run_agent_stream_endpoint(
         # from the server's room and never the body. A room of one that
         # other members can read (visibility org or people) is not solo.
         solo_room=room_is_solo(room),
+        org_room=room_is_org_readable(room),
         # PZ-39: the ids of this turn's own rows, so the greeting gap leaves
         # them out. The request supplies both ids (`user_message_id` and
         # `assistant_message_id`). A client can only skip rows of its own
@@ -5587,6 +5673,11 @@ async def respond_user_input(
         # WS-51 S2: the card's durable row, when it has one. A PARKED run
         # ended on purpose, so its answer always starts a new run, and the
         # question comes from the row, which outlives the stream.
+        if not str(req.answer or "").strip().upper().startswith("REJECT"):
+            # Task 6875: the new run would be refused, so the card stays open.
+            from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+            await refuse_if_a_reply_is_hidden(req.thread_id, user)
         resend, has_row = await _late_answer_from_row(req, user)
         if not has_row:
             resend = await card_answer_after_restart(
@@ -6277,7 +6368,7 @@ async def run_agent_sync(
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.
-    await _guard_run_thread(user, req.thread_id, agent)
+    room = await _guard_run_thread(user, req.thread_id, agent)
     # H-201 part 3: the same live-run guard as the stream route. The thread id
     # is client input, and a run on it must not supersede another person's.
     if req.thread_id:
@@ -6288,6 +6379,7 @@ async def run_agent_sync(
     # H-337: a claim that names another member goes. An API caller's own
     # claim stays, because this route sets no memory id of its own.
     _drop_identity_claims(req.payload, user, keep_own=True)
+    _bind_room_memory(room, user, agent, req.thread_id)
     run_id = req.run_id or str(uuid.uuid4())
 
     try:
@@ -6349,7 +6441,7 @@ async def run_agent_async(
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.
-    await _guard_run_thread(user, req.thread_id, agent)
+    room = await _guard_run_thread(user, req.thread_id, agent)
     # H-201 part 3: the same live-run guard as the stream route. The thread id
     # is client input, and a run on it must not supersede another person's.
     if req.thread_id:
@@ -6371,6 +6463,7 @@ async def run_agent_async(
             # watches this run (AUTO-7a). The mark makes the MCP gate count
             # no member, so a write of an outside app is refused, never run
             # with no card, and no card waits for an answer.
+            _bind_room_memory(room, user, agent, req.thread_id)
             with no_person_scope():
                 await run_agent(agent, req.payload, run_id=run_id,
                                 thread_id=req.thread_id, model=req.model,

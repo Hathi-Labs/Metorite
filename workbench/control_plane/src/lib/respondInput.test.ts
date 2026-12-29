@@ -262,6 +262,12 @@ describe("a late Approve in a forwarded thread (task 4731)", () => {
     expect(respondFailureText(409, JSON.stringify({ detail: "No pending question" }))).toMatch(/Nothing waits/);
   });
 
+  it("a chat with a hidden reply names the way out too (task 6875)", () => {
+    const hidden = "This chat holds a reply that a person in it may not read, so no agent runs in it.";
+    expect(respondFailureText(403, JSON.stringify({ detail: hidden }))).toMatch(/Start a new chat/);
+    expect(respondFailureText(403, JSON.stringify({ detail: "x" }))).toMatch(/Ask its owner/);
+  });
+
   it("the card still drops, so no click loops on it", () => {
     expect(respondFailure(409, body)).toBe("drop");
   });

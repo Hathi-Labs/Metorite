@@ -198,3 +198,121 @@ async def test_row_m_never_writes_the_shared_registry(monkeypatch) -> None:
     assert not any("retired" in a for a in ga._AGENT_REGISTRY)
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
     assert not any("retired" in a for a in (await _listed(monkeypatch, OTHER)).values())
+
+
+# ── Row I: an assignment to a retired agent ─────────────────────────────────
+
+
+@pytest.fixture
+def dispatch(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The Projects sink with an access read that lets each member run each agent."""
+    from acb_auth import access
+    from gateway.routes.projects import agent_dispatch as ad
+
+    seen = SimpleNamespace(ad=ad, rows=[], asked=[], outcomes=[])
+
+    async def resolve(member: str, org: str, **_k: Any) -> Any:
+        seen.asked.append((member, org))
+        return SimpleNamespace(can=lambda *_a, **_k: True)
+
+    async def record(_db: Any, **kw: Any) -> None:
+        seen.rows.append(kw)
+
+    async def outcome(*a: Any, **kw: Any) -> None:
+        seen.outcomes.append((a, kw))
+
+    monkeypatch.setattr(access, "resolve_access_in_org", resolve)
+    monkeypatch.setattr("acb_auth.assert_can_run_agent", lambda *_a, **_k: None)
+    monkeypatch.setattr(ad, "record_activity", record)
+    monkeypatch.setattr(ad, "_record_outcome", outcome)
+    return seen
+
+
+@pytest.mark.parametrize("agent", sorted(tp.RETIRED_OWNERS))
+async def test_an_assignment_to_a_retired_agent_starts_no_run(
+    dispatch, monkeypatch, agent: str,
+) -> None:
+    """The retired agent leaves the list, writes one row and frees its pair. The
+    other agent goes on. Mutation: drop the check in ``run_check`` -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG)
+    ad = dispatch.ad
+    ad._LIVE.update({("t1", agent), ("t1", "app-builder")})
+    try:
+        left = await ad._run_checked(None, ORG, "t1", [agent, "app-builder"], "jane@acme.test")
+        assert left == ["app-builder"]
+        assert ("t1", agent) not in ad._LIVE and ("t1", "app-builder") in ad._LIVE
+    finally:
+        ad._LIVE.difference_update({("t1", agent), ("t1", "app-builder")})
+    assert dispatch.asked == [("jane@acme.test", ORG)], "the check comes before the access read"
+    [row] = dispatch.rows
+    assert row["meta"] == {"agent": agent, "state": "refused", "reason": "agent_retired",
+                           ad.MEMBER_KEY: "jane@acme.test"}
+    assert row["body"] == ad.RETIRED_BODY.format(agent=agent)
+
+
+@pytest.mark.parametrize("orgs", ["", OTHER])
+async def test_an_assignment_runs_as_before_with_the_flag_off(
+    dispatch, monkeypatch, orgs: str,
+) -> None:
+    """Mutation: read no org, or refuse without the flag -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", orgs)
+    agents = sorted(tp.RETIRED_OWNERS)
+    assert await dispatch.ad._run_checked(None, ORG, "t1", agents, "jane@acme.test") == agents
+    assert dispatch.rows == []
+
+
+async def test_a_flip_between_the_event_and_the_run_starts_no_run(
+    dispatch, monkeypatch, ran,
+) -> None:
+    """The second check, at the start of the run, closes the run with the same row.
+    Mutation: check the event only -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG)
+    ad = dispatch.ad
+    await ad._run_and_record(
+        "projects-assistant", "do it", "t1", ORG, member="jane@acme.test", run_id="r1")
+    assert [name for kind, name in ran if kind == "run"] == []
+    [(_a, kw)] = dispatch.outcomes
+    assert (kw["ok"], kw["timeline_state"], kw["reason"]) == (False, "refused", "agent_retired")
+    assert kw["run_id"] == "r1", "the slot of the cap goes back"
+
+
+@pytest.mark.parametrize(("orgs", "hidden"), [("", False), (OTHER, False), (ORG, True)])
+async def test_the_assignee_picker_offers_no_retired_agent(
+    monkeypatch, orgs: str, hidden: bool,
+) -> None:
+    """Mutation: offer each row of the registry, or hide with the flag off -> red."""
+    from gateway.routes.projects import assignees
+
+    names = ["app-builder", *sorted(tp.RETIRED_OWNERS)][:assignees.MAX_AGENTS]
+
+    class _Db:
+        async def execute(self, *_a: Any) -> Any:
+            rows = [SimpleNamespace(name=n, description="") for n in names]
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", orgs)
+    got = [r.name for r in await assignees._agent_rows(_Db(), "", ORG)]
+    assert got == (["app-builder"] if hidden else names)
+
+
+async def test_the_picker_hides_a_retired_agent_in_any_case(monkeypatch) -> None:
+    """Mutation: compare the stored name with no ``lower()`` -> red."""
+    from gateway.routes.projects import assignees
+
+    class _Db:
+        async def execute(self, *_a: Any) -> Any:
+            row = SimpleNamespace(name="Task-Manager", description="")
+            return SimpleNamespace(fetchall=lambda: [row])
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG)
+    assert await assignees._agent_rows(_Db(), "", ORG) == []
+
+
+def test_the_picker_reads_the_tenant_of_the_session() -> None:
+    """Mutation: pass no org, or one of the request -> red."""
+    import inspect
+
+    from gateway.routes.projects import assignees
+
+    source = inspect.getsource(assignees.suggest_assignees)
+    assert "_agent_rows(db, needle, user.organization_id)" in source

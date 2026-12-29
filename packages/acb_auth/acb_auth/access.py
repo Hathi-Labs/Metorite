@@ -20,6 +20,7 @@ import time
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any, TypedDict
 
 from acb_common import db_busy, get_logger
 
@@ -32,6 +33,7 @@ from acb_common import db_busy, get_logger
 # must SET LOCAL `app.tenant_id` before its UPDATEs) — R5.
 from acb_common.db import current_tenant, tenant_session
 from acb_common.db import get_session_factory as _get_session_factory
+from acb_common.domain_join_flag import domain_join_orgs
 
 from acb_auth.integration_access import narrow as _narrow_by_rules
 from acb_auth.permissions import (
@@ -39,6 +41,7 @@ from acb_auth.permissions import (
     EffectiveAccess,
     build_access,
 )
+from acb_auth.public_mail import PUBLIC_MAIL_DOMAINS, domain_of, is_public_mail_domain
 
 _log = get_logger("acb_auth.access")
 
@@ -478,36 +481,52 @@ _ACCESS_REQUEST_UPSERT_SQL = """
 #: domain set, and `lower(NULL) = lower('x')` is NULL rather than true — but
 #: stating it keeps the intent readable and survives a future `DEFAULT ''`.
 #:
+#: SGN-3: it reads the claims of ``organization_domain`` AND the old column
+#: ``organization.domain``, and the GROUP BY gives each organization once. The
+#: old column stays, because a company of before SGN-3 has no claim row, and no
+#: migration writes one.
+#:
+#: SGN-4a: a claim that is ``on`` and the old column are FIRM. A claim that is
+#: ``off`` counts only when no company is firm, so a company with the join off
+#: keeps its queue, and it never stops the queue of another company. With no
+#: claim row, the answer is that of the old column alone, as before SGN-3.
+#: ``:claims`` is false for a domain of the wide public list (§3.7), so no claim
+#: takes such a domain. The old column keeps its own short list.
+#:
 #: ⚠️ It returns at most TWO rows on purpose. The caller refuses to route when
 #: more than one organization claims a domain: guessing between two tenants is
 #: how one customer's colleague lands in another customer's queue, and a
 #: duplicate domain is a data defect somebody must fix, not a tie to break.
 _ORG_FOR_DOMAIN_SQL = """
-    SELECT id FROM organization
-     WHERE domain IS NOT NULL AND lower(domain) = :domain
+    WITH match AS (
+        SELECT organization_id AS id, join_mode = 'on' AS firm FROM organization_domain
+         WHERE domain = :domain AND CAST(:claims AS boolean)
+        UNION ALL
+        SELECT id, true AS firm FROM organization
+         WHERE domain IS NOT NULL AND lower(domain) = :domain
+    ), company AS (
+        SELECT id, bool_or(firm) AS firm FROM match GROUP BY id
+    )
+    SELECT id FROM company
+     WHERE firm OR NOT EXISTS (SELECT 1 FROM company WHERE firm)
      LIMIT 2
 """
 
 
 #: Mail domains NOBODY owns, so a match on one means nothing.
 #:
-#: ⚠️ **The hole this closes.** ``organization.domain`` is a plain text column.
-#: Nothing verifies that the organization setting it owns that domain, which is
-#: fine for a company's own domain and catastrophic for a public one: an
+#: ⚠️ **The hole this closes.** A claim of a company domain has no proof that
+#: the company owns the domain, before rung 6 of ``signin_and_joining.md``. An
 #: organization that claimed ``gmail.com`` would receive the knock of every
-#: Gmail user who ever signed in, learning their addresses.
+#: Gmail user who ever signed in, learning their addresses. So a public domain
+#: never claims a company, and it never matches one.
 #:
-#: **This is the guard, and it is not the verification.** The industry answer —
-#: Atlassian's approved domains, Slack's workspace domains — is to PROVE
-#: ownership with a DNS record before a domain routes at all. That is the right
-#: shape and it is not built. Until it is, refusing the domains nobody can own
-#: removes the case where the damage is unbounded, and leaves the case where a
-#: customer claims a rival's domain — bounded, visible, and a support problem
-#: rather than a silent leak.
-#:
-#: Owner decision, 2026-09-24: invite stays the main way in, and a domain is
-#: opt-in per organization. So this list bites rarely, and when it bites it is
-#: on a configuration that was never going to be correct.
+#: ⚠️ This is the guard of the LIVE queue, for the old column. Each CLAIM uses
+#: the wide list, ``public_mail.PUBLIC_MAIL_DOMAINS`` (SGN-3), so no claim row
+#: holds a public domain. The wide list also names some real companies. So the
+#: queue must not read it before an operator compares ``organization.domain``
+#: with the list (``signin_and_joining.md`` §3.7). ``agent-email-assistant``
+#: imports this name. Add a host to the wide list, never here.
 _PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
     "gmail.com", "googlemail.com",
     "outlook.com", "hotmail.com", "live.com", "msn.com",
@@ -544,13 +563,10 @@ async def _organization_for_email(email: str) -> str | None:
         # "no organization claims this domain", which the caller already logs.
         return None
     try:
-        from sqlalchemy import text  # noqa: PLC0415
-
-        factory = _get_session_factory()
-        async with factory() as session:
-            rows = (await session.execute(
-                text(_ORG_FOR_DOMAIN_SQL), {"domain": domain},
-            )).fetchall()
+        rows = await _read_with_no_tenant(
+            _ORG_FOR_DOMAIN_SQL,
+            {"domain": domain, "claims": not is_public_mail_domain(domain)},
+        )
     except Exception as exc:  # noqa: BLE001
         _log.warning(
             "access_request_org_lookup_failed",
@@ -562,6 +578,216 @@ async def _organization_for_email(email: str) -> str | None:
         # the leak described above.
         return None
     return str(rows[0][0])
+
+
+async def _read_with_no_tenant(sql: str, params: dict[str, Any]) -> list[Any]:
+    """One read of the domain claims, on a session with no tenant bound.
+
+    A person who proved an address has no company yet, so no tenant can be
+    bound. ``organization`` is RLS-exempt, and any session reads
+    ``organization_domain`` (its policy opens SELECT only). This opens the one
+    session of both domain readers, and it writes nothing.
+    """
+    from sqlalchemy import text
+
+    factory = _get_session_factory()
+    async with factory() as session:
+        return list((await session.execute(text(sql), params)).fetchall())
+
+
+# ── The domain claim: who can join a company by its domain (SGN-3) ───────────
+#
+# Spec: ``signin_and_joining.md`` §4.2. ``organization_domain`` holds one row
+# for each domain that a company claimed. This module is the ONE reader and the
+# ONE writer of the table. Fence: tests/unit/test_organization_domain_source.py.
+#
+# ⚠️ Any session reads the table, so RLS does not scope a SELECT to the bound
+# tenant. Each read below that is for one company names that company. Only the
+# bound tenant writes its own rows, and each write names the company too.
+
+#: How many companies a person sees for one domain (§3.6).
+JOIN_LIST_MAX = 5
+
+#: The companies that a person of a domain can join, the one with the most
+#: members first: the join is ``on``, and ``DOMAIN_JOIN_ORGS`` lists the
+#: company. The flag is in the WHERE, so a company with the flag off never
+#: takes a place of the five.
+#:
+#: ⚠️ The count reads ``org_membership`` and never ``app_user``. ``app_user`` is
+#: under FORCE RLS, so this session with no tenant would count 0 for each
+#: company, with no error.
+#:
+#: ``registry_status`` is the LAST word that the Console said (migration 177),
+#: so it can be old. It only takes a dead company off this list. It never lets
+#: a person in: the Console door of SGN-4b decides that. NULL means that the
+#: Console never said a word, and such a company stays.
+#:
+#: It has no LIMIT. :func:`companies_open_to_domain` stops at the fifth company
+#: that has an owner, and a LIMIT here would count one that has none.
+_JOIN_ORGS_FOR_DOMAIN_SQL = """
+    SELECT o.id::text AS id, o.display_name AS name,
+           (SELECT count(*) FROM org_membership m
+             WHERE m.organization_id = o.id AND m.status = 'active') AS members
+      FROM organization_domain d
+      JOIN organization o ON o.id = d.organization_id
+     WHERE d.domain = :domain
+       AND d.join_mode = 'on'
+       AND (CAST(:every AS boolean) OR d.organization_id::text = ANY(CAST(:orgs AS text[])))
+       AND COALESCE(lower(o.registry_status), '') NOT IN ('suspended', 'cancelled', 'deleted')
+     ORDER BY members DESC, d.set_at, o.id
+"""
+
+#: The owner that the join list names: active, and the first one by the age of
+#: the member row, so the answer is the same on each read. ⚠️ Run it on a
+#: session that is BOUND to the company. ``user_role``, ``org_role`` and
+#: ``app_user`` answer no row with no tenant. ``org_owner_of`` is not this read:
+#: it hides a fault, and it can name an owner who left.
+_ACTIVE_OWNER_SQL = """
+    SELECT u.email
+      FROM app_user u
+      JOIN user_role ur ON ur.user_id = u.id
+      JOIN org_role r   ON r.id = ur.role_id AND r.organization_id = u.organization_id
+     WHERE u.organization_id = CAST(:org AS uuid)
+       AND u.status = 'active'
+       AND r.slug = 'owner'
+     ORDER BY u.created_at, lower(u.email)
+     LIMIT 1
+"""
+
+_DOMAIN_CLAIMS_SQL = """
+    SELECT domain, join_mode = 'on' AS open FROM organization_domain
+     WHERE organization_id = CAST(:org AS uuid)
+     ORDER BY domain
+"""
+
+#: A claim that exists keeps its proof. The WHERE makes a second "on" touch no
+#: row, so it moves no date and it writes no audit row.
+_OPEN_DOMAIN_SQL = """
+    INSERT INTO organization_domain AS d (organization_id, domain, join_mode, proof)
+    VALUES (CAST(:org AS uuid), :domain, 'on', 'founder_address')
+    ON CONFLICT (organization_id, domain) DO UPDATE
+       SET join_mode = 'on', set_at = now()
+     WHERE d.join_mode = 'off'
+    RETURNING d.domain
+"""
+
+_CLOSE_DOMAINS_SQL = """
+    UPDATE organization_domain
+       SET join_mode = 'off', set_at = now()
+     WHERE organization_id = CAST(:org AS uuid) AND join_mode = 'on'
+    RETURNING domain
+"""
+
+_WITHDRAW_DOMAINS_SQL = """
+    DELETE FROM organization_domain
+     WHERE organization_id = CAST(:org AS uuid)
+    RETURNING domain
+"""
+
+
+class OpenCompany(TypedDict):
+    """One company of the join list (§3.2 step 2)."""
+
+    id: str
+    name: str
+    #: The address of one active owner, so a person can tell two companies apart.
+    owner: str
+    #: The active members. An owner is one of them, so it is never 0.
+    members: int
+
+
+async def companies_open_to_domain(email: str) -> list[OpenCompany]:
+    """The companies that this address can join by its domain, at most five.
+
+    SGN-4c calls it, after a proof of the address (§4.3), because the answer
+    names an owner. A public domain matches nobody, and the check runs before
+    the query. A company with no active owner takes no place: nobody there
+    could answer for the join. A failure raises: the caller must not read "no
+    company" from a database that is down.
+    """
+    domain = domain_of(email)
+    if not domain or domain in PUBLIC_MAIL_DOMAINS:
+        return []
+    listed = domain_join_orgs()
+    if not listed:
+        return []
+    rows = await _read_with_no_tenant(
+        _JOIN_ORGS_FOR_DOMAIN_SQL,
+        {"domain": domain, "every": "*" in listed, "orgs": sorted(listed)},
+    )
+    from sqlalchemy import text
+
+    # At most five, one short session for each. An ownerless company adds one.
+    found: list[OpenCompany] = []
+    for org_id, name, members in rows:
+        # The org comes from the registry row above, never from a request (R5).
+        async with tenant_session(str(org_id)) as session:
+            owner = (await session.execute(text(_ACTIVE_OWNER_SQL), {"org": org_id})).scalar()
+        if owner is None:
+            continue
+        # The member mirror can miss a row, and an active owner is a member.
+        found.append(OpenCompany(id=str(org_id), name=str(name), owner=str(owner),
+                                 members=max(int(members), 1)))
+        if len(found) == JOIN_LIST_MAX:
+            break
+    return found
+
+
+async def domain_claims(session: Any, org_id: str) -> dict[str, bool]:
+    """Each domain that this company claimed, in order of name, and if it is on."""
+    from sqlalchemy import text
+
+    rows = await session.execute(text(_DOMAIN_CLAIMS_SQL), {"org": org_id})
+    return {str(row[0]): bool(row[1]) for row in rows.fetchall()}
+
+
+class DomainNotClaimable(ValueError):
+    """The address has no domain, or its domain is public. Nobody can claim it."""
+
+
+async def open_company_to_domain(session: Any, org_id: str, email: str) -> list[str]:
+    """Claim the domain of ``email`` for a company, with the join on.
+
+    The caller passes the address of the SESSION, never a field of a request,
+    and a session that is bound to ``org_id``. Returns the domains that
+    changed: one, or none when the join was on already. A second company can
+    claim the same domain (§3.6). Raises :class:`DomainNotClaimable`.
+    """
+    domain = domain_of(email)
+    if not domain or domain in PUBLIC_MAIL_DOMAINS:
+        raise DomainNotClaimable(domain or "")
+    from sqlalchemy import text
+
+    rows = await session.execute(text(_OPEN_DOMAIN_SQL), {"org": org_id, "domain": domain})
+    return [str(row[0]) for row in rows.fetchall()]
+
+
+async def close_company_to_domains(session: Any, org_id: str) -> list[str]:
+    """Turn the join off for EACH domain of a company. The claims stay.
+
+    Each domain, and not only the one of the caller: the owner who turned the
+    join on can leave, and the next owner can have another domain. Returns the
+    domains that changed. The members who joined keep their access.
+    """
+    from sqlalchemy import text
+
+    rows = await session.execute(text(_CLOSE_DOMAINS_SQL), {"org": org_id})
+    return [str(row[0]) for row in rows.fetchall()]
+
+
+async def withdraw_company_domains(session: Any, org_id: str) -> list[str]:
+    """Delete EACH domain claim of a company, on or off (SGN-4a, §10 risk 10).
+
+    The company then holds no claim, so it leaves the join list and the request
+    queue of those domains. ``organization.domain``, the old column, does not
+    change. The members who joined keep their access. Returns the domains that
+    went, and none on a second call. The caller writes the audit in the same
+    transaction.
+    """
+    from sqlalchemy import text
+
+    rows = await session.execute(text(_WITHDRAW_DOMAINS_SQL), {"org": org_id})
+    return sorted(str(row[0]) for row in rows.fetchall())
 
 
 async def _record_signin_request(email: str, display_name: str = "") -> None:
@@ -1170,11 +1396,11 @@ async def promote_invited_member(*, email: str) -> None:
     before this existed, which is the fail-closed direction.
 
     Idempotent by construction: a second sign-in finds no ``invited`` shadow row
-    and does nothing. Multi-org note: a person invited to MORE than one org is
-    refused upstream by the Console's multi-org arm (``WorkspaceChooserRequired``)
-    before this runs, so the loop below promotes at most the single admitted
-    org in practice; promoting every ``invited`` row for an ADMITTED sign-in
-    would also be correct, which is why no count guard is needed.
+    and does nothing. Multi-org note: ``app_user`` holds one row for an address,
+    and ``provision_member`` refuses an address of another org. So the loop below
+    promotes at most one org. ⚠️ The Console's multi-org arm is no guard here:
+    since task 7052 it admits a person who is active in one org and only invited
+    to another.
 
     R11: the email is the AUTHENTICATED session's (the route's ``UserContext``),
     never a body field; the org comes from the exempt shadow the invite itself
@@ -1994,6 +2220,71 @@ async def members_with_feature(
     return frozenset(found)
 
 
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+#: What decides the access of each ACTIVE member of the bound org: the ids of the
+#: roles and the overrides, as two ``text[]``, a type that asyncpg knows. Each part is one pass over a table, so
+#: 5,000 members cost no 15,000 lookups.
+_ACCESS_PARTS_SQL = f"""
+    SELECT lower(u.email) AS email, held.roles, own.overrides
+      FROM app_user u
+      LEFT JOIN (SELECT ur.user_id,
+                        array_agg(ur.role_id::text ORDER BY ur.role_id) AS roles
+                   FROM user_role ur GROUP BY ur.user_id) held ON held.user_id = u.id
+      LEFT JOIN (SELECT o.user_id,
+                        array_agg(o.permission || '=' || o.effect
+                                  ORDER BY o.permission, o.effect) AS overrides
+                   FROM user_permission_override o GROUP BY o.user_id) own ON own.user_id = u.id
+     WHERE u.organization_id = {_BOUND_ORG}
+       AND u.status = 'active'
+"""
+
+#: The slug and the permissions of each role that a member of the bound org holds.
+_ROLES_HELD_SQL = f"""
+    SELECT r.id::text AS id, r.slug, array_agg(rp.permission) AS permissions
+      FROM org_role r LEFT JOIN org_role_permission rp ON rp.role_id = r.id
+     WHERE r.id IN (SELECT ur.role_id FROM user_role ur JOIN app_user u ON u.id = ur.user_id
+                     WHERE u.organization_id = {_BOUND_ORG})
+     GROUP BY r.id, r.slug
+"""
+
+
+async def org_with_feature(session: object, slug: str) -> frozenset[str]:
+    """The folded address of EACH active member of the org of *session* who may
+    open the feature *slug* (WS-STU SHARE-1g-1).
+
+    The form of :func:`members_with_feature` for a count over the whole org, and
+    each word of its text holds here: a feature only, a statement of its own, never
+    cached, no gate, and an error reaches the caller. :func:`build_access` is the
+    only matcher. It runs once for each different set of roles and overrides, so
+    the cost follows these sets and not the members. Fence:
+    ``test_access_of_members_r8.py`` compares the two forms."""
+    from sqlalchemy import text
+
+    roles = {r["id"]: r for r in (
+        await session.execute(text(_ROLES_HELD_SQL))  # type: ignore[attr-defined]
+    ).mappings().all()}
+    opens: dict[tuple[tuple[str, ...], tuple[str, ...]], bool] = {}
+    found = set()
+    for row in (
+        await session.execute(text(_ACCESS_PARTS_SQL))  # type: ignore[attr-defined]
+    ).mappings().all():
+        parts = (tuple(row["roles"] or ()), tuple(row["overrides"] or ()))
+        if parts not in opens:
+            held = [roles[i] for i in parts[0] if i in roles]
+            split = [entry.rpartition("=") for entry in parts[1]]
+            opens[parts] = build_access(
+                [p for r in held for p in r["permissions"] if p],
+                [(perm, effect) for perm, _, effect in split
+                 if perm and effect in ("allow", "deny")],
+                roles=[r["slug"] for r in held],
+                is_active=True,
+            ).can_use_feature(slug)
+        if opens[parts]:
+            found.add(str(row["email"]))
+    return frozenset(found)
+
+
 #: The id of the organization with a given slug. ``organization`` carries no
 #: RLS policy (it is the tenant registry itself), so this read needs no bind.
 #: It finds the tenant that :data:`_ORG_OWNER_SQL` must then be bound to.
@@ -2102,6 +2393,45 @@ _MEMBERSHIP_IDENTITY_SQL = """
 """
 
 
+#: Two rows, so that a person of two organizations gives no answer.
+_SESSION_ORG_SQL = """
+    SELECT o.id::text AS id, o.slug AS slug
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+      JOIN organization o   ON o.id = m.organization_id
+     WHERE lower(ui.email) = :email
+       AND m.status = 'active'
+     LIMIT 2
+"""
+
+
+async def active_org_of(email: str) -> tuple[str, str] | None:
+    """``(org_id, slug)`` of the ONE organization where *email* works on this box.
+
+    ``None`` for nobody, and for more than one. It reads the RLS-exempt identity
+    tables, so it needs no tenant. A failed read raises: the caller says what a
+    missing answer means. Unlike :func:`membership_of` it never picks one of two.
+    """
+    from sqlalchemy import text
+
+    factory = _get_session_factory()
+    async with factory() as session:
+        rows = (await session.execute(
+            text(_SESSION_ORG_SQL), {"email": email.lower().strip()},
+        )).mappings().all()
+    return (rows[0]["id"], rows[0]["slug"]) if len(rows) == 1 else None
+
+
+async def org_slug_of(org_id: str) -> str | None:
+    """The slug of one organization of this box. A failed read raises."""
+    from sqlalchemy import text
+
+    async with tenant_session(org_id) as session:
+        return (await session.execute(
+            text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": org_id},
+        )).scalar_one_or_none()
+
+
 async def membership_of(email: str | None) -> tuple[str, str] | None:
     """Return ``(org_slug, org_display_name)`` for the org this email belongs to.
 
@@ -2158,11 +2488,21 @@ async def membership_of(email: str | None) -> tuple[str, str] | None:
 
 # ── Shared-session authority (groups_sessions_authority.md §3) ──────────────
 
-#: More per-session subjects than this is a data error, not a room.
+#: A room of more people than this gets no run: each person costs one resolve.
 _MAX_PARTICIPANT_EXPANSION = 200
 
+
+class _RoomTooLarge(ValueError):
+    """The room has more people than :data:`_MAX_PARTICIPANT_EXPANSION`."""
+
+
+#: Who reads the room. A room with the visibility ``org`` is open to every
+#: member of the organization with no participant row, so it adds the ``org``
+#: subject (task 6173). The fold then caps the room as the same row does.
 _PARTICIPANT_SQL = """
 SELECT subject FROM chat_session_participant WHERE session_id = :sid
+UNION
+SELECT 'org' FROM chat_session WHERE id = :sid AND visibility = 'org'
 """
 
 #: Both expansions are scoped to the actor's organization, joined in as `actor`.
@@ -2206,6 +2546,8 @@ WHERE au.status = 'active'
 async def resolve_session_access(
     session_id: str | None,
     actor_email: str | None,
+    *,
+    strict: bool = False,
 ) -> tuple[EffectiveAccess, list[str]]:
     """The authority a run in *session_id* acts with, and whose it is.
 
@@ -2229,10 +2571,13 @@ async def resolve_session_access(
     * Each member resolves through :func:`resolve_access` (shared 60s cache);
       a suspended member resolves inactive, which zeroes the intersection —
       the room is capped until they are removed, which is the visible act.
-    * Fail-open to actor-only on any lookup error, matching
+    * A room of more people than :data:`_MAX_PARTICIPANT_EXPANSION` holds
+      nothing (task 6173).
+    * Fail-open to actor-only on any other lookup error, matching
       :func:`resolve_access`'s posture: the sharing feature must not become
       a new way for a solo run to lose its authority. (Pre-133 databases land
-      here via the missing-table branch.)
+      here via the missing-table branch.) With *strict* the error goes to the
+      caller, and a read with no tenant bound is an error too (task 6875).
 
     Returns ``(access, members)`` where *members* is the sorted list of
     emails the intersection covered — the provenance the room UI shows, so a
@@ -2272,6 +2617,8 @@ async def resolve_session_access(
         else:
             if cutover:
                 _log.warning("session_access_unbound", session=session_id)
+                if strict:
+                    raise RuntimeError("no tenant is bound")
             session_cm = _get_session_factory()()
         async with session_cm as session:
             subjects = [
@@ -2304,10 +2651,15 @@ async def resolve_session_access(
                 elif "@" in s:
                     emails.add(s.lower())
                 if len(emails) > _MAX_PARTICIPANT_EXPANSION:
-                    raise ValueError(
+                    raise _RoomTooLarge(
                         f"session {session_id!r} expands past "
                         f"{_MAX_PARTICIPANT_EXPANSION} members"
                     )
+    except _RoomTooLarge:
+        # Task 6173: it returned the actor's own access, so the largest rooms
+        # had no cap at all. Nobody resolved these people, so nothing is allowed.
+        _log.warning("session_access_room_too_large", session=session_id)
+        return EffectiveAccess(is_active=False), sorted(emails)
     except Exception as exc:
         message = str(exc).lower()
         if "does not exist" in message or "undefinedtable" in message:
@@ -2317,6 +2669,8 @@ async def resolve_session_access(
                 "session_access_resolve_failed",
                 session=session_id, error=str(exc)[:200],
             )
+        if strict:
+            raise
         return actor_access, sorted(emails)
 
     if len(emails) <= 1:

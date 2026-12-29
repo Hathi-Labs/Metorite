@@ -7,7 +7,7 @@
  * (`lib/studio/frameBuild.ts`) puts `lib/studio/kitFormPicker.ts` in its place, and a relation
  * is read-only there. Both modules export the same names.
  */
-export { pickTarget, pickerOf } from "@/lib/studio/relationPick";
+export { noPickWords, pickTarget, pickerOf } from "@/lib/studio/relationPick";
 
 /** True when a form may only show a relation, and may not change it. */
 export const RELATIONS_READ_ONLY: boolean = false;

@@ -45,6 +45,27 @@ def test_the_names_are_the_names_of_the_workflows() -> None:
     assert f"{caller} / {aggregate}" == bv.SUITE_JOB
 
 
+def test_the_release_names_are_the_names_of_the_workflow() -> None:
+    """Task 6915. The gate of a release asks the jobs API for these names. A
+    renamed shard, or a ninth one, must not drop out of the check."""
+    caller = _load(DEPLOY)["jobs"]["test"]["name"]
+    jobs = _load(BATCH)["jobs"]
+    shards = jobs["shard"]["strategy"]["matrix"]["shard"]
+    names = [jobs["tip"]["name"],
+             *(jobs["shard"]["name"].replace("${{ matrix.shard }}", str(n)) for n in shards)]
+    assert [f"{caller} / {name}" for name in names] == list(bv.RELEASE_JOBS)
+
+
+def test_the_shards_mode_names_each_job_that_did_not_pass() -> None:
+    jobs = [{"name": n, "conclusion": "success"} for n in bv.RELEASE_JOBS]
+    assert bv.unproven_shards(jobs) == []
+    # A job that a rerun lists twice counts as its worst entry.
+    assert bv.unproven_shards([*jobs, {"name": bv.RELEASE_JOBS[3], "conclusion": "cancelled"}]) == [
+        f"{bv.RELEASE_JOBS[3]}: success, cancelled"]
+    assert bv.unproven_shards(jobs[:-1]) == [f"{bv.RELEASE_JOBS[-1]}: not in the run"]
+    assert len(bv.unproven_shards(None)) == 1 + bv.SHARDS
+
+
 def test_the_range_step_uses_the_same_names() -> None:
     steps = _load(BATCH)["jobs"]["tip"]["steps"]
     step = next(s for s in steps if s.get("name") == "Name the tested range")

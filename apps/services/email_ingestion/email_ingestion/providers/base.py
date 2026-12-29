@@ -928,13 +928,18 @@ class SyncResult:
     # EM-G4b review round 1 F6). The scheduler then logs the reset with the
     # mailbox id. When ``reseed_history_id`` is None too, the seed failed.
     cursor_reset: bool = False
-    # True when a rate limit stopped the read after one or more finished
-    # pages (WS-17 EM-G4b-f1, D-G4b-f1-2). Only Gmail sets it. The messages
+    # True when a rate limit or the share of the cycle stopped the read after
+    # one or more finished pages (WS-17 EM-G4b-f1, D-G4b-f1-2). The messages
     # above are those of the finished pages, and ``new_history_id`` is the
     # end of the last finished page. The scheduler writes both, keeps the
-    # watermark and backs the loop off. Outlook and IMAP never set it.
+    # watermark and comes back soon. Gmail sets it, and IMAP sets it when a
+    # sweep left new mail unread (EM-T6i). Outlook never sets it.
     rate_limited: bool = False
 
+
+#: The name in ``catch_up_folders`` for user folders that the provider could not
+#: list (task 6952). The scheduler counts it (``_count_missing_folders``).
+USER_FOLDERS_NAME = "your own folders"
 
 #: The callback that an import calls once, before its first batch, with the
 #: count of the messages that it expects to read. ``None`` means "unknown"
@@ -1003,6 +1008,18 @@ class BaseEmailProvider(ABC):
     #: import, passes it to ``import_window.sync_floor``. The default is the
     #: floor of a mailbox with no chosen window.
     window_max_days: int = CEILING_DAYS
+
+    #: The day of the choice, for an import that is not finished (WS-17 EM-T6g
+    #: part A). The scheduler sets it from ``import_window.choice_anchor``
+    #: before each sync, and a provider that clamps its floor again passes it
+    #: to ``import_window.sync_floor``. None for each other sync.
+    import_anchor: datetime | None = None
+
+    #: The floor that the last :meth:`import_batches` really read to, when it
+    #: is not the ``since`` that the call gave (WS-17 EM-T6g). Only a provider
+    #: that clamps its floor again sets it, such as IMAP. The end of an import
+    #: writes the later of the two (``scheduler._run_import``).
+    import_floor: datetime | None = None
 
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
@@ -1341,6 +1358,16 @@ class BaseEmailProvider(ABC):
         Default is a no-op so providers without labels degrade gracefully.
         """
         return None
+
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """The label names that the message wears at the provider NOW, or None
+        when the provider says that the message does not exist. Any other
+        failure raises.
+
+        The sweep of refused labels asks this before it writes (task 6501), so
+        it never writes over a label that the member set in the mail client.
+        The default is for a provider with no labels: none are worn."""
+        return set()
 
     # True only where fetch_label_assignments below is really implemented.
     # Callers MUST branch on this rather than on an empty result: "{}" from a

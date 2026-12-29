@@ -211,6 +211,23 @@ describe("a write that asked with a card (BRAIN-F1)", () => {
   });
 });
 
+describe("the data backups of the chat (STU-MCP S5)", () => {
+  // Mutation: drop the `studio_backups` case of `describeOne` -> red.
+  it("a list, a restore, a delete and a read say what they do", () => {
+    const say = (act: string | undefined, status: "running" | "done", result?: string) =>
+      describeToolStep({ name: "studio_backups", args: { package_id: PKG, ...(act ? { act } : {}) }, status, result }).label;
+    const yes = '{"ok": true, "decision": "approved"}';
+    expect(say(undefined, "done", '{"ok": true}')).toBe("Listed the backups of the app");
+    expect(say("restore", "running")).toBe("Restoring a backup of the app");
+    expect(say("restore", "done", yes)).toBe("Restored a backup of the app");
+    expect(say("restore", "done", '{"ok": true, "decision": "approved", "state": "running"}'))
+      .toBe("Restoring a backup of the app");
+    expect(say("restore", "done", '{"ok": false, "decision": "stopped"}')).toBe("Did not restore a backup of the app");
+    expect(say("delete", "done", yes)).toBe("Deleted a backup of the app");
+    expect(say("prepared", "done", '{"ok": true}')).toBe("Read the version that waits");
+  });
+});
+
 describe("the run-as answer of the chat (BRAIN-4c)", () => {
   // Mutation: drop the `studio_install_package` case of `describeOne` -> red.
   it("a consent and a no read in plain words, and an install keeps its words", () => {
@@ -257,13 +274,13 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_list_actions", "studio_describe", "studio_skill_list", "studio_skill_save", "studio_skill_state",
     "studio_skill_repair", "studio_skill_undo", "studio_skill_share", "studio_save", "studio_publish",
     "studio_delete_package", "studio_template_list", "studio_create_from_template", "studio_package_get",
-    "studio_record_list", "studio_record_create", "studio_record_update", "studio_record_delete", "studio_revisions",
+    "studio_record_list", "studio_record_create", "studio_record_update", "studio_record_delete", "studio_revisions", "studio_backups",
     "studio_app_read", "studio_request_approval", "studio_list_approvals", "studio_approve", "studio_reject",
     "studio_install_package", "studio_connection_ask", "studio_workflow_read", "studio_workflow_publish",
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
-    "studio_logo", "studio_image", "studio_app_people",
+    "studio_logo", "studio_image", "studio_image_delete", "studio_app_people",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {
@@ -429,7 +446,7 @@ describe("a Stop reads Did not, for every tool, and is never failed", () => {
     expect(s.status).toBe("done");
     expect(s.kind).toBe("other");
   });
-  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_draft", "studio_publish"])(
+  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_image_delete", "studio_draft", "studio_publish"])(
     "%s: a stopped card is Did not, and done", (name) => {
       const s = done(name, {}, stopped);
       expect(s.label).toMatch(/^Did not (?!make this change)/);

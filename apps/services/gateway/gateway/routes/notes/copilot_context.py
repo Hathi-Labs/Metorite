@@ -41,7 +41,6 @@ from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
@@ -92,6 +91,11 @@ class ContextPack:
     #: ``get`` keeps no failed pack in the cache, so the next read builds
     #: again. It is not a layer, so it is not in the prompt.
     failed: bool = field(default=False, compare=False)
+    #: RSA-3 row B: the tenant and the owner of the meeting row, for the agent
+    #: lookups. They come from the row and its bound session (R5), never from
+    #: request input. They are no layer, so they are not in the prompt.
+    org: str = field(default="", compare=False)
+    owner: str = field(default="", compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -163,18 +167,8 @@ def summarise_past(title: str | None, when: Any, summary: str | None) -> str:
 
 # ── Layers 1 + 2: brief and our own records (no external dependency) ────────
 
-async def _local_context(meeting_id: str, db: Any = None) -> ContextPack:
-    """Layers 1 and 2. A route passes its tenant-bound session ``db``, after
-    the owner check (task 3966). With no ``db`` it reads as before."""
-    if db is not None:
-        return await _read_local_context(db, meeting_id)
-    # H4: the unbound session. It reads no row under FORCE RLS. Since slice C
-    # of task 4778 the copilot task passes its bound session too.
-    async with await _get_db() as db:
-        return await _read_local_context(db, meeting_id)
-
-
-async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
+async def _local_context(db: Any, meeting_id: str) -> ContextPack:
+    """Layers 1 and 2, on the bound session of the caller."""
     pack = ContextPack()
     m = (
         await db.execute(
@@ -187,6 +181,7 @@ async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
     ).fetchone()
     if m is None:
         return pack
+    pack.org, pack.owner = current_tenant() or "", m.owner_email or ""
     pack.brief = _clip(m.copilot_brief or "", _MAX_BRIEF_CHARS)
     pack.attendees = attendee_names(m.attendees)
     emails = attendee_emails(m.attendees)
@@ -237,14 +232,56 @@ async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
 
 # ── Layer 3: ask the other agents (opt-in) ──────────────────────────────────
 
-async def _ask_agent(label: str, agent: str, prompt: str) -> tuple[str, str]:
+#: RSA-3 row B: the pack that answers for each agent of the two tables here.
+_PACK_OF: dict[str, str] = {"projects-assistant": "projects"}
+
+
+async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
+    """The answer to one lookup (RSA-3 row B, task 4551).
+
+    For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
+    with the read tools of one pack (``orchestrator.consult``), as the owner of the
+    meeting. Only the owner reads the context pack and the copilot feed
+    (``load_owned_meeting``), so no other member sees the owner's tasks. A meeting
+    with no owner is open to the organization, and it never starts this run. The live
+    loop holds no tenant, so *org*, the tenant of the meeting row, is bound here.
+    A meeting with no owner, and a run that cannot start, then give no answer
+    (rows C and D): ``call_agent`` would read as the member of the request, and it
+    would put a refusal into the prompt. A covered organization keeps the
+    specialist (row K)."""
+    from acb_skills import tool_packs
+
+    slug = _PACK_OF.get(agent)
+    if slug and owner and tool_packs.specialists_retired_on(org):
+        from acb_common.db import bind_tenant, release_tenant
+        from orchestrator import consult as one_consult
+
+        token = bind_tenant(org)
+        try:
+            return await one_consult.run_consult((slug,), prompt, member=owner)
+        except one_consult.ConsultUnavailable as exc:
+            _log.info("notes.copilot_consult_unavailable", agent=agent,
+                      reason=str(exc)[:160])
+        finally:
+            release_tenant(token)
+    if slug and tool_packs.specialists_retired_on(org):
+        from orchestrator import consult as one_consult
+
+        if one_consult.org_retired(org):
+            return ""
+    from acb_skills import call_agent
+
+    return await call_agent(agent, prompt)
+
+
+async def _ask_agent(
+    label: str, agent: str, prompt: str, org: str = "", owner: str = "",
+) -> tuple[str, str]:
     """One agent lookup. Never raises — an unavailable or slow agent just
     contributes nothing, which is the whole point of the pack degrading."""
     try:
-        from acb_skills import call_agent
-
         reply = await asyncio.wait_for(
-            call_agent(agent, prompt), timeout=_AGENT_TIMEOUT_S
+            _lookup(agent, prompt, org, owner), timeout=_AGENT_TIMEOUT_S
         )
         body = (reply or "").strip()
         # Agents are told to say NONE rather than narrate an empty result —
@@ -261,15 +298,18 @@ async def _ask_agent(label: str, agent: str, prompt: str) -> tuple[str, str]:
     return label, ""
 
 
-async def _system_context(people: list[str]) -> dict[str, str]:
+async def _system_context(
+    people: list[str], org: str = "", owner: str = "",
+) -> dict[str, str]:
     """Fan out to the business agents in parallel — this happens before the
-    meeting, so the cost is one-off and the latency is hidden."""
+    meeting, so the cost is one-off and the latency is hidden. *org* and *owner*
+    are those of the meeting row (:class:`ContextPack`)."""
     if not people:
         return {}
     who = ", ".join(people)
     results = await asyncio.gather(
         *(
-            _ask_agent(label, agent, prompt.format(people=who))
+            _ask_agent(label, agent, prompt.format(people=who), org, owner)
             for label, agent, prompt in _AGENT_QUERIES
         )
     )
@@ -292,7 +332,7 @@ _CONSULT_PROMPT = (
 )
 
 
-async def consult(question: str) -> dict[str, str]:
+async def consult(question: str, org: str = "", owner: str = "") -> dict[str, str]:
     """Mid-call: ask the business agents ONE specific question the copilot
     decided it needs (spec §5.2 'on-demand retrieval'). Parallel, bounded by
     the same timeout as the pre-meeting fan-out, and never raises — a silent
@@ -302,7 +342,7 @@ async def consult(question: str) -> dict[str, str]:
         return {}
     results = await asyncio.gather(
         *(
-            _ask_agent(label, agent, _CONSULT_PROMPT.format(question=q[:400]))
+            _ask_agent(label, agent, _CONSULT_PROMPT.format(question=q[:400]), org, owner)
             for label, agent in _CONSULT_AGENTS
         )
     )
@@ -316,13 +356,9 @@ async def consult(question: str) -> dict[str, str]:
 #: alone does not name one tenant. A route reads it only after the owner
 #: check. The copilot task inherits the tenant of the request that started it.
 #:
-#: Each value is ``(pack, bound)``. ``bound`` is True when the caller built
-#: the pack in its tenant-bound session. A route does that, and since slice C
-#: of task 4778 the copilot task does too (``copilot._read_start``). A call
-#: with no ``db`` builds on an unbound session (H4), which reads nothing under
-#: FORCE RLS. So an unbound pack never answers a bound read, and it never
-#: replaces a bound pack.
-_CACHE: dict[tuple[str, str], tuple[ContextPack, bool]] = {}
+#: Each caller builds the pack in its tenant-bound session: a route, and the
+#: copilot task (``copilot._read_start``). No call reads without one.
+_CACHE: dict[tuple[str, str], ContextPack] = {}
 
 
 def _cache_key(meeting_id: str) -> tuple[str, str]:
@@ -330,14 +366,14 @@ def _cache_key(meeting_id: str) -> tuple[str, str]:
 
 
 async def build(
-    meeting_id: str, *, deep: bool = False, db: Any = None
+    meeting_id: str, *, db: Any, deep: bool = False
 ) -> ContextPack:
     """Assemble the pack for a meeting. Never raises — a copilot with no
     context is much better than a copilot that crashed."""
     try:
-        pack = await _local_context(meeting_id, db)
+        pack = await _local_context(db, meeting_id)
         if deep:
-            pack.systems = await _system_context(pack.attendees)
+            pack.systems = await _system_context(pack.attendees, pack.org, pack.owner)
         _log.info(
             "notes.copilot_context_built",
             meeting_id=meeting_id, deep=deep,
@@ -354,7 +390,7 @@ async def build(
 
 
 async def get(
-    meeting_id: str, *, deep: bool = False, db: Any = None
+    meeting_id: str, *, db: Any, deep: bool = False
 ) -> ContextPack:
     """Cached per meeting — built once at session start, reused every prompt.
 
@@ -369,15 +405,12 @@ async def get(
     pack until a brief edit or ``stop``.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
     key = _cache_key(meeting_id)
-    bound = db is not None
     cached = _CACHE.get(key)
-    if cached is not None and (cached[1] or not bound):
-        return cached[0]
+    if cached is not None:
+        return cached
     pack = await build(meeting_id, deep=deep, db=db)
-    if pack.failed:
-        return pack
-    if bound or cached is None:
-        _CACHE[key] = (pack, bound)
+    if not pack.failed:
+        _CACHE[key] = pack
     return pack
 
 

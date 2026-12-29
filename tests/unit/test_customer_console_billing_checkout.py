@@ -363,7 +363,7 @@ class TestTheLifecycle:
     def test_a_suspended_org_can_still_buy_its_way_out(self, client, buy_key):
         org = _new_org(client)
         r = client.post("/orgs/lifecycle", headers=OP,
-                        json={"org_slug": org["slug"], "target": "suspended"})
+                        json={"org_slug": org["slug"], "target": "suspended", "reason": "test"})
         assert r.status_code == 200, r.text
         assert _create(client, buy_key, org["owner"]).status_code == 200
 
@@ -371,7 +371,7 @@ class TestTheLifecycle:
         org = _new_org(client)
         for target in ("cancelled", "deleted"):
             assert client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             }).status_code == 200
         assert _create(client, buy_key, org["owner"]).status_code == 403
 

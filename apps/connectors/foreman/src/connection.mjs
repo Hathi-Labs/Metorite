@@ -49,7 +49,7 @@ export function metoriteUrl(route = 'mcp') {
 }
 
 /** The address of the Metorite app (the pages that a person opens). A link is built from this and a checked id, never from data of a map. */
-const APP_URL = 'https://app.metorite.com';
+export const APP_URL = 'https://app.metorite.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The link to a task in Metorite, or null when the id is not a UUID. @param {unknown} id */
 export function appTaskUrl(id) {
@@ -118,6 +118,27 @@ export function saveConnection({ token, email, machine, organizationId }) {
 /** Save the runner token. The caller has checked it. The file names no person, because nothing proves one. @param {string} token */
 export function saveRunner(token) {
   writeJson(runnerFile(), { version: 1, kind: 'runner', savedAt: new Date().toISOString(), ...sealed(token, BAD_RUNNER) });
+}
+
+/**
+ * Save both tokens of one setup code (FORGE-8f). The caller has checked them.
+ * Both are sealed before the first change, so a Windows that cannot protect one keeps the old pair.
+ * The runner token goes first: a stop between the two writes leaves a machine that is not
+ * signed in. Then nothing starts an agent, and the next install asks for the code again.
+ * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null}} c
+ */
+export function savePair({ token, runner, email, machine, organizationId }) {
+  const savedAt = new Date().toISOString();
+  const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
+  const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt, ...sealed(token, BAD_STORE) };
+  // The old two go first, so an old token never stands beside a new one. The sign-in goes before the runner token:
+  // a sign-in alone can start an agent in the old way. When it does not go, the old pair stays whole.
+  fs.rmSync(connectionFile(), { force: true });
+  try {
+    forgetRunner();
+    writeJson(runnerFile(), second);
+    writeJson(connectionFile(), first);
+  } catch (e) { forgetConnection(); throw e; }
 }
 
 /** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */
@@ -195,7 +216,7 @@ function openToken(file, timeoutMs, kind, none, bad) {
 export function forgetConnection() {
   let had = false;
   let failed = null;
-  for (const file of [runnerFile(), connectionFile()]) {
+  for (const file of [connectionFile(), runnerFile()]) { // the sign-in first: alone, it can start an agent in the old way
     try { fs.unlinkSync(file); had = true; } catch (e) { if (e.code !== 'ENOENT') failed = e; }
   }
   if (failed) throw failed;

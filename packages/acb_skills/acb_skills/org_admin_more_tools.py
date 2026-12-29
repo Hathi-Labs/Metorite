@@ -1276,8 +1276,8 @@ _NOT_SEAT_ADMIN = ("The Customer Console does not know you as an active owner or
 _TWO_ORGS = ("Your address is a member of more than one organization here, and the Customer "
              "Console does not guess which one, so {what}.")
 _OTHER_TIER = ("{email} already holds a seat of another tier, and one person holds one tier. "
-               "The chat cannot move a person to another tier yet. Ask support to "
-               "do it. Nothing changed.")
+               "The chat cannot move a person to another tier yet. An admin does it in "
+               "Settings, on the Seat assignments tab of Organisation. Nothing changed.")
 _BAD_ACTION = ("action is assign (give the member a seat) or release (free the seat). "
                "Nothing changed.")
 _BAD_PLAN = ("plan_slug is the short name of a plan, as read_seats shows it. Send none when "
@@ -1628,7 +1628,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
            "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
-           "asks and the record of acts of the member",
+           "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
 _PURGE_KEEPS: frozenset[str] = frozenset({

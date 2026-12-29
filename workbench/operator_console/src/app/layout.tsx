@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 import { DEFAULT_THEME, bootScript } from "@/lib/theme";
-import ProviderAlert from "./ProviderAlert";
 import { brand, brandAttributes } from "@/lib/brand";
 
 export const metadata = {
@@ -26,11 +25,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: bootScript() }} />
       </head>
       <body>
-        {/* 🔴 The vendor alert, on EVERY page (2026-09-28). Here and not in
-            `Shell`, because only four pages use `Shell` and the other five
-            draw `Header` themselves. It draws nothing without a session, so
-            `/login` stays bare. */}
-        <ProviderAlert />
         {children}
       </body>
     </html>

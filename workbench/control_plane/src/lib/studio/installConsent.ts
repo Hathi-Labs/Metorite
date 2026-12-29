@@ -16,6 +16,7 @@
  *
  * Pure of React. Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
  */
+import { copyBlockedLines } from "./copyBlocked";
 
 /** The consent route answer, as the gateway sends it. */
 export interface ConsentAnswer {
@@ -28,6 +29,8 @@ export interface ConsentAnswer {
   consent_hash: string;
   /** What the live version adds to the installed one. Null when the scope holds no install. */
   widens: string[] | null;
+  /** BRAIN-9e. Why other apps cannot keep a copy yet, in words. No part of what the installer agrees to. */
+  copy_blocked: string[];
   /** The hash of the files of the live version (STU-CF-1a). Null for no files, or an older gateway. */
   files_sha256: string | null;
 }
@@ -64,10 +67,10 @@ const text = (v: unknown): string | null => (typeof v === "string" && v ? v : nu
 export const OTHER_APP = "another app";
 
 /**
- * BRAIN-9a. The consent and the `widens` lines with the UUID of each other app replaced by its name
- * and its owner, or by "another app" when the answer has no name for it. The name comes from the
- * author of that app, so the owner always stands after it, and the name cannot close its quotes. The
- * Python twin is `_named_apps` in `acb_skills/studio_tools.py`.
+ * BRAIN-9a. The consent and the `widens` lines with the UUID of each other app replaced by its owner
+ * and its name, or by "another app" when the answer has no name for it. The author of that app chooses
+ * the name, so the owner stands before it (task 6835). The gateway takes each quote and each bracket out of
+ * the name (`app_exports.app_names`). The Python twin is `_named_apps` in `acb_skills/studio_tools.py`.
  */
 export function namedApps(
   consent: Record<string, unknown>, widens: string[] | null, apps: unknown,
@@ -78,7 +81,7 @@ export function namedApps(
     const found = typeof app === "string" && Object.hasOwn(names, app) ? names[app] : null;
     const name = isObject(found) ? text(found.name) : null;
     const owner = isObject(found) ? text(found.owner) : null;
-    return name && owner ? `"${name.replaceAll('"', "")}" (owner ${owner})` : OTHER_APP;
+    return name && owner ? `${owner}'s app "${name.replaceAll('"', "")}"` : OTHER_APP;
   };
   let lines = widens;
   for (const r of consent.app_reads) {
@@ -106,6 +109,7 @@ export function parseConsent(body: unknown): ConsentAnswer | null {
     consent: named.consent,
     consent_hash: hash,
     widens: named.widens,
+    copy_blocked: copyBlockedLines(body.copy_blocked),
     files_sha256: typeof body.files_sha256 === "string" && /^[0-9a-f]{64}$/.test(body.files_sha256)
       ? body.files_sha256 : null,
   };

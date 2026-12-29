@@ -48,6 +48,7 @@ import ReminderReceiptCard from "./ReminderReceiptCard";
 import { glassToneFrame } from "@/components/glassCard";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
 import { cardOutcomeOf, memberLineOf, NOT_DONE_AT_CARD } from "@/lib/cardOutcomes";
+import { DISPOSITION_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 // ── Tool → card routing ───────────────────────────────────────────────────────
 
@@ -534,6 +535,7 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
           ref={attachLabel}
           onPointerEnter={onPointerEnter}
           onPointerLeave={onPointerLeave}
+          data-ux="member"
           data-task-row-title=""
           className="min-w-0 flex-1 basis-3/5 truncate text-[11px] text-foreground"
         >
@@ -567,11 +569,21 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
   );
 }
 
+/** The title of each view of `my_work` (RSA-2e). "assigned" is the default. */
+const MY_WORK_LABEL: Record<string, string> = {
+  inbox: VIEW_TITLES.inbox,
+  next: `Next in ${VIEW_TITLES.next}`,
+  waiting: VIEW_TITLES.waiting,
+  someday: VIEW_TITLES.someday,
+  reference: DISPOSITION_WORDS.REFERENCE,
+  archived: "My archive",
+};
+
 /** The words a task-list read is known by: "Search · extruder", "My inbox". */
-function listLabel(e: ToolEvent): string {
+export function listLabel(e: ToolEvent): string {
   const args = (e.args ?? {}) as Record<string, unknown>;
   if (e.name === "find_tasks") return `Search${args.query ? ` · ${String(args.query)}` : ""}`;
-  if (e.name === "my_work") return String(args.view ?? "") === "inbox" ? "My task inbox" : args.untriaged ? "New in My tasks" : "Assigned to me";
+  if (e.name === "my_work") return args.untriaged ? "New in My tasks" : MY_WORK_LABEL[String(args.view ?? "").trim().toLowerCase()] ?? "Assigned to me";
   if (e.name === "calendar") return "Calendar";
   if (e.name === "intake_queue") return "Intake";
   if (e.name === "notifications") return "Notifications";

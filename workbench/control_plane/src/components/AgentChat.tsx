@@ -187,7 +187,7 @@ import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, getSessions, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
-import { hydrateRows } from "@/lib/chatOrder";
+import { hydrateRows, redactionChanged } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
@@ -965,7 +965,8 @@ export default function AgentChat({
       if (
         remoteTotalLen > localTotalLen ||
         remoteToolCount > localToolCount ||
-        remoteCustomCount > localCustomCount
+        remoteCustomCount > localCustomCount ||
+        redactionChanged(local, remote)
       ) {
         setMessages(hydrated());
       }
@@ -2025,12 +2026,15 @@ export default function AgentChat({
         customEvents: m.customEvents,
         todos: m.todos,
         segments: segmentsForCache(m.segments, m.customEvents),
+        // Without these the notice of a hidden reply opens as a normal reply.
+        redacted: m.redacted,
+        redactedCaps: m.redactedCaps,
       }));
       // Use sendBeacon for reliable delivery during page unload. A beacon
       // cannot see its answer, so it does not go to a session whose saves a
       // 403 stopped (task 5635). The local cache below still keeps the turns.
       const blocked = isSaveBlocked(sessionId);
-      const payload = toSave.map((m) => ({
+      const payload = toSave.filter((m) => !m.redacted).map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
@@ -2045,7 +2049,7 @@ export default function AgentChat({
           ? { author_kind: "agent", author_email: m.authorEmail }
           : {}),
       }));
-      if (!blocked) {
+      if (!blocked && payload.length > 0) {
         try {
           navigator.sendBeacon(
             `/api/chat/sessions/${sessionId}/messages`,
@@ -2086,7 +2090,9 @@ export default function AgentChat({
     if (counted === 0) return;
     onActivityRef.current({
       firstUserMessage: firstUser ? wordsOfMessage(firstUser.content) : undefined,
-      lastPreview: lastAssistant?.content,
+      // The notice of a hidden reply is for this reader only, and the preview
+      // belongs to the whole chat.
+      lastPreview: lastAssistant?.redacted ? undefined : lastAssistant?.content,
       messageCount: counted,
     });
   }, [messages]);
@@ -3467,7 +3473,7 @@ export default function AgentChat({
           thread's 48rem), so the name and Share line up with the messages.
           Classic keeps its two full-width rows: the wrapper is `contents`. */}
       {!compact && !phoneChrome && !(headSlot && !isRoom) && (
-      <div data-chat-head="" className="contents glass:mx-auto glass:flex glass:w-full glass:max-w-[50rem] glass:shrink-0 glass:items-center glass:gap-2 glass:px-4">
+      <div data-chat-head="" className="contents glass:mx-auto glass:flex glass:w-full glass:max-w-[50rem] glass:shrink-0 glass:flex-wrap glass:items-center glass:gap-2 glass:px-4">
       <div data-chat-agent-row="" className="flex items-center gap-2 h-9 px-4 border-b border-border bg-card/40 shrink-0 glass:min-w-0 glass:flex-1 glass:px-0 glass:border-transparent glass:bg-transparent glass:h-11">
         <div className={`w-2 h-2 rounded-full shrink-0 ${isRunActive ? "bg-warning motion-safe:animate-pulse" : "bg-success"}`} />
         <AgentAvatar libraryId={agentAvatars[currentAgentName]} size={20} fallback={null} />
@@ -3492,7 +3498,7 @@ export default function AgentChat({
       </div>
       {/* Who is in this conversation, and what it costs the agents. Renders a
           lone Share button while you are alone — see RoomHeader. */}
-        <div data-chat-room-row="" className="shrink-0 border-b border-border bg-card/20 px-4 py-2 glass:border-transparent glass:bg-transparent glass:px-0 glass:py-0">
+        <div data-chat-room-row="" className="shrink-0 border-b border-border bg-card/20 px-4 py-2 glass:min-w-0 glass:max-w-full glass:border-transparent glass:bg-transparent glass:px-0 glass:py-0">
           <RoomHeader room={room} presence={presence} onChanged={refreshRoom} />
         </div>
       </div>
@@ -4266,7 +4272,7 @@ export default function AgentChat({
 
           {/* Disclaimer */}
           {!compact && (
-            <p className="text-[9px] text-muted-foreground/50 text-center mt-1.5">
+            <p className="text-[9px] text-muted-foreground text-center mt-1.5">
               {productName()} can make mistakes. Please verify important information.
             </p>
           )}

@@ -50,7 +50,7 @@ export function holdsTasksNote(node: PersonaInput["node"]): string | null {
   if (!node?.personal || node.level === "folder") return null;
   return (
     `${data(node.name)} is the member's own root. It holds tasks: it is their ` +
-    'inbox, so "here" is a fine place for a new task.'
+    'inbox (the list named To sort), so "here" is a fine place for a new task.'
   );
 }
 

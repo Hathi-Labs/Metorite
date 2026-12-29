@@ -83,6 +83,37 @@ def test_a_bad_item_drops_and_the_list_has_a_cap() -> None:
     assert box_health._clis_out("claude") is None
 
 
+def test_a_needed_version_shows_only_with_the_flag() -> None:
+    """CLI-4a N4 (§20.8)."""
+    row = _row([{"agent": "claude", "version": "2.1.300", "needs_update": "2.1.326"},
+                {"agent": "codex", "version": "0.40.0", "needs_update": "unknown"},
+                {"agent": "gemini", "version": "1.0"}])
+    assert "needs_update" not in repr(box_health._machine(row))
+    assert box_health._machine(row, clis_on=True)["clis"] == [
+        {"agent": "claude", "version": "2.1.300", "needs_update": "2.1.326"},
+        {"agent": "codex", "version": "0.40.0", "needs_update": "unknown"},
+        {"agent": "gemini", "version": "1.0"}]
+
+
+@pytest.mark.parametrize("bad", [
+    None, "", 5, True, ["2.1.326"], "2.1", "soon", "2.1.326\n", "2.1.326 <b>", "1234567.0.0"])
+def test_a_bad_stored_needed_version_reads_as_none(bad: Any) -> None:
+    assert box_health._clis_out(
+        [{"agent": "claude", "version": "2.1.300", "needs_update": bad}]) == [
+            {"agent": "claude", "version": "2.1.300"}]
+
+
+def test_the_tool_does_not_give_the_needed_version() -> None:
+    """CLI-4a N6: the MCP tool is out of scope."""
+    wire = box_health._machine(
+        _row([{"agent": "claude", "version": "2.1.300", "needs_update": "2.1.326"}]),
+        clis_on=True)
+    assert wire["clis"][0]["needs_update"] == "2.1.326"
+    (box,) = tools.agent_machines({"machines": [wire]})["machines"]
+    assert box["clis"] == [
+        {"agent": {"untrusted_text": "claude"}, "version": {"untrusted_text": "2.1.300"}}]
+
+
 def test_the_tool_gives_the_same_list_as_untrusted_text() -> None:
     wire = box_health._machine(
         _row([{"agent": "claude", "version": "2.1.357"}, {"agent": "codex"}]), clis_on=True)

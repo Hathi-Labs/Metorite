@@ -383,6 +383,42 @@ async def _persist_rotated_creds(db: Any, store: Any, account_id: str, provider)
         )
 
 
+#: The 401 of a mailbox whose sign-in the provider refused, for a send, a
+#: forward, a draft and a file.
+SIGN_IN_REFUSED = "Email account authentication failed"
+
+#: The limit of the token store of :func:`signed_in_provider`. It is longer
+#: than the longest wait for a database slot, the background one
+#: (``db_pool_timeout * 3``, 30 s). A shorter limit drops a rotated token.
+TOKEN_STORE_LIMIT_S = 35.0
+
+
+@asynccontextmanager
+async def signed_in_provider(
+    provider: Any, store: Any, account_id: str, *,
+    refused: str = "Email account authentication failed — reconnect.",
+):
+    """*provider*, signed in, with NO session open (EM-T4a-4).
+
+    Enter it after the session that loaded the mailbox is closed. A refused
+    sign-in is 401 with the text *refused*. A new session stores a rotated
+    token, also when the call failed. A failed store never fails the request,
+    and a store that hangs ends after ``TOKEN_STORE_LIMIT_S``.
+    """
+    try:
+        if not await provider.authenticate():
+            raise HTTPException(status_code=401, detail=refused)
+        yield provider
+    finally:
+        try:
+            if provider.credentials_dirty():
+                async with asyncio.timeout(TOKEN_STORE_LIMIT_S), _tenant_session() as db:
+                    await _persist_rotated_creds(db, store, account_id, provider)
+        except Exception as exc:  # the type only: the text can hold a token
+            _log.warning("email.creds_persist_failed", account_id=account_id,
+                         error=type(exc).__name__)
+
+
 @dataclass
 class ProviderSession:
     """The live handle yielded by :func:`provider_session`.
@@ -475,9 +511,7 @@ async def provider_session(
             raise
         sess.authed = False
     if require_auth and not sess.authed:
-        raise HTTPException(
-            status_code=401, detail="Email account authentication failed",
-        )
+        raise HTTPException(status_code=401, detail=SIGN_IN_REFUSED)
 
     raised = False
     try:

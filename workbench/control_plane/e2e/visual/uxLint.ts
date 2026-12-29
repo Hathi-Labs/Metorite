@@ -69,8 +69,8 @@ export async function snapshotPage(page: Page): Promise<UxSnapshot> {
       return node;
     };
     const body = go(document.body) ?? { tag: "body", attrs: {}, children: [] };
-    return { root: body, viewport: { width: window.innerWidth, height: window.innerHeight } };
-  }) as Promise<{ root: UxNode; viewport: { width: number; height: number } }>;
+    return { root: body, viewport: { width: window.innerWidth, height: window.innerHeight }, path: window.location.pathname };
+  }) as Promise<{ root: UxNode; viewport: { width: number; height: number }; path: string }>;
 }
 
 /** Lint the page as it is now. */

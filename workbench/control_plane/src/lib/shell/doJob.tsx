@@ -19,6 +19,8 @@
  * NS-4b's filled jobs use the same door: their fields travel as `fill.<name>`
  * parameters, and `jobFields()` reads them. A filled field is a suggestion,
  * never an act (§6.4 rule 2). The form shows it, and the member saves.
+ * The chat fills `invite` and `new-project` the same way (OB-5, `home_tools.py`
+ * `SETUP_STEPS`).
  *
  * `ungated` (WS-51 S3) is for a job whose link does not come from the command
  * bar: `open-chat`, which the activity panel builds with the shell bar flag
@@ -26,6 +28,8 @@
  * `connect-tally` (LCJ-1e) is the second: the guide `integrations.connect-tally`
  * links to it, and the command bar has no row for it. The page mounts it only
  * when its Add menu holds Connect Tally, so that gate applies, not this flag.
+ * `connect-work` (OB-15b) is the third: the chat links to it, and My Day opens
+ * the panel "Connect your work". It saves nothing, and the step of the server gates it.
  *
  * Fence: `doJob.test.ts`.
  */
@@ -64,6 +68,16 @@ export interface ShellJobProps {
   ungated?: boolean;
 }
 
+/** True after a job of this page load took its link out of the address. */
+let jobTaken = false;
+
+/**
+ * Whether a job link opened this page load (OB-15b). The landing of the chat asks,
+ * because a link that somebody sent gets no chat on top of it (D-CF-3), and the
+ * address no longer holds the link.
+ */
+export const jobOpenedThisPage = (): boolean => jobTaken;
+
 export function ShellJob(props: ShellJobProps) {
   // Flag off: no job links, so a crafted `?do=` link opens nothing. An
   // ungated job (`open-chat`) only opens a chat, and its links are built
@@ -99,6 +113,7 @@ function Listen({ id, onOpen: open, ready = true }: ShellJobProps): null {
     const link = params.toString();
     if (doneFor.current === link) return;
     doneFor.current = link;
+    jobTaken = true;
     const fields = jobFields(new URLSearchParams(params.toString()));
     // The browser's own history, not a router replace: the router asks the
     // server to render the page again, which a job does not need.

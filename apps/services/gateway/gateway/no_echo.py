@@ -5,8 +5,19 @@ extra key in its ``loc``. So the answer holds text that the caller typed. A
 lone surrogate in that text is worse: the answer cannot be encoded, the route
 answers 500, and uvicorn writes the traceback with the text into the log.
 
-:class:`NoEchoRoute` keeps :data:`ERROR_KEYS` of each error and no text of the
-caller. Put it on a route whose body holds private text: ``route_class=`` of a
+:class:`NoEchoRoute` keeps :data:`ERROR_KEYS` of each error, with no refused
+value and no name of an extra key. ⚠️ **A key of a dict stays in ``loc``.** For
+a body with a ``dict[str, ...]`` field, FastAPI puts the caller's key there, so
+such a body must not hold private text in its keys. Three bodies have one:
+
+* the box health report and ``POST /foreman/sync``, which extends it. Their
+  ``leases`` and ``idle_counts`` hold the lease and idle kinds that a machine
+  sends.
+* ``POST /whatsapp/accounts``. Its ``credentials`` is a ``dict[str, Any]``. An
+  ``Any`` value gives no error of its own, so its key does not come back. Do
+  not give those values a stricter type.
+
+Put it on a route whose body holds private text: ``route_class=`` of a
 router, or ``route_class_override=`` of one ``add_api_route``.
 
 Users: ``routes/box_health.py`` (FLEET-8), ``routes/foreman_sync.py``,
@@ -42,7 +53,7 @@ def _quiet(error: Any) -> dict[str, Any]:
 
 
 class NoEchoRoute(APIRoute):
-    """A route that answers 422 for each body error, with no text of the body.
+    """A route that answers 422 for each body error, with no value of the body.
     The body stays a typed model, so the docs still read its fields."""
 
     def get_route_handler(self) -> Any:

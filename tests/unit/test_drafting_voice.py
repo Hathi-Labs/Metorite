@@ -119,6 +119,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "notes/speaker_id.py::infer_speaker_names": "speaker names copied verbatim from the transcript",
     GW + "v1_compat.py::_handle_chat_completions": "the agent /v1 proxy; the agent prompt already holds the voice",
     GW + "chat_helper.py::helper_completion": "transport (task 6408); the web routes build the prompt, as on their /v1 path",
+    GW + "chat_helper.py::_answer": "transport (task 6800); the web route sends the member's own chat, as on its /v1 path",
     GW + "v1_compat.py::_handle_chat_completions.event_generator": "the agent /v1 proxy",
     "apps/services/gateway/gateway/main.py::_prewarm_prompt_cache": "cache warm-up with the agent prompt",
     "packages/acb_llm/acb_llm/client.py::complete": "transport",
@@ -129,8 +130,6 @@ MACHINE_SITES: dict[str, str] = {
     # Task 3541: the routed arm of `_stream_text`. It streams from the Router
     # since task 3542.
     "packages/acb_llm/acb_llm/context.py::_routed_text": "transport to the Router",
-    # Embeddings.
-    GW + "tasks/capability.py::_embed": "embedding",
     # Classifiers, routers and extraction: JSON that code reads.
     GW + "email/automation/drafting.py::_llm_extract_reply_memories": "JSON memories for the drafter",
     GW + "email/automation/drafting.py::_draft_consult_plan": "routing JSON",
@@ -149,7 +148,7 @@ MACHINE_SITES: dict[str, str] = {
     "packages/acb_skills/acb_skills/loader.py::_call_llm_for_merge_resolution": "resolves a merge conflict in an agent file",
     # VOX-3 (task 2263): a tool result that the chat model reads. The chat's
     # own answer carries the house voice, so this call writes no member prose.
-    "packages/acb_skills/acb_skills/attachment_tools.py::analyze_image": "a tool result for the chat model, which writes the member's answer",
+    "packages/acb_skills/acb_skills/attachment_tools.py::look_at_image": "a tool result for the chat model, which writes the member's answer",
     # The member's own words or voice is the point, so the house voice must
     # not bias what the call learns or imitates.
     GW + "email/automation/drafting.py::_llm_summarize_writing_style": "learns the member's own style",

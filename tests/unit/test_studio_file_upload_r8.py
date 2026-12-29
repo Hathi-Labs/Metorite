@@ -1069,6 +1069,59 @@ def test_r8_a_many_file_field_refuses_a_21st_file(world) -> None:
     assert len(_data(world, world.r1)["photos"]) == 20
 
 
+def _photos(world: Any, n: int) -> list[str]:
+    async def stage() -> list[str]:
+        return [await _stage(world.a, OWEN, world.pid, world.inv, "photos", content=PNG,
+                             mime="image/png", name=f"{i}.png") for i in range(n)]
+    return _run(world, stage)
+
+
+def _ids(*fids: str) -> list[dict[str, str]]:
+    return [{"id": f} for f in fids]
+
+
+def test_r8_a_write_keeps_each_file_of_a_list_once(world) -> None:
+    """Task 6735. A list that names one file twice, also in another form of the id, stores it once: an update, a
+    create and the action door. The cap counts the files and not the names. Mutation: drop
+    ``one_of_each_file`` from the create or from the update, and this goes red."""
+    f = _photos(world, 23)
+    got = _write(world, "update", {"photos": _ids(f[0], f[1], f[0], f[0].upper(), "{" + f[1] + "}")})
+    assert isinstance(got, objects_store.Record) and got.data["photos"] == _ids(f[0], f[1])
+    assert _data(world, world.r1)["photos"] == _ids(f[0], f[1])
+    made = _write(world, "create", {"title": "New", "photos": _ids(f[2], f[2])})
+    assert isinstance(made, objects_store.Record) and _data(world, made.id)["photos"] == _ids(f[2])
+    assert _door(world, "change", {"id": world.r1, "data": {"photos": _ids(f[1], f[0], f[1])}})[0] == 200
+    assert _data(world, world.r1)["photos"] == _ids(f[1], f[0])
+    # Twenty files and one of them again is twenty files. The one that leaves is released, and no other.
+    got = _write(world, "update", {"photos": _ids(*f[1:2], *f[3:22], f[3])})
+    assert isinstance(got, objects_store.Record), got
+    assert len(_data(world, world.r1)["photos"]) == 20
+    assert _row(world, f[0])["released_at"] is not None
+    assert all(_row(world, x)["released_at"] is None for x in f[1:2] + f[3:22])
+
+
+def test_r8_a_stored_double_stays_until_its_list_changes(world) -> None:
+    """Task 6735. A record from before the rule may hold one file twice. A write of another field, and a form
+    that sends the same list again, change nothing in it: the history names no file field. The next change of the
+    list stores each file once. Mutation: ignore ``before`` in ``one_of_each_file``, and this goes red."""
+    one, two = _photos(world, 2)
+    assert isinstance(_write(world, "update", {"photos": _ids(one)}), objects_store.Record)
+    _admin(world, "UPDATE studio_records SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                  "WHERE id = CAST(:r AS uuid)", r=world.r1, v=json.dumps(_ids(one, one)))
+
+    def last() -> dict[str, Any]:
+        return _admin(world, "SELECT changes FROM studio_record_changes WHERE record_id = CAST(:r AS uuid) "
+                             "ORDER BY id DESC LIMIT 1", r=world.r1)[0][0]
+
+    assert isinstance(_write(world, "update", {"title": "A"}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, one) and set(last()) == {"title"}
+    assert isinstance(_write(world, "update", {"title": "B", "photos": _ids(one, one)}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, one) and set(last()) == {"title"}
+    assert isinstance(_write(world, "update", {"photos": _ids(one, one, two)}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, two)
+    assert _row(world, one)["released_at"] is None
+
+
 def test_r8_an_append_only_object_claims_on_a_create_and_refuses_each_update(world) -> None:
     async def stage() -> tuple[str, str]:
         return (await _stage(world.a, OWEN, world.pid, world.log, "att"),
@@ -2612,6 +2665,43 @@ def test_r8_an_app_that_reads_core_records_takes_no_upload(shared, monkeypatch) 
 
     assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201,
                            403, (403, "read_only")]
+
+
+async def _exporter(w: Any) -> str:
+    """BRAIN-9b. A second app of Owen, installed for nobody. It exports one object."""
+    status, got = await _route("create_package", w.a, OWEN, payload={
+        "studio": 1, "id": f"stufile{TAG}-stock", "name": "Stock", "purpose": "Count the items.",
+        "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}],
+        "actions": [{"id": "find", "uses": "object:item.list"}],
+        "exports": [{"object": "item", "fields": ["title"]}]})
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    assert (await _route("publish", w.a, OWEN, pid, payload={}))[0] == 200
+    return pid
+
+
+def test_r8_an_app_that_reads_an_export_takes_no_upload(shared, monkeypatch) -> None:
+    """BRAIN-9b: the twin of the case above, for a read of another app. The owner still
+    uploads. Mutation: ``studio_manifest.outside_reads`` gives no exports
+    -> red, because Ana uploads and saves."""
+    w = shared
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", w.a)
+
+    async def go() -> list[Any]:
+        await _give(w, {"staff": [ANA], "+editor": [ANA]})
+        out = [(await _up(w, ANA))[0]]
+        doc = _shared_manifest(w.smid)
+        doc["actions"].append({"id": "stock", "uses": f"app:{await _exporter(w)}.item.list"})
+        assert (await _route("save_draft", w.a, OWEN, w.app, payload=doc))[0] == 200
+        assert (await _route("publish", w.a, OWEN, w.app, payload={}))[0] == 200
+        moved = await _route("install_package", w.a, OWEN, w.app, payload={"scope": OPS},
+                             grants=PUBLISHER)
+        assert moved[0] in (200, 201), moved
+        save = await _save(w, ANA, "bill_create", {"data": {"title": "x"}})
+        return [*out, save[0], await _up(w, ANA), await _up(w, ANA, "att", "memo"),
+                (await _up(w, OWEN))[0]]
+
+    assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201]
 
 
 def test_r8_an_approved_org_account_opens_the_own_file_only_with_the_flag_on(

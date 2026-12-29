@@ -33,8 +33,9 @@ member with the code right gets them.
 The look tool (WS-STU LOOK-4c-1, task 5074) checks the look of the first page
 of the draft of an app. It is the one tool of the pack ``studio-look``.
 The version tool (WS-STU BRAIN-4a, task 6662) lists the saved versions of the
-draft of an app and restores one after one card. It is the one tool of the
-pack ``studio-history``.
+draft of an app and restores one after one card. The backups tool (STU-MCP S5,
+task 6734) lists, restores and deletes the data backups of an app. They are the
+two tools of the pack ``studio-history``.
 The people tool (WS-STU SHARE-3a-3b, task 6701) lists who can use an app, and
 shares or unshares it with people after one card. It is the one tool of the
 pack ``studio-people``.

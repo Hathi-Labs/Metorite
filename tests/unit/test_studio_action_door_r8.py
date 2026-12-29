@@ -241,13 +241,14 @@ from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
 )
+from tests.unit.test_studio_draft_live_r8 import go_live
 
 pytestmark = _DB_GATE
 
@@ -802,13 +803,12 @@ def test_r8_each_refused_query_is_422_and_the_session_stays_usable(
 def test_r8_a_real_timeout_is_503_with_retry_after_and_the_session_stays_usable(
         world, monkeypatch) -> None:
     """A second connection holds a lock on the record table, so Postgres itself
-    cancels the page statement at the 1 ms limit. The clock stands still, so
-    the store's own check never fires first."""
+    cancels the page statement at its limit. The clock stands still, so the
+    store's own check never fires first."""
     ran = _watch_the_door_session(monkeypatch)
-    monkeypatch.setattr(studio_query, "TIMEOUT_MS", 1)
+    monkeypatch.setattr(studio_query, "TIMEOUT_MS", LIMIT_MS)
     monkeypatch.setattr(objects_store, "_clock", lambda: 0.0)
-    with world.p.admin_engine.begin() as lock:
-        lock.execute(text("LOCK TABLE studio_records IN ACCESS EXCLUSIVE MODE"))
+    with held_lock(world.p.admin_engine, "studio_records"):
         refused = _run(world, lambda: _refusal(world.a, ANA, world.pkg, "find", {}))
     assert refused.status_code == 503
     assert refused.detail["code"] == "query_timeout"
@@ -1549,6 +1549,15 @@ def _bodies(w: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
                    {"id": w.rec, "data": {"notes": "Second body"}}),
         "remove": ({"id": w.rec}, {"id": w.rec2}),
     }
+
+
+def test_r8_half_of_a_surrogate_pair_opens_no_card(rworld) -> None:
+    """BRAIN-8c P3-3. UTF-8 cannot write the character, so the digest raised."""
+    w, before = rworld, _studio_runs(rworld)
+    status, body = _run(w, lambda: _delegated(
+        w.a, ANA, w.pkg, "add", {"data": {**_DATA, "site": "a\ud800"}}))
+    assert (status, body[0]["code"]) == (422, "bad_args")
+    assert _studio_runs(w) == before
 
 
 @pytest.mark.parametrize("action,cls", [("add", "B"), ("change", "B"), ("remove", "C")])

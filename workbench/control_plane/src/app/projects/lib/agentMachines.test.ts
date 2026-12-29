@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { accentForHue } from "@/lib/statusAccent";
 
-import { type AgentMachine, machineName, machinesButtonText, offlineWords, parseAgentMachines, quotaChip, ramUsedPct, roomWords, sortMachines, toneAccent } from "./agentMachines";
+import { type AgentMachine, cliWords, machineName, machinesButtonText, offlineWords, parseAgentMachines, quotaChip, ramUsedPct, roomWords, sortMachines, toneAccent } from "./agentMachines";
 import { buildLensModel } from "./agentLenses";
 import { mapOf, session } from "./agentLensesFixtures";
 import { hostLabelMatches, machineTone, sessionsOfMachine } from "./agentTree";
@@ -170,5 +170,23 @@ describe("the coding CLIs of the read (CLI-3a)", () => {
       { agent: "claude", version: "1.0" },
       { agent: "gemini", version: null },
     ]);
+  });
+
+  it("keeps a needs_update of the right shape only (CLI-4a)", () => {
+    const parsed = (needs_update: unknown) =>
+      machine("a", { clis: [{ agent: "claude", version: "2.1.300", needs_update }] }).clis?.[0];
+    expect(parsed("2.1.326")).toEqual({ agent: "claude", version: "2.1.300", needs_update: "2.1.326" });
+    expect(parsed("unknown")).toEqual({ agent: "claude", version: "2.1.300", needs_update: "unknown" });
+    for (const bad of [undefined, null, "", "2.1", "soon", "2.1.326\n", 5, "1234567.0.0"]) {
+      expect(parsed(bad)).toEqual({ agent: "claude", version: "2.1.300" });
+    }
+  });
+
+  it("says the needed version, or only that an update is needed (CLI-4a)", () => {
+    const cli = { agent: "claude", version: "2.1.300" };
+    expect(cliWords(cli)).toBe("Claude Code 2.1.300");
+    expect(cliWords({ ...cli, needs_update: "2.1.326" })).toBe("Claude Code 2.1.300. Needs an update: 2.1.326 or newer.");
+    expect(cliWords({ ...cli, needs_update: "unknown" })).toBe("Claude Code 2.1.300. Needs an update.");
+    expect(cliWords({ ...cli, version: null, needs_update: "unknown" })).toBe("Claude Code, version not reported. Needs an update.");
   });
 });

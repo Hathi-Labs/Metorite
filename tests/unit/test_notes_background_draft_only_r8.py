@@ -16,7 +16,7 @@ meeting, behind ``NOTES_AUTO_DISPATCH_ORGS``. The fixture turns the flag on.
 role under FORCE RLS.
 
 The click test connects as the app role, so FORCE RLS binds. Since task 4778
-the email step of a click opens ``_dispatch_session(bound=True)``, in the
+the email step of a click opens ``_tenant_session()``, in the
 tenant of the request. ``tests/unit/test_notes_dispatch_email_bound_r8.py``
 holds the tenancy fences of that step.
 
