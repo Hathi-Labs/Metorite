@@ -1059,8 +1059,8 @@ LAST_CREDIT_OVERLAP = Decimal(800)
 
 #: The most that ONE call reserves when its full reserve does not fit in what is
 #: left. A call with a long document could reserve the whole overlap alone, and
-#: each colleague then got a refusal with credits left. At this size, 10 calls
-#: fit, however large each one is.
+#: each colleague then got a refusal with credits left. Only the call that uses
+#: up what is left takes this. After it, a call needs its full reserve.
 LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
 
 
@@ -1115,8 +1115,9 @@ def place_hold(
     full reserve fits in the overlap. So one large call can start near the end, and
     ten of them cannot.
 
-    *whole*: never reserve a part. A door that bills at most its reserve sends it
-    (the sandbox), because a part there would be free use.
+    *whole*: never reserve a part, and use none of the overlap. A door that bills at
+    most its reserve sends it (the sandbox), because a part there would be free use.
+    One long step in the overlap would also stop each chat of the company.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1131,7 +1132,7 @@ def place_hold(
             raise HoldRefused(credits, balance)
         if balance > 0 and not whole:
             credits = min(credits, max(balance, LAST_CREDIT_CALL))
-        elif credits > room:
+        elif credits > (balance if whole else room):
             raise HoldRefused(credits, balance)
     elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
