@@ -46,6 +46,7 @@ import {
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
+import { saveFeedPref, saveSetupChange } from "./feed";
 
 const step = (id: string, status: SetupStep["status"] = "open"): SetupStep => ({
   id,
@@ -216,7 +217,6 @@ describe("every way out is optimistic (§6, P3)", () => {
       bodies.push(JSON.parse(String(init.body)));
       return new Response("{}");
     }));
-    const { saveSetupChange } = await import("./feed");
     const changes = setupChanges(EMPTY_PREF, skip(EMPTY_PREF, "invite_team", NOW));
     await saveSetupChange(changes[0]);
     expect(bodies).toEqual([
@@ -238,7 +238,6 @@ describe("every way out is optimistic (§6, P3)", () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("offline");
     }));
-    const { saveFeedPref, saveSetupChange } = await import("./feed");
     await expect(saveFeedPref("setup", hide(EMPTY_PREF, NOW))).resolves.toBeNull();
     await expect(saveSetupChange({ field: "hidden_at", value: null })).resolves.toBeNull();
     // `commit` ignores the answer, so nothing in it reverts the pref.
