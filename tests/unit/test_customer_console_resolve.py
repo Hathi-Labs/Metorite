@@ -179,6 +179,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # sensibly be refused the list of the ones it created.
     "/registry/orgs": "provision",
     "/registry/tickets/redeem": "door_redeem",
+    # Task 7139 — the two asks for credits, on the capability of the billing
+    # reads. Each writes one audit row, and neither moves a credit or money.
+    "/registry/billing/credit-request": "billing_read",
+    "/registry/billing/credit-ask": "billing_read",
     # AO-2 (2026-11-18) — the vendor alert read of a box, on `serve`. Not an
     # eighth capability: a box that sends its chat through the Router may ask
     # whether the Router's vendors can serve.

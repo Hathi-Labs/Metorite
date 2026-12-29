@@ -3052,7 +3052,8 @@ def last_top_up_by_org(
 ) -> dict[str, TopUp]:
     """When credits were last added, and the balance then. For the 80% warning.
 
-    A clean start counts too, also when it takes credits away. With *org_id* it
+    A clean start counts too, also when it takes credits away. A correction does
+    not: 10 credits back must not close a request for 5,000. With *org_id* it
     reads that organization only. One that never got credits has no entry.
     """
     rows = conn.execute(
@@ -3063,7 +3064,8 @@ def last_top_up_by_org(
             "    AND (CAST(:o AS uuid) IS NULL OR organization_id = CAST(:o AS uuid))"
             "), last AS ("
             "  SELECT organization_id, max(created_at) AS at FROM own "
-            "  WHERE reason <> 'usage' AND (delta > 0 OR ref LIKE 'clean-start:%') "
+            "  WHERE (delta > 0 AND reason NOT IN ('usage', 'adjustment')) "
+            "     OR ref LIKE 'clean-start:%' "
             "  GROUP BY organization_id"
             ") "
             "SELECT l.organization_id, l.at, SUM(o.delta) AS balance "

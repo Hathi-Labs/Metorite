@@ -200,7 +200,7 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. When 80% is used, it is `low`. A one-time grant has no month, so
   the 80% is of the balance just after the last top-up (`store.last_top_up_by_org`).
-  A clean start counts as a top-up. The customer's admin sees a line above each page, and staff see "No
+  A clean start counts as a top-up, and a correction does not. The customer's admin sees a line above each page, and staff see "No
   credits" or "Low credits" in the customer list. A new company that got no free
   credits shows "No credits" too.
 - **Add credits.** Until a customer can pay in the app, the button sends a request.

@@ -111,6 +111,13 @@ def test_a_request_shows_to_staff_and_a_top_up_closes_it(box):
     assert box.post(REQUEST, actor_email=box.owner, credits=9).json()["already"] is False
 
 
+def test_a_correction_does_not_close_a_request(box):
+    box.post(REQUEST, actor_email=box.owner, credits=5000)
+    box.client.post("/credits/grant", headers=OP, json={
+        "org_slug": box.slug, "credits": "10", "reason": "adjustment"}).raise_for_status()
+    assert box.staff()["credits"] == 5000
+
+
 def test_a_member_asks_once_a_day_and_the_admin_sees_a_number(box):
     one, two = box.member(), box.member()
     assert box.post(ASK, actor_email=one).json() == {"sent": True, "already": False}

@@ -11775,12 +11775,13 @@ class CreditRequestBody(AdminSchemeRequest):
 
 
 def _ask_for_credits(
-    req: AdminSchemeRequest, caller: DeploymentCaller | None, *, action: str, detail: dict[str, Any]
+    req: AdminSchemeRequest, caller: DeploymentCaller | None, *, credits: int | None = None
 ) -> dict[str, Any]:
     """Record one ask for credits, or keep the open one. It moves no credit.
 
-    An admin has one open request for the company. A member asks at most once a
-    day. The lock on the organization makes a double press one record.
+    With *credits*, an admin asks us, and the company has one such open request.
+    Without, a member asks their admin, at most once a day. The lock on the
+    organization makes a double press one record.
     """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(conn, req, caller, permits=_can_pay)
@@ -11789,14 +11790,18 @@ def _ask_for_credits(
         store.locked_balance(conn, org_id=org_id)
         top_ups = store.last_top_up_by_org(conn, org_id=org_id)
         asks = store.open_credit_asks(conn, top_ups=top_ups, org_id=org_id).get(org_id, [])
-        if action == store.CREDITS_REQUESTED:
+        if credits is not None:
             sent = _credit_request(asks, with_person=False) is not None
         else:
             day_ago = datetime.now(UTC) - timedelta(days=1)
-            sent = any(a.action == action and a.actor == actor and a.at > day_ago for a in asks)
+            sent = any(
+                a.action == store.CREDITS_ASKED and a.actor == actor and a.at > day_ago
+                for a in asks)
         if not sent:
-            _audit(conn, org_id, action, detail, actor=Actor(actor, "member"),
-                   target_kind="org", target_id=org_id)
+            _audit(conn, org_id,
+                   "credits.requested" if credits is not None else "credits.asked",
+                   {} if credits is None else {"credits": credits},
+                   actor=Actor(actor, "member"), target_kind="org", target_id=org_id)
     return {"sent": True, "already": sent}
 
 
@@ -11807,14 +11812,13 @@ def request_credits(req: CreditRequestBody, caller: BillingReadCaller) -> dict[s
     ⚠️ The gateway decides who is an admin, as for each billing read. The door
     needs only the read capability, because it moves no credit and no money.
     """
-    return _ask_for_credits(
-        req, caller, action=store.CREDITS_REQUESTED, detail={"credits": req.credits})
+    return _ask_for_credits(req, caller, credits=req.credits)
 
 
 @app.post("/registry/billing/credit-ask")
 def ask_for_credits(req: BillingReadRequest, caller: BillingReadCaller) -> dict[str, Any]:
     """A member asks the admins of their own company to get credits (task 7139)."""
-    return _ask_for_credits(req, caller, action=store.CREDITS_ASKED, detail={})
+    return _ask_for_credits(req, caller)
 
 
 @app.post("/registry/billing/seats")

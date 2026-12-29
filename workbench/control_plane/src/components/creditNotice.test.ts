@@ -16,7 +16,7 @@ describe("the credit notice of an admin (task 7139)", () => {
       creditNoticeFor({ creditNotice: "low", creditContact: "credits@example.com", credits: { balanceCredits: 1000 } }),
     ).toEqual({
       tone: "info",
-      text: "80% of your AI credits are used: 1,000 left. AI stops when they are used up.",
+      text: "Your AI credits are low: 1,000 left. AI stops when they are used up.",
     });
   });
 

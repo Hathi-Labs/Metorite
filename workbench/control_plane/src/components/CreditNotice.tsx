@@ -39,7 +39,7 @@ export function creditNoticeFor(state: CreditState | null): CreditNoticeContent 
   return {
     tone: "info",
     text: [
-      `80% of your AI credits are used: ${formatCredits(left)} left. AI stops when they are used up.`,
+      `Your AI credits are low: ${formatCredits(left)} left. AI stops when they are used up.`,
       asked,
     ].filter(Boolean).join(" "),
   };
