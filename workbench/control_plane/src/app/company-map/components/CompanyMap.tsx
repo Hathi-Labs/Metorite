@@ -110,14 +110,16 @@ export function SalesStretch({ view, onView, head, stagesLeave = false }: {
   onView: (view: StretchView) => void;
   /** The top bar of the page, when the stretch is a page of its own. */
   head?: (report: CompanyMapReport | null) => ReactNode;
-  /** True when a press on a stage opens another page, so no stage opens in place. */
+  /** True on the Company map: a press on a stage opens the app of the stretch, and the later stages show in grey. */
   stagesLeave?: boolean;
 }) {
   const { isMobile } = useViewMode();
   const system = useNumberSystem();
   const { split, mine, pick } = view;
   const read = useCachedResource<MapRead>(mapKey(split, mine), () => getCompanyMap(split, mine));
-  const report = read.data?.on ? read.data.report : null;
+  const answer = read.data?.on ? read.data.report : null;
+  // An app shows its own stretch (D283, point 1). The grey stages of the books are on the map only.
+  const report = useMemo(() => (answer && !stagesLeave ? { ...answer, later: [] } : answer), [answer, stagesLeave]);
 
   return (
     <>
@@ -217,14 +219,21 @@ function Body({ read, report, pick, phone, system, mine, stagesLeave, onPick }: 
   return (
     <>
       {strip}
-      <div className="flex min-h-0 flex-1">
-        <section className="min-w-0 flex-1 overflow-y-auto p-4" aria-label="The flow of the sales stretch">
+      {/* The space decides, not the screen: the CRM rail takes a part of it. Under
+          48rem the panel goes below the map, and above it while something is open. */}
+      <div className="@container min-h-0 flex-1">
+      <div className="flex h-full flex-col overflow-y-auto @[48rem]:flex-row @[48rem]:overflow-hidden">
+        <section className="min-w-0 shrink-0 p-4 @[48rem]:flex-1 @[48rem]:shrink @[48rem]:overflow-y-auto" aria-label="The flow of the sales stretch">
           <Canvas report={report} pick={pick} system={system} stagesLeave={stagesLeave} onPick={onPick} />
           <Notes report={report} />
         </section>
-        <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-card p-4" aria-label="Where to look first">
+        <aside
+          className={`shrink-0 border-y border-border bg-card p-4 @[48rem]:order-none @[48rem]:w-80 @[48rem]:overflow-y-auto @[48rem]:border-y-0 @[48rem]:border-l ${pick ? "order-first" : ""}`}
+          aria-label="Where to look first"
+        >
           <Panel report={report} pick={pick} system={system} mine={mine} onPick={onPick} />
         </aside>
+      </div>
       </div>
     </>
   );

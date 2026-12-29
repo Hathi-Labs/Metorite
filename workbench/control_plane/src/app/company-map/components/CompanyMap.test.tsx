@@ -8,6 +8,8 @@
  *   • a failed page turn puts its alert above the kept rows and the pager;
  *   • the Company map and the Sales map of the CRM say the same figures (MAP-10).
  */
+import { readFileSync } from "node:fs";
+
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -119,5 +121,8 @@ describe("one section, two places (MAP-10, D283)", () => {
     expect(crm).toContain("Orders won");
     expect(crm).toMatch(/\d/);
     expect(map.endsWith(crm)).toBe(true);
+    // The grey stages of the books are on the map, and not in the CRM.
+    const src = readFileSync(new URL("./CompanyMap.tsx", import.meta.url), "utf8");
+    expect(src).toContain("answer && !stagesLeave ? { ...answer, later: [] } : answer");
   });
 });
