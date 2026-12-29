@@ -57,6 +57,8 @@ _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/\"'\s?]+)")
 _PLAIN_REST = re.compile(
     r"companies|Company|\$metadata|"
     r"companies(?:\(|%28)00000000-0000-4000-9000-[0-9]{12}(?:\)|%29)/[A-Za-z]{1,60}"
+    # The lines of one document: ``salesOrders(<id>)/salesOrderLines``.
+    r"(?:(?:\(|%28)00000000-0000-4000-9000-[0-9]{12}(?:\)|%29)/[A-Za-z]{1,60})?"
 )
 _AMOUNT_KEY = re.compile(r"amount|balance|debit|credit|price|cost|inventory|total|limit|netchange", re.I)
 _ENUM_KEYS = frozenset(

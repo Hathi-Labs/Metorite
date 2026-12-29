@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the macOS package of the connector (CONN-3b, task 5630).
 #
-#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -l https://x.example
-#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -n   # print the steps only
+#   bash installer/macos/build_macos.sh -v 0.2.0 -b aroh -l https://x.example
+#   bash installer/macos/build_macos.sh -v 0.2.0 -b aroh -n   # print the steps only
 #
 # Needs: an Apple silicon Mac and uv. pkgbuild and productbuild come with macOS.
 # Output: dist/<Brand>Connector-<version>-arm64.pkg.

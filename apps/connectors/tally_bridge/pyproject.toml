@@ -1,6 +1,6 @@
 [project]
 name = "tally-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "An MCP server that reads TallyPrime on the same machine, for Metorite."
 requires-python = ">=3.12"
 # Not a uv workspace member: the program ships to the customer's machine with

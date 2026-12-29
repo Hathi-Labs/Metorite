@@ -21,6 +21,12 @@ Rules that bind each tool:
    local currency of the company. Rows past 20,000 bytes drop from the end,
    and ``more`` is then true.
 6. An error is one plain sentence (``guard.guarded``).
+7. A cut answer says why and what to do next (``_body``): ``cut_by``,
+   ``kept``, and ``next_after`` or ``hint``. A range tool sorts by one key and
+   takes ``after``, so a cut list goes on and reads each row once. The cursor
+   is ONE field with ``gt``: BC refuses an ``or`` over two fields.
+8. ``bc_totals`` never gives a part as a total. When it could not read each
+   row, ``complete`` is false and there is no sum at all.
 
 **To confirm with the recorder (BC-OP-5).** The API v2.0 field names, the
 OData V4 field names of pages 25 and 29, the operator of
@@ -35,6 +41,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -43,10 +50,18 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge import __version__
-from tally_bridge.bc.reader import BcClient, BcError, Detected, Page
+from tally_bridge.bc.reader import (
+    BcClient,
+    BcError,
+    BcTimeout,
+    BcUnreadable,
+    Detected,
+    Page,
+    Scan,
+)
 from tally_bridge.bc.reader import query as q
 from tally_bridge.bc.tools.guard import guarded
-from tally_bridge.bc.tools.values import flag, money, quantity, text
+from tally_bridge.bc.tools.values import flag, money, quantity, text, total
 from tally_bridge.tools.base import (
     MAX_ANSWER_BYTES,
     READ_ONLY,
@@ -78,18 +93,42 @@ VENDOR_LEDGER = "VendorLedgerEntries"
 #: of BC-OP-5 proves one, and this constant then follows it.
 BALANCE_DATE_OPERATOR = "le"
 
+#: The most G/L accounts of one call.
+MAX_ACCOUNTS = 20
+#: The part of the time left that a full scan may use. The rest is for the
+#: answer, so a scan that is too long says ``complete: false`` in time.
+SCAN_SHARE = 0.95
+
 NEEDS_API = "This tool needs Business Central 17 or later."
 
 log = logging.getLogger("tally_bridge.bc.tools")
 
-# The descriptions are short, so that tools/list stays at 5,000 bytes or less.
+# The descriptions say which question each tool answers, and tools/list stays
+# at 8,000 bytes or less (§3.8.15.5, "The budget of tools/list").
 # ``company`` has none: ``bc_companies`` names the allowed companies for it.
 Company = str | None
 Day = Annotated[str, Field(description="YYYY-MM-DD.")]
+MaybeDay = Annotated[str | None, Field(description="YYYY-MM-DD.")]
 Query = Annotated[str | None, Field(description="Name part or number start.")]
 Limit = Annotated[int, Field(description="1 to 50.")]
 DocType = Literal["order", "invoice", "credit_memo"]
 Account = Annotated[str | None, Field(description="Account number.")]
+Accounts = Annotated[list[str] | None, Field(description="G/L account numbers, 20 at most.")]
+AfterEntry = Annotated[
+    int | None, Field(description="next_after of a cut answer. Keep the other inputs.")
+]
+AfterNumber = Annotated[
+    str | None, Field(description="next_after of a cut answer. Keep the other inputs.")
+]
+DocNumber = Annotated[str | None, Field(description="One document. Needs no dates.")]
+AnyDocType = Literal[
+    "sales_order", "sales_invoice", "sales_credit_memo",
+    "purchase_order", "purchase_invoice", "purchase_credit_memo",
+]
+TotalType = Literal[
+    "sales_order", "sales_invoice", "sales_credit_memo",
+    "purchase_order", "purchase_invoice", "purchase_credit_memo", "gl",
+]
 
 
 class Companies:
@@ -170,17 +209,20 @@ class Companies:
 class _Doc:
     entity: str
     date_field: str
+    #: The entity of its lines, and the price field of a line.
+    lines: str
+    price: str
 
 
 SALES = {
-    "order": _Doc("salesOrders", "orderDate"),
-    "invoice": _Doc("salesInvoices", "invoiceDate"),
-    "credit_memo": _Doc("salesCreditMemos", "creditMemoDate"),
+    "order": _Doc("salesOrders", "orderDate", "salesOrderLines", "unitPrice"),
+    "invoice": _Doc("salesInvoices", "invoiceDate", "salesInvoiceLines", "unitPrice"),
+    "credit_memo": _Doc("salesCreditMemos", "creditMemoDate", "salesCreditMemoLines", "unitPrice"),
 }
 PURCHASES = {
-    "order": _Doc("purchaseOrders", "orderDate"),
-    "invoice": _Doc("purchaseInvoices", "invoiceDate"),
-    "credit_memo": _Doc("purchaseCreditMemos", "creditMemoDate"),
+    "order": _Doc("purchaseOrders", "orderDate", "purchaseOrderLines", "directUnitCost"),
+    "invoice": _Doc("purchaseInvoices", "invoiceDate", "purchaseInvoiceLines", "unitCost"),
+    "credit_memo": _Doc("purchaseCreditMemos", "creditMemoDate", "purchaseCreditMemoLines", "unitCost"),
 }
 
 
@@ -189,28 +231,117 @@ def _size(payload: dict[str, Any]) -> int:
     return len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
-def _body(company: str | None, page: Page, rows: list[dict[str, Any]], **extra: Any) -> dict:
+def _whole(kept: int, keys: list[Any], next_key: Any) -> int:
+    """The cut, moved back to the end of a group of equal keys.
+
+    ``after`` asks for keys above the last kept one. So two rows with one key,
+    such as a draft and a posted invoice with one number, must not stand on
+    the two sides of a cut. *next_key* is the key past the last row, or None
+    when the reader did not see it: then the last group may go on."""
+    following = keys[kept] if kept < len(keys) else next_key
+    if following is None:
+        following = keys[kept - 1]
+    whole = kept
+    while whole and keys[whole - 1] == following:
+        whole -= 1
+    return whole
+
+
+def _body(
+    company: str | None,
+    page: Page,
+    rows: list[dict[str, Any]],
+    *,
+    keys: list[Any] | None = None,
+    next_key: Any = None,
+    page_cut: str = "pages",
+    hint: str | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
     """The answer. Rows that do not fit in ``MAX_ANSWER_BYTES`` drop from the
-    end, and ``more`` is then true. So a range of 200 long rows answers its
-    first rows, and never ``too_large``."""
+    end. So a range of 200 long rows answers its first rows, and never
+    ``too_large``.
+
+    A cut answer has ``more: true``, ``cut_by`` (``size``, or *page_cut* when
+    the reader stopped first) and ``kept``. With *keys*, the sort key of each
+    row, it has ``next_after``, the ``after`` of the next call. Else it has
+    *hint*."""
     body = {"company": company, **extra, "rows": rows, "count": len(rows), "more": page.more}
-    if _size(body) <= MAX_ANSWER_BYTES:
+    if not page.more and _size(body) <= MAX_ANSWER_BYTES:
         return body
-    empty = _size({**body, "rows": [], "count": 0, "more": True})
-    # Each kept row adds its own JSON and one comma. Five bytes spare cover
-    # the longer digits of ``count``.
-    room = MAX_ANSWER_BYTES - empty - 5
-    kept = 0
+
+    def cut(kept: int, cut_by: str) -> dict[str, Any]:
+        out = {
+            **body, "rows": rows[:kept], "count": kept, "more": True,
+            "cut_by": cut_by, "kept": kept,
+        }
+        if keys is not None:
+            out["next_after"] = keys[kept - 1] if kept else None
+        elif hint:
+            out["hint"] = hint
+        return out
+
+    # Each kept row adds its own JSON and one comma. 60 bytes spare cover the
+    # longer digits of the counts and the longest cursor.
+    room = MAX_ANSWER_BYTES - _size(cut(0, page_cut)) - 60
+    fits = 0
     for row in rows:
         room -= _size(row) + 1
         if room < 0:
             break
-        kept += 1
-    body.update(rows=rows[:kept], count=kept, more=True)
-    while kept and _size(body) > MAX_ANSWER_BYTES:
-        kept -= 1
-        body.update(rows=rows[:kept], count=kept)
-    return body
+        fits += 1
+    cut_by = "size" if fits < len(rows) else page_cut
+    if keys is not None and fits:
+        whole = _whole(fits, keys, next_key)
+        if not whole:
+            # One key fills the whole answer, so no cursor can go on.
+            return {**cut(fits, cut_by), "next_after": None}
+        fits = whole
+    return cut(fits, cut_by)
+
+
+def _named(value: str | None) -> str | None:
+    """A text input, or None when it is blank."""
+    short(value)
+    return (value or "").strip() or None
+
+
+def _dates(
+    start: str | None, end: str | None, settings: Any, document: str | None
+) -> tuple[date, date] | None:
+    """The range, or None for a call that names one document and no dates."""
+    if document and not start and not end:
+        return None
+    if not start or not end:
+        raise Refusal("Give from_date and to_date, or the number of one document.")
+    return day_range(start, end, settings.max_range_days)
+
+
+def _account_list(accounts: list[str] | None, account: str | None = None) -> list[str]:
+    """The account numbers of a call, each one once."""
+    found = [n for n in (_named(a) for a in [account, *(accounts or [])]) if n]
+    # BC compares a code with no regard to case, so "ab1" and "AB1" are one.
+    out = list({n.casefold(): n for n in reversed(found)}.values())[::-1]
+    if len(out) > MAX_ACCOUNTS:
+        raise Refusal(f"That is {len(out)} accounts. Ask for {MAX_ACCOUNTS} or fewer.")
+    return out
+
+
+def _in_accounts(numbers: list[str]) -> str:
+    """``or`` on ONE field, which BC accepts."""
+    parts = [q.eq("accountNumber", n) for n in numbers]
+    return parts[0] if len(parts) == 1 else q.any_of(parts)
+
+
+def _went_on(after: Any, keys: list[Any]) -> None:
+    """BC must give only keys above the cursor. The cursor itself in the
+    answer means that BC did not apply it, and the list would repeat."""
+    if after is not None and after in keys:
+        raise BcUnreadable("a row at the cursor came back")
+
+
+def _range_text(dates: tuple[date, date] | None) -> dict[str, Any]:
+    return {"from_date": iso(dates[0]), "to_date": iso(dates[1])} if dates else {}
 
 
 def _limit(limit: int) -> int:
@@ -235,7 +366,10 @@ def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
     _register_companies(mcp, settings, companies)
     _register_lists(mcp, client, settings, companies)
     _register_entries(mcp, client, settings, companies)
+    _register_ledgers(mcp, client, settings, companies)
     _register_documents(mcp, client, settings, companies)
+    _register_lines(mcp, client, settings, companies)
+    _register_totals(mcp, client, settings, companies)
     compact_schemas(mcp)
     return mcp
 
@@ -289,11 +423,14 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
             page = await client.api_rows(cid, entity, filter=search, select=select, cap=cap)
-            return _body(name, page, [shape(r) for r in page.rows])
+            return _body(
+                name, page, [shape(r) for r in page.rows], page_cut="limit",
+                hint="Ask for a higher limit, or a narrower query.",
+            )
 
         return await guarded(settings, tool, work)
 
-    @mcp.tool(name="bc_customers", description="Finds customers.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_customers", description="Finds customers: what each one owes now (balance_due) and its credit limit.", annotations=READ_ONLY)
     async def bc_customers(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -314,7 +451,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_vendors", description="Finds vendors.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_vendors", description="Finds vendors: what we owe each one now (balance).", annotations=READ_ONLY)
     async def bc_vendors(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -334,7 +471,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_items", description="Finds items, with stock and prices.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_items", description="Finds items: the stock now, the price and the cost.", annotations=READ_ONLY)
     async def bc_items(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -389,33 +526,63 @@ _LEDGER_SELECT = (
 )
 
 
+def _entries_body(
+    company: str,
+    page: Page,
+    rows: list[dict[str, Any]],
+    key: str,
+    after: int | None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """The answer of a list of entries, with the entry number as its cursor."""
+    keys = [r["entry"] for r in rows]
+    _went_on(after, keys)
+    if not all(isinstance(k, int) for k in keys):
+        # ``after`` is a whole number, so there is no cursor.
+        return _body(company, page, rows, hint="Ask for a shorter range.", **extra)
+    next_key = _entry(page.next_row.get(key)) if page.next_row else None
+    return _body(company, page, rows, keys=keys, next_key=next_key, **extra)
+
+
 def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: Companies) -> None:
     @mcp.tool(
         name="bc_gl_entries",
-        description="G/L entries in a date range.",
+        description="G/L entries: what was posted to accounts in a date range, or all entries of "
+        "one document_no, its GST and TDS postings too. For a sum, use bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_gl_entries(
-        from_date: Day,
-        to_date: Day,
+        from_date: MaybeDay = None,
+        to_date: MaybeDay = None,
+        accounts: Accounts = None,
+        document_no: DocNumber = None,
+        after: AfterEntry = None,
         account: Account = None,
         company: Company = None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
-            first, last = day_range(from_date, to_date, settings.max_range_days)
-            short(account)
+            document = _named(document_no)
+            dates = _dates(from_date, to_date, settings, document)
+            numbers = _account_list(accounts, account)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
             currency = await companies.local_currency(name)
-            parts = [q.ge("postingDate", first), q.le("postingDate", last)]
-            if account:
-                parts.append(q.eq("accountNumber", account))
+            parts = []
+            if dates:
+                parts += [q.ge("postingDate", dates[0]), q.le("postingDate", dates[1])]
+            if document:
+                parts.append(q.eq("documentNumber", document))
+            if numbers:
+                parts.append(_in_accounts(numbers))
+            if after is not None:
+                parts.append(q.gt("entryNumber", after))
             page = await client.api_rows(
                 cid,
                 "generalLedgerEntries",
                 filter=q.all_of(parts),
                 select="entryNumber,postingDate,documentType,documentNumber,"
                 "accountNumber,description,debitAmount,creditAmount",
+                orderby="entryNumber",
             )
             rows = [
                 {
@@ -430,12 +597,15 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
                 }
                 for r in page.rows
             ]
-            return _body(
-                name, page, rows, currency=currency, from_date=iso(first), to_date=iso(last)
+            return _entries_body(
+                name, page, rows, "entryNumber", after, currency=currency,
+                **({"document_no": document} if document else {}), **_range_text(dates),
             )
 
         return await guarded(settings, "bc_gl_entries", work)
 
+
+def _register_ledgers(mcp: FastMCP, client: BcClient, settings: Any, companies: Companies) -> None:
     async def ledger(
         tool: str,
         service: str,
@@ -444,6 +614,7 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
         from_date: str,
         to_date: str,
         open_only: bool,
+        after: int | None,
         company: str | None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
@@ -459,20 +630,24 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
             ]
             if open_only:
                 parts.append(q.eq("Open", True))
+            if after is not None:
+                parts.append(q.gt("Entry_No", after))
             currency = await companies.local_currency(name)
             page = await client.odata_rows(
-                name, service, filter=q.all_of(parts), select=_LEDGER_SELECT
+                name, service, filter=q.all_of(parts), select=_LEDGER_SELECT, orderby="Entry_No"
             )
             rows = [_ledger_row(r) for r in page.rows]
-            return _body(
-                name, page, rows, currency=currency, from_date=iso(first), to_date=iso(last)
+            return _entries_body(
+                name, page, rows, "Entry_No", after, currency=currency,
+                from_date=iso(first), to_date=iso(last),
             )
 
         return await guarded(settings, tool, work)
 
     @mcp.tool(
         name="bc_customer_ledger",
-        description="Ledger entries of one customer in a date range.",
+        description="Invoices and payments of one customer in a date range: what is open and when it "
+        "is due (open_only).",
         annotations=READ_ONLY,
     )
     async def bc_customer_ledger(
@@ -480,16 +655,18 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
         from_date: Day,
         to_date: Day,
         open_only: bool = False,
+        after: AfterEntry = None,
         company: Company = None,
     ) -> CallToolResult:
         return await ledger(
             "bc_customer_ledger", CUSTOMER_LEDGER, "Customer_No", customer,
-            from_date, to_date, open_only, company,
+            from_date, to_date, open_only, after, company,
         )
 
     @mcp.tool(
         name="bc_vendor_ledger",
-        description="Ledger entries of one vendor in a date range.",
+        description="Invoices and payments of one vendor in a date range: what we still have to pay "
+        "and when (open_only).",
         annotations=READ_ONLY,
     )
     async def bc_vendor_ledger(
@@ -497,16 +674,17 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
         from_date: Day,
         to_date: Day,
         open_only: bool = False,
+        after: AfterEntry = None,
         company: Company = None,
     ) -> CallToolResult:
         return await ledger(
             "bc_vendor_ledger", VENDOR_LEDGER, "Vendor_No", vendor,
-            from_date, to_date, open_only, company,
+            from_date, to_date, open_only, after, company,
         )
 
     @mcp.tool(
         name="bc_balance_at_date",
-        description="Account balances on one date, or the trial balance.",
+        description="The balance of an account on one date, or the whole trial balance.",
         annotations=READ_ONLY,
     )
     async def bc_balance_at_date(
@@ -540,7 +718,9 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
                 }
                 for r in page.rows
             ]
-            return _body(name, page, rows, currency=currency, date=iso(on))
+            return _body(
+                name, page, rows, hint="Name one account.", currency=currency, date=iso(on)
+            )
 
         return await guarded(settings, "bc_balance_at_date", work)
 
@@ -553,22 +733,31 @@ def _register_documents(
         kinds: dict[str, _Doc],
         party: str,
         doc_type: str,
-        from_date: str,
-        to_date: str,
+        from_date: str | None,
+        to_date: str | None,
         who: str | None,
+        number: str | None,
+        after: str | None,
         company: str | None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
             doc = kinds.get(doc_type)
             if doc is None:
                 raise Refusal("The type is order, invoice or credit_memo.")
-            first, last = day_range(from_date, to_date, settings.max_range_days)
+            one, start = _named(number), _named(after)
+            dates = _dates(from_date, to_date, settings, one)
             short(who)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
-            parts = [q.ge(doc.date_field, first), q.le(doc.date_field, last)]
+            parts = []
+            if dates:
+                parts += [q.ge(doc.date_field, dates[0]), q.le(doc.date_field, dates[1])]
+            if one:
+                parts.append(q.eq("number", one))
             if who:
                 parts.append(q.eq(f"{party}Number", who))
+            if start:
+                parts.append(q.gt("number", start))
             fields = [
                 "number", doc.date_field, f"{party}Number", f"{party}Name", "status",
                 "totalAmountExcludingTax", "totalAmountIncludingTax", "currencyCode",
@@ -577,7 +766,8 @@ def _register_documents(
             if invoice:
                 fields += ["dueDate", "remainingAmount"]
             page = await client.api_rows(
-                cid, doc.entity, filter=q.all_of(parts), select=",".join(fields)
+                cid, doc.entity, filter=q.all_of(parts), select=",".join(fields),
+                orderby="number",
             )
             rows = []
             for r in page.rows:
@@ -595,40 +785,331 @@ def _register_documents(
                     row["due_date"] = text(r.get("dueDate"))
                     row["remaining"] = money(r.get("remainingAmount"), "remainingAmount")
                 rows.append(row)
+            keys = [r["number"] for r in rows]
+            _went_on(start, keys)
             return _body(
-                name, page, rows, type=doc_type, from_date=iso(first), to_date=iso(last)
+                name, page, rows, keys=keys,
+                next_key=text(page.next_row.get("number")) if page.next_row else None,
+                type=doc_type, **({"number": one} if one else {}), **_range_text(dates),
             )
 
         return await guarded(settings, tool, work)
 
     @mcp.tool(
         name="bc_sales_documents",
-        description="Sales orders, invoices or credit memos in a date range.",
+        description="Sales orders, invoices or credit memos: one by its number, or a list for a date "
+        "range. For a sales total or a count, use bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_sales_documents(
         type: DocType,
-        from_date: Day,
-        to_date: Day,
+        from_date: MaybeDay = None,
+        to_date: MaybeDay = None,
+        number: DocNumber = None,
         customer: Annotated[str | None, Field(description="Customer number.")] = None,
+        after: AfterNumber = None,
         company: Company = None,
     ) -> CallToolResult:
         return await documents(
-            "bc_sales_documents", SALES, "customer", type, from_date, to_date, customer, company
+            "bc_sales_documents", SALES, "customer", type, from_date, to_date, customer,
+            number, after, company,
         )
 
     @mcp.tool(
         name="bc_vendor_documents",
-        description="Purchase orders, invoices or credit memos in a date range.",
+        description="Purchase orders, invoices or credit memos: one by its number, or a list for a "
+        "date range. For a purchase total or a count, use bc_totals.",
         annotations=READ_ONLY,
     )
     async def bc_vendor_documents(
         type: DocType,
-        from_date: Day,
-        to_date: Day,
+        from_date: MaybeDay = None,
+        to_date: MaybeDay = None,
+        number: DocNumber = None,
         vendor: Annotated[str | None, Field(description="Vendor number.")] = None,
+        after: AfterNumber = None,
         company: Company = None,
     ) -> CallToolResult:
         return await documents(
-            "bc_vendor_documents", PURCHASES, "vendor", type, from_date, to_date, vendor, company
+            "bc_vendor_documents", PURCHASES, "vendor", type, from_date, to_date, vendor,
+            number, after, company,
         )
+
+
+#: The document types of ``bc_totals`` and ``bc_document_lines``, with the
+#: party of each one.
+DOCUMENTS: dict[str, tuple[_Doc, str]] = {
+    **{f"sales_{kind}": (doc, "customer") for kind, doc in SALES.items()},
+    **{f"purchase_{kind}": (doc, "vendor") for kind, doc in PURCHASES.items()},
+}
+
+
+class _Once:
+    """Refuses a row that BC gives twice in one scan. A sum would be wrong."""
+
+    def __init__(self) -> None:
+        self._seen: set[Any] = set()
+
+    def check(self, row: dict[str, Any]) -> None:
+        key = row.get("id")
+        if not key or key in self._seen:
+            raise BcUnreadable("a row with no id, or a row that came twice")
+        self._seen.add(key)
+
+
+def _register_lines(mcp: FastMCP, client: BcClient, settings: Any, companies: Companies) -> None:
+    async def one_document(cid: str, doc: _Doc, kind: str, number: str) -> dict[str, Any]:
+        """The header of the document. A draft and a posted document can have
+        one number, and then the posted one is meant."""
+        page = await client.api_rows(
+            cid, doc.entity, filter=q.eq("number", number),
+            select="id,number,status,currencyCode", cap=5,
+        )
+        words = kind.replace("_", " ")
+        if not page.rows:
+            raise Refusal(
+                f"Business Central has no {words} with the number '{number}'. "
+                "An order that is fully invoiced is there as an invoice only."
+            )
+        if len(page.rows) == 1:
+            return page.rows[0]
+        posted = [r for r in page.rows if text(r.get("status")) != "Draft"]
+        if len(posted) != 1:
+            raise Refusal(f"More than one {words} has the number '{number}'.")
+        return posted[0]
+
+    @mcp.tool(
+        name="bc_document_lines",
+        description="The lines of one document: items, quantities, prices, and the tax that "
+        "Business Central gives for each line. The GST and TDS of a posted document are in "
+        "bc_gl_entries with document_no.",
+        annotations=READ_ONLY,
+    )
+    async def bc_document_lines(
+        type: AnyDocType,
+        number: Annotated[str, Field(description="Document number.")],
+        after: AfterEntry = None,
+        company: Company = None,
+    ) -> CallToolResult:
+        async def work() -> dict[str, Any]:
+            start = time.monotonic()
+            doc, _ = DOCUMENTS[type]
+            one = _named(number)
+            if not one:
+                raise Refusal("Give the number of the document.")
+            name = pick_company(settings, company)
+            cid = await companies.api_id(name)
+            header = await one_document(cid, doc, type, one)
+            currency = text(header.get("currencyCode")) or await companies.local_currency(name)
+            found: list[dict[str, Any]] = []
+            scan = await client.api_scan(
+                cid, doc.lines, found.extend,
+                child_of=(doc.entity, str(header.get("id") or "")),
+                select=f"sequence,lineType,lineObjectNumber,description,quantity,"
+                f"unitOfMeasureCode,{doc.price},discountAmount,invoiceDiscountAllocation,"
+                f"amountExcludingTax,taxCode,taxPercent,totalTaxAmount,amountIncludingTax",
+                budget_s=_scan_budget(settings, start),
+            )
+            if not scan.complete:
+                raise BcTimeout(f"the lines stopped after {scan.rows_read} rows")
+            rows = [_line_row(r, doc.price) for r in found]
+            if not all(isinstance(r["line"], int) for r in rows):
+                raise BcUnreadable("a line with no whole number in sequence")
+            # The program read every line, so it sorts and it applies the cursor.
+            rows.sort(key=lambda r: r["line"])
+            if after is not None:
+                rows = [r for r in rows if r["line"] > after]
+            return _body(
+                name, Page(rows, False), rows, keys=[r["line"] for r in rows],
+                type=type, number=one, status=text(header.get("status")), currency=currency,
+            )
+
+        return await guarded(settings, "bc_document_lines", work)
+
+
+def _line_row(r: dict[str, Any], price: str) -> dict[str, Any]:
+    return {
+        "line": _entry(r.get("sequence")),
+        "line_type": text(r.get("lineType")),
+        "number": text(r.get("lineObjectNumber")),
+        "description": text(r.get("description")),
+        "quantity": quantity(r.get("quantity"), "quantity"),
+        "unit": text(r.get("unitOfMeasureCode")),
+        "unit_price": money(r.get(price), price),
+        "discount": money(r.get("discountAmount"), "discountAmount"),
+        "invoice_discount": money(r.get("invoiceDiscountAllocation"), "invoiceDiscountAllocation"),
+        "amount_excl_tax": money(r.get("amountExcludingTax"), "amountExcludingTax"),
+        "tax_code": text(r.get("taxCode")),
+        "tax_percent": quantity(r.get("taxPercent"), "taxPercent"),
+        "tax_amount": money(r.get("totalTaxAmount"), "totalTaxAmount"),
+        "amount_incl_tax": money(r.get("amountIncludingTax"), "amountIncludingTax"),
+    }
+
+
+def _scan_budget(settings: Any, start: float) -> float:
+    """The seconds that a scan may use, for a call that began at *start*."""
+    left = settings.call_deadline_s - (time.monotonic() - start)
+    return max(0.01, left * SCAN_SHARE)
+
+
+@dataclass
+class _DocSum:
+    documents: int = 0
+    excl: Decimal = Decimal(0)
+    incl: Decimal = Decimal(0)
+
+    def add(self, excl: Decimal, incl: Decimal) -> None:
+        self.documents += 1
+        self.excl += excl
+        self.incl += incl
+
+    def shown(self) -> dict[str, Any]:
+        return {
+            "documents": self.documents,
+            "amount_excl_tax": money(self.excl),
+            "amount_incl_tax": money(self.incl),
+        }
+
+
+class _DocTotals:
+    """One sum for each currency, and in it one sum for each status. Amounts
+    in two currencies never go into one sum."""
+
+    select = "id,status,currencyCode,totalAmountExcludingTax,totalAmountIncludingTax"
+
+    def __init__(self, local: str | None) -> None:
+        self._local = local
+        self._once = _Once()
+        self._all: dict[str | None, _DocSum] = {}
+        self._by_status: dict[str | None, dict[str, _DocSum]] = {}
+
+    def add(self, rows: list[dict[str, Any]]) -> None:
+        for r in rows:
+            self._once.check(r)
+            # A blank code is the local currency.
+            code = text(r.get("currencyCode")) or self._local
+            excl = total(r.get("totalAmountExcludingTax"), "totalAmountExcludingTax")
+            incl = total(r.get("totalAmountIncludingTax"), "totalAmountIncludingTax")
+            self._all.setdefault(code, _DocSum()).add(excl, incl)
+            status = text(r.get("status")) or "none"
+            self._by_status.setdefault(code, {}).setdefault(status, _DocSum()).add(excl, incl)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "currency": code,
+                **self._all[code].shown(),
+                "by_status": {k: v.shown() for k, v in sorted(self._by_status[code].items())},
+            }
+            for code in sorted(self._all, key=lambda c: c or "")
+        ]
+
+
+class _AccountTotals:
+    """The debit, the credit and the net of each asked G/L account."""
+
+    select = "id,accountNumber,debitAmount,creditAmount"
+
+    def __init__(self, accounts: list[str]) -> None:
+        self._once = _Once()
+        self._sums = {a: [0, Decimal(0), Decimal(0)] for a in accounts}
+        # BC compares a code with no regard to case.
+        self._name = {a.casefold(): a for a in accounts}
+
+    def add(self, rows: list[dict[str, Any]]) -> None:
+        for r in rows:
+            self._once.check(r)
+            account = self._name.get((text(r.get("accountNumber")) or "").casefold())
+            if account is None:
+                raise BcUnreadable("an entry of an account that the filter did not name")
+            held = self._sums[account]
+            held[0] += 1
+            held[1] += total(r.get("debitAmount"), "debitAmount")
+            held[2] += total(r.get("creditAmount"), "creditAmount")
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "account": account,
+                "entries": entries,
+                "debit": money(debit),
+                "credit": money(credit),
+                "net": money(debit - credit),
+            }
+            for account, (entries, debit, credit) in self._sums.items()
+        ]
+
+
+def _totals_body(
+    company: str, scan: Scan, sums: _DocTotals | _AccountTotals, **extra: Any
+) -> dict[str, Any]:
+    """The answer of ``bc_totals``. A scan that did not end gives NO sum."""
+    rows = sums.rows() if scan.complete else []
+    body = {
+        "company": company, **extra, "complete": scan.complete, "rows_read": scan.rows_read,
+        "rows": rows, "count": len(rows), "more": not scan.complete,
+    }
+    if not scan.complete:
+        body["cut_by"] = scan.cut_by
+        body["hint"] = (
+            "This is not a total. Ask for a shorter range, and add the parts only when "
+            "each one is complete."
+        )
+    return body
+
+
+def _register_totals(mcp: FastMCP, client: BcClient, settings: Any, companies: Companies) -> None:
+    @mcp.tool(
+        name="bc_totals",
+        description="Exact totals over all rows of a date range. How much did we sell or buy, and "
+        "how many documents: one row for each currency, split by status. With type gl: debit, "
+        "credit and net (debit minus credit) of each account. It is a total only when complete "
+        "is true.",
+        annotations=READ_ONLY,
+    )
+    async def bc_totals(
+        type: TotalType,
+        from_date: Day,
+        to_date: Day,
+        party: Annotated[
+            str | None, Field(description="Customer or vendor number. Not with gl.")
+        ] = None,
+        accounts: Accounts = None,
+        company: Company = None,
+    ) -> CallToolResult:
+        async def work() -> dict[str, Any]:
+            start = time.monotonic()
+            first, last = day_range(from_date, to_date, settings.max_range_days)
+            who, numbers = _named(party), _account_list(accounts)
+            if type == "gl" and (who or not numbers):
+                raise Refusal("With type gl, give accounts and no party.")
+            if type != "gl" and numbers:
+                raise Refusal("The accounts input needs type gl.")
+            name = pick_company(settings, company)
+            cid = await companies.api_id(name)
+            local = await companies.local_currency(name)
+            extra: dict[str, Any] = {"type": type}
+            sums: _DocTotals | _AccountTotals
+            if type == "gl":
+                entity, date_field = "generalLedgerEntries", "postingDate"
+                more_parts = [_in_accounts(numbers)]
+                sums = _AccountTotals(numbers)
+                extra["currency"] = local
+            else:
+                doc, side = DOCUMENTS[type]
+                entity, date_field = doc.entity, doc.date_field
+                more_parts = [q.eq(f"{side}Number", who)] if who else []
+                sums = _DocTotals(local)
+                if who:
+                    extra["party"] = who
+            scan = await client.api_scan(
+                cid, entity, sums.add,
+                filter=q.all_of([q.ge(date_field, first), q.le(date_field, last), *more_parts]),
+                select=sums.select,
+                budget_s=_scan_budget(settings, start),
+            )
+            return _totals_body(
+                name, scan, sums, **extra, from_date=iso(first), to_date=iso(last)
+            )
+
+        return await guarded(settings, "bc_totals", work)

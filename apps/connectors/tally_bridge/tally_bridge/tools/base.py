@@ -262,4 +262,5 @@ def compact_schemas(mcp: FastMCP) -> None:
             prop.pop("title", None)
             kinds = prop.pop("anyOf", None)
             if kinds:
-                prop["type"] = next(k["type"] for k in kinds if k.get("type") != "null")
+                # A list input keeps its ``items`` too.
+                prop.update(next(k for k in kinds if k.get("type") != "null"))

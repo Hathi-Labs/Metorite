@@ -7,8 +7,11 @@ that the reader needs, from the SYNTHETIC fixtures under
 - the API v2.0 paths ``companies`` and ``companies(<id>)/<entity>``, for
   each entity of ``API_ENTITIES`` (BC-OP-3 adds all but ``customers``),
 - the OData V4 paths ``Company`` and ``Company('<name>')/<service name>``,
-- ``$filter`` (``eq``, ``ge``, ``le``, ``contains``, ``startswith``, ``and``,
-  ``or``), ``$select``, ``$top`` and ``@odata.nextLink`` paging,
+- ``companies(<id>)/<document entity>(<id>)/<line entity>``, the lines of one
+  document,
+- ``$filter`` (``eq``, ``ge``, ``le``, ``gt``, ``contains``, ``startswith``,
+  ``and``, ``or``), ``$select``, ``$orderby``, ``$top`` and ``@odata.nextLink``
+  paging. A ``$select`` of a field that the entity does not have is a 400,
 - HTTP Basic, and Negotiate (NTLM) through the ``pyspnego`` acceptor,
 - 401 for a wrong key, 405 with the API off, 429 with ``Retry-After``,
 - TLS with a certificate that a test gives.
@@ -73,6 +76,12 @@ API_ENTITIES = (
     "purchaseCreditMemos",
     "trialBalances",
     "companyInformation",
+    "salesOrderLines",
+    "salesInvoiceLines",
+    "salesCreditMemoLines",
+    "purchaseOrderLines",
+    "purchaseInvoiceLines",
+    "purchaseCreditMemoLines",
 )
 #: The OData V4 service names of the fake. Each one has ``SYNTHETIC_odata_<service>.json``.
 ODATA_SERVICES = ("CustomerLedgerEntries", "VendorLedgerEntries")
@@ -198,6 +207,18 @@ def _match(node: Any, row: dict[str, Any]) -> bool:
     return {"ge": have >= val, "le": have <= val, "gt": have > val, "lt": have < val}[op]
 
 
+def two_field_or(node: Any) -> bool:
+    """True when an ``or`` joins conditions on two fields. Microsoft ("Using
+    Filter Expressions in OData URIs"): BC answers it with an error."""
+
+    def fields(n: Any) -> set[str]:
+        return fields(n[1]) | fields(n[2]) if n[0] in ("and", "or") else {n[1]}
+
+    if node[0] == "or" and len(fields(node)) > 1:
+        return True
+    return node[0] in ("and", "or") and (two_field_or(node[1]) or two_field_or(node[2]))
+
+
 def apply_filter(text: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     node = _Parser(text).parse()
     return [r for r in rows if _match(node, r)]
@@ -233,6 +254,9 @@ class FakeBc:
     #: A delay for each path that ends with the key, for one slow entity.
     delay_paths: dict[str, float] = field(default_factory=dict)
     bad_body: bool = False
+    #: True: an ``or`` over two fields answers 400, as BC does. False only for
+    #: the older ``query`` tests of ``bc_customers``, ``bc_vendors`` and ``bc_items``.
+    strict_or: bool = False
     next_link_to: str | None = None  # a foreign nextLink, for the refusal
     #: True: the nextLink holds the decoded path, with a raw space, a raw quote
     #: and raw characters outside ASCII, as a BC server may send it. False:
@@ -405,6 +429,19 @@ class FakeBc:
     def _api(self, request: Request, rest: str, query: dict[str, str]) -> Response:
         if rest == "companies":
             return self._list(request, self._companies, query)
+        child = re.fullmatch(
+            r"companies\(([0-9a-fA-F-]{36})\)/([A-Za-z]+)\(([0-9a-fA-F-]{36})\)/([A-Za-z]+)", rest
+        )
+        if child:
+            company, parent, row_id, lines = child.groups()
+            held = self.api_rows.get(lines)
+            parents = self.api_rows.get(parent, {}).get("value", [])
+            if held is None or lines != parent[:-1] + "Lines" or company != held["company_id"]:
+                return Response(status_code=404)
+            if row_id not in {r["id"] for r in parents}:
+                return Response(status_code=404)
+            rows = [r for r in held["value"] if r["documentId"] == row_id]
+            return self._list(request, rows, query)
         m = re.fullmatch(r"companies\(([0-9a-fA-F-]{36})\)/([A-Za-z]+)", rest)
         if not m:
             return Response(status_code=404)
@@ -473,11 +510,20 @@ class FakeBc:
     def _list(
         self, request: Request, rows: list[dict[str, Any]], query: dict[str, str]
     ) -> Response:
+        held = {k for r in rows for k in r}
+        asked = [*query.get("$select", "").split(","), query.get("$orderby", "").split(" ")[0]]
+        if rows and any(f and f not in held for f in asked):
+            return JSONResponse({"error": {"code": "BadRequest", "message": "no such field"}}, 400)
         try:
             if "$filter" in query:
+                if self.strict_or and two_field_or(_Parser(query["$filter"]).parse()):
+                    raise FilterError("or over two fields")
                 rows = apply_filter(query["$filter"], rows)
         except FilterError as exc:
             return JSONResponse({"error": {"code": "BadRequest", "message": str(exc)}}, 400)
+        if "$orderby" in query:
+            field_name, _, way = query["$orderby"].partition(" ")
+            rows = sorted(rows, key=lambda r: r[field_name], reverse=way == "desc")
         if "$top" in query:
             rows = rows[: int(query["$top"])]
         skip = int(query.get("$skiptoken", "0") or 0)

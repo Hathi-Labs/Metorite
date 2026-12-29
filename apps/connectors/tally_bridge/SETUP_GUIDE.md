@@ -18,7 +18,7 @@ data. Install the connector on that computer, and on no other one. Keep it on
 during office hours. Metorite can read the books only while it is on.
 
 **Get the installer.** Your Metorite admin gives you a file such as
-`MetoriteConnectorSetup-0.1.0.exe`.
+`MetoriteConnectorSetup-0.2.0.exe`.
 If your admin has the download on, the pairing screen in Metorite has a
 **Download the program** button. Otherwise the admin gives you the file by a
 private path, such as a USB drive. This build has no signature yet.

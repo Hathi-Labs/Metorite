@@ -10,4 +10,4 @@ Three modules, kept apart (build brief section 8, docs/tally_bridge_brief.md):
 The fence is tests/unit/test_tally_bridge_fences.py.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

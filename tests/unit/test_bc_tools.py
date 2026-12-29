@@ -95,12 +95,24 @@ CALLS = {
         {"company": TRADING, "date": "2026-06-30"},
         {"account", "name", "account_type", "balance_debit", "balance_credit"},
     ),
+    "bc_document_lines": (
+        {"company": TRADING, "type": "sales_order", "number": "SO-0001"},
+        {"line", "line_type", "number", "description", "quantity", "unit", "unit_price",
+         "discount", "invoice_discount", "amount_excl_tax", "tax_code", "tax_percent",
+         "tax_amount", "amount_incl_tax"},
+    ),
+    "bc_totals": (
+        {"company": TRADING, "type": "gl", "from_date": "2026-04-01", "to_date": "2026-06-30",
+         "accounts": ["13100", "40100"]},
+        {"account", "entries", "debit", "credit", "net"},
+    ),
 }
 #: The amount fields of each tool, which must be decimal text or null.
 AMOUNTS = {
     "balance_due", "credit_limit", "balance", "unit_price", "unit_cost", "debit", "credit",
     "amount", "remaining", "amount_excl_tax", "amount_incl_tax", "balance_debit",
-    "balance_credit", "inventory",
+    "balance_credit", "inventory", "net", "discount", "invoice_discount", "tax_percent",
+    "tax_amount", "quantity",
 }
 
 
@@ -164,21 +176,23 @@ def _free_port() -> int:
 # -- the list of tools ----------------------------------------------------------
 
 
-async def test_the_server_has_the_ten_bc_tools_each_read_only(fake):
+async def test_the_server_has_the_twelve_bc_tools_each_read_only(fake):
     tools = await _server(fake.url).list_tools()
     assert sorted(t.name for t in tools) == sorted(["bc_companies", *CALLS])
     for t in tools:
         assert t.annotations == READ_ONLY, t.name
 
 
-async def test_the_tools_list_is_5000_bytes_or_less(fake):
+async def test_the_tools_list_is_8000_bytes_or_less(fake):
+    """§3.8.15.5, "The budget of tools/list". It was 5,000 bytes for ten tools
+    with three words each. The model then chose a list tool for a total."""
     tools = await _server(fake.url).list_tools()
     size = len(
         json.dumps(
             [t.model_dump(exclude_none=True, by_alias=True) for t in tools], separators=(",", ":")
         )
     )
-    assert size <= 5000, size
+    assert size <= 8000, size
 
 
 async def test_no_tool_takes_a_url_a_path_or_a_filter(fake):
@@ -246,7 +260,7 @@ async def test_a_customer_query_with_a_quote_reaches_bc_quoted_and_encoded(fake)
     assert seen.query["$filter"] == (
         "(contains(displayName,'O''Brien & Co')) or (startswith(number,'O''Brien & Co'))"
     )
-    assert set(seen.query) == {"$filter", "$select", "$top"}
+    assert set(seen.query) == {"$filter", "$select", "$top"}  # a list tool has no cursor
 
 
 async def test_a_list_tool_says_more_past_its_limit(fake):

@@ -1,7 +1,7 @@
 # Build the Windows installer of the Tally bridge (TLY-5 PR B).
 #
-#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
-#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0 -Brand aroh
+#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.2.0
+#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.2.0 -Brand aroh
 #
 # Needs: uv, and Inno Setup 6 (ISCC.exe). Output: dist\<Brand>ConnectorSetup-<version>.exe.
 # The build is unsigned. Signing waits for the owner's certificate.
@@ -11,7 +11,7 @@
 # fresh install shows the pairing code with no edit of settings.json. Empty
 # packs no default. LINK_URL in the settings file still wins.
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.2.0",
     [ValidateSet("metorite", "aroh")][string]$Brand = "metorite",
     [string]$LinkUrl = ""
 )
