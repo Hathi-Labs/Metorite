@@ -3593,7 +3593,8 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
             if _maf_signal(exc):
                 note["no_call"] = True
             elif link and server_tool_error(exc) is None:  # the program gave no answer
-                if kind := _link_fault_kind(faults[faults_seen:]):
+                kind = _link_fault_kind(faults[faults_seen:])
+                if kind and note.get("health") != "busy":  # a 429 of this call
                     note["health"] = kind
                 elif not note.get("health") and _timed_out(exc):
                     note["health"] = "timed_out"

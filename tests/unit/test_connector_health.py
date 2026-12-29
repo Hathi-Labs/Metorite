@@ -199,9 +199,11 @@ async def test_the_gate_counts_how_a_link_call_ended(chat, monkeypatch, case, wa
     assert await _day(li.ORG) == want
 
 
-async def test_a_real_link_call_with_no_reply_counts_timed_out(lnk, monkeypatch) -> None:  # noqa: F811
-    """The real attach and the real gate. The limit of the MCP session ends
-    before the limit of the link, as in production."""
+@pytest.mark.parametrize(("fault", "want"), [("no_reply", "timed_out"), ("no_queue", "our_fault")])
+async def test_a_real_link_call_counts_how_it_failed(lnk, monkeypatch, fault, want) -> None:  # noqa: F811
+    """The real attach and the real gate. For no reply, the limit of the MCP
+    session ends before the limit of the link, as in production. For a queue
+    that refuses the call, only the watch of the client names the fault."""
     from acb_auth import connector_link as link
     from acb_common.db import bind_tenant, release_tenant
     from acb_common.tenant_redis import organization_scope
@@ -230,13 +232,16 @@ async def test_a_real_link_call_with_no_reply_counts_timed_out(lnk, monkeypatch)
             fn = next(f for f in tool._functions if f.name.endswith(TOOL))
             ctx = SimpleNamespace(function=fn, arguments={"ledger": "Cash"}, result=None)
 
+            if fault == "no_queue":
+                lnk.fail_cmds.add("xadd")
+
             async def call_next() -> None:  # the program stopped: no reply comes
                 ctx.result = await tool.call_tool(TOOL, ledger="Cash")
 
             with organization_scope(LINK_ORG), contextlib.suppress(Exception):
                 await _maf_mcp.McpPermissionGate(tools=[tool], member_present=True).process(
                     ctx, call_next)
-        assert await _day(LINK_ORG) == {"timed_out": 1}
+        assert await _day(LINK_ORG) == {want: 1}
     finally:
         await _maf_mcp.close_mcp_tools(opened)
         release_tenant(token)
