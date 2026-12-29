@@ -417,6 +417,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Always on, also with the Usage flag off. A named row lives 13 months.
     named_use = asyncio.create_task(_usage_days_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
+    # Always on, also with the flag off: a row is the address of a stranger.
+    unrouted = asyncio.create_task(_unrouted_sweeper())
     try:
         yield
     finally:
@@ -427,6 +429,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         tiers.cancel()
         named_use.cancel()
         watch.cancel()
+        unrouted.cancel()
 
 
 app = FastAPI(
@@ -8324,6 +8327,17 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             )
         usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
+        # Task 711. No organization id there, so it goes by the address of each
+        # member, and before `org_membership` goes.
+        deleted["unrouted_signin"] = conn.execute(
+            text(
+                "DELETE FROM unrouted_signin WHERE email IN ("
+                "SELECT ui.email FROM user_identity ui "
+                "JOIN org_membership m ON m.user_identity_id = ui.id "
+                "WHERE m.organization_id = :i)"
+            ),
+            {"i": org_id},
+        ).rowcount
         # The tickets last, at any place in the list. The lock below says why.
         for table in sorted(_ORG_PURGE_DELETES, key=lambda t: t == "operator_ticket"):
             if table == "operator_ticket":
@@ -8581,14 +8595,16 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
 
     with get_engine().begin() as conn:
         # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`
-        # and never takes a Core seat. It writes nothing, except the invitee
-        # promotion behind a flag (task 6395, `_resolve_for_app`).
+        # and never takes a Core seat. It writes nothing, except behind two
+        # flags: the invitee promotion (task 6395) and the note of a sign-in
+        # that found no customer (task 711).
         served = store.deployment_app(conn, deployment_id=caller.deployment_id)
         if served is not None:
             return _resolve_for_app(conn, req, caller, served)
 
         visible = store.deployment_visible_orgs(
-            conn, deployment_id=caller.deployment_id, email=req.email
+            conn, deployment_id=caller.deployment_id, email=req.email,
+            works_in=caller.session_org,
         )
 
         # Partitioned by the ONE state machine, never by a local frozenset of
@@ -8614,6 +8630,7 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # existence oracle (clause 5, CP-3's `recorded:false` lesson).
             # In particular: no `identity_id`, which would otherwise say
             # whether this email is known to the Console at all.
+            _note_unrouted(conn, req, caller)
             return {"organizations": []}
 
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
@@ -8790,6 +8807,84 @@ def _app_resolve_activates_invited() -> bool:
     return os.environ.get(_APP_RESOLVE_ACTIVATES_INVITED_ENV, "").strip().lower() in _TRUTHY
 
 
+#: Task 711, H-176. Off by default: a row holds the address of a person who is
+#: no customer (work_plan §6 D4, `enforcement-flip`).
+_RECORD_UNROUTED_SIGNINS_ENV = "CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS"
+UNROUTED_SWEEP_EVERY_SECONDS = 3600
+_UNROUTED_LIST_MAX = 200
+
+
+def _records_unrouted_signins() -> bool:
+    return os.environ.get(_RECORD_UNROUTED_SIGNINS_ENV, "").strip().lower() in _TRUTHY
+
+
+def _note_unrouted(conn, req: ResolveRequest, caller: DeploymentCaller) -> None:
+    """Record a sign-in that found no customer, for the operator.
+
+    🔴 **It never changes the answer.** The write has its own savepoint and a
+    short lock timeout, and each failure ends here. The box must not tell the
+    cases apart (clause 5), so nothing of this reaches the answer. One case is
+    outside: a database connection that dies here fails the request.
+
+    ⚠️ The log line names the kind of the fault only. The text of a database
+    error can hold the address.
+    """
+    if not _records_unrouted_signins():
+        return
+    email = req.email.strip()
+    if "@" not in email or len(email) > 320:
+        return
+    try:
+        with conn.begin_nested():
+            store.unrouted_signin_note(conn, deployment_id=caller.deployment_id, email=email)
+    except Exception as exc:
+        _log.warning("signin.unrouted_not_recorded error=%s", type(exc).__name__)
+
+
+def _sweep_unrouted_once() -> int:
+    with get_engine().begin() as conn:
+        return store.unrouted_signin_sweep(conn)
+
+
+async def _unrouted_sweeper() -> None:
+    """Delete the addresses that we may not keep. Runs for the process life."""
+    while True:
+        try:
+            await asyncio.to_thread(_sweep_unrouted_once)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("signin.unrouted_sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(UNROUTED_SWEEP_EVERY_SECONDS)
+
+
+@app.get("/signins/unrouted")
+def list_unrouted_signins(staff: Operator) -> dict[str, Any]:
+    """The sign-ins of the last 14 days that found no customer, newest first.
+
+    ⚠️ The address is what the box sent. Not each box proves it, so no reader
+    may call it verified. ``recording`` is false while the flag is off, so an
+    empty list is not read as "nobody tried". ``truncated`` says that more rows
+    exist, so nobody reads "not in the list" as "did not try".
+    """
+    with get_engine().begin() as conn:
+        rows = store.unrouted_signin_list(conn, limit=_UNROUTED_LIST_MAX + 1)
+    truncated = len(rows) > _UNROUTED_LIST_MAX
+    rows = rows[:_UNROUTED_LIST_MAX]
+    return {
+        "recording": _records_unrouted_signins(),
+        "truncated": truncated,
+        "signins": [
+            {
+                "email": r["email"],
+                "box": r["box"],
+                "first_seen_at": _iso(r["first_seen_at"]),
+                "last_seen_at": _iso(r["last_seen_at"]),
+                "attempts": r["attempts"],
+            }
+            for r in rows
+        ],
+    }
+
+
 def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: str) -> dict[str, Any]:
     """An APP box (Aroh) asks about a person it has just authenticated (CP-APP).
 
@@ -8807,7 +8902,8 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
       refusals live. One exception, behind a flag that is off by default
       (task 6395): with ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`` on
       and ONE admissible organization, it promotes an ``invited`` member
-      (D50.3). It still takes no seat.
+      (D50.3). It still takes no seat. A sign-in that finds no customer is
+      noted too, behind its own flag (:func:`_note_unrouted`).
     * **``seat`` is the APP seat**, and ``app_seats`` carries its three counts,
       so the box can tell a person that every seat is in use before it asks.
 
@@ -8826,6 +8922,7 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
                 status_code=403,
                 detail=f"organization is {refused[0]['status']}",
             )
+        _note_unrouted(conn, req, caller)
         return {"organizations": [], "app": app}
 
     if len(admissible) == 1 and _app_resolve_activates_invited():
@@ -10199,7 +10296,8 @@ def _admin_scheme_for_deployment(
         )
 
     visible = store.deployment_visible_orgs(
-        conn, deployment_id=caller.deployment_id, email=req.actor_email
+        conn, deployment_id=caller.deployment_id, email=req.actor_email,
+        works_in=caller.session_org,
     )
     admissible = [o for o in visible if capabilities_of(o["status"]).can_sign_in]
     if not admissible:
@@ -13407,13 +13505,11 @@ async def _settle_unstarted_stream(
                 usage = one.usage
         # The database call runs off the loop.
         client_left = not any(one.done for one in read)
-        tally = AnswerTally()
-        for chunk in head:
-            tally.add(chunk)
+        # No tally: the customer got no text, so an estimate has nothing to bill.
         await asyncio.to_thread(
             lambda: _meter_stream(
                 usage, bool(head), client_left,
-                org_id=org_id, request_id=request_id, tally=tally, **call,
+                org_id=org_id, request_id=request_id, **call,
             )
         )
     finally:
@@ -17161,7 +17257,7 @@ def _sandbox_admit_gates(
     try:
         store.place_hold(
             conn, org_id=caller.organization_id, request_id=request_id,
-            credits=hold, to_last_credit=_to_last_credit(),
+            credits=hold, to_last_credit=_to_last_credit(), whole=True,
         )
     except store.HoldRefused as refused:
         # A dict with the gate's own word, so the refusal row says

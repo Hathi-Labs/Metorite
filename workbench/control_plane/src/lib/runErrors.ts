@@ -91,7 +91,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   credits: {
     title: "Out of AI credits",
     body:
-      "Your organization is out of AI credits. Ask an admin of your organization to get more credits. " +
+      "Your organization is out of AI credits. An admin can add credits in Settings, Billing. " +
       "Your message is saved.",
     retry: false,
   },

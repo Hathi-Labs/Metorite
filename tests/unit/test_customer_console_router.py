@@ -4070,14 +4070,11 @@ class TestTheLastCredit:
         slug, key = org_key
         _grant(client, slug, "50")
 
-        def held(name):
-            with db.begin() as c:
-                store.place_hold(c, org_id=org_id, request_id=name,
-                                 credits=Decimal(900), to_last_credit=True)
-                return store.open_holds_by_org(c, org_id=org_id)[org_id]
-
-        # The first call takes 80 and not the whole room of 850.
-        assert [held(f"n{i}") for i in range(9)] == [80 * (i + 1) for i in range(9)]
+        with db.begin() as c:
+            store.place_hold(c, org_id=org_id, request_id="large",
+                             credits=Decimal(900), to_last_credit=True)
+            # The first call takes 80 and not the whole room of 850.
+            assert store.open_holds_by_org(c, org_id=org_id)[org_id] == 80
         assert _complete(client, key).status_code == 200
         assert len(calls) == 1
 
@@ -4096,14 +4093,29 @@ class TestTheLastCredit:
         slug, key = org_key
         _grant(client, slug, "10")
         with db.begin() as c:
-            for i in range(11):
+            for i, size in enumerate([75] * 10 + [60]):  # the 10 and all of the 800
                 store.place_hold(c, org_id=org_id, request_id=f"n{i}",
-                                 credits=Decimal(75), to_last_credit=True)
+                                 credits=Decimal(size), to_last_credit=True)
         r = _complete(client, key)
         assert r.status_code == 402
         d = r.json()["detail"]
         assert Decimal(d["top_up"]["balance_credits"]) == 10
         assert Decimal(d["top_up"]["credits_required"]) == Decimal(d["hold_credits"]) - 10
+
+    def test_ten_large_calls_at_once_do_not_all_start(self, db, client, org_key, org_id):
+        """A call of 850 reserves 80 near the end, so ten of them could cost 8,500."""
+        slug, _ = org_key
+        _grant(client, slug, "50")
+        held = 0
+        for i in range(10):
+            try:
+                with db.begin() as c:
+                    store.place_hold(c, org_id=org_id, request_id=f"big{i}",
+                                     credits=Decimal(850), to_last_credit=True)
+                held += 1
+            except store.HoldRefused:
+                pass
+        assert held == 1
 
     def test_a_burst_on_the_last_credit_has_a_bound(self, db, client, org_key, org_id):
         import threading
@@ -4127,10 +4139,10 @@ class TestTheLastCredit:
             t.start()
         for t in threads:
             t.join(20)
-        # 11 of 72 and one of 13 are the 5 credits and the 800 of overlap.
-        # So the 10 helpers of one agent run together at any balance above zero.
-        assert sorted(done) == ["held"] * 12 + ["refused"] * 2
+        # 11 of 72 fit in the 5 credits and the 800 of overlap. So the 10 helpers
+        # of one agent run together at any balance above zero.
+        assert sorted(done) == ["held"] * 11 + ["refused"] * 3
         with db.begin() as c:
             assert store.open_holds_by_org(c, org_id=org_id) == {
-                org_id: 5 + store.LAST_CREDIT_OVERLAP}
+                org_id: Decimal(11 * 72)}
             assert store.settled_balance(c, org_id=org_id) == 5

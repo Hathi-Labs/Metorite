@@ -23,8 +23,8 @@ export function useRunGone(
 
 /**
  * FORGE-10c. The one way that the run panel reports a yes or no fact of its
- * run to the task panel: `useRunGone` and the agent that stopped. The task
- * panel keeps the fact in its own state, and never in the task row.
+ * run to the task panel: `useRunGone`, the agent that stopped and the
+ * silent machine (FORGE-4c-2). The task panel keeps the fact in its own state, and never in the task row.
  */
 export function useRunReport(
   taskId: string,

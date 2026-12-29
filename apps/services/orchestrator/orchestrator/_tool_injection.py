@@ -3129,7 +3129,7 @@ def _drop_member_chat_tools(agents: list[Any]) -> None:
         from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
     except Exception:
         names = frozenset({"agent_places", "agent_sessions", "start_agent", "stop_agent",
-                           "stopped_agents", "restart_agents"})
+                           "stopped_agents", "restart_agents", "restart_silent_agent"})
     _drop_own_tools(agents, names)
 
 

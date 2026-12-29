@@ -297,6 +297,8 @@ describe("a customer past zero", () => {
     ).map((f) => f.label);
     expect(labels[0]).toBe("below zero — still served");
     expect(labels).not.toContain("out of credit");
+    // Task 7139: with the credit limit on, nobody is served below zero.
+    expect(orgFlags(ROW({ balance: "-500", aiStopsAtZero: true }))[0].label).toBe("below zero, AI stopped");
   });
 
   it("does not fire on a healthy balance", () => {
@@ -410,7 +412,7 @@ describe("one customer's breakdown (usage slice 3)", () => {
     const b = readBreakdown(body);
     expect(b?.apps[0].credits).toBe("81.4000");
     expect(b?.apps[0].agents[0].agent).toBe("projects-assistant");
-    expect(b?.members[0].realisedMargin).toBeNull();
+    expect(b?.members?.[0].realisedMargin).toBeNull();
   });
 
   it("refuses a body it does not understand, rather than drawing it EMPTY", () => {
@@ -420,9 +422,18 @@ describe("one customer's breakdown (usage slice 3)", () => {
     expect(readBreakdown("nope")).toBeNull();
   });
 
+  it("🔴 names that the Console keeps back are null, and never an empty list", () => {
+    const b = readBreakdown({ ...body, members: null })!;
+    expect([b.members, b.membersTotal]).toEqual([null, 240]);
+    expect(b.apps).toHaveLength(1);
+    // No field at all is still a body that this build does not know.
+    const { members: _m, ...none } = body;
+    expect(readBreakdown(none)).toBeNull();
+  });
+
   it("says when a list was cut, and stays quiet when it was not", () => {
     const b = readBreakdown(body)!;
-    expect(breakdownCut(b.members.length, b.membersTotal)).toBe("Showing 1 of 240");
+    expect(breakdownCut(b.members!.length, b.membersTotal)).toBe("Showing 1 of 240");
     expect(breakdownCut(b.apps.length, b.appsTotal)).toBeNull();
   });
 

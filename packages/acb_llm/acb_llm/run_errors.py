@@ -301,7 +301,13 @@ def credits_refused(exc: BaseException) -> bool:
 
     🔴 Another 402 is not ours: a model vendor, or a connector of the customer.
     So the Router must be the one that says it, by its type or by its reason.
+
+    Aroh only: Metorite keeps its answers as they are (Ishaan, 2026-12-29).
     """
+    from acb_common.brand import current_brand
+
+    if current_brand().key != "aroh":
+        return False
     from acb_llm.routed import OUT_OF_CREDITS, RoutedRefusal  # routed imports us
 
     def ours(e: BaseException) -> bool:

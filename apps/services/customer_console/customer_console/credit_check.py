@@ -1,6 +1,6 @@
 """Do the credit numbers of each customer agree? Read-only (task 7139).
 
-Spec: ``operator_console_money.md`` §3b.
+Spec: ``operator_console_money.md`` §3c.
 
 Four numbers say what a customer used and has: the usage rows (the usage page,
 "We charged" and the customer's own page), the ledger (the balance), the lots

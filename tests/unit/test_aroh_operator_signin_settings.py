@@ -298,7 +298,9 @@ def test_no_signin_code_reads_the_brand() -> None:
     app = ROOT / "workbench" / "operator_console" / "src"
     files = list((ROOT / "apps" / "services" / "customer_console" / "customer_console").rglob("*.py"))
     files += [app / "lib" / f"{n}.ts" for n in
-              ("identity", "googleSignin", "otp", "route", "session", "sessionCookie", "staff", "whoami")]
+              ("identity", "googleSignin", "otp", "passkeySignin", "route", "session", "sessionCookie",
+               "signinPost", "staff", "webauthn", "whoami")]
+    files += [app / "proxy.ts", *(app / "app" / "api" / "operator" / "signin").rglob("route.ts")]
     files += [app / "app" / "api" / "operator" / p / "route.ts"
               for p in ("session", "google/start", "google/callback")]
     assert len(files) > 40

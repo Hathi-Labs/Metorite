@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -1059,8 +1060,8 @@ LAST_CREDIT_OVERLAP = Decimal(800)
 
 #: The most that ONE call reserves when its full reserve does not fit in what is
 #: left. A call with a long document could reserve the whole overlap alone, and
-#: each colleague then got a refusal with credits left. At this size, 10 calls
-#: fit, however large each one is.
+#: each colleague then got a refusal with credits left. Only the call that uses
+#: up what is left takes this. After it, a call needs its full reserve.
 LAST_CREDIT_CALL = LAST_CREDIT_OVERLAP / 10
 
 
@@ -1081,6 +1082,7 @@ def place_hold(
     credits: Decimal,
     floor: Decimal = Decimal(0),
     to_last_credit: bool = False,
+    whole: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -1108,8 +1110,15 @@ def place_hold(
     counting what the running answers reserve. The answers that run then may
     reserve up to :data:`LAST_CREDIT_OVERLAP` more than is left, all together.
     So a colleague's answer does not stop mine near the end, and a burst of
-    calls on the last credit still has a bound. A call that does not fit in what
-    is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is more.
+    calls on the last credit still has a bound. The FIRST call that does not fit in
+    what is left reserves what is left, or :data:`LAST_CREDIT_CALL` when that is
+    more. When the reserves already cover what is left, a call starts only when its
+    full reserve fits in the overlap. So one large call can start near the end, and
+    ten of them cannot.
+
+    *whole*: never reserve a part, and use none of the overlap. A door that bills at
+    most its reserve sends it (the sandbox), because a part there would be free use.
+    One long step in the overlap would also stop each chat of the company.
 
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
@@ -1120,9 +1129,12 @@ def place_hold(
     balance = locked_balance(conn, org_id=org_id)
     if to_last_credit:
         room = balance + LAST_CREDIT_OVERLAP
-        if settled_balance(conn, org_id=org_id) <= 0 or room <= 0:
+        if settled_balance(conn, org_id=org_id) <= 0:
             raise HoldRefused(credits, balance)
-        credits = min(credits, room, max(balance, LAST_CREDIT_CALL))
+        if balance > 0 and not whole:
+            credits = min(credits, max(balance, LAST_CREDIT_CALL))
+        elif credits > (balance if whole else room):
+            raise HoldRefused(credits, balance)
     elif balance - credits < -floor:
         raise HoldRefused(credits, balance)
 
@@ -3452,8 +3464,19 @@ def place_organization(conn: Connection, *, org_id: str, deployment_id: str) -> 
     )
 
 
+#: A person who left one organization can start in another (task 7079). Off by
+#: default. The Console reads it on each request.
+REMOVED_ROW_YIELDS_FLAG = "CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS"
+
+
+def removed_row_yields() -> bool:
+    """Can a ``removed`` row go beside the row that the box names? **Off** unless set."""
+    said = os.environ.get(REMOVED_ROW_YIELDS_FLAG, "")
+    return said.strip().lower() in ("1", "true", "yes", "on")
+
+
 def deployment_visible_orgs(
-    conn: Connection, *, deployment_id: str, email: str
+    conn: Connection, *, deployment_id: str, email: str, works_in: str | None = None
 ) -> list[dict[str, Any]]:
     """Every organization this deployment may see for this email.
 
@@ -3477,7 +3500,10 @@ def deployment_visible_orgs(
     * ``org_membership.status`` hides ONE thing: an invitation that the person
       never accepted, beside a better row of theirs (task 7052,
       :func:`lifecycle.drop_unaccepted`). Every other status stays visible,
-      ``removed`` included. Clause 4 states the criterion as *holds a
+      ``removed`` included. With :data:`REMOVED_ROW_YIELDS_FLAG` on, a
+      ``removed`` row goes too, but only beside a better row that *works_in*
+      names (task 7079). A caller passes ``X-CC-Session-Org`` as sent. With
+      no name, the ``removed`` row stays and the doors answer 409. Clause 4 states the criterion as *holds a
       membership*, and clause 5 names no case "membership was removed".
 
     ``ORDER BY o.slug`` so the answer is stable: a caller comparing two
@@ -3520,7 +3546,7 @@ def deployment_visible_orgs(
             ),
             {"email": email, "dep": deployment_id},
         )
-    ])
+    ], works_in=works_in if removed_row_yields() else None)
 
 
 def has_membership_row(
@@ -3992,6 +4018,119 @@ def app_visible_orgs(
             {"email": email, "dep": deployment_id, "app": app},
         )
     ])
+
+
+#: True when the person of the row `u` belongs to a company of the box of `u`.
+#:
+#: One predicate for the write, the read and the sweep of `unrouted_signin`. It
+#: is wider than the two sign-in reads above, on purpose: a removed member and a
+#: company with the app off did MATCH a customer, and they are not in this list.
+#: It is not "holds a membership": a company on another box, or on none, is the
+#: failed sign-in that the operator must see.
+#:
+#: ⚠️ Each kind of box has its own arm, as the two reads have. An app box never
+#: reads `org_placement`, so a placement there does not help the person.
+_MATCHED_SIGNIN = """
+    EXISTS (
+        SELECT 1
+          FROM user_identity i
+          JOIN org_membership m ON m.user_identity_id = i.id
+          JOIN deployment b ON b.id = u.deployment_id
+         WHERE i.email = u.email
+           AND ((b.app IS NULL AND EXISTS (
+                     SELECT 1 FROM org_placement p
+                      WHERE p.organization_id = m.organization_id
+                        AND p.deployment_id = b.id))
+             OR EXISTS (
+                     SELECT 1 FROM org_app a
+                      WHERE a.organization_id = m.organization_id
+                        AND a.deployment_id = b.id AND a.app = b.app)))
+"""
+
+#: How long an address of a person who is no customer stays (task 711). It
+#: counts from the FIRST try, so a person who tries each day does not stay.
+UNROUTED_SIGNIN_DAYS = 14
+#: For each box. More is an attack or a fault, and nobody reads them all.
+UNROUTED_SIGNIN_MAX_ROWS = 10_000
+
+
+_OLD_SIGNIN = "unrouted_signin.first_seen_at <= now() - make_interval(days => :days)"
+
+
+def unrouted_signin_note(conn: Connection, *, deployment_id: str, email: str) -> None:
+    """Count one sign-in that found no customer. A matched person writes nothing.
+
+    A row that is too old starts again: the sweep can be an hour behind.
+
+    ⚠️ It waits 200 ms at most for a lock: a person waits for the answer. The
+    caller holds a savepoint, so a failure here cannot end the sign-in.
+    """
+    conn.execute(text("SELECT set_config('lock_timeout', '200ms', true)"))
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO unrouted_signin (deployment_id, email)
+            SELECT u.deployment_id, u.email
+              FROM (SELECT CAST(:dep AS uuid) AS deployment_id,
+                           CAST(:email AS citext) AS email) u
+             WHERE NOT {_MATCHED_SIGNIN}
+            ON CONFLICT (deployment_id, email) DO UPDATE
+               SET last_seen_at = now(),
+                   attempts = CASE WHEN {_OLD_SIGNIN} THEN 1
+                                   ELSE unrouted_signin.attempts + 1 END,
+                   first_seen_at = CASE WHEN {_OLD_SIGNIN} THEN now()
+                                        ELSE unrouted_signin.first_seen_at END
+            """
+        ),
+        {"dep": deployment_id, "email": email, "days": UNROUTED_SIGNIN_DAYS},
+    )
+
+
+def unrouted_signin_list(conn: Connection, *, limit: int) -> list[dict[str, Any]]:
+    """The sign-ins that found no customer, newest first."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            text(
+                f"""
+                SELECT CAST(u.email AS text) AS email, d.label AS box,
+                       u.first_seen_at, u.last_seen_at, u.attempts
+                  FROM unrouted_signin u
+                  JOIN deployment d ON d.id = u.deployment_id
+                 WHERE u.first_seen_at > now() - make_interval(days => :days)
+                   AND NOT {_MATCHED_SIGNIN}
+                 ORDER BY u.last_seen_at DESC, u.email
+                 LIMIT :limit
+                """
+            ),
+            {"days": UNROUTED_SIGNIN_DAYS, "limit": limit},
+        ).mappings()
+    ]
+
+
+def unrouted_signin_sweep(conn: Connection, *, max_rows: int = UNROUTED_SIGNIN_MAX_ROWS) -> int:
+    """Delete the old rows, the matched rows and the rows above the cap.
+
+    The cap is for each box, so the noise of one box deletes no row of another.
+    """
+    result = conn.execute(
+        text(
+            f"""
+            DELETE FROM unrouted_signin u
+             WHERE u.first_seen_at <= now() - make_interval(days => :days)
+                OR {_MATCHED_SIGNIN}
+                OR (u.deployment_id, u.email) IN (
+                    SELECT deployment_id, email
+                      FROM (SELECT deployment_id, email, row_number() OVER (
+                                       PARTITION BY deployment_id
+                                       ORDER BY last_seen_at DESC, email) AS place
+                              FROM unrouted_signin) ranked
+                     WHERE place > :max)
+            """
+        ),
+        {"days": UNROUTED_SIGNIN_DAYS, "max": max_rows},
+    )
+    return int(result.rowcount or 0)
 
 
 def app_seat_holders(conn: Connection, *, org_id: str, app: str) -> list[dict[str, Any]]:

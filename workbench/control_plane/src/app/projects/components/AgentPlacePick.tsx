@@ -11,7 +11,7 @@ import Link from "next/link";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { type PickPlace, pickKey, placeGroups } from "../lib/agentBlock";
+import { type PickPlace, isCloudPlace, pickKey, placeGroups } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { ADD_PLACE_HREF } from "../lib/askAgent";
 import { PlaceMark } from "./AgentPlaceMark";
@@ -40,6 +40,7 @@ export function PlaceLine({
           variant="ghost"
           size="sm"
           data-agent-change-place=""
+          aria-label={BLOCK_COPY.changeMachine}
           aria-expanded={picking}
           disabled={disabled}
           onClick={onToggle}
@@ -85,13 +86,17 @@ export function PlaceList({
               layout="flex items-center"
               selected={pickKey(p) === placeId}
               className="w-full gap-2 px-2 py-2 text-left"
-              onClick={() => onPick(pickKey(p))}
+              onClick={(e) => {
+                // The list closes, so the focus goes back to the button that opened it.
+                e.currentTarget.closest("[data-agent-block]")?.querySelector<HTMLElement>("[data-agent-change-place]")?.focus();
+                onPick(pickKey(p));
+              }}
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-foreground">{p.name}</span>
                 {p.detail ? <span className="block truncate text-xs text-muted-foreground">{p.detail}</span> : null}
               </span>
-              <span className={`shrink-0 text-xs ${p.starts === "now" ? "text-success" : "text-muted-foreground"}`}>
+              <span className={`shrink-0 text-xs ${p.starts === "now" && !(!isCloudPlace(p) && p.unsure) ? "text-success" : "text-muted-foreground"}`}>
                 {p.startsText}
               </span>
             </Button>

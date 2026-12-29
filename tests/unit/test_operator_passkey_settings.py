@@ -242,7 +242,8 @@ def test_the_two_slices_add_six_routes_and_take_none(client) -> None:
             for method in sorted(getattr(r, "methods", None) or ())
             if getattr(r, "path", "").startswith("/operators")]
     assert left == _OPERATOR_ROUTES
-    assert not [p for p in client.app.openapi()["paths"] if "signin" in p]
+    # `/signins/unrouted` (task 711) is a list for staff, and no way to sign in.
+    assert [p for p in client.app.openapi()["paths"] if "signin" in p] == ["/signins/unrouted"]
 
 
 @pytest.mark.parametrize("word", [None, "off"])

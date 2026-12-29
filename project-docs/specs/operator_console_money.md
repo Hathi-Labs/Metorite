@@ -187,11 +187,16 @@ credit, we should be able to give them more credits." This is for Aroh.
 - **Answers side by side at the end.** A reserve does not count as spent, on a page
   or at the gate. While credits are left, the running answers of a company may
   reserve up to 800 credits more than is left (`store.LAST_CREDIT_OVERLAP`), so 10
-  helpers of one agent run together. After that a call is refused.
-  A call that does not fit in what is left reserves what is left, or 80 credits
-  when that is more (`store.LAST_CREDIT_CALL`). So one large document never blocks
-  a colleague. This bounds the reserves. A very long answer can cost more than its
-  reserve, and the company then ends further below zero. The other doors (speech, pictures, search)
+  helpers of one agent run together at the usual reserve of 80 or less. After that
+  a call is refused.
+  The first call that does not fit in what is left reserves what is left, or 80
+  credits when that is more (`store.LAST_CREDIT_CALL`). So one large document can
+  start near the end, and it does not block a colleague. The next calls must fit
+  in the 800 with their full reserve, so ten large documents cannot start at once.
+  That one large answer can cost more than its reserve, and the company then ends
+  further below zero. A sandbox step always reserves its full price, because its
+  bill stops at its reserve. It uses none of the 800, so a long step never stops the
+  chats of a company. The other doors (speech, pictures, search)
   reserve nothing, and they stop when the credits are used.
 - **The warning.** `credits.credit_notice` is the one rule. A balance at zero or
   below is `out`. A balance under 500 credits, or under 3 days of recent use, is
