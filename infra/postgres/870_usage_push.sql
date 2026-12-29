@@ -5,8 +5,8 @@
 -- Spec: project-docs/specs/operator_usage_analytics.md §5.3.
 -- R1 · R5 · R6.
 --
--- R1: main held 866 on 2026-12-28. PRs 5284 and 5285 both hold 867, and PR 5302
---   holds 868. Check the number again at merge (scripts/premerge.sh).
+-- R1: main holds 869 (task 7002) on 2026-12-29, so this file takes 870. Check the
+--   number again at merge (scripts/premerge.sh).
 --
 -- What:
 --   `usage_push_mark` holds the SHA-256 of the rows of one person and India day
@@ -19,9 +19,10 @@
 --     no membership of the person. The job does not send the person again that day.
 --   `usage_forget` holds the address of a purged person who was sent, until the
 --     Console says that it deleted the named rows.
---   `usage_push_refused` holds each day of which the Console refused a batch and
---     then accepted none. `told` is true when the Console knows that the day is
---     not measured. It names no person.
+--   `usage_push_refused` holds each day of which the Console refused a batch, while
+--     a mark of the day has `refused_on`. `told` is true when the Console knows that
+--     the day is not measured, and each send of the day sets it back. It names no
+--     person.
 --
 -- 🔴 `usage_forget` is the ONE table of these four that holds an address. It
 --   holds one only for a person who was sent. A person who was never sent
@@ -167,7 +168,7 @@ COMMENT ON TABLE usage_forget IS
     'USG-3: a purged person whom the Console must still forget. It holds the '
     'address until the second 200, for 13 months at most. operator_usage_analytics.md §5.3.';
 COMMENT ON TABLE usage_push_refused IS
-    'USG-3: a day of which the Console refused a batch and then accepted none. '
+    'USG-3: a day of which the Console refused a batch, while a person of it is refused. '
     'Only gateway/usage_push.py writes it. operator_usage_analytics.md §5.3.';
 
 COMMIT;

@@ -400,14 +400,20 @@ batch of that day. So the body has one optional field, `not_measured`, which
 is false by default.
 
 - A refused batch writes one row in `usage_push_refused` (`organization_id`, `day`,
-  `told`), unless the run had an accepted batch of that day. The row names nobody.
-- The box then sends `{org_slug, day, people: [], not_measured: true}`. After a 200
-  it sets `told`. If the send fails, the next run sends it again.
+  `told`). The row names nobody.
+- At its end the run sends `{org_slug, day, people: [], not_measured: true}`. After a
+  200 it sets `told`. If the send fails, the next run sends it again.
+- The refusal holds while a mark of the day has `refused_on`. ⚠️ A 200 to a batch does
+  not end it, because the Console can answer 200 and store nobody. That is so for a
+  person with no membership, for our staff and for `rows: []`. The 200 also marks the
+  day as measured. So each send of the day sets `told` back, and the run says again
+  that the day is not measured.
 - While the row is there, no quiet run sends the report of that day.
-- An accepted batch of the day deletes the row, and the day is measured again. The
-  row goes also when the day leaves the 34 days.
+- With no refused mark left, the run reports the day as measured and deletes the row.
+  So a day ends its refusal when the person is accepted, dropped or purged. The row
+  goes also when the day leaves the 34 days.
 - With `not_measured` and people the Console answers 422. With no people it removes
-  the mark of the day, when nobody has a row on that day. The day then reads as null.
+  the mark of the day, when the day has no total. The day then reads as null.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day`, `digest` and
@@ -420,10 +426,12 @@ the Console accepted or refused.
 - A mark holds the last content that the Console took or refused. There is none for
   a person that the Console dropped. The column `usage_push_member.dropped_on` holds
   the India day of the drop, and no address. The job tries that person again on the
-  next India day.
+  next India day. A refused mark of that person loses `refused_on`, on each day, and
+  its digest becomes one that equals no content.
 - **413 and 422 refuse the content.** The job sends the two halves of the batch, down
-  to one person, so one bad person holds back only that person. The halves cost 20
-  calls more in a run at most.
+  to one person, so one bad person holds back only that person. A run makes 102
+  halvings at most, with two calls each. Each day gets an equal part of what the
+  newer days left, so the bad people of one day stop no other day.
 - The content that stays refused gets the India day in `usage_push_mark.refused_on`.
   The same content goes again once on each later India day, while the day is in the
   34 days. So a repair of the Console heals the days. New content goes at once.

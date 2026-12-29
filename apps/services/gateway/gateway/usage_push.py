@@ -31,19 +31,25 @@ push of today sends one for today with no people. It does so only with the captu
 on (``usage_presence.presence_allowed``) and with no refusal of today. In each
 other case, a report would say that nobody was active, and nobody knows that.
 
-**A refused day.** A refused batch leaves a row in ``usage_push_refused``,
-unless the run had a batch of that day accepted. The run then tells the Console
-that the day is not measured, and it tries that until a 200. The row stays, so a
-later quiet run sends no report of the day. An accepted batch of the day deletes it.
+**A refused day.** A refused batch leaves a row in ``usage_push_refused``. The row
+stays while a person of the day has a mark with ``refused_on``. ⚠️ A 200 does not
+end the refusal, because the Console can take a batch and store nobody: a person
+with no membership, one of our staff, or ``rows: []``. A 200 also marks the day as
+measured there. So each send of the day sets ``told`` back, and the run says at its
+end that the day is not measured, until a 200. The Console keeps the count of a day
+that has a total. With no refused mark left, the run reports the day as measured and
+deletes the row. That happens when the person is accepted, dropped or purged.
 
 **What changed.** The database makes the SHA-256 of the sorted rows of each
 person and India day, for the last :data:`DAYS` days. A digest that differs from
 the mark is sent. A mark with no rows now is sent with ``rows: []``, and that
 clears the day in the Console. A mark holds the last content that the Console took
-or refused. There is none for a person that the Console dropped. That person is tried again on the next India
+or refused. There is none for a person that the Console dropped, and a refused mark
+of that person becomes :data:`TO_SEND`. That person is tried again on the next India
 day (``usage_push_member.dropped_on``). A batch that the Console refuses (413 or
-422) goes again in two halves, down to one person, with :data:`SPLITS` halvings in
-a run at most. The part that stays refused gets its marks with ``refused_on``, and
+422) goes again in two halves, down to one person. One run makes :data:`SPLITS`
+halvings at most, and each day gets an equal part of what the newer days left. So
+the bad people of one day never stop the split of another day. The part that stays refused gets its marks with ``refused_on``, and
 the same content goes again on the next India day. The other batches go on, and the
 run fails at its end. Each other status is a failure of the run, and the next run
 sends the same content.
@@ -102,10 +108,14 @@ DAYS = 34
 #: The people of one push, and the addresses of one forget (the door's limits).
 PEOPLE = 500
 FORGETS = 100
-#: The refused batches that one run halves. Each one costs two more calls.
-SPLITS = 10
+#: The refused batches that one run halves. Each one costs two more calls. With each
+#: day refused, a day still gets 3. :data:`BUDGET_S` is the limit in time.
+SPLITS = 3 * DAYS
 #: The mark of a person with no rows on the day, when the Console refused that.
 NO_ROWS = "0" * 64
+#: The mark of refused content of a person whom the Console dropped later. It equals
+#: no digest, so the content goes again, and it holds back no day.
+TO_SEND = "f" * 64
 #: No new call starts this many seconds after the first one.
 BUDGET_S = 30.0
 #: The time with no call of any org, after two orgs in a row got no answer.
@@ -237,6 +247,13 @@ _DROPPED_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND user_id = ANY(CAST(:ids AS uuid[]))"
 )
 
+#: On each day, because the Console said it of the person and not of the day.
+_DROPPED_MARKS_SQL = (
+    f"UPDATE usage_push_mark SET digest = '{TO_SEND}', refused_on = NULL "
+    f"WHERE organization_id = {_BOUND_ORG} AND user_id = ANY(CAST(:ids AS uuid[])) "
+    "AND refused_on IS NOT NULL"
+)
+
 _OLD_REFUSED_SQL = (
     f"DELETE FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
     "AND day < CAST(:first AS date)"
@@ -245,16 +262,19 @@ _REFUSED_SQL = (
     "INSERT INTO usage_push_refused (organization_id, day) "
     f"VALUES ({_BOUND_ORG}, CAST(:day AS date)) ON CONFLICT DO NOTHING"
 )
-_ACCEPTED_SQL = (
+_ENDED_SQL = (
     f"DELETE FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
     "AND day = CAST(:day AS date)"
 )
+#: Each refusal, and if a person of the day is still refused.
 _REFUSALS_SQL = (
-    f"SELECT day, told FROM usage_push_refused WHERE organization_id = {_BOUND_ORG} "
-    "ORDER BY day DESC"
+    "SELECT r.day, r.told, EXISTS (SELECT 1 FROM usage_push_mark m "
+    f"WHERE m.organization_id = {_BOUND_ORG} AND m.day = r.day "
+    "AND m.refused_on IS NOT NULL) AS holds "
+    f"FROM usage_push_refused r WHERE r.organization_id = {_BOUND_ORG} ORDER BY r.day DESC"
 )
 _TOLD_SQL = (
-    f"UPDATE usage_push_refused SET told = true WHERE organization_id = {_BOUND_ORG} "
+    f"UPDATE usage_push_refused SET told = :told WHERE organization_id = {_BOUND_ORG} "
     "AND day = CAST(:day AS date)"
 )
 
@@ -455,6 +475,8 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
         live = [str(i) for i in (await db.execute(
             text(_SENT_SQL), {"ids": ids, "today": today})).scalars()]
         rows = (await db.execute(text(_ROWS_SQL), {"day": day, "ids": live})).mappings().all()
+        if rows:  # Before the call: a 200 measures the day, also when it gets lost.
+            await db.execute(text(_TOLD_SQL), {"day": day, "told": False})
     people = [dict(r) for r in rows]
     if not people:
         return False
@@ -469,12 +491,38 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
     clear = [p["user_id"] for p in taken if not p["digest"]]
     out = [p["user_id"] for at, p in enumerate(people) if at in dropped]
     async with tenant_session(org) as db:
-        await db.execute(text(_ACCEPTED_SQL), {"day": day})
         await _mark(db, day, [p for p in taken if p["digest"]])
         if clear:
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
         if out:
             await db.execute(text(_DROPPED_SQL), {"today": today, "ids": out})
+            await db.execute(text(_DROPPED_MARKS_SQL), {"ids": out})
+    return True
+
+
+async def _end_days(org: str, slug: str, last: date, accepted: set[date], until: float) -> bool:
+    """After all batches: the report of today, and what the Console must know of each
+    refused day. False when the time is over."""
+    from acb_auth.console_resolve import push_usage_days_on_console
+
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_REFUSALS_SQL))).all()
+    todo = {r.day: bool(r.holds) for r in rows if not (r.holds and r.told)}
+    if last not in {r.day for r in rows}:
+        todo[last] = False
+    for day, not_measured in sorted(todo.items(), reverse=True):
+        # Today with the capture off gets no report: nobody knows that day.
+        if not_measured or (day not in accepted
+                            and (day != last or usage_presence.presence_allowed(org))):
+            if _clock.monotonic() > until:
+                return False
+            await _call(org, push_usage_days_on_console(
+                org_slug=slug, day=day, people=[], not_measured=not_measured))
+        async with tenant_session(org) as db:
+            if not_measured:
+                await db.execute(text(_TOLD_SQL), {"day": day, "told": True})
+            else:
+                await db.execute(text(_ENDED_SQL), {"day": day})
     return True
 
 
@@ -482,10 +530,7 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     """Send each person and day that changed. False when the time is over.
 
     A batch that the Console refuses stops no other batch. The run raises at the
-    end, with the count only. After the batches come the report of today and the
-    refused days (see the module)."""
-    from acb_auth.console_resolve import push_usage_days_on_console
-
+    end, with the count only. After the batches comes :func:`_end_days`."""
     first, last = window(now)
     async with tenant_session(org) as db:
         await db.execute(text(_OLD_MARKS_SQL), {"first": first})
@@ -496,10 +541,14 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
         days.setdefault(day, []).append(user_id)
     batches = deque((day, ids[at:at + PEOPLE])
                     for day, ids in days.items() for at in range(0, len(ids), PEOPLE))
-    refused, total, splits, in_time = 0, len(batches), 0, True
+    refused, total, in_time = 0, len(batches), True
     accepted: set[date] = set()
+    # The batches of one day follow each other, and its halves go to the front.
+    current, waiting, part, left = None, len(days), 0, SPLITS
     while batches:
         day, ids = batches.popleft()
+        if day != current:
+            current, part, waiting = day, left // waiting, waiting - 1
         if _clock.monotonic() > until:
             in_time = False
             break
@@ -508,33 +557,20 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
                 accepted.add(day)
         except _BatchRefused as exc:
             went = [p["user_id"] for p in exc.people]
-            split = len(went) > 1 and splits < SPLITS
+            split = len(went) > 1 and part > 0
             async with tenant_session(org) as db:
-                if day not in accepted:
-                    await db.execute(text(_REFUSED_SQL), {"day": day})
+                await db.execute(text(_REFUSED_SQL), {"day": day})
                 if not split:
                     await _mark(db, day, exc.people, refused_on=last)
             if split:
                 half = len(went) // 2
                 batches.extendleft([(day, went[half:]), (day, went[:half])])
-                splits, total = splits + 1, total + 1
+                part, left, total = part - 1, left - 1, total + 1
             else:
                 refused += 1
                 _log.warning("usage_push.refused", org=org, people=len(went), answer=str(exc))
-    async with tenant_session(org) as db:
-        told = {r.day: bool(r.told) for r in await db.execute(text(_REFUSALS_SQL))}
-    extra = [(day, True) for day, known in told.items() if not known]
-    if last not in accepted and last not in told and usage_presence.presence_allowed(org):
-        extra.insert(0, (last, False))
-    for day, not_measured in extra:
-        in_time = in_time and _clock.monotonic() <= until
-        if not in_time:
-            break
-        await _call(org, push_usage_days_on_console(
-            org_slug=slug, day=day, people=[], not_measured=not_measured))
-        if not_measured:
-            async with tenant_session(org) as db:
-                await db.execute(text(_TOLD_SQL), {"day": day})
+    if in_time:
+        in_time = await _end_days(org, slug, last, accepted, until)
     if refused:
         raise UsagePushFailed(f"the Console refused {refused} of {total} batches")
     return in_time

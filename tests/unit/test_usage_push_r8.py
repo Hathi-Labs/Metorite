@@ -227,7 +227,7 @@ async def test_a_refusal_of_today_sends_no_report(w, monkeypatch) -> None:
 
 
 @_DB_GATE
-async def test_a_day_with_a_refused_batch_is_not_measured_until_one_is_accepted(w) -> None:
+async def test_a_day_with_a_refused_batch_is_not_measured_until_it_is_accepted(w) -> None:
     """A quiet run marks the day, and then a batch of it is refused. Without
     ``not_measured`` the Console would show 0 people for the day. Three days."""
     slug, ana = w.slug(w.a), w.member()
@@ -248,14 +248,15 @@ async def test_a_day_with_a_refused_batch_is_not_measured_until_one_is_accepted(
         assert w.console.measured == set()
         assert w.console.reports == [(slug, day.isoformat())], "the first run only"
         assert w.console.unmeasured == [
-            (slug, (TODAY + timedelta(days=m)).isoformat()) for m in range(n + 1)], "one time each"
+            (slug, (TODAY + timedelta(days=m)).isoformat())
+            for k in range(n + 1) for m in (*reversed(range(k)), k)], "once after each send of the day"
     # An accepted batch measures the day again, and a quiet run reports again.
     w.console.refuse = lambda _body: False
     w.used(ana, day, "tasks")
     await w.push(now=now)
     assert w.console.measured == {(slug, day)}
     await w.push(now=now)
-    assert len(w.console.reports) == 2 and len(w.console.unmeasured) == 3
+    assert len(w.console.reports) == 2 and len(w.console.unmeasured) == 6
 
 
 @_DB_GATE
@@ -277,7 +278,7 @@ async def test_a_not_measured_that_fails_goes_again(w, fault) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize("bad", [0, 1])
-async def test_an_accepted_batch_of_the_day_ends_the_refusal(w, monkeypatch, bad) -> None:
+async def test_an_accepted_batch_beside_a_refused_one_keeps_the_count(w, monkeypatch, bad) -> None:
     monkeypatch.setattr(usage_push, "PEOPLE", 1)
     people = sorted((w.member() for _ in range(2)), key=lambda who: who["id"])
     for who in people:
@@ -285,7 +286,9 @@ async def test_an_accepted_batch_of_the_day_ends_the_refusal(w, monkeypatch, bad
     w.console.refuse = lambda b: b["people"][0]["email"] == people[bad]["email"].lower()
     with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 2 batches"):
         await w.push()
-    assert w.console.unmeasured == [] and w.console.measured == {(w.slug(w.a), TODAY)}
+    # The Console hears it, and it keeps the day, because the day has a total.
+    assert w.console.unmeasured == [(w.slug(w.a), TODAY.isoformat())]
+    assert w.console.measured == {(w.slug(w.a), TODAY)}
     assert w.held(people[1 - bad]) == [TODAY]
 
 
@@ -439,13 +442,14 @@ async def test_one_bad_person_holds_back_only_that_person(w) -> None:
     assert [len(b["people"]) for _p, b in w.console.calls].count(1) == 2
     assert len(w.console.calls) == 7
     assert [w.held(who) for who in people] == [[TODAY]] * 3 + [[]] + [[TODAY]] * 4
-    assert (w.slug(w.a), TODAY) in w.console.measured and w.console.unmeasured == []
+    assert (w.slug(w.a), TODAY) in w.console.measured
     await w.push()
     assert len(w.console.calls) == 7
 
 
 @_DB_GATE
-async def test_the_split_of_refused_batches_has_an_end(w) -> None:
+async def test_the_split_of_refused_batches_has_an_end(w, monkeypatch) -> None:
+    monkeypatch.setattr(usage_push, "SPLITS", 10)
     for _ in range(40):
         w.used(w.member())
     w.console.refuse = lambda _body: True
@@ -455,6 +459,37 @@ async def test_the_split_of_refused_batches_has_an_end(w) -> None:
     assert sum(len(b["people"]) for _p, b in w.console.calls) > 40
     await w.push()
     assert len(w.console.calls) == 21, "no part goes again on this day"
+
+
+@_DB_GATE
+async def test_the_bad_people_of_one_day_do_not_stop_the_split_of_an_older_day(w) -> None:
+    """12 bad people on the newest day, and one of them beside 7 good ones before it."""
+    bad = [w.member() for _ in range(12)]
+    good = [w.member() for _ in range(7)]
+    for who in bad:
+        w.used(who)
+    for who in (*good, bad[0]):
+        w.used(who, YESTERDAY)
+    no = {who["email"].lower() for who in bad}
+    w.console.refuse = lambda body: any(p["email"] in no for p in body["people"])
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 13 of"):
+        await w.push()
+    assert [w.held(who) for who in good] == [[YESTERDAY]] * 7
+
+
+@_DB_GATE
+async def test_each_day_gets_a_part_of_the_halvings_and_the_run_has_a_limit(w, monkeypatch) -> None:
+    monkeypatch.setattr(usage_push, "SPLITS", 9)
+    days = [TODAY - timedelta(days=n) for n in range(3)]
+    for _ in range(12):
+        who = w.member()
+        for day in days:
+            w.used(who, day)
+    w.console.refuse = lambda _body: True
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 12 of 12 batches"):
+        await w.push()
+    calls = [date.fromisoformat(b["day"]) for _p, b in w.console.calls]
+    assert [calls.count(day) for day in days] == [7, 7, 7], "the batch and 3 halvings"
 
 
 @_DB_GATE
@@ -1237,65 +1272,101 @@ def test_the_migration_alone_forces_rls_and_a_second_run_changes_nothing(w) -> N
 _CONSOLE_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
 
-@_DB_GATE
-@pytest.mark.skipif(not _CONSOLE_URL, reason=(
-    "CUSTOMER_CONSOLE_DATABASE_URL unset. R8 needs a real Postgres. A skip is not a pass."))
-@pytest.mark.skipif(importlib.util.find_spec("customer_console.usage_days") is None, reason=(
-    "the Console half of USG-3 (customer_console/usage_days.py) is not on this branch"))
-async def test_the_real_console_and_the_box_agree(w, monkeypatch) -> None:
-    """The box pushes, clears and forgets on the REAL Console app and its database."""
-    from customer_console import auth
-    from customer_console.main import app
+_real = [
+    pytest.mark.skipif(not _CONSOLE_URL, reason=(
+        "CUSTOMER_CONSOLE_DATABASE_URL unset. R8 needs a real Postgres. A skip is not a pass.")),
+    pytest.mark.skipif(importlib.util.find_spec("customer_console.usage_days") is None, reason=(
+        "the Console half of USG-3 (customer_console/usage_days.py) is not on this branch")),
+]
 
-    from tests.unit._customer_console_ladder import (
-        apply_ladder,
-        ensure_deployment,
-        mint_deployment_key,
-    )
 
-    monkeypatch.setattr(usage_push, "_now", usage_push.queue._now)  # The Console has the real clock.
-    slug = f"usg3-{uuid.uuid4().hex[:8]}"
-    ana, bo, gone = w.person(), w.person(), w.person()
-    today = usage_push.window(usage_push._now())[1]
-    eng = create_engine(_CONSOLE_URL, future=True)
+def _real_console(f):
+    for mark in _real:
+        f = mark(f)
+    return _DB_GATE(f)
 
-    def held() -> list[tuple]:
-        with eng.connect() as c:
-            return [tuple(r) for r in c.execute(text(
-                "SELECT lower(i.email::text), d.day, d.kind, d.key, d.count, d.minutes "
-                "FROM usage_person_day d JOIN user_identity i ON i.id = d.user_identity_id "
-                "JOIN organization o ON o.id = d.organization_id WHERE o.slug = :s "
-                "ORDER BY 1, 2, 3, 4"), {"s": slug})]
 
-    def measured() -> list[date]:
-        with eng.connect() as c:
-            return [r[0] for r in c.execute(text(
-                "SELECT r.day FROM usage_report r JOIN organization o "
-                "ON o.id = r.organization_id WHERE o.slug = :s ORDER BY 1"), {"s": slug})]
+class RealConsole:
+    """The REAL Console app and its database, in process, with the real clock."""
 
-    try:
-        with eng.begin() as c:
+    def __init__(self, w: Box, monkeypatch, *members: dict) -> None:
+        from customer_console import auth
+        from customer_console.main import app
+
+        from tests.unit._customer_console_ladder import (
+            apply_ladder,
+            ensure_deployment,
+            mint_deployment_key,
+        )
+
+        monkeypatch.setattr(usage_push, "_now", usage_push.queue._now)
+        self.slug = f"usg3-{uuid.uuid4().hex[:8]}"
+        self.eng = create_engine(_CONSOLE_URL, future=True)
+        #: The addresses whose batches get a 422 before the app.
+        self.refuse: set[str] = set()
+        with self.eng.begin() as c:
             apply_ladder(c)
-            deployment = ensure_deployment(c, label=slug)
+            deployment = ensure_deployment(c, label=self.slug)
             key = mint_deployment_key(c, deployment_id=deployment,
                                       capabilities=[auth.SERVE_CAPABILITY])
             org = c.execute(text("INSERT INTO organization (slug, name) VALUES (:s, 'Example') "
-                                 "RETURNING id"), {"s": slug}).scalar()
+                                 "RETURNING id"), {"s": self.slug}).scalar()
             c.execute(text("INSERT INTO org_placement (organization_id, deployment_id) "
                            "VALUES (:o, :d)"), {"o": org, "d": deployment})
-            for who in (ana, bo):
+            for who in members:
                 person = c.execute(text("INSERT INTO user_identity (email) VALUES (:e) "
                                         "RETURNING id"), {"e": who["email"].lower()}).scalar()
                 c.execute(text("INSERT INTO org_membership (organization_id, user_identity_id) "
                                "VALUES (:o, :p)"), {"o": org, "p": person})
         monkeypatch.setenv("OPERATOR_USAGE", "1")  # The doors of the Console are off without it.
         monkeypatch.setenv("CUSTOMER_CONSOLE_DEPLOYMENT_KEY", key)
-        monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", f"{slug}={w.a}")
+        monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", f"{self.slug}={w.a}")
         get_settings.cache_clear()
+        real = httpx.ASGITransport(app=app)
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            if any(address.encode() in request.content for address in self.refuse):
+                return httpx.Response(422, json={"detail": "refused"})
+            return await real.handle_async_request(request)
+
         monkeypatch.setattr(
             "acb_auth.console_resolve._new_http_client",
-            lambda *a, **k: httpx.AsyncClient(transport=httpx.ASGITransport(app=app)))
-        now = usage_push._now()
+            lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+
+    def held(self) -> list[tuple]:
+        with self.eng.connect() as c:
+            return [tuple(r) for r in c.execute(text(
+                "SELECT lower(i.email::text), d.day, d.kind, d.key, d.count, d.minutes "
+                "FROM usage_person_day d JOIN user_identity i ON i.id = d.user_identity_id "
+                "JOIN organization o ON o.id = d.organization_id WHERE o.slug = :s "
+                "ORDER BY 1, 2, 3, 4"), {"s": self.slug})]
+
+    def measured(self) -> list[date]:
+        with self.eng.connect() as c:
+            return [r[0] for r in c.execute(text(
+                "SELECT r.day FROM usage_report r JOIN organization o "
+                "ON o.id = r.organization_id WHERE o.slug = :s ORDER BY 1"), {"s": self.slug})]
+
+    def people(self, day: date) -> int | None:
+        """The people of *day* on the page. None when nobody measured the day."""
+        from customer_console import usage_days
+
+        with self.eng.connect() as c:
+            org = c.execute(text("SELECT id FROM organization WHERE slug = :s"),
+                            {"s": self.slug}).scalar()
+            use = usage_days.active_use(c, org_id=str(org), first=day, last=day)
+        return next((d["people"] for d in use["days"] if d["day"] == day), None)
+
+
+@_real_console
+async def test_the_real_console_and_the_box_agree(w, monkeypatch) -> None:
+    """The box pushes, clears and forgets on the REAL Console app and its database."""
+    ana, bo, gone = w.person(), w.person(), w.person()
+    real = RealConsole(w, monkeypatch, ana, bo)
+    slug, held, measured = real.slug, real.held, real.measured
+    now = usage_push._now()
+    today = usage_push.window(now)[1]
+    try:
         assert await w.push(now=now) is True  # No use at all: the box reports in.
         assert measured() == [today] and held() == []
         async with tenant_engine_scope(w.dsn):
@@ -1318,4 +1389,128 @@ async def test_the_real_console_and_the_box_agree(w, monkeypatch) -> None:
         await w.push(now=now)
         assert held() == [] and w.forgets() == []
     finally:
-        eng.dispose()
+        real.eng.dispose()
+
+
+async def _tries(w: Box, now) -> None:
+    """One run. A part that stays refused fails it, and that is no fault here."""
+    try:
+        await w.push(now=now)
+    except usage_push.UsagePushFailed as exc:
+        assert "refused" in str(exc)
+
+
+@_real_console
+@pytest.mark.parametrize("end", ["accepted", "forgotten", "dropped"])
+@pytest.mark.parametrize("first", ["dropped", "staff", "split", "cleared"])
+async def test_a_200_that_stores_nobody_never_makes_a_refused_day_read_0(
+    w, monkeypatch, first, end,
+) -> None:
+    """Bo used the product, and the Console refuses bo. Ana is accepted on the same
+    day, and nothing of ana is stored. The day reads None until bo is accepted or
+    gone."""
+    ana, bo = w.person(), w.person()
+    real = RealConsole(w, monkeypatch, *([] if first in ("dropped", "split") else [ana]),
+                       *([] if end == "dropped" else [bo]))
+    now = usage_push._now()
+    today = usage_push.window(now)[1]
+    day = today - timedelta(days=1)
+    try:
+        assert await w.push(now=now) is True  # So the read has a first measured day.
+        if first == "staff":
+            with real.eng.begin() as c:
+                c.execute(text("INSERT INTO operator (email, role) VALUES (:e, 'viewer')"),
+                          {"e": ana["email"].lower()})
+        if first == "cleared":
+            w.used(ana, day)
+            await _tries(w, now)
+            assert real.people(day) == 1
+        real.refuse = {bo["email"].lower()}
+        w.used(bo, day)
+        if first != "split":
+            await _tries(w, now)
+            assert real.people(day) == (1 if first == "cleared" else None)
+        if first == "cleared":
+            w.run(w.a, "DELETE FROM usage_day WHERE user_id = CAST(:u AS uuid)", u=ana["id"])
+        else:
+            w.used(ana, day)
+        for _ in range(3):  # The later runs of the day are quiet.
+            await _tries(w, now)
+            assert real.people(day) is None and day not in real.measured()
+        real.refuse = set()
+        if end == "forgotten":
+            await w.purge(bo)
+        else:
+            w.used(bo, day, "tasks")
+        for _ in range(2):
+            await _tries(w, now)
+            assert real.people(day) == (1 if end == "accepted" else 0)
+            assert day in real.measured()
+        assert w.run(w.a, "SELECT day FROM usage_push_refused") == []
+    finally:
+        with real.eng.begin() as c:
+            c.execute(text("DELETE FROM operator WHERE email = :e"), {"e": ana["email"].lower()})
+        real.eng.dispose()
+
+
+@_real_console
+async def test_the_console_keeps_the_count_of_a_day_with_a_total(w, monkeypatch) -> None:
+    """The box says ``not_measured`` after each send of a refused day. A day with an
+    accepted person keeps its count, also after the forget of that person."""
+    ana, bo = w.person(), w.person()
+    real = RealConsole(w, monkeypatch, ana, bo)
+    now = usage_push._now()
+    today = usage_push.window(now)[1]
+    try:
+        real.refuse = {bo["email"].lower()}
+        for who in (ana, bo):
+            w.used(who, today)
+        await _tries(w, now)
+        assert real.people(today) == 1
+        assert w.run(w.a, "SELECT told FROM usage_push_refused") == [{"told": True}]
+        await w.purge(ana)
+        w.used(bo, today, "tasks")
+        await _tries(w, now)
+        assert real.held() == [] and real.people(today) == 1
+    finally:
+        real.eng.dispose()
+
+
+@_DB_GATE
+async def test_a_drop_ends_the_refusal_of_each_day_of_the_person(w) -> None:
+    """The Console drops the person on one day of a run, and the other days wait. A
+    refusal of them must not wait for ever."""
+    bo = w.member()
+    days = [TODAY - timedelta(days=n) for n in range(3)]
+    for day in days:
+        w.used(bo, day)
+    w.console.refuse = lambda _body: True
+    with pytest.raises(usage_push.UsagePushFailed):
+        await w.push()
+    assert w.console.measured == set()
+    w.console.refuse = lambda _body: False
+    w.console.members[w.slug(w.a)].clear()
+    w.console.today = TODAY + timedelta(days=1)
+    await w.push(now=NOW + timedelta(days=1))
+    assert {day for _s, day in w.console.measured} == {*days, w.console.today}
+    # The content is not lost: a person who is a member again is sent.
+    w.console.members[w.slug(w.a)].add(bo["email"].lower())
+    w.console.today = TODAY + timedelta(days=2)
+    await w.push(now=NOW + timedelta(days=2))
+    assert w.held(bo) == sorted(days)
+
+
+@_DB_GATE
+async def test_a_refusal_of_today_with_nobody_left_and_the_capture_off_gives_no_report(
+    w, monkeypatch,
+) -> None:
+    bo = w.member()
+    w.used(bo)
+    w.console.refuse = lambda _body: True
+    with pytest.raises(usage_push.UsagePushFailed):
+        await w.push()
+    await w.purge(bo)
+    monkeypatch.setenv("USAGE_PRESENCE_ORGS", "")
+    get_settings.cache_clear()
+    assert await w.push() is True
+    assert w.console.measured == set() and w.console.reports == []
