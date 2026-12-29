@@ -441,9 +441,9 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-metorite-parity=${AROH_METORITE_PARITY:-off}"
   m="$m,aroh-decide=${AROH_DECIDE:-off}"
   # Agent access (task 7195). Always written, for the same reason: `on` clears
-  # an old `off`, and `off` clears an old `on`. Unset writes an empty value, and
-  # the render reads that as closed.
-  m="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-}"
+  # an old `off`, and `off` clears an old `on`. Unset writes `none`, and the
+  # render reads that as never opened.
+  m="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-none}"
   # The WhatsApp link service (task 6398). Always written, for the same
   # reason: `off` clears an old `on`, and the deploy then stops the unit.
   m="$m,aroh-wa-link=${AROH_WA_LINK:-off}"

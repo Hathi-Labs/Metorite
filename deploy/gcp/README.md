@@ -160,7 +160,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-chat-summary-orgs` | `none` (always written) | The org ids whose private chats get a summary: `ASSISTANT_CHAT_SUMMARY_ORGS` (PZ-33). `AROH_CHAT_SUMMARY_ORGS` of the settings file writes it. The summary job spends the AI credits of each org with no request of a member, so an org goes on the list only after a named approver on task 6305. `*` is refused (task 6439) |
 | `aroh-team-chats-off-orgs` | `none` (always written) | The org ids that support took off Team chats, separated by `;`: `TEAM_CHATS_OFF_ORGS` of the gateway. Set `AROH_TEAM_CHATS_OFF_ORGS` in the conf file. The list wins over the `*` of the parity overlay. `*` and a typo are refused (task 6472, `docs/team_chats_runbook.md` §4) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
-| `aroh-agent-access` | empty (always written) | `on` opens agent access, and an empty value keeps it closed. `off` empties `AGENT_ACCESS_ORGS` in the env of the gateway and of the MCP edge (§7a, task 7195). Set `AROH_AGENT_ACCESS` in the conf file. A missing key is `on` |
+| `aroh-agent-access` | `none` (always written) | `on` opens agent access. `none`, or a missing key, keeps it closed, with the gateway switch off. `off` closes it after an `on`: it empties `AGENT_ACCESS_ORGS` in the env of the gateway and of the MCP edge (§7a, task 7195). Set `AROH_AGENT_ACCESS` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 | `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
 | `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
@@ -574,7 +574,8 @@ key `aroh-agent-access` opens it, and it is not set yet. With `on`, two things o
 ⚠️ **The gateway switch opens one more thing.** `APP_REQUESTS_ORGS` is `*`, and
 it waits for the same switch. So `on` also lets the chat create, change and
 delete Studio records, and the member approves each one on a card. The key `off`
-does not close that part. Take the org out of `APP_REQUESTS_ORGS` for that.
+does not close that part. For that, change the line `APP_REQUESTS_ORGS=*` of
+`parity/metorite_flags.env`, and release.
 
 Writes, agent runs and box tokens stay off in both files. Each one waits for
 its own decision. So an outside agent reads, and a write call gets a refusal.
@@ -643,12 +644,16 @@ conf file. Ishaan approves each flip.
 
 | Key | Gateway switch | `AGENT_ACCESS_ORGS` in both files | Result |
 |---|---|---|---|
-| missing or empty | `false` | empty | Never opened. A release changes nothing |
+| `none`, missing or empty | `false` | empty | Never opened. A release opens no agent access |
 | `on` | `true` | from the overlays, `*` | Agents connect and read |
 | `off` | `true` | empty | Closed. Members can still see and revoke |
 
-The local connector stays open in each state. After the first `on`, close with
-`off` and never with an empty value: an empty value hides the revoke page too.
+The local connector stays open in each state.
+
+- ⚠️ **Never set `off` before the first `on`.** `off` turns the gateway switch on,
+  and that opens the Studio record writes above.
+- After the first `on`, close with `off` and never with an empty line. An empty
+  line hides the revoke page too.
 
 **To open it,** after the yes of Ishaan for aroh.si:
 

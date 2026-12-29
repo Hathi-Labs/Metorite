@@ -723,7 +723,7 @@ def _assert_the_two_services_agree(snap, out: Path) -> None:
 
 @needs_bash4
 @pytest.mark.parametrize("demo", ["", "on"])
-@pytest.mark.parametrize("access", ["", "on", "off"])
+@pytest.mark.parametrize("access", ["", "none", "on", "off"])
 @pytest.mark.parametrize(("parity", "armed"), [("on", True), ("off", True), ("", True), ("on", False)])
 def test_the_rendered_gateway_and_edge_open_the_same_orgs(
     snap, tmp_path: Path, parity: str, armed: bool, access: str, demo: str,
@@ -738,7 +738,7 @@ def test_the_rendered_gateway_and_edge_open_the_same_orgs(
         assert _orgs(env.get("AGENT_ACCESS_ORGS")) == (frozenset("*") if is_open else frozenset())
     # A key that nobody set leaves the gateway switch off, so a release of any
     # lane opens nothing. The edge line is for the local connector.
-    assert gateway["AGENT_ACCESS_ENABLED"] == ("true" if access else "false")
+    assert gateway["AGENT_ACCESS_ENABLED"] == ("true" if access in ("on", "off") else "false")
     assert edge["AGENT_ACCESS_ENABLED"] == "true" and edge["LINK_CONNECTOR_ORGS"] == "*"
     if parity == "on" and armed:
         # The off switch closes agent access only, so the six stay on.
@@ -773,11 +773,11 @@ def test_the_off_switch_empties_one_line_and_no_other(tmp_path: Path, parity: st
 
 
 @needs_bash4
-@pytest.mark.parametrize("value", ["ON", "none", "*", "true"])
+@pytest.mark.parametrize("value", ["ON", "None", "*", "true"])
 def test_a_bad_value_of_the_off_switch_stops_the_render(tmp_path: Path, value: str):
     r, out = _render_with(tmp_path, "on", "on", access=value)
     assert r.returncode != 0
-    assert "aroh-agent-access must be on or off" in r.stderr
+    assert "aroh-agent-access must be on, off or none" in r.stderr
     assert not (out / ".env").exists()
 
 
@@ -815,7 +815,7 @@ def test_a_later_switch_is_never_in_one_of_the_two_env_files_alone(flag: str):
 
 def test_infra_always_writes_the_key_and_production_leaves_it_empty_or_decided():
     infra = _read(GCP / "infra.sh")
-    assert 'm="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-}"' in infra
+    assert 'm="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-none}"' in infra
     assert 'case "$AROH_AGENT_ACCESS" in ""|on|off) ;; *) fail "AROH_AGENT_ACCESS must be on or off" ;; esac' in infra
     # Empty until Ishaan says yes to the release. A flip changes this one line.
     said = re.findall(r"^AROH_AGENT_ACCESS=(\S*)", _read(GCP / "gcp.prod.conf"), re.M)
@@ -826,7 +826,7 @@ def test_infra_always_writes_the_key_and_production_leaves_it_empty_or_decided()
 
 @needs_bash4
 @pytest.mark.parametrize(("setting", "want"), [
-    ("", "aroh-agent-access=,"), ("AROH_AGENT_ACCESS=on", "aroh-agent-access=on,"),
+    ("", "aroh-agent-access=none,"), ("AROH_AGENT_ACCESS=on", "aroh-agent-access=on,"),
     ("AROH_AGENT_ACCESS=off", "aroh-agent-access=off,"),
     ("AROH_AGENT_ACCESS=no", "AROH_AGENT_ACCESS must be on or off"),
 ])

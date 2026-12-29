@@ -185,7 +185,7 @@ for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
 done
 # The off switch of agent access (task 7195, Ishaan 2026-12-29, D270). The
 # metadata key aroh-agent-access has three states (README.md §7a):
-#   missing or empty  agent access never opened. AGENT_ACCESS_ENABLED of the
+#   none or missing   agent access never opened. AGENT_ACCESS_ENABLED of the
 #                     gateway is false, and AGENT_ACCESS_ORGS is empty in the env
 #                     of the gateway AND of the edge. So a release alone opens
 #                     nothing, whichever lane makes it.
@@ -199,11 +199,11 @@ done
 agent_access="$(md_key instance/attributes/aroh-agent-access)" || exit 1
 agent_access_on=true
 case "$agent_access" in
-  "") agent_access_on=false
+  ""|none) agent_access_on=false
      note "aroh-agent-access is not set: agent access stays closed" ;;
   on) ;;
   off) note "aroh-agent-access is off: AGENT_ACCESS_ORGS is empty in the gateway env and in the edge env" ;;
-  *) fail "aroh-agent-access must be on or off" ;;
+  *) fail "aroh-agent-access must be on, off or none" ;;
 esac
 # The WhatsApp link service (AROH-WA, task 6398). The metadata key
 # aroh-wa-link is `on` or `off`, and a missing key is OFF. `on` renders the
