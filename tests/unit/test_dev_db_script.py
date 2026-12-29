@@ -297,6 +297,17 @@ def test_each_new_container_names_its_user(name):
     assert runs and all('--label "metorite.user=' in ln for ln in runs), runs
 
 
+@pytest.mark.parametrize("name,count", [("dev_db.sh", 1), ("_stuc8a_db.sh", 1), ("dev_up.sh", 2)])
+def test_each_data_volume_names_its_user_and_has_no_name(name, count):
+    text = (SCRIPT.parent / name).read_text(encoding="utf-8")
+    mounts = re.findall(r'--mount "(type=volume,[^"]*)"', text)
+    assert len(mounts) == count, mounts
+    for mount in mounts:
+        assert mount.endswith(",volume-label=metorite.user=$owner"), mount
+        # A volume with a name survives `docker rm -v`.
+        assert "src=" not in mount and "source=" not in mount, mount
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
 class TestScratchStarterLabel:
     def test_a_new_set_names_the_git_top_level_of_the_caller(self, tmp_path):

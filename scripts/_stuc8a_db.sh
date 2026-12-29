@@ -77,7 +77,7 @@ start_one() {
     # METORITE_SCRATCH_TMPFS=0 to keep the data on disk.
     # On disk, the data volume carries the name of the user (task 7145). Two
     # users share one Docker daemon, and a volume does not show its owner.
-    local owner; owner="$(id -un)"
+    local owner; owner="$(id -un 2>/dev/null || id -u)"
     local data=(--mount "type=volume,dst=/var/lib/postgresql/data,volume-label=metorite.user=$owner")
     if [ "${METORITE_SCRATCH_TMPFS:-1}" != "0" ]; then
         data=(--tmpfs /var/lib/postgresql/data:size=1g)

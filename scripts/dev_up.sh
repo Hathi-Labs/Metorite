@@ -518,7 +518,7 @@ files_run() {
   port_busy "$FILES_PORT" && fail "port $FILES_PORT (the object store) is in use by another process"
   say "  starting the object store (MinIO) on :$FILES_PORT"
   MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \
-    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" --label "metorite.user=$(id -un)" \
+    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" --label "metorite.user=$(id -un 2>/dev/null || id -u)" \
     -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
     -p "$DB_BIND:$FILES_PORT:9000" "$FILES_IMAGE" server /data >/dev/null
 }
@@ -1208,7 +1208,7 @@ start_containers() {
   # --down, then start again. DEV_UP_PG_TMPFS=0 keeps the data on disk.
   # On disk, the volume carries the name of the user (task 7145): two users
   # share one Docker daemon, and a volume does not show its owner.
-  local owner; owner="$(id -un)"
+  local owner; owner="$(id -un 2>/dev/null || id -u)"
   local -a data=(--mount "type=volume,dst=/var/lib/postgresql/data,volume-label=metorite.user=$owner")
   if box_limits && [ "${DEV_UP_PG_TMPFS:-1}" != 0 ]; then
     local size="${DEV_UP_PG_TMPFS_SIZE:-2g}"
