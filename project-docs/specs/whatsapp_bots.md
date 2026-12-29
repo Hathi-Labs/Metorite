@@ -553,6 +553,8 @@ Each demo needs a flag flip on production, and the owner does it (D218). Rungs 2
 
 Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDED_ORGS`. Consent (task 1439) lands before O6. A real company's first customer bot also waits on the terms reading of WB-12.
 
+**Not on this ladder.** WhatsApp nudges to a member (epic 7150, WN-1 to WN-9) have their own steps in `proactive_reach.md` §20.6. WN-8 waits on WB-3.
+
 ### 14.2 The rows
 
 **Gate.** AGENT-SAFE means an agent builds and merges it on the test number. OWNER-GATE names the owner act. Every slice is HIGH unless the table says another tier. A row with an FO id is a row of `front_office_apps.md` §10, and its design is here.
