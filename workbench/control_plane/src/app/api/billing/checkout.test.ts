@@ -104,6 +104,10 @@ const READ_HOP = "NOT a money route (H-152): a gateway-tier READ with no Console
 
 /** The routes excluded from the gated set, each BY NAME with its reason. */
 const EXCLUDED: Record<string, string> = {
+  "credit-request/route.ts":
+    "it sends a request and moves no money; the gateway asks for an admin (task 7139)",
+  "credit-ask/route.ts":
+    "any member may ask their admin, and it moves no money (task 7139)",
   "summary/route.ts": READ_HOP + "The balance, burn and BYOK status of the member's OWN org.",
   "catalog/route.ts":
     READ_HOP +

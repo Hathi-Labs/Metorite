@@ -40,7 +40,7 @@ class Box:
             box = c.execute(text("SELECT id FROM deployment WHERE label = :l"),
                             {"l": label}).scalar_one()
             self.key = mint_deployment_key(c, deployment_id=str(box), capabilities=[
-                "registry_resolve", "member_admin", "billing_read"])
+                "resolve", "member_admin", "billing_read"])
         self.slug = f"ask-{uuid.uuid4().hex[:8]}"
         self.owner = f"owner@{self.slug}.example"
         made = client.post("/orgs/provision", headers=OP, json={

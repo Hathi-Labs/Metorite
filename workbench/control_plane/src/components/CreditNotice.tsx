@@ -14,51 +14,41 @@
 import { useEffect, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
+import AddCredits from "@/components/AddCredits";
 import NoticeBar from "@/components/NoticeBar";
 import { formatCredits } from "@/app/settings/billing/lib/billing";
+import { asksText, CREDITS_CHANGED, limitOn, type CreditState } from "@/lib/creditAsk";
 
 /** How often an open page asks again. Only while a notice can appear. */
 const AGAIN_MS = 5 * 60_000;
 
-export type CreditNoticeBody = {
-  creditNotice?: "low" | "out" | null;
-  creditContact?: string | null;
-  credits?: { balanceCredits?: number };
-};
-
-export type CreditNoticeContent = {
-  tone: "info" | "warn";
-  text: string;
-  cta: { label: string; href: string };
-};
+export type CreditNoticeContent = { tone: "info" | "warn"; text: string };
 
 /** What to say, or null for nothing. Pure, so the words have a test. */
-export function creditNoticeFor(body: CreditNoticeBody | null): CreditNoticeContent | null {
-  const word = body?.creditNotice;
-  if (word !== "low" && word !== "out") return null;
-  const contact = body?.creditContact?.trim();
-  const cta = contact
-    ? { label: `Email ${contact}`, href: `mailto:${contact}` }
-    : { label: "See billing", href: "/settings/billing" };
+export function creditNoticeFor(state: CreditState | null): CreditNoticeContent | null {
+  const word = state?.creditNotice;
+  const asked = asksText(state?.creditAsks);
   if (word === "out") {
     return {
       tone: "warn",
-      text: "Your AI credits are used up. Get more credits to keep AI working.",
-      cta,
+      text: ["Your AI credits are used up. Add credits to use AI again.", asked].filter(Boolean).join(" "),
     };
   }
-  const left = Math.max(0, body?.credits?.balanceCredits ?? 0);
+  if (word !== "low") return null;
+  const left = Math.max(0, state?.credits?.balanceCredits ?? 0);
   return {
     tone: "info",
-    text: `Your AI credits are low: ${formatCredits(left)} left. AI stops when they are used up.`,
-    cta,
+    text: [
+      `80% of your AI credits are used: ${formatCredits(left)} left. AI stops when they are used up.`,
+      asked,
+    ].filter(Boolean).join(" "),
   };
 }
 
 export default function CreditNotice() {
   const { access, loading } = useAccess();
   const admin = !loading && access.authenticated && access.is_admin;
-  const [body, setBody] = useState<CreditNoticeBody | null>(null);
+  const [body, setBody] = useState<CreditState | null>(null);
 
   useEffect(() => {
     if (!admin) return;
@@ -68,22 +58,30 @@ export default function CreditNotice() {
       try {
         const r = await fetch("/api/billing/summary", { cache: "no-store" });
         if (!r.ok) return;
-        const next = (await r.json()) as CreditNoticeBody;
+        const next = (await r.json()) as CreditState;
         if (!live) return;
         setBody(next);
         // No word at all means that the limit is off, so do not ask again.
-        if ("creditNotice" in next) timer = setTimeout(() => void read(), AGAIN_MS);
+        clearTimeout(timer);
+        if (limitOn(next)) timer = setTimeout(() => void read(), AGAIN_MS);
       } catch {
         // A notice that cannot load is no news. The page stays as it is.
       }
     };
     void read();
+    window.addEventListener(CREDITS_CHANGED, read);
     return () => {
       live = false;
+      window.removeEventListener(CREDITS_CHANGED, read);
       clearTimeout(timer);
     };
   }, [admin]);
 
   const content = admin ? creditNoticeFor(body) : null;
-  return content ? <NoticeBar {...content} /> : null;
+  if (!content || !body) return null;
+  return (
+    <NoticeBar {...content} cta={null}>
+      <AddCredits state={body} />
+    </NoticeBar>
+  );
 }

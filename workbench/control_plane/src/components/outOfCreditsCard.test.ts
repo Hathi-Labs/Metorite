@@ -1,0 +1,49 @@
+/** The calm chat notice at zero credits (task 7139). */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { NeedHelp } from "@/components/AddCredits";
+import { ErrorCardView } from "@/components/ChatErrorCard";
+import { OutOfCreditsView, type AskStep } from "@/components/OutOfCreditsCard";
+import type { CreditState } from "@/lib/creditAsk";
+
+const OUT: CreditState = { creditNotice: "out", creditContact: "credits@example.com" };
+const draw = (admin: boolean, state: CreditState | null, step?: AskStep) =>
+  renderToStaticMarkup(createElement(OutOfCreditsView, { admin, state, step }));
+
+describe("the chat at zero credits", () => {
+  it("is a calm notice: no reference, no raw text, no copy, no address", () => {
+    const html = renderToStaticMarkup(
+      createElement(ErrorCardView, { error: { code: "credits", ref: "71a4d898", raw: "402 Payment required" } }),
+    );
+    expect(html).toContain("Out of AI credits");
+    expect(html).toContain('role="status"');
+    for (const w of ["71a4d898", "402", "Reference", "full error", "Copy", "@", "destructive"]) {
+      expect(html).not.toContain(w);
+    }
+  });
+
+  it("gives an admin Add credits, and a member Ask an admin", () => {
+    expect(draw(true, OUT)).toContain("Add credits</");
+    expect(draw(true, OUT)).not.toContain("Ask an admin</");
+    expect(draw(false, OUT)).toContain("Ask an admin</");
+    expect(draw(false, OUT)).not.toContain("Add credits</");
+    expect(draw(false, OUT, "sent")).toContain("Your admins see that you asked.");
+    expect(draw(false, OUT, "failed")).toContain("Try again in a minute");
+  });
+
+  it("offers no button with no limit, and says so after a top-up", () => {
+    expect(draw(false, null)).not.toContain("<button");
+    expect(draw(false, {})).not.toContain("<button");
+    const back = draw(false, { creditNotice: null });
+    expect(back).toContain("AI works again");
+    expect(back).not.toContain("<button");
+  });
+
+  it("the help line shows the address, and nothing with none", () => {
+    const help = (contact: string | null) => renderToStaticMarkup(createElement(NeedHelp, { contact }));
+    expect(help("credits@example.com")).toContain("Need help?");
+    expect([help(null), help("  ")]).toEqual(["", ""]);
+  });
+});
