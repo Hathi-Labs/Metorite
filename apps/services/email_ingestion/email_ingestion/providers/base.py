@@ -258,6 +258,9 @@ class ProviderTooSlow(Exception):
     (task 7265). See :attr:`BaseEmailProvider.send_by`."""
 
 
+#: A send with files does not start with less time than this.
+SEND_MIN_S = 10.0
+
 #: The threads that build and read a mail with files. Two at once in the
 #: process, because one mail with 18 MB of files takes up to 275 MB of memory
 #: and two seconds of CPU for it (task 7265).

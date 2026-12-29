@@ -44,6 +44,7 @@ from email_ingestion.providers.base import (
     ProviderDidNotAnswer,
     ProviderMailTooLarge,
     ProviderTooSlow,
+    mail_work,
 )
 from email_ingestion.providers.imap import IMAPProvider
 from email_ingestion.providers.outlook import OutlookMailTooLarge
@@ -428,9 +429,9 @@ async def test_smtp_uses_the_longer_limits_for_large_files_only(
     steps: list[float | None] = []
     deadline, send = imap_mod._Deadline, imap_mod._PinnedSMTP.send_message
 
-    def _deadline(seconds: float) -> Any:
+    def _deadline(seconds: float, **kw: Any) -> Any:
         totals.append(seconds)
-        return deadline(seconds)
+        return deadline(seconds, **kw)
 
     def _send(self: Any, *a: Any, **kw: Any) -> Any:
         steps.append(self.sock.gettimeout())
@@ -522,19 +523,23 @@ async def test_a_signed_draft_that_takes_too_long_is_not_sent(
     assert not any(s.lstrip().upper().startswith("DELETE") for s in db.statements)
 
 
+@pytest.mark.parametrize("draft_id", [None, LOCAL_DRAFT_ID], ids=["new", "update"])
 async def test_a_draft_save_that_takes_too_long_ends(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch, draft_id: str | None) -> None:
     """The save holds a database connection, so it has one limit in all."""
     _route_patches(monkeypatch, _Rows(_draft_row("draft-1"), ""), _Slow())
     monkeypatch.setattr(drafting, "SAVE_MAX_S", 0.05)
 
     with pytest.raises(HTTPException) as caught:
         await drafting.upsert_draft(
-            drafting.DraftUpsertRequest(account_id="acc-1", to=[RAVI], body="b"),
+            drafting.DraftUpsertRequest(
+                account_id="acc-1", to=[RAVI], body="b", draft_id=draft_id),
             user=_ME)
 
     assert (caught.value.status_code, caught.value.detail) == (
         504, drafting.SAVE_TOO_SLOW_DETAIL)
+    # The picked files are in the page only, and a refresh drops them.
+    assert "efresh" not in drafting.SAVE_TOO_SLOW_DETAIL
 
 
 def _direct_send(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
@@ -580,16 +585,20 @@ async def test_the_provider_gets_only_the_time_that_is_left(
     totals: list[float] = []
     deadline = imap_mod._Deadline
 
-    def _deadline(seconds: float) -> Any:
+    def _deadline(seconds: float, **kw: Any) -> Any:
         totals.append(seconds)
-        return deadline(seconds)
+        return deadline(seconds, **kw)
 
     monkeypatch.setattr(imap_mod, "_Deadline", _deadline)
     _server, p = smtp()
     p.send_by = time.monotonic() + 20
     await p.send_message(to=[RAVI], subject="s", body_text="b",
                          attachments=[_file(content=BIG)])
-    assert 1 <= totals[0] <= 20
+    assert 10 <= totals[0] <= 20
+    p.send_by = time.monotonic() + 1
+    with pytest.raises(ProviderTooSlow):
+        await p.send_message(to=[RAVI], subject="s", body_text="b",
+                             attachments=[_file()])
 
     gmail = _provider()
     gmail.send_by = time.monotonic() + 1
@@ -597,6 +606,91 @@ async def test_the_provider_gets_only_the_time_that_is_left(
         await gmail.send_message(to=[RAVI], subject="s", body_text="b",
                                  attachments=[_file()])
     assert fake.uploads == []
+
+
+async def test_outlook_does_not_send_with_no_time_left(wire) -> None:  # noqa: F811
+    service = wire(_SendingGraph())
+    p = _wired_provider()
+    p.send_by = time.monotonic() + 20
+
+    with pytest.raises(ProviderAttachmentFailed):
+        await p.send_message(to=[RAVI], subject="s", body_text="b",
+                             attachments=[_file(content=BIG)])
+
+    assert "POST /messages/draft-1/send" not in service.order()
+
+
+async def test_a_gmail_send_has_its_limit_in_all(
+        fake: _Gmail, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Google can have the mail by then, so the error is "did not answer"."""
+    async def _slow(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        raise AssertionError("the limit did not end the send")
+
+    transport, client = httpx.MockTransport(_slow), httpx._client.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: client(
+        *a, **{**kw, "transport": transport}))
+    monkeypatch.setattr(gmail_mod, "SEND_MIN_S", 0.0)
+    monkeypatch.setattr(gmail_mod, "GMAIL_FILES_TIMEOUT_S", 0.1)
+
+    with pytest.raises(ProviderDidNotAnswer):
+        await _provider().send_message(to=[RAVI], subject="s", body_text="b",
+                                       attachments=[_file()])
+
+
+async def test_two_large_mails_at_once_are_built_off_the_loop(
+        smtp, monkeypatch: pytest.MonkeyPatch) -> None:
+    running, peak, threads = 0, 0, set()
+    lock = threading.Lock()
+
+    def _job() -> None:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+
+    await asyncio.gather(*(mail_work(_job) for _ in range(6)))
+    assert peak == 2
+
+    part = gmail_mod._attachment_part
+
+    def _part(att: dict[str, Any]) -> Any:
+        threads.add(threading.current_thread().name.rsplit("_", 1)[0])
+        return part(att)
+
+    monkeypatch.setattr(gmail_mod, "_attachment_part", _part)
+    _server, p = smtp()
+    await p.send_message(to=[RAVI], subject="s", body_text="b", attachments=[_file()])
+    assert threads == {"mail-build"}
+
+
+async def test_the_send_route_counts_the_picked_files(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+
+    async def _files(*_a: Any, held: int = 0, **_kw: Any) -> list[dict[str, Any]]:
+        seen.append(held)
+        raise HTTPException(status_code=413, detail="stop")
+
+    _direct_send(monkeypatch, _Refuses(AssertionError()))
+    monkeypatch.setattr(att_mod, "owned_attachment_files", _files)
+    refs = [send_mod.ArtifactAttachment(path="email-attachment:x")]
+    with pytest.raises(HTTPException):
+        await send_mod.send_email(
+            _send_request().model_copy(update={"artifacts": refs}),
+            BackgroundTasks(), user=_ME)
+
+    _route_patches(monkeypatch, _Rows(None, ""), _Slow())
+    with pytest.raises(HTTPException):
+        await drafting.upsert_draft(drafting.DraftUpsertRequest(
+            account_id="acc-1", to=[RAVI], body="b", artifacts=refs,
+            attachments=[SendAttachment(
+                filename="a", mime_type="text/plain",
+                content_b64=base64.b64encode(b"abc").decode())]), user=_ME)
+    assert seen == [1, 3]
 
 
 async def test_picked_and_pasted_files_share_one_limit(

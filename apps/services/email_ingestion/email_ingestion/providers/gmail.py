@@ -42,6 +42,7 @@ from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
 from .base import (
     SAVE_CHUNK,
+    SEND_MIN_S,
     Attachment,
     BaseEmailProvider,
     EmailAddress,
@@ -51,6 +52,7 @@ from .base import (
     InlineImage,
     InlineRead,
     MailInvite,
+    ProviderDidNotAnswer,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInThrottled,
@@ -1319,8 +1321,6 @@ GMAIL_FILES_TIMEOUT_S = 90.0
 #: The send of a draft moves no file from here. With ``SIGN_MAX_S`` of the
 #: draft send route, it stays under the 120 s of the Next proxy (task 7265).
 GMAIL_DRAFT_SEND_TIMEOUT_S = 40.0
-#: A send with files does not start with less time than this.
-SEND_MIN_S = 10.0
 
 #: The most bytes of one body part that ``get_message`` fetches by
 #: ``attachmentId`` (WS-17 EM-G2-f1, §12.3.12.3). It is two times the larger
@@ -2034,11 +2034,17 @@ class GmailProvider(BaseEmailProvider):
                 raise ProviderTooSlow
             body, content_type = _upload_body(
                 {"message": meta} if draft else meta, mail)
-            resp = await write(
-                f"{GMAIL_UPLOAD_BASE}/users/me{path}",
-                params={"uploadType": "multipart"}, content=body,
-                headers={"Content-Type": content_type},
-                timeout=wait)
+            try:
+                # ``wait`` is a limit for each step in httpx. A send has it in all.
+                async with asyncio.timeout(None if draft else wait):
+                    resp = await write(
+                        f"{GMAIL_UPLOAD_BASE}/users/me{path}",
+                        params={"uploadType": "multipart"}, content=body,
+                        headers={"Content-Type": content_type},
+                        timeout=wait)
+            except TimeoutError:
+                # Google can have the whole mail, so this never says "not sent".
+                raise ProviderDidNotAnswer("Gmail", "send") from None
         else:
             message = {"raw": _gmail_raw(mail), **meta}
             resp = await write(f"/users/me{path}",

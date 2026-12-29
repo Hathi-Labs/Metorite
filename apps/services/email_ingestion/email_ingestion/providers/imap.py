@@ -79,6 +79,7 @@ from ..imap_threads import (
 )
 from ..mail_policy import parse_mail
 from .base import (
+    SEND_MIN_S,
     Attachment,
     BaseEmailProvider,
     EmailFolder,
@@ -86,6 +87,7 @@ from .base import (
     EstimateCallback,
     ProviderFileRefused,
     ProviderMailTooLarge,
+    ProviderTooSlow,
     StoredMail,
     SyncResult,
     canonical_folder,
@@ -155,8 +157,11 @@ class _Deadline:
     wrap the caller must call :meth:`repoint` with the SSL socket that
     ``wrap_socket`` returned. :func:`_wrap_tls` does both steps."""
 
-    def __init__(self, seconds: float | None) -> None:
+    def __init__(self, seconds: float | None, *, from_now: bool = False) -> None:
         self._seconds = seconds
+        #: With ``from_now`` the time of the TCP connect counts too (task 7265).
+        self._end = (time.monotonic() + seconds
+                     if from_now and seconds is not None else None)
         self._timer: threading.Timer | None = None
         self._sock: socket.socket | None = None
         self.expired = False
@@ -168,7 +173,9 @@ class _Deadline:
         self._sock = sock
         if self._seconds is None or self._timer is not None:
             return
-        self._timer = threading.Timer(self._seconds, self._expire)
+        left = (self._seconds if self._end is None
+                else max(0.1, self._end - time.monotonic()))
+        self._timer = threading.Timer(left, self._expire)
         self._timer.daemon = True
         self._timer.start()
 
@@ -789,8 +796,10 @@ class IMAPProvider(BaseEmailProvider):
                 ) from None
             file_bytes = sum(len(a.get("content") or b"") for a in attachments or [])
             large = file_bytes > SMTP_LARGE_FILES
-            deadline = _Deadline(max(1.0, self.send_time_left(
-                SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)))
+            left = self.send_time_left(SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)
+            if left < SEND_MIN_S:
+                raise ProviderTooSlow
+            deadline = _Deadline(left, from_now=True)
             try:
                 if use_starttls and smtp_port == 587:
                     server: smtplib.SMTP = _PinnedSMTP(

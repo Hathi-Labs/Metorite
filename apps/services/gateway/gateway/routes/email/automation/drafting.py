@@ -7,6 +7,7 @@ import asyncio
 import functools
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime, timezone
@@ -3665,17 +3666,18 @@ def _file_not_attached() -> Iterator[None]:
 #: starts after the Next proxy gave up would go twice when the member tries again.
 #: The sign-in, the read of the HTML and the send itself take the rest of the 120 s.
 SIGN_MAX_S = 60.0
-#: The most seconds that a draft save may take at the provider. The request
-#: holds a database connection for that time.
+#: The most seconds that a draft save may take, with the read of its pasted
+#: files. The request holds a database connection during the provider call.
 SAVE_MAX_S = 100.0
 #: "Refresh", because the provider can take the write and then answer late. The
-#: draft then has a new id, and the next sync finds it.
+#: draft then has a new id, and the next sync finds it. A save must not say it:
+#: the picked files are in the page only, and a refresh drops them.
 SIGN_TOO_SLOW_DETAIL = (
     "The mail provider was too slow, so the mail was not sent. "
     "Refresh the page, then try again.")
 SAVE_TOO_SLOW_DETAIL = (
     "The mail provider was too slow to save this draft. Nothing was sent. "
-    "Refresh the page, then try again.")
+    "Keep this window open, and try again in a minute.")
 
 
 @asynccontextmanager
@@ -4412,6 +4414,7 @@ async def upsert_draft(
     place (no duplicates); ``reply_to_message_id`` threads a new reply draft;
     neither → a standalone draft. Returns the persisted message so the UI can show
     it in the Drafts folder and in-thread at once."""
+    save_by = time.monotonic() + SAVE_MAX_S  # the read of pasted files counts
     _refuse_bad_draft_id(req.draft_id)
     if req.from_chat:
         req = _chat_draft_text(req)
@@ -4490,7 +4493,7 @@ async def upsert_draft(
                         db, provider, req.account_id, req.draft_id,
                         drow.provider_message_id)
                     html_kw = {"body_html": kept} if kept else {}
-                async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
                     provider_id = await _update_provider_draft(
                         db, provider, req.account_id, req.draft_id,
                         drow.provider_message_id, to=to, subject=subject,
@@ -4524,7 +4527,7 @@ async def upsert_draft(
                 # Outlook's createReply sets only the sender (EM-T10 item 6).
                 with (_file_not_attached(), _mail_too_large(),
                       _gmail_refused(provider, route="draft_create", updating=False)):
-                    async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                    async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
                         provider_id = await provider.create_draft(
                             to=to, subject=subject, body_text=body,
                             reply_to_message_id=rrow.provider_message_id,
@@ -4534,7 +4537,7 @@ async def upsert_draft(
             else:
                 with (_file_not_attached(), _mail_too_large(),
                       _gmail_refused(provider, route="draft_create", updating=False)):
-                    async with _in_time(SAVE_MAX_S, SAVE_TOO_SLOW_DETAIL):
+                    async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
                         provider_id = await provider.create_draft(
                             to=to, subject=subject, body_text=body, cc=cc, bcc=bcc,
                             attachments=atts or None, exact_to=True,
