@@ -111,6 +111,7 @@ STAMP_ACTIONS: Mapping[str, frozenset[str]] = {
         "operator.bootstrap",
         "operator.first_super_admin",
         "operator.named_usage",
+        "operator.passkey_reset",  # an admin acts on another person
         "operator.scope",
         "operator.update",
     }),
@@ -131,8 +132,9 @@ UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
     "operator.code_sent",
     "operator.elevate",
     "operator.elevate_close",
-    # A person adds their own passkey. A stamp would hide who last changed the row.
+    # A person changes their own passkeys. A stamp would hide who last changed the row.
     "operator.passkey_added",
+    "operator.passkey_removed",
     "operator.signin",
     "operator.signin_refused",
     "operator.signout",

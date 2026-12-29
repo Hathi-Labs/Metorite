@@ -5579,8 +5579,8 @@ def operator_set_role(conn: Connection, *, operator_id: str, role: str) -> None:
 def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> None:
     """Change one operator's status.
 
-    ⚠️ The caller revokes the sessions. Doing it here would hide a security
-    step inside a setter, and a future caller that wanted only the status
+    ⚠️ The caller stops the person (:func:`operator_passkey_stop_all`). Doing it
+    here would hide a security step inside a setter, and a future caller that wanted only the status
     change would silently get both — or, worse, would write its own status
     update and get neither.
     """
@@ -5605,6 +5605,11 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 #   3. the `operator` row.
 #   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
 #   8. the challenges.
+#
+# ⚠️ **A second chain starts at the same row** (OPC-ID-9b, task 7018): the
+# `operator` row, the customers by id (`lock_customers`), the links. No route goes
+# down both chains. One that must do so takes 4 to 8 first, and then the customers.
+# The record is the last write of each chain.
 #
 # ⚠️ **The same statements for each address.** A stranger's row takes the same
 # reads and the same writes as a staff row, so the time shows nobody who is
@@ -5836,9 +5841,10 @@ def operator_window_close(
     )
 
 
-def operator_window_open(conn: Connection, operator_id: str) -> None:
-    """Open the set-up window of one person. It starts a new count of tries."""
-    conn.execute(
+def operator_window_open(conn: Connection, operator_id: str) -> datetime:
+    """Open the set-up window of one person. Returns its end. It starts a new count
+    of tries."""
+    return conn.execute(
         text(
             """
             UPDATE operator
@@ -5846,10 +5852,11 @@ def operator_window_open(conn: Connection, operator_id: str) -> None:
                    setup_open_until = statement_timestamp() + make_interval(hours => :hours),
                    updated_at = now()
              WHERE id = CAST(:id AS UUID)
+            RETURNING setup_open_until
             """
         ),
         {"id": operator_id, "hours": SETUP_WINDOW_HOURS},
-    )
+    ).scalar_one()
 
 
 def operator_signin_stop(
@@ -5861,9 +5868,8 @@ def operator_signin_stop(
     code of the first admin has no ``operator_id``. ``None`` is for a box with no
     code secret. ``operator_code.check`` refuses such a code too, by its time.
 
-    The caller holds the ``operator`` row. A deactivation has ended the sessions
-    before this call, and a first passkey ends none. Slice
-    OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
+    The caller holds the ``operator`` row. A first passkey ends only these two. A
+    staff write that stops a person calls :func:`operator_passkey_stop_all`.
     """
     conn.execute(
         text(
@@ -5991,7 +5997,8 @@ def operator_passkeys_live(conn: Connection, operator_id: str | None) -> list[di
         dict(row)
         for row in conn.execute(
             text(
-                "SELECT id, credential_id, transports FROM operator_passkey "
+                "SELECT id, credential_id, transports, label, created_at, last_used_at "
+                "FROM operator_passkey "
                 "WHERE operator_id = CAST(:id AS UUID) AND removed_at IS NULL "
                 "ORDER BY created_at, id"
             ),
@@ -6090,6 +6097,53 @@ def operator_passkey_used(
         ),
         {"id": passkey_id, "count": sign_count, "state": backup_state},
     )
+
+
+def operator_passkey_remove(
+    conn: Connection, operator_id: str, *, only: str | None, removed_by: str | None
+) -> int:
+    """Remove the live passkeys of one person, or *only* one of them. Returns how
+    many. The rows stay for the record. *removed_by* is ``None`` for the shared key.
+    """
+    result = conn.execute(
+        text(
+            "UPDATE operator_passkey SET removed_at = clock_timestamp(), "
+            "removed_by = CAST(:by AS UUID) "
+            "WHERE operator_id = CAST(:op AS UUID) AND removed_at IS NULL "
+            "AND (CAST(:only AS UUID) IS NULL OR id = CAST(:only AS UUID))"
+        ),
+        {"op": operator_id, "only": only, "by": removed_by},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_sessions_end(conn: Connection, operator_id: str, passkey_id: str) -> int:
+    """End the live sessions that one passkey made. Returns how many."""
+    result = conn.execute(
+        text(
+            "UPDATE operator_session SET revoked_at = now() "
+            "WHERE operator_id = CAST(:op AS UUID) AND passkey_id = CAST(:passkey AS UUID) "
+            "AND revoked_at IS NULL"
+        ),
+        {"op": operator_id, "passkey": passkey_id},
+    )
+    return int(result.rowcount or 0)
+
+
+def operator_passkey_stop_all(
+    conn: Connection, operator_id: str, *, address_hash: str | None, removed_by: str | None
+) -> tuple[int, int]:
+    """Take EACH way in from one person: the sessions, the passkeys, the codes, the
+    tickets and the challenges. Returns the sessions ended and the passkeys removed.
+
+    A reset, a deactivation and a reactivation call it, in the transaction that holds
+    the ``operator`` row. ⚠️ The order of these calls is the one lock order.
+    """
+    sessions = operator_sessions_revoke_all(conn, operator_id)
+    passkeys = operator_passkey_remove(conn, operator_id, only=None, removed_by=removed_by)
+    operator_signin_stop(conn, operator_id, address_hash=address_hash)
+    operator_challenges_end(conn, operator_id)
+    return sessions, passkeys
 
 
 def operator_challenge_insert(
