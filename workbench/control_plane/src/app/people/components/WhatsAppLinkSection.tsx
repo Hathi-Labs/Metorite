@@ -83,7 +83,7 @@ export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {
   }
 
   return (
-    <section className="rounded-xl border border-border p-3">
+    <section className={`border border-border p-3 ${manage ? "rounded-lg bg-card" : "rounded-xl"}`}>
       <div className="flex items-center gap-2 text-xs font-medium text-foreground">
         <Icon name="MessageCircle" className="h-4 w-4" />
         Chat on WhatsApp
@@ -165,7 +165,7 @@ export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {
           loading={busy}
           onClick={() => void onGetLink()}
         >
-          {issued ? "Get a new link" : "Get my link"}
+          {issued ? "Get a new link" : manage && view.links.some((l) => l.tone === "success") ? "Link another phone" : "Get my link"}
         </Button>
         {error && (
           <span className="text-[11px] text-destructive" role="alert">
@@ -176,13 +176,14 @@ export function WhatsAppLinkSection({ manage = false }: { manage?: boolean } = {
       <ConfirmDialog
         open={leaving !== null}
         title="Remove this phone?"
-        body={`${productName()} sends no message to ${leaving?.detail ?? "it"}, and does not answer it. You can link it again.`}
+        subject={leaving?.detail}
+        body={`${productName()} sends no more messages to this phone, and does not answer it. You can link it again.`}
         confirmLabel="Remove"
         busy={busy}
         onConfirm={() => {
           if (leaving) void onRemove(leaving);
         }}
-        onClose={() => setLeaving(null)}
+        onCancel={() => setLeaving(null)}
       />
     </section>
   );

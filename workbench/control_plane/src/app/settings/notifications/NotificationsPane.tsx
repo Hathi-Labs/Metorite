@@ -76,7 +76,14 @@ function useDraft(server: string): [string, (next: string) => void] {
 
 function TimeInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
-    <Input inputSize="sm" type="time" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} />
+    <Input
+      inputSize="sm"
+      type="time"
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-32"
+    />
   );
 }
 
@@ -106,7 +113,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
   const quietNew = from !== now.quiet.from || to !== now.quiet.to;
 
   return (
-    <div className="space-y-8 pb-8">
+    <div className="space-y-8 pb-24">
       <Section
         title="WhatsApp"
         description={`${productName()} can message you on your own WhatsApp when something needs you.`}
@@ -198,7 +205,7 @@ export default function NotificationsPane({ settings }: { settings: Notification
           </Row>
           <Row
             label="Quiet hours"
-            hint={quietOk(quiet) ? "Nothing interrupts you in this time." : "Choose two different times."}
+            hint={quietOk(quiet) ? "Only your own reminders and urgent alerts come in this time." : "Choose two different times."}
           >
             {chosen.quiet !== null && !quietNew ? reset("when", { quiet: null }) : null}
             <TimeInput label="Quiet hours start" value={from} onChange={setFrom} />
