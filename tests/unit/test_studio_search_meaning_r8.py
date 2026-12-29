@@ -507,26 +507,35 @@ def test_r8_a_match_that_the_member_cannot_read_gives_no_hit(m, monkeypatch) -> 
 
 
 def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) -> None:
-    """The statement sleeps, and then it has a hit. Mutation: no ``budget_s`` in the read -> the hit
-    comes, and no timeout is in the log."""
+    """The statement sleeps 3 s, and then it has a hit. The test gives it 0.5 s, so the speed of the
+    box decides nothing. Mutation: no ``budget_s`` in the read -> the hit comes, because the default
+    is 5 s. Mutation: ``_near`` gives more than the time left -> ``given`` is red."""
     said: list[dict[str, Any]] = []
+    given: list[float] = []
 
     async def go() -> Any:
         pid = await _live(m.a, OWEN)
         await _note(m, pid, title=0.9)
-        real = objects_store._NEAREST_ALL_SQL
-        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real.replace(
-            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(9)) IS NOT NULL AND n.far <= :max_far"))
-        monkeypatch.setattr(search_meaning._log, "warning", lambda event, **kw: said.append(kw))
-        monkeypatch.setattr(search, "BUDGET_S", 1.0)
-        late = await _mean(m.a, OWEN)
+        sql, read = objects_store._NEAREST_ALL_SQL, objects_store.nearest_records
+
+        async def short(*a: Any, budget_s: float, **kw: Any) -> Any:
+            given.append(budget_s)
+            return await read(*a, budget_s=0.5, **kw)
+
         monkeypatch.setattr(search, "BUDGET_S", 30.0)
-        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real)
+        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", sql.replace(
+            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(3)) IS NOT NULL AND n.far <= :max_far"))
+        monkeypatch.setattr(objects_store, "nearest_records", short)
+        monkeypatch.setattr(search_meaning._log, "warning", lambda event, **kw: said.append(kw))
+        late = await _mean(m.a, OWEN)
+        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", sql)
+        monkeypatch.setattr(objects_store, "nearest_records", read)
         return late, await _mean(m.a, OWEN)
 
     late, after = _run(m, go)
     assert late == [] and len(after) == 1
     assert said == [{"error": "QueryError", "timeout": True}]
+    assert len(given) == 1 and 0 < given[0] <= 30.0 - search_meaning.READ_S
 
 
 @pytest.mark.parametrize("late", [0, 1])
