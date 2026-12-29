@@ -208,6 +208,19 @@ class TestTheNotices:
         assert await _tell(w, OUT + 701 * MIN) == [(0, 0, 0)]
         assert len(_bells(w)) == 1
 
+    async def test_a_machine_that_a_person_takes_back_is_the_same_outage(self, w) -> None:  # noqa: F811
+        """Mutation: set ``told = false`` in the conflict arm of ``_OPEN_SQL``."""
+        _outage(w)
+        await _tell(w, OUT + 30 * MIN)
+        for minutes, in_use in ((60, False), (65, True)):
+            w.at(OUT + minutes * MIN)
+            async with _client(w) as call:
+                await call(w.vj, "POST", IN_USE, {"host": HOME, "in_use": in_use})
+            assert await _tell(w) == [(0, 0, 0)]
+        assert len(_bells(w)) == 1
+        _run(w, "new", OUT + 700 * MIN)
+        assert await _tell(w, OUT + 701 * MIN) == [(0, 1, 0)]
+
     async def test_a_machine_that_only_rests_sends_nothing(self, w) -> None:  # noqa: F811
         _run(w, "one", OUT)
         assert await _tell(w, OUT + 40 * MIN) == [(0, 0, 0)]
@@ -234,6 +247,24 @@ class TestWhoHearsIt:
         _run(w, "c", OUT + 700 * MIN, member=ISHAAN, host="Mac", kind="computer")
         assert await _tell(w, OUT + 701 * MIN) == [(0, 0, 0)]
         assert _bells(w) == []
+
+    async def test_a_person_who_left_opens_no_outage(self, w) -> None:  # noqa: F811
+        """A purge takes the address away, and the sweep never writes it back.
+        Mutation: drop the EXISTS of ``_OPEN_SQL``."""
+        for label in ("a", "b"):
+            _run(w, label, OUT, member=ISHAAN, host="Mac", kind="computer")
+
+        def status(word: str) -> None:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE app_user SET status = :s WHERE lower(email) = :e"),
+                          {"s": word, "e": ISHAAN})
+
+        status("removed")
+        try:
+            assert await _tell(w, OUT + 40 * MIN) == [(0, 0, 0)]
+        finally:
+            status("active")
+        assert _rows(w.p, "SELECT 1 FROM agent_machine_outages") == []
 
     async def test_another_organization_hears_nothing(self, w) -> None:  # noqa: F811
         _outage(w)

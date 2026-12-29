@@ -1150,6 +1150,8 @@ async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) ->
                                states_total=len(rows))
         out |= {"states": framed["states"], "states_total": len(rows),
                 "states_note": framed["note"]}
+    elif "states" in body:
+        out["states_note"] = _STATES_FAILED
     return out
 
 
@@ -1162,6 +1164,9 @@ _BACK_TITLE = "Use this machine again?"
 _MACHINE_NOT_DONE = "The machine stays as it is."
 _STATES_OFF = ("Setting a machine aside is not on for your organization, so nothing was done. "
                "Ask an admin of your organization.")
+_STATES_FAILED = branded("Metorite could not read the state of the machines. Try again.")
+_ONLY_MARKED = ("No person set this machine aside, so there is nothing to take back. It counts as "
+                "in use when an agent works on it again. Nothing was done.")
 _NO_MACHINE = ("Metorite found no machine with that name that you may see, so nothing was done. "
                "Read the list with agent_registry_machines.")
 _TWO_MACHINES = ("More than one person has a machine with that name, so nothing was done. The "
@@ -1203,13 +1208,16 @@ async def agent_registry_set_machine_in_use(machine: str, in_use: bool) -> dict[
         return _fail(code, body, member)
     states = body.get("states") if isinstance(body, dict) else None
     if not isinstance(states, list):
-        return _refusal(_STATES_OFF)
+        failed = isinstance(body, dict) and "states" in body
+        return _refusal(_STATES_FAILED if failed else _STATES_OFF)
     row, bad = _find_machine(states, str(machine or ""), member)
     if row is None:
         return _refusal(bad)
     use = in_use is True
-    aside = row.get("state") == "not_in_use"
-    if (use and not aside) or (not use and aside and row.get("marked") is True):
+    marked = row.get("state") == "not_in_use" and row.get("marked") is True
+    if use and row.get("state") == "not_in_use" and not marked:
+        return _refusal(_ONLY_MARKED)
+    if use != marked:
         return _refusal(_MACHINE_SAME)
     if not use and row.get("state") == "active":
         return _refusal(_MACHINE_ACTIVE)
@@ -1217,7 +1225,8 @@ async def agent_registry_set_machine_in_use(machine: str, in_use: bool) -> dict[
     whose = "" if person.lower() == member.strip().lower() else f" of {_line(person, 320)}"
     name = f"«{_line(row['host'], 64)}»"
     if use:
-        detail = f"The machine {name}{whose} leaves the group \"Not in use\" of the Agents map."
+        detail = (f"The mark \"Not in use\" goes from the machine {name}{whose}. A machine that "
+                  "nobody used for 14 days stays in that group until an agent works on it.")
     else:
         detail = (f"The machine {name}{whose} moves to the group \"Not in use\" of the Agents map. "
                   "It gives no notice when it is down. New work on it takes it back.")
@@ -1240,8 +1249,16 @@ async def agent_registry_set_machine_in_use(machine: str, in_use: bool) -> dict[
         return _refusal(_MACHINE_ACTIVE, status=409, decision="approved")
     if code != 200:
         return {**_fail(code, body, member), "decision": "approved"}
-    return {"ok": True, "in_use": use, "answer": (
-        "The machine is back in use." if use else 'The machine is set to "Not in use".')}
+    # The route says how the machine is now. An old one stays "Not in use".
+    now = body.get("state") if isinstance(body, dict) else None
+    if not use:
+        said = 'The machine is set to "Not in use".'
+    elif now == "not_in_use":
+        said = ("The mark is gone. The machine stays in the group \"Not in use\" until an agent "
+                "works on it, because nobody used it for 14 days.")
+    else:
+        said = "The machine is back in use."
+    return {"ok": True, "in_use": use, "state": _line(now, 20), "answer": said}
 
 
 # ── agent_registry_set_avatar ───────────────────────────────────────────────

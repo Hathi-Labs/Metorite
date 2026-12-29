@@ -238,19 +238,20 @@ def _run(w: Any, label: str, at: datetime, *, task: str | None = None, member: s
 
 
 def _close(w: Any, run: str, at: datetime, *, last: datetime,
-           connection: str | None = None, wait: int | None = None) -> None:
+           connection: str | None = None, wait: int | None = None,
+           said: str = "thought") -> None:
     """What ``release`` and ``finish`` of an agent do to a run: the close moves
     its own clock, clears its session and writes the *connection* of the agent
     that closed it. Its last note came at *last*, and it declared a wait of
-    *wait* minutes. The close clears the wait of the run, as the server does."""
+    *wait* minutes. *said* is the type of that note. The close clears the wait of the run, as the server does."""
     with w.p.admin_engine.begin() as c:
         for when in (last, at):
             c.execute(text(
                 "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
                 " content, actor, actor_via, created_at) SELECT organization_id, id, task_id,"
-                " 'thought', CAST(:c AS jsonb), member_email, client_via, :at FROM pm_agent_runs"
+                " :type, CAST(:c AS jsonb), member_email, client_via, :at FROM pm_agent_runs"
                 " WHERE id = CAST(:r AS uuid)"), {
-                    "r": run, "at": when, "c": json.dumps(
+                    "r": run, "at": when, "type": said if when == last else "thought", "c": json.dumps(
                         {"waiting": {"on": "ci", "until_minutes": wait}}
                         if wait and when == last else {})})
         c.execute(text(
@@ -452,6 +453,14 @@ class TestTheReplay:
         w.at(OUT + 60 * MIN)
         assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == state
 
+    @pytest.mark.parametrize(("said", "state"), [("elicitation", "resting"), ("thought", "down")])
+    async def test_the_close_of_a_run_that_asked_a_person_is_no_proof(self, w, said, state) -> None:
+        """Mutation: give ``false`` in ``_ASKED_SQL``."""
+        _run(w, "one", OUT)
+        _close(w, _run(w, "asks", OUT), OUT + 45 * MIN, last=OUT, said=said)
+        w.at(OUT + 60 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == state
+
     async def test_the_release_of_the_newest_runs_keeps_the_outage(self, w) -> None:
         other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
         for label in ("a", "b"):
@@ -601,7 +610,8 @@ class TestTheMap:
             body = await _map(call, w.reader, detail="&detail=summary")
             listed = await call(w.vj, "GET", LIST)
         assert body["sessions"] and "machines" not in body
-        assert listed.status_code == 200 and "states" not in listed.json()
+        # Null says that the read failed. With the flag off there is no key.
+        assert listed.status_code == 200 and listed.json()["states"] is None
 
     async def test_a_machine_of_another_organization_never_shows(self, w) -> None:
         _live(w)
@@ -680,7 +690,11 @@ class TestNotInUse:
             answer = await call(keeper, "POST", IN_USE, off)
             missing = await call(keeper, "POST", IN_USE, {**off, "host": "No such"})
         assert (answer.status_code, missing.status_code) == (200, 404), answer.text
-        assert answer.json()["state"] == "not_in_use"
+        body = answer.json()
+        assert body["state"] == "not_in_use"
+        # The right to change is no right to read when a colleague worked.
+        assert {body[k] for k in ("source", "down_since", "silent_since", "last_run_at")} == {None}
+        assert body["agents"] == 0
 
     async def test_who_may_set_a_machine_aside(self, w) -> None:
         """Each person for their own machine, and an admin for each one."""

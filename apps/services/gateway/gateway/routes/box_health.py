@@ -1597,9 +1597,10 @@ async def list_agent_machines(
         "machines": machines,
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
-        # MCAP-6a: the key only while the flag holds the org.
-        **({} if states is None else {
-            "states": machine_state.list_rows(states, member=member, everyone=everyone)}),
+        # MCAP-6a: the key only while the flag holds the org. Null says that the
+        # read failed, so no reader takes a failure for "not on" (MCAP-6c).
+        **({"states": None if states is None else machine_state.list_rows(
+            states, member=member, everyone=everyone)} if machine_state.states_on() else {}),
     }
 
 
@@ -1663,7 +1664,7 @@ async def post_in_use(
     person = (payload.person or me).strip().lower()
     if person != me:
         # A holder of the settings right may change each machine, also with no
-        # right to read them all. The answer then holds no time of another person.
+        # right to read them all. ``write_out`` then sends no time and no count.
         may_manage = user.has_permission(_MANAGE)
         if not may_manage and not user.has_permission(_ORG_READ):
             raise HTTPException(status_code=404, detail="Not Found")
@@ -1681,7 +1682,10 @@ async def post_in_use(
         raise HTTPException(status_code=409, detail={
             "error": "machine_active", "message": "This machine works now."})
     _audit_in_use(actor=f"user:{user.email}", org=org, person=person, in_use=payload.in_use)
-    return machine_state.state_out(found, everyone=user.has_permission(_ORG_READ))
+    everyone = user.has_permission(_ORG_READ)
+    if person == me:
+        return machine_state.state_out(found, everyone=everyone)
+    return machine_state.write_out(found, may_read=everyone)
 
 
 def _audit_in_use(*, actor: str, org: str, person: str, in_use: bool) -> None:

@@ -26,6 +26,13 @@ shared server each member has an outage of their own. A notice points at a
 task that the person can open, so ``notifications.notify`` checks it. When the
 person can open none, no notice goes out, and the end is silent too.
 
+**The same silence is the same outage.** A person can set a dead machine aside
+and take it back. The outage then opens again with no second notice, because
+no sign of life came between.
+
+**A person who left** the organization opens no outage. So the sweep never
+writes back the address that a purge took away.
+
 **Two processes, one bell.** The insert returns a row only for the process
 that opened the outage, and the update only for the one that ended it.
 
@@ -54,14 +61,19 @@ TASKS_MAX = 10
 _KEY_SQL = ("organization_id = CAST(:org AS uuid)"
             " AND member_email = :person AND host_key = :key")
 
-#: Open an outage. No row comes back while the last one is still open.
+#: Open an outage. No row comes back while the last one is still open, or when
+#: the person is no active member. ``told`` stays true for the same silence.
 _OPEN_SQL = """
 INSERT INTO agent_machine_outages AS o (member_email, host_key, down_since)
-VALUES (:person, :key, :since)
+SELECT CAST(:person AS text), CAST(:key AS text), CAST(:since AS timestamptz)
+ WHERE EXISTS (SELECT 1 FROM app_user u
+                WHERE lower(u.email) = CAST(:person AS text) AND u.status = 'active'
+                  AND u.organization_id = CAST(:org AS uuid))
 ON CONFLICT (organization_id, member_email, host_key)
-DO UPDATE SET down_since = EXCLUDED.down_since, told = false, ended_at = NULL
+DO UPDATE SET down_since = EXCLUDED.down_since, ended_at = NULL,
+              told = o.told AND o.down_since >= EXCLUDED.down_since
         WHERE o.ended_at IS NOT NULL
-RETURNING o.host_key
+RETURNING o.told
 """
 
 _TOLD_SQL = f"UPDATE agent_machine_outages SET told = true WHERE {_KEY_SQL}"
@@ -117,9 +129,8 @@ async def _bell(db: Any, *, person: str, tasks: list[str], words: str, actor: st
 
 async def _went_down(db: Any, m: machine_state.MachineState, *, org: str, actor: str) -> bool:
     where = {"org": org, "person": m.person, "key": m.key}
-    opened = (await db.execute(text(_OPEN_SQL), {
-        "person": m.person, "key": m.key, "since": m.silent_since})).fetchone()
-    if opened is None:
+    opened = (await db.execute(text(_OPEN_SQL), {**where, "since": m.silent_since})).fetchone()
+    if opened is None or opened.told:
         return False
     rows = (await db.execute(text(_STOPPED_TASKS_SQL), {
         "org": org, "ids": [run.id for run in m.stopped], "n": TASKS_MAX})).fetchall()
@@ -151,6 +162,9 @@ async def tell(db: Any, *, org: str, actor: str) -> tuple[int, int, int]:
     open_now = {(r.member_email, r.host_key) for r in
                 (await db.execute(text(_OPEN_KEYS_SQL), {"org": org})).fetchall()}
     down = back = failed = 0
+    # A machine that left the list, such as after a rename, ends with no notice.
+    for person, key in open_now - {(m.person, m.key) for m in states}:
+        await db.execute(text(_END_SQL), {"org": org, "person": person, "key": key})
     for m in states:
         is_open = (m.person, m.key) in open_now
         if m.host is None or m.state == machine_state.RESTING:

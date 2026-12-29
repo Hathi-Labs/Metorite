@@ -147,6 +147,8 @@ class RunFact:
     limited: bool = False
     #: A closed run with no label. Its session is gone, so no agent owns it.
     nameless: bool = False
+    #: A closed run whose agent waited for the answer of a person at the close.
+    asked: bool = False
 
 
 @dataclass(frozen=True)
@@ -223,7 +225,7 @@ def _stopped(runs: Iterable[RunFact], silent_since: datetime, now: datetime,
     live: list[RunFact] = []
     proof = 0
     for agent, run in newest.items():
-        if run.limited or run.status == "awaiting":
+        if run.limited or run.asked or run.status == "awaiting":
             continue
         # The newest run may be one that a clean-up closed. The others count.
         live.extend(open_runs.get(agent, ()))
@@ -289,6 +291,16 @@ _WAIT_SQL = """
               AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
             ORDER BY a.seq DESC LIMIT 1) END AS waiting_until"""
 
+#: True for a CLOSED run whose last word before the close was a question of its
+#: agent. The agent waited for a person, so its silence is no proof, as for an
+#: open run in ``awaiting``. An answer of the person ends that wait.
+_ASKED_SQL = """
+       COALESCE(r.status NOT IN """ + _OPEN_SQL + """ AND (
+           SELECT a.type = 'elicitation' FROM pm_agent_run_activities a
+            WHERE a.run_id = r.id AND (a.type = 'prompt' OR a.actor_via IS NOT NULL)
+              AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
+            ORDER BY a.seq DESC LIMIT 1), false) AS asked"""
+
 #: The runs of the bound organization near the newest event of their machine.
 #: ``slim`` gives each run its clock, ``machines`` the newest clock of each
 #: member and name, and the last step reads the runs of the last hours only.
@@ -338,7 +350,7 @@ WITH opened AS (
 ), shared AS (
     SELECT host_key, max(run_at) AS shared_at FROM machines WHERE is_server GROUP BY host_key
 )
-SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,""" + _WAIT_SQL + """,
+SELECT r.id, m.person, m.host_key, btrim(r.agent_host) AS host, s.kind, r.status,""" + _WAIT_SQL + """,""" + _ASKED_SQL + """,
        r.ended_at, s.agent_at, m.run_at, m.is_server,
        CASE WHEN m.is_server THEN shared.shared_at END AS shared_at,
        concat_ws('|', m.person, COALESCE(
@@ -393,7 +405,7 @@ def gather(runs: Iterable[Any], reports: Iterable[Any], marks: Iterable[Any],
         m["runs"].append(RunFact(
             id=str(r.id), agent=str(r.agent_key), status=str(r.status), agent_at=r.agent_at,
             waiting_until=r.waiting_until, ended_at=r.ended_at, limited=bool(r.limited),
-            nameless=bool(r.nameless)))
+            nameless=bool(r.nameless), asked=bool(r.asked)))
     for r in reports:
         label = agent_oauth.host_shown(r.host_label)
         key = r.host_key if label else ""
@@ -472,6 +484,16 @@ def state_out(m: MachineState, *, everyone: bool) -> dict[str, Any]:
     if m.silent_since is not None:
         since = m.silent_since if everyone else m.own_since
     return _wire(m, since, m.agents, m.last_run_at)
+
+
+def write_out(m: MachineState, *, may_read: bool) -> dict[str, Any]:
+    """The answer of ``POST /agent-machines/in-use``. Without *may_read*, the
+    caller may change the machine and may not read it: the answer then holds no
+    time, no count and no source."""
+    row = state_out(m, everyone=may_read)
+    hidden = {"source": None, "down_since": None, "silent_since": None, "agents": 0,
+              "last_run_at": None}
+    return row if may_read else {**row, **hidden}
 
 
 def _wire(m: MachineState, since: datetime | None, agents: int,

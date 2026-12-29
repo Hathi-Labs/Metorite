@@ -346,6 +346,34 @@ async def test_a_write_that_failed_is_no_success(
     assert out["ok"] is False and words in out["error"] and out["decision"] == "approved"
 
 
+async def test_an_old_machine_is_never_called_back_in_use(gw: Gateway, cards: Any) -> None:
+    """The 14-day rule, not a person, put it aside. Mutation: drop the check of
+    ``marked``, or say "back in use" with no look at the answer -> red."""
+    mine = MEMBER.lower()
+    _with(gw, _state("VJ PC", "not_in_use", person=mine))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["ok"] is False and cards["shown"] == [] and _writes(gw) == []
+    _with(gw, _state("VJ PC", "not_in_use", person=mine, marked=True))
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["ok"] is True and "back in use" not in out["answer"]
+    gw.write_body = {"state": "resting"}
+    with _run():
+        out = await ar.agent_registry_set_machine_in_use("VJ PC", True)
+    assert out["answer"] == "The machine is back in use."
+
+
+async def test_a_failed_read_of_the_states_is_not_called_off(gw: Gateway, cards: Any) -> None:
+    """The route sends null for a read that failed, and no key for the flag off."""
+    gw.body = {**gw.body, "states": None}
+    with _run():
+        read = await ar.agent_registry_machines()
+        write = await ar.agent_registry_set_machine_in_use("VJ PC", False)
+    assert "could not read the state" in read["states_note"] and "states" not in read
+    assert "could not read the state" in write["error"] and cards["shown"] == []
+
+
 async def test_the_set_aside_is_off_with_no_states(gw: Gateway, cards: Any) -> None:
     with _run():
         out = await ar.agent_registry_set_machine_in_use("VJ PC", False)

@@ -1682,7 +1682,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 1. The choice "Not in use" is a row of its own small table, `agent_machine_marks`. A machine that sends no report has no row in the machine record. The table holds no health value, so rule 1 of this section holds.
 2. Silence reads the clock of the agent (`last_agent_activity_at`). A CI event or an answer of a person moves the other clock while the machine is off.
 3. Two agents must stop, not two runs. One orchestrator can hold ten runs. "13 agents stopped" counts the same agents.
-4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c).
+4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c). In the same way, a closed run whose last word was a question to a person is no proof.
 
 **Known limits.**
 
@@ -1702,6 +1702,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 **The notice (MCAP-6c).** The run sweep looks every five minutes, and it needs `agent_run_sweep_enabled`. The person whose agents stopped gets one bell: "metorite-home is down since 28 Dec 05:49 UTC. 13 agents stopped." It says "seems down" for the source `runs`. A second bell says that the machine is back. No mail and no push go out.
 - `agent_machine_outages` holds the last outage of each machine, so a repeat of the sweep sends nothing. `machine_outages.tell` is its one writer. No screen reads it.
 - When somebody released the work, the machine is `resting` and the outage stays open. So the person still hears when it is back. A machine that a person set aside, or that nobody used for 14 days, ends its outage with no bell.
+- The same silence is the same outage. A machine that a person sets aside and takes back gives no second bell. A person who left the organization gets no outage and no row.
 - On a shared server each member hears of their own agents only. A bell points at a task of a stopped agent. A person who can open none of these tasks gets no bell.
 - At the flip of the flag, each machine that is down at that time gives one bell.
 

@@ -104,6 +104,14 @@ def test_the_limits_of_time_belong_to_the_rule() -> None:
     assert m.decide(facts(run("a"), run("b"), marked_at=T0), T0 + 40 * MIN).state == m.NOT_IN_USE
 
 
+def test_a_closed_run_that_waited_on_a_person_is_no_proof() -> None:
+    """Mutation: drop ``run.asked`` in ``_stopped``."""
+    gone = {"status": "completed", "ended_at": T0 + 45 * MIN}
+    asked = m.decide(facts(run("a"), run("b", asked=True, **gone)), T0 + 50 * MIN)
+    assert asked.state == m.RESTING
+    assert m.decide(facts(run("a"), run("b", **gone)), T0 + 50 * MIN).state == m.DOWN
+
+
 def test_the_screen_holds_the_same_live_window() -> None:
     """The card of a machine lists the agents that the server counts."""
     src = (Path(__file__).resolve().parents[2] / "workbench/control_plane/src/app/projects/lib"
@@ -223,7 +231,7 @@ def test_a_newer_sign_of_life_ends_the_mark() -> None:
 def row(person: str = "a@b.test", host: str = "Mac", kind: str = "computer", **more: Any) -> Any:
     base = {"id": "r1", "person": person, "host_key": host.lower(), "host": host, "kind": kind,
             "status": "in_progress", "waiting_until": None, "ended_at": None, "agent_key": "k",
-            "agent_at": T0, "run_at": T0, "shared_at": T0, "is_server": False, "limited": False, "nameless": False}
+            "agent_at": T0, "run_at": T0, "shared_at": T0, "is_server": False, "limited": False, "nameless": False, "asked": False}
     return SimpleNamespace(**{**base, **more})
 
 
