@@ -79,7 +79,10 @@ async def test_it_pauses_reads_and_resumes_as_the_member(gw) -> None:
     assert reach_tools.STILL_COME in out["message"]
     assert list(gw.kept) == [(ORG, MEMBER)]
     assert (await reach_tools.pause_nudges("status"))["paused_until"] == out["paused_until"]
-    assert (await reach_tools.pause_nudges("resume"))["paused_until"] is None
+    ended = await reach_tools.pause_nudges("resume")
+    assert ended["paused_until"] is None
+    # A member with no yes to WhatsApp must not read that nudges are on (WN-1).
+    assert ended["message"] == "No pause runs."
     assert gw.asked == []
 
 
