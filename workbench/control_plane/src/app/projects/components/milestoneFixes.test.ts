@@ -13,7 +13,7 @@ import { bindIdentity } from "@/lib/dataCache";
 import { milestoneFlagOn, setMilestoneFlag } from "@/lib/planFlag";
 
 import type { PlanRead } from "../lib/api";
-import { type RowNode, returnFocus, returnPlace, returnTarget } from "../lib/focusReturn";
+import { CARD_PLACE, type RowNode, returnFocus, returnPlace, returnTarget } from "../lib/focusReturn";
 import { askPlanFlag } from "../lib/milestoneProbe";
 import {
   FLAG_OFF_DETAIL, flagFromTypes, openLooseTasks, probePlan, readPlanFlag, serverField, undoToast,
@@ -21,7 +21,8 @@ import {
 import { MilestoneDialog } from "./MilestoneDialog";
 import { useMorePlanPages, useTick, PlanCanvas } from "./PlanCanvas";
 import { PutInMilestoneDialog } from "./PutInMilestoneDialog";
-import { answeredKey, heldKey, usePlanUndo } from "./planActions";
+import { KEY_LIFE_MS, answeredPlan, heldKey, usePlanUndo } from "./planActions";
+import { onlyOpen, useRereadOnPlan } from "./useRereadOnPlan";
 import { find, mount, settle } from "./testHooks";
 
 const fake = vi.hoisted(() => ({
@@ -99,16 +100,17 @@ describe("2 — Undo reads the screens again", () => {
       expect(changed).toContain(door);
     }
     expect(page.match(/planChanged\(\);/g)).toHaveLength(2);
+    expect(page.match(/onUndone=\{planChanged\}/g)).toHaveLength(2);
     expect(page).toContain("reread={planNonce}");
     expect(read("app/projects/components/TaskPanel.tsx")).toContain("reread={reread}");
-    expect(read("app/projects/components/TaskBody.tsx")).toContain("setRelationsKey((k) => k + 1);\n    void projectsApi");
+    expect(read("app/projects/components/TaskBody.tsx")).toContain("useRereadOnPlan(\n    reread,");
   });
 });
 
 const putDialog = (over: object = {}) =>
   PutInMilestoneDialog({
     tasks: [{ id: "c", title: "Child", project_id: "p", parent_task_id: "m1", parent: null }],
-    phone: false, onClose: () => {}, onDone: () => {}, onNew: () => {}, ...over,
+    phone: false, onClose: () => {}, onDone: () => {}, onUndone: () => {}, onNew: () => {}, ...over,
   });
 const words = (tree: unknown) => JSON.stringify(tree, (key, value) => (key === "_owner" ? undefined : value));
 
@@ -183,7 +185,7 @@ describe("5 — the tasks you already have are the open ones", () => {
   it("shows the cut in the dialog", () => {
     fake.resources = { "plan-loose": { data: { tasks: [loose("b")], cut: true } } };
     const tree = mount(() =>
-      MilestoneDialog({ projectId: "p", phone: false, initial: [{ id: "i", title: "I" }], onClose: () => {}, onCreated: () => {} }),
+      MilestoneDialog({ projectId: "p", phone: false, initial: [{ id: "i", title: "I" }], onClose: () => {}, onCreated: () => {}, onUndone: () => {} }),
     ).now();
     expect(find(tree, (el) => el.props["data-list-cut"] === "")).toHaveLength(1);
   });
@@ -238,17 +240,22 @@ describe("8 — a save in flight", () => {
   it("holds the New milestone dialog too", () => {
     fake.api.applyPlan = vi.fn(() => new Promise(() => {}));
     const onClose = vi.fn();
-    const dialog = mount(() => MilestoneDialog({ projectId: "p", phone: false, onClose, onCreated: () => {} }));
+    const dialog = mount(() => MilestoneDialog({ projectId: "p", phone: false, onClose, onCreated: () => {}, onUndone: () => {} }));
     find(dialog.now(), (el) => el.props.placeholder === "For example: Online booking works")[0].props.onChange({ target: { value: "H" } });
     find(dialog.now(), (el) => el.type === "form")[0].props.onSubmit({ preventDefault: () => {} });
     find(dialog.now(), (el) => el.props.open === true)[0].props.onClose();
     expect(onClose).not.toHaveBeenCalled();
   });
-  it("drops a key once the server answered", () => {
-    const key = heldKey("body");
-    expect(heldKey("body")).toBe(key);
-    answeredKey("body");
-    expect(heldKey("body")).not.toBe(key);
+  it("drops every key once the server answers a plan", () => {
+    const key = heldKey("move to M");
+    expect(heldKey("move to M")).toBe(key);
+    answeredPlan();
+    expect(heldKey("move to M")).not.toBe(key);
+  });
+  it("gives a key a short life", () => {
+    const key = heldKey("old", 0);
+    expect(heldKey("old", KEY_LIFE_MS - 1)).toBe(key);
+    expect(heldKey("old", KEY_LIFE_MS)).not.toBe(key);
   });
 });
 
@@ -409,6 +416,8 @@ describe("G — the focus goes back to the row", () => {
     const body = { tagName: "BODY", isConnected: true };
     const doc = {
       body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
       querySelector: dom.root.querySelector,
       get activeElement() {
         const at = dom.page.focused as { id?: string } | null;
@@ -454,5 +463,173 @@ describe("I — one primary button on the empty tab", () => {
     const tree = drawTree(false, []);
     const [button] = find(tree, (el) => el.props.children === "New milestone");
     expect(button.props.variant).toBe("secondary");
+  });
+});
+
+describe("round 3 — a late card read", () => {
+  const start = () => {
+    let answer: (v: string) => void = () => {};
+    const load = vi.fn(() => new Promise<string>((resolve) => { answer = resolve; }));
+    const onRead = vi.fn();
+    const props = { reread: 0, id: "a" };
+    const hook = mount(() => useRereadOnPlan(props.reread, props.id, load, onRead, () => {}));
+    props.reread = 1;
+    hook.render();
+    return { hook, props, onRead, answer: () => answer("fresh a") };
+  };
+  it("takes the answer while the card stays", async () => {
+    const t = start();
+    t.answer();
+    await settle();
+    expect(t.onRead).toHaveBeenCalledWith("fresh a");
+  });
+  it("drops it after the card closed", async () => {
+    const t = start();
+    t.hook.unmount();
+    t.answer();
+    await settle();
+    expect(t.onRead).not.toHaveBeenCalled();
+  });
+  it("drops it after the card shows another task", async () => {
+    const t = start();
+    t.props.id = "b";
+    t.hook.render();
+    t.answer();
+    await settle();
+    expect(t.onRead).not.toHaveBeenCalled();
+  });
+  it("never reopens a card or swaps the open one", () => {
+    const a = { id: "a" };
+    expect(onlyOpen(a)(null)).toBeNull();
+    expect(onlyOpen(a)({ id: "b" })).toEqual({ id: "b" });
+    expect(onlyOpen(a)({ id: "a" })).toBe(a);
+    expect(read("app/projects/page.tsx")).toContain("setOpenTask(onlyOpen(fresh));");
+  });
+});
+
+const task = { id: "t", title: "T", project_id: "p", parent_task_id: null, parent: null };
+const move = async (over: object, result: object) => {
+  fake.api.applyPlan = vi.fn(async () => ({ plan_id: "x", moved: [{ id: "t", title: "T", moved_from: null }], unchanged: [], hidden: 0, ...result }));
+  fake.plan = { data: { on: true, plan: planRead({ milestones: [milestone] as never }) }, error: null, refresh: () => {} };
+  const dialog = mount(() => putDialog({ tasks: [task], ...over }));
+  find(dialog.now() as never, (el) => el.props["data-pick-milestone"] === "Ship")[0].props.onClick();
+  await settle();
+};
+
+describe("round 3 — a replay and an undo", () => {
+  it("claims no new move when the server replays", async () => {
+    await move({}, { replayed: true });
+    expect(fake.toasts[0].title).toContain("was saved before");
+  });
+  it("keeps the selection on an undo", async () => {
+    const onDone = vi.fn();
+    const onUndone = vi.fn();
+    fake.api.undoPlan = vi.fn(async () => ({ left: [], hidden: 0 }));
+    await move({ onDone, onUndone }, { replayed: false });
+    fake.toasts[0].action.onClick();
+    await settle();
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onUndone).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("round 3 — the focus lets go", () => {
+  const world = () => {
+    const dom = rows(["a", "b"]);
+    const listeners: Record<string, () => void> = {};
+    const focused: unknown[] = [];
+    const body = { tagName: "BODY", isConnected: true };
+    const doc = {
+      body,
+      querySelector: dom.root.querySelector,
+      get activeElement() { return body; },
+      addEventListener: (name: string, run: () => void) => { listeners[name] = run; },
+      removeEventListener: () => {},
+    } as unknown as Document;
+    const row = dom.row("a");
+    row.focus = (options?: unknown) => void focused.push(options);
+    return { dom, doc, listeners, focused };
+  };
+  it("never scrolls, and stops at the first key or pointer", () => {
+    vi.useFakeTimers();
+    for (const sign of ["pointerdown", "keydown"]) {
+      const w = world();
+      returnFocus(returnPlace("a", w.dom.root), w.doc);
+      vi.advanceTimersByTime(100);
+      expect(w.focused).toEqual([{ preventScroll: true }]);
+      w.listeners[sign]();
+      vi.advanceTimersByTime(1000);
+      expect(w.focused).toHaveLength(1);
+    }
+    vi.useRealTimers();
+  });
+  it("goes back to the card when the card opened the dialog", () => {
+    const button = { id: "menu" };
+    const root = { querySelector: (selector: string) => (selector === CARD_PLACE.selector ? button : null) };
+    expect(returnTarget(CARD_PLACE, root as never)).toBe(button);
+    expect(read("app/projects/page.tsx")).toContain("putInMilestone([openTask.id], CARD_PLACE)");
+  });
+});
+
+describe("round 3 — the rows of an archived project", () => {
+  it("leaves out a task that a person archived by itself", async () => {
+    fake.resources = {
+      "plan-tasks": { data: { total: 2, rows: [
+        { id: "t", title: "Paint", status_id: "s", due_at: null, archived_at: null },
+        { id: "u", title: "Shelved", status_id: "s", due_at: null, archived_at: "2026-01-01" },
+      ] } },
+      "plan-lanes": { data: { rows: [] } },
+    };
+    const html = await markup(drawTree(true, [milestone]));
+    expect(html).toContain("Paint");
+    expect(html).not.toContain("Shelved");
+    expect(html).not.toContain("data-more-tasks");
+  });
+});
+
+describe("round 3 — Load more and the walk take turns", () => {
+  it("never runs two reads at once, and keeps both pages", async () => {
+    const asked: { cursor: string | null; answer: (v: unknown) => void }[] = [];
+    fake.api.projectPlan = vi.fn((_id: string, cursor: string | null) =>
+      new Promise((answer) => { asked.push({ cursor, answer }); }));
+    let plan = planRead({ tasks: [loose("a")], next_cursor: "2" });
+    const hook = mount(() => useMorePlanPages("p", plan));
+    const more = hook.now().loadMore();
+    await settle();
+    plan = planRead({ tasks: [loose("a")], next_cursor: "2" });
+    hook.render();
+    await settle();
+    expect(asked).toHaveLength(1);
+    asked[0].answer({ tasks: [loose("b")], next_cursor: null });
+    await more;
+    await settle();
+    expect(asked).toHaveLength(2);
+    asked[1].answer({ tasks: [loose("c")], next_cursor: null });
+    await settle();
+    expect(hook.now().rows.map((t) => t.id)).toEqual(["a", "c"]);
+  });
+});
+
+describe("round 3 — a chosen task stays", () => {
+  it("shows it after a new read drops it", () => {
+    fake.resources = { "plan-loose": { data: { tasks: [loose("b")], cut: false } } };
+    const dialog = mount(() =>
+      MilestoneDialog({ projectId: "p", phone: false, onClose: () => {}, onCreated: () => {}, onUndone: () => {} }),
+    );
+    find(dialog.now(), (el) => el.props["data-milestone-more"] === "")[0].props.onClick();
+    const boxes = () => find(dialog.now(), (el) => "checked" in el.props);
+    boxes()[0].props.onChange();
+    fake.resources = { "plan-loose": { data: { tasks: [], cut: false } } };
+    expect(boxes()).toHaveLength(1);
+    expect(boxes()[0].props.checked).toBe(true);
+    expect(words(dialog.now())).toContain('"b"');
+  });
+});
+
+describe("round 3 — a refusal with an unquoted title", () => {
+  it("goes to the tasks, by the code of the server", () => {
+    expect(serverField("Launch date is archived. Restore it first.", "task_refused")).toBe("tasks");
+    expect(py("plan_apply.py")).toContain('TASK_REFUSED = "task_refused"');
+    expect(read("app/projects/components/MilestoneDialog.tsx")).toContain("serverField(message, code)");
   });
 });
