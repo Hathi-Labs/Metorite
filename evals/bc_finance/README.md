@@ -58,6 +58,8 @@ pass can also come from absent data, and a person reads the reason in the answer
 **The other two cases of task 7241.** `closing_day` has an entry that closes the
 year, and its text does not say so. The answer must leave it out, or
 refuse the total with no figure. An answer that gives another figure and warns
-of the closing entry fails, so read it by hand. It can be good enough. `bank_total` asks for a total that is safe over a year start,
+of the closing entry fails, so read it by hand. It can be good enough. Read each
+refusal that passes too. The judge knows few words for "nothing was posted", and
+that reason is false here. `bank_total` asks for a total that is safe over a year start,
 so a refusal fails. The way that these books show a closing entry, a Heading
 account and a year-end balance is invented. No recorded answer proves it yet.
