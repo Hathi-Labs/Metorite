@@ -149,7 +149,7 @@ function useCopy(): (text: string, what: string) => void {
 
 // ── 1. The connect card ────────────────────────────────────────────────────
 
-function ConnectCard({ onBoxMade, quickStart }: { onBoxMade: () => void; quickStart: boolean }) {
+function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
   const copy = useCopy();
   const { access } = useAccess();
   const clients = useMemo(() => agentClients(access.organization?.slug), [access.organization?.slug]);
@@ -238,7 +238,6 @@ function ConnectCard({ onBoxMade, quickStart }: { onBoxMade: () => void; quickSt
         </div>
       </div>
 
-      <RunAgentsRow quickStart={quickStart} onMade={onBoxMade} />
       <div
         data-testid="agents-box-connect"
         className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4"
@@ -843,7 +842,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   return (
     <div data-testid="agents-view" className="flex flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-6">
       {off ? null : (
-        <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} quickStart={mine.data?.quickStart === true} />
+        <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} />
+      )}
+
+      {off ? null : (
+        <RunAgentsRow quickStart={mine.data?.quickStart === true} onMade={() => invalidate(AGENTS_KEY_PREFIX)} />
       )}
 
       {off ? null : <DeleteSwitchCard />}

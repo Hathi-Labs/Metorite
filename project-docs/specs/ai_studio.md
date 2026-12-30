@@ -2086,7 +2086,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
-| **SHARE-3a-2b** | open (task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
+| **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
@@ -2406,7 +2406,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9e** | 🔨 BUILT (2026-12-26, task 6872) | STD | AGENT-SAFE. After BRAIN-9f, before the flip | [row](ai_studio_rows/BRAIN-9e.md) |
 | **BRAIN-9f** | 🔨 BUILT (2026-12-26, task 6885) | STD | AGENT-SAFE. After BRAIN-9c, before the flip | [row](ai_studio_rows/BRAIN-9f.md) |
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
-| **BRAIN-10** | open, 10a and 10b BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-27, task 6772) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)

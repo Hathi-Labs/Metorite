@@ -33,6 +33,28 @@ export function shownError(error: string | null, uploadOff: boolean): string | n
   return rest || null;
 }
 
+/** The saves of each mailbox that still run. The member can close the window
+ *  during a save and open it again. A read before the end of that save would
+ *  show the old signature, and the next save would put it back (SG-3c). */
+const running = new Map<string, Set<Promise<unknown>>>();
+
+/** Run one save, and remember it until it ends. */
+export function runSave<T>(accountId: string, save: Promise<T>): Promise<T> {
+  const saves = running.get(accountId) ?? new Set();
+  running.set(accountId, saves.add(save));
+  const end = () => {
+    saves.delete(save);
+    if (!saves.size && running.get(accountId) === saves) running.delete(accountId);
+  };
+  save.then(end, end);
+  return save;
+}
+
+/** Wait for each save of the mailbox that runs now. It never throws. */
+export async function savesDone(accountId: string): Promise<void> {
+  await Promise.allSettled(running.get(accountId) ?? []);
+}
+
 /** Save one signature on top of the STORED settings. It never throws. */
 export async function saveSignature(
   stored: AssistantSettings,

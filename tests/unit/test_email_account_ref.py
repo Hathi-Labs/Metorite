@@ -262,7 +262,8 @@ def test_the_signature_writer_reads_one_mailbox_through_the_helper():
     path = _EMAIL_ROUTES / "signature_settings.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     handlers = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
-    for name in ("get_signature_settings", "put_signature_settings"):
+    for name in ("get_signature_settings", "put_signature_settings",
+                 "fix_signature_images"):
         calls = [c for c in ast.walk(handlers[name]) if isinstance(c, ast.Call)
                  and getattr(c.func, "id", "") == "resolve_account_filter"]
         assert len(calls) == 1, name

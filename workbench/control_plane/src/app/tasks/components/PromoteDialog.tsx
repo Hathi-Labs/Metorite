@@ -67,6 +67,7 @@ export function PromoteDialog({
   onClose,
   initialDestination,
   filing,
+  filed,
 }: {
   item: MyTask;
   onClose: () => void;
@@ -75,6 +76,8 @@ export function PromoteDialog({
   /** PF-3 — the capture line whose project needs a field. The dialog then sends
    *  the ONE request of the filing, with the fields in it. */
   filing?: CaptureLineState;
+  /** Runs when the server took that request. */
+  filed?: () => void;
 }) {
   const promoteItem = useTaskStore((s) => s.promoteItem);
   const schedulePromote = useTaskStore((s) => s.schedulePromote);
@@ -131,8 +134,11 @@ export function PromoteDialog({
           id: item.id,
           projectName: name,
           words: filingWords(line),
-          commit: () =>
-            sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }, line.dueAfter),
+          commit: async () => {
+            const outcome = await sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }, line);
+            filed?.();
+            return outcome;
+          },
         });
         return;
       }
