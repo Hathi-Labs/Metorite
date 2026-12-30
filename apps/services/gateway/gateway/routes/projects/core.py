@@ -4291,6 +4291,15 @@ _SYSTEM_EPIC = SimpleNamespace(name=EPIC_TYPE_NAME, is_system=True)
 _EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
 
 
+def is_system_label(name: str, organization_id: str | None) -> bool:
+    """True when *name* is the word of the system type "Epic" in this org, and
+    not its stored name: "Milestone" while the flag is on. The case and the
+    outer spaces do not count. The filter by type name and the check of a new
+    type name both ask it (EM-6)."""
+    word = type_label(_SYSTEM_EPIC, organization_id)
+    return word != EPIC_TYPE_NAME and name.strip().lower() == word.lower()
+
+
 def epic_words(sentence: str, organization_id: str | None) -> str:
     """*sentence*, a fixed text that says "epic", in the word of
     :func:`type_label` (EM-6, rule 5). The flag off returns it as it is.
