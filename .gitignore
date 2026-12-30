@@ -155,6 +155,8 @@ workbench/control_plane/ux-shots/
 # asks for and the conformance suite cannot supply, so every checkout needs it.
 # The STE linter DOES bind it — it is our prose.
 !.claude/skills/visual-review/
+# Ours: the design work that comes before a build (owner ask, 2026-12-30, task 7344).
+!.claude/skills/product-design/
 skill-observations/
 
 # Runtime caches / secrets / junk that must never be committed (foundation audit F2).

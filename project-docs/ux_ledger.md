@@ -64,3 +64,15 @@ stylesheet that changes the layout. The frame layout lint of the Studio branch
 | 2026-12-10 | The Calendar bar held up to eight tools, and below 1536 px four of them were icons with no words. It is now "Plan my day" and "New" menus, the Day, Week and Month switch and Settings, each with words from 1280 px (CAL-UX-2, task 6015). The "each tool has words" half stays advisory (J5), and a test pins it. The 12 px floor of U15 binds the new bar | U15 | `e2e/visual/ux-fixtures/calendar-bar-icons.html` |
 | 2026-12-23 | "Built-in skills" compared internal agents in a table, "Which agent has what", after D99 made one assistant. The page now says what the one assistant can do (INT-SHAPE, task 6557) | U2 | `e2e/visual/ux-fixtures/agents-matrix.html` |
 | 2026-12-23 | The task inbox, My Day and the task cards used method words that a first-time user does not know: Clarify, Tickler, Mind sweep, Actionable, Someday. Each has a plain word now (PF-1, task 6576) | U16 | `e2e/visual/ux-fixtures/plain-words.html` |
+
+## Complaints that no lint can catch
+
+A picture and a reviewer catch these. The table above needs a lint rule for
+each row, so they stay here. Each entry names its advisory rubric row.
+
+- **2026-12-30, the report mock (task 7336).** The owner said that the design
+  "can be much better", and asked: "Don't we only have reports and reporting
+  built into the product application? Shouldn't we be expanding that?" The mock
+  was a flat list of milestones, and it ignored the reports that the app has.
+  Rows J7, J8 and J9. The skill `product-design` (task 7344) now starts with the
+  live screen.
