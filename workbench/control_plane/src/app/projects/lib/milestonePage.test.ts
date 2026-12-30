@@ -354,10 +354,10 @@ describe("a save with no version", () => {
     let writes = 0;
     const result = await saveEdit(
       {
-        read: async () => ({ epic_contract: FULL, version: "" }),
+        read: async () => ({ task_id: "t", is_epic: true, epic_contract: FULL, version: "" }),
         write: async () => {
           writes += 1;
-          return { epic_contract: FULL, version: "2" };
+          return { task_id: "t", is_epic: true, epic_contract: FULL, version: "2" };
         },
       },
       { contract: FULL, version: "" },
