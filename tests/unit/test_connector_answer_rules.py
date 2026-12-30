@@ -301,7 +301,7 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
     "(4) When the part ends on the last day of the financial year, stop step 3 one day before, "
     "and add the entries of that last day as in step 2",
     "(5) Give the total of each year, and then their sum",
-    "For an income or expense account, leave it out in each step",
+    "For an income or expense account, leave a closing entry out in each step",
     "First read account_type from bc_balance_at_date, also for a period of one day",
     "When it is not Posting, or it is empty, say that you have no safe total for this account in "
     "this period", "When it is Posting, do these steps",
@@ -314,18 +314,20 @@ def test_the_guide_covers_the_year_start(said: str) -> None:
 @pytest.mark.parametrize("said", [
     # Condition 9 of task 7241: the text of a closing entry can be any text.
     "No field marks a closing entry, and its text can be any text",
-    "read the balance of the day before, and look at the entries of the last day on the other "
-    "side from it. Take the first case that fits",
-    "(a) There is none: go on, and say that you saw no closing entry",
-    "(b) The texts name the entries that close the year: leave these out",
-    "(c) There is exactly one, the balance and all entries of the day add up to zero, its "
-    "document_type is empty, and no other entry of the day has its document_no: leave it out, "
-    "give its text and amount, and say that it can also be a reversal",
-    "(d) Together they are less than half of the balance, as credit memos are: keep them, and "
-    "say that the total can include a closing entry",
-    "(e) In each other case, and when that balance is zero and the day has entries, say that "
-    "you have no safe total",
-    "For an equity account, keep a closing entry in the total",
+    "of an income or expense account, read the balance of the day before, and look at the entries "
+    "of the last day. Take the first case that fits",
+    "(a) The texts name the entries that close the year: leave all of these out, debits and "
+    "credits, and give their texts and amounts",
+    "(b) That balance is zero or null, and the day has entries: say that you have no safe total",
+    "(c) No entry is on the other side from that balance: go on, and say that you saw no "
+    "closing entry",
+    "(d) Exactly one entry is on the other side, the balance and all entries of the day add up "
+    "to zero, its document_type is empty, and no other entry of the day has its document_no: "
+    "leave it out, give its text and amount, and say that it can also be a reversal",
+    "(e) The entries on the other side are together less than half of the balance: keep them, "
+    "and say that the total can include a closing entry",
+    "(f) Else say that you have no safe total",
+    "For an equity account, add all entries of a day, also a closing entry",
     # Condition 10: a title in the list has no total, in any period.
     "Read account_type in that answer first",
     "When it is Heading, or starts with Begin, the account is only a title in the list",
@@ -404,10 +406,11 @@ async def test_the_steps_for_a_year_start_give_the_true_total(
         assert total == -sum(n for d, n in sales.items() if start <= d <= end)
 
 
-def _entry(number: int, on: str, net: int, kind: str = "", document: str = "") -> dict[str, Any]:
+def _entry(number: int, on: str, net: int, kind: str = "", document: str = "",
+           words: str = "SYNTHETIC entry") -> dict[str, Any]:
     return {"entryNumber": number, "postingDate": on, "documentType": kind,
             "documentNumber": document or f"SYN-{number}", "accountNumber": ACCOUNT,
-            "description": "SYNTHETIC entry", "debitAmount": max(net, 0), "creditAmount": max(-net, 0)}
+            "description": words, "debitAmount": max(net, 0), "creditAmount": max(-net, 0)}
 
 
 def _balance_line(net: int, kind: str = "Posting") -> list[dict[str, Any]]:
@@ -417,43 +420,51 @@ def _balance_line(net: int, kind: str = "Posting") -> list[dict[str, Any]]:
 
 
 def _last_day(before: Decimal, rows: list[dict[str, Any]]) -> tuple[str, Decimal | None]:
-    """The cases (a) to (e) of the guide, as code. No text here names a closing entry, so
-    case (b) never fits."""
+    """The cases (a) to (f) of the guide, as code and in their order."""
     nets = [Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in rows]
     total = sum(nets, Decimal(0))
-    if before == 0:
-        return ("e", None) if rows else ("a", total)
+    named = [n for n, r in zip(nets, rows, strict=True) if "close" in r["description"].lower()]
+    if named:
+        return "a", total - sum(named, Decimal(0))
+    if before == 0 and rows:
+        return "b", None
     other = [i for i, n in enumerate(nets) if n * before < 0]
     if not other:
-        return "a", total
+        return "c", total
     if len(other) == 1 and before + total == 0 and not rows[other[0]]["document_type"] and [
             r["document_no"] for r in rows].count(rows[other[0]]["document_no"]) == 1:
-        return "c", total - nets[other[0]]
+        return "d", total - nets[other[0]]
     if abs(sum(nets[i] for i in other)) * 2 < abs(before):
-        return "d", total
-    return "e", None
+        return "e", total
+    return "f", None
 
 
 SALE = "Invoice"
 
 
+CLOSE = "SYNTHETIC Close Income Statement"
+
+
 @pytest.mark.parametrize(("before", "day", "want"), [
-    (-9000, [(-60, SALE, ""), (-40, SALE, ""), (9100, "", "")], ("c", -100)),  # closed, any text
-    (700, [(50, SALE, ""), (-750, "", "")], ("c", 50)),  # a cost account closes with a credit
-    (-9000, [(-60, SALE, ""), (-40, SALE, "")], ("a", -100)),  # not closed on that day
-    (-9000, [(-60, SALE, ""), (20, "Credit Memo", "")], ("d", -40)),  # a credit memo, not closed
-    (-9000, [(-60, SALE, ""), (20, "Credit Memo", ""), (9040, "", "")], ("e", None)),
-    # One closing entry for each dimension: both have one document number.
-    (-9000, [(-100, SALE, ""), (9300, "", "SYN-C"), (-200, "", "SYN-C")], ("e", None)),
-    (-9000, [(-100, SALE, ""), (4600, "", "SYN-C"), (4500, "", "SYN-C")], ("e", None)),
-    (-839, [(-90, SALE, ""), (929, "", ""), (-43, SALE, "")], ("e", None)),  # a sale after the closing
-    (-38, [(274, "Credit Memo", ""), (-236, "", "")], ("e", None)),  # the day turns the balance
-    (0, [(-500, SALE, ""), (500, "", "")], ("e", None)),  # no balance, so no other side
-    (0, [], ("a", 0)),
+    # (a) One closing entry for each dimension, with a debit and a credit.
+    (-9000, [(-100, SALE, ""), (9300, "", "", CLOSE), (-200, "", "", CLOSE)], ("a", -100)),
+    (0, [(-500, SALE, ""), (500, "", "", CLOSE)], ("a", -500)),
+    (0, [(-500, SALE, ""), (500, "", "")], ("b", None)),  # no balance, so no other side
+    (0, [], ("c", 0)),
+    (-9000, [(-60, SALE, ""), (-40, SALE, "")], ("c", -100)),  # not closed on that day
+    (-9000, [(-60, SALE, ""), (-40, SALE, ""), (9100, "", "")], ("d", -100)),  # any text
+    (700, [(50, SALE, ""), (-750, "", "")], ("d", 50)),  # a cost account closes with a credit
+    (-9000, [(-60, SALE, ""), (20, "Credit Memo", "")], ("e", -40)),  # not closed on that day
+    (-9000, [(-60, SALE, ""), (20, "Credit Memo", ""), (9040, "", "")], ("f", None)),
+    # The lines of one closing document, with no text that tells it.
+    (-9000, [(-100, SALE, ""), (9300, "", "SYN-C"), (-200, "", "SYN-C")], ("f", None)),
+    (-9000, [(-100, SALE, ""), (4600, "", "SYN-C"), (4500, "", "SYN-C")], ("f", None)),
+    (-839, [(-90, SALE, ""), (929, "", ""), (-43, SALE, "")], ("f", None)),  # a sale after the closing
+    (-38, [(274, "Credit Memo", ""), (-236, "", "")], ("f", None)),  # the day turns the balance
 ])
 async def test_the_last_day_leaves_out_an_entry_only_when_all_signs_agree(
         fake,  # noqa: F811
-        before: int, day: list[tuple[int, str, str]], want: tuple[str, int | None]) -> None:
+        before: int, day: list[tuple[Any, ...]], want: tuple[str, int | None]) -> None:
     """Condition 9 of task 7241, on the answers of the real tools. In each unclear case the
     guide gives no total. The words of each case are pinned above."""
     fake.api_rows["generalLedgerEntries"]["value"] = [
@@ -466,6 +477,34 @@ async def test_the_last_day_leaves_out_an_entry_only_when_all_signs_agree(
         "company": TRADING, "from_date": "2026-03-31", "to_date": "2026-03-31", "account": ACCOUNT}))
     assert body["more"] is False and len(body["rows"]) == len(day)
     assert _last_day(start, body["rows"]) == want
+
+
+@pytest.mark.parametrize(("last", "want"), [("2026-03-31", 3000), ("2026-04-15", 3250)])
+async def test_an_equity_account_keeps_its_closing_entry(
+        fake,  # noqa: F811
+        last: str, want: int) -> None:
+    """Condition 11 of task 7241: the result of the year is a real change of an equity
+    account. The period starts on 31 March. The steps read no balance of that day, so it
+    does not matter whether that balance holds the closing entry."""
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        _entry(1, "2026-03-31", 3000, words=CLOSE), _entry(2, "2026-04-01", 50), _entry(3, "2026-04-05", 200)]
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    by_date["2026-04-01"], by_date["2026-04-15"] = _balance_line(-1950), _balance_line(-1750)
+    server = _server(fake.url)
+
+    async def entries(on: str) -> Decimal:
+        rows = _ok(await _call(server, "bc_gl_entries", {
+            "company": TRADING, "from_date": on, "to_date": on, "account": ACCOUNT}))["rows"]
+        return sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in rows), Decimal(0))
+
+    async def balance(on: str) -> Decimal:
+        return _net(_ok(await _call(server, "bc_balance_at_date", {
+            "company": TRADING, "date": on, "account": ACCOUNT})))
+
+    total = await entries("2026-03-31")
+    if last > "2026-03-31":
+        total += await entries("2026-04-01") + await balance(last) - await balance("2026-04-01")
+    assert total == want
 
 
 async def test_a_bank_total_over_a_year_start_is_the_two_balances(fake) -> None:  # noqa: F811
