@@ -6171,6 +6171,8 @@ function ProjectsWorkspace() {
               e.stopPropagation();
               setComposing(false);
               setNewTask("");
+              // Focus returns to the button that opened the box.
+              document.querySelector<HTMLElement>("[data-new-menu]")?.focus();
             }}
             value={newTask}
             onChange={(e) => setNewTask(e.target.value)}
