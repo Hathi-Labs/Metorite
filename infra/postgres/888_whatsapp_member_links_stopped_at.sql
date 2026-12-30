@@ -1,5 +1,5 @@
 -- ============================================================================
--- 873_whatsapp_member_links_stopped_at.sql — when a member said no to WhatsApp
+-- 888_whatsapp_member_links_stopped_at.sql — when a member said no to WhatsApp
 -- nudges.
 --
 -- What: `whatsapp_member_links` gains a nullable `stopped_at`.

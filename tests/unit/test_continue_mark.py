@@ -34,6 +34,7 @@ def _row(sid: str, *, title: str | None = "t", link: str | None = None, archived
         visibility="private", participant_count=1, has_user_message=True,
         my_role="owner", archived_at=archived, continued_from=link,
         is_brief=False,
+        is_item=False,
     )
 
 
