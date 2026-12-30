@@ -566,10 +566,11 @@ class Finder:
             self.add("REAPER", "scripts/reaper.py", None, "skipped: no /proc on this machine (Windows)")
             return
         # The reaper's own dry run takes more than 10 minutes on the box, so
-        # this pass does not run it. The line points to the tool that owns
-        # merged worktrees and left processes.
+        # this pass does not run it. The line points to the tools that own
+        # left processes and merged worktrees (7b.12).
         self.add("REAPER", "scripts/reaper.py", None,
-                 "owns merged worktrees and left processes: see python scripts/reaper.py --dry-run")
+                 "owns left processes and stacks: see python scripts/reaper.py --dry-run. "
+                 "scripts/sweep.py owns merged worktrees")
 
     # ── the pass ────────────────────────────────────────────────────────────
 
