@@ -11,6 +11,9 @@
  * Overview, with the save bar under its own scroller. So Save is never a long scroll away. In a
  * low window (`short:`) that bar leaves no room, so it scrolls with the form (`RecordSheet.tsx`).
  *
+ * "Download" makes the PDF of the saved quote (10g-3). The quote then shows as text
+ * (`QuoteIssued.tsx`), because a downloaded version does not change.
+ *
  * ⚠️ It never works out a sum. While the form is not saved, each old sum reads "Was ₹…" and the
  * totals say that a save updates them.
  *
@@ -59,6 +62,7 @@ import {
 import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, partOf, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
+import QuoteIssued, { DownloadButton, DownloadWords } from "./QuoteIssued";
 
 /** How long the Undo of a dropped line or form stays on the screen. */
 const UNDO_MS = 10_000;
@@ -92,10 +96,12 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   const { store, state, dirty } = quotes;
   const box = useRef<HTMLDivElement>(null);
   const loaded = state.saved !== null && state.draft !== null;
-  // The button that opened the quote is gone, so the title takes the focus.
+  // What the member typed stays on the screen, also when somebody else downloaded the quote.
+  const issued = state.saved !== null && state.saved.issued_at !== null && !dirty;
+  // The button that opened the quote, or downloaded it, is gone. So the title takes the focus.
   useEffect(() => {
     moveFocus(box.current?.querySelector<HTMLElement>("[data-quote-title]"));
-  }, [loaded]);
+  }, [loaded, issued]);
 
   const back = (
     <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => mayLeave(dirty) && store.close()}>
@@ -104,7 +110,9 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   );
   return (
     <div ref={box} data-quote-editor="" className="flex min-h-0 flex-1 flex-col short:flex-none">
-      {state.saved && state.draft ? (
+      {state.saved && issued ? (
+        <QuoteIssued store={store} state={state} quote={state.saved} back={back} />
+      ) : state.saved && state.draft ? (
         <QuoteForm store={store} state={state} saved={state.saved} draft={state.draft} dirty={dirty} back={back} />
       ) : (
         <div className="space-y-3 px-4 py-3">
@@ -314,92 +322,95 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <Field id="quote-date" label="Date of the quote" error={errors.quote_date}>
-            {(p) => <Input {...p} type="date" value={draft.quote_date} onChange={(e) => store.setDay("quote_date", e.target.value)} />}
-          </Field>
-          <Field id="quote-until" label="Valid until" error={errors.valid_until}>
-            {(p) => (
-              <Input
-                {...p}
-                type="date"
-                min={draft.quote_date || undefined}
-                value={draft.valid_until}
-                onChange={(e) => store.setDay("valid_until", e.target.value)}
-              />
-            )}
-          </Field>
-        </div>
-
-        <section aria-labelledby="quote-lines" className="space-y-2">
-          <h4 id="quote-lines" className={HEAD}>
-            Products
-          </h4>
-          {draft.lines.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No products yet. Search one below to add it.</p>
-          ) : (
-            <ol className="space-y-2">
-              {draft.lines.map((line, n) => (
-                <Line
-                  key={line.key}
-                  line={line}
-                  at={n}
-                  count={draft.lines.length}
-                  stored={line.id === null ? undefined : stored.get(line.id)}
-                  currency={saved.currency}
-                  dirty={dirty}
-                  errors={errors}
-                  store={store}
-                  onMove={(step) => move(line, n, step)}
-                  onRemove={() => remove(line, n)}
+        {/* A download prints the saved quote, so nobody types while it runs. */}
+        <fieldset disabled={state.download.running} className="min-w-0 space-y-5">
+          <div className="grid grid-cols-2 gap-3">
+            <Field id="quote-date" label="Date of the quote" error={errors.quote_date}>
+              {(p) => <Input {...p} type="date" value={draft.quote_date} onChange={(e) => store.setDay("quote_date", e.target.value)} />}
+            </Field>
+            <Field id="quote-until" label="Valid until" error={errors.valid_until}>
+              {(p) => (
+                <Input
+                  {...p}
+                  type="date"
+                  min={draft.quote_date || undefined}
+                  value={draft.valid_until}
+                  onChange={(e) => store.setDay("valid_until", e.target.value)}
                 />
-              ))}
-            </ol>
-          )}
-          {errors.lines ? (
-            <p role="alert" tabIndex={-1} data-quote-refused="" className="rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              {errors.lines}
-            </p>
-          ) : null}
-          <div className="space-y-2 pt-1">
-            {full ? (
-              <p className="text-xs text-muted-foreground">{FULL}</p>
-            ) : (
-              <SearchPicker
-                label="Product"
-                aria-label="Add a product. Search by SKU"
-                placeholder="Add a product by its SKU…"
-                search={async (q) => {
-                  const products = await findProducts(q);
-                  for (const p of products) found.current.set(p.id, p);
-                  return products.map(productHit);
-                }}
-                searchEmpty
-                openOnFocus={false}
-                icon="Package"
-                value={null}
-                errorText={(error) => failureWords(error, TRY_AGAIN)}
-                onChange={(hit) => {
-                  const product = hit && found.current.get(hit.id);
-                  if (product && store.addItem(product)) setSaid(`Added ${hit.name} as line ${draft.lines.length + 1}.`);
-                }}
-              />
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" size="sm" icon="Heading" disabled={full} onClick={() => addText("section")}>
-                Add a section
-              </Button>
-              <Button variant="secondary" size="sm" icon="StickyNote" disabled={full} onClick={() => addText("note")}>
-                Add a note
-              </Button>
-            </div>
+              )}
+            </Field>
           </div>
-        </section>
 
-        <Totals saved={saved} dirty={dirty} />
+          <section aria-labelledby="quote-lines" className="space-y-2">
+            <h4 id="quote-lines" className={HEAD}>
+              Products
+            </h4>
+            {draft.lines.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No products yet. Search one below to add it.</p>
+            ) : (
+              <ol className="space-y-2">
+                {draft.lines.map((line, n) => (
+                  <Line
+                    key={line.key}
+                    line={line}
+                    at={n}
+                    count={draft.lines.length}
+                    stored={line.id === null ? undefined : stored.get(line.id)}
+                    currency={saved.currency}
+                    dirty={dirty}
+                    errors={errors}
+                    store={store}
+                    onMove={(step) => move(line, n, step)}
+                    onRemove={() => remove(line, n)}
+                  />
+                ))}
+              </ol>
+            )}
+            {errors.lines ? (
+              <p role="alert" tabIndex={-1} data-quote-refused="" className="rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {errors.lines}
+              </p>
+            ) : null}
+            <div className="space-y-2 pt-1">
+              {full ? (
+                <p className="text-xs text-muted-foreground">{FULL}</p>
+              ) : (
+                <SearchPicker
+                  label="Product"
+                  aria-label="Add a product. Search by SKU"
+                  placeholder="Add a product by its SKU…"
+                  search={async (q) => {
+                    const products = await findProducts(q);
+                    for (const p of products) found.current.set(p.id, p);
+                    return products.map(productHit);
+                  }}
+                  searchEmpty
+                  openOnFocus={false}
+                  icon="Package"
+                  value={null}
+                  errorText={(error) => failureWords(error, TRY_AGAIN)}
+                  onChange={(hit) => {
+                    const product = hit && found.current.get(hit.id);
+                    if (product && store.addItem(product)) setSaid(`Added ${hit.name} as line ${draft.lines.length + 1}.`);
+                  }}
+                />
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" icon="Heading" disabled={full} onClick={() => addText("section")}>
+                  Add a section
+                </Button>
+                <Button variant="secondary" size="sm" icon="StickyNote" disabled={full} onClick={() => addText("note")}>
+                  Add a note
+                </Button>
+              </div>
+            </div>
+          </section>
 
-        <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
-        <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
+          <Totals saved={saved} dirty={dirty} />
+
+          <PartyFields side="bill_to" title="Invoice address" draft={draft} errors={errors} store={store} />
+          <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
+        </fieldset>
       </div>
 
       {/* `pb-askbar` keeps Save above the floating Ask bar, as the footer of the form editor does. In a
@@ -455,7 +466,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
         ) : (
           <div data-quote-home="" className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <Button
-              disabled={!dirty || state.saving}
+              disabled={!dirty || state.saving || state.download.running}
               onClick={() => {
                 save();
                 // A button that turns off drops the focus to the page. The live region of the mark says the result.
@@ -464,6 +475,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             >
               Save quote
             </Button>
+            <DownloadButton store={store} state={state} />
             <SaveMark action={markOf(state, action, save)} className="w-auto min-w-0" />
             {refusal === "invalid" ? (
               <Button variant="text" size="none" className={ACT} onClick={showProblem}>
@@ -477,6 +489,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             ) : null}
           </div>
         )}
+        {conflict ? null : <DownloadWords state={state} dirty={dirty} />}
       </div>
     </>
   );

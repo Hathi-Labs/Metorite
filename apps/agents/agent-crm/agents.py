@@ -10368,6 +10368,7 @@ _DEFAULT_RECORD_NAMES: dict[str, tuple[str, str]] = {
 _COUNT_WORDS: dict[str, str] = {
     "leads": "Leads", "contacts": "Contacts", "organizations": "Companies",
     "deals": "Deals", "activities": "Activities", "module_records": "Records of other modules",
+    "quotes": "Quotes",
 }
 
 #: The longest record name that the route takes (``settings.LABEL_MAX``).

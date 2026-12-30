@@ -1337,6 +1337,7 @@ slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
 Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
 
 Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
 so a reload applies a change. A name in the list spends nothing, so the flip is

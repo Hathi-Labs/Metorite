@@ -1518,6 +1518,18 @@ export async function downloadAllRecords(
   deps.save(blob, filenameFromDisposition(res.headers.get("content-disposition"), "crm-export.zip"));
 }
 
+/**
+ * Make a file with a POST, and save it (CRX 10g-3). A refusal keeps its status and its code, as in
+ * `call`. *may* says at the answer if the file still belongs to this page.
+ */
+export async function downloadFile(path: string, type: string, fallback: string, may: () => boolean): Promise<void> {
+  const res = await fetch(`/api/crm${path}`, { method: "POST", cache: "no-store" });
+  if (!res.ok) throw await refusalOf(res);
+  if (!(res.headers.get("content-type") ?? "").includes(type)) throw new TypeError(`the answer is not ${type}`);
+  const file = await res.blob();
+  if (may()) saveBlob(file, filenameFromDisposition(res.headers.get("content-disposition"), fallback));
+}
+
 // ── Saved views (CRM-Q8) ──────────────────────────────────────────────────
 
 export function listViews(entity: ViewEntity): Promise<SavedView[]> {

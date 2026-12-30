@@ -1,0 +1,172 @@
+"use client";
+
+/**
+ * A downloaded quote, as text, and the Download of each quote (CRX 10g-3, task 7296,
+ * crm_complete.md §16 10g).
+ *
+ * Interaction: a member opens a priced, saved quote, presses "Download" and gets an A4 PDF marked
+ * DRAFT. The quote then shows as text, with the day of the download. A new quote takes a change.
+ *
+ * ⚠️ Nothing here is a field. The gateway refuses each change of a downloaded quote (409
+ * `quote_issued`). Each sum is a text of the gateway.
+ *
+ * Fence: `recordQuotes.live.test.tsx`.
+ */
+
+import type { ReactNode } from "react";
+
+import Badge from "@/components/ui/Badge";
+import Button from "@/components/ui/Button";
+
+import {
+  BEFORE_DOWNLOAD,
+  dayText,
+  DETAILS_LINK,
+  discountText,
+  DOWNLOADED,
+  issuedText,
+  SAVE_FIRST,
+  STATE_OPTIONS,
+  sumText,
+  TAX_LINE,
+  type Party,
+  type Quote,
+  type QuoteLine,
+} from "../lib/quotes";
+import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
+
+const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
+
+export function DownloadButton({ store, state }: { store: QuoteStore; state: QuoteFormState }) {
+  const { running } = state.download;
+  // It stays on while the file is made, so it keeps the focus. The store takes one press.
+  return (
+    <Button variant="secondary" icon="Download" disabled={state.saving} aria-busy={running || undefined} onClick={() => void store.download()}>
+      {running ? "Making the PDF…" : "Download"}
+    </Button>
+  );
+}
+
+/** What a download does, or why there is no file. */
+export function DownloadWords({ state, dirty }: { state: QuoteFormState; dirty: boolean }) {
+  const { words, details } = state.download;
+  const why = words === SAVE_FIRST && !dirty ? "" : words;
+  return (
+    <div className="mt-1 text-xs">
+      {state.saved?.issued_at === null ? <p className="text-muted-foreground">{BEFORE_DOWNLOAD}</p> : null}
+      <p role="alert" className={why ? "break-words text-destructive" : "sr-only"}>
+        {why}
+        {why && details ? (
+          <>
+            {" "}
+            {/* A new tab, so the quote stays here. crm-link-external: it opens beside this page. */}
+            <a href={DETAILS_LINK} target="_blank" rel="noopener" className="cc-link rounded text-primary underline underline-offset-2">
+              Open Company details
+            </a>
+          </>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
+export default function QuoteIssued({ store, state, quote, back }: {
+  store: QuoteStore;
+  state: QuoteFormState;
+  quote: Quote;
+  back: ReactNode;
+}) {
+  return (
+    <>
+      <div data-quote-issued="" className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible">
+        <div className="space-y-2">
+          <div className="-ml-2">{back}</div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
+              Quote, version {quote.version}
+            </h3>
+            <Badge tone="neutral" size="sm">
+              {DOWNLOADED}
+            </Badge>
+            <span className="ml-auto text-xs text-muted-foreground">Prices in {quote.currency}</span>
+          </div>
+          <p role="status" className="break-words text-xs text-foreground">
+            {quote.issued_at ? issuedText(quote.issued_at) : null}
+          </p>
+        </div>
+        <dl className="grid grid-cols-2 gap-3 text-xs">
+          <Fact name="Date of the quote">{dayText(quote.quote_date)}</Fact>
+          <Fact name="Valid until">{dayText(quote.valid_until) || "No last day"}</Fact>
+        </dl>
+        <section aria-labelledby="quote-lines" className="space-y-2">
+          <h4 id="quote-lines" className={HEAD}>
+            Products
+          </h4>
+          <ol className="divide-y divide-border">
+            {quote.lines.map((line) => (
+              <li key={line.id} className="py-2 first:pt-0">
+                <Row line={line} currency={quote.currency} />
+              </li>
+            ))}
+          </ol>
+        </section>
+        <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-xs font-medium text-foreground">Subtotal</span>
+            <span className="break-words text-right text-sm font-semibold tabular-nums text-foreground">{sumText(quote.subtotal, quote.currency)}</span>
+          </div>
+          <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
+        </section>
+        <Address title="Invoice address" party={quote.bill_to} />
+        <Address title="Delivery address" party={quote.ship_to} />
+      </div>
+      <div className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
+        <DownloadButton store={store} state={state} />
+        <DownloadWords state={state} dirty={false} />
+      </div>
+    </>
+  );
+}
+
+function Fact({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[11px] text-muted-foreground">{name}</dt>
+      <dd className="break-words text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+function Row({ line, currency }: { line: QuoteLine; currency: string }) {
+  if (line.kind !== "item") {
+    return <p className={`whitespace-pre-line break-words text-xs ${line.kind === "section" ? "font-semibold text-foreground" : "text-muted-foreground"}`}>{line.text}</p>;
+  }
+  const off = discountText(line.discount_bp);
+  return (
+    <div className="flex items-start justify-between gap-3 text-xs">
+      <div className="min-w-0">
+        <p className="break-words font-medium text-foreground">{line.name || line.sku}</p>
+        <p className="break-words text-[11px] tabular-nums text-muted-foreground">
+          {[
+            [line.qty, line.unit].filter(Boolean).join(" "),
+            `${sumText(line.price, currency)} for one`,
+            off ? `${off}% discount` : "",
+            line.hsn_sac ? `HSN ${line.hsn_sac}` : "",
+          ].filter(Boolean).join(" · ")}
+        </p>
+      </div>
+      <p className="shrink-0 text-right tabular-nums text-foreground">{sumText(line.amount, currency)}</p>
+    </div>
+  );
+}
+
+function Address({ title, party }: { title: string; party: Party }) {
+  const state = party.state_code ? STATE_OPTIONS.find((o) => o.value === party.state_code)?.label ?? party.state_code : "";
+  const lines = [party.name, party.address, [state, party.pin].filter(Boolean).join(" "), party.gstin ? `GSTIN ${party.gstin}` : ""].filter(Boolean);
+  return (
+    <section className="space-y-1 border-t border-border pt-3">
+      <h4 className={HEAD}>{title}</h4>
+      <p className="whitespace-pre-line break-words text-xs text-foreground">{lines.join("\n") || "Not given"}</p>
+    </section>
+  );
+}

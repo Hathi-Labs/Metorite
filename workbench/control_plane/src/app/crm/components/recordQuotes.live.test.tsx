@@ -31,11 +31,13 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
 }));
 
 vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
+const files = vi.hoisted(() => [] as string[]);
+vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => files.push(name) }));
 import { UndoProvider } from "@/components/UndoProvider";
 import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { DELETE_LEFT, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { BEFORE_DOWNLOAD, DELETE_LEFT, DETAILS_LINK, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
 import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
@@ -53,7 +55,7 @@ const LINE = {
 };
 const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced",
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, state: "priced",
   subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
   bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
 });
@@ -169,6 +171,7 @@ beforeEach(() => {
   script = [];
   sent = [];
   toasts = new Map();
+  files.length = 0;
   mode = { status: 200, body: { mode: "native", quotes: true } };
   answer = true;
   said = vi.spyOn(console, "error");
@@ -189,6 +192,7 @@ beforeEach(() => {
     if (!next) throw new Error(`no reply is scripted for ${method} ${url}`);
     if (held) await held;
     if (next instanceof Error) throw next;
+    if (next.body === "%PDF") return new Response("%PDF", { headers: { "content-type": "application/pdf" } });
     return new Response(next.status === 204 ? null : JSON.stringify(next.body), { status: next.status });
   });
 });
@@ -1004,7 +1008,7 @@ it("draws the touch, and an open quote hides it with the tags on the Overview on
 });
 
 it("no other file of the quotes moves the focus or the view", () => {
-  const files = [...["QuoteEditor.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
+  const files = [...["QuoteEditor.tsx", "QuoteIssued.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
     ...readdirSync(join(__dirname, "../lib")).filter((f) => /quote/i.test(f) && !f.includes(".test.") && f !== "quotePlace.ts").map((f) => join(__dirname, "../lib", f))];
   expect(files.length).toBeGreaterThanOrEqual(6);
   const moves = files.flatMap((f) => readFileSync(f, "utf-8").split("\n").filter((l) => /\.focus\b|\["focus"\]|scrollIntoView|scrollTo\b|scrollBy|scrollTop|autoFocus/.test(l)));
@@ -1015,7 +1019,7 @@ it("in a low window the form and its save bar share one scroller", () => {
   const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
   // The limits are measured, with each flag of the CRM on: `crm_complete.md`, "10g-2, as built".
   const variant = read("../../globals.css").split("@custom-variant short {")[1].split("\n}\n")[0];
-  expect(variant.match(/max-height: \d+px/g)).toEqual(["max-height: 580px", "max-height: 840px"]);
+  expect(variant.match(/max-height: \d+px/g)).toEqual(["max-height: 600px", "max-height: 840px"]);
   // The page of the record scrolls, so the rule names it too, not only the parts in it.
   expect(variant).toContain("&:where([data-crm-record-page]:has([data-quote-conflict]), [data-crm-record-page]:has([data-quote-conflict]) *) {");
   expect(read("QuoteEditor.tsx")).toContain("data-quote-conflict=");
@@ -1071,4 +1075,101 @@ it("the record sheet holds the quotes, and shows them on a deal on the flag only
   expect(read("RecordSheet.tsx")).toContain('useDealQuotes(id, quotes && entity === "deals")');
   expect(read("../page.tsx")).toContain("quotes={quotesFlag}");
   expect(read("../page.tsx")).toContain("const quotesFlag = useQuotesFlag();");
+});
+
+// ── The download (CRX 10g-3, task 7296) ─────────────────────────────────────
+
+const WHEN = "2027-03-11T09:00:00+00:00";
+const row = (id: string) => miniDocument.querySelector(`[data-quote-row="${id}"]`)!;
+const focusOn = () => miniDocument.activeElement;
+
+describe("a download", () => {
+  /** Mutations: a field in the view of a downloaded quote; no words before the first one. */
+  it("gives the file, then shows the quote as text with its day", async () => {
+    await openQuote();
+    expect(text()).toContain(BEFORE_DOWNLOAD);
+    script.push({ status: 200, body: "%PDF" }, { status: 200, body: quote({ issued_at: WHEN }) });
+    await act(async () => button("Download")!.focus());
+    await press("Download");
+    expect(files).toEqual(["Quote DRAFT.pdf"]);
+    expect(count("data-quote-form")).toBe(0);
+    expect(miniDocument.querySelectorAll("input, textarea")).toHaveLength(0);
+    expect(text()).toContain("Downloaded on 11 Mar 2027. This version does not change now. Make a new quote for a change.");
+    for (const words of ["Kite printer", "3 NOS", "7.5% discount", "3,470.14", "Installation is included.", "9 Apr 2027"]) expect(text()).toContain(words);
+    expect(text()).not.toContain(BEFORE_DOWNLOAD);
+    expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
+    // The same file again, with no read.
+    sent = [];
+    script.push({ status: 200, body: "%PDF" });
+    await press("Download");
+    expect([files.length, sent.map((s) => s.url)]).toEqual([2, ["/api/crm/quotes/q1/pdf"]]);
+  });
+
+  it("asks for a save first", async () => {
+    await openQuote();
+    await type("Quantity of Kite printer, in NOS", "5");
+    await press("Download");
+    expect(sent).toHaveLength(0);
+    expect(text()).toContain(SAVE_FIRST);
+    expect(field("Quantity of Kite printer, in NOS").value).toBe("5");
+  });
+
+  it("with no legal name shows the way to the company details", async () => {
+    await openQuote();
+    script.push({ status: 409, body: { detail: { code: "company_details_missing", message: "No legal name.", field: null } } });
+    await press("Download");
+    expect(text()).toContain("No legal name.");
+    const link = miniDocument.querySelectorAll("a").find((a) => a.getAttribute("href") === DETAILS_LINK)!;
+    expect([link.textContent, link.getAttribute("target")]).toEqual(["Open Company details", "_blank"]);
+    expect(count("data-quote-form")).toBe(1);
+  });
+
+  /** Mutation: a form that takes words while the page of the saved quote is made. */
+  it("turns the form off while it runs, and its button keeps the focus", async () => {
+    await openQuote();
+    let go = () => {};
+    held = new Promise((r) => (go = r));
+    script.push({ status: 503, body: { detail: { code: "pdf_failed", message: "The renderer is busy.", field: null } } });
+    await act(async () => button("Download")!.focus());
+    await press("Download");
+    const form = miniDocument.querySelectorAll("fieldset").find((f) => f.contains(field("Quantity of Kite printer, in NOS")) && f.contains(field("Discount on Kite printer, in percent")) && f.contains(miniDocument.querySelectorAll("input").find((i) => i.getAttribute("id") === "quote-date")!))!;
+    expect(form.hasAttribute("disabled")).toBe(true);
+    expect(focusOn()).toBe(button("Making the PDF…"));
+    go();
+    held = null;
+    await settle();
+    expect(form.hasAttribute("disabled")).toBe(false);
+    expect(focusOn()).toBe(button("Download"));
+    expect(text()).toContain("The renderer is busy.");
+  });
+});
+
+/** Mutation: a Delete on a downloaded row. */
+it("the list marks a downloaded quote, and offers no Delete for it", async () => {
+  list = [quote({ issued_at: WHEN }), quote({ id: "q2", version: 2 })];
+  await draw();
+  expect([row("q1").textContent.includes("Downloaded"), row("q2").textContent.includes("Downloaded")]).toEqual([true, false]);
+  expect([button("Delete version 1"), button("Delete version 2")].map(Boolean)).toEqual([false, true]);
+});
+
+/** Mutations: a row that goes away with no words; a move of the focus. */
+it("a quote that is gone says so in the status row, and the focus stays", async () => {
+  list = [quote({ version: 3 }), quote({ id: "q2", version: 2 })];
+  await draw();
+  let go = () => {};
+  held = new Promise((r) => (go = r));
+  script.push({ status: 404, body: { detail: { code: "quote_not_found", message: "No.", field: null } } });
+  await act(async () => row("q1").press());
+  const other = miniDocument.createElement("input");
+  miniDocument.body.appendChild(other);
+  other.focus();
+  list = [list[1]];
+  go();
+  held = null;
+  await settle();
+  expect(count("data-quote-row")).toBe(1);
+  const said = miniDocument.querySelectorAll('[role="status"]').map((p) => p.textContent).filter((t) => t.includes("not there"));
+  expect(said).toEqual(["Version 3 is not there any more."]);
+  expect(focusOn()).toBe(other);
+  miniDocument.body.removeChild(other);
 });
