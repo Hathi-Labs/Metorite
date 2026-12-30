@@ -16,6 +16,7 @@ import { failureWords } from "@/lib/failureWords";
 
 import type { MilestoneState } from "./api";
 import type { EpicRollup } from "./epicRollup";
+import { flagFromTypes } from "./planView";
 import { isResolved } from "./relations";
 
 export interface ContractCheck {
@@ -83,15 +84,41 @@ export function isMilestoneRollup(rollup: unknown): rollup is MilestoneRollup {
   );
 }
 
-// The types that the gateway drew a state for. A card of such a type keeps the
-// place of the summary while its read runs, so nothing moves under the pointer
-// (`DESIGN_SYSTEM.md` M1). The first milestone of a session still moves once.
-const milestoneTypes = new Set<string>();
+// The types that are a milestone while the flag is on. A card of such a type
+// waits from its first paint, so nothing moves under the pointer
+// (`DESIGN_SYSTEM.md` M1). The browser keeps them for the next page load.
+const TYPES_KEY = "projects.milestoneTypes";
+
+function storedTypes(): string[] {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(TYPES_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+const milestoneTypes = new Set<string>(storedTypes());
 
 export function rememberMilestoneType(typeId: string | null | undefined, is: boolean): void {
   if (!typeId) return;
+  if (milestoneTypes.has(typeId) === is) return;
   if (is) milestoneTypes.add(typeId);
   else milestoneTypes.delete(typeId);
+  try {
+    globalThis.localStorage?.setItem(TYPES_KEY, JSON.stringify([...milestoneTypes]));
+  } catch {
+    // A full or closed store costs one move of the card, and nothing else.
+  }
+}
+
+/** The type list of a project names its milestone types, where the flag is on. */
+export function rememberEpicTypes(
+  types: Parameters<typeof flagFromTypes>[0] & readonly { id: string }[],
+): void {
+  if (!flagFromTypes(types)) return;
+  for (const type of types as readonly { id: string; is_epic?: boolean | null }[]) {
+    if (type.is_epic) rememberMilestoneType(type.id, true);
+  }
 }
 
 export function knownMilestoneType(typeId: string | null | undefined): boolean {

@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { projectsApi } from "../lib/api";
+import { knownMilestoneType, rememberEpicTypes, rememberMilestoneType } from "../lib/milestonePage";
 import { onlyOpen } from "./useRereadOnPlan";
 import { useTaskWrites } from "./useTaskWrites";
 import { TaskBody } from "./TaskBody";
@@ -466,7 +467,6 @@ describe("Undo of a removed check with typed evidence", () => {
     await start();
     await type(box(), "New");
     await leave(box());
-    await puts()[0].answer();
     await remove();
     expect(await undoAfterRemoval()).toBe("New");
     expect(lost()).toEqual([]);
@@ -700,10 +700,11 @@ describe("a failed first read of a milestone", () => {
 });
 
 describe("a milestone card draws its late parts together", () => {
-  const hidden = () => field_("[data-card-body]").hasAttribute("hidden");
-  const field_ = (selector: string) => miniDocument.querySelectorAll(selector)[0]!;
+  const body = () => miniDocument.querySelectorAll("[data-card-body]")[0]!;
+  const hidden = () => body().hasAttribute("hidden");
   // The agent routes are off, so the agent block answers at once.
   const agentOff = () => vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  beforeEach(() => rememberMilestoneType("epic-type", true));
 
   it("waits for the contract, then draws once", async () => {
     agentOff();
@@ -717,6 +718,11 @@ describe("a milestone card draws its late parts together", () => {
     expect(has('[aria-label="Loading the milestone"]')).toBe(false);
   });
 
+  it("waits for the agent block", async () => {
+    await show(row("A"));
+    expect(hidden()).toBe(true);
+  });
+
   it("does not hide again for a later read", async () => {
     agentOff();
     await show(row("A"));
@@ -725,18 +731,75 @@ describe("a milestone card draws its late parts together", () => {
     expect(hidden()).toBe(false);
   });
 
-  it("shows the card when the read of the task fails", async () => {
+  it("draws a type that it does not know, and never hides it", async () => {
     agentOff();
-    server.types = [{ id: "epic-type", name: "Epic", is_epic: true }];
+    server.holdRead = "A";
+    await show(row("A", { type_id: "cold-type" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("never hides an open task whose type becomes a milestone", async () => {
+    agentOff();
+    server.rollup = { slices: { done: 0, total: 0 } };
+    await show(row("A", { type_id: "plain-type" }));
+    server.rollup = structuredClone({ ...(server.rollup as object), state: null });
+    server.holdRead = "A";
+    await show(row("A", { updated_at: "A-2" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("shows the card when the read of the task fails, and keeps it shown", async () => {
+    server.types = [{ id: "epic-type", name: "Epic", label: "Milestone", is_system: true, is_epic: true }];
+    // The agent block never answers here, so only the failed read can draw.
     server.failTask = true;
     await show(row("A"));
     expect(hidden()).toBe(false);
+    server.failTask = false;
+    server.holdRead = "A";
+    const again = miniDocument.querySelectorAll("button").filter((b) => b.textContent === "Try again");
+    await press(again[0]!);
+    expect(hidden()).toBe(false);
+  });
+
+  it("never waits longer than 15 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      server.holdTask = true;
+      await act(async () => {
+        root!.render(
+          createElement(TaskBody, {
+            task: row("A"),
+            statuses: [{ id: "s1", name: "To do", category: "todo" }],
+            onChanged: changed,
+          } as never),
+        );
+      });
+      await act(() => vi.advanceTimersByTimeAsync(14_000));
+      expect(hidden()).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(hidden()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never hides a task with the flag off", async () => {
     server.rollup = { slices: { done: 0, total: 0 } };
-    server.types = [];
     await show(row("P", { type_id: "plain-type" }));
     expect(hidden()).toBe(false);
+  });
+});
+
+describe("the types of a project", () => {
+  const types = (label: string) => [
+    { id: "t-epic", name: "Epic", label, is_system: true, is_epic: true },
+  ];
+
+  it("name a milestone type only where the flag is on", () => {
+    rememberEpicTypes(types("Epic"));
+    expect(knownMilestoneType("t-epic")).toBe(false);
+    rememberEpicTypes(types("Milestone"));
+    expect(knownMilestoneType("t-epic")).toBe(true);
+    rememberMilestoneType("t-epic", false);
   });
 });

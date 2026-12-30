@@ -131,7 +131,7 @@ export function useMilestonePage(input: MilestonePageInput) {
     try {
       const row = await projectsApi.task(taskId);
       if (at !== rollupReads.current || !shown(taskId)) return;
-      rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+      if (!row.parent_task_id) rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
       if (on || isMilestoneRollup(row.rollup)) setRollup(row.rollup ?? null);
       setStale(null);
     } catch (err) {
