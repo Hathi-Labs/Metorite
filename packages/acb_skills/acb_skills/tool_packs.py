@@ -5175,12 +5175,14 @@ def batch_write_refusal(tool: Any, ctx: Mapping[str, Any] | None) -> str | None:
 
 
 #: SHARE-1c-2b. The answer to an ask on an app that the words of the member do
-#: not name, in a turn that holds the text of a shared app. It names no app, and
-#: its next step works for an app that has no skill too.
+#: not name, in a turn that holds the text of a shared app. It names no app. The
+#: scope holds each named app of the member, with a skill or with none
+#: (``_tool_injection._own_app_ids``), so a new message that names the app works.
 APP_SCOPE_REFUSED = (
     "The message of the member names an app that another member shares, so this turn asks for a "
     "change only in the apps that the message names. Nothing was sent, and no approval was asked. "
-    "Tell the member to ask for this change in a new message that names only the app to change.")
+    "Tell the member to ask for this change in a new message that names only the app to change, "
+    "or to make the change in the app itself.")
 
 
 def app_scope_refusal(tool: Any, args: Mapping[str, Any], ctx: Mapping[str, Any] | None) -> str | None:

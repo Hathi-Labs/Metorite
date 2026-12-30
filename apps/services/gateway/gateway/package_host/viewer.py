@@ -599,6 +599,15 @@ def _skill_objects(manifest: Mapping[str, Any]) -> list[Any]:
     return out
 
 
+def _skill_actions(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """SHARE-1c-2b. Each action of *manifest* as ``{id, uses, set}``, in its order. ``set`` keeps
+    its keys and no value: a value that the owner pinned never leaves with a viewer row."""
+    found = manifest.get("actions")
+    return [{"id": a.get("id"), "uses": a.get("uses"),
+             "set": dict.fromkeys(a["set"]) if isinstance(a.get("set"), Mapping) else None}
+            for a in (found if isinstance(found, list) else []) if isinstance(a, Mapping)]
+
+
 def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
                limit: int = MAX_APP_SKILLS) -> list[AppSkill]:
     """The skill of each install of *rows* that an install viewer may load in
@@ -632,7 +641,8 @@ def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
         out.append(AppSkill(
             package_id=row.app_id, name=name if isinstance(name, str) else "",
             version=row.version, content_hash=manifest_hash(manifest), skill=dict(skill),
-            objects=_skill_objects(manifest), viewer=True))
+            objects=_skill_objects(manifest), viewer=True,
+            declared=_skill_actions(manifest)))
     if len(out) > limit:
         _log.info("studio.app_skill.viewer_capped", found=len(out), kept=limit)
         out = out[:limit]

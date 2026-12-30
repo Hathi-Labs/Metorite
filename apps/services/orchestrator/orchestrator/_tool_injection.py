@@ -7023,7 +7023,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
             heads = await skills_store.list_loadable(db, member)
             # F10b-1: the app skills of the member, only for an org on the flag.
             # F10b-3: then the installs that the member sees and does not own.
-            apps = await _turn_app_rows(db, member, installs)
+            apps = await _turn_app_rows(db, member, installs, words=words, org=org)
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
             named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
             # TOF-1c: a name wins. The pass needs a description and the flag.
@@ -7031,6 +7031,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
                 named, named_apps, flag = _named_by_description(words, heads, apps)
             # SHARE-1c-2b: only for a named viewer app, and only for an org on the flag.
             rights = await _viewer_rights(db, member, org, named_apps, cap, installs)
+            own_ids = await _own_app_ids(db, member, words, rights)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:cap]) if named else [])
             # I1c: a skill with a missing connection does not load.
@@ -7081,7 +7082,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
     app_packs = [_build_app_skill(app, (rights or {}).get(app.package_id)) for app in named_apps[:cap]]
     packs.extend(p for p in app_packs if p is not None)
     if rights is not None:
-        _note_app_scope(named_apps, app_packs)
+        _note_app_scope(named_apps, app_packs, own_ids)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
 
 
@@ -7242,7 +7243,7 @@ async def _app_skill_rows(db: Any, member: str) -> list[Any]:
 
 
 async def _turn_app_rows(
-    db: Any, member: str, installs: list[Any] | None = None,
+    db: Any, member: str, installs: list[Any] | None = None, *, words: str = "", org: str = "",
 ) -> list[Any]:
     """The app skills of the turn, or []: the owner apps of *member*
     (:func:`_app_skill_rows`, F10b-1), only for an org on
@@ -7250,8 +7251,15 @@ async def _turn_app_rows(
     holds the org too, the installs that *member* sees and does not own
     (:func:`_viewer_app_skill_rows`, F10b-3). Owner apps go first, so the cap
     of the packs takes them first. BRAIN-1: *installs* are the installs that the
-    index of this turn read already."""
-    if not _app_skills_open():
+    index of this turn read already.
+
+    SHARE-1c-2b: for *org* on ``STUDIO_APP_ROLES_ORGS``, the fixed message of an
+    approval card names no app, so the turn reads none
+    (``skill_packs.is_card_message``). An app named "Change" would else make it a
+    turn of that app, and the tool of the resend could go."""
+    from acb_skills import skill_packs
+
+    if not _app_skills_open() or (skill_packs.is_card_message(words) and _roles_on(org)):
         return []
     apps = await _app_skill_rows(db, member)
     if _app_skill_viewer_open():
@@ -7278,6 +7286,11 @@ def _app_roles_open(org: str, named_apps: Sequence[Any]) -> bool:
     if _APP_SCOPE.get() is None or not any(
             getattr(a, "viewer", False) is True for a in named_apps):
         return False
+    return _roles_on(org)
+
+
+def _roles_on(org: str) -> bool:
+    """True when ``STUDIO_APP_ROLES_ORGS`` holds *org*, the bound tenant. It fails closed."""
     try:
         from acb_common.studio_flags import app_roles_on
 
@@ -7318,11 +7331,35 @@ async def _viewer_rights(db: Any, member: str, org: str, named_apps: Sequence[An
     return out
 
 
-def _note_app_scope(named_apps: Sequence[Any], packs: Sequence[Any]) -> None:
+async def _own_app_ids(db: Any, member: str, words: str,
+                       rights: Mapping[str, Any] | None) -> list[str]:
+    """SHARE-1c-2b. The ids of the live apps of *member* that *words* name, with a skill
+    or with none (``packages_store.list_live_names``), for the scope of the turn.
+
+    Nothing, and no statement, for a turn that takes no scope (*rights* is None) and for
+    an org with no approval store, where no tool asks. The read runs in a SAVEPOINT. A
+    fault gives nothing, so the scope keeps only the apps with a skill."""
+    if rights is None or not _studio_requests_open():
+        return []
+    try:
+        from acb_skills import skill_packs
+        from gateway.studio import packages_store
+
+        async with db.begin_nested():
+            rows = await packages_store.list_live_names(db, member)
+        return [app_id for app_id, name in rows if skill_packs.matches(name, "", words)]
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.own_app_names_unread", error_type=type(exc).__name__)
+        return []
+
+
+def _note_app_scope(named_apps: Sequence[Any], packs: Sequence[Any],
+                    own_ids: Iterable[str] = ()) -> None:
     """SHARE-1c-2b. Fill the scope of the turn (:data:`_APP_SCOPE`): the id of each
     app that the words name, also one past the cap or with a refused pack. An app
     of the member keeps the four record tools of F10b-1. An app of another member
-    gets the record read and the tools of its pack in *packs*."""
+    gets the record read and the tools of its pack in *packs*. *own_ids* are the apps
+    of the member with no skill too (:func:`_own_app_ids`)."""
     from acb_skills import skill_packs
 
     scope = _APP_SCOPE.get()
@@ -7336,6 +7373,8 @@ def _note_app_scope(named_apps: Sequence[Any], packs: Sequence[Any]) -> None:
             scope[slug.removeprefix(skill_packs.SKILL_PREFIX + skill_packs.APP_INFIX)] = (
                 skill_packs.VIEWER_TOOLS | (tools.get(slug, frozenset()) & every)
                 if getattr(app, "viewer", False) is True else every)
+    for app_id in own_ids:
+        scope.setdefault(app_id, every)
 
 
 async def _viewer_app_skill_rows(
@@ -7475,13 +7514,16 @@ def _app_pack(app: Any, viewer: bool, can: Any) -> Any:
     """The pack of :func:`_build_app_skill`, or the reason that it does not build."""
     from acb_skills import skill_packs, tool_packs
 
-    skill: Any = skill_packs.viewer_skill(app.skill, app.objects, can) if viewer else app.skill
+    ways = getattr(app, "declared", ()) if viewer else ()
+    skill: Any = (skill_packs.viewer_skill(app.skill, app.objects, can, ways) if viewer
+                  else app.skill)
     if viewer and skill is None:
         return "action_unserved"
     return skill_packs.build_app(
         app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
         max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
-        declared_actions=() if viewer else getattr(app, "actions", ()), can=can)
+        declared_actions=() if viewer else getattr(app, "actions", ()), can=can,
+        viewer_actions=ways)
 
 
 def _skill_mcp_ids(pairs: Sequence[Any]) -> tuple[str, ...]:

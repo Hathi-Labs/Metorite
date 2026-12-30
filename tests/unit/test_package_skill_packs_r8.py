@@ -1254,7 +1254,10 @@ def test_r8_f10b2b_a_viewer_turn_holds_no_named_action(vworld, monkeypatch) -> N
 # * S5. ``_tool_injection._viewer_rights``: give each write verb with no role.
 #   The role case goes red.
 # * S6. ``_app_roles_open``: read no flag. The flag case goes red.
-# * S7. ``_viewer_rights``: drop the SAVEPOINT. The fault case goes red.
+# * S7. ``_viewer_rights`` or ``_own_app_ids``: drop the SAVEPOINT. The fault case goes red.
+# * S16. ``_turn_app_rows``: read the message of a card as other words. The resend case goes red.
+# * S17. ``_own_app_ids``: give no app. The case of an own app with no skill goes red.
+# * S18. ``skill_packs.viewer_line``: name no action id. The case of the named action goes red.
 
 #: The text of the message that an approval card of the chat sends for the member
 #: (``workbench/control_plane/src/lib/studio/studioCardState.ts``).
@@ -1269,20 +1272,25 @@ def sworld(vworld, monkeypatch):
     monkeypatch.setattr(settings, "app_requests_orgs", "*", raising=False)
     monkeypatch.setattr(settings, "agent_access_enabled", True, raising=False)
     monkeypatch.setattr(settings, "seamless_tools_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "studio_direct_key", vr.DIRECT_KEY, raising=False)
     yield vworld
     vr._drop_cards(vworld)
 
 
 async def _shared_role(w: Any, name: str, role_map: dict[str, list[str]], *,
-                       actions: list[str] | None = None, core: bool = False, **over: Any) -> str:
+                       actions: list[str] | None = None, core: bool = False, update: Any = None,
+                       **over: Any) -> str:
     """An app of Owen with the role ``clerk``, published and approved, and installed for the org
     by the real routes. *role_map* maps the role. The clerk never sets ``ref``. Each key of
-    *over* replaces that key of the skill. With *core*, the app also reads the deals of the CRM."""
+    *over* replaces that key of the skill. With *core*, the app also reads the deals of the CRM. *update* takes
+    the place of the plain update action."""
     from tests.unit._studio_approval import approve_live
 
     doc = _manifest(vr._mid(), name, **{"actions": list(
         _READ_AND_WRITE if actions is None else actions), **over})
     doc["roles"] = ["clerk"]
+    if update is not None:
+        doc["actions"] = [update if a["id"] == "change" else a for a in doc["actions"]]
     if core:
         doc["actions"].append({"id": "deals", "uses": "crm.list_deals"})
     doc["objects"][0]["fields"].append({"key": "ref", "type": "text"})
@@ -1541,33 +1549,145 @@ def test_r8_share1c2b_two_shared_apps_take_an_ask_each_and_a_third_takes_none(
     assert vr._cards(w) == 3
 
 
-def test_r8_share1c2b_a_resend_of_another_app_still_commits(sworld, monkeypatch, marks) -> None:
-    """The shared app "Change" matches the fixed message of each card. Ana approved a change in
-    her own app. The turn of that message has a scope with the shared app only, and the resend
-    still commits, because it runs the stored call. A new ask there is refused. Mutation S4 of
+async def _record(w: Any, member: str, pid: str, title: str = "Taxi") -> str:
+    """The id of a new record of *pid* that *member* adds on the screen of the app."""
+    status, got = vr._plain(await vr._write_door(w.a, member, pid, "add",
+                                                       {"data": {"title": title}}))
+    assert status in (200, 201), got
+    with w.p.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT r.id::text FROM studio_records r JOIN studio_objects o ON o.id = r.object_id "
+            "WHERE o.package_id = CAST(:p AS uuid) ORDER BY r.created_at DESC LIMIT 1"),
+            {"p": pid}).scalar_one())
+
+
+def _update(pid: str, rid: str, title: str = "Bus", **more: Any) -> tuple[str, dict[str, Any]]:
+    return "studio_record_update", {"package_id": pid, "object": "claim", "record_id": rid,
+                                    "data": {"title": title}, **more}
+
+
+@pytest.mark.parametrize("name", ["Change", "Card", "Request"])
+def test_r8_share1c2b_a_resend_of_another_app_still_commits(
+        sworld, monkeypatch, marks, name: str) -> None:
+    """The name of a shared app is a word of the fixed message of each card, and the role there
+    creates only. Ana approved an UPDATE of her own app. The message of the card names no app, so
+    its turn has no scope and no viewer pack, and the resend finds its tool and commits. The words
+    of the member in another message name the shared app as before: a resend there commits a create,
+    and a new ask of another app is refused. Mutation S4 and S16 of the section -> red."""
+    w = sworld
+    load = ("load_skill_tools", {"pack": "studio-more"})
+
+    async def ask(call: Any, words: str) -> str:
+        got = (await _chat(w, monkeypatch, words, [call])).json()
+        await vr._approve(w, got["request_id"])
+        return str(got["request_id"])
+
+    async def go() -> dict[str, Any]:
+        shared = await _shared_role(w, name, {"clerk": [vr.ANA_LOW]})
+        own = await _own(w, vr.ANA, "Own ledger",
+                         actions=[*_READ_AND_WRITE, "object:claim.update"])
+        rec = await _record(w, vr.ANA, own)
+        got: dict[str, Any] = {"shared": shared, "own": own}
+        rid = await ask(_update(own, rec), "change the taxi of my Own ledger")
+        got["update"] = await _chat(w, monkeypatch, _CARD_SAID.format(rid=rid), [
+            load, ("studio_record_update", {"request_id": rid})], session="chat-share1c2b-new")
+        rid = await ask(_create(own, "Tram"), "add a tram to my Own ledger")
+        got["create"] = await _chat(w, monkeypatch, f"{_CARD_SAID.format(rid=rid)} {name} please", [
+            _create(own, "Van"), ("studio_record_create", {"request_id": rid})])
+        return got
+
+    got = _go(w, go)
+    update, create = got["update"], got["create"]
+    assert '"saved":true' in update.texts[-1].replace(" ", ""), update.texts
+    assert sp.APP_SCOPE_KEY not in update.context and update.applied.skills == ()
+    assert set(create.context[sp.APP_SCOPE_KEY]) == {got["shared"]}, "non-vacuity: a scope"
+    assert create.texts[0] == tp.APP_SCOPE_REFUSED
+    assert create.json(1)["saved"] is True, create.texts
+    assert _titles(w, got["own"]) == ["Bus", "Tram"]
+
+
+def test_r8_share1c2b_an_own_app_with_no_skill_takes_an_ask(sworld, monkeypatch, marks) -> None:
+    """The Studio core is held. The words name Ana's live app "Expenses archive", which has no
+    skill, and so the shared app "Expenses" too. The ask in the archive opens a card. Her other app
+    with no skill, her draft, and a live app of Ben with the same name take none. Mutation S17 of
     the section -> red."""
     w = sworld
 
-    async def go() -> list[Any]:
-        shared = await _shared_role(w, "Change", {"clerk": [vr.ANA_LOW]})
-        own = await _own(w, vr.ANA, "Own ledger")
-        asked = (await _chat(w, monkeypatch, "add a taxi to my Own ledger", [_create(own)])).json()
-        await vr._approve(w, asked["request_id"])
-        said = await _chat(w, monkeypatch, _CARD_SAID.format(rid=asked["request_id"]), [
-            _create(own, "Bus"), ("studio_record_create", {"request_id": asked["request_id"]})])
-        return [shared, own, said]
+    async def plain(member: str, name: str, live: bool = True) -> str:
+        doc = _manifest(vr._mid(), name)
+        del doc["skill"]
+        async with tenant_session(w.a) as db:
+            made = await packages_store.create_package(
+                db, member, doc, author=packages_store.NO_HISTORY)
+            if live:
+                assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
+                await objects_store.define_object(db, member, package_id=made.id, name="claim",
+                                                  fields=_FIELDS)
+        return str(made.id)
+
+    async def go() -> Any:
+        shared = await _shared_role(w, "Expenses", {"clerk": [vr.ANA_LOW]})
+        own = await plain(vr.ANA, "Expenses archive")
+        others = [await plain(vr.ANA, "Secret pay"),
+                  await plain(vr.ANA, "Expenses archive", live=False),
+                  await plain(vr.BEN, "Expenses archive")]
+        said = await _chat(w, monkeypatch, "add a taxi to Expenses archive",
+                           [_create(own), *(_create(o) for o in others)], surface="studio")
+        return shared, own, said
 
     shared, own, said = _go(w, go)
-    assert set(said.context[sp.APP_SCOPE_KEY]) == {shared}, "non-vacuity: the turn has a scope"
-    assert said.texts[0] == tp.APP_SCOPE_REFUSED
-    assert said.json(1)["saved"] is True, said.texts
-    assert _titles(w, own) == ["Taxi"]
+    assert said.context[sp.APP_SCOPE_KEY] == {
+        shared: frozenset({"studio_record_list", "studio_record_create"}),
+        own: frozenset(RECORD_TOOLS)}
+    assert said.json(0)["state"] == "awaiting", said.texts
+    assert said.texts[1:] == [tp.APP_SCOPE_REFUSED] * 3
+    assert "make the change in the app itself" in tp.APP_SCOPE_REFUSED
+    assert vr._cards(w) == 1
 
 
-def test_r8_share1c2b_a_fault_of_the_rights_gives_reads_only(sworld, monkeypatch, marks) -> None:
+def test_r8_share1c2b_a_viewer_turn_runs_a_named_action(sworld, monkeypatch, marks) -> None:
+    """The shared app updates a claim by the action ``close_claim`` only, which sets the title.
+    Ana's viewer turn holds no ``studio_package_get``, so the fixed line gives the id. The plain ask
+    is refused. The ask with the id opens a card, and the approved resend saves the set value.
+    Mutation S18 of the section -> red."""
+    w = sworld
+
+    async def go() -> dict[str, Any]:
+        pid = await _shared_role(
+            w, "Team claims", {"clerk": [vr.ANA_LOW]},
+            actions=["object:claim.list", "object:claim.update"],
+            update={"id": "close_claim", "uses": "object:claim.update", "set": {"title": "Closed"}})
+        rec = await _record(w, vr.ANA, pid)
+        call = {"package_id": pid, "object": "claim", "record_id": rec, "action": "close_claim"}
+        got: dict[str, Any] = {"pid": pid}
+        got["ask"] = await _chat(w, monkeypatch, "close the taxi of the Team claims", [
+            _update(pid, rec), ("studio_record_update", call)])
+        rid = got["ask"].json()["request_id"]
+        await vr._approve(w, rid)
+        got["done"] = await _chat(w, monkeypatch, _CARD_SAID.format(rid=rid), [
+            ("load_skill_tools", {"pack": "studio-more"}),
+            ("studio_record_update", {"request_id": rid})])
+        return got
+
+    got = _go(w, go)
+    ask = got["ask"]
+    assert ask.tools[0] == {"studio_record_list", "studio_record_update"}
+    assert ("The member may make these changes with a named action only: claim (update: "
+            "close_claim). Give its id as action") in ask.persona
+    assert "the rules of the skill of this app" in ask.texts[0] and "Read the package" not in (
+        ask.texts[0])
+    assert ask.json()["state"] == "awaiting", ask.texts
+    assert got["done"].json()["saved"] is True, got["done"].texts
+    assert _titles(w, got["pid"]) == ["Closed"]
+
+
+@pytest.mark.parametrize("fault", ["rights", "names"])
+def test_r8_share1c2b_a_fault_of_the_rights_gives_reads_only(
+        sworld, monkeypatch, marks, fault: str) -> None:
     """A statement of the rights fails in the database. The pack of the shared app reads only,
     the turn keeps its scope, and Ana's published skill still loads after it in the same
-    session. Mutation S7 of the section -> the session is dead -> no skill -> red."""
+    session. When the read of the own app names fails, the pack keeps its create and the scope
+    keeps the shared app only. Mutation S7 of the section -> the session is dead -> no skill -> red."""
     from gateway.package_host import viewer
     from gateway.studio import skills_store
 
@@ -1585,16 +1705,19 @@ def test_r8_share1c2b_a_fault_of_the_rights_gives_reads_only(sworld, monkeypatch
                 "description": "Quotes.", "instructions": "Rules of the quote desk.",
                 "actions": []})
             await skills_store.set_state(db, vr.ANA, skill.id, "published")
-        monkeypatch.setattr(viewer, "rights_of", broken)
+        where = (viewer, "rights_of") if fault == "rights" else (packages_store, "list_live_names")
+        monkeypatch.setattr(*where, broken)
         words = "use the Quote desk for the Team claims"
         return pid, skill.id, await _chat(w, monkeypatch, words, [_create(pid)])
 
     try:
         pid, skill, said = _go(w, go)
         assert {s.slug for s in said.applied.skills} == {sp.app_slug(pid), sp.skill_slug(skill)}
-        assert said.tools[0] == {"studio_record_list"} and sp.VIEWER_RULES_LINE in said.persona
-        assert said.context[sp.APP_SCOPE_KEY] == {pid: sp.VIEWER_TOOLS}
-        assert vr._cards(w) == 0
+        tools = {"studio_record_list", *(["studio_record_create"] if fault == "names" else [])}
+        assert said.tools[0] == tools
+        assert (sp.VIEWER_RULES_LINE in said.persona) is (fault == "rights")
+        assert said.context[sp.APP_SCOPE_KEY] == {pid: frozenset(tools)}
+        assert vr._cards(w) == (1 if fault == "names" else 0)
     finally:
         with w.p.admin_engine.begin() as c:
             c.execute(text("DELETE FROM studio_skills WHERE owner_email = :m"), {"m": vr.ANA_LOW})

@@ -54,7 +54,11 @@ No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, eac
 - In a turn with a scope, the answer to an ask says to load `studio-more` before the resend.
 - ⚠️ An app with a common word as its name, such as "Change", matches many messages. An ask in an app that the words do not name is then refused. A resend is not.
 - A verb can have a plain action and also a `set` action. `studio_package_get` then names the plain one only, for the owner too. That stays as it is.
-- ⚠️ When only a `set` action serves a verb, the door refuses the plain ask. The pack still names the verb.
+- When only a named action serves a verb, the plain ask is refused. So the line of the pack gives the ids of its actions, by `studio_tools.write_ways`, the rule of the note of part a. This holds for a `set` action and for an action past the read cut.
+- A verb whose actions all set a closed key gives no right. The pack does not name it, and it brings no tool for it.
+- Each own live app that the words name is in the scope, also with no skill. `packages_store.list_live_names` reads the names in one statement, in a SAVEPOINT. A fault keeps the narrow scope.
+- The fixed message of a card names no app while the flag is on (`skill_packs.is_card_message`). So a shared app with the name "Change" does not take the tool of a resend away. A test reads the text of `studioCardState.ts`.
+- The line says that the owner of the app wrote the name, the description and the text below. With a role, the description goes on one line.
 
 Not in this slice: a card with a second fact for two apps of one name, SHARE-1c-3, and task 7267 (SHARE-1c-4). A team install and a personal share load no pack.
 
