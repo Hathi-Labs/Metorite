@@ -3123,6 +3123,17 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── The plan of a project (WS-39 EM-2, project_management_app.md §13.10.5)
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `POST /projects/plan/apply`, `POST /projects/plan/undo`
+    # and `GET /projects/nodes/{project_id}/plan` answer 404 with no SQL. The
+    # one reader is `gateway.routes.projects.flags.plan_view_allowed`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A flip is
+    # OWNER-GATE (`enforcement-flip`, EM-10).
+    # Fence: tests/unit/test_projects_plan_apply_r8.py.
+    projects_plan_view_orgs: str = ""
+
     # ── The cycles of Projects (WS-39 SP-1, D195) ───────────────────────────
     #
     # The flag `PROJECTS_SPRINTS` of the board, as a per-org list
@@ -4468,6 +4479,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     project_members_orgs
     project_rules_orgs
     projects_decide_orgs
+    projects_plan_view_orgs
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs

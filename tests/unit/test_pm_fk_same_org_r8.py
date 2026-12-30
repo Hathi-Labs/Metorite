@@ -200,6 +200,13 @@ def _start_order(**extra: Any) -> dict[str, Any]:
             "state": "ended", **extra}
 
 
+def _plan_apply(**extra: Any) -> dict[str, Any]:
+    """EM-2 (888): one call of the plan door. Each probe row takes its own
+    key, so the unique index on the key never refuses it first."""
+    return {"project_id": _P, "applied_by": _ME, "request_hash": "0" * 64,
+            "idempotency_key": f"probe-{uuid.uuid4().hex}", **extra}
+
+
 PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_activities", "parent_id"): ("pm_activities", {
         "type": "comment", "created_by": _ME, "task_id": _T, "parent_id": _A}),
@@ -241,6 +248,8 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_notifications", "activity_id"): ("pm_activities", {
         "recipient": _ME, "kind": "comment", "task_id": _T, "actor": _ME,
         "activity_id": _A}),
+    # EM-2 (888, task 7174): one call of the plan door, in one project.
+    ("pm_plan_applies", "project_id"): ("pm_projects", _plan_apply()),
     ("pm_projects", "archived_root_id"): ("pm_projects", {
         "name": "Probe archived", "created_by": _ME, "parent_project_id": _P,
         "archived_root_id": _P}),
@@ -278,6 +287,8 @@ LATER_ATTACHMENTS = frozenset({
     # FORGE-W8 (763, task 6065): the file that adds the table attaches its
     # one key.
     ("pm_agent_run_seen", "run_id"),
+    # EM-2 (888, task 7174): the file that adds the table attaches its one key.
+    ("pm_plan_applies", "project_id"),
 })
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run

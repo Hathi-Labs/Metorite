@@ -176,6 +176,9 @@ EXPECTED_SCOPED = {
     "pm_project_updates",
     # WS-39 TPL-1a (2026-11-08): the template store, keyed at CREATE time.
     "pm_templates", "pm_template_applies",
+    # WS-39 EM-2 (2026-12-30, task 7174): migration 888, the calls of the plan
+    # door, keyed at CREATE time, FORCE RLS.
+    "pm_plan_applies",
     # WS-STU D13b (2026-11-14): migration 523 (442 at build), the bytes of a file of a
     # record of a Studio app, keyed at CREATE time, FORCE RLS.
     "studio_record_files",
