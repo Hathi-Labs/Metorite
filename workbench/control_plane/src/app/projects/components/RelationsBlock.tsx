@@ -112,11 +112,8 @@ export function SubtaskList({
       {subtasks.map((child) => {
         const done = isResolved(child.category);
         const due =
-          showDue && child.due_at
-            ? taskMeta({
-                dueAt: child.due_at,
-                completedAt: done ? (child.completed_at ?? child.due_at) : null,
-              }).filter((chip) => chip.key === "due")
+          showDue && !done && child.due_at
+            ? taskMeta({ dueAt: child.due_at }).filter((chip) => chip.key === "due")
             : [];
         const row = (
           <button

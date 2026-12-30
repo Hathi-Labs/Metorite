@@ -1136,19 +1136,22 @@ export function TaskBody({
             aria-label="Add to this task"
             className="flex flex-wrap items-center gap-1"
           >
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="ListPlus"
-              disabled={busy}
-              onClick={() =>
-                milestone
-                  ? reach("overview", null, subtaskBox)
-                  : reach("related", "links", subtaskBox)
-              }
-            >
-              {milestone ? "Task" : "Subtask"}
-            </Button>
+            {/* SP-8b — an archived milestone has no field to add into. */}
+            {milestone?.readOnly ? null : (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="ListPlus"
+                disabled={busy}
+                onClick={() =>
+                  milestone
+                    ? reach("overview", null, subtaskBox)
+                    : reach("related", "links", subtaskBox)
+                }
+              >
+                {milestone ? "Task" : "Subtask"}
+              </Button>
+            )}
             <Button
               variant="secondary"
               size="sm"

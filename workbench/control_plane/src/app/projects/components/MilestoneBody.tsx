@@ -22,13 +22,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
+import { StatusChip } from "@/components/StatusChip";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
+import { milestoneStateAccent } from "@/lib/statusAccent";
 
 import { type StatusRow, type TaskRow, projectsApi } from "../lib/api";
 import {
@@ -47,6 +48,7 @@ import {
   progressText,
   saveEdit,
 } from "../lib/milestonePage";
+import { shortDate } from "../lib/outlook";
 import { dueDayOf, dueInstantForDay } from "../lib/quickAdd";
 import type { SubtaskRow } from "../lib/relations";
 import { SubtaskList } from "./RelationsBlock";
@@ -248,10 +250,15 @@ export function useMilestonePage(input: MilestonePageInput) {
 export type MilestonePage = NonNullable<ReturnType<typeof useMilestonePage>>;
 
 /** A refusal, under the field that it is about. */
-function FieldError({ id, message }: { id?: string; message: string }) {
+function FieldError({ message }: { message: string }) {
+  // A field at the foot of the card would keep its refusal out of sight.
+  const box = useRef<HTMLParagraphElement | null>(null);
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, [message]);
   return (
     <p
-      id={id}
+      ref={box}
       role="alert"
       className="mt-1 flex items-start gap-1.5 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-foreground"
     >
@@ -267,7 +274,6 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
   const { task, milestone, readOnly, contract, reload, onChanged, onMarkDone, category } = page;
   const state = milestone.state;
   const accent = milestoneStateAccent(state?.code);
-  const icon = state ? MILESTONE_STATES[state.code]?.icon : undefined;
   const checks = checksText(contract.snapshot.contract?.acceptance ?? []);
   const taskUndo = useTaskUndo();
   const [adding, setAdding] = useState(false);
@@ -317,14 +323,18 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
         <Badge size="sm" icon="Diamond">
           Milestone
         </Badge>
+        {/* The pill of the header's status. A `Badge` with a class of the
+            accent loses its red and its blue to the Badge's own tone. */}
         {state ? (
-          <Badge tone="neutral" size="sm" icon={icon} className={accent.chip}>
-            {state.word}
-          </Badge>
+          // The word of a state always shows whole. The chip cuts at 84 px.
+          <StatusChip accent={accent} label={state.word} className="[&>span]:max-w-none" />
         ) : null}
-        <span className="text-xs text-muted-foreground" data-testid="milestone-progress">
-          {progressText(milestone)}
-        </span>
+        {/* "No tasks yet" says it already. */}
+        {state?.code === "no_tasks" && milestone.hidden === 0 ? null : (
+          <span className="text-xs text-muted-foreground" data-testid="milestone-progress">
+            {progressText(milestone)}
+          </span>
+        )}
         {checks ? <span className="text-xs text-muted-foreground">{checks}</span> : null}
         {canMarkDone(state, category, readOnly) && onMarkDone ? (
           <Button
@@ -343,7 +353,9 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
       ) : null}
       <FieldCell label="Date" icon="CalendarClock">
         {readOnly ? (
-          <span className={day ? "" : "text-muted-foreground"}>{day || "No date"}</span>
+          <span className={day ? "" : "text-muted-foreground"}>
+            {day ? shortDate(day) : "No date"}
+          </span>
         ) : day || adding ? (
           <Input
             type="date"
@@ -565,9 +577,11 @@ function Checks({ page }: { page: MilestonePage }) {
 
   return (
     <div className="space-y-2">
-      <p className="text-xs text-muted-foreground">
-        Tick each one when somebody has checked it.
-      </p>
+      {readOnly ? null : (
+        <p className="text-xs text-muted-foreground">
+          Tick each one when somebody has checked it.
+        </p>
+      )}
       {checks.length ? (
         <ul className="space-y-0.5">
           {checks.map((check) => (
