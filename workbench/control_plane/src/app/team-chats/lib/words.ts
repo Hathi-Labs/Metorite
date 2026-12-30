@@ -64,6 +64,9 @@ const ERRORS: Readonly<Record<string, string>> = {
   zip_encrypted: "This file has a password, so we cannot open it. Export the chat again.",
   zip_no_chat: "There is no chat in this file. Export the group from WhatsApp again.",
   zip_many_chats: "This file holds more than one chat. Add one group at a time.",
+  // The page opens the zip itself (FILES-6b, §7.15.9).
+  zip_format: "We cannot open this kind of zip. Export the chat again, and choose Without media.",
+  zip_gone: "We cannot read this file any more. Choose it again.",
   // 400, 411
   bad_form: "The file did not arrive. Try again.",
   // 500, 502, 503, 504

@@ -342,6 +342,7 @@ export default function TeamChats() {
         isMobile={isMobile}
         messageId={routeId ? messageId : null}
         view={routeId === null ? "messages" : happened ? "happened" : inFiles ? "files" : "messages"}
+        filesOn={filesOn}
         onAct={canManage ? (kind) => act(kind, open) : undefined}
         onGone={onGone}
       />
@@ -395,6 +396,7 @@ export default function TeamChats() {
             else invalidate(LIST_KEY);
             if (dialog.act === "file" && isNew) setOpened((n) => n + 1);
           }}
+          onFilesIn={() => setOpened((n) => n + 1)}
           onOpen={(id) => router.push(groupHref(id), { scroll: false })}
         />
       ) : null}

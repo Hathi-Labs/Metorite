@@ -805,3 +805,154 @@ test.describe("the tab Files", () => {
     expect(Math.abs((await link.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(2);
   });
 });
+
+/** The photos and files of a WhatsApp export (FILES-6b, task 6840, §7.15.9). The door of the files is a stub. */
+test.describe("the files of an export", () => {
+  test.setTimeout(120_000);
+
+  const PHOTO = Uint8Array.from([0xff, 0xd8, 0x00, 0x80, 0xc3, 0x28, 0x0d, 0x0a]);
+  const wanted = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ message_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, name: `IMG-${i}.jpg` }));
+
+  interface Run {
+    world: World;
+    /** One row for each try of a file: the path, and the body. */
+    tries: { path: string; body: Buffer }[];
+    /** What the door says to each try. A test can hold the answer. */
+    door: (n: number) => Promise<string | null> | string | null;
+    /** The body of each import. */
+    texts: Buffer[];
+  }
+
+  async function start(page: Page, files: number, on = true): Promise<Run> {
+    const run: Run = { world: await openTeamChats(page), tries: [], texts: [], door: () => null };
+    const flag = on ? { files_on: true } : {};
+    run.world.list = { status: 200, body: { chats: [CHAT], can_manage: true, ...flag } };
+    await page.route(`**/api/team-chats/${ID}/import`, (route) => {
+      run.texts.push(route.request().postDataBuffer()!);
+      const counts = { added: 2, skipped: 0, too_old: 0, first_at: null, last_at: null };
+      return route.fulfill({ json: { counts, ...(on ? { files: wanted(files), files_more: false } : {}) } });
+    });
+    await page.route(`**/api/team-chats/${ID}/files/*`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.fallback();
+      run.tries.push({ path: new URL(request.url()).pathname, body: request.postDataBuffer()! });
+      const code = await run.door(run.tries.length);
+      const answer = code ? { status: 503, json: { detail: { code, message: "x" } } } : { status: 201, json: { stored: true } };
+      // A Stop of the page ends the request first.
+      await route.fulfill(answer).catch(() => {});
+    });
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Messages of Dispatch" })).toBeVisible({ timeout: 30_000 });
+    await act(page, "Bring in a newer file");
+    return run;
+  }
+
+  async function bringIn(page: Page, files: number) {
+    const { zipSync } = await import("fflate");
+    const inside: Record<string, Uint8Array> = { "_chat.txt": new TextEncoder().encode("the text of the chat") };
+    for (let i = 0; i < files; i += 1) inside[`IMG-${i}.jpg`] = PHOTO;
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "WhatsApp Chat with Dispatch.zip", mimeType: "application/zip", buffer: Buffer.from(zipSync(inside)),
+    });
+    await page.getByRole("button", { name: "Bring in", exact: true }).click();
+  }
+
+  test("each file goes to its message, one at a time, and the end says how many", async ({ page }) => {
+    const run = await start(page, 3);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Choose Include media, and send the file to yourself.")).toBeVisible();
+    let open = 0;
+    run.door = async () => {
+      expect((open += 1)).toBe(1);
+      await new Promise((r) => setTimeout(r, 150));
+      open -= 1;
+      return null;
+    };
+    await bringIn(page, 4);
+    await expect(dialog.getByText("3 files came in.")).toBeVisible({ timeout: 15_000 });
+    await expect(dialog.getByText("1 other file is here already, or has no clear place in a message.")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Done" })).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Stop" })).toHaveCount(0);
+
+    expect(run.tries.map((t) => t.path)).toEqual(wanted(3).map((w) => `/api/team-chats/${ID}/files/${w.message_id}`));
+    for (const [i, t] of run.tries.entries()) {
+      expect(t.body.includes(Buffer.from(PHOTO))).toBe(true);
+      expect(t.body.includes(`IMG-${i}.jpg`)).toBe(true);
+    }
+    // The import got the text, and no byte of the zip.
+    expect(run.texts).toHaveLength(1);
+    expect(run.texts[0].includes("the text of the chat")).toBe(true);
+    expect(run.texts[0].includes("PK\u0003\u0004")).toBe(false);
+    expect(run.texts[0].includes("IMG-")).toBe(false);
+  });
+
+  test("a busy server gets the same file again", async ({ page }) => {
+    const run = await start(page, 2);
+    run.door = (n) => (n === 1 ? "busy" : null);
+    await bringIn(page, 2);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText(/Waiting to try again\./)).toBeVisible();
+    await expect(dialog.getByText("2 files came in.")).toBeVisible({ timeout: 15_000 });
+    expect(run.tries.map((t) => t.path.slice(-1))).toEqual(["0", "0", "1"]);
+  });
+
+  test("Stop ends the run, and no request goes out after it", async ({ page }) => {
+    const run = await start(page, 5);
+    await page.setViewportSize({ width: 390, height: 844 });
+    run.door = (n) => (n < 3 ? null : new Promise(() => {}));
+    await bringIn(page, 5);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Files: 2 of 5").first()).toBeVisible();
+    const stop = dialog.getByRole("button", { name: "Stop" });
+    await expect(stop).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await stop.click();
+    await expect(dialog.getByText("2 files came in.")).toBeVisible();
+    await expect(dialog.getByText("You stopped it. 3 files are left. Bring in the same file again to add the rest.")).toBeVisible();
+    await page.waitForTimeout(2_500);
+    expect(run.tries).toHaveLength(3);
+  });
+
+  test("a closed window ends the run, also in a wait", async ({ page }) => {
+    const run = await start(page, 3);
+    run.door = () => "busy";
+    await bringIn(page, 3);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText(/Waiting to try again\./)).toBeVisible();
+    // A press beside the window does not end it. Close does.
+    await page.mouse.click(5, 5);
+    await expect(dialog).toBeVisible();
+    const before = run.tries.length;
+    await dialog.getByRole("button", { name: "Close" }).last().click();
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(3_000);
+    expect(run.tries).toHaveLength(before);
+  });
+
+  test("a lost session ends the run, and the page says so", async ({ page }) => {
+    const run = await start(page, 3);
+    await page.route(`**/api/team-chats/${ID}/files/*`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      run.tries.push({ path: "", body: Buffer.alloc(0) });
+      run.world.list = { status: 401, body: { error: "x" } };
+      return route.fulfill({ status: 401, json: { error: "x" } });
+    });
+    await bringIn(page, 3);
+    await expect(page.getByText("the newest message")).toBeHidden({ timeout: 10_000 });
+    expect(run.tries).toHaveLength(1);
+  });
+
+  test("off the flag, the zip goes as it is, and no file goes after it", async ({ page }) => {
+    const run = await start(page, 3, false);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Choose Without media, and send the file to yourself.")).toBeVisible();
+    await expect(dialog.getByText("It ends in .txt or .zip. You do not need the photos.")).toBeVisible();
+    await bringIn(page, 3);
+    await expect(dialog.getByText("2 new messages brought in.")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
+    await expect(dialog.getByText(/Files:|came in/)).toHaveCount(0);
+    expect(run.texts[0].includes("PK\u0003\u0004")).toBe(true);
+    expect(run.tries).toEqual([]);
+  });
+});
