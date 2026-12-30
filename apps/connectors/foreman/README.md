@@ -263,7 +263,7 @@ Codex documents a header command (`http_headers_helper`), and nobody tried it he
 One detached supervisor process owns each job. The job outlives the caller, also when the caller's terminal closes.
 The supervisor starts the agent with an argument list and never with a shell. It writes three things in `jobs/<id>/`:
 
-- `job.json`: the state. It holds a digest of the account and of its settings folder, and never an address or a token.
+- `job.json`: the state. It holds a digest of the account and of its settings folder, and never an address or a token. The key of these digests is `login.key` in the Foreman home. Neither one leaves this machine.
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
 - `result.json`: the short result, with the final text, the session id, an error, a limit with its reset time and a question.
 

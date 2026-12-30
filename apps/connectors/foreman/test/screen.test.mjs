@@ -288,7 +288,8 @@ test('foreman screen --stop waits for a screen that is busy with a slow Claude C
     assert.equal(read, false, 'the read of the page still waits for Claude Code');
     const r = sb.run(['screen', '--stop']);
     assert.match(r.out, /The screen is stopped/, r.out + r.err);
-    assert.throws(() => process.kill(f.pid, 0), 'the old screen is gone');
+    // The command promises that the port is free. The process ends a moment later, and it must end.
+    await until(() => { try { process.kill(f.pid, 0); return false; } catch { return true; } }, 5000, 50);
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
 });
 

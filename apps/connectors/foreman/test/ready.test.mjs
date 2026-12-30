@@ -12,8 +12,8 @@ import { ADAPTERS, takesTasks } from '../src/adapters.mjs';
 import { BLOCKED, WIRE, bodyOf, checkStart, handleStart, journalFile, newForeman } from '../src/forge.mjs';
 import { listJobs, loadJob, startJob, tellJob } from '../src/jobs.mjs';
 import { NO_RESET_MS, RESET_MAX_MS, fullAccounts } from '../src/limits.mjs';
-import { accountId } from '../src/accountwire.mjs';
-import { compareLogin, loginOf } from '../src/login.mjs';
+import { compareLogin, loginDigest, loginOf } from '../src/login.mjs';
+import { runShort } from '../src/resolve.mjs';
 import { WIN, sandbox, until } from './helpers.mjs';
 
 const PROJECT = '0aaaaaaa-2222-4333-8444-555555555555';
@@ -27,6 +27,9 @@ function CLAUDE_LOGIN(folder) {
   const a = /** @type {any} */ (ADAPTERS.find((x) => x.id === 'claude'));
   return loginOf({ ...a, status: null, account: { ...a.account, folder: () => folder } });
 }
+
+/** The account digest that a job keeps for an answer of `claude auth status`. */
+const accountOf = (email, orgId) => loginDigest('account', /** @type {any} */ (ADAPTERS.find((x) => x.id === 'claude')).account.id(JSON.stringify({ loggedIn: true, email, orgId })));
 
 /** One fake machine: a sandbox home, much free memory, and an ordinary user. */
 const machine = (name, body) => test(name, { timeout: 60000 }, async () => {
@@ -49,7 +52,7 @@ const machine = (name, body) => test(name, { timeout: 60000 }, async () => {
       else fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ status, limit, limitReset: reset }));
     },
     /** The login of the fake CLI, with another address or another settings folder on request. */
-    login: (email = 'secret@example.invalid', folder = sb.env.CLAUDE_CONFIG_DIR) => ({ ...CLAUDE_LOGIN(folder), account: email && accountId(email) }),
+    login: (email = 'secret@example.invalid', folder = sb.env.CLAUDE_CONFIG_DIR) => ({ ...CLAUDE_LOGIN(folder), account: email && accountOf(email) }),
     forget: () => fs.rmSync(path.join(sb.home, 'jobs'), { recursive: true, force: true }),
     /** The word of a CLI in a report of a new Foreman, so each one is also a restart. */
     word: (row = cli('claude')) => bodyOf(w.make({ agents: [row] }), []).agents[0].blocked,
@@ -160,6 +163,48 @@ machine('a limit is of the account and of the settings folder that this Foreman 
   assert.equal(w.word(), undefined);
 });
 
+machine('two accounts with one first letter and one domain are two accounts, and so are two organizations', (w) => {
+  assert.notEqual(accountOf('secret@example.invalid'), accountOf('sam@example.invalid'));
+  assert.notEqual(accountOf('sam@example.invalid', 'org-1'), accountOf('sam@example.invalid', 'org-2'));
+  assert.equal(accountOf('Sam@Example.invalid', 'org-1'), accountOf('sam@example.invalid', 'org-1'));
+  w.job('failed', { limit: 'x', reset: NOW + 60 * MIN });
+  assert.equal(w.word(), 'account');
+  process.env.FAKE_EMAIL = 'sam@example.invalid';
+  assert.equal(w.word(), undefined);
+  delete process.env.FAKE_EMAIL;
+  process.env.FAKE_ORG = 'org-2';
+  assert.equal(w.word(), undefined);
+});
+
+machine('the digests need the key of this machine, which one person can read and which stays the same', (w) => {
+  const file = path.join(w.home, 'login.key');
+  const one = accountOf('sam@example.invalid');
+  assert.match(fs.readFileSync(file, 'utf8'), /^[0-9a-f]{64}$/);
+  if (!WIN) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(accountOf('sam@example.invalid'), one);
+  fs.writeFileSync(file, 'f'.repeat(64));
+  assert.notEqual(accountOf('sam@example.invalid'), one, 'another machine makes another digest');
+});
+
+machine('a good end of a clock that was wrong clears nothing', (w) => {
+  w.job('failed', { limit: 'x', reset: NOW + 60 * MIN });
+  w.job('done', { ago: -(NO_RESET_MS + 2 * MIN), ran: MIN });
+  assert.equal(w.word(), 'account');
+  w.job('done', { ago: -(NO_RESET_MS + MIN), ran: MIN });
+  assert.equal(w.word(), undefined, 'a small difference of the clock is no fault');
+});
+
+test('a status command that ignores SIGTERM still ends at its time', { skip: WIN, timeout: 20000 }, () => {
+  const sb = sandbox();
+  try {
+    const file = path.join(sb.bin, 'deaf.cjs');
+    fs.writeFileSync(file, "process.on('SIGTERM', () => {}); setTimeout(() => {}, 8000);");
+    const at = performance.now();
+    assert.deepEqual(runShort(file, [], 700), { ok: false, code: -1, stdout: '' });
+    assert.ok(performance.now() - at < 5000);
+  } finally { sb.cleanup(); }
+});
+
 machine('with an account that is not known, a limit blocks for 15 minutes at most', (w) => {
   const reset = NOW + 60 * MIN;
   const at = (ms, word, why) => { w.at(ms); assert.equal(w.word(), word, why); };
@@ -192,7 +237,10 @@ machine('each turn of a job keeps two digests of its account, and no address and
   const text = fs.readFileSync(file, 'utf8');
   assert.doesNotMatch(text, /@|example|secret/);
   assert.ok(!text.includes(w.env.CLAUDE_CONFIG_DIR));
-  for (const v of Object.values(loadJob(job.id).login)) assert.match(v, /^[0-9a-f]{12}$/);
+  for (const v of Object.values(loadJob(job.id).login)) {
+    assert.match(v, /^[0-9a-f]{16}$/);
+    assert.ok(!JSON.stringify(bodyOf(w.make(), [])).includes(v), 'no report holds it');
+  }
   assert.equal(loginOf(/** @type {any} */ (ADAPTERS.find((a) => a.id === 'codex'))), null, 'its adapter names no account');
   assert.equal(compareLogin(null, w.login()), 'unknown');
 });

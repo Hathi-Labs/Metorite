@@ -36,13 +36,14 @@ const loginNow = (agent) => { try { return loginOf(getAdapter(agent)); } catch {
  * @param {number} now @param {(agent:string)=>import('./login.mjs').Login|null} [read] @returns {Set<string>}
  */
 export function fullAccounts(now, read = loginNow) {
-  const jobs = listJobs({ all: true }).filter((j) => j.agent);
   const start = (j) => Date.parse(j.turnStartedAt || j.startedAt);
+  // A job of the future is of a clock that went back. It neither blocks nor clears.
+  const jobs = listJobs({ all: true }).filter((j) => j.agent && !(start(j) - now > NO_RESET_MS));
   const limits = [];
   for (const job of jobs) {
     if (job.status !== 'failed') continue;
     const at = Date.parse(job.endedAt);
-    // Too old to block, so its result is not read. A job of the future is of a clock that went back.
+    // Too old to block, so its result is not read. The clock can also go back while a job runs.
     if (!(now - at < RESET_MAX_MS) || at - now > NO_RESET_MS) continue;
     const limit = limitOf(job.id);
     if (!limit) continue;

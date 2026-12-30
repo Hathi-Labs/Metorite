@@ -28,7 +28,6 @@
  *   commandsMode?:string,account?:{folder:(env?:NodeJS.ProcessEnv)=>string,id:(out:string)=>string|null}}} Adapter
  */
 import path from 'node:path';
-import { accountId } from './accountwire.mjs';
 import { claudeHome } from './bg.mjs';
 import { homeDir, readJson } from './store.mjs';
 import { findUnsafeArg, validSessionId } from './safety.mjs';
@@ -90,12 +89,17 @@ function parseClaude(line) {
   return null;
 }
 
-/** The digest of the account in the answer of `claude auth status`, or null when it names no address. @param {string} out */
+/**
+ * The account in the answer of `claude auth status`, or null when it names no address: the
+ * address, with the organization when it is there. It is plain text, so only `login.mjs`
+ * takes it, and that file makes a keyed digest of it. Metorite gets `accountId`, never this.
+ * @param {string} out
+ */
 function claudeAccountId(out) {
   try {
     const o = JSON.parse(out);
     const name = o && o.loggedIn === true && [o.email, o.account].find((v) => typeof v === 'string' && v.includes('@'));
-    return name ? accountId(name) : null;
+    return name ? JSON.stringify([name.trim().toLowerCase(), typeof o.orgId === 'string' ? o.orgId : null]) : null;
   } catch { return null; }
 }
 
