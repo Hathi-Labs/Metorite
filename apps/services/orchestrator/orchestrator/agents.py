@@ -1539,7 +1539,9 @@ def build_orchestrator_agent(
     # tests/unit/test_tool_result_spill.py.
     from acb_common.settings import tool_result_spill_mode
     spill_tools: list[Any] = []
-    if tool_result_spill_mode() == "on":
+    # Task 7228: a stored chat of a CHAT_RESULT_SHRINK_ORGS org holds handles too.
+    from acb_skills.tool_result_spill import shrink_org_allowed
+    if tool_result_spill_mode() == "on" or shrink_org_allowed(organization_id):
         from acb_skills.tool_result_spill import TOOLS as _SPILL_TOOLS
 
         spill_tools = list(_SPILL_TOOLS)

@@ -57,6 +57,17 @@ _ANY_LOG_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m)"
 )
 
+#: The item of a link in a message (WN-4): the signal id whose digest is the
+#: key of ``item_link.item_key``, among the messages that Reach planned for this
+#: member in the last 30 days. The state is not tested, because a send that
+#: timed out may have arrived.
+_SIGNAL_OF_KEY_SQL = (
+    "SELECT s.id FROM reach_outbox o CROSS JOIN LATERAL unnest(o.signal_ids) AS s(id) "
+    f"WHERE o.organization_id = {_BOUND_ORG} AND o.member_email = :m "
+    "AND o.created_at >= now() - interval '30 days' "
+    "AND left(encode(sha256(convert_to(s.id, 'UTF8')), 'hex'), 32) = :key LIMIT 1"
+)
+
 _LOG_SQL = (
     "INSERT INTO reach_signal_log (organization_id, member_email, signal_id, "
     f"fingerprint, outcome, outbox_id, rule_id) VALUES ({_BOUND_ORG}, :m, :s, :f, :o, "
@@ -290,6 +301,15 @@ async def logged_pairs(org: str, member: str) -> set[tuple[str, str]]:
     async with tenant_session(org) as db:
         rows = (await db.execute(text(_LOGGED_SQL), {"m": member})).all()
     return {(str(r[0]), str(r[1])) for r in rows}
+
+
+async def signal_of_key(org: str, member: str, key: str) -> str | None:
+    """The signal id behind the *key* of a message link, or None when Reach
+    planned no such message for this member (WN-4, ``item_link.py``)."""
+    async with tenant_session(org) as db:
+        row = (await db.execute(text(_SIGNAL_OF_KEY_SQL),
+                                {"m": member.strip().lower(), "key": key})).first()
+    return None if row is None else str(row[0])
 
 
 async def muted_rules(org: str, member: str) -> frozenset[str]:
