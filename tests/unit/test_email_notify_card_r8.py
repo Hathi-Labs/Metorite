@@ -223,6 +223,17 @@ async def test_only_a_later_sent_message_of_my_side_closes_it(
     assert await box.open() == ([mid] if stays else [])
 
 
+async def test_a_discarded_draft_closes_nothing(world) -> None:
+    """A discard on Outlook and IMAP moves the draft to the trash, with my
+    address and a later time. Nobody got it, so the mail still waits."""
+    box = _Box(world, world.org_b)
+    mid = box.mail()
+    gone = box.mail(answer=None, thread=box.thread_of(mid), ago=timedelta(minutes=5),
+                    folder="trash", sender=box.address())
+    box.sql("UPDATE email_messages SET draft_kind = 'reply' WHERE id = CAST(:m AS uuid)", m=gone)
+    assert await box.open() == [mid]
+
+
 async def test_the_answer_of_my_other_mailbox_closes_it(world) -> None:
     box = _Box(world, world.org_b)
     second = _Box(world, world.org_b, owner=box.owner)

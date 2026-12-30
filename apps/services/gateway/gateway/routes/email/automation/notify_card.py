@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from gateway.routes.email.automation.identity import _member_mailboxes_from
+from gateway.routes.email.automation.replyzero import _draft_sql
 from gateway.routes.email.core import IN_ALL_INBOXES_SQL, _bound_org, _tenant_session
 from gateway.routes.email.mailbox_access import private_predicate
 from sqlalchemy import text
@@ -46,7 +47,8 @@ MAX_AGE = timedelta(hours=24)
 #: 2. The conversation is snoozed. It comes back when the snooze ends.
 #: 3. The thread is DONE.
 #: 4. The owner's side sent a later message. A sent copy counts for an alias
-#:    too. A draft is no message, so a draft of the AI closes nothing.
+#:    too. A draft is no message (``replyzero._draft_sql``), also after a
+#:    discard moved it to the trash.
 #: 5. The mail came, and was asked about, inside ``MAX_AGE``. The ask time
 #:    bounds a mail whose own date is in the future.
 #: 6. The cold check labelled the sender after the answer.
@@ -60,7 +62,7 @@ _OPEN_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM email_messages own "
     "WHERE own.account_id = em.account_id AND own.thread_id = em.thread_id "
     "AND own.received_at > em.received_at "
-    "AND LOWER(COALESCE(own.folder, '')) NOT IN ('drafts', 'draft') "
+    f"AND NOT {_draft_sql('own')} "
     "AND (LOWER(COALESCE(own.folder, '')) = 'sent' "
     "OR LOWER(own.from_address->>'email') IN "
     f"(SELECT LOWER(o.email_address) {_member_mailboxes_from('em.account_id')}))) "
