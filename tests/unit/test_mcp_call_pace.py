@@ -206,7 +206,7 @@ async def test_parallel_reads_of_a_busy_server_give_a_complete_answer(clock, att
     assert len(server.calls) > 6  # the server did answer 429
 
 
-async def test_the_limit_of_calls_falls_to_one_after_a_429(clock, attach):
+async def test_the_limit_of_calls_falls_to_one_after_a_429(monkeypatch, clock, attach):
     """Done when 1."""
     server = _Server(clock)
     async with attach(server) as run:
@@ -215,8 +215,19 @@ async def test_the_limit_of_calls_falls_to_one_after_a_429(clock, attach):
         server.refuse["read"] = 1
         await run.call("read", "b")
         server.most, first = 0, len(server.calls)
+        # A call that waits for its place has not started, so its 24 seconds
+        # have not either. Mutation: keep the limit at 4, and this fails.
+        pace, started = _maf_mcp._pace_of(run.tool), []
+        real = pace.send
+
+        async def _send(*args: Any, **kwargs: Any) -> Any:
+            if _mcp_busy._tool_call(args[1]):  # not a ping of MAF
+                started.append(pace._active)
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(pace, "send", _send)
         await _all(*(run.call("read", f"c{i}") for i in range(4)))
-    assert server.most == 1
+    assert server.most == 1 and started == [1, 1, 1, 1]
     times = [t for _n, _q, t in server.calls[first:]]
     assert all(b - a >= _mcp_busy.SPACE_S for a, b in itertools.pairwise(times)), times
 
