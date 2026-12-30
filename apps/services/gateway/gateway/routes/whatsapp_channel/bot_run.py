@@ -395,6 +395,9 @@ class RunRequest:
     wa_id: str
     wamid: str
     chat_session_id: str
+    #: The linked device of the company that the message came to, or None for
+    #: the bot of Metorite (WN-10). The answer goes out the same way.
+    device_jid: str | None = None
     #: The row names a photo, a document or a voice note (FILES-5, ``files.py``).
     has_media: bool = False
 
@@ -465,9 +468,9 @@ SELECT status FROM app_user
 _INSERT_SQL = """
 INSERT INTO whatsapp_bot_messages
        (organization_id, member_email, wa_id, wamid, direction, state,
-        chat_session_id, error_code, context_wamid, media)
+        chat_session_id, error_code, context_wamid, device_jid, media)
 VALUES (CAST(:org AS uuid), :email, :wa, :wamid, :direction, :state,
-        :sid, :code, :ctx, CAST(:media AS jsonb))
+        :sid, :code, :ctx, :device, CAST(:media AS jsonb))
 ON CONFLICT (wamid) DO NOTHING
 RETURNING id::text AS id
 """
@@ -586,7 +589,7 @@ RETURNING id
 #: The waiting rows of ONE thread, oldest first.
 _NEXT_SQL = """
 SELECT id::text AS id, organization_id::text AS organization_id,
-       member_email, wa_id, wamid, chat_session_id,
+       member_email, wa_id, wamid, chat_session_id, device_jid,
        media IS NOT NULL AS has_media
   FROM whatsapp_bot_messages
  WHERE chat_session_id = :sid
@@ -679,8 +682,10 @@ UPDATE whatsapp_bot_messages
    AND tries >= :max
    AND updated_at < now() - make_interval(secs => CAST(:stale AS double precision))
    AND id::text <> ALL(CAST(:live AS text[]))
+   AND CASE WHEN device_jid IS NULL THEN CAST(:bot AS boolean)
+            ELSE CAST(:company AS boolean) END
 RETURNING id::text AS id, organization_id::text AS organization_id,
-          member_email, wa_id, wamid, chat_session_id,
+          member_email, wa_id, wamid, chat_session_id, device_jid,
           media IS NOT NULL AS has_media
 """
 
@@ -699,11 +704,12 @@ RETURNING id
 #: The OLDEST waiting row of each thread, when it waited too long. The run
 #: then works the rest of the thread in order.
 _STALE_SQL = """
-SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, has_media
+SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, device_jid,
+       has_media
   FROM (
       SELECT DISTINCT ON (chat_session_id)
              id::text AS id, organization_id::text AS organization_id,
-             member_email, wa_id, wamid, chat_session_id, updated_at,
+             member_email, wa_id, wamid, chat_session_id, device_jid, updated_at,
              received_at, media IS NOT NULL AS has_media
         FROM whatsapp_bot_messages
        WHERE direction = 'in'
@@ -711,6 +717,8 @@ SELECT id, organization_id, member_email, wa_id, wamid, chat_session_id, has_med
          AND tries < :max
          AND chat_session_id IS NOT NULL
          AND (error_code IS DISTINCT FROM 'updating' OR :back)
+         AND CASE WHEN device_jid IS NULL THEN CAST(:bot AS boolean)
+                  ELSE CAST(:company AS boolean) END
          AND received_at >= now() - make_interval(secs => CAST(:expire AS double precision))
        ORDER BY chat_session_id, received_at, id
   ) oldest
@@ -743,7 +751,18 @@ def _request(row: Any) -> RunRequest:
     return RunRequest(str(row["id"]), str(row["organization_id"]),
                       str(row["member_email"]), str(row["wa_id"]),
                       str(row["wamid"]), str(row["chat_session_id"]),
+                      row.get("device_jid"),
                       has_media=bool(row.get("has_media")))
+
+
+def _open(org: str, device_jid: str | None) -> bool:
+    """True when the channel of this message is open for *org* now. A message of
+    a company number asks the flag of that number, and never the bot's."""
+    if device_jid is None:
+        return flags.org_allowed(org)
+    from gateway.team_channels.flags import team_number_allowed
+
+    return team_number_allowed(org)
 
 
 async def _member_active(org: str, email: str) -> bool:
@@ -758,7 +777,8 @@ async def _member_active(org: str, email: str) -> bool:
 async def _insert(
     *, org: str, email: str, wa_id: str, wamid: str, direction: str,
     state: str, session_id: str | None, code: str | None = None,
-    context_wamid: str | None = None, media: dict[str, Any] | None = None,
+    context_wamid: str | None = None, device_jid: str | None = None,
+    media: dict[str, Any] | None = None,
 ) -> str | None:
     """Record one message. Returns the new row id, or None for a repeat.
 
@@ -771,6 +791,7 @@ async def _insert(
             "org": org, "email": email, "wa": wa_id, "wamid": wamid,
             "direction": direction, "state": state, "sid": session_id,
             "code": code, "ctx": (context_wamid or None) and context_wamid[:200],
+            "device": device_jid,
             "media": json.dumps(media, ensure_ascii=False) if media else None,
         })).mappings().first()
     return str(row["id"]) if row else None
@@ -1164,6 +1185,7 @@ def current_link(links: list[Any]) -> Any | None:
 async def record_inbound(
     links: list[Any], wa_id: str, wamid: str, body: str,
     context_wamid: str | None = None, forwarded: bool = False,
+    device_jid: str | None = None,
     media: dict[str, Any] | None = None,
 ) -> RunRequest | None:
     """Record one text from a linked phone. Returns the run to start, or None.
@@ -1173,6 +1195,7 @@ async def record_inbound(
     hears that the message arrived. *context_wamid* is the message that a tap
     or a swipe reply answers (Meta's ``context.id``), or None. *forwarded*
     marks the turn (:data:`FORWARDED_EVENT`), so it grounds no profile write.
+    *device_jid* is the linked device of the company that got the text (WN-10).
     *media* is the photo, the document or the voice note of the message (FILES-5).
     Then *body* is its caption, or fixed words when it has none.
     """
@@ -1183,7 +1206,7 @@ async def record_inbound(
         return None
     org = str(link["organization_id"])
     email = str(link["member_email"]).strip().lower()
-    if not flags.org_allowed(org):
+    if not _open(org, device_jid):
         _log.info("whatsapp_channel.run.org_closed", phone_hint=hint,
                   organization_id=org)
         return None
@@ -1195,7 +1218,7 @@ async def record_inbound(
         if not await _member_active(org, email):
             await _insert(org=org, email=email, wa_id=wa_id, wamid=wamid,
                           direction="in", state="refused", session_id=None,
-                          code="inactive")
+                          code="inactive", device_jid=device_jid)
             _log.info("whatsapp_channel.run.refused", phone_hint=hint,
                       organization_id=org, reason="inactive")
             return None
@@ -1211,7 +1234,7 @@ async def record_inbound(
             row_id = await _insert(org=org, email=email, wa_id=wa_id,
                                    wamid=wamid, direction="in",
                                    state="received", session_id=session_id,
-                                   context_wamid=context_wamid,
+                                   context_wamid=context_wamid, device_jid=device_jid,
                                    **({"media": media} if media else {}))
     finally:
         release_tenant(token)
@@ -1222,7 +1245,7 @@ async def record_inbound(
         return None
     _log.info("whatsapp_channel.run.received", phone_hint=hint,
               organization_id=org, message_id=row_id)
-    return RunRequest(row_id, org, email, wa_id, wamid, session_id,
+    return RunRequest(row_id, org, email, wa_id, wamid, session_id, device_jid,
                       has_media=media is not None)
 
 
@@ -1319,9 +1342,19 @@ def _quiet_now() -> bool:
 
 
 def _swept(org: str) -> bool:
-    """True when the sweep visits *org*: it is named in the allowlist. An org
+    """True when the sweep visits *org*: it is named in an allowlist. An org
     that only ``*`` admits gets no re-run, so none of its messages waits."""
-    return org.lower() in {o.strip().lower() for o in flags.assistant_orgs()}
+    return org.lower() in _swept_orgs()
+
+
+def _swept_orgs() -> set[str]:
+    """The orgs that the lists name: the one of the bot, with its switch on, and
+    the one of the company numbers (WN-10)."""
+    from gateway.team_channels.flags import team_number_orgs
+
+    bot = {o.strip().lower() for o in flags.assistant_orgs()} \
+        if flags.assistant_enabled() else set()
+    return (bot | team_number_orgs()) - {"*"}
 
 
 def _ai_path_down(code: str, exc: BaseException, run_started: float,
@@ -1444,11 +1477,13 @@ async def _check(req: RunRequest) -> str | None:
     ``later`` means "not now": the row stays ``received`` and the sweep asks
     again. Any other answer refuses the row.
     """
-    if not flags.org_allowed(req.organization_id):
+    if not _open(req.organization_id, req.device_jid):
         return "closed"
-    from gateway.routes.whatsapp_channel import inbound
+    from gateway.routes.whatsapp_channel import company, inbound
 
-    link = current_link(await inbound._active_links_for_phone(req.wa_id))
+    link = current_link(
+        await inbound._active_links_for_phone(req.wa_id) if req.device_jid is None
+        else await company.links_of(req.organization_id, req.device_jid, req.wa_id))
     if (link is None or str(link["organization_id"]) != req.organization_id
             or str(link["member_email"]).strip().lower() != req.member_email):
         return "link"
@@ -2046,8 +2081,10 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
     ui: list[Any] = []
     spoken = bool(media) and media.get("kind") == voice.KIND
     if reply is None:
-        native = flags.native_ui_enabled()
-        writes = flags.writes_enabled(req.organization_id)
+        # WN-10: a company number sends plain text only, so a run there has no
+        # buttons, no picture and no write (a write needs the Confirm button).
+        native = req.device_jid is None and flags.native_ui_enabled()
+        writes = req.device_jid is None and flags.writes_enabled(req.organization_id)
         from acb_skills.whatsapp_ui import VIEW_MARK, thread_record
         from gateway.routes.whatsapp_channel import acts
 
@@ -2085,7 +2122,8 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         # Task 4715: a forward drops the question in place of an answer to it.
         # A caption is no answer to a question either (FILES-5a).
         if outcome is None and not shared and not act_pending:
-            if forwarded or media:
+            # WN-10: a run of a company number saves no rule either.
+            if forwarded or media or req.device_jid is not None:
                 await _drop_crm_ask(req)
             else:
                 settled = await _crm_text_answer(req, message)
@@ -2223,6 +2261,8 @@ async def _crm_follow_up(req: RunRequest, holder: Any, reply: str = "",
     an act (its Confirm owns the next message), or when the model's own
     reply asks a numbered choice. Then any earlier pending ask is dropped,
     so a later "2" or "yes" can never pick in it."""
+    if req.device_jid is not None:
+        return None  # an answer at the number of a company picks nothing (WN-10)
     if holder is None or getattr(holder, "ask", None) is None:
         return None
     try:
@@ -2817,6 +2857,8 @@ async def _send(req: RunRequest, texts: list[Any], *, kind: str,
     one that fails. *attempt* notes that a part went out, and whether a
     failed send may have delivered its text (:func:`send_surely_failed`).
     """
+    if req.device_jid is not None:
+        return await _send_company(req, texts, kind=kind, attempt=attempt)
     hint = req.wa_id[-4:]
     creds = flags.bot_credentials()
     if creds is None:
@@ -2877,6 +2919,51 @@ async def _send(req: RunRequest, texts: list[Any], *, kind: str,
     return sent
 
 
+async def _send_company(req: RunRequest, texts: list[Any], *, kind: str,
+                        attempt: _Attempt | None) -> int:
+    """:func:`_send` through the linked number of the company (WN-10). It has the
+    same rules: it stops at the first part that fails, and it notes a part that
+    may have gone. The id of a part comes from the message, the kind and its
+    place, so the service refuses the same part twice."""
+    from gateway.reach import team_number
+
+    sent = 0
+    for index, part in enumerate(texts):
+        body = part if isinstance(part, str) else str(getattr(part, "rendition", "") or "")
+        if not body.strip():
+            sent += 1
+            continue
+        out_id = team_number.send_id("answer", req.organization_id, req.wamid, kind, str(index))
+        try:
+            code = await team_number.send(
+                req.organization_id, req.member_email, req.wa_id, kind="answer",
+                message_id=out_id, body=body, needs_yes=False)
+        except asyncio.CancelledError:
+            if attempt is not None:
+                attempt.unsure = True
+            raise
+        if code != team_number.SENT:
+            if attempt is not None and code == team_number.UNSURE:
+                attempt.unsure = True
+            _log.warning("whatsapp_channel.run.reply_failed", kind=kind, code=code,
+                         phone_hint=req.wa_id[-4:], sent=sent, via="company")
+            return sent
+        sent += 1
+        if attempt is not None:
+            attempt.sent = True
+        try:
+            await _insert(org=req.organization_id, email=req.member_email, wa_id=req.wa_id,
+                          wamid=out_id, direction="out", state="replied",
+                          session_id=req.chat_session_id or None,
+                          device_jid=req.device_jid)
+        except Exception as exc:  # the send already happened
+            _log.warning("whatsapp_channel.run.out_record_failed",
+                         error_type=type(exc).__name__)
+    _log.info("whatsapp_channel.run.reply_sent", kind=kind, phone_hint=req.wa_id[-4:],
+              parts=len(texts), via="company")
+    return sent
+
+
 async def _send_part(provider: Any, wa_id: str, part: Any, *,
                      reply_to: str | None = None) -> str:
     """Send one part: a text, an interactive element, an image or a document.
@@ -2912,7 +2999,7 @@ async def _react(req: RunRequest, emoji: str) -> bool:
     Best effort, and never raises: a reaction is a nicety, so a refused one
     never costs the member the answer, and it is never retried.
     """
-    creds = flags.bot_credentials()
+    creds = None if req.device_jid is not None else flags.bot_credentials()
     if creds is None:
         return False
     try:
@@ -2949,6 +3036,9 @@ async def _sweep_org(org: str, *, back: bool = True) -> list[RunRequest]:
     # HRD-6: the stale time of THIS org. The pass binds one org, and FORCE RLS
     # keeps each row of the pass in it, so it is the time of each row.
     stale = stale_for(org)
+    # The sweep visits an org for the bot or for the number of the company (WN-10).
+    # A message waits while its own channel is off, and nothing goes out for it.
+    on = {"bot": _open(org, None), "company": _open(org, "")}
     token = bind_tenant(org)
     try:
         async with tenant_session() as db:
@@ -2959,14 +3049,14 @@ async def _sweep_org(org: str, *, back: bool = True) -> list[RunRequest]:
             # Exhausted first: its own `state` filter is what keeps a
             # `sending` row from the general text, not the order.
             exhausted = (await db.execute(text(_EXHAUSTED_SQL), {
-                "max": MAX_TRIES, "stale": stale, "live": live,
+                "max": MAX_TRIES, "stale": stale, "live": live, **on,
             })).mappings().all()
             unconfirmed = (await db.execute(
                 text(_UNCONFIRMED_SQL), {"stale": stale, "live": live},
             )).fetchall()
             rows = (await db.execute(text(_STALE_SQL), {
                 "max": MAX_TRIES, "stale": stale, "expire": EXPIRE_S,
-                "n": SWEEP_BATCH, "back": back,
+                "n": SWEEP_BATCH, "back": back, **on,
             })).mappings().all()
         for row in exhausted:
             if row["chat_session_id"] is None:
@@ -2992,15 +3082,14 @@ async def sweep_once() -> int:
     Only with the switch on. Each org is bound in turn, so the sweep needs no
     SECURITY DEFINER function. One bad org does not stop the others.
     """
-    if not flags.assistant_enabled():
+    orgs = _swept_orgs()
+    if not orgs:
         return 0
     started = 0
     # WAC-13: a waiting message runs again only when the AI path is back:
     # this process proves it, and the Router's health answers. One read.
     back = _quiet_now() and await _router_healthy()
-    for raw in sorted(flags.assistant_orgs()):
-        if raw == "*":
-            continue  # admits every org at the door; the sweep needs named ids
+    for raw in sorted(orgs):  # `*` names no org, so it is not among them
         org = _uuid_or_none(raw)
         if org is None:
             _log.warning("whatsapp_channel.sweep.bad_org_id", length=len(raw))

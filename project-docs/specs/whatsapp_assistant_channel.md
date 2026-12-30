@@ -441,7 +441,9 @@ different member email, and tells the sender why.
 `feature:chat`, because the run of WAC-3 is a Chat run. Both refuse when
 `WHATSAPP_ASSISTANT_ENABLED` is off or the bound org is not in
 `WHATSAPP_ASSISTANT_ORGS`. The org comes from the bound tenant, never from the
-request.
+request. WN-10 opens both routes too for an org of `WHATSAPP_TEAM_NUMBER_ORGS`.
+They then give the number of the company while it is healthy
+(`team_chats.md` §7.12.8).
 
 **A new code replaces the old one.** Issuing a code revokes the member's earlier
 `pending` row in the same org, so one member has at most one live code per org.
@@ -473,7 +475,8 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   once, so a copy of the database cannot be used to redeem one later.
 - **Uniqueness** *(amended 2026-10-09)*. A partial unique index on
   `(wa_id, organization_id)` where `status = 'active'`, and a second partial
-  unique index on `wa_id` where `is_current` is true. A column `is_current`
+  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 889)
+  the second index binds the links of the bot only. A column `is_current`
   (boolean, default false) joins the column list.
 - **The cross-tenant read returns every active link of the phone**, each as
   `(organization_id, member_email, is_current)`. The org switcher needs the
@@ -613,7 +616,9 @@ before the first part of its reply goes out, and nothing runs it again.
   member is active in the link's org (a bound read of `app_user.status`). The
   member holds `feature:chat` there. The kill switch is on. The org allowlist
   still holds the org. Refuse a second live run on the same thread. WAC-3 refuses the
-  run of a removed member. WAC-8 revokes the link.
+  run of a removed member. WAC-8 revokes the link. A message to the number of a
+  company asks `WHATSAPP_TEAM_NUMBER_ORGS` and the switch of its admin, and not
+  the two switches of the bot (WN-10, `team_chats.md` §7.12.8).
 - **The scope rule.** The run carries a channel instruction: answer about this
   member's Metorite work only, and refuse other topics in one line. Keep replies
   short, and write plain text, because WhatsApp shows plain text and a little

@@ -59,6 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from gateway.db import current_tenant, tenant_session
 from gateway.reach import consent
 from gateway.routes.whatsapp_channel import flags
+from gateway.team_channels.flags import team_number_allowed
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import text
 
@@ -151,9 +152,10 @@ def _member(user: UserContext) -> str:
 
 
 def _open_org() -> str:
-    """The bound organization, when the channel is open for it. Else 404."""
+    """The bound organization, when the channel is open for it. Else 404. The
+    number of the company opens it too (WN-10)."""
     org = current_tenant()
-    if not flags.org_allowed(org):
+    if not flags.org_allowed(org) and not team_number_allowed(org):
         raise HTTPException(status_code=404, detail=CLOSED_DETAIL)
     return str(org)
 
@@ -194,6 +196,18 @@ class IssuedCode(BaseModel):
     link: str
     display_number: str
     code_ttl_minutes: int
+
+
+async def _number(org: str) -> str | None:
+    """The number that a member links with: the one of the company when it can
+    write to the team now (WN-10), and else the bot of Metorite."""
+    if team_number_allowed(org):
+        from gateway.reach import team_number
+
+        number = await team_number.read(org)
+        if number.ready and number.phone is not None:
+            return number.phone
+    return flags.display_number() if flags.org_allowed(org) else None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -242,7 +256,7 @@ async def get_whatsapp_link(
     """The channel state and the caller's own links in the bound org."""
     email = _member(user)
     org = _open_org()
-    number = flags.display_number()
+    number = await _number(org)
     async with tenant_session() as db:
         rows = (
             await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
@@ -263,7 +277,7 @@ async def issue_whatsapp_link_code(
     """Issue a single-use link code, and revoke the member's earlier one."""
     email = _member(user)
     org = _open_org()
-    number = flags.display_number()
+    number = await _number(org)
     if number is None:
         raise HTTPException(status_code=503, detail=NOT_SET_UP_DETAIL)
 

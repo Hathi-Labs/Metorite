@@ -694,16 +694,21 @@ class TestTheChannel:
             return provider.yes
 
         monkeypatch.setattr(consent, "consented", consented)
+
+        async def linked(org, member):
+            return "919800000001", None
+
+        monkeypatch.setattr(channel, "_linked", linked)
         return provider
 
     def _phone(self, monkeypatch, wa_id, is_open):
         async def linked(org, member):
-            return wa_id
+            return None if wa_id is None else (wa_id, None)
 
         async def window(org, w):
             return is_open
 
-        monkeypatch.setattr(channel, "linked_phone", linked)
+        monkeypatch.setattr(channel, "_linked", linked)
         monkeypatch.setattr(channel, "window_open", window)
 
     async def test_no_link_skips(self, wa, monkeypatch):
@@ -746,14 +751,24 @@ class TestTheChannel:
                               template="daily_brief")
         assert wa.templates == [("919800000001", "daily_brief", "en_GB")]
 
-    async def test_a_given_reach_state_is_used_and_not_read_again(self, wa, monkeypatch):
+    async def test_a_given_window_is_used_and_not_read_again(self, wa, monkeypatch):
         async def boom(*a):
             raise AssertionError("read again")
 
-        monkeypatch.setattr(channel, "linked_phone", boom)
+        self._phone(monkeypatch, "919800000001", False)
+        monkeypatch.setattr(channel, "window_open", boom)
         got = await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
                                     reach=("919800000001", True))
         assert got.state == "sent" and wa.texts == [("919800000001", "b")]
+
+    @pytest.mark.parametrize("now", [None, "919800000002"])
+    async def test_a_link_that_changed_after_the_loop_read_it_gets_nothing(
+            self, wa, monkeypatch, now):
+        """WN-10. The bot never writes to a phone that is not its own link now."""
+        self._phone(monkeypatch, now, True)
+        got = await channel.deliver(ORG, ME, kind="interrupt", body="b", outbox_id="x",
+                                    reach=("919800000001", True), own_act=True)
+        assert (got.state, got.reason) == ("skipped", "no_link") and wa.texts == []
 
     async def test_a_closed_window_sends_a_brief_as_the_template(self, wa, monkeypatch):
         self._phone(monkeypatch, "919800000001", False)
@@ -846,7 +861,7 @@ class TestTheRoutes:
         async def linked(org, member):
             return None
 
-        monkeypatch.setattr(channel, "linked_phone", linked)
+        monkeypatch.setattr(channel, "_linked", linked)
         world.wa_id = None
         world.cards = [card("email:a:t1")]
         got = self._client(ME, ORG).get("/reach/preview")
