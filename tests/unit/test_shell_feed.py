@@ -362,7 +362,8 @@ class TestOneRegistry:
         # `own_mailboxes` and `own_calendars` after it. CRM-FORMS S8
         # adds the needs source `crm_forms`, after `studio_timers`.
         # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`. BRAIN-11
-        # adds the gated `studio_late` between the two.
+        # adds the gated `studio_late` between the two. WN-5 adds the gated
+        # `email_notify`, after `email_followups`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
                                         "studio_connections", "mcp_health", "whatsapp_numbers",
                                         "own_mailboxes", "own_calendars",
@@ -370,7 +371,8 @@ class TestOneRegistry:
                                         "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
-                                        "email_followups", "crm", "people", "chat",
+                                        "email_followups", "email_notify", "crm", "people",
+                                        "chat",
                                         "agent_questions", "idle_work", "studio_late",
                                         "org_usage",
                                         "knowledge"]
@@ -1253,7 +1255,8 @@ class TestTheCallsStayInStep:
         # kinds of MD-3d, the CRM kinds of MD-3e, the people provider of
         # MD-3f. The reminders provider left for needs.py in WS-66 RM-2b.
         # ORG-USAGE-4a adds the weekly usage card, which shows on a Monday.
-        assert inspect.getsource(feed).count("needs._now()") == 7
+        # WN-5 adds the notice of a mail, which lives for 24 hours.
+        assert inspect.getsource(feed).count("needs._now()") == 8
 
     def test_the_calendar_provider_opens_no_session_of_its_own(self):
         source = inspect.getsource(feed)
