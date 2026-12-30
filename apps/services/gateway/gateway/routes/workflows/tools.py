@@ -357,6 +357,8 @@ async def notify_owner_whatsapp(org: str, owner: str, workflow_id: str,
         return {"recorded": False, "reason": "reach_off"}
     if not linked:
         return {"recorded": False, "reason": "no_link"}
+    if not await reach_requests.may_nudge(org, owner):
+        return {"recorded": False, "reason": "no_consent"}
     try:
         rid = await reach_requests.tell_me(
             org, owner, source="workflow",

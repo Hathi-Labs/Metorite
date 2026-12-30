@@ -98,6 +98,24 @@ def graph_as_app(members, app_engine, monkeypatch):  # noqa: F811
         eng.dispose()
 
 
+@pytest.fixture
+def async_app_db(members, monkeypatch):
+    """``acb_common.db`` opens as the app role too, for a route that a
+    ``TestClient`` runs in a loop of its own. One fresh connection for each
+    session, because an asyncpg connection belongs to its loop. The promote
+    route reads ``team_chat_mark.chat_state`` there (FILES-3c)."""
+    from acb_common import db as shared
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    url = members.app_url.render_as_string(hide_password=False)
+    monkeypatch.setenv("DATABASE_URL", url)
+    eng = create_async_engine(shared.async_database_url(), poolclass=NullPool,
+                              connect_args=shared.engine_connect_args())
+    monkeypatch.setattr(shared, "_ENGINE", eng)
+    monkeypatch.setattr(shared, "_SESSION_FACTORY",
+                        async_sessionmaker(eng, expire_on_commit=False))
+
+
 def _sid() -> str:
     return f"s15-{uuid.uuid4().hex[:12]}"
 

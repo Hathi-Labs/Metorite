@@ -108,6 +108,8 @@ import { goneAddressee } from "../lib/agentQuestions";
 import {
   canOpenSession,
   canSteer,
+  openSessionUrl,
+  opensTheSession,
   reachOf,
   sentSteer,
   STEER_MAX,
@@ -132,8 +134,9 @@ import {
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { SILENT_COPY, STOPPED_COPY, isStopped, silentSince } from "../lib/stoppedAgents";
-import { stopNote } from "../lib/cloudHandoff";
+import { stopNote, waitingPrompt } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
+import { WaitsHelp, WhereLine } from "./AgentWhere";
 import { AgentBlockDetails } from "./AgentBlockDetails";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 import { AgentBlockHead } from "./AgentBlockHead";
@@ -982,7 +985,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   // FORGE-STEER: the two keys come to the run's own member only, with the flag
   // on. A missing key draws nothing new.
-  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  // Task 7309: a link to the session that the agent itself gave opens with no
+  // flag, because the member's own run holds it already.
+  const mine = isRunMember(live, me);
+  const canOpen =
+    mine && (canOpenSession(live.reach, client) || opensTheSession(openSessionUrl(null, live.external_link)));
   const steering = canReply && canSteer(live) && isRunMember(live, me);
   const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
   const openControl = canOpen ? (
@@ -1028,6 +1035,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
           status={live.status}
+          help={
+            mine ? (
+              <WaitsHelp
+                name={place?.name ?? who}
+                promptFor={(origin) =>
+                  waitingPrompt(
+                    { id: task.id, number: task.task_number, org: access.organization?.id },
+                    shownRunId,
+                    origin,
+                  )
+                }
+              />
+            ) : null
+          }
           strand={strandNode}
           details={details}
         />
@@ -1129,16 +1150,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             wrap={asking && gone !== null}
             time={elapsed}
             end={
-              openControl || stopControl ? (
-                <>
-                  {openControl}
-                  {stopControl}
-                </>
-              ) : undefined
+              stopControl ?? undefined
             }
             sub={
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
+                <WhereLine machine={machine} />
                 {state && state !== "working" && state !== "answered" && !asking ? (
                   <AgentPill
                     state={state}
@@ -1153,6 +1169,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             }
           />
         )}
+
+        {/* Task 7309: the way into the session, on its own line with its words.
+            With no link, the member reads where to look. Only for their own run:
+            nobody else can open it. */}
+        {quiet ? null : openControl ? (
+          <div className="flex">{openControl}</div>
+        ) : mine && machine ? (
+          <p className="break-words text-xs text-muted-foreground" data-agent-see-it="">
+            {BLOCK_COPY.seeIt(client, machine)}
+          </p>
+        ) : null}
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
         {pausedLimitOf(live.paused_limit) && !quiet ? (

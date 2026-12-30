@@ -40,6 +40,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from acb_common.app_manifests import STUDIO_LIST_COLUMNS, studio_read_op
 from acb_common.app_manifests.base import APP_ID_PATTERN, CLASSES, OP_PATTERN, UUID_PATTERN
 from acb_common.app_manifests.shell_manifest import _CONTRIBUTES_KEYS as _P0_POINTS
 from acb_common.app_manifests.shell_manifest import SHELL_DIR
@@ -1558,6 +1559,83 @@ def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
             out.append(_err(f"{p}.{key}", f"A code view takes no `{key}`. The screen reads through the door itself."))
 
 
+#: BRAIN-8b-2: the keys of a view that a table of a core list never holds. Each of them needs an
+#: object of the app, or it would act on the loaded page only.
+_NO_CORE_KEYS = ("object", "fields", "row_actions", "actions", "submit", "emphasis", "cover",
+                 "card", "sort", "group_by", "start", "end")
+
+
+def core_view_problems(vi: int, v: ViewDef, uses: str | None) -> list[ManifestError]:
+    """BRAIN-8b-2. The refusals of the view *v* whose source action has *uses*, when that is a
+    core read. A core list draws as a read-only table with its own ``columns``. Another view of a
+    core read shows nothing, so it is refused. The view names a declared action and never the list
+    itself, so the no-save rule (:func:`outside_reads`) counts it."""
+    app, _, op = uses.partition(".") if isinstance(uses, str) else ("", "", "")
+    if studio_read_op(app, op) is None:
+        return []
+    p, out = f"$.views[{vi}]", []
+    known = [key for key, _, _ in STUDIO_LIST_COLUMNS.get(str(uses), ())]
+    if v.block != "table" or not known:
+        return [_err(f"{p}.source.action", "Only a table view shows CRM records or project tasks. "
+                     "Use a list read such as crm.list_deals." + _got(uses))]
+    for key in _NO_CORE_KEYS:
+        if getattr(v, key):
+            out.append(_err(f"{p}.{key}", f"A table of `{uses}` takes no `{key}`. It is read only."
+                            " Remove the key."))
+    for key in ("object", "args"):
+        if v.source and getattr(v.source, key):
+            out.append(_err(f"{p}.source.{key}", f"A table of `{uses}` takes no `source.{key}`. Remove it."))
+    if not v.columns:
+        out.append(_err(f"{p}.columns", f"Name the columns of this table: {', '.join(known)}."))
+    _dupes(v.columns, f"{p}.columns", "column", out)
+    for i, key in enumerate(v.columns):
+        if key not in known:
+            out.append(_err(f"{p}.columns[{i}]", f"`{_short(key)}` is no column of `{uses}`. "
+                            f"Use: {', '.join(known)}."))
+    return out
+
+
+def _core_tables(m: Manifest) -> dict[str, str]:
+    """BRAIN-8b-2. The id of each view whose source action uses a core list, and that list. The
+    first action of an id wins, as at the door."""
+    uses: dict[str, str] = {}
+    for a in m.actions:
+        uses.setdefault(a.id, a.uses)
+    return {v.id: read for v in m.views if v.source and v.source.action
+            and (read := uses.get(v.source.action, "")) in STUDIO_LIST_COLUMNS}
+
+
+def _check_core_queues(m: Manifest, out: list[ManifestError]) -> None:
+    """BRAIN-8b-2. A core table opens no record, so the `detail` beside it stays empty."""
+    core = _core_tables(m)
+    for pi, pg in enumerate(m.pages):
+        for i, vid in enumerate(pg.regions.get("list", [])):
+            if vid in core:
+                out.append(_err(f"$.pages[{pi}].regions.list[{i}]",
+                                f"A table of {core[vid]} opens no record. Use the layout `table_workspace`."))
+
+
+def core_read_problems(doc: Mapping[str, Any]) -> list[ManifestError]:
+    """BRAIN-8b-2. Each refusal in the stored manifest *doc* that this slice added: those of
+    :func:`core_view_problems`, a rail count of a core table, and a core table in a queue. An
+    undo takes them, because the check took such a version before."""
+    try:
+        m = Manifest.model_validate(doc)
+    except ValidationError:
+        return []
+    uses: dict[str, str] = {}
+    for a in m.actions:
+        uses.setdefault(a.id, a.uses)
+    out = [e for i, v in enumerate(m.views) if v.source and v.source.action
+           for e in core_view_problems(i, v, uses.get(v.source.action))]
+    _check_core_queues(m, out)
+    now: list[ManifestError] = []
+    before: list[ManifestError] = []
+    _check_nav(m, now)
+    _check_nav(m, before, core=())
+    return out + [e for e in now if e not in before]
+
+
 def _check_card(
     p: str,
     v: ViewDef,
@@ -2076,12 +2154,16 @@ def _check_bulk(m: Manifest, pg: PageDef, p: str, out: list[ManifestError]) -> N
 _COUNT_BLOCKS = frozenset({"table", "board"})
 
 
-def _check_nav(m: Manifest, out: list[ManifestError]) -> None:
+def _check_nav(m: Manifest, out: list[ManifestError], *, core: Collection[str] | None = None) -> None:
     """A rail row names a declared page. A `nav` needs `pages`, because the default
-    pages of an app with none are drawn in the client, and no row can name them."""
+    pages of an app with none are drawn in the client, and no row can name them.
+
+    *core* holds the ids of the tables of a core list (BRAIN-8b-2). None reads them from *m*.
+    Such a table gives no count, because the rail counts records of the app."""
     page_ids = {p.id for p in m.pages}
     _dupes([sec.title for sec in m.nav], "$.nav", "section title", out)
-    blocks = {v.id: v.block for v in m.views}
+    skip = _core_tables(m) if core is None else core
+    blocks = {v.id: v.block for v in m.views if v.id not in skip}
     pages = {p.id: p for p in m.pages}
 
     def countable(page_id: str) -> bool:
@@ -2735,10 +2817,13 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     for vi, v in enumerate(m.views):
         _check_view(vi, v, objects, action_ids, out, specs=specs, uses=all_uses)
         _check_view_source(vi, v, uses_by_id, catalog, out)
+        if v.source and v.source.action:
+            out += core_view_problems(vi, v, uses_by_id.get(v.source.action))
         _check_form_inputs(vi, v, uses_by_id, objects, out)
         _check_form_steps(vi, v, object_defs, uses_by_id, out)
         _check_row_actions(vi, v, objects, uses_by_id, catalog, out)
     _check_pages(m, {v.id for v in m.views}, out)
+    _check_core_queues(m, out)
     _check_nav(m, out)
     _check_links(m, objects, catalog, out)
     _check_host_fields(m, out)
