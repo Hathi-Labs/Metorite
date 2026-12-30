@@ -27,9 +27,12 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import SaveMark from "@/components/ui/SaveMark";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { failureWords } from "@/lib/failureWords";
 import { milestoneStateAccent } from "@/lib/statusAccent";
+import { PENDING_DELAY_MS, SAVED_MS } from "@/lib/useAction";
 
 import { type StatusRow, type TaskRow, projectsApi } from "../lib/api";
 import {
@@ -66,7 +69,16 @@ interface ContractState {
 
 const NOTHING: ContractSnapshot = { contract: null, version: "" };
 
-const messageOf = (err: unknown) => String((err as Error)?.message ?? err);
+const messageOf = (err: unknown) => failureWords(err, "The gateway did not answer.");
+
+type SavePart = "outcome" | "checks" | "outOfScope";
+
+interface SaveState {
+  taskId: string;
+  part: SavePart;
+  phase: "running" | "done" | "idle";
+  pending: boolean;
+}
 
 export interface MilestonePageInput {
   task: TaskRow;
@@ -175,6 +187,17 @@ export function useMilestonePage(input: MilestonePageInput) {
   const contract: ContractState =
     held.taskId === taskId ? held : { taskId, status: "loading", snapshot: NOTHING };
 
+  // "Saving…" and "Saved" beside the section of the last save (§12, "Know").
+  // A refusal shows at its field, so the mark goes away then.
+  const [mark, setMark] = useState<SaveState | null>(null);
+  const fade = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (fade.current) clearTimeout(fade.current);
+    },
+    [],
+  );
+
   // One save at a time, each on the answer of the one before it.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const save = useCallback(
@@ -182,6 +205,13 @@ export function useMilestonePage(input: MilestonePageInput) {
       const run = async () => {
         const from = latest.current.snapshot;
         writes.current += 1;
+        const part: SavePart =
+          edit.kind === "outcome" || edit.kind === "outOfScope" ? edit.kind : "checks";
+        const shown = { taskId, part, phase: "running" as const, pending: false };
+        if (fade.current) clearTimeout(fade.current);
+        setMark(shown);
+        // A fast save shows no "Saving…" at all.
+        const slow = setTimeout(() => setMark({ ...shown, pending: true }), PENDING_DELAY_MS);
         const result = await saveEdit(
           {
             read: () => projectsApi.milestoneContract(taskId),
@@ -191,6 +221,11 @@ export function useMilestonePage(input: MilestonePageInput) {
           edit,
         );
         writes.current += 1;
+        clearTimeout(slow);
+        setMark(result.ok ? { ...shown, phase: "done" } : null);
+        if (result.ok) {
+          fade.current = setTimeout(() => setMark({ ...shown, phase: "idle" }), SAVED_MS);
+        }
         if (latest.current.taskId === taskId) {
           keep({ taskId, status: "ready", snapshot: result.snapshot });
         }
@@ -235,6 +270,8 @@ export function useMilestonePage(input: MilestonePageInput) {
     readOnly,
     contract,
     retryContract: () => setRetry((n) => n + 1),
+    mark: mark?.taskId === taskId ? mark : null,
+    retryTasks: () => setListKey((n) => n + 1),
     save,
     tasks: list.taskId === taskId ? list.rows : null,
     tasksError: list.taskId === taskId ? list.error : undefined,
@@ -265,6 +302,24 @@ function FieldError({ message }: { message: string }) {
       <Icon name="AlertTriangle" className="mt-0.5 h-3 w-3 shrink-0 text-destructive" />
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{message}</span>
     </p>
+  );
+}
+
+/** The result of the last save of one section. */
+function Mark({ page, part }: { page: MilestonePage; part: SavePart }) {
+  const mark = page.mark;
+  if (mark?.part !== part) return null;
+  return (
+    <SaveMark
+      className="w-24"
+      action={{
+        phase: mark.phase,
+        pending: mark.pending,
+        error: null,
+        saved: mark.phase !== "running",
+        canUndo: false,
+      }}
+    />
   );
 }
 
@@ -615,9 +670,7 @@ function Checks({ page }: { page: MilestonePage }) {
                     icon="X"
                     aria-label={`Remove the check ${check.text}`}
                     title="Remove this check"
-                    onClick={() =>
-                      check.done || check.evidence ? setAsking(check) : void remove(check)
-                    }
+                    onClick={() => setAsking(check)}
                   />
                 )}
               </div>
@@ -677,7 +730,11 @@ function Checks({ page }: { page: MilestonePage }) {
         open={asking !== null}
         title="Remove this check?"
         subject={asking?.text}
-        body="Its tick and its evidence go with it. This cannot be undone."
+        body={
+          asking?.done || asking?.evidence
+            ? "Its tick and its evidence go with it. This cannot be undone."
+            : "The check leaves this milestone. This cannot be undone."
+        }
         confirmLabel="Remove check"
         confirmVariant="destructive"
         icon="Trash2"
@@ -733,7 +790,18 @@ function Tasks({
   return (
     <div className="space-y-2">
       {tasksError ? (
-        <FieldError message={`Could not read the tasks. ${tasksError} Close the card and open it again.`} />
+        <div>
+          <FieldError message={`Could not read the tasks. ${tasksError}`} />
+          <Button
+            className="mt-1"
+            variant="secondary"
+            size="sm"
+            icon="RefreshCw"
+            onClick={page.retryTasks}
+          >
+            Try again
+          </Button>
+        </div>
       ) : null}
       {tasks === null ? (
         <SkeletonRows count={2} label="Loading the tasks" />
@@ -793,7 +861,7 @@ export function MilestoneSections({
   const saved = contract.snapshot.contract;
   return (
     <>
-      <CollapsibleSection label="Tasks" icon="ListChecks" count={page.tasks?.length ?? 0}>
+      <CollapsibleSection label="Tasks" icon="ListChecks" count={page.tasks?.length ?? 0} keepMounted>
         <Tasks
           page={page}
           statuses={statuses}
@@ -819,7 +887,7 @@ export function MilestoneSections({
         </div>
       ) : contract.status === "ready" ? (
         <>
-          <CollapsibleSection label="Outcome" icon="Target">
+          <CollapsibleSection label="Outcome" icon="Target" keepMounted>
             <ContractText
               page={page}
               kind="outcome"
@@ -828,9 +896,11 @@ export function MilestoneSections({
               max={MAX_OUTCOME_CHARS}
               saved={saved?.outcome ?? ""}
             />
+            <Mark page={page} part="outcome" />
           </CollapsibleSection>
           <CollapsibleSection label="Done when" icon="CircleCheckBig" keepMounted>
             <Checks page={page} />
+            <Mark page={page} part="checks" />
           </CollapsibleSection>
           <div>
             <Button
@@ -853,6 +923,7 @@ export function MilestoneSections({
                 max={MAX_OUT_OF_SCOPE_CHARS}
                 saved={saved?.out_of_scope ?? ""}
               />
+              <Mark page={page} part="outOfScope" />
             </div>
           </div>
         </>

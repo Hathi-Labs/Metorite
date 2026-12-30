@@ -12,6 +12,8 @@
  */
 
 /** One acceptance check, as the server keeps it. */
+import { failureWords } from "@/lib/failureWords";
+
 export interface ContractCheck {
   id: string;
   text: string;
@@ -220,7 +222,7 @@ const snapshotOf = (read: ContractRead): ContractSnapshot => ({
 });
 
 const statusOf = (err: unknown) => (err as { status?: number } | null)?.status;
-const messageOf = (err: unknown) => String((err as Error)?.message ?? err);
+const messageOf = (err: unknown) => failureWords(err, "The gateway did not answer.");
 
 /**
  * Save one edit with `If-Match`.

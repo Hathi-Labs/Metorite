@@ -105,6 +105,7 @@ import { RepeatEditor } from "./RepeatEditor";
 import { RelationsBlock } from "./RelationsBlock";
 import { AttachmentViewer } from "./AttachmentViewer";
 import { MilestoneSections, MilestoneSummary, useMilestonePage } from "./MilestoneBody";
+import { isMilestoneRollup } from "../lib/milestonePage";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
 import { useTaskTab } from "./useTaskTab";
@@ -807,7 +808,14 @@ export function TaskBody({
       projectsApi.task(task.id),
       loadStreams(task.id, allEvents),
     ]);
-    if (shownTask.current === fresh.id) setRollup(fresh.rollup ?? null);
+    // Only a milestone needs a fresh roll-up here. Each other card keeps its
+    // own, so nothing changes while the flag is off.
+    const next = fresh.rollup ?? null;
+    if (shownTask.current === fresh.id) {
+      setRollup((held) =>
+        isMilestoneRollup(next) || isMilestoneRollup(held) ? next : held,
+      );
+    }
     if (got) {
       setComments(got.comments);
       setEvents(got.events);

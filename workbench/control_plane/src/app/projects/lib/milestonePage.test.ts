@@ -16,6 +16,7 @@ import {
   GONE_TEXT,
   STALE_TEXT,
   STALE_TICK,
+  MAX_CHECKS,
   canMarkDone,
   checksText,
   contractBody,
@@ -279,3 +280,27 @@ describe("the words", () => {
     expect(code).not.toMatch(/"(At risk|Late|On track|Ready to check|Met)"/);
   });
 });
+
+describe("what the page holds back and asks", () => {
+  const body = readFileSync(join(__dirname, "..", "components", "MilestoneBody.tsx"), "utf-8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\r\n/g, "\n");
+
+  it("never names the parts that the form does not show", () => {
+    expect(body).not.toMatch(/risk_tier|riskTier|appetite|workstream|spec_link|specLink|Risk tier|Spec link/i);
+  });
+
+  it("takes 7 checks at the most", () => {
+    expect(MAX_CHECKS).toBe(7);
+    expect(body).toContain("checks.length >= MAX_CHECKS");
+  });
+
+  it("offers Add a date only while there is no date", () => {
+    expect(body).toMatch(/day \|\| adding \? \([\s\S]*?Add a date/);
+  });
+
+  it("asks before each removal of a check", () => {
+    expect(body).toContain("onClick={() => setAsking(check)}");
+  });
+});
+
