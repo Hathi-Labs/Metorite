@@ -1248,6 +1248,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // WN-5: a mail in my own mailbox that I must know about now, or today.
+  email_notify: "Important mail",
   // PW-1: the one offer "Draft follow-ups for me".
   followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",

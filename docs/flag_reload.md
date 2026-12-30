@@ -685,6 +685,17 @@ run, the chat list, the files of a chat, a mail attachment from a chat and
 `query_history` ask it on each call, so a reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`CHAT_RESULT_SHRINK_ORGS` shrinks a large tool answer in the stored chat after
+its turn ends (task 7228). The chat keeps the start of the answer and a handle, and
+`read_tool_result` reads the rest for 4 hours. A restart of the gateway ends
+the handles, and the model then calls the tool again. It acts only with
+`MAF_NATIVE_SESSIONS` on. One `native_session.results_shrunk` line holds the count.
+
+`*` lists every org, and the default is empty. Empty saves each answer whole.
+Its one reader is `acb_skills.tool_result_spill.shrink_org_allowed`, on the
+run's org. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_RESUME_ORGS` turns on the stored call of a card
 (`chat_run_continuity.md` §4.12.4 item 1, RESUME-1a). For each listed org, the
 row of a plain confirmation card of a listed write keeps the call that the
@@ -2132,6 +2143,18 @@ round 1). It hides `upload_task_image` for an org off the flag, and
 read. The edge reads its flags at
 start. So set the same value in the env file of both units, reload
 `acb-gateway`, and restart `acb-agent-edge`. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
+`MCP_LINK_LAZY_ORGS` attaches a `link` server from memory (task 7228). A `link`
+server is a program on a customer's machine. The first attach is live, and the
+process keeps its answers for 12 hours. A later turn sends nothing to the
+program until the model calls one of its tools. That call connects first and
+reads the live list, before the permission gate. A tool with another schema or
+other hints does not run, and the program then attaches live for 1 hour. One `mcp.link_wake` line names the server, the result and the ms.
+
+`*` lists every org, and the default is empty. Empty keeps the live attach of
+each turn. Its one reader is `orchestrator._maf_mcp.link_lazy_org_allowed`, on
+the run's org. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `MCP_LIST_CACHE_ORGS` keeps the `tools/list` answer of each MCP server of a

@@ -476,6 +476,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 7228: the orgs whose chat defers the connect of a program on a
+    # customer's machine, and the orgs whose stored chat keeps a large tool
+    # answer as a handle. Each changes what a turn sends, so only the operator
+    # writes it.
+    "MCP_LINK_LAZY_ORGS",
+    "CHAT_RESULT_SHRINK_ORGS",
     # Task 6214: the orgs whose vector read of a large mailbox reads the bits
     # table and not the HNSW index. It moves a tenant read, so only the
     # operator writes it.
@@ -977,8 +983,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs. A tenant must never save it.
-    "METORITE_DEADLINE",
+    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

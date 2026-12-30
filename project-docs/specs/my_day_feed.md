@@ -92,6 +92,11 @@ no migration). The gated source `studio_late` gives the kind `record_late`: a
 Studio record that is late and names me. It is dark, because
 `MY_DAY_PROVIDERS` does not list it. So the answer keeps its bytes.
 
+**The kind `email_notify` is BUILT on a branch, NOT MERGED, 2026-12-29** (WN-5
+PR 2, task 7156, no migration). The gated source `email_notify` gives a card for
+a mail that I must know about. It is dark behind `MY_DAY_PROVIDERS` and behind
+the mode `on` of `email.notify`. `email_app_master_plan.md` §28.9 owns it.
+
 The rest of this file is not built. The open AGENT-SAFE tickets are MD-4,
 MD-6b, MD-6c (the build only), MD-7, MD-8, MD-9 and MD-12.
 Each ships dark.
@@ -404,6 +409,7 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `absent_on_due` | Needs you |
 | `promise_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `no_answer` | Needs you |
+| `email_notify` | Now when the stored answer is `now`, else Needs you (WN-5) |
 | `crm_followup_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `deal_quiet` | For your information |
 | `deal_close_passed` | Needs you |
@@ -565,6 +571,7 @@ catalogue in the PR that promotes Notes (H-21). Its link is
 | `reply_drafted` | `needs_reply` and a draft in `email_ai_drafts` (card B) | Template, plus the promise when the email app holds one for the thread | The full draft and its attachments. For a thread of 6 messages or more, the gist above it | "Review and send" (B), "Edit draft" | The draft is the email app's. The gist is a text composition (MD-6c) | MD-4 |
 | `promise_due` | A promise I made in sent mail falls due (card B's "You said you would send it by Friday") | Template from the promise | — | Done (A), Open thread | **None in My Day.** The email app's own detector found the promise and filed it as a task (`capture_email.py:1007`, `:1176`). The provider reads the open ones through `digest.promise_tasks`, which reads only a commitment task (§5.9 rule 10.1) | MD-3d, built |
 | `no_answer` | A mail I sent has waited longer than the mailbox's follow-up wait, 3 business days by default, and less than 30 days | Template | — | "Follow up" (opens the thread), Snooze | None. It reads the email app's AWAITING threads through `digest.awaiting_threads` | MD-3d, built |
+| `email_notify` | A mail in my OWN mailbox got the answer `now` or `brief` from the notice question, and it still waits (`email_app_master_plan.md` §28.9) | Template from the fixed reason: "Money is at risk. It came today at 09:12." The title quotes the mail: `Mail from Dana Fox: "The payment failed"` | — | Open thread | None in My Day. The email app asked `decide` when the mail came | WN-5 PR 2. Source `email_notify`. Built dark on a branch, 2026-12-29 |
 
 **The gist of a long thread is not a card.** It is part of the body of the
 thread's one card (§4.5).
@@ -750,6 +757,7 @@ coordinator accepted them on 2026-10-15.
 |---|---|---|---|
 | MD-3c | `tasks_followups` | `tasks` | Yes. The needs provider owns the id `tasks` |
 | MD-3d | `email_followups` | `email` | Yes. The needs provider owns the id `email` |
+| WN-5 PR 2 | `email_notify` | `email` | Yes, for the same reason |
 | MD-3e | `crm` | none, the id is the app | No |
 | MD-3f | `people` for `colleague_out`, `chat` for `agent_asks` | none | No |
 
@@ -785,6 +793,7 @@ needs kind still starts above it.
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
+| `email_notify` | 42 (WN-5, below `needs_reply`, so that kind leads the card of the same thread). The answer `now` adds 8 to the weight |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -819,6 +828,7 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `absent_on_due` | Needs you |
 | `promise_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `no_answer` | Needs you |
+| `email_notify` | Now when the stored answer is `now`, else Needs you (WN-5) |
 | `crm_followup_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `deal_quiet` | For your information |
 | `deal_close_passed` | Needs you |
@@ -848,6 +858,7 @@ note is a change of the task. The fence covers every kind of `BASE`
 |---|---|
 | The task kinds and `promise_due` | `due_at` only, the due time of the task |
 | `no_answer` | `waiting_since`, the time of the last message, and `message_id` |
+| `email_notify` | `waiting_since`, the time of the mail, and `message_id`. They are the values of `needs_reply` for the same mail, so one dismiss holds for both (WN-5) |
 | `crm_followup_due` | `due_at`, the earliest open due time on the record |
 | `deal_quiet` | `waiting_since`, set to `status_changed_at` |
 | `deal_close_passed` | `due_at`, the close date at 00:00 in the zone of the member |
@@ -886,6 +897,7 @@ Two names are not allowed:
 | `absent_on_due` | Due while you are away |
 | `promise_due` | You promised |
 | `no_answer` | No answer yet |
+| `email_notify` | Important mail |
 | `crm_followup_due` | Follow-up due |
 | `deal_quiet` | Quiet deal |
 | `deals_waiting` | Deals waiting |
@@ -920,6 +932,7 @@ counting fake:
 |---|---|
 | `tasks_followups` | 4 |
 | `email_followups` | 1, plus 2 for each mailbox |
+| `email_notify` | 1, with one statement for all the mailboxes |
 | `crm` | 2 |
 | `people` | 3 |
 | `chat` | 1, plus 1 for each thread, and 15 threads at most |
@@ -1046,6 +1059,7 @@ slice gives these facts and no others:
 | `absent_on_due` | `absence_day`, the local date |
 | `promise_due` | `due_at` |
 | `no_answer` | `waiting_since`, `who` |
+| `email_notify` | `notify_reason` and the time of the mail. `notify` sets the group and the weight |
 | `crm_followup_due` | `due_at`, `subject`, and `all_day` for a task |
 | `deal_quiet` | `stage`, `stage_days`, `stage_limit` |
 | `deal_close_passed` | `due_at` |

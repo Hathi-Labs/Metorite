@@ -98,6 +98,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -735,6 +736,110 @@ async def _email_followups(user: UserContext) -> Found:
 # `email` app's, and no Handled read: a closed thread is the needs source's.
 register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP_KINDS,
                   needs=False, gated=True, app="email"))
+
+
+# ── The mails that I must know about (WN-5 PR 2, email_app_master_plan.md §28.9) ─
+#
+# The source `email_notify` gives the kind `email_notify`: a mail in my OWN
+# mailbox that the notice question answered with `now` or `brief`. The read is
+# the email app's own (`automation/notify_card.open_notices`), one statement in
+# one tenant session. The signal keys on the thread, exactly as a needs-reply
+# row does, with the same `message_id` and `waiting_since`. So the two fold
+# into ONE card, `needs_reply` leads it, and a dismiss of one holds for both.
+#
+# Two gates, and both are dark. `MY_DAY_PROVIDERS` must list `email_notify`,
+# and the `decide` feature `email.notify` must be `on` for the org. In `off`
+# and in `shadow` the source is `absent`, before any session or statement.
+# The class of the kind is in `reach/classes.py`, so Reach alone decides the
+# time and the channel. This file sends nothing.
+
+#: The kinds of the source.
+MAIL_NOTICE_KINDS = frozenset({"email_notify"})
+#: What each reason says to the member, by the key of ``notify_flag.REASONS``.
+#: Fixed words: no text of the mail and no text of a model goes in. Short,
+#: because a folded reason comes last in a row of one line.
+NOTICE_REASON_WORDS: dict[str, str] = {
+    "someone_waits": "Someone waits.",
+    "deadline": "A deadline is near.",
+    "money": "Money is at risk.",
+    "unhappy_customer": "A customer is unhappy.",
+    "approval": "It needs your approval.",
+    "meeting_changed": "A meeting changed.",
+    "account_security": "An account is at risk.",
+}
+
+
+#: The most characters of the sender in the title of a notice.
+NOTICE_WHO_CHARS = 40
+#: Each double quote of a sender or a subject becomes a single one, so the text
+#: of a stranger cannot end its own quotation.
+_ONE_QUOTE = str.maketrans(dict.fromkeys("\"\u201c\u201d\u201e\u201f\uff02", "'"))
+
+
+def _quotable(value: Any) -> str:
+    """A text of the mail on one line, with no double quote in it. A control
+    character and an invisible format character go too, because one of them can
+    draw the rest of the line in reverse. The two joiners stay: emoji and many
+    Indian scripts need them."""
+    line = " ".join(str(value or "").split())
+    return "".join(
+        c for c in line
+        if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf")
+    ).translate(_ONE_QUOTE)
+
+
+def _notice_title(who: Any, subject: str) -> str:
+    """``Mail from {who}: "{subject}"``, or ``Mail: "{subject}"``.
+
+    The subject is the text of a stranger. ``reach/plan.line`` gives the title
+    as the line of the brief, and a tap on that line in the chat sends it as the
+    member's own message. So the title says that it quotes a mail."""
+    sender = _quotable(who)
+    if len(sender) > NOTICE_WHO_CHARS:
+        sender = sender[:NOTICE_WHO_CHARS - 1].rstrip() + "\u2026"
+    quoted = _quotable(subject).strip() or "(no subject)"
+    return f'Mail from {sender}: "{quoted}"' if sender else f'Mail: "{quoted}"'
+
+
+def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:
+    """``email_notify``, from one row of ``notify_card.open_notices``."""
+    account_id, message_id = str(row["account_id"]), str(row["message_id"])
+    thread_id = str(row["thread_id"])
+    subject = str(row.get("subject") or "").strip() or "(no subject)"
+    href = needs._email_href(message_id, account_id)
+    came = _iso(row["received_at"])
+    ends = min(t for t in (_instant(row["received_at"]), _instant(row.get("asked_at"))) if t)
+    return Signal(
+        signal_id=f"email:{account_id}:{thread_id}", app="email", kind="email_notify",
+        entity={"type": "thread", "id": thread_id, "label": subject},
+        title=_notice_title(row.get("who"), subject),
+        facts={"who": str(row.get("who") or "").strip() or None, "waiting_since": came,
+               "account": account_id, "message_id": message_id,
+               "notify": row["answer"], "notify_reason": row["reason"]},
+        href=href, acts=(link("open-thread", "Open thread", href),), at=came,
+        expires_at=_iso(ends + max_age),
+    )
+
+
+async def _email_notify(user: UserContext) -> Found:
+    from gateway import decide_features
+    from gateway.routes.email.automation.notify_flag import FEATURE
+
+    if decide_features.mode_for(FEATURE) != "on":
+        raise needs.SourceAbsent("email.notify is not on for the org")
+    from gateway.routes.email.automation import notify_card
+
+    # The feed's one clock, and one row more than the cap, so the cap is known.
+    cap = per_app()
+    rows = await notify_card.open_notices(user, cap + 1, now=needs._now())
+    signals = [_notice_signal(row, notify_card.MAX_AGE) for row in rows[:cap]]
+    return Found([], 0, capped=len(rows) > cap, signals=lambda: signals)
+
+
+register(Provider("email_notify", ("email",), _email_notify, MAIL_NOTICE_KINDS,
+                  needs=False, gated=True, app="email"))
+
+
 # ── The CRM kinds (§5.9 item 13, MD-3e, feed only, gated) ───────────────────
 #
 # The source `crm`: `crm_followup_due`, `deal_quiet` and `deal_close_passed`.
@@ -1649,6 +1754,19 @@ def _reply_line(facts: dict[str, Any], at: Any, tz: ZoneInfo,
     return "asked", asked
 
 
+def _notice_reason(facts: dict[str, Any]) -> str:
+    """The fixed sentence of the stored reason. A key that is not in the list
+    gives a plain sentence, never the key itself."""
+    return NOTICE_REASON_WORDS.get(str(facts.get("notify_reason") or ""),
+                                   "This mail may need you soon.")
+
+
+def _notice_line(facts: dict[str, Any], at: Any, tz: ZoneInfo, today: date) -> str:
+    """The why line of ``email_notify`` (WN-5): the reason, then the time. It
+    holds no text of the mail. The title names the sender."""
+    return f"{_notice_reason(facts)} It came {_when(at, tz, today)} at {_clock(at, tz)}."
+
+
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         today: date) -> tuple[str, str]:
     """``(why_key, why)``: the template of a kind, filled from ``facts``."""
@@ -1675,6 +1793,8 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         return _reply_line(facts, at, tz, today)
+    if kind == "email_notify":
+        return "email_notify", _notice_line(facts, at, tz, today)
     if kind == "block_soon":
         return "starts_in", (f"Starts in {_duration(facts.get('minutes'))}, "
                              f"at {_clock(facts.get('block_start'), tz)}.")
@@ -2102,7 +2222,16 @@ def _folded_clause(kind: str, facts: dict[str, Any], tz: ZoneInfo, today: date) 
         return _colleague_line(facts)
     if kind == "decision":
         return _decision_line(facts, tz, today, folded=True)
+    if kind == "email_notify":
+        return _notice_reason(facts)
     return ""
+
+
+def _repeats_approval(why_key: str, folded: Signal) -> bool:
+    """True when a card that leads with "Asks for your approval." (APR-3) folds
+    a notice with the same reason (WN-5). One card says it one time."""
+    return (why_key == "approval_asked" and folded.kind == "email_notify"
+            and folded.facts.get("notify_reason") == "approval")
 
 
 # ── The fold (§4.5) and the card (§14.1a) ───────────────────────────────────
@@ -2224,7 +2353,8 @@ def build_cards(signals: list[Signal], now: datetime, tz: ZoneInfo,
         clauses = [line]
         clauses += [c for c in (_folded_clause(s.kind, s.facts, tz, today) for s in rest
                                 if not (main.kind == "decision"
-                                        and s.facts.get("notification") == "decision")) if c]
+                                        and s.facts.get("notification") == "decision")
+                                and not _repeats_approval(why_key, s)) if c]
         if main.kind != "block_overlap" and facts.get("overlaps"):
             clauses.append(f"Its block overlaps {_names(facts['overlaps'])}.")
         card: dict[str, Any] = {"signal_id": key, "app": main.app}
