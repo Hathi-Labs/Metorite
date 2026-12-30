@@ -223,14 +223,17 @@ async def test_only_a_later_sent_message_of_my_side_closes_it(
     assert await box.open() == ([mid] if stays else [])
 
 
-async def test_a_discarded_draft_closes_nothing(world) -> None:
+@pytest.mark.parametrize("kind", ["reply", None])
+async def test_a_discarded_draft_closes_nothing(world, kind) -> None:
     """A discard on Outlook and IMAP moves the draft to the trash, with my
-    address and a later time. Nobody got it, so the mail still waits."""
+    address and a later time. Nobody got it, so the mail still waits. The sync
+    of Outlook can store it again with no ``draft_kind``."""
     box = _Box(world, world.org_b)
     mid = box.mail()
     gone = box.mail(answer=None, thread=box.thread_of(mid), ago=timedelta(minutes=5),
                     folder="trash", sender=box.address())
-    box.sql("UPDATE email_messages SET draft_kind = 'reply' WHERE id = CAST(:m AS uuid)", m=gone)
+    box.sql("UPDATE email_messages SET draft_kind = CAST(:k AS text) "
+            "WHERE id = CAST(:m AS uuid)", m=gone, k=kind)
     assert await box.open() == [mid]
 
 

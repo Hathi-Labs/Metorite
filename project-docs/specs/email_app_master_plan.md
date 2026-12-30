@@ -28453,7 +28453,7 @@ A separate mailbox stays out too (D-EM-30).
 | The mail left the inbox | `folder` |
 | The mail is snoozed | `snoozed_until` is in the future. The card returns after the snooze, when the mail is still new enough |
 | The thread is done | `email_thread_status.status` is `DONE` |
-| The owner's side sent a later message | A later message of the thread in Sent, or from an own address. A draft does not count, also after a discard (`replyzero._draft_sql`). A draft that the member wrote and discarded in the mail app does count, because it has no `draft_kind` |
+| The owner's side sent a later message | A later message of the thread in Sent, or from an own address. A draft does not count, and neither does a mail in the trash, because a discard moves a draft there. So a sent mail that the owner moves to the trash does not close the card. A bounced answer does close it |
 | The mail is 24 hours old | `notify_card.MAX_AGE`, from the mail time and from the ask time |
 | The sender is cold | `email_cold_senders` holds the sender as `AI_LABELED_COLD` |
 
