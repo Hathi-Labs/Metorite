@@ -1053,7 +1053,7 @@ export function TimelineView({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className={`isolate overflow-auto rounded-lg border border-border ${
+        className={`page-card isolate overflow-auto rounded-lg border border-border glass:border-(color:--surface-edge) ${
           busy ? "select-none" : ""
         }`}
         style={{ maxHeight: "68vh" }}

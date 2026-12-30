@@ -34,8 +34,10 @@ What this module does with the bot's group:
 * **A photo or a document** of a linked phone is recorded like a text, for an
   org on ``WHATSAPP_BOT_FILES_ORGS`` (FILES-5a, :func:`_record_file`). Its bytes
   come after the 200 (``files.py``).
-* **Any other photo, file or voice note** gets :data:`REPLY_UNREAD`, once a
-  minute at most. Nothing downloads it.
+* **A voice note** of such an org is recorded too (FILES-5b, ``voice.py``).
+* **Any other photo, file or sound** gets :data:`REPLY_UNREAD`, or
+  :data:`REPLY_NO_PLAYER` in such an org, once a minute at most. Nothing
+  downloads it.
 * **A template button, a Flow reply or a reaction** gets no action (WAC-4,
   WAC-11).
 
@@ -67,7 +69,7 @@ from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 from gateway.reach import consent
 from gateway.reach import requests as reach_requests
-from gateway.routes.whatsapp_channel import bot_run, files, flags
+from gateway.routes.whatsapp_channel import bot_run, files, flags, voice
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
 from sqlalchemy import text
 
@@ -108,10 +110,15 @@ REPLY_OTHER_PERSON = (
 )
 #: FILES-5 (task 6748): a linked member sent a photo, a file or a recording that
 #: nothing reads, and silence looks like a fault. It holds no org data. An org on
-#: ``WHATSAPP_BOT_FILES_ORGS`` gets it for a video and a recording only.
+#: ``WHATSAPP_BOT_FILES_ORGS`` gets :data:`REPLY_NO_PLAYER` in its place.
 REPLY_UNREAD = (
     branded("I cannot read photos, files or voice notes on WhatsApp yet. Type "
     "your question here, or add the photo or file to a chat in Metorite.")
+)
+#: FILES-5b: the same, for an org whose photos, files and voice notes Mira reads.
+REPLY_NO_PLAYER = (
+    "I cannot open a video or an audio file yet. Send a voice note, a photo or a "
+    "document, or type your question."
 )
 #: WN-1: the member said yes. Meta asks that the text names the business and
 #: says that the person agrees to its messages.
@@ -153,7 +160,8 @@ _NO_ACTION_TYPES = frozenset({
 })
 
 #: Meta message types that hold a file. Nothing reads one with the flag of
-#: FILES-5a off, and nothing reads a video or a recording at all.
+#: FILES-5a off. With it on, a voice note is an ``audio`` too, and nothing reads a
+#: video or an audio file.
 _UNREAD_TYPES = frozenset({"image", "video", "audio", "document"})
 
 #: The longest tap text kept. A real title is at most 24 + 72 characters.
@@ -706,12 +714,16 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
         if link is None or not flags.org_allowed(str(link["organization_id"])):
             _log.info("whatsapp_channel.bot.unread_closed", phone_hint=wa_id[-4:])
             return None
-        if mtype in files.NO_CAPTION and msg.media is not None and flags.files_enabled(
-                str(link["organization_id"])):
-            return await _record_file(links, wa_id, msg)
+        files_on = flags.files_enabled(str(link["organization_id"]))
+        if files_on and msg.media is not None:
+            if mtype in files.NO_CAPTION:
+                return await _record_file(links, wa_id, msg)
+            if msg.kind == voice.KIND:
+                return await _record_voice(links, wa_id, msg)
         _log.info("whatsapp_channel.bot.unread_type", phone_hint=wa_id[-4:],
                   type=mtype)
-        return Reply(wa_id, REPLY_UNREAD, "unread")
+        reads = files_on and mtype not in files.NO_CAPTION
+        return Reply(wa_id, REPLY_NO_PLAYER if reads else REPLY_UNREAD, "unread")
     body = tap if tap is not None else str(msg.body_text or "").strip()
     wamid = str(msg.wa_message_id or "").strip()
     if (mtype != "text" and tap is None) or not body or not wamid:
@@ -757,6 +769,21 @@ async def _record_file(links: list[Any], wa_id: str,
         forwarded=forwarded,
         media=files.media_of(msg, caption=bool(caption), stranger=forwarded and (
             link is None or flags.forward_guard_on(str(link["organization_id"])))))
+
+
+async def _record_voice(links: list[Any], wa_id: str,
+                        msg: Any) -> bot_run.RunRequest | None:
+    """Record a voice note of a linked phone (FILES-5b, §20.3). Its turn holds
+    ``voice.TURN_TEXT`` until the words come."""
+    wamid = str(msg.wa_message_id or "").strip()
+    if not wamid:
+        _log.info("whatsapp_channel.bot.linked_no_action", phone_hint=wa_id[-4:],
+                  type=voice.KIND)
+        return None
+    return await bot_run.record_inbound(
+        links, wa_id, wamid, voice.TURN_TEXT,
+        context_wamid=str(msg.quoted_wa_message_id or "").strip() or None,
+        forwarded=is_forwarded(msg.raw), media=voice.media_of(msg))
 
 
 async def handle_bot_group(
