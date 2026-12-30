@@ -285,6 +285,6 @@ def test_the_runbook_puts_the_privacy_line_and_the_live_route_before_the_key() -
     # `read` stands alone in its block: a paste of two lines without bracketed
     # paste (bash 3.2 of macOS) gives the next line to `read`, and the key to the prompt.
     blocks = [[ln.strip() for ln in b.strip().splitlines()] for b in re.findall(r"```bash\n(.*?)```", part, re.S)]
-    assert [b for b in blocks if any("read -rs" in ln for ln in b)] == [["IFS= read -rsp 'Paste the key: ' ORS_KEY; echo"]]
+    assert [b for b in blocks if any("read -rs" in ln for ln in b)] == [["read -rsp 'Paste the key: ' ORS_KEY; echo"]]
     assert "unset ORS_KEY" in part and "--data-file=-" in part
     assert "# For a person: the Google admin" in part

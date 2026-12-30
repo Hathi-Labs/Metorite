@@ -13,6 +13,7 @@ Ishaan turned it on for every Aroh org on 2026-12-29 (D270).
 | `maps-ors-api-key` | operator, optional | The key of openrouteservice. The full name starts with `aroh-prod-` |
 
 The render reads the secret in each release. No setting has a part in it.
+For a missing secret, `infra.sh secrets` names another page. For this secret, use this page.
 
 | The secret | What the render writes | The line in the release output |
 |---|---|---|
@@ -40,7 +41,7 @@ Ishaan does the steps in order, on their own computer. Never paste the key into 
 3. In a checkout of `main`, start `bash`. Run this block alone, and paste the key. The screen shows nothing.
 
    ```bash
-   IFS= read -rsp 'Paste the key: ' ORS_KEY; echo
+   read -rsp 'Paste the key: ' ORS_KEY; echo
    ```
 
    Then test one live route. It must end with exit code 0. If it fails, stop here.
@@ -53,7 +54,8 @@ Ishaan does the steps in order, on their own computer. Never paste the key into 
 
    ```bash
    gcloud secrets create aroh-prod-maps-ors-api-key \
-     --project=aroh-prod --replication-policy=user-managed --locations=asia-south1
+     --project=aroh-prod --replication-policy=user-managed --locations=asia-south1 \
+     --labels=app=aroh,env=prod
    printf '%s' "$ORS_KEY" | gcloud secrets versions add aroh-prod-maps-ors-api-key \
      --project=aroh-prod --data-file=-
    unset ORS_KEY
@@ -84,8 +86,15 @@ Then release a new commit again.
 - **Turn the routes off:** disable each version of the secret in Secret Manager,
   and release a new commit. The release output must hold the line
   `!! the map routes are off`.
-- **Stop all calls at once:** delete the key at openrouteservice. Members still
-  see the button until the next release, and each route fails.
+- **Block the key at once:** delete it at openrouteservice. The service then
+  refuses each call, and a new route fails. A route in the cache still shows.
+
+⚠️ **A deleted key does not stop the points.** The gateway still holds the key,
+so it still sends the points of some calls. Only a release that turns the routes off stops them.
+
+⚠️ After a change of the key, or after you turn the routes off, do not run
+`infra.sh rollback`. It does no render, so it brings back the old key and
+`MAPS_ROUTE_ORGS=*`. Release a new commit instead.
 
 All orgs share the quota of the one key (task 7247).
 
