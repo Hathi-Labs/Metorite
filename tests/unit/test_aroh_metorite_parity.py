@@ -813,13 +813,13 @@ def test_a_later_switch_is_never_in_one_of_the_two_env_files_alone(flag: str):
     assert flag not in _overlay("decide.env"), "the edge does not get decide.env"
 
 
-def test_infra_always_writes_the_key_and_production_leaves_it_empty_or_decided():
+def test_infra_always_writes_the_key_and_production_has_it_on_or_off():
     infra = _read(GCP / "infra.sh")
     assert 'm="$m,aroh-agent-access=${AROH_AGENT_ACCESS:-none}"' in infra
     assert 'case "$AROH_AGENT_ACCESS" in ""|on|off) ;; *) fail "AROH_AGENT_ACCESS must be on or off" ;; esac' in infra
-    # Empty until Ishaan says yes to the release. A flip changes this one line.
+    # Never empty again: an empty line hides the page where a member revokes.
     said = re.findall(r"^AROH_AGENT_ACCESS=(\S*)", _read(GCP / "gcp.prod.conf"), re.M)
-    assert said in ([""], ["on"], ["off"])
+    assert said in (["on"], ["off"])
     # The test stack has no parity overlay, so no line opens an org there.
     assert not re.search(r"^AROH_AGENT_ACCESS=", _read(GCP / "gcp.conf"), re.M)
 
