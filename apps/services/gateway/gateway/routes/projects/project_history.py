@@ -36,7 +36,7 @@ import binascii
 import json
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -140,7 +140,10 @@ def _read_cursor(value: str) -> tuple[datetime, int]:
         when = datetime.fromisoformat(at)
         if when.tzinfo is None or type(seq) is not int or not 0 <= seq < 2**63:
             raise ValueError
-    except (binascii.Error, ValueError, TypeError):
+        # In UTC: an offset at the edge of year 1 or 9999 names no moment, and
+        # the database refuses it. ``astimezone`` raises OverflowError first.
+        when = when.astimezone(UTC)
+    except (binascii.Error, ValueError, TypeError, OverflowError):
         raise HTTPException(status_code=422, detail=BAD_CURSOR) from None
     return when, seq
 
