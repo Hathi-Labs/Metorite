@@ -167,7 +167,7 @@ test('rule 6: the one call goes to a fixed address, with no redirect and with a 
   // §21.5 U14: a token goes only to a route that is no update, and the one reader of an update has none and its own limits.
   assert.equal(text.match(/Authorization/g)?.length, 1);
   assert.match(text, /if \(!Object\.hasOwn\(UPDATE_LIMITS, route\)\) headers = \{ \.\.\.headers, Authorization: `Bearer \$\{token\}` \};/);
-  assert.match(text, /export async function readUpdate\(route, end\) \{\r?\n  const \{ ms, bytes \} = UPDATE_LIMITS\[route\];/);
+  assert.match(text, /export async function readUpdate\(route, end, most = Infinity\) \{\r?\n  const \{ ms, bytes \} = UPDATE_LIMITS\[route\];/);
   assert.equal(text.match(/send\(route, null, \{\}, undefined, c\.signal\)/g)?.length, 1);
   assert.match(text, /setTimeout\(stop, ms\)/);
   // Each other route is one of three fixed words (FORGE-7, FORGE-W12): never an address from input.

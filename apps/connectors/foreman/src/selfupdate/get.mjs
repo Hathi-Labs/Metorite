@@ -6,13 +6,14 @@
  * check.mjs, the state is in state.mjs, and the one network call is in metorite.mjs. Nothing here has a default for the
  * base folder. The watcher of the installed service alone calls `getUpdate`, beside its sync.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { COMMAND_FILE } from '../connection.mjs';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { readUpdate } from '../metorite.mjs';
 import { isServiceWatcher } from '../service.mjs';
-import { installedBase, settings, testOn, writeFileAtomic } from '../store.mjs';
+import { fromNpm, installedBase, renameOver, settings, testOn, writeFileAtomic } from '../store.mjs';
 import { UpdateRefused, checkFiles, checkUpdate, compareVersions, readKeys } from './check.mjs';
 import { UPDATE_KEYS } from './keys.mjs';
 import { GAP_MS, due, places, readState, saveState, waitMs } from './state.mjs';
@@ -84,27 +85,64 @@ export function engineFiles(offer, bytes) {
   }));
 }
 
-/** True when `app.new` holds this same offer already. @param {ReturnType<typeof places>} at @param {State} state @param {Buffer} manifest @param {boolean} hasApp */
-function kept(at, state, manifest, hasApp) {
-  try { return state.phase === 'ready' && fs.readFileSync(at.manifest).equals(manifest) && there(path.join(at.next, 'package.json')) && there(path.join(at.next, APP_FILE)) === hasApp; } catch { return false; }
+/**
+ * The most bytes of an engine answer. In JSON, one byte of a text is six at most (a control character is `\u0001`), so a
+ * good answer always fits. A path has 200 characters at most, and the rest is for the marks around it.
+ * @param {Offer} mine
+ */
+const engineLimit = (mine) => mine.files.filter((f) => f.platform === 'any').reduce((n, f) => n + 6 * f.size + 256, 1024);
+
+const bytesOf = (/** @type {string} */ file) => { try { return fs.readFileSync(file); } catch { return null; } };
+
+/**
+ * True when a folder holds each file of the offer with its size and sha256, the local files as `app` has them now, and
+ * no other file. @param {string} dir @param {string} app @param {Offer} mine
+ */
+function whole(dir, app, mine) {
+  const left = new Map(mine.files.map((f) => [f.path, f]));
+  for (const entry of fs.readdirSync(dir, { recursive: true })) {
+    const name = String(entry).split(path.sep).join('/');
+    const s = fs.lstatSync(path.join(dir, String(entry)));
+    if (s.isDirectory() || LOCAL.includes(name)) continue;
+    const f = left.get(name);
+    if (!f || !s.isFile() || s.size !== f.size || crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex') !== f.sha256) return false;
+    left.delete(name);
+  }
+  return left.size === 0 && LOCAL.every((n) => { const [a, b] = [bytesOf(path.join(app, n)), bytesOf(path.join(dir, n))]; return a && b ? a.equals(b) : a === b; });
 }
 
-/** Write the checked program to `app.new`, with the local files of `app`. A failure leaves no `app.new`. @param {ReturnType<typeof places>} at @param {Map<string, Buffer>} got */
-function place(at, got) {
+/** True when `app.new` holds this same offer already. @param {ReturnType<typeof places>} at @param {State} state @param {Buffer} manifest @param {Offer} mine */
+function kept(at, state, manifest, mine) {
+  try { return state.phase === 'ready' && fs.readFileSync(at.manifest).equals(manifest) && whole(at.next, at.app, mine); } catch { return false; }
+}
+
+const PRIVATE = /^next-[0-9a-f]{12}$/;
+/**
+ * Write the checked program to a private folder of its own, with the local files of `app`, and check it again there. It
+ * first removes what a dead run left. @param {ReturnType<typeof places>} at @param {Map<string, Buffer>} got @param {Offer} mine
+ */
+function build(at, got, mine) {
+  for (const n of fs.readdirSync(at.dir)) if (PRIVATE.test(n)) drop(path.join(at.dir, n));
+  const dir = path.join(at.dir, `next-${crypto.randomBytes(6).toString('hex')}`);
   try {
-    drop(at.next);
     for (const [name, bytes] of got) {
-      const file = path.join(at.next, ...name.split('/'));
+      const file = path.join(dir, ...name.split('/'));
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
     }
-    for (const name of LOCAL) if (there(path.join(at.app, name))) fs.copyFileSync(path.join(at.app, name), path.join(at.next, name), fs.constants.COPYFILE_EXCL);
-  } catch (e) { drop(at.next); throw e; }
+    for (const name of LOCAL) if (there(path.join(at.app, name))) fs.copyFileSync(path.join(at.app, name), path.join(dir, name), fs.constants.COPYFILE_EXCL);
+    if (!whole(dir, at.app, mine)) throw new UpdateRefused('bad_files');
+    return dir;
+  } catch (e) { drop(dir); throw e; }
 }
 
+/** Updates went off in the middle of a look: the end of the watcher, `autoUpdate`, a trial, or a state that does not read. */
+const STOPPED = new Error('stopped');
+
 /**
- * One look, and the download when a new program is there. It saves the look before the first request, so a crash or a new
- * start does not reset a wait. It throws only for a missing base folder.
+ * One look, and the download when a new program is there. The look and its wait are on disk before the first request, so a
+ * crash or a new start resets nothing. Each failed look has the same wait (U18), and each good one clears it.
+ * It throws only for a missing base folder.
  * @param {Look} o
  * @returns {Promise<{result:'off'|'wait'|'nothing'|'ready'|'failed',why?:string,version?:string}>}
  */
@@ -114,68 +152,81 @@ export async function getUpdate(o) {
   const may = updatesOn(o);
   if (!may) return { result: 'off' };
   if (!due(may.state, hint, now())) return { result: 'wait' };
-  let state = may.state;
-  const save = (/** @type {Partial<State>} */ change) => { state = saveState(base, state, change); };
-  // The next try is on disk before the work that can fail.
-  const again = () => ({ failures: may.state.failures + 1, nextTry: now() + waitMs(may.state.failures + 1) });
+  const failures = may.state.failures + 1;
+  /** The state as it is on disk now. A request takes minutes, so nobody may use an older copy after one. */
+  const fresh = () => { const s = end?.aborted ? null : updatesOn(o)?.state; if (!s) throw STOPPED; return s; };
+  const save = (/** @type {Partial<State>} */ change) => saveState(base, fresh(), change);
   const nothing = (/** @type {string} */ why, /** @type {string} */ version) => { save({ failures: 0, nextTry: null }); return { result: /** @type {const} */ ('nothing'), why, version }; };
+  /** @type {string|null} */ let dir = null;
   try {
-    save({ lastLook: now(), lastHint: hint ?? state.lastHint, ...(state.nextTry === null ? {} : again()) });
+    save({ lastLook: now(), lastHint: hint ?? may.state.lastHint, failures, nextTry: now() + waitMs(failures) });
     const manifest = await readUpdate('updatefile', end);
     const signature = await readUpdate('updatesig', end);
-    const offer = checkUpdate(manifest, signature, { keys: may.keys, current, floor: state.floor, refused: state.refused, platform, node });
+    const check = (/** @type {State} */ s) => checkUpdate(manifest, signature, { keys: may.keys, current, floor: s.floor, refused: s.refused, platform, node });
+    const state = fresh();
+    const offer = check(state);
     save({ floor: top(state.floor, offer.version, compareVersions), date: top(state.date, offer.date, (a, b) => Date.parse(a) - Date.parse(b)) });
     if (offer.why !== null) return nothing(offer.why, offer.version);
     const hasApp = there(path.join(at.app, APP_FILE));
     const mine = offerFor(offer, platform, hasApp);
     if (!mine) return nothing('other_app', offer.version);
-    if (kept(at, state, manifest, hasApp)) return nothing('ready', offer.version);
-    save(again());
-    const got = engineFiles(mine, await readUpdate('updateengine', end));
-    if (hasApp) got.set(APP_FILE, await readUpdate('updateapp', end));
+    if (kept(at, state, manifest, mine)) return nothing('ready', offer.version);
+    const got = engineFiles(mine, await readUpdate('updateengine', end, engineLimit(mine)));
+    if (hasApp) got.set(APP_FILE, await readUpdate('updateapp', end, mine.files.find((f) => f.path === APP_FILE)?.size));
     checkFiles(mine, got);
-    // A download can take 20 minutes, and a person can turn updates off in them.
-    if (end?.aborted || !updatesOn(o)) return { result: 'off' };
-    save({ phase: 'none' }); // from here to the end, `app.new` is not whole
-    place(at, got);
+    const { why } = check(fresh()); // the version can be refused by now
+    if (why !== null) return nothing(why, offer.version);
+    dir = build(at, got, mine);
+    save({ phase: 'none' }); // from here to the end, `app.new` and the saved update file can differ
     writeFileAtomic(at.manifest, manifest);
     writeFileAtomic(at.signature, signature);
+    // The installer also writes `app.new`, and nothing stops the two from meeting here. The lock is a part of APP-4c-2.
+    drop(at.next);
+    renameOver(dir, at.next);
     save({ phase: 'ready', failures: 0, nextTry: null });
     return { result: 'ready', version: offer.version };
   } catch (e) {
-    // A failed download waits from its end, and not from its start.
-    try { if (state.nextTry !== null && state !== may.state) save({ nextTry: now() + waitMs(state.failures) }); } catch { /* the first save holds a wait already */ }
+    // The wait counts from the end of the look, and not from its start.
+    try { if (e === STOPPED) throw e; save({ nextTry: now() + waitMs(failures) }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
     const x = /** @type {any} */ (e);
     return { result: 'failed', why: String(x.reason ?? x.kind ?? x.code ?? 'local') };
-  }
+  } finally { if (dir) drop(dir); }
 }
 
 /**
  * The look of one watcher. `heard` takes the `latest` of an answer and never throws, and `look` runs by itself. Two never overlap.
  * `base` is null for a program that the install command did not make: it takes nothing, as a watcher in a terminal does.
- * @param {{base:string|null,say:(t:string)=>void,service?:()=>Promise<boolean>,mono?:()=>number} & Omit<Look,'base'|'hint'|'end'>} o
+ * @param {{base:string|null,say:(t:string)=>void,service?:()=>Promise<boolean|null>,npm?:boolean,mono?:()=>number} & Omit<Look,'base'|'hint'|'end'>} o
  */
-export function newLook({ base, say, service = isServiceWatcher, mono = () => performance.now(), ...rest }) {
+export function newLook({ base, say, service = isServiceWatcher, npm = fromNpm(), mono = () => performance.now(), ...rest }) {
   if (base !== null) places(base);
   const end = new AbortController();
   /** @type {string|null} */ let hint = null;
   /** @type {string|null} */ let told = null;
-  let quietTo = -Infinity;
+  /** The last answer of the service manager, and the time of the next question. */
+  /** @type {boolean|null} */ let ours = null;
+  let askAt = -Infinity;
   /** @type {Promise<void>|null} */ let running = null;
   const once = async () => {
     const h = hint;
-    if (end.signal.aborted || mono() < quietTo) return;
-    if (base === null) { if (keysOf(rest.keys)) tell(h); return; }
+    if (end.signal.aborted) return;
+    if (base === null) { if (keysOf(rest.keys)) tell(h, npm ? 'It came from npm, so run: foreman update --from <folder or .tgz>' : 'It runs from a checkout, so update that folder.'); return; }
     const may = updatesOn({ base, ...rest });
     if (!may || !(due(may.state, h, (rest.now ?? Date.now)()) || (h !== null && h !== told))) return;
-    if (!(await service())) { quietTo = mono() + GAP_MS; tell(h); return; }
+    if (mono() >= askAt) {
+      askAt = mono() + GAP_MS;
+      ours = null; // an error is no answer, and no answer gives no advice
+      ours = await service();
+      if (ours === false) tell(h, 'Run the install command again.');
+    }
+    if (!ours) return;
     told = h;
     const r = await getUpdate({ base, hint: h, end: end.signal, ...rest });
     if (r.result === 'ready') say(`Foreman ${r.version} is here, and its signature and files are good.`);
     else if (r.result === 'failed') say(`The look for a new Foreman failed: ${r.why}. Foreman tries again later.`);
     else if (r.why === 'old_node') say(`Foreman ${r.version} needs a newer Node than ${process.versions.node}, so Foreman did not take it.`);
   };
-  const tell = (/** @type {string|null} */ h) => { if (h !== null && h !== told) { told = h; say(`Foreman ${h} is there. This watcher does not take it: run the install command again.`); } };
+  const tell = (/** @type {string|null} */ h, /** @type {string} */ how) => { if (h !== null && h !== told) { told = h; say(`Foreman ${h} is there. This watcher does not take it. ${how}`); } };
   const look = () => { running ??= once().catch(() => {}).finally(() => { running = null; }); return running; };
   return {
     look, end: () => end.abort(),

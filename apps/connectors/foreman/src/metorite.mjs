@@ -208,9 +208,10 @@ export function createMapReader(token) {
 /**
  * One file of an update of Foreman, as bytes. It takes no token. `end` is the end of the watcher: a large file
  * must not hold a process that ends. Node 20.0 has no `AbortSignal.any`, so one controller serves both ends.
- * @param {keyof typeof UPDATE_LIMITS} route @param {AbortSignal} [end] @returns {Promise<Buffer>}
+ * `most` is the size that the signed offer allows. It can only make the limit smaller.
+ * @param {keyof typeof UPDATE_LIMITS} route @param {AbortSignal} [end] @param {number} [most] @returns {Promise<Buffer>}
  */
-export async function readUpdate(route, end) {
+export async function readUpdate(route, end, most = Infinity) {
   const { ms, bytes } = UPDATE_LIMITS[route];
   const c = new AbortController();
   const stop = () => c.abort();
@@ -220,7 +221,7 @@ export async function readUpdate(route, end) {
   try {
     const res = await send(route, null, {}, undefined, c.signal);
     await refuseStatus(res, route);
-    return await bodyBytes(res, bytes);
+    return await bodyBytes(res, Math.min(bytes, most));
   } catch (e) {
     throw e instanceof MetoriteError ? e : new MetoriteError('down');
   } finally { clearTimeout(timer); end?.removeEventListener('abort', stop); }

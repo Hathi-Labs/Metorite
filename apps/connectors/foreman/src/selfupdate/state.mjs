@@ -11,14 +11,14 @@ import { writeJson } from '../store.mjs';
 import { compareVersions } from './check.mjs';
 
 const MIN = 60 * 1000;
-/** Two looks are at least this far apart. It is also the first wait after a failed download. */
+/** Two looks are at least this far apart. It is also the first wait after a failed look. */
 export const GAP_MS = 10 * MIN;
 export const DAY_MS = 24 * 60 * MIN;
 
 /**
  * `floor` is the highest version that this machine verified, and `date` is the newest date. `refused` holds each version
  * that came back to the old one. `ready` says that `app.new` holds a checked program. `failures` counts the failed
- * downloads in a row. `nextTry` is null when no download failed. All times are in milliseconds.
+ * looks in a row, at any step. `nextTry` is null when the last look was good. All times are in milliseconds.
  * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null}} State
  */
 
@@ -51,7 +51,8 @@ export function readState(base) {
 }
 
 /**
- * The one write of the state. It keeps each key that it does not know. An error goes to the caller, and the update stops.
+ * The one write of the state. It keeps each key that it does not know. `was` is a read of this same moment, and never one
+ * from before a request. An error goes to the caller, and the update stops.
  * @param {string} base @param {State} was @param {Partial<State>} change @returns {State}
  */
 export function saveState(base, was, change) {

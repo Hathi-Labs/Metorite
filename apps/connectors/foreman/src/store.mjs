@@ -33,15 +33,17 @@ export function homeDir() {
 export function writeFileAtomic(file, text) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
+  try { renameOver(tmp, file); } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/** A rename. Windows can hold a new file or folder for a moment, so it tries again for half a second. @param {string} from @param {string} to */
+export function renameOver(from, to) {
   for (let i = 0; ; i++) {
-    try {
-      fs.renameSync(tmp, file);
-      return;
-    } catch (e) {
-      if (i >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
-        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-        throw e;
-      }
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (i >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(/** @type {any} */ (e).code)) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -126,10 +128,12 @@ const PROGRAM = fs.realpathSync.native(path.join(path.dirname(fileURLToPath(impo
 export const installBase = ({ platform = process.platform, env = process.env, home = os.homedir() } = {}) => (platform === 'win32'
   ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'MetoriteForeman') : path.join(home, '.local', 'share', 'metorite-foreman'));
 const realOrNull = (/** @type {string} */ p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
-/** The base folder when this program is the installed one, and null for a checkout or an npm install. */
+/** The base folder when this program is the installed one, and null for a checkout or an npm install. The base may be behind a link. An `app` that is a link itself leads to a checkout. */
 export function installedBase() {
-  try { return realOrNull(path.join(installBase(), 'app')) === PROGRAM ? path.dirname(PROGRAM) : null; } catch { return null; }
+  try { const base = realOrNull(installBase()); return base !== null && path.join(base, 'app') === PROGRAM ? base : null; } catch { return null; }
 }
+/** True for a program that npm put in its place. */
+export const fromNpm = () => path.basename(path.dirname(PROGRAM)) === 'node_modules';
 /** The base folder of the program itself, whatever the environment of this command says. */
 const OWN_BASE = path.basename(PROGRAM) === 'app' && /^(metorite-foreman|MetoriteForeman)$/.test(path.basename(path.dirname(PROGRAM))) ? path.dirname(PROGRAM) : null;
 /** The base folder of an installed Foreman that this folder meets, or null. @param {string} real */

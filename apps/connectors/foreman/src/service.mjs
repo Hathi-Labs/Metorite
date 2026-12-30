@@ -28,7 +28,7 @@ import { inAgent, isInside, withoutTokens } from './safety.mjs';
 import { hasScreen, put, xml } from './screen/desktop.mjs';
 import { loopRuns } from './forge.mjs';
 import { allowedFolders, copies, homeDir, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
-import { adminCheck, alive, procStart, readHolder } from './tree.mjs';
+import { adminCheck, alive, compareStart, procStart, readHolder } from './tree.mjs';
 
 export const UNIT = 'metorite-foreman-watch.service';
 export const LABEL = 'com.metorite.foreman.watch';
@@ -197,9 +197,9 @@ function envOf(c) {
  * One system. `texts` gives the files of the unit. `look` says what is there now. `known`: the service manager has the
  * unit, also with no file of it. `on`: nothing is left to do. `start` makes the files count, and it (re)starts the
  * watcher. `stop` ends the watcher and removes its unit. `mine` is false for a unit that a person wrote.
- * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void,pid:(ask:Ask)=>Promise<string>}} System
- * `pid` is the process id of the watcher that the service manager names now, or an empty text.
- * @typedef {(cmd:string,args:string[])=>Promise<string>} Ask
+ * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void,pid:(ask:Ask)=>Promise<string|null>}} System
+ * `pid` is the process id of the watcher that the service manager names now, an empty text for none, or null for no answer.
+ * @typedef {(cmd:string,args:string[])=>Promise<string|null>} Ask
  */
 
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
@@ -255,7 +255,7 @@ WantedBy=default.target
       drop(file);
       ctl('daemon-reload');
     },
-    pid: async (ask) => /^MainPID=([1-9]\d*)$/m.exec(await ask('systemctl', ['--user', 'show', UNIT, '--property=MainPID']))?.[1] ?? '',
+    pid: async (ask) => { const n = /^MainPID=(\d+)$/m.exec(await ask('systemctl', ['--user', 'show', UNIT, '--property=MainPID']) ?? '')?.[1]; return n === '0' ? '' : n ?? null; },
   };
 }
 
@@ -301,7 +301,7 @@ function mac(c) {
       if (!unload()) throw new Error('macOS did not stop the service, so Foreman removed nothing. Run the command again in the Terminal app.');
       drop(file);
     },
-    pid: async (ask) => /^\s*pid = ([1-9]\d*)$/m.exec(await ask('/bin/launchctl', ['print', `${domain}/${LABEL}`]))?.[1] ?? '',
+    pid: async (ask) => { const t = await ask('/bin/launchctl', ['print', `${domain}/${LABEL}`]); return t ? /^\s*pid = ([1-9]\d*)$/m.exec(t)?.[1] ?? '' : null; },
   };
 }
 
@@ -402,7 +402,18 @@ Loop
       try { fs.rmdirSync(dir); } catch { /* it holds something else, or it is gone */ }
     },
     // The launcher is in the folder of this person, and never the one that a variable names.
-    pid: async () => launchers().map((l) => String(read(pidOf(l)) ?? '').split('\n')[0]).find((p) => p === String(process.pid)) ?? '',
+    // Windows gives the process id of a dead watcher to another process, so only the same start time is a proof.
+    pid: async () => {
+      /** @type {string|null} */ let out = '';
+      for (const l of launchers()) {
+        const text = read(pidOf(l));
+        const [pid, start] = String(text ?? '').split('\n');
+        const match = pid !== String(process.pid) ? 'different' : compareStart(start, born || procStart(process.pid, { platform: 'win32', run: c.spawn, env: c.env }));
+        if (match === 'same') return pid;
+        if (text === null || match === 'unknown') out = null;
+      }
+      return out;
+    },
   };
 }
 
@@ -499,24 +510,30 @@ export function serviceStatus(o = {}) {
 const askBeside = (cmd, args, o) => new Promise((done) => { execFile(cmd, args, o, (e, stdout) => done({ status: e ? 1 : 0, stdout })); });
 
 /**
- * Is this process the watcher of the service (§21.5 U12)? Only the service manager can say it. No answer is a no, and a
- * variable alone is nothing.
- * @param {Parameters<typeof context>[0]} [o]
+ * Is this process the watcher of the service (§21.5 U12)? Only the service manager can say it, and a variable alone is
+ * nothing. Null: it gave no answer, and a service is set up here. The caller then takes nothing and advises nothing.
+ * @param {Parameters<typeof context>[0]} [o] @returns {Promise<boolean|null>}
  */
 export async function isServiceWatcher(o = {}) {
   const c = context(o);
   const run = o.run || askBeside;
   try {
-    return await systemOf(c).pid(async (cmd, args) => {
-      const r = await run(cmd, args, { env: withoutTokens(c.env), encoding: 'utf8', shell: false, windowsHide: true, timeout: 20000 });
-      return r && !r.error && r.status === 0 ? String(r.stdout || '') : '';
-    }) === String(process.pid);
-  } catch { return false; }
+    const s = systemOf(c);
+    const pid = await s.pid(async (cmd, args) => {
+      try {
+        const r = await run(cmd, args, { env: withoutTokens(c.env), encoding: 'utf8', shell: false, windowsHide: true, timeout: 20000 });
+        return r && !r.error && r.status === 0 ? String(r.stdout || '') : null;
+      } catch { return null; }
+    });
+    return pid === null ? (s.files().length || !s.mine() ? null : false) : pid === String(process.pid);
+  } catch { return null; }
 }
 
 /** How often the watcher of Windows looks for its launcher, and how long it waits before it asks for its start time again. */
 const LOOK_MS = 2000;
 const ASK_MS = 30000;
+/** The start time of this process, when `noteService` read it. A new question to PowerShell would stop the sync for a second. */
+let born = '';
 
 /**
  * `foreman watch` calls this first. It does something only for the watcher of the Windows service: it saves its process
@@ -528,7 +545,7 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   delete process.env[SERVICE_ENV];
   if (!launcher || !LAUNCHER.test(path.basename(launcher))) return;
   const file = pidOf(launcher);
-  let born = '';
+  born = '';
   let next = 0;
   const save = () => { try { writeFileAtomic(file, `${process.pid}\n${born}`); } catch { /* disk: the watcher goes on */ } };
   const look = () => {

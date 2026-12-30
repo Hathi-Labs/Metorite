@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOREMAN, WIN, sandbox } from './helpers.mjs';
 import { ROUTES } from '../src/connection.mjs';
 import { readUpdate, UPDATE_LIMITS } from '../src/metorite.mjs';
@@ -47,6 +47,8 @@ const world = (name, body) => test(name, { timeout: 60000 }, async () => {
     paths: () => w.seen.splice(0).map((r) => r.url),
     state: () => JSON.parse(fs.readFileSync(places(w.base).state, 'utf8')),
     put(name, text) { const f = path.join(w.base, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); },
+    /** The private folders of a download that are left. */
+    left: () => fs.readdirSync(places(w.base).dir).filter((n) => /^next-[0-9a-f]+$/.test(n)),
     next: () => { try { return fs.readdirSync(places(w.base).next, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(places(w.base).next, path.join(e.parentPath ?? e.path, e.name)).replaceAll('\\', '/')).sort(); } catch { return null; } },
   };
   const server = http.createServer((req, res) => {
@@ -67,6 +69,9 @@ const world = (name, body) => test(name, { timeout: 60000 }, async () => {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+/** A program of a later version. */
+const V3 = { ...PROGRAM, 'package.json': '{"version":"0.3.0"}' };
+const V4 = { ...PROGRAM, 'package.json': '{"version":"0.4.0"}' };
 const ENGINE = [...FILES.map((f) => f.path), 'command.txt', 'engine.json'].sort();
 
 world('U16 U17 a machine with no app takes the engine only, and its local files come along', async (w) => {
@@ -141,8 +146,118 @@ world('U17 a write that fails leaves no app.new, and a newer offer replaces an o
   fs.rmSync(path.join(w.base, 'app', 'command.txt')); fs.mkdirSync(path.join(w.base, 'app', 'command.txt')); // it cannot be copied
   w.at += 11 * MIN;
   assert.equal((await w.look({ hint: '0.4.0' })).result, 'failed');
-  assert.equal(w.next(), null);
-  assert.deepEqual([w.state().phase, w.state().failures], ['none', 1]);
+  assert.deepEqual(w.next(), ENGINE, 'the older download is still whole');
+  assert.deepEqual([w.state().phase, w.state().failures, w.left()], ['ready', 1, []]);
+});
+
+world('U17 the download is built in a private folder, and a rename puts it in place as the last act', async (w) => {
+  assert.equal((await w.look()).result, 'ready');
+  const at = places(w.base);
+  w.put('update/next-0123456789ab/src/a.mjs', 'a dead run'); w.put('update/next-notes.txt', 'not ours');
+  w.offer({ version: '0.3.0', engine: V3, files: Object.entries(V3).map(([n, t]) => entry(n, t)) });
+  /** @type {any[]} */ const moves = [];
+  const real = fs.renameSync;
+  /** What a stop of the process at this moment would leave. */
+  fs.renameSync = (from, to) => {
+    if (to === at.next) moves.push([path.dirname(String(from)), w.next(), fs.readdirSync(String(from)).sort(), fs.readFileSync(path.join(String(from), 'package.json'), 'utf8'), w.state().phase, w.left().length]);
+    return real(from, to);
+  };
+  try { w.at += 11 * MIN; assert.equal((await w.look({ hint: '0.3.0' })).version, '0.3.0'); } finally { fs.renameSync = real; }
+  assert.deepEqual(moves, [[at.dir, null, ['command.txt', 'engine.json', 'foreman.mjs', 'package.json', 'src'], V3['package.json'], 'none', 1]]);
+  assert.deepEqual([w.left(), w.state().phase], [[], 'ready']);
+  assert.ok(fs.existsSync(path.join(at.dir, 'next-notes.txt')));
+  // The program is checked again on the disk, before the rename.
+  w.offer({ version: '0.4.0', engine: V4, files: Object.entries(V4).map(([n, t]) => entry(n, t)) });
+  const write = fs.writeFileSync;
+  fs.writeFileSync = /** @type {any} */ ((f, b, o) => write(f, path.basename(String(f)) === 'foreman.mjs' ? 'torn' : b, o));
+  try { w.at += 11 * MIN; assert.deepEqual(await w.look({ hint: '0.4.0' }), { result: 'failed', why: 'bad_files' }); } finally { fs.writeFileSync = write; }
+  assert.deepEqual([w.left(), fs.readFileSync(path.join(at.next, 'package.json'), 'utf8')], [[], V3['package.json']]);
+});
+
+world('U17 a ready app.new counts only when each of its files is right', async (w) => {
+  w.put('app/foreman-app.exe', 'old');
+  const again = async (result, note) => { w.at += DAY; const r = await w.look(); assert.deepEqual([r.result, r.why], result === 'ready' ? ['ready', undefined] : ['nothing', 'ready'], note); };
+  await again('ready', 'the first');
+  await again('nothing', 'nothing changed');
+  const at = (n) => path.join(places(w.base).next, n);
+  const breaks = {
+    'a text of the same size': () => fs.writeFileSync(at('foreman.mjs'), '// bad é'), 'another size': () => fs.appendFileSync(at('src/a.mjs'), 'x'), 'the app': () => fs.writeFileSync(at('foreman-app.exe'), 'MZ12'),
+    'a file is gone': () => fs.rmSync(at('src/a.mjs')), 'a folder is in its place': () => { fs.rmSync(at('src/a.mjs')); fs.mkdirSync(at('src/a.mjs')); }, 'an extra file': () => fs.writeFileSync(at('src/more.mjs'), 'x'),
+    'an extra file at the top': () => fs.writeFileSync(at('more.txt'), 'x'), 'a local file is gone': () => fs.rmSync(at('command.txt')), 'the whole folder': () => fs.rmSync(places(w.base).next, { recursive: true }),
+  };
+  for (const [note, hurt] of Object.entries(breaks)) { hurt(); await again('ready', note); await again('nothing', `${note}, repaired`); }
+});
+
+world('U5 the signed sizes limit the answers, before the parse', async (w) => {
+  // The longest good answer: each byte takes six in JSON. It passes.
+  const hard = { ...PROGRAM, 'src/a.mjs': '\u0001'.repeat(5000) };
+  const files = Object.entries(hard).map(([n, t]) => entry(n, t));
+  w.offer({ engine: hard, files });
+  assert.ok(w.answers[PATHS.engine].length > 30000);
+  assert.equal((await w.look()).result, 'ready');
+  // The same good answer with spaces after it: a parse would take it, and the limit does not.
+  const most = files.reduce((n, f) => n + 6 * f.size + 256, 1024);
+  const padded = (n) => { const text = JSON.stringify({ files: hard }); return text + ' '.repeat(n - Buffer.byteLength(text)); };
+  for (const [n, result] of [[most, 'ready'], [most + 1, 'failed']]) {
+    fs.rmSync(places(w.base).next, { recursive: true }); w.at += DAY;
+    w.offer({ engine: padded(n), files });
+    const r = await w.look();
+    assert.deepEqual([r.result, r.why], [result, result === 'failed' ? 'down' : undefined], String(n));
+  }
+  w.put('app/foreman-app.exe', 'old');
+  w.offer({ app: Buffer.concat([APP, Buffer.from('x')]) }); w.at += DAY;
+  assert.equal((await w.look()).why, 'down', 'the app has its signed size');
+  w.offer(); w.at += DAY;
+  assert.equal((await w.look()).result, 'ready');
+  w.answers = { [PATHS.sig]: Buffer.alloc(65) };
+  await assert.rejects(readUpdate('updatesig', undefined, 1000), (e) => e.kind === 'down', 'and it never raises a limit');
+});
+
+world('U15 a request takes time, so a save after it keeps what the state got in the meantime', async (w) => {
+  for (const status of [500, 200]) {
+    for (const [route, late] of [[PATHS.engine, { phase: 'trial' }], [PATHS.engine, {}], [PATHS.sig, { floor: '0.1.5' }]]) {
+      fs.rmSync(places(w.base).dir, { recursive: true, force: true }); fs.rmSync(places(w.base).next, { recursive: true, force: true });
+      w.offer();
+      const body = w.answers[route];
+      const now = { ...late, trialNumber: 'ab12', refused: ['0.1.9'] };
+      w.answers[route] = (res) => { saveState(w.base, readState(w.base), /** @type {any} */ (now)); w.before = w.state(); res.writeHead(status); res.end(body); };
+      const r = await w.look();
+      const note = `${status} ${JSON.stringify(late)}`;
+      const s = w.state();
+      assert.deepEqual([s.trialNumber, s.refused], ['ab12', ['0.1.9']], note);
+      if (late.phase) { assert.deepEqual([r, s, w.next(), w.left()], [{ result: 'off' }, w.before, null, []], `${note}: nothing is written`); continue; }
+      assert.equal(r.result, status === 200 ? 'ready' : 'failed', note);
+      assert.equal(s.floor, status === 200 || route === PATHS.engine ? '0.2.0' : '0.1.5', note);
+    }
+  }
+  // The version itself is refused in the meantime, or the state does not read any more.
+  for (const [text, result] of [[null, { result: 'nothing', why: 'refused_version', version: '0.2.0' }], ['{', { result: 'off' }]]) {
+    fs.rmSync(places(w.base).dir, { recursive: true, force: true }); fs.rmSync(places(w.base).next, { recursive: true, force: true });
+    w.offer();
+    const body = w.answers[PATHS.engine];
+    w.answers[PATHS.engine] = (res) => { if (text === null) saveState(w.base, readState(w.base), { refused: ['0.2.0'] }); else fs.writeFileSync(places(w.base).state, text); res.end(body); };
+    assert.deepEqual(await w.look(), result);
+    assert.equal(w.next(), null);
+    if (text !== null) assert.equal(fs.readFileSync(places(w.base).state, 'utf8'), text);
+  }
+});
+
+world('U13 U12 autoUpdate off or the end of the watcher during a download drops it, and that is no failure', async (w) => {
+  const full = w.answers[PATHS.engine];
+  w.answers[PATHS.engine] = (res) => { setSetting('autoUpdate', 'off'); w.during = w.state(); res.end(full); };
+  assert.deepEqual(await w.look(), { result: 'off' });
+  assert.deepEqual([w.next(), w.left(), w.state()], [null, [], w.during]);
+  setSetting('autoUpdate', 'on');
+  for (const last of ['the end comes before the last byte', 'the end comes with it']) {
+    w.at += DAY;
+    const end = new AbortController();
+    w.answers[PATHS.engine] = (res) => { w.during = w.state(); if (last.endsWith('byte')) { res.write('{'); setTimeout(() => end.abort(), 100); } else res.end(full); };
+    const real = JSON.parse;
+    if (!last.endsWith('byte')) JSON.parse = (t, ...a) => { if (t === full.toString('utf8')) end.abort(); return real(t, ...a); };
+    try { assert.deepEqual(await w.look({ end: end.signal }), { result: 'off' }, last); } finally { JSON.parse = real; }
+    assert.deepEqual([w.next(), w.left(), w.state()], [null, [], w.during], last);
+    assert.ok(w.during.nextTry > w.at, 'the wait that was on disk stays');
+  }
 });
 
 world('U13 an empty key list, autoUpdate off, a bad settings file, a bad state and a trial make no request, also with latest', async (w) => {
@@ -255,7 +370,11 @@ world('U12 a hint that led to nothing is looked at one time in 24 hours, unless 
   assert.deepEqual(await step(1, null), LOOK, 'with no hint, one time in 24 hours');
   w.answers = {}; // the server has no update file
   assert.deepEqual(await step(DAY, '0.2.2'), [PATHS.file]);
+  w.offer({ version: '0.1.0' });
+  assert.deepEqual(await step(10 * MIN, '0.2.2'), LOOK, 'a failed look has the wait of U18');
   assert.deepEqual(await step(DAY - MIN, '0.2.2'), []);
+  assert.deepEqual(await step(MIN, null), LOOK, 'a look with no hint');
+  assert.deepEqual(await step(60 * MIN, '0.2.2'), [], 'it keeps the last hint');
 });
 
 world('U12 the same latest after a good download makes no request, and the next day only the update file comes', async (w) => {
@@ -272,30 +391,38 @@ world('U12 the same latest after a good download makes no request, and the next 
   assert.equal((await w.look()).result, 'ready');
 });
 
-world('U18 the wait after a failed download grows to 24 hours, and a new start keeps it', async (w) => {
+world('U18 each failed look grows the same wait to 24 hours, at any step, and a new start keeps it', async (w) => {
   assert.deepEqual([1, 2, 3, 7, 8, 9, 5000].map((n) => waitMs(n) / MIN), [10, 20, 40, 640, 1280, 1440, 1440]);
-  delete w.answers[PATHS.engine];
-  let wait = 10 * MIN;
-  for (let n = 1; n <= 3; n += 1) {
-    assert.deepEqual(await w.look(), { result: 'failed', why: 'down' });
-    w.paths();
-    assert.deepEqual([w.state().failures, w.state().nextTry - w.at], [n, wait]);
-    w.at += wait - 1;
-    // Each call reads the state again, as a new start does. A changed hint does not end the wait.
-    for (const hint of ['0.2.0', '0.2.5', null]) assert.equal((await w.look({ hint })).result, 'wait');
-    assert.deepEqual(w.paths(), []);
-    w.at += 1; wait *= 2;
+  const fail = (route) => () => { w.answers[route] = (res) => { res.writeHead(500); res.end(); }; };
+  const steps = [['the update file is not there', 'down', () => { w.answers = {}; }], ['the server is down', 'down', fail(PATHS.file)], ['no signature', 'down', fail(PATHS.sig)],
+    ['a bad signature', 'bad_signature', () => w.offer({ by: stranger })], ['no engine', 'down', fail(PATHS.engine)], ['bad files', 'bad_files', () => w.offer({ engine: {} })]];
+  const good = [['ready', {}, 'ready'], ['nothing', { node: 99 }, 'nothing']];
+  for (const [note, offer, result] of good) {
+    let wait = 10 * MIN; let n = 0;
+    for (const [step, why, broken] of note === 'ready' ? steps : [...steps].reverse()) {
+      w.offer(); broken();
+      assert.deepEqual(await w.look(), { result: 'failed', why }, step);
+      w.paths(); n += 1;
+      assert.deepEqual([w.state().failures, w.state().nextTry - w.at], [n, wait], step);
+      w.at += wait - 1;
+      // Each call reads the state again, as a new start does. A changed hint does not end the wait.
+      for (const hint of ['0.2.0', '0.2.5', null]) assert.equal((await w.look({ hint })).result, 'wait', step);
+      assert.deepEqual(w.paths(), []);
+      w.at += 1; wait *= 2;
+    }
+    w.offer(offer);
+    assert.equal((await w.look({ hint: null })).result, result);
+    assert.deepEqual([w.state().failures, w.state().nextTry], [0, null], 'a good look clears it');
+    fs.rmSync(places(w.base).dir, { recursive: true });
   }
-  w.answers = {}; // also a try that does not get the update file
-  assert.equal((await w.look()).result, 'failed');
-  assert.deepEqual([w.state().failures, w.state().nextTry - w.at], [4, 80 * MIN]);
-  w.at += 80 * MIN;
-  w.offer();
-  assert.equal((await w.look({ hint: null })).result, 'ready');
-  assert.deepEqual([w.state().failures, w.state().nextTry], [0, null]);
 });
 
-world('U18 the wait counts from the end of a long download, and it is on disk before the download starts', async (w) => {
+world('U18 the wait counts from the end of a long look, and it is on disk before the first request', async (w) => {
+  w.answers[PATHS.file] = (res) => { w.during = w.state(); w.at += MIN; res.writeHead(500); res.end(); };
+  assert.equal((await w.look()).result, 'failed');
+  assert.deepEqual([w.during.failures, w.during.nextTry, w.state().nextTry], [1, w.at + 9 * MIN, w.at + 10 * MIN]);
+  fs.rmSync(places(w.base).dir, { recursive: true });
+  w.offer();
   w.answers[PATHS.engine] = (res) => { w.during = w.state(); w.at += 15 * MIN; res.writeHead(500); res.end(); };
   assert.equal((await w.look()).result, 'failed');
   assert.deepEqual([w.during.failures, w.during.nextTry], [1, w.at - 5 * MIN], 'a crash here keeps a wait');
@@ -380,10 +507,13 @@ test('U12 a bad latest costs no order, and the sync hands each latest to the loo
     assert.equal(await (await prepareSync({ ...o, once: false, heard: (l) => { heard.push(l); forgetRunner(); } })).run(), 'aborted');
     assert.deepEqual(heard, ['9.9.9']);
     // The test switch closes the look of the real command, so this reads its lines.
-    const text = fs.readFileSync(new URL('../src/watch.mjs', import.meta.url), 'utf8');
+    const text = fs.readFileSync(new URL('../src/watch.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
     assert.match(text, /heard: \(latest\) => update\?\.heard\(latest\)/);
     assert.ok(text.indexOf('watchUpdate(say)') > text.lastIndexOf('if (values.once'), 'after the last branch of --once');
-    assert.match(text, /=== 'lock_lost'\) \{ update\.end\(\); return 1; \}/);
+    // Each way out after the start of the look goes through one `finally`.
+    const after = text.slice(text.indexOf('watchUpdate(say)'));
+    assert.match(after, /^watchUpdate\(say\);\n(  let \w+ = \w+;\n)*  try \{\n    for \(;;\) \{\n/);
+    assert.match(after, /\n    \}\n  \} finally \{ update\.end\(\); \}[^\n]*\n\}\n$/);
   } finally {
     await f.cleanup();
     for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k];
@@ -406,6 +536,10 @@ world('U12 only the watcher of the service looks. Another one says that a versio
   const out = make({ base: null });
   out.heard('0.2.0'); await out.look();
   assert.deepEqual([w.paths(), said.length], [[], 2], 'a program that the install command did not make');
+  const last = async (o) => { const x = make(o); x.heard('0.2.0'); await x.look(); return said.splice(2).join('|'); };
+  assert.match(said[0], /Run the install command again\.$/);
+  assert.match(said[1], /It runs from a checkout, so update that folder\.$/);
+  assert.match(await last({ base: null, npm: true }), /It came from npm, so run: foreman update --from <folder or \.tgz>$/);
   const off = make({ base: null, keys: [] });
   off.heard('0.2.0'); await off.look();
   assert.equal(said.length, 2);
@@ -417,6 +551,43 @@ world('U12 only the watcher of the service looks. Another one says that a versio
   w.at += 2 * DAY;
   s.end(); await s.look();
   assert.deepEqual(w.paths(), [], 'a watcher that ended looks no more');
+});
+
+world('U12 no answer of the service manager gives no advice, and it gets one question in 10 minutes also when latest changes', async (w) => {
+  const said = []; let asked = 0; let clock = 0; /** @type {any} */ let answer = null;
+  const l = newLook({ base: w.base, say: (t) => said.push(t), service: async () => { asked += 1; if (answer instanceof Error) throw answer; return answer; }, mono: () => clock, keys: [main.hex], current: '0.1.0', platform: 'win32-x64', node: '22.4.1', now: () => w.at });
+  const round = async () => { for (let n = 2; n < 6; n += 1) { l.heard(`0.${n}.0`); await l.look(); } };
+  for (const [a, lines] of [[null, 0], [new Error('x'), 0], [false, 1], [true, 2]]) {
+    answer = a; asked = 0;
+    await round();
+    clock += 10 * MIN - 1; await round();
+    assert.deepEqual([asked, said.length], [1, lines], String(a));
+    assert.equal(w.paths().length, a === true ? 3 : 0);
+    clock += 1;
+  }
+  assert.match(said[0], /Run the install command again/);
+  assert.match(said[1], /^Foreman 0\.2\.0 is here/);
+});
+
+world('U12 the look delays no caller and holds no thread', async (w) => {
+  const HOLD = 1500;
+  w.answers[PATHS.file] = (res) => { setTimeout(() => res.end(), HOLD); };
+  const l = newLook({ base: w.base, say: () => {}, service: () => new Promise((r) => { setTimeout(() => r(true), 300); }), keys: [main.hex], current: '0.1.0', platform: 'win32-x64', node: '22.4.1' });
+  let gap = 0; let at = performance.now(); let over = false;
+  const beat = setInterval(() => { const n = performance.now(); gap = Math.max(gap, n - at); at = n; }, 10);
+  try {
+    const from = performance.now();
+    l.heard('0.2.0');
+    const took = performance.now() - from;
+    const done = l.look().then(() => { over = true; });
+    assert.equal(over, false);
+    for (let n = 0; n < 3; n += 1) { l.heard('0.2.0'); await new Promise((r) => { setImmediate(r); }); }
+    assert.equal(over, false, 'the look still runs, and the caller goes on');
+    await done;
+    const whole = performance.now() - from;
+    assert.ok(whole >= HOLD, `the look took ${whole} ms`);
+    assert.ok(took < HOLD / 2 && gap < HOLD / 2, `the caller waited ${took} ms, and the longest stop was ${gap} ms`);
+  } finally { clearInterval(beat); }
 });
 
 world('U12 the look runs beside its caller, and an error of it reaches nobody', async (w) => {
@@ -435,26 +606,42 @@ for (const platform of ['linux', 'darwin']) {
     assert.deepEqual(calls[0].slice(0, 2), platform === 'linux' ? ['systemctl', ['--user', 'show', UNIT, '--property=MainPID']] : ['/bin/launchctl', ['print', `gui/501/${LABEL}`]]);
     assert.deepEqual([calls[0][2].shell, calls[0][2].timeout], [false, 20000]);
     const mark = { FOREMAN_SERVICE: '1', INVOCATION_ID: 'x', XPC_SERVICE_NAME: LABEL };
-    for (const pid of [process.pid + 1, `${process.pid}1`, 0, '']) assert.equal(await ask({ status: 0, stdout: names[platform](pid) }, mark), false, String(pid));
-    for (const a of [{ status: 1, stdout: names[platform](process.pid) }, { status: null, error: new Error('x'), stdout: '' }, { status: 0, stdout: '' }, null, new Error('x')]) assert.equal(await ask(a, mark), false);
+    for (const pid of [process.pid + 1, `${process.pid}1`, 0]) assert.equal(await ask({ status: 0, stdout: names[platform](pid) }, mark), false, String(pid));
+    const none = [{ status: 1, stdout: names[platform](process.pid) }, { status: null, error: new Error('x'), stdout: '' }, { status: 0, stdout: '' }, null, new Error('x')];
+    for (const a of none) assert.equal(await ask(a, mark), false, 'no answer, and no service is set up here');
+    const unit = platform === 'linux' ? path.join(w.home, '.config', 'systemd', 'user', UNIT) : path.join(w.home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
+    fs.mkdirSync(path.dirname(unit), { recursive: true });
+    for (const text of ['Made by "foreman service install". To remove it, run: foreman service uninstall', 'a unit that a person wrote']) for (const a of none) { fs.writeFileSync(unit, text); assert.equal(await ask(a, mark), null, 'no answer about a service that is there'); }
+    assert.equal(await ask({ status: 0, stdout: names[platform](process.pid) }), true);
   });
 }
 
 world('U12 Windows: the watcher is the one of the service only when its launcher is in the service folder and names its process', async (w) => {
   const dir = path.join(w.root, 'MetoriteForeman', 'service');
-  const ask = (env = {}) => isServiceWatcher({ platform: 'win32', home: w.home, env: { LOCALAPPDATA: w.root, ...env }, run: () => assert.fail('no question') });
+  let start = '1'; let asked = 0;
+  const run = (cmd, args, o) => { asked += 1; assert.match(cmd, /powershell\.exe$/); assert.equal(o.input, `${process.pid}\n`); return start ? { status: 0, stdout: start } : { status: 1, stdout: '' }; };
+  const ask = (env = {}) => isServiceWatcher({ platform: 'win32', home: w.home, env: { LOCALAPPDATA: w.root, ...env }, run });
   const pid = path.join(dir, 'service-0a1b2c3d.pid'); const vbs = path.join(dir, 'service-0a1b2c3d.vbs');
   assert.equal(await ask({ FOREMAN_SERVICE: vbs }), false, 'a variable alone');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(pid, `${process.pid}\nwin32:1`);
   assert.equal(await ask({ FOREMAN_SERVICE: vbs }), false, 'no launcher');
   fs.writeFileSync(vbs, '');
-  assert.equal(await ask(), true);
   for (const t of [`${process.pid + 1}\nwin32:1`, `${process.pid}1\n`, '', `x\n${process.pid}`]) { fs.writeFileSync(pid, t); assert.equal(await ask({ FOREMAN_SERVICE: vbs }), false, t); }
+  assert.equal(asked, 0, 'a file that names another process needs no start time');
+  fs.writeFileSync(pid, `${process.pid}\nwin32:1`);
+  assert.equal(await ask(), true);
+  start = '2';
+  assert.equal(await ask(), false, 'the process id of a dead watcher, used again');
+  start = '';
+  assert.equal(await ask(), null, 'its own start time does not read');
+  start = '1'; fs.writeFileSync(pid, `${process.pid}\n`);
+  assert.equal(await ask(), null, 'the file holds no start time yet');
   fs.rmSync(pid);
-  assert.equal(await ask(), false, 'the watcher did not say its process yet');
+  assert.equal(await ask(), null, 'the watcher of the launcher did not say its process yet');
+  fs.rmSync(vbs);
   const away = path.join(w.root, 'service-0a1b2c3d.vbs');
-  fs.writeFileSync(away, ''); fs.writeFileSync(away.replace('.vbs', '.pid'), `${process.pid}\n`);
+  fs.writeFileSync(away, ''); fs.writeFileSync(away.replace('.vbs', '.pid'), `${process.pid}\nwin32:1`);
   assert.equal(await ask({ FOREMAN_SERVICE: away }), false, 'a launcher in another folder');
 });
 
@@ -502,6 +689,19 @@ world('U17 no agent works in the base folder of an installed Foreman, or beside 
     const { spawnSync } = await import('node:child_process');
     const r = spawnSync(process.execPath, [path.join(base, 'app', 'foreman.mjs'), 'allow', path.join(base, 'app.new'), '--json'], { env: { ...sb.env, LOCALAPPDATA: path.join(sb.root, 'x'), HOME: path.join(sb.root, 'x') }, encoding: 'utf8', timeout: 60000, windowsHide: true });
     assert.match(r.stdout, /Foreman and its updates live there/);
+    // A list from before this rule can hold a folder above the base. It counts for nothing, also for a project beside it.
+    fs.writeFileSync(path.join(sb.home, 'allowed.json'), JSON.stringify([path.dirname(base)]));
+    assert.match(sb.run(['start', '--agent', 'claude', '--folder', beside, '--job', 'x', '--json'], { env }).json?.error ?? '', /holds the files of Foreman/);
+    // Only a program that is in `app` itself is the installed one. The base may be behind a link.
+    const ours = (home) => { const x = spawnSync(process.execPath, ['--input-type=module', '-e', `process.stdout.write(String((await import(${JSON.stringify(pathToFileURL(path.join(base, 'app', 'src', 'store.mjs')).href)})).installedBase()))`], { env: { ...sb.env, LOCALAPPDATA: home, HOME: home }, encoding: 'utf8', timeout: 60000, windowsHide: true }); return x.stdout; };
+    assert.equal(ours(user), base);
+    const at = (home) => (WIN ? path.join(home, 'MetoriteForeman') : path.join(home, '.local', 'share', 'metorite-foreman'));
+    const linked = path.join(sb.root, 'linked'); fs.mkdirSync(path.dirname(at(linked)), { recursive: true });
+    fs.symlinkSync(base, at(linked), 'junction');
+    assert.equal(ours(linked), base, 'a link to the base');
+    const checkout = path.join(sb.root, 'checkout'); fs.mkdirSync(at(checkout), { recursive: true });
+    fs.symlinkSync(path.join(base, 'app'), path.join(at(checkout), 'app'), 'junction');
+    assert.equal(ours(checkout), 'null', 'a link from app to a program in another place');
   } finally { sb.cleanup(); }
   assert.ok(w);
 });
