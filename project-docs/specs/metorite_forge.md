@@ -2457,9 +2457,9 @@ Two limits that we accept:
 - **U1.** The version lives in `package.json` of the Foreman. `Cargo.toml` and `Cargo.lock` of the app say the same version.
 - **U2.** The update file is JSON with `product`, `version`, `date`, `node` and `files`. Each file has `platform`, `path`, `size` and `sha256`. The platform is `any`, or a system and a processor such as `win32-x64`. `node` is the lowest Node version that the program needs.
 - **U3.** The signature is the 64 raw bytes of Ed25519 over the exact bytes of the update file. Nothing of the file is read before the signature holds.
-- **U4.** The program pins at most two public keys, and each one can sign. The list ships empty, and an empty list turns updates off with no call on the network. A bad key in the list refuses the whole list.
-- **U5.** The check refuses another product, a lower version, a version below the highest verified one, and a version that came back to the old one. It also refuses a newer Node, a path outside the program folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer.
-- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. No part of the program calls it before APP-4c.
+- **U4.** The program pins at most two public keys, and each one can sign. The list ships empty, and an empty list turns updates off with no call on the network. A bad key in the list refuses the whole list. A key of a small order is bad too, because anyone can sign for it.
+- **U5.** The check refuses another product, a lower version, a version below the highest verified one, and a version that came back to the old one. It also refuses a path outside the program folder, one name for a file and a folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer. A verified file always gives its version and date, also when this machine needs a newer Node for it. So the machine can save them.
+- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. No part of the program calls it before APP-4c (advisory).
 
 ### 21.6 One repository
 

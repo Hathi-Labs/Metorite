@@ -1,7 +1,8 @@
 """Fences of a Foreman release (metorite_forge.md §21.5, task 7340).
 
 The program and its app are one release, so they have one version. The keys that sign an update are public, there are
-at most two, and no private key is near them.
+at most two, and no private key is near them. `affected_tests.py` finds this file by the full paths that it names:
+`apps/connectors/foreman_app/Cargo.toml` and `apps/connectors/foreman_app/Cargo.lock`.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ def _text(path: Path) -> str:
 
 def test_the_program_and_the_app_have_one_version() -> None:
     home = json.loads(_text(ENGINE / "package.json"))["version"]
-    assert re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", home), "an update reads three numbers"
+    assert re.fullmatch(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", home), "an update reads three numbers"
     package = tomllib.loads(_text(APP / "Cargo.toml"))["package"]
     assert package["version"] == home
     locked = [p for p in tomllib.loads(_text(APP / "Cargo.lock"))["package"] if p["name"] == package["name"]]
@@ -45,10 +46,12 @@ def test_the_pinned_keys_are_public_and_at_most_two() -> None:
 
 
 def test_no_private_key_is_in_the_program() -> None:
-    files = [p for d in (ENGINE, APP / "src", APP / "test") for p in d.rglob("*") if p.suffix in {".mjs", ".js", ".rs", ".json", ".md"}]
+    built = {"target", "node_modules", "gen"}
+    files = [p for d in (ENGINE, APP) for p in d.rglob("*") if p.is_file() and not built & set(p.relative_to(d).parts)]
     assert len(files) > 40, "the scan finds the files"
     for path in files:
-        assert not re.search(r"BEGIN (?:[A-Z]+ )?PRIVATE KEY|302e020100300506032b6570", _text(path)), path
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        assert not re.search(r"BEGIN (?:[A-Z]+ )?PRIVATE KEY|302e020100300506032b6570|MC4CAQAwBQYDK2VwBCIE", text), path
 
 
 def test_the_keys_of_foreman_sign_no_other_product() -> None:
