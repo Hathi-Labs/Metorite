@@ -40,7 +40,8 @@ export function promoteAllowed(item: Pick<MyTask, "archivedAt">): boolean {
  * store must not report as a failure.
  */
 export type PromoteOutcome =
-  | { left: false; item: MyTask }
+  /** `finished`: the destination is done or stopped, so the task is on no list (§9.8.5a). */
+  | { left: false; item: MyTask; finished?: boolean }
   | { left: true; projectId?: string; assignees: string[] };
 
 /**
@@ -140,6 +141,10 @@ export function promoteToast(
       title: `Moved to ${projectName}, handed to ${who}.`,
       description: `It left your list. It is on the board now.${drops}`,
     };
+  }
+  if (outcome.finished) {
+    // The message of the finished project says where the task shows.
+    return { title: `Moved to ${projectName}`, description: `It is on the board now.${drops}` };
   }
   return {
     title: `Moved to ${projectName}`,

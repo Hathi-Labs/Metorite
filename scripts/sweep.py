@@ -11,6 +11,7 @@ part of the harness, so every checkout gets it. `/sweep`
     uv run python scripts/sweep.py --apply            # remove what passes every rule
     uv run python scripts/sweep.py --json             # the summary as JSON
     uv run python scripts/sweep.py --no-process-scan  # no process list: idle limit 12 h
+    uv run python scripts/sweep.py --mine             # keep the work of each other GitHub author
     uv run python scripts/sweep.py --include-closed   # the owner's choice only, see below
 
 THE MERGED TEST is `reaper.merged_at_head`: a MERGED PR of the branch has the
@@ -19,6 +20,10 @@ function, so two rules never act on one tree. A PR that CLOSED without a merge
 does not count: its work is only on GitHub's PR ref. Such a row stays, with the
 reason "closed, not merged". `--include-closed` lets it go. `/sweep` and the
 CLAUDE.md rule never pass that flag.
+
+THE TIMER (`scripts/home_server/maint.py`, task 7210) passes `--mine`. Then a
+worktree or a branch with a PR of another GitHub author stays, and so does each
+one when the login of `gh` is not known. No person reads the list of a timer.
 
 A WORKTREE goes only when every rule passes:
   1. It is not the primary checkout, not this checkout, not locked, and not a
@@ -85,11 +90,19 @@ import reaper  # noqa: E402 - the path above first. The merged test and the /pro
 HOUR = 3600.0
 IDLE_HOURS = 2.0
 IDLE_HOURS_NO_SCAN = 12.0
+# With --mine (the timer). A lane that did not write its owner file and works by
+# `cd` shows in no list, and no person reads the plan. So a day must pass.
+IDLE_HOURS_MINE = 24.0
 BRANCH_MIN_AGE_HOURS = 24.0
+# maint.py sets a long limit: the repo of the home box is on a slow disk.
+GIT_TIMEOUT = float(os.environ.get("METORITE_GIT_TIMEOUT") or 120)
 PR_LIMIT = 20000
 OPEN_PR_LIMIT = 2000
 REMOTE_BATCH = 100
 WORKTREE_SH_TIMEOUT = 600
+# maint.py stops the job at this Unix time. A removal that is stopped in the
+# middle leaves a folder that no later pass can judge, so none starts near it.
+REMOVAL_ROOM_S = 1800
 STAMP_NAME = "metorite-sweep.json"
 LANE_FILE = "metorite-lane"  # written by `worktree.sh new` (LANE-LIFE-2)
 ORIGIN_MAIN = "refs/remotes/origin/main"
@@ -133,7 +146,7 @@ def run(argv: list[str], cwd: str | None = None, timeout: float = 120, env: dict
 
 
 def git(*args: str, cwd: str | None = None, timeout: float = 120) -> Result:
-    return run(["git", *args], cwd=cwd, timeout=timeout)
+    return run(["git", *args], cwd=cwd, timeout=max(timeout, GIT_TIMEOUT))
 
 
 # --- paths ------------------------------------------------------------------
@@ -210,6 +223,7 @@ class PR:
     head_oid: str
     base: str
     updated: float
+    author: str = ""  # the GitHub login. Empty: not known
 
 
 @dataclass
@@ -230,6 +244,8 @@ class Facts:
     main_tips: set[str] = field(default_factory=set)  # branch tips that are in origin/main
     worktree_paths: list[str] = field(default_factory=list)  # every registered worktree
     include_closed: bool = False  # the owner's choice: a closed, unmerged PR counts as done
+    mine: bool = False  # keep each row with a PR of another author
+    me: str = ""  # the login of `gh`, with `mine` only. Empty: not known, so `mine` keeps every row
 
 
 @dataclass
@@ -293,14 +309,15 @@ def _gh_rows(fields: str, state: str, limit: int, cwd: str) -> list | None:
 
 def load_prs(cwd: str) -> PRs | None:
     """Every PR of the repo, in one `gh` call. None when gh fails or the list may be cut."""
-    rows = _gh_rows("number,state,headRefName,headRefOid,baseRefName,updatedAt", "all", PR_LIMIT, cwd)
+    rows = _gh_rows("number,state,headRefName,headRefOid,baseRefName,updatedAt,author", "all", PR_LIMIT, cwd)
     if rows is None:
         return None
     prs = PRs({}, set())
     for row in rows:
         try:
             p = PR(int(row["number"]), str(row["state"]).upper(), str(row["headRefName"]),
-                   str(row["headRefOid"]), str(row["baseRefName"]), _when(row.get("updatedAt", "")))
+                   str(row["headRefOid"]), str(row["baseRefName"]), _when(row.get("updatedAt", "")),
+                   str((row.get("author") or {}).get("login") or ""))
         except (KeyError, TypeError, ValueError):
             return None
         prs.by_head.setdefault(p.head, []).append(p)
@@ -320,9 +337,33 @@ def load_open_refs(cwd: str) -> set[str] | None:
         return None
 
 
-def load_sessions() -> list[dict] | None:
-    """The Claude sessions of this machine, ended ones too. None when `claude` is not here."""
-    r = run([shutil.which("claude") or "claude", "agents", "--json", "--all"], timeout=60)
+def load_me(cwd: str) -> str:
+    """The GitHub login of this machine. Empty when `gh` cannot say."""
+    r = run(["gh", "api", "user", "--jq", ".login"], cwd=cwd, timeout=60)
+    return r.out.strip() if r.code == 0 else ""
+
+
+def other_author(branch: str, facts: Facts) -> str:
+    """With `--mine`: why the work can be of another person, or ''. An unknown author is another person."""
+    if not facts.mine:
+        return ""
+    from idle_work import PERSON_HEAD_RE  # the one list (engineering_practice.md 7b.11.4 rule 3)
+
+    if PERSON_HEAD_RE.match(branch):
+        return "a branch of another person (--mine)"
+    if not facts.me:
+        return "the GitHub login of this machine is not known (--mine)"
+    plist = facts.prs.by_head.get(branch, []) if facts.prs and branch else []
+    if any(p.author != facts.me for p in plist):
+        return "a PR of another author (--mine)"
+    return ""
+
+
+def load_sessions(mine: bool = False) -> list[dict] | None:
+    """The Claude sessions of this machine, ended ones too. None when `claude` is not here.
+
+    With `mine`, an empty list is None too: a timer with another CLAUDE_CONFIG_DIR gets []."""
+    r = run([shutil.which("claude") or "claude", "agents", "--json", "--all"], timeout=GIT_TIMEOUT)
     if r.code != 0:
         return None
     try:
@@ -331,7 +372,8 @@ def load_sessions() -> list[dict] | None:
         return None
     if isinstance(data, dict):
         data = data.get("agents")
-    return [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    rows = [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+    return None if mine and not rows else rows
 
 
 def process_scan() -> list[str] | None:
@@ -362,7 +404,7 @@ def load_main_tips(cwd: str) -> set[str]:
     return {ln.strip() for ln in r.out.splitlines() if ln.strip()} if r.code == 0 else set()
 
 
-def gather(cwd: str, scan: bool = True, include_closed: bool = False) -> Facts | None:
+def gather(cwd: str, scan: bool = True, include_closed: bool = False, mine: bool = False) -> Facts | None:
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
     wts = list_worktrees(cwd)
@@ -371,9 +413,9 @@ def gather(cwd: str, scan: bool = True, include_closed: bool = False) -> Facts |
     return Facts(
         now=clock(), here=norm(top.out.strip()), primary=norm(wts[0].path),
         common_dir=common.out.strip(), prs=load_prs(cwd),
-        procs=process_scan() if scan else None, sessions=load_sessions(),
+        procs=process_scan() if scan else None, sessions=load_sessions(mine),
         main_tips=load_main_tips(cwd), worktree_paths=[w.path for w in wts],
-        include_closed=include_closed,
+        include_closed=include_closed, mine=mine, me=load_me(cwd) if mine else "",
     )
 
 
@@ -430,6 +472,46 @@ def live_session_in(path: str, sessions: list[dict] | None) -> dict | None:
         if cwd and _session_state(s) not in ENDED_STATES and _inside(str(cwd), path):
             return s
     return None
+
+
+_NAMED: dict[tuple[str, int, int], set[bytes]] = {}
+
+
+def _named_trees(f: Path) -> set[bytes]:
+    """The `wt-<slug>` names in the assistant records of one transcript. A file that did not change is read once."""
+    st = f.stat()
+    key = (str(f), st.st_size, st.st_mtime_ns)
+    if key not in _NAMED:
+        with f.open("rb") as lines:
+            _NAMED[key] = {n.rstrip(b".") for ln in lines if b'"type":"assistant"' in ln
+                           for n in re.findall(rb"wt-[\w.-]+", ln)}
+    return _NAMED[key]
+
+
+def named_by_a_live_session(path: str, sessions: list[dict] | None) -> str:
+    """With --mine: why a live session keeps this tree, or ''. A session that works by `cd` shows in no
+    cwd, and it can wait for days. So its own actions tell: an assistant record of its transcript that
+    names the folder. A list that a tool printed is no such record, or one `git worktree list` would keep all."""
+    if sessions is None:
+        return "the session list is not known (--mine)"
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    running = read = False
+    for s in sessions:
+        if _session_state(s) in ENDED_STATES:
+            continue
+        sid = str(s.get("sessionId") or "")
+        files = []
+        try:
+            if re.fullmatch(r"[\w-]+", sid):  # its own transcript, and the ones of its sub-agents
+                files = [*root.glob(f"*/{sid}.jsonl"), *root.glob(f"*/{sid}/subagents/**/*.jsonl")]
+            if any(Path(path).name.encode() in _named_trees(f) for f in files):
+                return f"the live session {_session_label(s)} works in it (--mine)"
+        except OSError:
+            return f"the transcript of the live session {_session_label(s)} cannot be read (--mine)"
+        running, read = running or bool(s.get("pid")), read or bool(files)
+    # One session with no transcript is new, or it runs on another machine. It protects no tree here.
+    # When NONE has one, this looks in the wrong folder.
+    return "no transcript of a live session was found (--mine)" if running and not read else ""
 
 
 def lane_owner_reason(gitdir: Path, sessions: list[dict] | None) -> str:
@@ -554,6 +636,9 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
     if why:
         return v(False, why)
     if not os.path.isdir(wt.path):
+        # The registration can be the only ref to an unpushed commit (a detached HEAD).
+        if facts.mine:
+            return v(False, "its folder is gone, and a timer drops no registration (--mine)")
         return v(True, "its folder is gone (git worktree prune)", action="prune")
     if wt.prunable:
         return v(False, "git marks it prunable, but its folder is here")
@@ -566,18 +651,25 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
         return v(False, "PR state not known (gh failed)")
     if wt.branch and wt.branch in facts.prs.open_refs:
         return v(False, "head or base of an open PR")
+    why = other_author(wt.branch, facts)
+    if why:
+        return v(False, why)
     ok, merged_why, closed = merged_by(wt.head, wt.branch, facts, wt.path)
     if not ok:
         return v(False, merged_why, closed=closed)
     # With no process list, or no session list, nothing sees an idle session
-    # in the folder (Windows gives no process cwd). So the limit is 12 h.
+    # in the folder. So the limit is 12 h.
     known = facts.procs is not None and facts.sessions is not None
-    why = _worktree_state(wt, gitdir, facts, IDLE_HOURS if known else IDLE_HOURS_NO_SCAN)  # type: ignore[arg-type]
+    limit = IDLE_HOURS_MINE if facts.mine else IDLE_HOURS if known else IDLE_HOURS_NO_SCAN
+    why = _worktree_state(wt, gitdir, facts, limit)  # type: ignore[arg-type]
     if why:
         return v(False, why)
     s = live_session_in(wt.path, facts.sessions)
     if s is not None:
         return v(False, f"session {_session_label(s)} is open here", held_by=_session_key(s))
+    why = named_by_a_live_session(wt.path, facts.sessions) if facts.mine else ""
+    if why:
+        return v(False, why)
     return v(True, merged_why, action="remove", closed=closed)
 
 
@@ -615,6 +707,9 @@ def classify_branch(kind: str, name: str, sha: str, when: float, facts: Facts, h
         return v(False, "PR state not known (gh failed)")
     if name in facts.prs.open_refs:
         return v(False, "head or base of an open PR")
+    why = other_author(name, facts)
+    if why:
+        return v(False, why)
     plist = facts.prs.by_head.get(name, [])
     if any((facts.now - p.updated) / HOUR < BRANCH_MIN_AGE_HOURS for p in plist):
         return v(False, "its PR changed less than 24 h ago")
@@ -697,11 +792,20 @@ def _registered(path: str, cwd: str) -> bool | None:
     return None if wts is None else any(norm(w.path) == norm(path) for w in wts)
 
 
-def remove_worktree(v: Verdict, facts: Facts, bash: str) -> tuple[bool, str]:
+def removal_time() -> float:
+    """The seconds that one removal may take. 0: the job ends too soon to start one."""
+    deadline = os.environ.get("METORITE_DEADLINE")
+    if not deadline:
+        return WORKTREE_SH_TIMEOUT
+    left = float(deadline) - clock()
+    return left - 60 if left >= REMOVAL_ROOM_S else 0
+
+
+def remove_worktree(v: Verdict, facts: Facts, bash: str, limit: float = WORKTREE_SH_TIMEOUT) -> tuple[bool, str]:
     """Run `worktree.sh remove <slug>`. Clear a long-path leftover only when git let it go."""
     root, slug = worktree_sh_args(v.name) or ("", "")
     env = {**os.environ, "METORITE_WT_ROOT": root}
-    r = run([bash, str(WORKTREE_SH), "remove", slug], cwd=facts.here, timeout=WORKTREE_SH_TIMEOUT, env=env)
+    r = run([bash, str(WORKTREE_SH), "remove", slug], cwd=facts.here, timeout=limit, env=env)
     if not os.path.exists(v.name):
         return True, "removed"
     tail = (r.out.strip() or r.err.strip()).splitlines()[-1:] or [f"exit {r.code}"]
@@ -744,13 +848,17 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
         if wt is None:
             log(f"skip {v.name}: another actor removed it")
             continue
-        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions(),
+        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions(facts.mine),
                         worktree_paths=[w.path for w in wts])
         again = classify_worktree(wt, fresh)
         if not again.remove:
             log(f"skip {v.name}: {again.why}")
             continue
-        ok, why = remove_worktree(v, facts, bash)
+        limit = removal_time()  # after the second look, which can take minutes on a slow disk
+        if not limit:
+            log("no time left for one more removal: the next run goes on")
+            break
+        ok, why = remove_worktree(v, facts, bash, limit)
         log(f"{'removed' if ok else 'FAILED '} {v.name}: {why}")
         if ok:
             done.append(v)
@@ -941,8 +1049,9 @@ def report(summary: dict, plan: list[Verdict], log=print) -> None:
 # --- main -------------------------------------------------------------------------
 
 
-def sweep(cwd: str, apply: bool, scan: bool, log=print, include_closed: bool = False) -> tuple[dict, list[Verdict]] | None:
-    facts = gather(cwd, scan=scan, include_closed=include_closed)
+def sweep(cwd: str, apply: bool, scan: bool, log=print, include_closed: bool = False,
+          mine: bool = False) -> tuple[dict, list[Verdict]] | None:
+    facts = gather(cwd, scan=scan, include_closed=include_closed, mine=mine)
     if facts is None:
         return None
     wts = list_worktrees(cwd) or []
@@ -968,6 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="remove what passes every rule")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     ap.add_argument("--no-process-scan", action="store_true", help="no process list: the idle limit is 12 h")
+    ap.add_argument("--mine", action="store_true", help="keep each row with a PR of another GitHub author (the timer)")
     ap.add_argument("--include-closed", action="store_true",
                     help="the owner's choice: a PR closed without a merge counts as done. /sweep never passes it")
     ap.add_argument("--repo", default=os.getcwd(), help="a checkout of the repo (default: the cwd)")
@@ -976,7 +1086,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     lines: list[str] = []
     log = lines.append if args.json else print
-    got = sweep(args.repo, args.apply, not args.no_process_scan, log, include_closed=args.include_closed)
+    got = sweep(args.repo, args.apply, not args.no_process_scan, log, include_closed=args.include_closed, mine=args.mine)
     if got is None:
         print("sweep: not inside a git checkout")
         return 2
@@ -985,7 +1095,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({**summary, "log": lines, "items": [asdict(v) for v in plan]}, indent=1))
     else:
         report(summary, plan)
-    return 0
+    # A timer has no reader, so a pass that could not read the PRs is a failed pass.
+    return 1 if args.mine and not summary["pr_state_known"] else 0
 
 
 if __name__ == "__main__":
