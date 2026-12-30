@@ -129,10 +129,11 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_auth import UserContext, agent_oauth, agent_tokens, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway import agent_places
 from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready
@@ -403,15 +404,6 @@ async def ready_target(user: UserContext, task_ids: Sequence[str],
     return Target(projects=projects, archived=bool(archived))
 
 
-#: The live connections of one member, with the fields of a place. The tenant
-#: arm is FORCE RLS.
-_OWN_CONNECTIONS_SQL = (
-    "SELECT CAST(id AS text) AS id, client_name, credential, scopes, created_at, last_used_at"
-    "  FROM agent_connection"
-    " WHERE lower(member_email) = :me AND revoked_at IS NULL AND expires_at > now()"
-)
-
-
 def seat_uses(seen: Mapping[str, Any],
               agents: Mapping[str, frozenset[str]]) -> dict[str, agent_places.SeatUse]:
     """What ``agent_places.make_places`` reads of each own machine with a
@@ -434,10 +426,10 @@ async def _place_left(db: Any, me: str, seat: str, target: Target) -> dict[str, 
     from gateway.routes.box_health import seat_facts
 
     now = datetime.now(UTC)
-    rows = (await db.execute(text(_OWN_CONNECTIONS_SQL), {"me": me})).fetchall()
+    rows = await agent_tokens.list_connections_in(db, str(current_tenant()), member_email=me)
     boxes = [r for r in rows if r.credential == agent_oauth.BOX_CREDENTIAL]
     facts = await seat_facts(
-        db, me, [r.id for r in boxes if agent_oauth.BOX_RUNNER in (r.scopes or ())])
+        db, me, [r.id for r in boxes if agent_oauth.BOX_RUNNER in r.scopes])
     others = [r.id for r in boxes if r.id not in facts]
     # The pairs matter only to a token that is no seat itself.
     agents = await _seat_agents(db, me, list(facts), others, now - agent_places.RUN_WINDOW) \
